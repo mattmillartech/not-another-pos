@@ -19,6 +19,7 @@ from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 
 from napos.__main__ import till_for
+from napos.devices.hardware import Hardware
 from napos.domain.invoices import CUSTOMER_LENGTH, WAYS
 from napos.domain.methods import OtherMethod
 from napos.domain.payouts import Payee, PayeeKind, Rate
@@ -706,3 +707,41 @@ def test_calendar_picker_and_bulk_marking_fit_the_screen(shop: Shop) -> None:
     app.methodTurnProducts(1)
     shop.clear()
     app.methodCloseMarking()
+
+
+def test_settings_with_five_tax_rates_and_hardware_clears_error_label(shop: Shop) -> None:
+    app = shop.app
+    app.hardware = Hardware()
+    shop.admin("settings")
+    app.toggleTax()
+    while len(app.tax.rates) < 5:
+        app.addRate()
+        shop.press("8")
+        app.saveRate()
+    assert len(app.view["taxSettings"]["rates"]) == 5 and app.view["hasHardware"]
+
+    def button_rect(label: str) -> QRectF:
+        found: list[QRectF] = []
+
+        def look(item: QQuickItem) -> None:
+            if not item.isVisible():
+                return
+            if item.metaObject().className().startswith("Btn_") and item.property("text") == label:
+                found.append(item.mapRectToScene(QRectF(0, 0, item.width(), item.height())))
+            for child in item.childItems():
+                look(child)
+
+        look(shop.view.rootObject())
+        assert len(found) == 1, (label, found)
+        return found[0]
+
+    for tax_label in ("Tax is added to shelf prices", "Shelf prices include tax"):
+        app._emit("Could not save settings.")
+        shop.read("Charge sales tax: yes")
+        shop.read(tax_label)
+        error = shop.read("Could not save settings.")
+        shop.clear()
+        devices_btn = button_rect("Printer, drawer and scale")
+        assert devices_btn.bottom() < 730, devices_btn
+        assert not devices_btn.intersects(error.at), (devices_btn, error)
+        app.toggleTaxIncluded()

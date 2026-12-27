@@ -20,10 +20,10 @@ Item {
         spacing: 8
         Row {
             spacing: 8
-            Btn { width: 276; height: 56; selected: t.enabled; text: t.enabled ? "Charge sales tax: yes" : "Charge sales tax: no"; onTapped: app.toggleTax() }
-            Btn { width: 276; height: 56; text: "Staff discount limit: " + v.staffLimit; onTapped: app.editStaffDiscountLimit() }
+            Btn { width: t.enabled ? 180 : 276; height: 56; size: t.enabled ? 16 : 18; selected: t.enabled; text: t.enabled ? "Charge sales tax: yes" : "Charge sales tax: no"; onTapped: app.toggleTax() }
+            Btn { width: 184; height: 56; size: 16; visible: t.enabled; text: t.included ? "Shelf prices include tax" : "Tax is added to shelf prices"; onTapped: app.toggleTaxIncluded() }
+            Btn { width: t.enabled ? 180 : 276; height: 56; size: t.enabled ? 16 : 18; text: "Staff discount limit: " + v.staffLimit; onTapped: app.editStaffDiscountLimit() }
         }
-        Btn { width: 560; height: 56; visible: t.enabled; text: t.included ? "Shelf prices include tax" : "Tax is added to shelf prices"; onTapped: app.toggleTaxIncluded() }
         Label { visible: t.enabled; text: "Rates (tap a percentage to change it)" }
         Repeater {
             model: t.enabled ? t.rates : []
