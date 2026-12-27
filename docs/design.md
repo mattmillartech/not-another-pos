@@ -20,6 +20,7 @@ Status: proposed. No code has been written against it yet.
 - Barcodes and short lookup codes per product and size. A USB scanner that types like a keyboard works. An unknown code offers to add the product.
 - Payment methods, each tracked separately: cash, debit and credit on a standalone card terminal, invoice, and methods you define.
 - A defined method can have fixed voucher values, give no change, require refunds in the same form, apply only to some products, and produce a claim sheet. Government voucher programmes are one use.
+- Split payments, with a summary of what has been paid and what is left. Payments on an unfinished sale can be reversed with the admin passcode. Card charges must first be voided on the terminal, and every reversal is recorded.
 - Discounts, allowed by an admin passcode or a separate discount code.
 - Refunds and payment corrections, made against the original sale. Returned items are picked with plus and minus buttons.
 - A refund gives money back first, with one limit that comes before it: a method that pays only for marked products can never be left paying for more than the marked products the customer keeps. Its vouchers go back whole, and never so many that the goods kept would be underpaid. The clerk can give one voucher fewer and the money instead, where that leaves the limit intact.
@@ -59,6 +60,7 @@ Rules for the data:
 - Money is stored as whole cents and weights as fixed-point numbers.
 - A sale line keeps the name, price, unit and discount as they were at the time. A payment keeps the rules of its method as they were at the time.
 - Sales are not edited. A refund or correction is a new record linked to the original.
+- A payment reversed before its sale is finished leaves a record: checkout number, clerk, time, method, amount and who allowed it. It is written before the payment leaves the basket, and the database refuses to change or delete it.
 - A sale is committed under a unique checkout number before the receipt prints. A reprint never opens the drawer or records another sale.
 - Passcodes are stored only as salted Argon2id hashes, with limits on retries.
 - The database uses WAL with `synchronous=FULL`. Schema changes are numbered migrations, with a backup taken first.

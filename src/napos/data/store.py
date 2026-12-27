@@ -292,6 +292,30 @@ class Store:
                 )  # fmt: skip
         return int(number)
 
+    def save_reversal(self, request: str, checkout: str, clerk: str, authorised_by: str, sale: Sale) -> None:
+        """Record every payment on an unfinished sale as reversed, all or none.
+
+        Written before the payments leave the basket. Repeating a request writes nothing.
+        """
+        if not authorised_by:
+            raise ValueError("a reversal needs an admin's approval")
+        if not sale.reversible:
+            raise ValueError("there are no payments to reverse")
+        with transaction(self.db):
+            if self.db.execute("SELECT 1 FROM payment_reversal WHERE request = ?", (request,)).fetchone():
+                return
+            if self.db.execute("SELECT 1 FROM sale WHERE checkout = ?", (checkout,)).fetchone():
+                raise ValueError("this sale is already saved; refund it instead")
+            at = self.clock()
+            for position, payment in enumerate(sale.payments):
+                self.db.execute(
+                    "INSERT INTO payment_reversal"
+                    " (request, position, checkout, at, clerk, method, amount, received, authorised_by)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (request, position, checkout, at, clerk, payment.method, payment.applied, payment.received,
+                     authorised_by),
+                )  # fmt: skip
+
     def sale_count(self) -> int:
         return int(self.db.execute("SELECT count(*) FROM sale").fetchone()[0])
 

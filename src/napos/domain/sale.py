@@ -124,6 +124,11 @@ class Sale:
         return bool(self.payments) or self.pending is not None
 
     @property
+    def reversible(self) -> bool:
+        """Payments may be reversed only on a sale that is part paid, with no card payment pending."""
+        return bool(self.payments) and self.pending is None and not self.complete
+
+    @property
     def cash_due(self) -> int:
         return round_cash(self.due, self.cash_step)
 
@@ -240,10 +245,13 @@ class Sale:
         return payment
 
     def reverse_payments(self) -> list[Payment]:
-        """Clear recorded partial payments so the basket can be edited again."""
+        """Take the payments off so the basket can be edited again.
+
+        The till calls this once the reversal is recorded; see `Till.reverse_payments`.
+        """
         self._no_pending()
-        if not self.payments:
-            raise ValueError("no payments to reverse")
+        if not self.reversible:
+            raise ValueError("no payments to reverse, or the sale is already paid in full")
         reversed_payments = list(self.payments)
         self.payments.clear()
         self.rounding = 0

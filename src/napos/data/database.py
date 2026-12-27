@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import secrets
+import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -142,6 +143,33 @@ MIGRATIONS = (
     DROP INDEX IF EXISTS stock_by_product;
     CREATE INDEX stock_by_product ON stock_movement(product_key, quantity);
     """,
+    # 6: payments taken and then reversed before their sale was finished; rows are only ever added
+    """
+    CREATE TABLE payment_reversal (
+        id INTEGER PRIMARY KEY,
+        request TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        checkout TEXT NOT NULL,
+        at TEXT NOT NULL,
+        clerk TEXT NOT NULL,
+        method TEXT NOT NULL,
+        amount INTEGER NOT NULL,
+        received INTEGER NOT NULL,
+        authorised_by TEXT NOT NULL CHECK (authorised_by <> ''),
+        UNIQUE (request, position)
+    );
+    CREATE INDEX reversal_by_checkout ON payment_reversal(checkout);
+    CREATE TRIGGER payment_reversal_no_update BEFORE UPDATE ON payment_reversal
+    BEGIN SELECT RAISE(ABORT, 'payment reversals are never changed'); END;
+    CREATE TRIGGER payment_reversal_no_delete BEFORE DELETE ON payment_reversal
+    BEGIN SELECT RAISE(ABORT, 'payment reversals are never deleted'); END;
+    CREATE TRIGGER payment_reversal_no_replace BEFORE INSERT ON payment_reversal
+    WHEN EXISTS (
+        SELECT 1 FROM payment_reversal
+        WHERE id = NEW.id OR (request = NEW.request AND position = NEW.position)
+    )
+    BEGIN SELECT RAISE(ABORT, 'payment reversals are never replaced'); END;
+    """,
 )
 
 
@@ -183,10 +211,22 @@ def _migrate(connection: Connection, path: Path, key: bytes) -> None:
         backup(connection, path.with_name(f"{path.name}.before-{len(MIGRATIONS)}-from-{version}"), key, replace=True)
     for number in range(version, len(MIGRATIONS)):
         with transaction(connection):
-            for statement in MIGRATIONS[number].split(";"):
-                if statement.strip():
-                    connection.execute(statement)
+            for statement in _statements(MIGRATIONS[number]):
+                connection.execute(statement)
             connection.execute(f"PRAGMA user_version = {number + 1}")
+
+
+def _statements(script: str) -> Iterator[str]:
+    """Split a migration into statements, keeping a trigger's body in one piece."""
+    statement = ""
+    for part in script.split(";"):
+        statement += part + ";"
+        if sqlite3.complete_statement(statement):
+            if statement.strip(" \n;"):
+                yield statement
+            statement = ""
+    if statement.strip(" \n;"):
+        raise ValueError("a migration ends in the middle of a statement")
 
 
 @contextmanager

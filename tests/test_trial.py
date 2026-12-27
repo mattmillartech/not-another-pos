@@ -365,3 +365,25 @@ def test_post_write_refreshes_only_affected_products_and_preserves_order(tmp_pat
     till.refund("r2", 3, "Alex", "returned", quote, frozenset({0}), demo.CASH_STEP, False)
     assert calls == [("bread",)]
     assert till.products["bread"].stock == 9000
+
+
+def test_the_till_itself_refuses_a_reversal_without_the_passcode_or_the_void(tmp_path: Path) -> None:
+    till, _ = open_in(tmp_path)
+    controller = Controller(till)
+    controller.start("Alex")
+    admin(controller)  # chooses the passcode
+    controller.go("sell")
+    controller.tap("coffee")
+    sale = controller.sale
+    sale.pay_exact("Debit", 100)
+    with pytest.raises(ValueError, match="void"):
+        till.reverse_payments("v1", "c1", "Alex", sale, frozenset(), "1234", 1000.0)
+    attempt, _ = till.reverse_payments("v1", "c1", "Alex", sale, frozenset({0}), "0000", 1000.0)
+    assert attempt.person is None and sale.paid == 100 and till.people["Admin"].failures == 1
+    count = "SELECT count(*) FROM payment_reversal"
+    assert till.store.db.execute(count).fetchone()[0] == 0
+    attempt, _ = till.reverse_payments("v1", "c1", "Alex", sale, frozenset({0}), "1234", 1000.0)
+    assert attempt.person and sale.payments == []
+    till.store.db.close()
+    again, _ = open_in(tmp_path)
+    assert again.store.db.execute(count).fetchone()[0] == 1

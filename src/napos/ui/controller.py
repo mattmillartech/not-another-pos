@@ -14,14 +14,17 @@ from .. import demo
 from ..domain.access import usable
 from ..domain.discount import Discount
 from ..domain.money import ONE, line_total, money, parse_decimal, quantity_text
-from ..domain.sale import Line, Product, Sale
+from ..domain.refunds import CARDS
+from ..domain.sale import Line, Payment, Product, Sale
 from ..domain.tax import NO_TAX, TaxRate, TaxSettings
-from ..services.access import check, hash_passcode
+from ..services.access import hash_passcode
 from ..services.till import SaveFailed, Till, open_demo
 from .refunding import RefundDesk
 
 PAGE = 16  # product tiles on one page
 ROWS = 4  # cart rows on one page
+REVERSAL_ROWS = 5  # payments on one page of the reversal panel
+RECORDED_ROWS = 4  # payments shown one by one in the payment summary
 ADMIN_ROWS = 8  # products on one page of the admin list
 ADMIN_SCREENS = ("admin", "settings", "refund", "close")  # need the admin passcode
 IDLE_SECONDS = 120  # an unattended admin screen locks after this
@@ -100,6 +103,9 @@ class Controller(QObject):
         self._pay = "cash"
         self._staged_card = ""
         self._reversing = False
+        self._voided: set[int] = set()  # card payments the clerk says were voided on the terminal
+        self._reversal = ""  # one id per reversal, so a retry cannot record it twice
+        self._reversal_page = 0
         self._vouchers = 1
         self._saved: dict[str, str] = {}
         self._message = ""
@@ -215,19 +221,31 @@ class Controller(QObject):
                 self._lock = None
                 if person.admin:
                     self._demo_hint = False
-                self._open(lock.then)
+                if lock.then == "reverse":
+                    self._try_passcode(lock, code)
+                else:
+                    self._open(lock.then)
                 return
         self._emit()
 
     def _try_passcode(self, lock: Lock, code: str) -> None:
-        people = self.till.admins() if lock.kind == "admin" else [self.till.people[lock.name]]
-        result = check(people, code, self.now())
-        # The count of wrong tries must survive a restart.
-        unsaved = ""
-        try:
-            self.till.keep(people)
-        except SaveFailed as error:
-            unsaved = f"Not saved: {error}"
+        if lock.then == "reverse":
+            taken = list(self.sale.payments)
+            try:
+                result, unsaved = self.till.reverse_payments(
+                    self._reversal, self._checkout, self._clerk, self.sale, frozenset(self._voided), code, self.now()
+                )
+            except (SaveFailed, ValueError) as error:  # the payments stay on the sale
+                self._lock = None
+                self._emit(f"Not reversed: {error}")
+                return
+            if result.person:
+                self._lock = None
+                self._reversed(taken, unsaved)
+                return
+        else:
+            people = self.till.admins() if lock.kind == "admin" else [self.till.people[lock.name]]
+            result, unsaved = self.till.try_passcode(people, code, self.now())
         if result.person:
             self._lock = None
             if lock.kind == "clerk":
@@ -457,6 +475,46 @@ class Controller(QObject):
     def _item_count(self) -> int:
         return sum(1 if line.product.weighed or line.quantity % ONE else line.quantity // ONE for line in self.sale.lines)
 
+    def _reversal_view(self) -> dict[str, Any]:
+        """What to hand back or void before the payments come off the sale."""
+        if not self._reversing:
+            return {}
+        payments = self.sale.payments
+        cards = {i for i, payment in enumerate(payments) if payment.method in CARDS}
+        rows = []
+        first = self._reversal_page * REVERSAL_ROWS
+        for index, payment in list(enumerate(payments))[first : first + REVERSAL_ROWS]:
+            if index in cards:
+                todo = f"Void {money(payment.applied)} on the card terminal"
+            elif payment.rules and payment.rules.denomination:
+                count = payment.received // payment.rules.denomination
+                todo = f"Give back {count} \u00d7 {money(payment.rules.denomination)} {demo.VOUCHER_NAME}"
+            else:
+                todo = f"Give back {money(payment.applied)}"
+            rows.append(
+                {"index": index, "method": self._method_name(payment.method), "todo": todo,
+                 "card": index in cards, "voided": index in self._voided}
+            )  # fmt: skip
+        return {
+            "title": f"Reverse {money(self.sale.paid)} already taken?",
+            "rows": rows,
+            "page": self._reversal_page,
+            "pages": (len(payments) - 1) // REVERSAL_ROWS + 1,
+            "ready": cards <= self._voided,
+        }
+
+    @staticmethod
+    def _method_name(method: str) -> str:
+        return demo.VOUCHER_NAME if method == "Voucher" else method
+
+    def _lock_reason(self) -> str:
+        """Why the basket cannot be changed while paying."""
+        if self._unsaved is not None:
+            return "Paid in full but not saved. Try saving again."
+        if self.sale.pending:
+            return "Basket locked while a card payment is pending."
+        return "Basket locked: part of this sale is paid." if self.sale.frozen else ""
+
     def _pay_view(self) -> dict[str, Any]:
         sale = self.sale
         typed = self._typed_cents()
@@ -494,16 +552,21 @@ class Controller(QObject):
             ),
             "part": 0 < received < sale.cash_due,
             "payments": [
-                {"method": demo.VOUCHER_NAME if p.method == "Voucher" else p.method, "amount": money(p.applied)}
-                for p in sale.payments
+                {"method": self._method_name(p.method), "amount": money(p.applied)} for p in sale.payments
             ],
+            "earlier": max(len(sale.payments) - RECORDED_ROWS, 0),
+            "earlierTotal": money(sum(p.applied for p in sale.payments[:-RECORDED_ROWS])),
+            "cards": [{"name": name, "ready": name in demo.CARDS_TAKEN} for name in CARDS],
             "splitAmount": money(self._split()),
             "stagedCard": self._staged_card,
             "canStageCard": sale.due > 0 and sale.pending is None and self._unsaved is None,
             "locked": sale.frozen,
-            "canReverse": bool(sale.payments) and sale.pending is None and self._unsaved is None,
+            "lockReason": self._lock_reason(),
+            "canReverse": sale.reversible,
             "reversing": self._reversing,
+            "reversal": self._reversal_view(),
             "hasPending": sale.pending is not None,
+            "pendingMethod": self._method_name(sale.pending.method) if sale.pending else "",
             "voucherName": demo.VOUCHER_NAME,
             "voucherValue": money(demo.VOUCHER_VALUE),
             "voucherCount": self._vouchers,
@@ -614,8 +677,10 @@ class Controller(QObject):
             self._emit("Settle the card payment first.")
             return
         if screen == "sell" and self.sale.frozen:
-            self._emit("Basket is locked after partial payment. Reverse payment first.")
-            return
+            if self._screen == "pay":
+                self._emit("Part of this sale is paid. Finish it, or use Reverse payment.")
+                return
+            screen = "pay"  # a part-paid sale is finished or reversed on the pay screen
         if screen == "sell" and not self._clerk:
             screen = "start"  # admin was opened before anyone signed in
         if screen == "start":
@@ -851,6 +916,7 @@ class Controller(QObject):
         self.sale.remove(index)
         if not self.sale.lines:  # a discount does not carry over to the next customer
             self.sale.discount, self._discounting = None, ""
+            self._checkout = uuid4().hex
         self._emit()
 
     @Slot()
@@ -860,6 +926,7 @@ class Controller(QObject):
         self._undo = self._basket()
         self._line = None
         self.sale.lines.clear()
+        self._checkout = uuid4().hex  # a reversal recorded so far belongs to this customer, not the next
         self.sale.discount, self._discounting = None, ""
         self._emit()
 
@@ -900,7 +967,7 @@ class Controller(QObject):
         if self.sale.pending:
             self._emit("Settle the card payment first.")
             return
-        if self._unsaved is not None or self.sale.due <= 0:
+        if method not in demo.CARDS_TAKEN or self._unsaved is not None or self.sale.due <= 0:
             return
         self._pay = "others"
         self._staged_card = method
@@ -920,7 +987,7 @@ class Controller(QObject):
             return
         if self._unsaved is not None or self.sale.due <= 0:
             return
-        method = self._staged_card or "Debit"
+        method = self._staged_card or demo.CARDS_TAKEN[0]
         self.sale.start_card(method, self._split())
         self._pay = "card"
         self._staged_card, self._reversing, self._entry = "", False, ""
@@ -929,10 +996,26 @@ class Controller(QObject):
 
     @Slot()
     def startReverse(self) -> None:
-        if not self._pay_view()["canReverse"]:
+        if self._reversing or not self.sale.reversible:
             return
-        self._reversing = True
+        self._reversing, self._staged_card, self._entry = True, "", ""
+        self._reversal, self._voided, self._reversal_page = uuid4().hex, set(), 0
         self._emit()
+
+    @Slot(int)
+    def turnReversal(self, by: int) -> None:
+        last = max(len(self.sale.payments) - 1, 0) // REVERSAL_ROWS
+        self._reversal_page = max(0, min(self._reversal_page + by, last))
+        self._emit()
+
+    @Slot(int)
+    def toggleVoided(self, index: int) -> None:
+        """The clerk says this card payment was voided on the terminal, or takes that back."""
+        if not self._reversing or not 0 <= index < len(self.sale.payments):
+            return
+        if self.sale.payments[index].method in CARDS:
+            self._voided ^= {index}
+            self._emit()
 
     @Slot()
     def cancelReverse(self) -> None:
@@ -942,13 +1025,16 @@ class Controller(QObject):
 
     @Slot()
     def confirmReverse(self) -> None:
-        if not self._reversing or not self._pay_view()["canReverse"]:
-            return
-        reversed_payments = self.sale.reverse_payments()
-        self._cash_moves -= sum(p.applied for p in reversed_payments if p.method == "Cash")
+        """Ask for the admin passcode. Nothing changes until the till has checked it."""
+        if self._reversing and self.sale.reversible and self._reversal_view()["ready"]:
+            self._ask_admin("reverse")
+
+    def _reversed(self, payments: list[Payment], problem: str) -> None:
+        """The till has recorded the reversal and taken the payments off the sale."""
+        self._cash_moves -= sum(p.applied for p in payments if p.method == "Cash")
         self._reversing, self._staged_card, self._entry = False, "", ""
         self._pay, self._undo, self._screen = "cash", None, "sell"
-        self._emit("Partial payment reversed. Basket unlocked.")
+        self._emit(problem or "Payments reversed. The basket is unlocked.")
 
     @Slot(int)
     def quickCash(self, cents: int) -> None:

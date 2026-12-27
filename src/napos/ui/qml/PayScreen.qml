@@ -10,6 +10,7 @@ Item {
         y: 64
         width: 600
         height: 696
+        visible: !p.reversing
 
         Label { font.pixelSize: 24; text: p.headline }
         Label { y: 30; font.pixelSize: 48; font.bold: true; text: p.due }
@@ -94,10 +95,10 @@ Item {
                     width: 128
                     height: 108
                     size: 20
-                    selected: p.stagedCard === "Debit"
-                    enabled: p.canStageCard
-                    text: "Debit"
-                    onTapped: app.stageCard("Debit")
+                    selected: p.stagedCard === text
+                    enabled: p.canStageCard && p.cards[0].ready
+                    text: p.cards[0].name
+                    onTapped: app.stageCard(text)
                 }
                 Btn {
                     width: 128
@@ -106,7 +107,15 @@ Item {
                     text: p.voucherName
                     onTapped: app.payMode("voucher")
                 }
-                Btn { width: 128; height: 108; size: 20; text: "Credit"; enabled: false }
+                Btn {
+                    width: 128
+                    height: 108
+                    size: 20
+                    selected: p.stagedCard === text
+                    enabled: p.canStageCard && p.cards[1].ready
+                    text: p.cards[1].name
+                    onTapped: app.stageCard(text)
+                }
                 Btn { width: 128; height: 108; size: 20; text: "Invoice"; enabled: false }
             }
 
@@ -183,6 +192,83 @@ Item {
             }
             Btn { y: 300; width: 200; height: 72; text: "Back"; onTapped: app.payMode("others") }
             Btn { x: 208; y: 300; width: 280; height: 72; primary: true; size: 22; text: "Accept " + p.voucherApplied + " in vouchers"; enabled: p.canVoucher; onTapped: app.acceptVouchers() }
+        }
+    }
+
+    Item {
+        x: 8
+        y: 64
+        width: 600
+        height: 696
+        visible: p.reversing
+        property var r: p.reversal
+        id: reversal
+
+        Label { width: 600; font.pixelSize: 28; font.bold: true; text: reversal.r.title || "" }
+        Label {
+            y: 44
+            width: 600
+            wrapMode: Text.WordWrap
+            text: "Do each of these first. Confirming needs the admin passcode, keeps a record and unlocks the basket."
+        }
+        Column {
+            y: 104
+            spacing: 8
+            Repeater {
+                model: reversal.r.rows || []
+                Rectangle {
+                    width: 600
+                    height: 72
+                    radius: 8
+                    color: "white"
+                    border.color: "#c3cad1"
+                    Label { x: 12; y: 10; width: 340; font.bold: true; text: modelData.todo }
+                    Label { x: 12; y: 38; width: 340; font.pixelSize: 16; color: "#4a545e"; text: modelData.method }
+                    Btn {
+                        x: 360
+                        y: 8
+                        width: 232
+                        visible: modelData.card
+                        selected: modelData.voided
+                        text: modelData.voided ? "\u2713 Voided on the terminal" : "I voided it on the terminal"
+                        onTapped: app.toggleVoided(modelData.index)
+                    }
+                }
+            }
+        }
+        Row {
+            y: 512
+            spacing: 8
+            visible: reversal.r.pages > 1
+            Btn { width: 196; text: "Previous"; enabled: reversal.r.page > 0; onTapped: app.turnReversal(-1) }
+            Label {
+                width: 192
+                height: 56
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                text: "Page " + (reversal.r.page + 1) + " of " + reversal.r.pages
+            }
+            Btn { width: 196; text: "Next"; enabled: reversal.r.page + 1 < reversal.r.pages; onTapped: app.turnReversal(1) }
+        }
+        Label {
+            y: 576
+            width: 600
+            height: 44
+            wrapMode: Text.WordWrap
+            maximumLineCount: 2
+            color: "#a3261b"
+            font.bold: true
+            text: v.message || (reversal.r.ready ? "" : "Void each card charge on the terminal, then say so beside it.")
+        }
+        Btn {
+            y: 624
+            width: 600
+            height: 72
+            size: 24
+            danger: true
+            enabled: !!reversal.r.ready
+            text: "Confirm reversal"
+            onTapped: app.confirmReverse()
         }
     }
 

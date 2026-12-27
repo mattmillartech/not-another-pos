@@ -14,6 +14,7 @@ ADMIN_PASSCODE = "1234"  # the demo only; a trial asks for its own
 DISCOUNT_CODE = "555"  # the demo only: 10% off
 CATEGORIES = ["Favourites", "Food", "Drinks", "By weight", "Gifts"]
 CASH_STEP = 5
+CARDS_TAKEN = ("Debit",)  # the card methods that can be used so far
 VOUCHER_NAME = "Town voucher"
 VOUCHER_VALUE = 500
 METHODS = {"Voucher": Method("Voucher", denomination=VOUCHER_VALUE, restricted=True, same_form=True)}

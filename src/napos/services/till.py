@@ -16,9 +16,10 @@ from ..data.store import Handover, PastSale, Quote, Store
 from ..domain.access import MAX_WAIT, Person, wait_after
 from ..domain.discount import Discount
 from ..domain.money import ONE
-from ..domain.refunds import Method
+from ..domain.refunds import CARDS, Method
 from ..domain.sale import Product, Sale
 from ..domain.tax import TaxSettings
+from .access import Attempt, check
 
 DATABASE = "till.db"
 KEY = "till.key"
@@ -125,6 +126,25 @@ class Till:
         self._reload(counted)
         return number
 
+    def reverse_payments(
+        self, request: str, checkout: str, clerk: str, sale: Sale, voided: frozenset[int], code: str, now: float
+    ) -> tuple[Attempt, str]:
+        """Record the payments as reversed, then take them off the sale.
+
+        `voided` holds the positions of the card payments that the clerk says were
+        voided on the terminal. The admin passcode is checked here, not only on the
+        screen. Without the right one nothing is written and nothing leaves the sale.
+        """
+        cards = {i for i, payment in enumerate(sale.payments) if payment.method in CARDS}
+        if cards - voided:
+            raise ValueError("void each card charge on the terminal first")
+        attempt, problem = self.try_passcode(self.admins(), code, now)
+        if attempt.person:
+            with _writing():
+                self.store.save_reversal(request, checkout, clerk, attempt.person.name, sale)
+            sale.reverse_payments()
+        return attempt, problem
+
     def put_product(self, product: Product) -> None:
         with _writing():
             self.store.put_product(product)
@@ -155,6 +175,18 @@ class Till:
 
     def clerks(self) -> list[str]:
         return [person.name for person in self.people.values() if not person.admin]
+
+    def try_passcode(self, people: list[Person], code: str, now: float) -> tuple[Attempt, str]:
+        """Check a passcode and save the count of wrong tries, which must survive a restart.
+
+        Also says what went wrong if that count could not be saved.
+        """
+        attempt = check(people, code, now)
+        try:
+            self.keep(people)
+        except SaveFailed as error:
+            return attempt, f"Not saved: {error}"
+        return attempt, ""
 
     def keep(self, people: Iterable[Person]) -> None:
         """Save changes to these people."""

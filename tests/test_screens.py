@@ -977,30 +977,160 @@ def test_other_methods_inline_split_and_staged_debit_cancel(screen) -> None:
     assert controller.view["screen"] == "saved"
 
 
-def test_reverse_payment_confirms_clears_partial_tender_and_unlocks_basket(screen) -> None:
-    controller, _, _ = screen
+def part_paid_by_debit(controller: Controller, cents: int = 500) -> None:
+    controller.go("pay")
+    controller.payMode("others")
+    for pressed in f"{cents // 100}.{cents % 100:02d}":
+        controller.key(pressed)
+    controller.stageCard("Debit")
+    controller.startCard()
+    controller.cardResult("approved")
+
+
+def reversals(controller: Controller) -> list[tuple]:
+    return controller.till.store.db.execute(
+        "SELECT checkout, clerk, method, amount, received, authorised_by FROM payment_reversal ORDER BY id"
+    ).fetchall()
+
+
+def test_reversing_cash_needs_the_passcode_and_leaves_a_record(screen) -> None:
+    controller, _, tap = screen
     controller.start("Alex")
     controller.tap("bread")
     controller.tap("soap")
     controller.go("pay")
-    # Take partial cash payment ($5.00).
     controller.quickCash(500)
     controller.acceptCash()
-    assert controller.sale.frozen and controller.view["pay"]["locked"] and controller.view["pay"]["canReverse"]
-    assert controller._cash_moves == 500
-    # Open reversal confirmation, then cancel -> stays frozen.
-    controller.startReverse()
+    checkout = controller._checkout
+    assert controller.sale.frozen and controller._cash_moves == 500
+    tap(816, 656)  # Reverse payment
     assert controller.view["pay"]["reversing"]
-    controller.cancelReverse()
-    assert not controller.view["pay"]["reversing"] and controller.sale.frozen
-    # Confirm reversal -> clears partial tender, restores cash_moves, unlocks basket, returns to SellScreen.
-    controller.startReverse()
+    assert controller.view["pay"]["reversal"]["rows"][0]["todo"] == "Give back $5.00"
+    tap(308, 724)  # Confirm reversal
+    assert controller.view["lock"]["title"] == "Admin passcode"
+    enter(controller, "0000")
+    assert controller.view["lock"]["message"] == "Wrong passcode."
+    assert controller.sale.paid == 500 and reversals(controller) == []
+    controller.lockCancel()
+    assert controller.view["pay"]["reversing"] and controller.sale.paid == 500
+    tap(308, 724)
+    enter(controller)
+    assert controller.view["screen"] == "sell" and not controller.view["frozen"]
+    assert controller.sale.payments == [] and controller._cash_moves == 0
+    assert "unlocked" in controller.view["message"]
+    assert not controller._elevated  # the passcode allowed this one step only
+    controller.clear()
+    controller.newSale()
+    assert reversals(controller) == [(checkout, "Alex", "Cash", 500, 500, "Admin")]
+    assert controller._checkout != checkout
+
+
+def test_a_double_tap_on_reverse_payment_keeps_the_payments(screen) -> None:
+    controller, _, tap = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.go("pay")
+    controller.quickCash(500)
+    controller.acceptCash()
+    for x in (630, 816, 1000):
+        tap(x, 656)
+        tap(x, 656)
+        assert not controller.view["pay"]["reversing"] and not controller.view["lock"]
+        assert controller.sale.paid == 500
+
+
+def test_a_card_reversal_waits_until_the_clerk_says_it_was_voided(screen) -> None:
+    controller, _, tap = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    part_paid_by_debit(controller, 250)
+    tap(816, 656)  # Reverse payment
+    reversal = controller.view["pay"]["reversal"]
+    assert reversal["rows"][0]["todo"] == "Void $2.50 on the card terminal" and not reversal["ready"]
+    tap(308, 724)  # Confirm reversal is off
     controller.confirmReverse()
-    assert controller.view["screen"] == "sell"
-    assert not controller.sale.frozen and not controller.view["frozen"]
+    assert not controller.view["lock"] and controller.sale.paid == 250
+    tap(484, 204)  # I voided it on the terminal
+    assert controller.view["pay"]["reversal"]["ready"]
+    tap(308, 724)
+    enter(controller)
     assert controller.sale.payments == []
-    assert controller._cash_moves == 0
-    assert "unlocked" in controller.view["message"].lower()
-    # Clerk can now edit the basket freely.
-    controller.remove(1)
-    assert controller.view["total"] == "$6.50"
+    assert [row[2:] for row in reversals(controller)] == [("Debit", 250, 250, "Admin")]
+
+
+def test_every_payment_can_be_paged_through_before_reversing(screen) -> None:
+    controller, _, tap = screen
+    controller.start("Alex")
+    controller.tap("pie")
+    controller.tap("bread")
+    controller.go("pay")
+    controller.payMode("voucher")
+    controller.acceptVouchers()
+    for _ in range(5):
+        controller.quickCash(100)
+        controller.acceptCash()
+    part_paid_by_debit(controller, 100)
+    pay = controller.view["pay"]
+    assert (pay["earlier"], pay["earlierTotal"]) == (3, "$7.00")
+    controller.startReverse()
+    first = controller.view["pay"]["reversal"]
+    assert first["pages"] == 2 and first["rows"][0]["todo"] == "Give back 1 \u00d7 $5.00 Town voucher"
+    assert not first["ready"]
+    tap(512, 604)  # Next
+    rows = controller.view["pay"]["reversal"]["rows"]
+    assert [row["method"] for row in rows] == ["Cash", "Debit"]
+    controller.toggleVoided(0)  # a voucher cannot be voided on the terminal
+    assert controller._voided == set()
+    tap(484, 284)
+    controller.confirmReverse()
+    enter(controller)
+    assert len(reversals(controller)) == 7
+
+
+def test_a_reversal_that_cannot_be_saved_leaves_the_payments(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.go("pay")
+    controller.quickCash(500)
+    controller.acceptCash()
+    controller.startReverse()
+    db = controller.till.store.db
+    db.execute("CREATE TRIGGER fail BEFORE INSERT ON payment_reversal BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+    controller.confirmReverse()
+    enter(controller)
+    assert "disk full" in controller.view["message"] and controller.view["screen"] == "pay"
+    assert controller.sale.paid == 500 and controller._cash_moves == 500
+    db.execute("DROP TRIGGER fail")
+    controller.confirmReverse()
+    enter(controller)
+    assert controller.sale.payments == [] and len(reversals(controller)) == 1
+
+
+def test_a_paid_sale_that_did_not_save_is_not_called_part_paid(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    db = controller.till.store.db
+    db.execute("CREATE TRIGGER fail BEFORE INSERT ON sale BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+    controller.go("pay")
+    controller.quickCash(0)
+    controller.acceptCash()
+    pay = controller.view["pay"]
+    assert pay["unsaved"] and pay["lockReason"] == "Paid in full but not saved. Try saving again."
+    assert not pay["canReverse"]
+    controller.startReverse()
+    assert not controller.view["pay"]["reversing"]
+    db.execute("DROP TRIGGER fail")
+
+
+def test_a_part_paid_sale_goes_back_to_the_pay_screen_from_admin(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.go("pay")
+    controller.quickCash(500)
+    controller.acceptCash()
+    admin(controller)
+    controller.go("sell")
+    assert controller.view["screen"] == "pay" and not controller._elevated

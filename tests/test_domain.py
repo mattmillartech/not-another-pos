@@ -167,3 +167,6 @@ def test_reversing_payments_requires_recorded_payments_and_no_pending_card() -> 
     sale.start_card("Debit", 399)
     with pytest.raises(ValueError, match="pending"):
         sale.reverse_payments()
+    sale.settle_card(True)
+    with pytest.raises(ValueError, match="paid in full"):
+        sale.reverse_payments()

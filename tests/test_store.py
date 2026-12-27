@@ -303,3 +303,42 @@ def test_stock_queries_use_the_covering_index(store: Store) -> None:
     assert "USING COVERING INDEX stock_by_product" in products_plan
     assert "USING COVERING INDEX stock_by_product" in filtered_plan
     assert "USING COVERING INDEX stock_by_product" in stock_plan
+
+
+def test_reversals_are_recorded_once_and_never_changed(tmp_path: Path, store: Store, key: bytes) -> None:
+    sale = Sale(cash_step=5, methods=METHODS)
+    sale.add(BREAD, 2000)
+    sale.pay_vouchers(500)
+    sale.pay_exact("Debit", 300)
+    with pytest.raises(ValueError):
+        store.save_reversal("v1", "c1", "Alex", "", sale)
+    for _ in range(2):
+        store.save_reversal("v1", "c1", "Alex", "Admin", sale)
+    rows = "SELECT request, position, checkout, clerk, method, amount, authorised_by FROM payment_reversal ORDER BY id"
+    expected = [
+        ("v1", 0, "c1", "Alex", "Voucher", 500, "Admin"),
+        ("v1", 1, "c1", "Alex", "Debit", 300, "Admin"),
+    ]
+    backup(store.db, tmp_path / "copy.db", key)
+    copy = connect(tmp_path / "copy.db", key)
+    for db in (store.db, copy):  # a backup keeps the same guard
+        for change in (
+            "UPDATE payment_reversal SET amount = 0",
+            "DELETE FROM payment_reversal",
+            "INSERT OR REPLACE INTO payment_reversal SELECT * FROM payment_reversal",
+        ):
+            with pytest.raises(sqlcipher.DatabaseError, match="never"):
+                db.execute(change)
+        assert db.execute(rows).fetchall() == expected
+    copy.close()
+
+
+def test_a_saved_sale_is_refunded_not_reversed(store: Store) -> None:
+    store.save_sale("c1", "Alex", paid_sale())
+    with pytest.raises(ValueError, match="no payments"):
+        store.save_reversal("v1", "c1", "Alex", "Admin", paid_sale())
+    part = Sale()
+    part.add(SOAP)
+    part.pay_cash(100)
+    with pytest.raises(ValueError, match="refund"):
+        store.save_reversal("v1", "c1", "Alex", "Admin", part)

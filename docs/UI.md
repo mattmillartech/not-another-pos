@@ -23,13 +23,20 @@ For a weighed item open the live reading or manual keypad if no scale is configu
 
 ## Pay
 
-Keep the same columns. On the right show original total, recorded payments and remaining due. Freeze the basket after the first tender. Place a 64 px **Other methods** button beside the cash keypad. It opens two columns of 296×80 buttons for Debit, Credit, Invoice and configured methods with paging and Back to cash. Default to the balance and allow a smaller split amount.
+Keep the same columns. On the right, in place of the cart, a **Payment summary** shows the original total and item count, the recorded payments (the newest four, and a total of any earlier ones), any pending card payment and the remaining due. Below it are **Reverse payment**, once something has been taken, and **Back to the sale**, which is off from the first tender or pending card payment until the payments are reversed. The basket is frozen for the same time, and a line says why. Place a 72 px **Other methods** button beside the cash keypad. It opens a split amount, a 2×2 block of 128×108 buttons for Debit, vouchers, Credit and Invoice, and the keypad beside them, with **Back to cash**. Credit and Invoice are not built yet and are off. Default to the balance and allow a smaller split amount.
 
 - Pay opens on Cash with the quick amounts showing: tap **Exact**, a bill, or type the amount; the change shows at once; **Accept cash** completes. Three taps from the basket including Pay. For splits take noncash first, then use Exact for the rounded cash balance. Keep the change visible on the saved screen until **New sale**. With cash rounding on, the large figure is **Cash due**, with the amount before rounding beneath it. While paying, **Back to the sale** sits where **Pay** was and is drawn as a plain button.
-- Set any split amount before selecting the method. **Debit** or **Credit** saves a pending attempt and then shows the exact amount to key into the separate terminal (the till starts nothing on it) with **Approved**, **Not approved** and **Not sure**. Keep uncertain payments pending until reconciled. Never suggest tapping again to retry an unknown charge.
+- Type any split amount on that panel, then tap the card method. This only selects it: **Cancel** drops it freely. **Start** with the method and amount makes the payment pending and then shows the exact amount to key into the separate terminal (the till starts nothing on it) with **Approved**, **Not approved** and **Not sure**. Keep uncertain payments pending until reconciled. Never suggest tapping again to retry an unknown charge.
 - **Voucher → denomination → count**. Show eligible amount, applied amount, unused value with “No change” when applicable, and the remaining amount large. The button names what it takes: **Accept $x in vouchers**. For invoice show the amount and required reference before **Record invoice**.
 
-Cancel an unstarted entry freely. For funds already taken require documented reversal or reconciliation before changing the basket. At zero due commit once, disable repeat taps and show **Saved** with receipt number. If saving is uncertain show **Check checkout** with its number. On restart resolve pending attempts before selling again. Printer failure offers **Reprint** or **New sale** without repeating payment or opening the drawer again.
+Cancel an unstarted entry freely. For funds already taken require a documented reversal before changing the basket:
+
+- **Reverse payment** opens a panel in the left column listing every recorded payment, five to a page: cash and vouchers to give back, and the amount of each card charge to void on the terminal. Each card charge has its own **I voided it on the terminal** button. **Confirm reversal**, at the bottom of the left column, stays off until all of them are pressed, and then asks for the admin passcode.
+- **Keep payments** takes the exact place of **Reverse payment**, so a double tap cancels.
+- All payments on the sale are reversed together. The record is saved first. If it cannot be saved the payments stay. The till then returns to Sell with the basket unlocked.
+- A sale paid in full that did not save cannot be reversed here. It says **Paid in full but not saved** and offers another try. A saved sale is refunded instead.
+
+At zero due commit once, disable repeat taps and show **Saved** with receipt number. If saving is uncertain show **Check checkout** with its number. On restart resolve pending attempts before selling again. Printer failure offers **Reprint** or **New sale** without repeating payment or opening the drawer again.
 
 ## Admin and returns
 
