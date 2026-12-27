@@ -61,7 +61,7 @@ class Invoicing:
             then: str,
             message: str = "",
             act: Callable[[str], None] | None = None,
-            record: Callable[[str], tuple[Attempt, str]] | None = None,
+            record: Callable[[tuple[Attempt, str]], tuple[Attempt, str]] | None = None,
         ) -> None: ...
 
     def _start_invoicing(self, cash_step: int) -> None:
@@ -154,10 +154,12 @@ class Invoicing:
         if self._elevated and self._screen == "invoices" and (question := self._invoices.question()):
             self._ask_admin("", question, record=self._record_invoice)
 
-    def _record_invoice(self, code: str) -> tuple[Attempt, str]:
+    def _record_invoice(self, verified: tuple[Attempt, str]) -> tuple[Attempt, str]:
         pulses: list[Callable[[], str]] = []
         with self.till.defer_drawer(pulses.append):
-            attempt, problem = self._invoices.confirm(self._clerk or self.till.admins()[0].name, code, self.now())
+            attempt, problem = self._invoices.confirm(
+                self._clerk or self.till.admins()[0].name, "", self.now(), verified=verified
+            )
         if self._invoices.moved_cash:
             self._drawer_activity += 1
         done = self._invoices.done

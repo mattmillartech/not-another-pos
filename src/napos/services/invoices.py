@@ -39,7 +39,16 @@ class InvoiceService:
         return to_take(invoice.owed, way, self.cash_step)
 
     def mark_paid(
-        self, request: str, invoice: Invoice, way: str, note: str, clerk: str, code: str, now: float
+        self,
+        request: str,
+        invoice: Invoice,
+        way: str,
+        note: str,
+        clerk: str,
+        code: str,
+        now: float,
+        *,
+        verified: tuple[Attempt, str] | None = None,
     ) -> tuple[bool, Attempt, str]:
         """Record that `invoice`, as it was shown, is paid in full. Cash opens the drawer once.
 
@@ -55,10 +64,18 @@ class InvoiceService:
             paid = self.to_take(invoice, way)
             return self.book.mark_paid(request, invoice.number, way, invoice.owed, paid, note, clerk, by)
 
-        return self._allowed(write, way == CASH, clerk, code, now)
+        return self._allowed(write, way == CASH, clerk, code, now, verified=verified)
 
     def undo_paid(
-        self, request: str, invoice: Invoice, reason: str, clerk: str, code: str, now: float
+        self,
+        request: str,
+        invoice: Invoice,
+        reason: str,
+        clerk: str,
+        code: str,
+        now: float,
+        *,
+        verified: tuple[Attempt, str] | None = None,
     ) -> tuple[bool, Attempt, str]:
         """Record that a payment was a mistake, so the invoice is owed again."""
         reason = short_note(reason)
@@ -70,14 +87,21 @@ class InvoiceService:
         def write(by: str) -> bool:
             return self.book.undo_paid(request, invoice.number, reason, clerk, by)
 
-        return self._allowed(write, invoice.payment.way == CASH, clerk, code, now)
+        return self._allowed(write, invoice.payment.way == CASH, clerk, code, now, verified=verified)
 
     def _allowed(
-        self, write: Callable[[str], bool], cash: bool, clerk: str, code: str, now: float
+        self,
+        write: Callable[[str], bool],
+        cash: bool,
+        clerk: str,
+        code: str,
+        now: float,
+        *,
+        verified: tuple[Attempt, str] | None = None,
     ) -> tuple[bool, Attempt, str]:
         if clerk not in self.till.people:
             raise ValueError("that is not a clerk on this till")
-        attempt, problem = self.till.try_passcode(self.till.admins(), code, now)
+        attempt, problem = verified if verified is not None else self.till.try_passcode(self.till.admins(), code, now)
         if attempt.person is None:
             return False, attempt, problem
         with writing():
@@ -171,20 +195,26 @@ class InvoiceDesk:
             return f"{money(self.service.to_take(self.one, self.way))} paid by {self.one.customer}"
         return f"{self.one.customer} has not paid" if self.mode == "undo" and self.reason else ""
 
-    def confirm(self, clerk: str, code: str, now: float) -> tuple[Attempt, str]:
+    def confirm(
+        self, clerk: str, code: str, now: float, *, verified: tuple[Attempt, str] | None = None
+    ) -> tuple[Attempt, str]:
         """Record what is on screen, with the passcode typed for it."""
         if not self.one or not self.question():
             raise ValueError("there is nothing to record")
         one, till = self.one, self.service.till
         if self.mode == "pay":
             taken, way = self.service.to_take(one, self.way), self.way
-            made, attempt, problem = self.service.mark_paid(self.request, one, way, self.note, clerk, code, now)
+            made, attempt, problem = self.service.mark_paid(
+                self.request, one, way, self.note, clerk, code, now, verified=verified
+            )
             title = f"Invoice {one.number} is paid"
             todo = f"Put {money(taken)} in the drawer." if way == CASH else f"{money(taken)}, {way.lower()}."
         else:
             assert one.payment
             way = one.payment.way
-            made, attempt, problem = self.service.undo_paid(self.request, one, self.reason, clerk, code, now)
+            made, attempt, problem = self.service.undo_paid(
+                self.request, one, self.reason, clerk, code, now, verified=verified
+            )
             title = f"Invoice {one.number} is owed again"
             todo = "It is back in the list of unpaid invoices."
             if way == CASH:

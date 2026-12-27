@@ -14,7 +14,7 @@ os.environ.setdefault("QT_QUICK_BACKEND", "software")
 from PySide6.QtCore import QPoint, Qt, qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
-from trial import open_past_setup
+from trial import open_past_setup, wait_for_passcode
 
 from napos.services.access import hash_passcode
 from napos.ui import importing
@@ -34,6 +34,7 @@ def enter(controller: Controller, code: str = "1234") -> None:
     for digit in code:
         controller.lockKey(digit)
     controller.lockOk()
+    wait_for_passcode(controller)
 
 
 def sell(controller: Controller, *keys: str, vouchers: int = 0, cheese: str = "") -> None:

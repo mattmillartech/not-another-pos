@@ -154,7 +154,7 @@ class Till:
         """Whether the owner has yet to write down the recovery key and choose the admin passcode."""
         return bool(self.recovery_key)
 
-    def complete_setup(self, code: str, shop: ShopProfile | None = None) -> None:
+    def complete_setup(self, code: str, shop: ShopProfile | None = None, *, hashed: str | None = None) -> None:
         """Save the first admin passcode, optional shop profile, and that the recovery key is written down."""
         if not self.needs_setup:
             raise ValueError("the first setup is finished")
@@ -167,7 +167,7 @@ class Till:
         admins = self.admins()
         if not admins:
             raise ValueError("there is no admin account to configure")
-        admin = replace(admins[0], passcode=hash_passcode(code), failures=0, locked_until=0.0)
+        admin = replace(admins[0], passcode=hashed or hash_passcode(code), failures=0, locked_until=0.0)
         with writing():
             self.store.finish_setup(admin, clean_shop)
         self.people[admin.name] = admin
@@ -261,6 +261,8 @@ class Till:
         current: tuple[Sale, str, int | None] | None = None,
         code: str = "",
         now: float = 0.0,
+        *,
+        verified: tuple[Attempt, str] | None = None,
     ) -> tuple[Resumed | None, Attempt, str]:
         """Take a parked basket back, parking the one on screen (`current`) in the same step.
 
@@ -270,7 +272,7 @@ class Till:
         """
         attempt, problem, by = Attempt(), "", ""
         if self.resume_needs_admin(parked_id, clerk):
-            attempt, problem = self.try_passcode(self.admins(), code, now)
+            attempt, problem = verified if verified is not None else self.try_passcode(self.admins(), code, now)
             if attempt.person is None:
                 return None, attempt, problem
             by = attempt.person.name
@@ -369,7 +371,16 @@ class Till:
         return number
 
     def reverse_payments(
-        self, request: str, checkout: str, clerk: str, sale: Sale, voided: frozenset[int], code: str, now: float
+        self,
+        request: str,
+        checkout: str,
+        clerk: str,
+        sale: Sale,
+        voided: frozenset[int],
+        code: str,
+        now: float,
+        *,
+        verified: tuple[Attempt, str] | None = None,
     ) -> tuple[Attempt, str]:
         """Record the payments as reversed, then take them off the sale.
 
@@ -380,7 +391,7 @@ class Till:
         cards = {i for i, payment in enumerate(sale.payments) if payment.method in CARDS}
         if cards - voided:
             raise ValueError("void each card charge on the terminal first")
-        attempt, problem = self.try_passcode(self.admins(), code, now)
+        attempt, problem = verified if verified is not None else self.try_passcode(self.admins(), code, now)
         if attempt.person:
             cash = any(payment.cash for payment in sale.payments)
             with writing():
@@ -576,9 +587,16 @@ class Till:
         self._opened_refund = request
         return self._pulse()
 
-    def set_drawer_passcode(self, required: bool, code: str, now: float) -> tuple[Attempt, str]:
+    def set_drawer_passcode(
+        self,
+        required: bool,
+        code: str,
+        now: float,
+        *,
+        verified: tuple[Attempt, str] | None = None,
+    ) -> tuple[Attempt, str]:
         """Switch the passcode for drawer events on or off, which itself needs the admin passcode."""
-        attempt, problem = self.try_passcode(self.admins(), code, now)
+        attempt, problem = verified if verified is not None else self.try_passcode(self.admins(), code, now)
         if attempt.person:
             with writing():
                 self.store.put_drawer_passcode(required)
@@ -586,7 +604,16 @@ class Till:
         return attempt, problem
 
     def record_drawer_event(
-        self, request: str, kind: str, cents: int, clerk: str, reason: str, code: str, now: float
+        self,
+        request: str,
+        kind: str,
+        cents: int,
+        clerk: str,
+        reason: str,
+        code: str,
+        now: float,
+        *,
+        verified: tuple[Attempt, str] | None = None,
     ) -> tuple[CashDrawerEvent | None, Attempt, str]:
         """Record a no-sale, cash drop or float top-up, then open the drawer once.
 
@@ -600,7 +627,7 @@ class Till:
             raise ValueError("that is not a clerk on this till")
         attempt, problem, by = Attempt(), "", ""
         if self.drawer_passcode:
-            attempt, problem = self.try_passcode(self.admins(), code, now)
+            attempt, problem = verified if verified is not None else self.try_passcode(self.admins(), code, now)
             if attempt.person is None:
                 return None, attempt, problem
             by = attempt.person.name
@@ -731,6 +758,26 @@ class Till:
         attempt = check(people, code, now)
         try:
             self.keep(people)
+        except SaveFailed as error:
+            return attempt, f"Not saved: {error}"
+        return attempt, ""
+
+    def keep_attempt(self, people: Iterable[Person], attempt: Attempt) -> tuple[Attempt, str]:
+        """Apply and save failure counts from an off-thread `check` on the main thread.
+
+        Also says what went wrong if that count could not be saved.
+        """
+        updated: list[Person] = []
+        for person in people:
+            current = self.people.get(person.name)
+            if current is not None:
+                current.failures = person.failures
+                current.locked_until = person.locked_until
+                updated.append(current)
+        if attempt.person is not None and attempt.person.name in self.people:
+            attempt = Attempt(person=self.people[attempt.person.name], wait=attempt.wait)
+        try:
+            self.keep(updated)
         except SaveFailed as error:
             return attempt, f"Not saved: {error}"
         return attempt, ""

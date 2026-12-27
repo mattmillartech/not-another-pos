@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from trial import open_past_setup
+from trial import open_past_setup, wait_for_passcode
 
 from napos import demo
 from napos.__main__ import till_for
@@ -34,12 +34,14 @@ def _enter_lock(controller: Controller, code: str) -> None:
     for digit in code:
         controller.lockKey(digit)
     controller.lockOk()
+    wait_for_passcode(controller)
 
 
 def _enter_setup(controller: Controller, code: str) -> None:
     for digit in code:
         controller.setupKey(digit)
     controller.setupOk()
+    wait_for_passcode(controller)
 
 
 def _type_name(controller: Controller, text: str) -> None:

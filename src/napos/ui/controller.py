@@ -21,7 +21,7 @@ from ..data.store import MAX_DRAWER_CASH, SavedReceipt
 from ..devices import BarcodeScanner, CashDrawer, DeviceError, Patience, ReceiptPrinter
 from ..devices.hardware import Devices, Hardware
 from ..devices.printer import EscposPrinter
-from ..domain.access import usable
+from ..domain.access import Person, usable
 from ..domain.catalog_csv import ImportMode, PresetName, parse_csv_bytes, validate_import
 from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS
 from ..domain.discount import CODE, PERCENT_POINTS, STAFF, Discount, admin_discount_label
@@ -40,7 +40,7 @@ from ..domain.scale import (
 )
 from ..domain.shop import ShopProfile
 from ..domain.tax import NO_TAX, TaxRate, TaxSettings, tax_on
-from ..services.access import Attempt, hash_passcode
+from ..services.access import Attempt, check, hash_passcode
 from ..services.catalog import filter_products
 from ..services.day_close import DayCloseService, DaySummary, format_z_report
 from ..services.refunds import RefundDesk
@@ -126,7 +126,11 @@ class Lock:
     act: Callable[[str], None] | None = None  # done once it is right, given who allowed it, in place of `then`
     instead: Callable[[], None] | None = None  # done when it is cancelled
     cancel: str = ""  # what the Cancel button says when it does that
-    record: Callable[[str], tuple[Attempt, str]] | None = None  # the till checks the passcode as it does this
+    record: Callable[[tuple[Attempt, str]], tuple[Attempt, str]] | None = (
+        None  # the till checks the passcode as it does this
+    )
+    busy: bool = False  # Argon2id hashing or verification is running off the UI thread
+    token: int = 0  # identifies the active background job so stale callbacks are ignored
 
 
 DRAWER_TITLES = {
@@ -231,6 +235,9 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._setup_message = ""
         self._setup_shop_name = self.till.shop_profile.name
         self._setup_cash_step = self.till.shop_profile.cash_step
+        self._setup_busy = False
+        self._setup_token = 0
+        self._passcode_verifying = False
         self._rate: str | None = None  # tax rate whose percentage is being typed
         self._rate_added = False  # it was added just now, so Cancel takes it away again
         self._clerk = ""
@@ -435,10 +442,20 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         *,
         executor: ThreadPoolExecutor | None = None,
     ) -> None:
-        """Run file I/O, CSV parsing or validation off the Qt UI thread. Never the database."""
+        """Run file I/O, CSV parsing, validation or Argon2id off the Qt UI thread. Never the database."""
         self._bg_seq += 1
         job_id = self._bg_seq
         self._bg_callbacks[job_id] = on_done
+
+        if QCoreApplication.instance() is None:
+            try:
+                result = work()
+                error: Exception | None = None
+            except Exception as exc:  # noqa: BLE001
+                result = None
+                error = exc
+            self._on_bg_done(job_id, result, error)
+            return
 
         def runner() -> None:
             try:
@@ -544,7 +561,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     @Slot()
     def setupToggleConfirm(self) -> None:
-        if not self.till.needs_setup:
+        if not self.till.needs_setup or self._setup_busy:
             return
         self._setup_confirmed = not self._setup_confirmed
         self._setup_message = ""
@@ -552,21 +569,27 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     @Slot(str)
     def setupKey(self, digit: str) -> None:
-        if self.till.needs_setup and digit in "0123456789" and len(digit) == 1 and len(self._setup_entry) < 8:
+        if (
+            self.till.needs_setup
+            and not self._setup_busy
+            and digit in "0123456789"
+            and len(digit) == 1
+            and len(self._setup_entry) < 8
+        ):
             self._setup_entry += digit
             self._setup_message = ""
             self._emit()
 
     @Slot()
     def setupBack(self) -> None:
-        if self.till.needs_setup:
+        if self.till.needs_setup and not self._setup_busy:
             self._setup_entry = self._setup_entry[:-1]
             self._setup_message = ""
             self._emit()
 
     @Slot()
     def setupOk(self) -> None:
-        if not self.till.needs_setup:
+        if not self.till.needs_setup or self._setup_busy:
             return
         if not self._setup_confirmed:
             self._setup_message = "Confirm that you have recorded the recovery key first."
@@ -592,19 +615,36 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             name=self._setup_shop_name,
             cash_step=self._setup_cash_step,
         )
-        try:
-            self.till.complete_setup(code, shop=profile)
-        except (SaveFailed, ValueError) as error:
-            self._setup_first = ""
-            self._setup_message = f"Not saved: {error}"
-            self._emit()
-            return
-        self._setup_confirmed = False
-        self._setup_first = ""
+        self._setup_busy = True
+        self._setup_token += 1
+        token = self._setup_token
         self._setup_message = ""
-        self._apply_cash_step()
-        self._screen = "start"
         self._emit()
+
+        def done(hashed: Any, error: Exception | None) -> None:
+            if token != self._setup_token or not self.till.needs_setup:
+                return
+            self._setup_busy = False
+            if error is not None:
+                self._setup_first = ""
+                self._setup_message = f"Not saved: {error}"
+                self._emit()
+                return
+            try:
+                self.till.complete_setup(code, shop=profile, hashed=hashed)
+            except (SaveFailed, ValueError) as save_error:
+                self._setup_first = ""
+                self._setup_message = f"Not saved: {save_error}"
+                self._emit()
+                return
+            self._setup_confirmed = False
+            self._setup_first = ""
+            self._setup_message = ""
+            self._apply_cash_step()
+            self._screen = "start"
+            self._emit()
+
+        self._run_off_thread(lambda: hash_passcode(code), done)
 
     # ----- passcodes -----
 
@@ -625,14 +665,20 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     @Slot(str)
     def lockKey(self, digit: str) -> None:
-        if self._lock and digit in "0123456789" and len(digit) == 1 and len(self._lock.entry) < 8:
+        if (
+            self._lock
+            and not self._lock.busy
+            and digit in "0123456789"
+            and len(digit) == 1
+            and len(self._lock.entry) < 8
+        ):
             self._lock.entry += digit
             self._lock.message = ""
             self._emit()
 
     @Slot()
     def lockBack(self) -> None:
-        if self._lock:
+        if self._lock and not self._lock.busy:
             self._lock.entry = self._lock.entry[:-1]
             self._emit()
 
@@ -641,6 +687,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         if self._lock is None:
             return
         lock, self._lock = self._lock, None
+        lock.busy = False
+        lock.token += 1
         self._new_code = None
         if lock.instead:
             lock.instead()
@@ -653,7 +701,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     @Slot()
     def lockOk(self) -> None:
         lock = self._lock
-        if lock is None or not lock.entry:
+        if lock is None or lock.busy or self._passcode_verifying or not lock.entry:
             return
         code, lock.entry = lock.entry, ""
         if lock.kind == "set":
@@ -664,27 +712,102 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     def _set_passcode(self, lock: Lock, code: str) -> None:
         if not usable(code):
             lock.message = "Use 4 to 8 digits."
-        elif not lock.first:
+            self._emit()
+            return
+        if not lock.first:
             lock.first = code
-        elif code != lock.first:
+            self._emit()
+            return
+        if code != lock.first:
             lock.first, lock.message = "", "They did not match. Start again."
-        else:
-            person = replace(self.till.people[lock.name], passcode=hash_passcode(code), failures=0, locked_until=0.0)
-            if not self._save(lambda: self.till.keep([person])):
-                lock.first, lock.message = "", "Not saved. Try again."
-            else:
-                self._lock = None
-                if person.admin:
-                    self._demo_hint = False
-                # The till checks these itself.
-                if lock.record or lock.then in ("reverse", "drawer", "drawer_passcode", "resume"):
-                    self._try_passcode(lock, code)
-                else:
-                    self._unlocked(lock, lock.name)
-                return
+            self._emit()
+            return
+        lock.busy = True
+        lock.token += 1
+        token = lock.token
+        lock.message = ""
         self._emit()
 
+        def done(hashed: Any, error: Exception | None) -> None:
+            if self._lock is not lock or lock.token != token:
+                return
+            lock.busy = False
+            if error is not None:
+                lock.first, lock.message = "", f"Not saved: {error}"
+                self._emit()
+                return
+            person = replace(self.till.people[lock.name], passcode=hashed, failures=0, locked_until=0.0)
+            if not self._save(lambda: self.till.keep([person])):
+                lock.first, lock.message = "", "Not saved. Try again."
+                self._emit()
+                return
+            self._lock = None
+            if person.admin:
+                self._demo_hint = False
+            if lock.record or lock.then in ("reverse", "drawer", "drawer_passcode", "resume"):
+                self._finish_verified(lock, (Attempt(person=person), ""))
+            else:
+                self._unlocked(lock, lock.name)
+
+        self._run_off_thread(lambda: hash_passcode(code), done)
+
     def _try_passcode(self, lock: Lock, code: str) -> None:
+        def candidates() -> list[Person]:
+            if lock.kind != "clerk":
+                return self.till.admins()
+            person = self.till.people.get(lock.name)
+            return [person] if person is not None and person.active else []
+
+        snapshot = [replace(person) for person in candidates()]
+        if not snapshot:
+            self._lock = None
+            self._emit("No active account can authorize this action.")
+            return
+        copies = [replace(person) for person in snapshot]
+        now = self.now()
+        self._passcode_verifying = True
+        lock.busy = True
+        lock.token += 1
+        token = lock.token
+        lock.message = ""
+        self._emit()
+
+        def work() -> tuple[Attempt, list[Person]]:
+            return check(copies, code, now), copies
+
+        def done(outcome: Any, error: Exception | None) -> None:
+            self._passcode_verifying = False
+            current = self._lock is lock and lock.token == token
+            if current:
+                lock.busy = False
+            if error is not None or candidates() != snapshot:
+                if current:
+                    lock.message = f"Not saved: {error}" if error else "Passcode settings changed. Try again."
+                    self._emit()
+                return
+            attempt, updated = outcome
+            if not current:
+                if attempt.person is None:
+                    _, warning = self.till.keep_attempt(updated, attempt)
+                    if warning:
+                        self._emit(warning)
+                return
+            verified = self.till.keep_attempt(updated, attempt)
+            self._finish_verified(lock, verified)
+
+        self._run_off_thread(work, done)
+
+    def _finish_verified(self, lock: Lock, verified: tuple[Attempt, str]) -> None:
+        result, unsaved = verified
+        person = result.person
+        if person is None:
+            if result.wait:
+                lock.message = f"Too many wrong tries. Wait {result.wait} seconds."
+            else:
+                lock.message = "Wrong passcode."
+            lock.message = f"{lock.message} {unsaved}".strip()
+            self._emit()
+            return
         if lock.then == "reverse":
             taken = list(self.sale.payments)
             pulses: list[Callable[[], str]] = []
@@ -696,8 +819,9 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
                         self._seller,
                         self.sale,
                         frozenset(self._voided),
-                        code,
+                        "",
                         self.now(),
+                        verified=verified,
                     )
             except (SaveFailed, ValueError) as error:  # the payments stay on the sale
                 self._lock = None
@@ -720,63 +844,43 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
                 return
         elif lock.then == "resume":
             try:
-                result, unsaved = self._resume(self._resuming, code)
+                _, unsaved = self._resume(self._resuming, "", verified=verified)
             except (SaveFailed, ValueError) as error:
                 self._lock = None
                 self._emit(f"Not resumed: {error}")
                 return
-            if result.person:
-                self._lock = None
-                self._emit(unsaved)
-                return
-        elif lock.then in ("drawer", "drawer_passcode"):
+            self._lock = None
+            self._emit(unsaved)
+            return
+        if lock.then in ("drawer", "drawer_passcode"):
             try:
                 if lock.then == "drawer":
-                    result, unsaved = self._record_drawer(code)
+                    _, unsaved = self._record_drawer("", verified=verified)
                 else:
-                    result, unsaved = self.till.set_drawer_passcode(not self.till.drawer_passcode, code, self.now())
+                    _, unsaved = self.till.set_drawer_passcode(
+                        not self.till.drawer_passcode, "", self.now(), verified=verified
+                    )
             except (SaveFailed, ValueError) as error:
                 self._lock = None
                 if self._drawer_action:
                     self._drawer_action.message = f"Not recorded: {error}"
                 self._emit(f"Not saved: {error}")
                 return
-            if result.person:
-                self._lock = None
-                self._emit(unsaved)
-                return
-        elif lock.record:
+            self._lock = None
+            self._emit(unsaved)
+            return
+        if lock.record:
             try:
-                result, unsaved = lock.record(code)
+                _, unsaved = lock.record(verified)
             except (SaveFailed, ValueError) as error:
                 self._lock = None
                 self._emit(f"Not saved: {error}")
                 return
-            if result.person:
-                self._lock = None
-                self._emit(unsaved)
-                return
-        else:
-            if lock.kind == "admin":
-                people = self.till.admins()
-            else:
-                person = self.till.people.get(lock.name)
-                if person is None or not person.active:
-                    self._lock = None
-                    self._emit("That cashier is deactivated.")
-                    return
-                people = [person]
-            result, unsaved = self.till.try_passcode(people, code, self.now())
-        if result.person:
             self._lock = None
-            self._unlocked(lock, result.person.name, unsaved)
+            self._emit(unsaved)
             return
-        if result.wait:
-            lock.message = f"Too many wrong tries. Wait {result.wait} seconds."
-        else:
-            lock.message = "Wrong passcode."
-        lock.message = f"{lock.message} {unsaved}".strip()
-        self._emit()
+        self._lock = None
+        self._unlocked(lock, person.name, unsaved)
 
     def _unlocked(self, lock: Lock, by: str, message: str = "") -> None:
         """Do what the passcode was asked for."""
@@ -2433,7 +2537,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         then: str,
         message: str = "",
         act: Callable[[str], None] | None = None,
-        record: Callable[[str], tuple[Attempt, str]] | None = None,
+        record: Callable[[tuple[Attempt, str]], tuple[Attempt, str]] | None = None,
     ) -> None:
         """Ask for the admin passcode, or on first set-up have one chosen."""
         admins = self.till.admins()
@@ -3001,9 +3105,11 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             message = f"Not resumed: {error}"
         self._emit(message)
 
-    def _resume(self, parked_id: int, code: str) -> tuple[Attempt, str]:
+    def _resume(self, parked_id: int, code: str, *, verified: tuple[Attempt, str] | None = None) -> tuple[Attempt, str]:
         current = (self.sale, self._checkout, self._active) if self.sale.lines else None
-        resumed, attempt, problem = self.till.resume(parked_id, self._clerk, current, code, self.now())
+        resumed, attempt, problem = self.till.resume(
+            parked_id, self._clerk, current, code, self.now(), verified=verified
+        )
         if resumed is None:
             return attempt, problem
         cart = resumed.cart
@@ -4763,7 +4869,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             self._drawer_action.message = f"Not recorded: {error}"
         self._emit()
 
-    def _record_drawer(self, code: str) -> tuple[Attempt, str]:
+    def _record_drawer(self, code: str, *, verified: tuple[Attempt, str] | None = None) -> tuple[Attempt, str]:
         """Have the till record what the panel shows, with the passcode typed for it."""
         action = self._drawer_action
         if action is None or action.done:
@@ -4773,7 +4879,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         pulses: list[Callable[[], str]] = []
         with self.till.defer_drawer(pulses.append):
             event, attempt, problem = self.till.record_drawer_event(
-                action.request, action.kind, cents, clerk, action.reason, code, self.now()
+                action.request, action.kind, cents, clerk, action.reason, code, self.now(), verified=verified
             )
         if event is None:
             return attempt, problem

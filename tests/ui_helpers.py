@@ -2,6 +2,8 @@
 
 from typing import Any, cast
 
+from trial import wait_for_passcode
+
 from napos.ui.controller import Controller
 
 
@@ -10,6 +12,7 @@ def enter(controller: Controller, code: str = "1234") -> None:
     for digit in code:
         controller.lockKey(digit)
     controller.lockOk()
+    wait_for_passcode(controller)
 
 
 def admin(controller: Controller, screen: str = "admin") -> None:

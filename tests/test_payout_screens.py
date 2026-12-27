@@ -13,7 +13,7 @@ os.environ.setdefault("QT_QUICK_BACKEND", "software")
 from PySide6.QtCore import QPoint, Qt, qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
-from trial import open_past_setup
+from trial import open_past_setup, wait_for_passcode
 
 from napos.devices import CashDrawerSimulator
 from napos.ui.controller import Controller, demo_till
@@ -26,6 +26,7 @@ def enter(controller: Controller, code: str = "1234") -> None:
     for digit in code:
         controller.lockKey(digit)
     controller.lockOk()
+    wait_for_passcode(controller)
 
 
 def write(controller: Controller, text: str) -> None:
@@ -114,6 +115,7 @@ def test_hours_are_paid_by_touch_and_only_once(app) -> None:
     assert controller.view["lock"]["message"] == "Pay $129.40 to Sam" and rows(controller) == []
     passcode_by_touch(tap)
     tap(624, 492)  # OK twice
+    wait_for_passcode(controller)
     tap(220, 724)
     controller.payoutConfirm()
     assert rows(controller) == [("Sam", 12940, "cash", None)] and drawer.pulses == 1
@@ -187,6 +189,7 @@ def test_a_payout_is_reversed_from_the_history(screen) -> None:
     tap(220, 724)  # Reverse
     assert controller.view["lock"]["message"] == "Reverse $33.35 paid to Kit"
     passcode_by_touch(tap)
+    wait_for_passcode(controller)
     assert rows(controller) == [("Kit", 3335, "cash", None), ("Kit", -3335, "cash", 1)]
     assert "back in the drawer" in payouts(controller)["done"]["do"]
     tap(512, 676)

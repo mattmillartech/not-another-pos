@@ -14,6 +14,7 @@ os.environ.setdefault("QT_QUICK_BACKEND", "software")
 from PySide6.QtCore import QPoint, Qt, qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
+from trial import wait_for_passcode
 
 from napos import demo
 from napos.devices import CashDrawerSimulator, ReceiptPrinterSimulator
@@ -65,6 +66,7 @@ class Shop:
         for digit in code:
             self.app.lockKey(digit)
         self.app.lockOk()
+        wait_for_passcode(self.app)
 
     def admin(self, screen: str) -> dict:
         self.app.go(screen)

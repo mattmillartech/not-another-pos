@@ -5,6 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from trial import wait_for_passcode
 
 from napos import demo
 from napos.data.database import connect
@@ -19,6 +20,7 @@ def enter(controller: Controller, code: str = "1234") -> None:
     for digit in code:
         controller.lockKey(digit)
     controller.lockOk()
+    wait_for_passcode(controller)
 
 
 def price_by_admin(controller: Controller, key: str = "bread") -> None:
