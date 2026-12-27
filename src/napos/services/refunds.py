@@ -7,9 +7,10 @@ from typing import Any
 from uuid import uuid4
 
 from ..data.store import Handover, PastSale, Quote
+from ..domain.invoices import WAYS
 from ..domain.money import ONE, money, parse_decimal, quantity_text
 from ..domain.receipt import format_weight_breakdown
-from ..domain.refunds import CARDS, INVOICE
+from ..domain.refunds import CARDS, CASH, INVOICE
 from .till import SaveFailed, Till
 
 SALES = 8  # past sales on one page
@@ -21,10 +22,9 @@ REASONS = ("Changed their mind", "Damaged or spoiled", "Rang up wrong", "Somethi
 class RefundDesk:
     """One visit to the Sales / Refund screen. Nothing is written until `confirm`."""
 
-    def __init__(self, till: Till, cash_step: int, names: dict[str, tuple[str, int]]) -> None:
+    def __init__(self, till: Till, cash_step: int) -> None:
         self.till = till
         self.cash_step = cash_step
-        self.names = names  # method key -> (name shown, value of one voucher)
         self.page = 0
         self.number: int | None = None
         self.past: PastSale | None = None
@@ -183,9 +183,6 @@ class RefundDesk:
             return None, problem
         return quotes[min(self.choice, len(quotes) - 1)], ""
 
-    def _name(self, method: str) -> str:
-        return self.names.get(method, (method, 0))[0]
-
     def _gives(self, handover: Handover, quote: Quote | None) -> list[dict[str, str]]:
         gives = []
         if handover.cash:
@@ -195,12 +192,17 @@ class RefundDesk:
                 label = "Take off the invoice"
             elif back.method in CARDS:
                 label = f"Back on {back.method} (it paid {money(back.originally)})"
+            elif back.method in WAYS:  # an invoice was paid with it
+                label = "Back another way" if back.method == WAYS[-1] else f"Back by {back.method.lower()}"
             else:
-                label = f"Back on {self._name(back.method)}"
+                label = f"Back on {self.till.method_name(back.method)}"
             gives.append({"label": label, "amount": money(back.amount)})
         if handover.vouchers:
             key = next((p.key for p in quote.choice.methods if p.vouchers), "") if quote else ""
-            name, value = self.names.get(key, ("voucher", 0))
+            name = self.till.method_name(key) if key else "voucher"
+            # What one was worth when the sale was made, whatever it is worth now.
+            tenders = self.past.tenders if self.past else []
+            value = next((t.method.denomination for t in tenders if t.method.key == key), 0)
             amount = money(handover.vouchers * value) if value else ""
             gives.append({"label": f"{handover.vouchers} \u00d7 {name}", "amount": amount})
         return gives
@@ -279,7 +281,7 @@ class RefundDesk:
         by_method: dict[str, int] = {}
         for tender in self.past.tenders:
             by_method[tender.method.key] = by_method.get(tender.method.key, 0) + tender.applied
-        paid = ", ".join(f"{self._name(method)} {money(applied)}" for method, applied in by_method.items())
+        paid = ", ".join(f"{self.till.method_name(method)} {money(applied)}" for method, applied in by_method.items())
         typing = {}
         if self.typing is not None:
             left = self._amount(self.typing, self._left(self.typing))
@@ -304,8 +306,12 @@ class RefundDesk:
             "forfeited": money(quote.handover.forfeited) if quote and quote.handover.forfeited else "",
             "choices": self._choices(quotes),
             "choice": min(self.choice, max(len(quotes) - 1, 0)),
-            "cardPaid": any(t.method.key in CARDS for t in self.past.tenders),
+            "cardPaid": any(t.method.key in CARDS for t in self.past.tenders)
+            or self.past.invoice_way not in ("", CASH),
             "cashInstead": self.cash_instead,
+            "cashInsteadText": ("Invoice" if self.past.invoice_way else "Card")
+            + " money as cash: "
+            + ("yes" if self.cash_instead else "no"),
             "keep": money(total - sum(amounts)),
             "reasons": list(REASONS),
             "reason": self.reason,

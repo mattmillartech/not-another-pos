@@ -20,7 +20,7 @@ from napos.data.keys import create_key, read_key, recovery_text
 from napos.data.lock import TillInUse
 from napos.domain.sale import Sale
 from napos.services.access import hash_passcode
-from napos.services.till import SaveFailed, _writing, open_trial
+from napos.services.till import SaveFailed, open_trial, writing
 from napos.ui.controller import Controller
 
 
@@ -143,7 +143,7 @@ def test_change_owed_stays_on_screen_when_a_cash_sale_cannot_be_saved(tmp_path: 
 def test_an_interrupted_first_start_is_finished_on_the_next(tmp_path: Path) -> None:
     broken = [*demo.PRODUCTS, replace(demo.PRODUCTS[0], key="bad", tax="no-such-rate")]
     with pytest.raises(ValueError):
-        open_trial(tmp_path, broken, demo.TAX, demo.METHODS, demo.people())
+        open_trial(tmp_path, broken, demo.TAX, demo.people())
     till, shown = open_past_setup(tmp_path)
     assert shown == [recovery_text(read_key(tmp_path / "till.key"))]
     assert len(till.products) == len(demo.PRODUCTS) and till.products["bread"].stock == 8000
@@ -746,7 +746,7 @@ import sys, time
 from pathlib import Path
 from napos import demo
 from napos.services.till import open_trial
-till = open_trial(Path(sys.argv[1]), demo.PRODUCTS, demo.TAX, demo.METHODS, demo.people())
+till = open_trial(Path(sys.argv[1]), demo.PRODUCTS, demo.TAX, demo.people())
 print("open", flush=True)
 time.sleep(60)
 """
@@ -780,7 +780,7 @@ def test_a_second_copy_says_so_instead_of_starting(tmp_path: Path, monkeypatch: 
 def test_a_start_that_fails_lets_go_of_the_folder(tmp_path: Path) -> None:
     broken = [replace(demo.PRODUCTS[0], tax="no-such-rate")]
     with pytest.raises(ValueError):
-        open_trial(tmp_path, broken, demo.TAX, demo.METHODS, demo.people())
+        open_trial(tmp_path, broken, demo.TAX, demo.people())
     open_past_setup(tmp_path)[0].close()
 
 
@@ -795,12 +795,12 @@ def test_an_upgraded_till_without_an_admin_passcode_goes_through_setup(
         db.execute("INSERT INTO person (name, admin) VALUES ('Admin', 1), ('Alex', 0)")
         db.execute("INSERT INTO product (key, name, price, category) VALUES ('tea', 'Tea', 250, 'Drinks')")
         db.close()
-    till = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.METHODS, demo.people())
+    till = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.people())
     assert till.needs_setup and till.recovery_key
     assert Controller(till).view["screen"] == "setup"
     till.complete_setup("4821")
     till.close()
-    again = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.METHODS, demo.people())
+    again = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.people())
     assert not again.needs_setup and again.admins()[0].passcode
     again.close()
 
@@ -834,9 +834,9 @@ def test_an_upgraded_till_without_an_admin_passcode_goes_through_setup(
             "not a database",
         ),
         (
-            ValueError("unexpected constraint"),
+            sqlcipher.IntegrityError("UNIQUE constraint failed: product.barcode"),
             "Could not save to the till database. Try again.",
-            "unexpected constraint",
+            "UNIQUE constraint failed",
         ),
     ],
 )
@@ -846,9 +846,22 @@ def test_writing_translates_errors_and_logs_technical_details(
     with (
         caplog.at_level(logging.ERROR, logger="napos.services.till"),
         pytest.raises(SaveFailed) as caught,
-        _writing(),
+        writing(),
     ):
         raise exc
     assert str(caught.value) == expected
     assert raw not in str(caught.value)
     assert any(raw in (r.exc_text or "") or raw in str(r.exc_info) for r in caplog.records)
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        ValueError("something was saved since the count; count again"),
+        sqlcipher.IntegrityError("only stock received and not paid for yet can go with a payout"),
+    ],
+)
+def test_writing_preserves_plain_domain_messages(exc: Exception) -> None:
+    with pytest.raises(SaveFailed) as caught, writing():
+        raise exc
+    assert str(caught.value) == str(exc)

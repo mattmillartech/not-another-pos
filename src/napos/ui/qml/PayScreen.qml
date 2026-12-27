@@ -58,7 +58,7 @@ Item {
             Label { y: 360; font.pixelSize: 36; text: p.received }
             Label { x: 240; y: 336; text: p.part ? "Part payment" : "Change" }
             Label { x: 240; y: 360; font.pixelSize: 36; font.bold: true; text: p.part ? p.received : p.change }
-            Btn { y: 440; width: 224; height: 72; size: 22; text: "Other methods"; onTapped: app.payMode("others") }
+            Btn { y: 440; width: 224; height: 72; size: 20; text: "Other payment methods"; onTapped: app.payMode("others") }
             Btn { x: 240; y: 440; width: 328; height: 72; primary: true; size: 24; text: p.nothingDue ? "Finish: nothing to pay" : "Accept cash"; enabled: p.canAccept; onTapped: app.acceptCash() }
         }
 
@@ -102,27 +102,28 @@ Item {
                     height: 108
                     size: 20
                     selected: p.stagedCard === text
-                    enabled: p.canStageCard && p.cards[0].ready
-                    text: p.cards[0].name
+                    enabled: p.canStageCard
+                    text: p.cards[0]
                     onTapped: app.stageCard(text)
                 }
                 Btn {
                     width: 128
                     height: 108
                     size: 18
-                    text: p.voucherName
-                    onTapped: app.payMode("voucher")
+                    enabled: p.canStageCard && p.others.length > 0
+                    text: p.othersText
+                    onTapped: app.payOther("")
                 }
                 Btn {
                     width: 128
                     height: 108
                     size: 20
                     selected: p.stagedCard === text
-                    enabled: p.canStageCard && p.cards[1].ready
-                    text: p.cards[1].name
+                    enabled: p.canStageCard
+                    text: p.cards[1]
                     onTapped: app.stageCard(text)
                 }
-                Btn { width: 128; height: 108; size: 20; text: "Invoice"; enabled: false }
+                Btn { width: 128; height: 108; size: 20; text: "Invoice"; enabled: p.canStageCard && !p.hasInvoice; onTapped: app.payInvoice() }
             }
 
             Keypad { x: 272 }
@@ -178,28 +179,10 @@ Item {
             }
         }
 
-        Item {
-            objectName: "payVoucherView"
+        PayMethods {
+            objectName: "payMethodsView"
             y: 184
-            visible: !p.unsaved && p.mode === "voucher"
-            Label { font.pixelSize: 24; font.bold: true; text: p.voucherName + ", " + p.voucherValue + " each" }
-            Row {
-                y: 44
-                spacing: 8
-                Btn { width: 88; height: 72; size: 28; text: "\u2212"; onTapped: app.voucherStep(-1) }
-                Btn { width: 120; height: 72; size: 28; text: p.voucherCount }
-                Btn { width: 88; height: 72; size: 28; text: "+"; onTapped: app.voucherStep(1) }
-            }
-            Column {
-                y: 140
-                spacing: 8
-                Label { text: "Goods these may pay for: " + p.voucherEligible }
-                Label { text: "Pays: " + p.voucherApplied }
-                Label { text: "Given up, no change: " + p.voucherUnused }
-                Label { font.bold: true; font.pixelSize: 32; text: p.voucherRemaining + " remaining" }
-            }
-            Btn { y: 300; width: 200; height: 72; text: "Back"; onTapped: app.payMode("others") }
-            Btn { x: 208; y: 300; width: 280; height: 72; primary: true; size: 22; text: "Accept " + p.voucherApplied + " in vouchers"; enabled: p.canVoucher; onTapped: app.acceptVouchers() }
+            visible: !p.unsaved
         }
     }
 
