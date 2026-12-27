@@ -8,7 +8,6 @@ arch=('x86_64')
 url="https://github.com/mattmillartech/not-another-pos"
 license=('GPL-3.0-or-later')
 depends=(
-  'python>=3.12'
   'libglvnd'
   'libxkbcommon'
   'libxkbcommon-x11'
@@ -23,7 +22,7 @@ depends=(
   'xcb-util-renderutil'
   'xcb-util-wm'
 )
-makedepends=('python-build' 'python-installer' 'python-hatchling' 'python-pip')
+makedepends=('python>=3.12' 'python-build' 'python-installer' 'python-hatchling' 'python-pip')
 source=("${pkgname}-${pkgver}.tar.gz")
 sha256sums=('SKIP')
 
@@ -33,6 +32,10 @@ build() {
 }
 
 package() {
+  local python_major python_minor
+  read -r python_major python_minor < <(python -c 'import sys; print(*sys.version_info[:2])')
+  depends+=("python>=${python_major}.${python_minor}" "python<${python_major}.$((python_minor + 1))")
+
   cd "${srcdir}/${pkgname}-${pkgver}"
   python -m installer --destdir="${pkgdir}" dist/*.whl
   sh packaging/linux/install-runtime.sh /usr/bin/python3 "${pkgdir}" packaging/wheelhouse

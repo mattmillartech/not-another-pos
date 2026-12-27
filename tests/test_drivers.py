@@ -13,7 +13,7 @@ import pytest
 import serial
 
 from napos import demo
-from napos.devices import DeviceError, escpos, transport
+from napos.devices import DeviceError, escpos, serial_scale, transport
 from napos.devices.drawer import PrinterDrawer
 from napos.devices.hardware import Hardware
 from napos.devices.printer import EscposPrinter
@@ -321,7 +321,9 @@ def test_device_file_open_errors_are_classified(
 def test_serial_scale_open_errors_are_classified(
     make_error: object,
     expected_terms: tuple[str, ...],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(serial_scale, "platform", "linux")
     def refused(name: str, baud: int) -> Port:
         raise make_error()  # type: ignore[operator]
 
@@ -334,7 +336,24 @@ def test_serial_scale_open_errors_are_classified(
         scale.close()
 
 
-def test_serial_scale_classifies_chained_permission_cause_and_read_unplug() -> None:
+def test_serial_scale_windows_access_denied_mentions_other_programs(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(serial_scale, "platform", "win32")
+
+    def refused(name: str, baud: int) -> Port:
+        raise serial.SerialException("could not open port 'COM3': PermissionError(13, 'Access is denied.', None, 5)")
+
+    scale = SerialScale("COM3", 9600, opener=refused)
+    try:
+        until(lambda: "Close any other program" in scale.status().message)
+        assert "COM3" in scale.status().message
+        assert not scale.status().connected
+    finally:
+        scale.close()
+
+
+def test_serial_scale_classifies_chained_permission_cause_and_read_unplug(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(serial_scale, "platform", "linux")
+
     def chained_permission(name: str, baud: int) -> Port:
         try:
             raise PermissionError(errno.EACCES, "denied")

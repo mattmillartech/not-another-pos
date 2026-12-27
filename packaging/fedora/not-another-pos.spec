@@ -8,13 +8,15 @@ License:        GPL-3.0-or-later
 URL:            https://github.com/mattmillartech/not-another-pos
 Source0:        %{name}-%{version}.tar.gz
 
-BuildArch:      noarch
 BuildRequires:  python3-devel >= 3.12
-BuildRequires:  pyproject-rpm-macros
 BuildRequires:  python3-hatchling
+BuildRequires:  python3-pip
 BuildRequires:  systemd-rpm-macros
 
-Requires:       python3 >= 3.12
+# The locked wheels live on the launcher's private Python path.
+%global __provides_exclude_from ^/usr/lib/napos-runtime/.*
+%global __requires_exclude_from ^/usr/lib/napos-runtime/.*
+Requires:       python(abi) = %{python3_version}
 Requires:       libglvnd-egl
 Requires:       libglvnd-glx
 Requires:       libxkbcommon
@@ -38,20 +40,19 @@ startup.
 %prep
 %autosetup -n %{name}-%{version}
 
-%generate_buildrequires
-%pyproject_buildrequires
-
 %build
-%pyproject_wheel
+%{__python3} -m pip wheel --no-index --no-deps --no-build-isolation --wheel-dir dist .
 
 %install
-%pyproject_install
-%pyproject_save_files napos
+sh packaging/linux/install-runtime.sh %{__python3} %{buildroot} packaging/wheelhouse
+%{__python3} -m pip install --no-index --no-deps --target %{buildroot}/usr/lib/napos-runtime dist/*.whl
 install -Dm644 packaging/linux/napos-kiosk.service %{buildroot}%{_userunitdir}/napos-kiosk.service
 
-%files -f %{pyproject_files}
+%files
 %license LICENSE
 %doc README.md
+%dir /usr/lib/napos-runtime
+/usr/lib/napos-runtime/*
 %{_bindir}/napos
 %{_bindir}/napos-gui
 %{_userunitdir}/napos-kiosk.service

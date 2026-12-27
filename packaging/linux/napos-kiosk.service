@@ -1,6 +1,5 @@
 [Unit]
 Description=Not Another POS (fullscreen kiosk)
-After=graphical-session.target
 PartOf=graphical-session.target
 
 [Service]

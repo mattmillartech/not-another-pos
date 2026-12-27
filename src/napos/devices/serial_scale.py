@@ -14,6 +14,7 @@ from collections.abc import Callable
 from decimal import Decimal, InvalidOperation
 from functools import reduce
 from operator import xor
+from sys import platform
 from time import time
 from typing import Protocol
 
@@ -91,6 +92,8 @@ def _port_fault(port: str, error: BaseException) -> str:
         or code == errno.EACCES
         or ": PermissionError(" in detail
     ):
+        if platform == "win32":
+            return f"Access denied on {port}. Close any other program using the port and try again."
         return f"Permission denied on {port}. Check access or join the dialout or uucp group."
     if (
         isinstance(error, FileNotFoundError)
