@@ -22,6 +22,7 @@ Rectangle {
                 case "pay": return "PayScreen.qml"
                 case "saved": return "SavedScreen.qml"
                 case "admin": return "AdminScreen.qml"
+                case "agent": return "AgentScreen.qml"
                 case "import": return "ImportScreen.qml"
                 case "refund": return "RefundScreen.qml"
                 case "close": return "CloseScreen.qml"
