@@ -30,6 +30,10 @@ Rectangle {
         }
         Loader {
             anchors.fill: parent
+            source: app.drawerView.kind ? "DrawerScreen.qml" : ""
+        }
+        Loader {
+            anchors.fill: parent
             source: app.lockView.title ? "LockScreen.qml" : app.namingView.title ? "NameScreen.qml" : ""
         }
     }

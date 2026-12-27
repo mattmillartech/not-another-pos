@@ -1,18 +1,34 @@
 import os
 import sqlite3
 import stat
+from collections.abc import Callable
 from dataclasses import replace
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
+from threading import Thread
 
 import pytest
 from sqlcipher3 import dbapi2 as sqlcipher
 
 from napos.data.database import MIGRATIONS, WrongKey, backup, connect
 from napos.data.keys import create_key, key_from_recovery, read_key, recovery_text
-from napos.data.store import Back, Handover, Quote, RefundChanged, Store
+from napos.data.store import (
+    MAX_DRAWER_CASH,
+    Back,
+    CashDrawerEvent,
+    DrawerDay,
+    Handover,
+    Quote,
+    RefundChanged,
+    Store,
+)
+from napos.domain.access import Person
+from napos.domain.discount import Discount
 from napos.domain.refunds import Choice, Method
 from napos.domain.sale import Product, Sale
 from napos.domain.tax import TaxRate, TaxSettings
+from napos.services.access import hash_passcode
+from napos.services.till import SaveFailed, Till
 
 VOUCHER = Method("Voucher", denomination=500, restricted=True, same_form=True)
 METHODS = {VOUCHER.key: VOUCHER}
@@ -303,3 +319,324 @@ def test_stock_queries_use_the_covering_index(store: Store) -> None:
     assert "USING COVERING INDEX stock_by_product" in products_plan
     assert "USING COVERING INDEX stock_by_product" in filtered_plan
     assert "USING COVERING INDEX stock_by_product" in stock_plan
+
+
+def test_reversals_are_recorded_once_and_never_changed(tmp_path: Path, store: Store, key: bytes) -> None:
+    sale = Sale(cash_step=5, methods=METHODS)
+    sale.add(BREAD, 2000)
+    sale.pay_vouchers(500)
+    sale.pay_exact("Debit", 300)
+    with pytest.raises(ValueError):
+        store.save_reversal("v1", "c1", "Alex", "", sale)
+    for _ in range(2):
+        store.save_reversal("v1", "c1", "Alex", "Admin", sale)
+    rows = "SELECT request, position, checkout, clerk, method, amount, authorised_by FROM payment_reversal ORDER BY id"
+    expected = [
+        ("v1", 0, "c1", "Alex", "Voucher", 500, "Admin"),
+        ("v1", 1, "c1", "Alex", "Debit", 300, "Admin"),
+    ]
+    backup(store.db, tmp_path / "copy.db", key)
+    copy = connect(tmp_path / "copy.db", key)
+    for db in (store.db, copy):  # a backup keeps the same guard
+        for change in (
+            "UPDATE payment_reversal SET amount = 0",
+            "DELETE FROM payment_reversal",
+            "INSERT OR REPLACE INTO payment_reversal SELECT * FROM payment_reversal",
+        ):
+            with pytest.raises(sqlcipher.DatabaseError, match="never"):
+                db.execute(change)
+        assert db.execute(rows).fetchall() == expected
+    copy.close()
+
+
+def test_a_saved_sale_is_refunded_not_reversed(store: Store) -> None:
+    store.save_sale("c1", "Alex", paid_sale())
+    with pytest.raises(ValueError, match="no payments"):
+        store.save_reversal("v1", "c1", "Alex", "Admin", paid_sale())
+    part = Sale()
+    part.add(SOAP)
+    part.pay_cash(100)
+    with pytest.raises(ValueError, match="refund"):
+        store.save_reversal("v1", "c1", "Alex", "Admin", part)
+
+
+def test_line_discounts_snapshot_in_sqlcipher_and_reverse_discounted_net_and_tax(store: Store) -> None:
+    settings = TaxSettings(True, False, (TaxRate("standard", "Standard", 1000),), "standard")
+    store.put_tax_settings(settings)
+    sale = Sale(tax=settings, methods=METHODS)
+    sale.add(BREAD, 2000)  # 13.00 shelf, voucher_ok=True
+    sale.add(SOAP)  # 5.99 shelf
+    sale.set_line_discount(0, "override", 500, "Admin")  # 10.00 subtotal + 1.00 tax = 11.00 gross
+    sale.set_line_discount(1, "amount", 99, "Code 777")  # 5.00 subtotal + 0.50 tax = 5.50 gross
+    sale.pay_vouchers(500)
+    sale.pay_exact("Debit", sale.due)
+    number = store.save_sale("ld1", "Alex", sale)
+
+    # Catalogue prices are untouched
+    assert {p.key: p.price for p in store.products()} == {"bread": 650, "soap": 599}
+
+    rows = store.db.execute(
+        "SELECT price, net, tax, discount_kind, discount_value, discount_cents, discount_label FROM sale_line"
+        " WHERE sale_id = ? ORDER BY position",
+        (number,),
+    ).fetchall()
+    assert rows == [
+        (650, 1100, 100, "override", 500, 300, "Admin"),
+        (599, 550, 50, "amount", 99, 99, "Code 777"),
+    ]
+
+    # Partial then full return reverses exact discounted net and tax
+    first = refund(store, "ldr1", number, [1000, 0])
+    assert (first.vouchers, first.other) == (0, (Back("Debit", 550, 1, 1150),))
+    second = refund(store, "ldr2", number, [1000, 1000])
+    assert (second.vouchers, second.other) == (1, (Back("Debit", 600, 1, 1150),))
+    assert store.db.execute("SELECT sum(amount), sum(tax) FROM refund_line").fetchone() == (1650, 150)
+
+
+def event(store: Store, request: str, kind: str, cents: int, reason: str = "Safe drop", by: str = "") -> CashDrawerEvent:
+    return store.save_drawer_event(request, kind, cents, "Alex", reason, by)[0]
+
+
+def test_drawer_events_validate_amounts_and_reasons(store: Store) -> None:
+    opened = event(store, "a", "no_sale", 0, "  Make   change  ", "Admin")
+    assert (opened.kind, opened.amount, opened.clerk, opened.reason, opened.authorised_by) == (
+        "no_sale", 0, "Alex", "Make change", "Admin"
+    )  # fmt: skip
+    assert event(store, "b", "float_top_up", 5000).amount == 5000
+    assert event(store, "c", "cash_drop", MAX_DRAWER_CASH).amount == -MAX_DRAWER_CASH
+    day = store.drawer_day(store.day_start())
+    assert (day.top_ups, day.drops, day.events) == (5000, MAX_DRAWER_CASH, 3)
+
+    for kind, cents, reason, problem in (
+        ("no_sale", 0, "   ", "reason"),
+        ("no_sale", 100, "Mistake", "moves no money"),
+        ("cash_drop", 0, "x", "positive"),
+        ("float_top_up", -500, "x", "positive"),
+        ("cash_drop", MAX_DRAWER_CASH + 1, "x", "more than"),
+        ("cash_drop", 10**30, "x", "more than"),
+        ("cash_drop", 12.5, "x", "whole cents"),
+        ("cash_drop", True, "x", "whole cents"),
+        ("payout", 500, "x", "unknown"),
+    ):
+        with pytest.raises(ValueError, match=problem):
+            event(store, "bad", kind, cents, reason)  # type: ignore[arg-type]
+
+
+def test_a_drawer_event_is_recorded_once_and_never_changed(store: Store) -> None:
+    first, new = store.save_drawer_event("a", "cash_drop", 500, "Alex", "Safe drop", "Admin")
+    again, repeated = store.save_drawer_event("a", "cash_drop", 500, "Alex", "Safe drop", "Admin")
+    assert (new, repeated) == (True, False) and again == first
+    with pytest.raises(ValueError, match="something else"):
+        store.save_drawer_event("a", "cash_drop", 900, "Alex", "Safe drop", "Admin")
+    columns = "(id, request, at, kind, amount, clerk, reason, authorised_by)"
+    for statement in (
+        "UPDATE cash_drawer_event SET amount = -1",
+        "DELETE FROM cash_drawer_event",
+        f"REPLACE INTO cash_drawer_event {columns} VALUES (1, 'z', '', 'no_sale', 0, 'x', 'y', '')",
+        f"INSERT OR REPLACE INTO cash_drawer_event {columns} VALUES (9, 'a', '', 'no_sale', 0, 'x', 'y', '')",
+    ):
+        with pytest.raises(sqlcipher.DatabaseError, match="never"):
+            store.db.execute(statement)
+    assert store.db.execute("SELECT id, amount FROM cash_drawer_event").fetchall() == [(1, -500)]
+
+
+def test_the_days_cash_leaves_out_other_days_and_counts_refunds(store: Store) -> None:
+    today = store.clock()
+    store.clock = lambda: (datetime.now(UTC) - timedelta(days=2)).isoformat(timespec="seconds")
+    event(store, "old", "cash_drop", 700)
+    store.save_sale("old", "Alex", paid_sale())
+    store.clock = lambda: today
+    since = store.day_start()
+    assert datetime.fromisoformat(since).astimezone().time() == time.min
+    assert store.drawer_day(since) == DrawerDay(since, 0, 0, 0, 0, 0)
+
+    sale = Sale(cash_step=5)
+    sale.add(SOAP)
+    sale.pay_cash(2000)  # 5.99 is 6.00 in cash, and 14.00 change
+    number = store.save_sale("new", "Alex", sale)
+    event(store, "new", "float_top_up", 5000)
+    assert store.drawer_day(since) == DrawerDay(since, 600, 0, 5000, 0, 1)
+    refund(store, "r", number, [1000], cash_step=5)
+    assert store.drawer_day(since).refunds == 600
+
+
+def drawer_till(store: Store, drawer: Callable[[], None] | None = None) -> Till:
+    store.put_people([Person("Admin", admin=True, passcode=hash_passcode("4321")), Person("Alex")])
+    return Till(store, METHODS, drawer=drawer)
+
+
+def test_the_till_checks_the_passcode_for_each_drawer_event(store: Store) -> None:
+    pulses: list[int] = []
+    till = drawer_till(store, lambda: pulses.append(till.store.drawer_day("").events))
+    assert till.drawer_passcode  # until the owner switches it off
+    for code in ("", "0000"):
+        saved, attempt, _ = till.record_drawer_event("a", "cash_drop", 1000, "Alex", "Safe drop", code, 100.0)
+        assert saved is None and attempt.person is None
+    with pytest.raises(ValueError, match="not a clerk"):
+        till.record_drawer_event("a", "cash_drop", 1000, "Nobody", "Safe drop", "4321", 100.0)
+    assert pulses == [] and store.drawer_day("").events == 0
+
+    saved, _, problem = till.record_drawer_event("a", "cash_drop", 1000, "Alex", "Safe drop", "4321", 101.0)
+    assert saved and (saved.amount, saved.authorised_by, problem) == (-1000, "Admin", "")
+    assert pulses == [1]  # recorded before the drawer opened
+    till.record_drawer_event("a", "cash_drop", 1000, "Alex", "Safe drop", "4321", 102.0)
+    assert pulses == [1] and till.drawer_day().drops == 1000  # a repeat neither records nor opens again
+
+    # Switching the passcode off needs it too.
+    assert till.set_drawer_passcode(False, "0000", 103.0)[0].person is None
+    assert till.drawer_passcode and store.drawer_passcode()
+    assert till.set_drawer_passcode(False, "4321", 104.0)[0].person
+    assert not store.drawer_passcode()
+    saved, _, _ = till.record_drawer_event("b", "no_sale", 0, "Alex", "Make change", "", 105.0)
+    assert saved and saved.authorised_by == ""
+
+
+def test_a_drawer_event_that_is_not_saved_opens_nothing_and_a_fault_keeps_the_record(store: Store) -> None:
+    calls: list[str] = []
+
+    def stuck() -> None:
+        calls.append("pulse")
+        raise OSError("cable unplugged")
+
+    till = drawer_till(store, stuck)
+    store.db.execute("CREATE TRIGGER fail BEFORE INSERT ON cash_drawer_event BEGIN SELECT RAISE(ABORT, 'disk'); END")
+    with pytest.raises(SaveFailed, match="disk"):
+        till.record_drawer_event("a", "no_sale", 0, "Alex", "Check drawer", "4321", 1.0)
+    assert calls == []
+    store.db.execute("DROP TRIGGER fail")
+    saved, _, problem = till.record_drawer_event("a", "no_sale", 0, "Alex", "Check drawer", "4321", 2.0)
+    assert saved and "unplugged" in problem and calls == ["pulse"]
+    assert store.drawer_day("").events == 1
+
+
+def test_the_days_cash_is_read_only_after_a_write(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    till = drawer_till(store)
+    reads: list[str] = []
+    real = store.drawer_day
+    monkeypatch.setattr(store, "drawer_day", lambda since: reads.append(since) or real(since))
+    for _ in range(20):
+        till.drawer_day()
+    assert reads == []
+    till.complete("c", "Alex", paid_sale())
+    assert till.drawer_day().sales == till.drawer_day().sales > 0 and len(reads) == 1
+    store.clock = lambda: (datetime.now(UTC) + timedelta(days=1)).isoformat(timespec="seconds")
+    assert till.drawer_day().sales == 0 and len(reads) == 2  # a new day began
+
+
+def full_basket() -> Sale:
+    """One of everything that a line can carry."""
+    settings = TaxSettings(True, False, (TaxRate("std", "Standard", 1000),), "std")
+    cheese = Product("cheese", "Cheese", 1899, "Food", weighed=True, unit="kg")
+    sale = Sale(tax=settings, methods=METHODS)
+    sale.add(BREAD, 2000)
+    sale.set_line_discount(0, "percent", 1000, "Code 555")
+    sale.add_weighed(cheese, 400, 50, "manual", typed_weight=True)
+    sale.set_line_discount(1, "override", 1500, "Admin")
+    sale.add_custom(450, "Delivery", "none")
+    sale.set_line_discount(2, "amount", 100, "Admin")
+    sale.set_discount(Discount("Code 777", amount=50))
+    return sale
+
+
+def test_a_parked_basket_keeps_everything_and_touches_no_ledger(store: Store) -> None:
+    sale = full_basket()
+    cart = store.park_cart("Alex", sale, "c1")
+    assert cart == store.parked_carts()[0] and cart.checkout == "c1"
+    assert [replace(line.product, stock=0) for line in cart.lines] == [
+        replace(line.product, stock=0) for line in sale.lines
+    ]
+    assert [replace(line, product=BREAD, tare_weight=0, tare_source="") for line in cart.lines] == [
+        replace(line, product=BREAD, tare_weight=0, tare_source="") for line in sale.lines
+    ]
+    assert (cart.lines[1].gross_weight, cart.lines[1].tare_weight, cart.lines[1].tare_source) == (400, 50, "manual")
+    assert (cart.total, cart.sale.tax_total, cart.discount) == (sale.total, sale.tax_total, sale.discount)
+    assert cart.item_count == 4  # two loaves, one weighed, one custom amount
+    for table in ("sale", "payment"):
+        assert store.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
+    assert store.stock("bread") == 8000
+    store.update_parked_note(cart.id, "Red hat")
+    assert store.parked_carts()[0].note == "Red hat"
+    store.discard_parked_cart(cart.id)
+    assert store.parked_carts() == [] and store.db.execute("SELECT count(*) FROM parked_line").fetchone()[0] == 0
+    assert store.save_sale("c9", "Alex", paid_sale()) == 1  # hold numbers use up no receipt numbers
+
+
+def test_a_resumed_basket_stays_saved_until_its_sale_is(store: Store) -> None:
+    first = store.park_cart("Alex", full_basket(), "c1")
+    store.update_parked_note(first.id, "Red hat")
+    cart, held = store.resume_cart(first.id)
+    assert held is None and not cart.resumed
+    assert [(c.id, c.resumed) for c in store.parked_carts()] == [(first.id, True)]
+
+    # Held again it keeps its number and note, with the lines it has now.
+    again = store.park_cart("Sam", paid := Sale(lines=[*cart.lines[:1]]), "c1", first.id)
+    assert (again.id, again.note, again.clerk, len(again.lines), again.resumed) == (1, "Red hat", "Sam", 1, False)
+
+    store.resume_cart(first.id)
+    paid.pay_cash(paid.total)
+    store.db.execute("CREATE TRIGGER fail BEFORE INSERT ON sale BEGIN SELECT RAISE(ABORT, 'disk'); END")
+    with pytest.raises(sqlcipher.DatabaseError):
+        store.save_sale("c1", "Sam", paid, first.id)
+    assert len(store.parked_carts()) == 1
+    store.db.execute("DROP TRIGGER fail")
+    store.save_sale("c1", "Sam", paid, first.id)
+    assert store.parked_carts() == []
+
+
+def test_a_failed_resume_leaves_both_baskets_alone(store: Store) -> None:
+    store.park_cart("Alex", full_basket(), "c1")
+    store.db.execute(
+        "CREATE TRIGGER fail BEFORE UPDATE OF resumed ON parked_cart BEGIN SELECT RAISE(ABORT, 'disk'); END"
+    )
+    with pytest.raises(sqlcipher.DatabaseError):
+        store.resume_cart(1, ("Alex", full_basket(), "c2", None))
+    with pytest.raises(ValueError, match="no longer there"):
+        store.resume_cart(99, ("Alex", full_basket(), "c2", None))
+    assert [cart.checkout for cart in store.parked_carts()] == ["c1"]
+
+
+def test_empty_and_paid_baskets_cannot_be_parked(store: Store) -> None:
+    with pytest.raises(ValueError, match="empty"):
+        store.park_cart("Alex", Sale(), "c1")
+    partial = Sale(methods=METHODS)
+    partial.add(BREAD, 2000)
+    partial.pay_vouchers(500)
+    pending = Sale(methods=METHODS)
+    pending.add(BREAD)
+    pending.start_card("Debit", 650)
+    for sale in (partial, pending):
+        with pytest.raises(ValueError, match="payment"):
+            store.park_cart("Alex", sale, "c1")
+    assert store.parked_carts() == []
+
+
+def test_the_database_connection_belongs_to_one_thread(store: Store) -> None:
+    problems: list[Exception] = []
+
+    def use() -> None:
+        try:
+            store.parked_carts()
+        except sqlcipher.ProgrammingError as error:
+            problems.append(error)
+
+    thread = Thread(target=use)
+    thread.start()
+    thread.join()
+    assert problems
+
+
+def test_another_clerk_needs_the_admin_for_what_an_admin_allowed(store: Store) -> None:
+    till = drawer_till(store)
+    till.put_code("555", Discount("Code 555", points=1000))
+    till.put_code("777", Discount("Code 777", amount=50))
+    till.park("Alex", full_basket(), "c1")
+    assert not till.resume_needs_admin(1, "Alex") and till.resume_needs_admin(1, "Sam")
+    for code in ("", "0000"):
+        resumed, attempt, _ = till.resume(1, "Sam", None, code, 1.0)
+        assert resumed is None and attempt.person is None and not store.parked_carts()[0].resumed
+    till.put_code("555", Discount("Code 555", points=500))  # changed since
+    till.put_code("777", None)  # and removed
+    resumed, _, _ = till.resume(1, "Sam", None, "4321", 2.0)
+    assert resumed and resumed.gone == ("Code 555 on Bread", "Code 777 on the sale")
+    assert [line.discount_kind for line in resumed.cart.lines] == ["", "override", "amount"]
+    assert resumed.cart.discount is None and till.parked == []
