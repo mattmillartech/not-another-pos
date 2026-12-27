@@ -15,7 +15,7 @@ Item {
     Column {
         x: 8
         y: 64
-        spacing: 8
+        spacing: 5
         visible: !screen.v.weigh.name && !screen.v.discount.mode && !screen.v.custom.open && !screen.v.parkedOpen
         Row {
             spacing: 8
@@ -122,8 +122,8 @@ Item {
                 Btn { x: 400; y: 164; width: 184; height: 56; text: "Existing product"; onTapped: screen.app.attachUnknownCode() }
             }
         }
-        Pager { page: screen.v.page; pages: screen.v.pages; onTurned: function(delta) { screen.app.turnPage(delta) } }
-        Message { app: screen.app; width: 600; height: 32; wrapMode: Text.NoWrap }
+        Pager { page: screen.v.page; pages: screen.v.pages; barHeight: 48; onTurned: function(delta) { screen.app.turnPage(delta) } }
+        Message { app: screen.app; width: 600; height: 60; font.pixelSize: 16; maximumLineCount: 3 }
     }
 
     Item {

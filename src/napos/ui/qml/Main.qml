@@ -22,6 +22,7 @@ Rectangle {
     Component { id: invoiceScreen; InvoiceScreen { app: root.app } }
     Component { id: methodScreen; MethodScreen { app: root.app } }
     Component { id: settingsScreen; SettingsScreen { app: root.app } }
+    Component { id: devicesScreen; DevicesScreen { app: root.app } }
     Component { id: drawerScreen; DrawerScreen { app: root.app } }
     Component { id: lockScreen; LockScreen { app: root.app } }
     Component { id: nameScreen; NameScreen { app: root.app } }
@@ -51,6 +52,7 @@ Rectangle {
                 case "invoices": return invoiceScreen
                 case "methods": return methodScreen
                 case "settings": return settingsScreen
+                case "devices": return devicesScreen
                 default: return sellScreen
                 }
             }
