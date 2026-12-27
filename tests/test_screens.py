@@ -1756,12 +1756,12 @@ def test_a_double_tap_in_the_drawer_panel_sets_off_nothing_else(screen) -> None:
     def unchanged() -> None:
         assert controller.view["screen"] == "sell" and controller.view["count"] == 1 and not controller.view["lock"]
 
-    tap(702, 28)  # Drawer
+    tap(754, 28)  # Drawer
     for _ in range(2):
         tap(300, 704)  # Cancel
     assert not controller.view["drawer"]
     unchanged()
-    tap(702, 28)
+    tap(754, 28)
     tap(300, 280)  # the first reason
     for _ in range(3):
         tap(728, 704)  # Confirm
@@ -1795,3 +1795,150 @@ def test_reversed_cash_leaves_the_expected_cash_and_makes_a_count_stale(screen) 
     enter(controller)
     admin(controller, "close")
     assert controller.view["close"]["expected"] == "$516.35" and controller.view["close"]["stale"]
+
+
+def test_hold_and_resume_parked_cart_in_demo_mode(screen) -> None:
+    controller, _, tap = screen
+    controller.start("Alex")
+    assert not controller.view["canHold"] and controller.view["parkedCount"] == 0
+
+    # Add items and verify Hold is disabled while entering a weight or quantity
+    controller.tap("bread")
+    assert controller.view["canHold"]
+    controller.tap("cheese")
+    assert not controller.view["canHold"]
+    for pressed in "0.5":
+        controller.key(pressed)
+    controller.acceptEntry()
+    assert controller.view["canHold"]
+
+    # Tap Hold in the 400px cart footer (x=616 + 128 + 8 + 64 = 816, y=64 + 416 + 8 + 56 + 8 + 64 + 8 + 32 = 656)
+    tap(816, 656)
+    assert controller.view["count"] == 0
+    assert controller.view["parkedCount"] == 1
+    assert controller.products["bread"].stock == 8000
+
+    # Serve next shopper while first cart is parked
+    sale(controller, "coffee")
+    assert controller.view["parkedCount"] == 1
+
+    # Open Parked via header button (x=644 + 56 = 700, y=28)
+    tap(700, 28)
+    assert controller.view["parkedOpen"]
+    assert len(controller.view["parked"]) == 1
+    assert controller.view["parked"][0]["label"] == "Hold #1"
+
+    # Resume cart 1 and verify weighed line + typed flag restored
+    controller.resumeParked(1)
+    assert not controller.view["parkedOpen"]
+    assert controller.view["parkedCount"] == 0
+    assert controller.view["count"] == 2
+    assert "Typed" in controller.view["cart"][1]["detail"]
+
+
+def test_hold_disabled_when_frozen_and_auto_park_on_resume(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.holdCart()
+    assert controller.view["parkedCount"] == 1
+
+    # Non-empty active basket is auto-parked when resuming another basket
+    controller.tap("coffee")
+    controller.toggleParked()
+    controller.resumeParked(1)
+    assert controller.view["cart"][0]["name"] == "Bread loaf"
+    assert controller.view["parkedCount"] == 1
+    assert controller.view["parked"][0]["id"] == 2
+
+    # Partial tender freezes the basket: Hold is disabled and resume is blocked
+    controller.go("pay")
+    controller.payMode("voucher")
+    controller.acceptVouchers()
+    controller.go("sell")
+    assert controller.view["frozen"] and not controller.view["canHold"]
+    controller.holdCart()
+    assert controller.view["parkedCount"] == 1
+    controller.toggleParked()
+    controller.resumeParked(2)
+    assert "payment" in controller.view["message"].lower()
+    assert controller.view["parkedCount"] == 1
+
+
+def test_parked_list_paging_discard_confirmation_and_close_day_warning(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    for key in ("bread", "coffee", "lemonade", "soap", "candle"):
+        controller.tap(key)
+        controller.holdCart()
+    assert controller.view["parkedCount"] == 5
+    assert controller.view["parkedPages"] == 2
+
+    controller.toggleParked()
+    assert len(controller.view["parked"]) == 4 and controller.view["parkedPage"] == 0
+    controller.turnParked(1)
+    assert len(controller.view["parked"]) == 1 and controller.view["parkedPage"] == 1
+
+    # Discard requires confirmation; Keep cancels, Confirm discard deletes without changing stock
+    target = controller.view["parked"][0]["id"]
+    controller.askDiscardParked(target)
+    assert controller.view["parked"][0]["confirming"]
+    controller.cancelDiscardParked()
+    assert not controller.view["parked"][0]["confirming"]
+    controller.askDiscardParked(target)
+    controller.confirmDiscardParked(target)
+    assert controller.view["parkedCount"] == 4
+    assert controller.view["parkedPages"] == 1 and controller.view["parkedPage"] == 0
+    assert controller.products["bread"].stock == 8000
+    assert controller.till.sale_count() == 0
+
+    # Close day warns when parked baskets remain open
+    admin(controller, "close")
+    assert controller.view["close"]["parkedCount"] == 4
+
+
+def test_parked_controls_fit_1024x768_without_overlap(screen) -> None:
+    from PySide6.QtQuick import QQuickItem
+
+    controller, view, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.holdCart()
+    controller.tap("coffee")
+    controller.toggleParked()
+    QTest.qWait(50)
+
+    root = view.rootObject()
+    assert root is not None
+
+    def buttons_by_text(item: QQuickItem, out: dict[str, tuple[float, float, float, float]]) -> None:
+        if not item.isVisible():
+            return
+        text = item.property("text")
+        if isinstance(text, str) and text and item.width() >= 48 and item.height() >= 48 and text not in out:
+            pos = item.mapToScene(item.position() * 0)
+            out[text] = (pos.x(), pos.y(), pos.x() + item.width(), pos.y() + item.height())
+            return  # do not descend into Btn's inner Text child
+        for child in item.childItems():
+            buttons_by_text(child, out)
+
+    rects: dict[str, tuple[float, float, float, float]] = {}
+    buttons_by_text(root, rects)
+
+    expected = ("Parked (1)", "Switch clerk", "Admin", "Back", "Resume", "Note", "Discard", "Clear", "Hold", "Discount")
+    for label in expected:
+        assert label in rects, f"missing visible button {label!r}: {sorted(rects)}"
+        x1, y1, x2, y2 = rects[label]
+        assert 0 <= x1 < x2 <= 1024 and 0 <= y1 < y2 <= 768, f"{label} out of 1024x768 bounds: {rects[label]}"
+        assert (x2 - x1) >= 48 and (y2 - y1) >= 48, f"{label} below 48x48 touch target: {rects[label]}"
+
+    for primary in ("Resume", "Clear", "Hold", "Discount"):
+        x1, y1, x2, y2 = rects[primary]
+        assert (y2 - y1) >= 64, f"{primary} below 64px height: {rects[primary]}"
+
+    # Verify no two checked buttons overlap
+    items = [(label, rects[label]) for label in expected]
+    for i, (a, ra) in enumerate(items):
+        for b, rb in items[i + 1 :]:
+            overlaps = ra[0] < rb[2] and ra[2] > rb[0] and ra[1] < rb[3] and ra[3] > rb[1]
+            assert not overlaps, f"{a} {ra} overlaps {b} {rb}"

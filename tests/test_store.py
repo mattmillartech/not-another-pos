@@ -519,3 +519,85 @@ def test_the_days_cash_is_read_only_after_a_write(store: Store, monkeypatch: pyt
     assert till.drawer_day().sales == till.drawer_day().sales > 0 and len(reads) == 1
     store.clock = lambda: (datetime.now(UTC) + timedelta(days=1)).isoformat(timespec="seconds")
     assert till.drawer_day().sales == 0 and len(reads) == 2  # a new day began
+
+
+def test_parked_cart_round_trip_and_ledger_isolation(store: Store) -> None:
+    from napos.domain.discount import Discount
+
+    settings = TaxSettings(True, False, (TaxRate("std", "Standard", 1000),), "std")
+    store.put_tax_settings(settings)
+    cheese = Product("cheese", "Cheese", 1899, "Food", weighed=True, unit="kg")
+    store.put_product(cheese)
+
+    sale = Sale(tax=settings, methods=METHODS)
+    sale.add(BREAD, 2000)
+    sale.add(cheese, 350, typed_weight=True)
+    sale.set_discount(Discount("Admin", points=1000))
+
+    parked = store.park_cart("Alex", sale, note="Blue jacket")
+    assert parked.id == 1 and parked.note == "Blue jacket" and parked.item_count == 2
+    assert parked.total == sale.total
+
+    # Parking never touches sales, payments, stock movements, or receipt numbers.
+    assert store.db.execute("SELECT count(*) FROM sale").fetchone()[0] == 0
+    assert store.db.execute("SELECT count(*) FROM payment").fetchone()[0] == 0
+    assert store.stock("bread") == 8000
+
+    store.update_parked_note(parked.id, "Red hat")
+    listed = store.parked_carts()
+    assert len(listed) == 1 and listed[0].note == "Red hat"
+
+    resumed = store.take_parked_cart(parked.id)
+    assert len(resumed.lines) == 2
+    assert resumed.lines[0].product.price == 650 and resumed.lines[0].quantity == 2000
+    assert resumed.lines[0].tax_points == 1000 and not resumed.lines[0].tax_included
+    assert resumed.lines[1].quantity == 350 and resumed.lines[1].typed_weight
+    assert resumed.discount == Discount("Admin", points=1000)
+    assert store.parked_carts() == []
+    assert store.db.execute("SELECT count(*) FROM parked_line").fetchone()[0] == 0
+
+    # Hold numbers stay sequential and never consume receipt numbers.
+    second = store.park_cart("Sam", sale)
+    assert second.id == 2
+    store.discard_parked_cart(second.id)
+    assert store.parked_carts() == []
+    assert store.stock("bread") == 8000
+    receipt = store.save_sale("c1", "Alex", paid_sale())
+    assert receipt == 1
+
+
+def test_empty_and_frozen_baskets_cannot_be_parked(store: Store) -> None:
+    empty = Sale()
+    with pytest.raises(ValueError, match="empty"):
+        store.park_cart("Alex", empty)
+
+    partial = Sale(methods=METHODS)
+    partial.add(BREAD, 2000)
+    partial.pay_vouchers(500)
+    assert partial.frozen and not partial.can_park
+    with pytest.raises(ValueError, match="payment"):
+        store.park_cart("Alex", partial)
+
+    pending = Sale(methods=METHODS)
+    pending.add(BREAD)
+    pending.start_card("Debit", 650)
+    assert pending.frozen and not pending.can_park
+    with pytest.raises(ValueError, match="payment"):
+        store.park_cart("Alex", pending)
+
+
+def test_migration_5_upgrades_v4_database_with_backup(tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch) -> None:
+    from napos.data import database
+
+    with monkeypatch.context() as old:
+        old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:4])
+        db = database.connect(tmp_path / "v4.db", key)
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
+        db.close()
+    upgraded = Store(connect(tmp_path / "v4.db", key))
+    assert upgraded.db.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS)
+    assert list(tmp_path.glob(f"v4.db.before-{len(MIGRATIONS)}-from-4*"))
+    sale = Sale()
+    sale.add(SOAP)
+    assert upgraded.park_cart("Alex", sale).id == 1
+    upgraded.db.close()

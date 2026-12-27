@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import logging
 import secrets
+import weakref
 from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
+from typing import TypeVar
 
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
@@ -17,10 +20,12 @@ from ..domain.access import MAX_WAIT, Person, wait_after
 from ..domain.discount import Discount
 from ..domain.money import ONE
 from ..domain.refunds import CARDS, Method
-from ..domain.sale import Product, Sale
+from ..domain.sale import ParkedCart, Product, Sale
 from ..domain.scale import WeighSettings
 from ..domain.tax import TaxSettings
 from .access import Attempt, check
+
+T = TypeVar("T")
 
 DATABASE = "till.db"
 KEY = "till.key"
@@ -67,6 +72,48 @@ class Till:
         self.drawer_passcode = store.drawer_passcode()
         self._day = store.drawer_day(store.day_start())
         self._day_stale = False  # something may have moved cash since it was read
+        self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="napos-db")
+        weakref.finalize(self, self._worker.shutdown, False)
+        self.parked: list[ParkedCart] = self._off_thread(store.parked_carts)
+
+    def _off_thread(self, work: Callable[[], T]) -> T:
+        """Run database work off the QML/UI thread on a single serialized worker."""
+        return self._worker.submit(work).result()
+
+    # ----- parked carts -----
+
+    def park(self, clerk: str, sale: Sale, note: str = "") -> ParkedCart:
+        """Park an unpaid basket off the UI thread and update the in-memory list."""
+        with _writing():
+            cart = self._off_thread(lambda: self.store.park_cart(clerk, sale, note))
+        self.parked = [cart, *self.parked]
+        return cart
+
+    def resume_parked(self, parked_id: int) -> ParkedCart:
+        """Take a parked basket back off the UI thread so it can be resumed."""
+        try:
+            with _writing():
+                cart = self._off_thread(lambda: self.store.take_parked_cart(parked_id))
+        except KeyError as error:
+            raise SaveFailed("that parked basket is no longer there") from error
+        self.parked = [c for c in self.parked if c.id != parked_id]
+        return cart
+
+    def discard_parked(self, parked_id: int) -> None:
+        """Discard a parked basket off the UI thread."""
+        with _writing():
+            self._off_thread(lambda: self.store.discard_parked_cart(parked_id))
+        self.parked = [c for c in self.parked if c.id != parked_id]
+
+    def set_parked_note(self, parked_id: int, note: str) -> None:
+        """Update the optional note on a parked basket off the UI thread."""
+        clean = note.strip()
+        with _writing():
+            self._off_thread(lambda: self.store.update_parked_note(parked_id, clean))
+        self.parked = [
+            ParkedCart(c.id, c.at, c.clerk, c.lines, c.discount, clean) if c.id == parked_id else c
+            for c in self.parked
+        ]
 
     def try_code(self, code: str, now: float) -> tuple[Discount | None, int]:
         """The discount for a typed code, or how many seconds to wait first.

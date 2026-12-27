@@ -3,6 +3,7 @@ import QtQuick
 Rectangle {
     property string title: ""
     property bool admin: false
+    property real bannerCenter: width / 2
     width: 1024
     height: 56
     color: admin ? "#6b2d0f" : "#1f3b57"
@@ -15,7 +16,8 @@ Rectangle {
         text: parent.title
     }
     Label {
-        anchors.centerIn: parent
+        x: Math.round(parent.bannerCenter - width / 2)
+        anchors.verticalCenter: parent.verticalCenter
         color: "#ffd76a"
         text: app.view.banner
     }

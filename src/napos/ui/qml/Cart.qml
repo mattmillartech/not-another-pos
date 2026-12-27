@@ -62,8 +62,9 @@ Item {
             }
             Row {
                 spacing: 8
-                Btn { width: 196; height: 64; text: "Clear"; enabled: v.count > 0 && !v.frozen; onTapped: app.clear() }
-                Btn { width: 196; height: 64; text: "Discount"; selected: v.discountText !== ""; enabled: v.screen === "sell" && v.count > 0 && !v.frozen && !v.entering; onTapped: app.openDiscount() }
+                Btn { width: 128; height: 64; text: "Clear"; enabled: v.count > 0 && !v.frozen; onTapped: app.clear() }
+                Btn { width: 128; height: 64; text: "Hold"; enabled: v.canHold; onTapped: app.holdCart() }
+                Btn { width: 128; height: 64; text: "Discount"; selected: v.discountText !== ""; enabled: v.screen === "sell" && v.count > 0 && !v.frozen && !v.entering; onTapped: app.openDiscount() }
             }
             Btn {
                 width: 400

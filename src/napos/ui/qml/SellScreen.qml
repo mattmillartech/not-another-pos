@@ -3,16 +3,17 @@ import QtQuick
 Item {
     property var v: app.view
     property var w: app.weighing  // follows the scale without redrawing the rest
-    Header { title: v.shop + "  \u00b7  " + v.clerk }
-    Btn { x: 656; y: 4; width: 92; height: 48; text: "Drawer"; onTapped: app.openDrawer("no_sale") }
-    Btn { x: 756; y: 4; width: 132; height: 48; text: "Switch clerk"; onTapped: app.go("start") }
-    Btn { x: 896; y: 4; width: 120; height: 48; text: "Admin"; onTapped: app.go("admin") }
+    Header { title: v.shop + "  \u00b7  " + v.clerk; bannerCenter: 452 }
+    Btn { x: 592; y: 4; width: 112; height: 48; size: 17; selected: v.parkedOpen; text: v.parkedCount > 0 ? "Parked (" + v.parkedCount + ")" : "Parked"; onTapped: app.toggleParked() }
+    Btn { x: 712; y: 4; width: 84; height: 48; size: 17; text: "Drawer"; onTapped: app.openDrawer("no_sale") }
+    Btn { x: 804; y: 4; width: 116; height: 48; size: 17; text: "Switch clerk"; onTapped: app.go("start") }
+    Btn { x: 928; y: 4; width: 88; height: 48; size: 17; text: "Admin"; onTapped: app.go("admin") }
 
     Column {
         x: 8
         y: 64
         spacing: 8
-        visible: !v.weigh.name && !v.discount.mode && !v.custom.open
+        visible: !v.weigh.name && !v.discount.mode && !v.custom.open && !v.parkedOpen
         Row {
             spacing: 8
             Rectangle {
@@ -263,6 +264,92 @@ Item {
                 }
             }
         }
+    }
+
+    Item {
+        x: 8
+        y: 64
+        width: 600
+        height: 696
+        visible: v.parkedOpen
+        Label { y: 10; width: 460; font.pixelSize: 28; font.bold: true; text: "Parked baskets" }
+        Btn { x: 472; y: 0; width: 128; height: 56; text: "Back"; onTapped: app.closeParked() }
+        Item {
+            y: 64
+            width: 600
+            height: 528
+            Label {
+                visible: v.parkedCount === 0
+                anchors.centerIn: parent
+                color: "#5b6670"
+                font.pixelSize: 22
+                text: "No parked baskets"
+            }
+            Column {
+                spacing: 8
+                Repeater {
+                    model: v.parked
+                    Rectangle {
+                        width: 600
+                        height: 126
+                        radius: 8
+                        color: "white"
+                        border.color: "#c3cad1"
+                        Label {
+                            x: 12
+                            y: 6
+                            width: 440
+                            font.pixelSize: 20
+                            font.bold: true
+                            elide: Text.ElideRight
+                            text: modelData.label
+                        }
+                        Label {
+                            anchors.right: parent.right
+                            anchors.rightMargin: 12
+                            y: 6
+                            font.pixelSize: 22
+                            font.bold: true
+                            text: modelData.total
+                        }
+                        Label {
+                            x: 12
+                            y: 32
+                            width: 576
+                            font.pixelSize: 15
+                            elide: Text.ElideRight
+                            color: modelData.removed ? "#a3261b" : "#4a545e"
+                            text: modelData.meta
+                        }
+                        Row {
+                            visible: !modelData.confirming
+                            x: 12
+                            y: 56
+                            spacing: 8
+                            Btn { width: 240; height: 64; primary: true; text: "Resume"; enabled: !v.frozen; onTapped: app.resumeParked(modelData.id) }
+                            Btn { width: 152; height: 64; text: "Note"; onTapped: app.editParkedNote(modelData.id) }
+                            Btn { width: 168; height: 64; danger: true; text: "Discard"; onTapped: app.askDiscardParked(modelData.id) }
+                        }
+                        Row {
+                            visible: !!modelData.confirming
+                            x: 12
+                            y: 56
+                            spacing: 8
+                            Btn { width: 284; height: 64; text: "Keep"; onTapped: app.cancelDiscardParked() }
+                            Btn { width: 284; height: 64; danger: true; text: "Confirm discard"; onTapped: app.confirmDiscardParked(modelData.id) }
+                        }
+                    }
+                }
+            }
+        }
+        Row {
+            y: 600
+            spacing: 8
+            Btn { width: 196; text: "Previous"; enabled: v.parkedPage > 0; onTapped: app.turnParked(-1) }
+            Label { width: 192; height: 56; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: "Page " + (v.parkedPage + 1) + " of " + v.parkedPages }
+            Btn { width: 196; text: "Next"; enabled: v.parkedPage + 1 < v.parkedPages; onTapped: app.turnParked(1) }
+        }
+        Label { y: 664; width: 600; height: 32; color: "#a3261b"; font.bold: true; text: v.message }
     }
 
     Cart { x: 616; y: 64 }

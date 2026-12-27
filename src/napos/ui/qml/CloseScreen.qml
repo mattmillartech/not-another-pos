@@ -22,6 +22,7 @@ Item {
         Label { visible: c.counted !== ""; font.pixelSize: 22; text: c.countedLabel + "   " + c.counted }
         Label { visible: c.difference !== ""; font.pixelSize: 22; text: "Difference   " + c.difference }
         Label { visible: c.stale; width: 540; wrapMode: Text.WordWrap; font.pixelSize: 20; font.bold: true; color: "#a3261b"; text: "The drawer changed after this count. Count again." }
+        Label { visible: c.parkedCount > 0; width: 540; wrapMode: Text.WordWrap; font.pixelSize: 20; font.bold: true; color: "#a3261b"; text: (c.parkedCount === 1 ? "1 parked basket is still open." : c.parkedCount + " parked baskets are still open.") + " Resume or discard before finishing the day." }
     }
     Column {
         x: 40

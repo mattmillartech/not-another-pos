@@ -220,6 +220,11 @@ class Sale:
         return bool(self.payments) and self.pending is None and not self.complete
 
     @property
+    def can_park(self) -> bool:
+        """Any non-empty, unpaid basket may be parked."""
+        return bool(self.lines) and not self.frozen
+
+    @property
     def cash_due(self) -> int:
         return round_cash(self.due, self.cash_step)
 
@@ -454,3 +459,23 @@ class Sale:
         self.payments.clear()
         self.rounding = 0
         return reversed_payments
+
+@dataclass(frozen=True)
+class ParkedCart:
+    """An unpaid basket set aside so the cashier can serve the next shopper."""
+
+    id: int
+    at: str
+    clerk: str
+    lines: tuple[Line, ...]
+    discount: Discount | None = None
+    note: str = ""
+
+    @property
+    def item_count(self) -> int:
+        return len(self.lines)
+
+    @property
+    def total(self) -> int:
+        """Gross total using each line's saved price and tax snapshot."""
+        return Sale(lines=[replace(line) for line in self.lines], discount=self.discount).total
