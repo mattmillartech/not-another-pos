@@ -762,3 +762,17 @@ def test_a_folder_already_in_use_keeps_its_permissions(tmp_path: Path) -> None:
         till.store.db.close()
         assert stat.S_IMODE(folder.stat().st_mode) == 0o775
         assert stat.S_IMODE((folder / "till.key").stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize("with_key", [True, False])
+def test_an_emptied_database_does_not_cost_the_sales_beside_it(tmp_path: Path, with_key: bool) -> None:
+    till, _ = open_in(tmp_path)
+    till.store.db.close()
+    (tmp_path / "till.db").write_bytes(b"")
+    (tmp_path / "till.db-wal").write_bytes(b"sales")
+    if not with_key:
+        (tmp_path / "till.key").unlink()
+    with pytest.raises(FileNotFoundError, match="from a backup"):
+        open_in(tmp_path)
+    assert (tmp_path / "till.db-wal").read_bytes() == b"sales"
+    assert (tmp_path / "till.key").exists() == with_key

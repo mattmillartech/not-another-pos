@@ -471,6 +471,9 @@ def open_trial(
     if not any(folder.iterdir()):  # one in use already may be shared, or somebody's home
         try_to_restrict(folder)
     key_file, database = folder / KEY, folder / DATABASE
+    if database.exists() and not database.stat().st_size and database.with_name(f"{DATABASE}-wal").exists():
+        # A first start never gets this far. Opening it would delete the sales still in the other file.
+        raise FileNotFoundError(f"{database} is empty but {DATABASE}-wal is not. Restore {DATABASE} from a backup.")
     if key_file.exists():
         if not database.exists():
             # Never start a second, empty ledger beside an old key.
@@ -479,7 +482,8 @@ def open_trial(
     elif database.exists():
         if database.stat().st_size > 0:
             raise FileNotFoundError(f"{database} has no key file beside it. Restore {KEY} from the recovery key.")
-        key = create_key(key_file)
+        key = create_key(key_file)  # an interrupted first start: nothing was written with a key yet
+        try_to_restrict(database)
     else:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
         handle = os.open(database, flags, 0o600)

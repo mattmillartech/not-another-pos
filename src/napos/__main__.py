@@ -76,7 +76,7 @@ def show_problem(message: str) -> None:
 def main(argv: list[str] | None = None) -> int:
     try:
         till = till_for(sys.argv[1:] if argv is None else argv)
-    except (NeedsTerminal, OSError) as error:
+    except Exception as error:
         if not in_terminal(sys.stderr):
             show_problem(str(error))
         raise

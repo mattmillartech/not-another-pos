@@ -1,3 +1,4 @@
+import errno
 import os
 import sqlite3
 import stat
@@ -298,6 +299,22 @@ def test_backup_fsyncs_before_rename_and_syncs_parent_folder(
     assert sync_folder_index > replace_index
     if os.name != "nt":
         assert any(kind == "fsync" for kind, _ in events[sync_folder_index + 1 :])
+
+
+@pytest.mark.skipif(os.name == "nt", reason="folders are not synced on Windows")
+def test_a_folder_that_cannot_be_synced_does_not_fail_a_finished_backup(
+    tmp_path: Path, store: Store, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = os.fsync
+
+    def fsync(handle: int) -> None:
+        if stat.S_ISDIR(os.fstat(handle).st_mode):
+            raise OSError(errno.EINVAL, "Invalid argument")
+        real(handle)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    backup(store.db, tmp_path / "copy.db", key)
+    connect(tmp_path / "copy.db", key).close()
 
 
 def test_backup_rejects_foreign_key_violations(tmp_path: Path, store: Store, key: bytes) -> None:
