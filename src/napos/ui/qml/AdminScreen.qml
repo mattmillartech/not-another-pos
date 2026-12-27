@@ -24,10 +24,11 @@ Item {
         y: 64
         spacing: 8
         Repeater {
-            model: ["Products", "Sales", "Invoices", "Payouts", "Reports", "Settings"]
+            model: app.hasAgent ? ["Products", "Sales", "Invoices", "Payouts", "Reports", "Settings", "Agent proposals"]
+                                : ["Products", "Sales", "Invoices", "Payouts", "Reports", "Settings"]
             Btn {
-                width: 161
-                text: modelData
+                width: app.hasAgent ? 137 : 161
+                text: modelData === "Agent proposals" && app.agentPending ? modelData + " (" + app.agentPending + ")" : modelData
                 selected: modelData === "Products"
                 onTapped: {
                     if (modelData === "Reports") app.go("reports")
@@ -35,6 +36,7 @@ Item {
                     if (modelData === "Invoices") app.go("invoices")
                     if (modelData === "Payouts") app.go("payouts")
                     if (modelData === "Settings") app.go("settings")
+                    if (modelData === "Agent proposals") app.go("agent")
                 }
             }
         }

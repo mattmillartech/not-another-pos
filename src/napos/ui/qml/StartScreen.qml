@@ -3,7 +3,7 @@ import QtQuick
 Item {
     property var u: app.unfinishedView
     Header { title: app.shop }
-    Btn { x: 896; y: 4; width: 120; height: 48; text: "Admin"; onTapped: app.go("admin") }
+    Btn { x: 896; y: 4; width: 120; height: 48; text: app.agentPending ? "Admin (" + app.agentPending + ")" : "Admin"; onTapped: app.go("admin") }
     Rectangle {
         x: 112
         y: 64

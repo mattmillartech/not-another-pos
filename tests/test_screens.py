@@ -2297,7 +2297,7 @@ def test_every_action_can_be_reached_from_a_screen() -> None:
     folder = Path(module.__file__).parent
     qml = "".join(path.read_text(encoding="utf-8") for path in (folder / "qml").glob("*.qml"))
     slots = re.findall(r"@Slot\([^)]*\)\n    def (\w+)", Path(module.__file__).read_text(encoding="utf-8"))
-    by_timer = {"idle", "refreshScale", "_on_bg_done"}
+    by_timer = {"idle", "refreshScale", "pollAgent", "_on_bg_done"}
     assert slots and [name for name in slots if name not in by_timer and not re.search(rf"app\.{name}\b", qml)] == []
 
 
