@@ -1195,7 +1195,7 @@ def test_staff_limit_and_parked_discounts_survive_restart(tmp_path: Path, key: b
     assert reopened.staff_discount_limit == 500
     assert not reopened.resume_needs_admin(cart.id, "Sam")
     resumed, _, _ = reopened.resume(cart.id, "Sam")
-    assert resumed is not None and resumed.gone == ("staff discounts over the current limit",)
+    assert resumed is not None and resumed.staff_discounts_cleared and not resumed.gone
     assert resumed.cart.total == BREAD.price
     reopened.close()
 

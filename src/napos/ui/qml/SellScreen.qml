@@ -74,7 +74,7 @@ Item {
                         width: 144; height: 110; radius: 8
                         color: area.pressed ? "#d5dbe1" : "white"
                         border.color: "#8b949e"
-                        // With a picture: picture, one line of name, then price and stock together.
+                        // With a picture the stock sits on its corner, so the picture stays large.
                         Image {
                             x: 4; y: 4; width: 136; height: 60
                             source: modelData.picture || ""
@@ -93,15 +93,20 @@ Item {
                             elide: Text.ElideRight
                             horizontalAlignment: Text.AlignHCenter
                         }
-                        Label { visible: !modelData.picture; y: 62; width: 144; horizontalAlignment: Text.AlignHCenter; text: modelData.price }
+                        Label {
+                            x: 6; y: modelData.picture ? 86 : 62; width: 132
+                            horizontalAlignment: Text.AlignHCenter
+                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: 12
+                            font.pixelSize: modelData.picture ? 16 : 18
+                            text: modelData.price
+                        }
                         Label { visible: !modelData.picture; y: 86; width: 144; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 16; color: modelData.left === "0 left" ? "#a3261b" : "#4a545e"; text: modelData.left }
-                        Row {
-                            visible: !!modelData.picture
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            y: 86
-                            spacing: 8
-                            Label { id: cost; font.pixelSize: 16; text: modelData.price }
-                            Label { anchors.baseline: cost.baseline; visible: !!modelData.left; font.pixelSize: 13; color: modelData.left === "0 left" ? "#a3261b" : "#4a545e"; text: modelData.left }
+                        Rectangle {
+                            visible: !!modelData.picture && !!modelData.left
+                            x: 140 - width; y: 4; width: corner.implicitWidth + 8; height: 18; radius: 4
+                            color: "white"
+                            border.color: "#8b949e"
+                            Label { id: corner; anchors.centerIn: parent; font.pixelSize: 13; color: modelData.left === "0 left" ? "#a3261b" : "#4a545e"; text: modelData.left || "" }
                         }
                         MouseArea { id: area; anchors.fill: parent; onClicked: app.tap(modelData.key) }
                     }
