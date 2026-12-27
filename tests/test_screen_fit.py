@@ -551,6 +551,7 @@ def test_lock_screen_keypad_renders_and_dispatches_taps(shop: Shop) -> None:
 
     shop.tap("4")
     shop.tap("OK")
+    wait_for_passcode(app)
     assert not app.view["lock"] and app.view["screen"] == "admin"
 
 
@@ -574,13 +575,14 @@ def test_setup_screen_keypad_disables_ok_until_ready_and_completes_setup(tmp_pat
         setup_shop.tap("OK")
         assert app.view["setup"]["message"] == ""
 
-        # Digits and backspace work while OK remains disabled
+        # With digits typed, OK answers, and says what is still missing
         for key in ("4", "8", "2", "9"):
             setup_shop.tap(key)
         assert app.view["setup"]["dots"] == "\u25cf " * 4
-        assert not ok.isEnabled()
+        assert ok.isEnabled()
         setup_shop.tap("OK")
-        assert app.view["setup"]["message"] == ""
+        assert app.view["setup"]["message"] == "Confirm that you have recorded the recovery key first."
+        assert not app.view["setup"]["confirming"]
 
         setup_shop.tap("\u232b")
         assert app.view["setup"]["dots"] == "\u25cf " * 3
@@ -600,6 +602,7 @@ def test_setup_screen_keypad_disables_ok_until_ready_and_completes_setup(tmp_pat
         for key in ("4", "8", "2", "1"):
             setup_shop.tap(key)
         setup_shop.tap("OK")
+        wait_for_passcode(app)
         assert app.view["screen"] == "start" and not till.needs_setup
     finally:
         setup_shop.view.close()

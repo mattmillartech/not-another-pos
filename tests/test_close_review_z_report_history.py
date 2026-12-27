@@ -17,6 +17,7 @@ os.environ.setdefault("QT_QUICK_BACKEND", "software")
 from PySide6.QtCore import QCoreApplication, QPoint, QRectF, QThread, qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication
 from test_screen_fit import Shop, pay_every_way
+from trial import wait_for_passcode
 
 from napos.__main__ import till_for
 from napos.data.reports import ReportStore
@@ -50,6 +51,7 @@ def _trial_controller(
         for digit in "1234":
             app.setupKey(digit)
         app.setupOk()
+        wait_for_passcode(app)
     app.start("Alex")
     return app, now
 
@@ -60,6 +62,7 @@ def _admin(app: Controller, screen: str) -> None:
         for digit in "1234":
             app.lockKey(digit)
         app.lockOk()
+        wait_for_passcode(app)
 
 
 def _type_and_save_count(app: Controller, amount: str) -> None:
