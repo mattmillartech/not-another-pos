@@ -644,3 +644,72 @@ def test_pending_restore_and_csv_import_execute_off_gui_thread(qt_app: QCoreAppl
             assert seen_threads[method_name] != gui_tid, f"{method_name} ran on the Qt GUI thread"
     finally:
         second.close()
+
+
+def test_payouts_and_reports_execute_off_gui_thread(qt_app: QCoreApplication, tmp_path: Path) -> None:
+    gui_tid = threading.get_ident()
+    seen_threads: dict[str, int] = {}
+
+    def instrument(till: Till) -> None:
+        seen_threads["open"] = threading.get_ident()
+        for name in ("saved", "try_passcode"):
+            real = getattr(till, name)
+
+            def make_wrapper(method_name: str, fn: Any) -> Any:
+                def wrapped(*args: Any, **kwargs: Any) -> Any:
+                    seen_threads[method_name] = threading.get_ident()
+                    return fn(*args, **kwargs)
+
+                return wrapped
+
+            setattr(till, name, make_wrapper(name, real))
+
+    controller = make_trial_controller(tmp_path, on_open=instrument)
+    try:
+        # 1. Payouts: add kind, add payee, record a cash payout
+        open_admin(controller, "payouts")
+        controller.payoutTab("kinds")
+        controller.payoutAdd()
+        for ch in "helper":
+            controller.nameKey(ch)
+        controller.nameOk()
+
+        controller.payoutTab("payees")
+        controller.payoutAdd()
+        for ch in "sam":
+            controller.nameKey(ch)
+        controller.nameOk()
+
+        controller.payoutTab("pay")
+        kind_id = controller.view["payouts"]["kinds"][0]["id"]
+        controller.payoutKind(kind_id)
+        payee_id = controller.view["payouts"]["payees"][0]["id"]
+        controller.payoutPayee(payee_id)
+        controller.key("5")
+        controller.payoutReview()
+        controller.payoutConfirm()
+        while controller.view["lock"]:
+            enter_passcode(controller)
+        assert controller.view["payouts"]["mode"] == "done"
+        assert controller._day_totals().payouts == 500
+        controller.payoutDone()
+
+        # 2. Reports: show payouts report and save a report layout
+        controller.go("reports")
+        controller.reportTab("payouts")
+        controller.reportShow()
+        assert controller.view["reports"]["mode"] == "table"
+        assert controller.view["reports"]["rows"]
+        controller.reportChange()
+        controller.reportSaveAs()
+        for ch in "daily":
+            controller.nameKey(ch)
+        controller.nameOk()
+        assert any(layout["name"] == "Daily" for layout in controller.view["reports"]["layouts"])
+
+        for method_name in ("open", "saved", "try_passcode"):
+            assert method_name in seen_threads, f"{method_name} was not invoked"
+            assert seen_threads[method_name] != gui_tid, f"{method_name} ran on the Qt GUI thread"
+        assert len(set(seen_threads.values())) == 1, "all SQLite work must share one dedicated writer QThread"
+    finally:
+        controller.close()

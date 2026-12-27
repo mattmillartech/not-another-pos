@@ -13,12 +13,13 @@ Item {
             model: ["Products", "Sales", "Payouts", "Reports", "Settings"]
             Btn {
                 width: 195
-                text: modelData === "Reports" ? "Close day" : modelData
+                text: modelData
                 selected: modelData === "Products"
-                enabled: !v.saving && modelData !== "Payouts"
+                enabled: !v.saving
                 onTapped: {
-                    if (modelData === "Reports") app.go("close")
+                    if (modelData === "Reports") app.go("reports")
                     if (modelData === "Sales") app.go("refund")
+                    if (modelData === "Payouts") app.go("payouts")
                     if (modelData === "Settings") app.go("settings")
                 }
             }

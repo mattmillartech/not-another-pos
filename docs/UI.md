@@ -82,13 +82,41 @@ Use the left panel for a searchable list and the right for details. Tabs cover P
 
 ## Payouts
 
-**Payouts → New**: pick the kind (picker, staff, labourer, supplier), the name (saved names, or add one), then either a saved rate × quantity (fractions, e.g. 7.5 hours) or a typed amount, then paid from **Cash drawer** or **Other**. Review, then **Pay out** once; a cash payout opens the drawer and is listed in the day's cash. For supplier stock choose **Link receipt** or **Receive now** to avoid counting a delivery twice. A wrong payout is reversed by a linked entry, never edited.
+**Admin → Payouts** has five tabs: **Pay out**, **History**, **Payees**, **Kinds** and **Rates**.
+
+- **Pay out**: pick the kind (such as pickers, staff, labourers or suppliers) and the name, or **Add a payee**. Then tap a saved rate and type the quantity (fractions, e.g. 7.5 hours), or **Type an amount**. The right side keeps who, how much, **Cash drawer** or **Other**, and an optional note. Cash is rounded to the smallest coin in use, with the amount before rounding beside it.
+- For a kind that brings stock, **Stock that came with it** offers **Receive now**, which adds counted products to stock as the payout is saved, and **Link receipt** for stock already received, so a delivery is counted once. A receipt can go with only one payout that stands.
+- **Review** shows it all, and warns when it is more cash than the drawer should hold. **Pay out** asks for the admin passcode, which allows that one payout and no other. The payout is saved before the drawer opens, or the till says to use the key. **Pay out**, the passcode's **OK** and **Done** lie apart, so a double tap neither pays twice nor hides the result.
+- **History** lists a day, a week from Monday or a month, newest first, with cash and other totals per payee to copy into the books. Tap a payout for all of it and **Reverse this payout**: that needs a reason and the passcode, and adds a linked entry with the opposite amount on the day it is made. Stock stays as it is. A payout is never edited, and is reversed once.
+- **Payees**, **Kinds** and **Rates** are the owner's to set up. A rate is an amount per unit, for everyone or for one kind. Switch one off to stop offering it. Payouts already made keep the names and rates they were made with. A new till has none of them.
+
+One payout is at most $10,000.00 from the drawer and $100,000.00 any other way.
 
 ## Cash drawer actions
 
 **Drawer** (from Sell or Close day) offers **No-Sale**, **Cash Drop** and **Float Top-Up**, kept apart from payouts. A drop or top-up needs an amount above zero and up to $10,000.00. Each needs a reason, picked from common ones or typed on the on-screen keyboard. Changing from one kind to another clears what was typed.
 
 Confirming asks for the admin passcode, also from the admin screens. The passcode allows that one record and no other, and the lock screen names it. The record is saved before the drawer opens. **Settings** can switch the passcode off (it is on until then), which itself asks for the passcode. A drop larger than the expected cash asks **Record it anyway** first. The result stays on the panel until **Done**, and **Cancel** and **Done** sit over nothing that a second tap could sell, pay or record.
+
+## Reports
+
+**Admin → Reports** has four tabs: **Sales**, **Voucher claim**, **Payouts** and **Close day**. Choose what to show, then **Show report**, then **Export CSV**.
+
+- **Which days**: today, yesterday, this or last week (from Monday), this or last month, since the last close, or any dates, stepped by day or month. **Since last close** takes in exactly the records that Close day does, and **Day closed before** goes back through the days already closed.
+- **One row for each** product, category, way of paying, day or clerk. **Columns** switches each column on or off:
+  - Quantity is what was sold less what came back, with pieces and each unit of weight apart.
+  - Gross is the shelf price times the quantity. Net is gross less discounts and refunds. All of these are before tax, also where prices include it.
+  - Tax is what was charged less what was given back. Total is net plus tax.
+- By way of paying the columns are payments, taken, given back and kept, the same amounts as in Close day. A sale paid two ways has no discount or tax of its own for each, so those columns are not offered.
+- A refund counts on the day it was made, under the clerk who made it, and by the way the money went back.
+- Under the total, the report goes from the goods to the money: cash rounding, voucher value given up on refunds, and what was taken less given back, with each way of paying. A payment reversed before its sale was finished is in no total, and a line says how many there were. If the records ever disagree, the report says so in red.
+- Under a weighed product, small print shows how much of the weight was typed and how much came from the scale. A custom amount is listed as **Custom amount** with its label.
+- **Saved layouts** keeps the days, rows and columns under a name. Tap one to have it again. **Save changes**, **Save as a new layout** and **Delete this layout** work on them. **Keep it** takes the exact place of **Delete this layout**, so a double tap keeps the layout.
+- **Voucher claim** lists every voucher payment with its receipt number, count and face value, how much of that was used and how much was not, then the vouchers handed back. The total to claim is the count and face value left.
+- **Payouts** has one row per payee or per payout, less what was reversed.
+- **Export CSV** asks for a folder, as product files do, and never replaces a file. The file has headings, rows and the total first, then the lines under the total, the days and when it was made. Weights typed and from the scale have columns of their own. Amounts are plain numbers, and text that a spreadsheet would run as a formula gets an apostrophe in front. The file is not encrypted.
+
+**Show report**, **Export CSV** and **Save here** have nothing that acts under a second tap. The demo's Close day starts from made-up takings that no sale stands behind, and its report since the last close says so.
 
 ## Close the day
 

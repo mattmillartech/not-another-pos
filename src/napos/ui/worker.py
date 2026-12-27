@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any, TypeVar
 
 from PySide6.QtCore import QObject, Signal, Slot
 
+from ..data.payouts import PayoutStore
+from ..data.reports import ReportStore
 from ..data.store import DayClose, DayTotals, Handover, PastSale, Quote
 from ..domain.access import Person
 from ..domain.discount import Discount
@@ -16,6 +18,7 @@ from ..domain.refunds import Method
 from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale
 from ..domain.scale import WeighSettings
 from ..domain.tax import TaxSettings
+from ..services.access import Attempt
 from ..services.till import SaveFailed, Till
 
 T = TypeVar("T")
@@ -406,26 +409,52 @@ class TillWorker(QObject):
                 thread.quit()
 
 
+class _WorkerBookProxy:
+    """Proxies PayoutStore or ReportStore calls onto the writer QThread."""
+
+    def __init__(self, book_cls: type[Any], call: Callable[[Callable[[Till], Any]], Any]) -> None:
+        self._book_cls = book_cls
+        self._call = call
+
+    def __getattr__(self, name: str) -> Callable[..., Any]:
+        def method(*args: Any, **kwargs: Any) -> Any:
+            return self._call(lambda till: getattr(self._book_cls(till.store), name)(*args, **kwargs))
+
+        return method
+
+
 class WorkerTillProxy:
-    """Read-only proxy for RefundDesk and DayCloseService so SQLCipher reads stay on the writer QThread."""
+    """Proxy for RefundDesk, DayCloseService, PayoutService and ReportDesk so SQLCipher stays on the writer QThread."""
 
     def __init__(
         self,
         get_products: Callable[[], dict[str, Product]],
+        get_people: Callable[[], dict[str, Person]],
         get_saves: Callable[[], bool],
         get_has_drawer: Callable[[], bool],
+        get_opens_drawer: Callable[[], bool],
+        get_drawer_simulated: Callable[[], bool],
         get_day_totals: Callable[[], DayTotals],
         read: Callable[[Callable[[Till], Any]], Any],
+        mutate: Callable[[Callable[[Till], Any]], Any],
     ) -> None:
         self._get_products = get_products
+        self._get_people = get_people
         self._get_saves = get_saves
         self._get_has_drawer = get_has_drawer
+        self._get_opens_drawer = get_opens_drawer
+        self._get_drawer_simulated = get_drawer_simulated
         self._get_day_totals = get_day_totals
         self._read = read
+        self._mutate = mutate
 
     @property
     def products(self) -> dict[str, Product]:
         return self._get_products()
+
+    @property
+    def people(self) -> dict[str, Person]:
+        return self._get_people()
 
     @property
     def saves(self) -> bool:
@@ -434,6 +463,34 @@ class WorkerTillProxy:
     @property
     def has_drawer(self) -> bool:
         return self._get_has_drawer()
+
+    @property
+    def opens_drawer(self) -> bool:
+        return self._get_opens_drawer()
+
+    @property
+    def drawer_simulated(self) -> bool:
+        return self._get_drawer_simulated()
+
+    def admins(self) -> list[Person]:
+        return [person for person in self._get_people().values() if person.admin]
+
+    def try_passcode(self, people: Iterable[Person], code: str, now: float) -> tuple[Attempt, str]:
+        names = [person.name for person in people]
+        result: tuple[Attempt, str] = self._mutate(
+            lambda till: till.try_passcode([till.people[name] for name in names], code, now)
+        )
+        return result
+
+    def saved(self, keys: Iterable[str] = (), cash: bool = False) -> str:
+        key_tuple = tuple(keys)
+        return str(self._mutate(lambda till: till.saved(key_tuple, cash=cash)))
+
+    def payout_book(self) -> _WorkerBookProxy:
+        return _WorkerBookProxy(PayoutStore, self._read)
+
+    def report_book(self) -> _WorkerBookProxy:
+        return _WorkerBookProxy(ReportStore, self._read)
 
     def day_totals(self) -> DayTotals:
         return self._get_day_totals()

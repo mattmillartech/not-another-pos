@@ -1,0 +1,608 @@
+"""Sales, voucher and payout reports: which days, how lines are grouped, and what they add up to.
+
+Plain rules, no storage. Every amount is whole cents, and nothing is shared out or estimated: a report
+adds up exactly to what the day close counted, or says that it does not.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+from typing import Any, NamedTuple
+
+from .catalog_csv import sanitize_csv_cell
+from .money import money, quantity_text
+from .payouts import CASH as FROM_DRAWER
+from .payouts import Payout, Period, period
+from .refunds import CARDS, CASH, INVOICE
+from .sale import CUSTOM_LABEL
+from .tax import tax_on
+
+SALES, VOUCHERS, PAYOUTS = "sales", "vouchers", "payouts"
+REPORTS = (SALES, VOUCHERS, PAYOUTS)
+
+SINCE_CLOSE, DATES = "close", "dates"
+PERIODS = {
+    "today": "Today",
+    "yesterday": "Yesterday",
+    "week": "This week",
+    "last_week": "Last week",
+    "month": "This month",
+    "last_month": "Last month",
+    SINCE_CLOSE: "Since last close",
+    DATES: "Choose dates",
+}
+_CALENDAR = {
+    "today": ("day", 0),
+    "yesterday": ("day", 1),
+    "week": ("week", 0),
+    "last_week": ("week", 1),
+    "month": ("month", 0),
+    "last_month": ("month", 1),
+}
+
+BY_METHOD = "method"
+GROUPS = {
+    SALES: {"product": "Product", "category": "Category", BY_METHOD: "Way of paying", "day": "Day", "clerk": "Clerk"},
+    VOUCHERS: {"payment": "Every payment"},
+    PAYOUTS: {"payee": "Payee", "payout": "Every payout"},
+}
+COLUMNS = {
+    "quantity": "Quantity",
+    "gross": "Gross",
+    "discounts": "Discounts",
+    "refunds": "Refunds",
+    "net": "Net",
+    "tax": "Tax",
+    "total": "Total",
+}
+# By way of paying there is only the money: a sale paid two ways has no discount or tax of its own for each.
+METHOD_COLUMNS = {"quantity": "Payments", "gross": "Taken", "refunds": "Given back", "net": "Kept"}
+CUSTOM_GROUP = "Custom amounts"
+NO_CATEGORY = "No category"
+
+
+# ----- which days -----
+
+
+def dates(first: date, last: date) -> Period:
+    """Whole days that the owner picked."""
+    if last < first:
+        raise ValueError("the last day is before the first")
+    if first == last:
+        return period("day", first)
+    start = f"{first:%b} {first.day}" + (f", {first.year}" if first.year != last.year else "")
+    return Period(first, last, f"{start} to {last:%b} {last.day}, {last.year}")
+
+
+def calendar_period(name: str, today: date) -> Period:
+    unit, back = _CALENDAR[name]
+    return period(unit, today, back)
+
+
+def step_date(day: date, unit: str, by: int) -> date:
+    """The day `by` days or months away. From the 31st it lands on the last day of a shorter month."""
+    if unit == "day":
+        return day + timedelta(days=by)
+    if unit != "month":
+        raise ValueError(unit)
+    months = day.year * 12 + day.month - 1 + by
+    following = date((months + 1) // 12, (months + 1) % 12 + 1, 1)
+    return date(months // 12, months % 12 + 1, min(day.day, (following - timedelta(days=1)).day))
+
+
+# ----- a layout -----
+
+
+@dataclass(frozen=True)
+class Layout:
+    """What a report shows. One the owner has saved has a name."""
+
+    report: str = SALES
+    group: str = "product"
+    columns: tuple[str, ...] = tuple(COLUMNS)
+    period: str = "today"
+    first: date | None = None  # only for picked dates
+    last: date | None = None
+    name: str = ""
+    id: int = 0
+
+    def __post_init__(self) -> None:
+        if self.report not in REPORTS or self.group not in GROUPS[self.report] or self.period not in PERIODS:
+            raise ValueError("that is not a report this till can make")
+        if any(column not in COLUMNS for column in self.columns):
+            raise ValueError("that is not a column this till has")
+        if self.period == DATES and (self.first is None or self.last is None or self.last < self.first):
+            raise ValueError("picked dates need a first day and a last day after it")
+
+
+def columns_for(group: str) -> dict[str, str]:
+    """The columns that a sales report with these rows can show, and their titles."""
+    return METHOD_COLUMNS if group == BY_METHOD else COLUMNS
+
+
+# ----- what was sold and came back -----
+
+
+class Entry(NamedTuple):
+    """One line sold, or one that came back. All but `tax` is before tax, also where prices include it."""
+
+    day: date
+    clerk: str
+    key: str  # the product, empty for a custom amount
+    name: str
+    category: str
+    unit: str  # the unit of weight, empty for goods sold by the piece
+    typed: bool  # the weight was typed, not read from the scale
+    quantity: int  # below zero when it came back
+    gross: int
+    discounts: int
+    refunds: int
+    tax: int  # below zero when it came back
+
+    @property
+    def net(self) -> int:
+        return self.gross - self.discounts - self.refunds
+
+    @property
+    def total(self) -> int:
+        return self.net + self.tax
+
+
+def sold(
+    day: date,
+    clerk: str,
+    key: str,
+    name: str,
+    category: str,
+    unit: str,
+    typed: bool,
+    quantity: int,
+    shelf: int,
+    paid: int,
+    tax: int,
+    points: int,
+    included: bool,
+) -> Entry:
+    """A line as sold. `shelf` is its price before any discount; `paid` is what the customer owed for it.
+
+    The discount is the rest, so gross less discounts plus tax is always exactly `paid`.
+    """
+    gross = shelf - tax_on(shelf, points, True) if included else shelf
+    return Entry(day, clerk, key, name, category, unit, typed, quantity, gross, gross - (paid - tax), 0, tax)
+
+
+def returned(
+    day: date,
+    clerk: str,
+    key: str,
+    name: str,
+    category: str,
+    unit: str,
+    typed: bool,
+    quantity: int,
+    amount: int,
+    tax: int,
+) -> Entry:
+    """Goods that came back, on the day and under the clerk of the refund. `amount` includes the tax."""
+    return Entry(day, clerk, key, name, category, unit, typed, -quantity, 0, 0, amount - tax, -tax)
+
+
+# ----- what was paid -----
+
+
+@dataclass(frozen=True)
+class Way:
+    """What one way of paying took and gave back, after cash rounding and change, as the day close counts it."""
+
+    method: str
+    payments: int
+    taken: int
+    back: int
+
+    @property
+    def kept(self) -> int:
+        return self.taken - self.back
+
+
+@dataclass(frozen=True)
+class Payments:
+    """The money side of a period, for the goods side to be checked against."""
+
+    ways: tuple[Way, ...] = ()
+    sales: int = 0  # what the sales came to, tax included
+    sale_rounding: int = 0  # added to them by rounding cash; may be below zero
+    refunds: int = 0  # what the goods that came back were worth, tax included
+    settled: int = 0  # what the refunds say they settled, before rounding: the same, unless something is wrong
+    forfeited: int = 0  # voucher value customers gave up on refunds
+    reversals: int = 0  # payments taken and reversed before their sale was finished
+    reversed: int = 0  # and their amount. It is in no total: the money went back
+
+    @property
+    def taken(self) -> int:
+        return sum(way.taken for way in self.ways)
+
+    @property
+    def back(self) -> int:
+        return sum(way.back for way in self.ways)
+
+    @property
+    def rounding(self) -> int:
+        """Cash rounding kept, less what was given away by it, on sales and refunds together."""
+        return self.sale_rounding + self.refunds - self.forfeited - self.back
+
+
+@dataclass(frozen=True)
+class Check:
+    """How the goods sold add up to the money kept."""
+
+    goods: int
+    rounding: int
+    forfeited: int
+    kept: int
+    missing: int  # zero, unless the records do not agree with each other
+
+    def lines(self) -> list[tuple[str, int]]:
+        found = [("Total of the goods, tax included", self.goods), ("Cash rounding", self.rounding)]
+        if self.forfeited:
+            found.append(("Voucher value given up on refunds", self.forfeited))
+        if self.missing:
+            found.append(("Does not add up", self.missing))
+        return [*found, ("Taken less given back", self.kept)]
+
+
+def reconcile(entries: Iterable[Entry], paid: Payments) -> Check:
+    """Add the goods up to the money, and say how far apart they are when the records disagree."""
+    goods = sum(entry.total for entry in entries)
+    kept = paid.taken - paid.back
+    missing = (
+        (paid.sales + paid.sale_rounding - paid.taken)
+        or (paid.settled - paid.refunds)
+        or (paid.sales - paid.refunds - goods)
+    )
+    return Check(goods, paid.rounding, paid.forfeited, kept, missing)
+
+
+def in_order(ways: Iterable[Way]) -> tuple[Way, ...]:
+    """Cash first, then cards, then the methods the shop defined, then invoices."""
+    known = (CASH, *CARDS)
+
+    def place(way: Way) -> tuple[int, str]:
+        last = len(known) + (way.method == INVOICE)
+        return (known.index(way.method) if way.method in known else last, way.method)
+
+    return tuple(sorted((way for way in ways if way.payments or way.taken or way.back), key=place))
+
+
+# ----- a finished table -----
+
+Quantities = Mapping[str, int]  # thousandths by unit of weight; an empty unit is pieces
+
+
+@dataclass(frozen=True)
+class Column:
+    title: str
+    kind: str = "text"  # "text", "money", "count", "number", "quantity", "date" or "time"
+    place: str = "cell"  # on screen: a "cell", "below" the first one, or only in the "file"
+
+
+@dataclass(frozen=True)
+class Table:
+    """A report ready to show or export. The first column names the row."""
+
+    title: str
+    columns: tuple[Column, ...]
+    rows: tuple[tuple[Any, ...], ...]
+    total: tuple[Any, ...]
+    lines: tuple[tuple[str, int], ...] = ()  # what follows the total, each with an amount
+    notes: tuple[str, ...] = ()
+    problem: str = ""  # why it must not be relied on
+
+
+@dataclass
+class _Sums:
+    label: Any = ""
+    quantity: dict[str, int] = field(default_factory=dict)
+    typed: dict[str, int] = field(default_factory=dict)
+    scale: dict[str, int] = field(default_factory=dict)
+    gross: int = 0
+    discounts: int = 0
+    refunds: int = 0
+    tax: int = 0
+
+    def add(self, entry: Entry) -> None:
+        unit = entry.unit
+        self.quantity[unit] = self.quantity.get(unit, 0) + entry.quantity
+        if unit:
+            how = self.typed if entry.typed else self.scale
+            how[unit] = how.get(unit, 0) + entry.quantity
+        self.gross += entry.gross
+        self.discounts += entry.discounts
+        self.refunds += entry.refunds
+        self.tax += entry.tax
+
+    @property
+    def net(self) -> int:
+        return self.gross - self.discounts - self.refunds
+
+    @property
+    def total(self) -> int:
+        return self.net + self.tax
+
+
+def custom_name(label: str) -> str:
+    """How a custom amount is named in a report, so that it is never taken for a product."""
+    return CUSTOM_LABEL if label.casefold() == CUSTOM_LABEL.casefold() else f"{CUSTOM_LABEL}: {label}"
+
+
+def _grouping(group: str) -> Callable[[Entry], tuple[Any, Any]]:
+    """What puts lines in one row, and what the row is called."""
+
+    def product(entry: Entry) -> tuple[Any, Any]:
+        if not entry.key:
+            name = custom_name(entry.name)
+            return ("", name.casefold(), ""), name
+        # One sold by weight and later by the piece has two rows: their quantities do not add up.
+        return (entry.key, "", entry.unit), entry.name
+
+    def category(entry: Entry) -> tuple[Any, Any]:
+        if not entry.key:
+            return (True, ""), CUSTOM_GROUP
+        return (False, entry.category), entry.category or NO_CATEGORY
+
+    rules: dict[str, Callable[[Entry], tuple[Any, Any]]] = {
+        "product": product,
+        "category": category,
+        "day": lambda entry: (entry.day, entry.day),
+        "clerk": lambda entry: (entry.clerk, entry.clerk),
+    }
+    return rules[group]
+
+
+def sales_table(
+    group: str,
+    columns: Sequence[str],
+    entries: Sequence[Entry],
+    paid: Payments,
+    method_name: Callable[[str], str] = str,
+) -> Table:
+    """The sales report. Entries are oldest first: a renamed product is under its latest name."""
+    check = reconcile(entries, paid)
+    notes = []
+    if paid.reversals:
+        some = "1 payment" if paid.reversals == 1 else f"{paid.reversals} payments"
+        notes.append(f"{some} of {money(paid.reversed)} reversed before the sale was finished: in no total.")
+    problem = (
+        f"The saved records differ from each other by {money(check.missing)}. Do not use this report."
+        if check.missing
+        else ""
+    )
+    title = f"Sales by {GROUPS[SALES][group].lower()}"
+    offered = columns_for(group)
+    wanted = [column for column in offered if column in columns] or list(offered)
+    if group == BY_METHOD:
+        ways = in_order(paid.ways)
+        whole_way = (sum(way.payments for way in ways), paid.taken, paid.back, check.kept)
+        places = [list(offered).index(column) for column in wanted]
+
+        def chosen(name: str, amounts: tuple[int, ...]) -> tuple[Any, ...]:
+            return (name, *(amounts[place] for place in places))
+
+        return Table(
+            title,
+            (Column("Way of paying"), *(Column(offered[c], "count" if c == "quantity" else "money") for c in wanted)),
+            tuple(chosen(method_name(w.method), (w.payments, w.taken, w.back, w.kept)) for w in ways),
+            chosen("Total", whole_way),
+            tuple(check.lines()),
+            tuple(notes),
+            problem,
+        )
+
+    group_of = _grouping(group)
+    found: dict[Any, _Sums] = {}
+    whole = _Sums("Total")
+    for entry in entries:
+        key, label = group_of(entry)
+        if key not in found:
+            found[key] = _Sums()
+        found[key].label = label
+        found[key].add(entry)
+        whole.add(entry)
+    in_a_row = sorted(
+        found.values(), key=lambda s: s.label.isoformat() if isinstance(s.label, date) else s.label.casefold()
+    )
+    heads: tuple[Column, ...] = (Column(GROUPS[SALES][group], "date" if group == "day" else "text"),
+             *(Column(COLUMNS[c], "quantity" if c == "quantity" else "money") for c in wanted))  # fmt: skip
+    if whole.typed or whole.scale:  # always said, whatever columns are chosen
+        heads += (Column("Typed weight", "quantity", "below"), Column("Scale weight", "quantity", "below"))
+
+    def cells(sums: _Sums) -> tuple[Any, ...]:
+        weights = (sums.typed, sums.scale) if whole.typed or whole.scale else ()
+        return (sums.label, *(getattr(sums, column) for column in wanted), *weights)
+
+    ways_kept = [(f"Of that, {method_name(way.method)}", way.kept) for way in in_order(paid.ways)]
+    return Table(
+        title,
+        heads,
+        tuple(cells(sums) for sums in in_a_row),
+        cells(whole),
+        (*check.lines(), *ways_kept),
+        tuple(notes),
+        problem,
+    )
+
+
+# ----- vouchers to claim -----
+
+
+@dataclass(frozen=True)
+class VoucherEntry:
+    """Vouchers taken for one payment, or given back with one refund (all below zero)."""
+
+    at: datetime
+    receipt: int
+    method: str
+    clerk: str
+    vouchers: int
+    each: int  # face value of one; 0 for a method that pays any amount
+    face: int
+    used: int  # what they paid for; the rest had no change
+    back: bool = False
+
+    @property
+    def unused(self) -> int:
+        return self.face - self.used
+
+
+def voucher_table(entries: Sequence[VoucherEntry], method_name: Callable[[str], str] = str) -> Table:
+    """What to claim: each voucher payment, less the vouchers handed back."""
+    heads = (
+        Column("When", "time"), Column("Receipt", "count"), Column("Vouchers", "count"), Column("Each", "money"),
+        Column("Face value", "money"), Column("Used", "money"), Column("Unused", "money"),
+        Column("Kind", place="below"), Column("Entry", place="below"), Column("Clerk", place="below"),
+    )  # fmt: skip
+    rows = tuple(
+        (e.at, e.receipt, e.vouchers, e.each or None, e.face, e.used, e.unused, method_name(e.method),
+         "Given back" if e.back else "Taken", e.clerk)
+        for e in entries
+    )  # fmt: skip
+    total = ("Total to claim", None, sum(e.vouchers for e in entries), None, sum(e.face for e in entries),
+             sum(e.used for e in entries), sum(e.unused for e in entries), None, None, None)  # fmt: skip
+    kinds: dict[tuple[str, int], tuple[int, int]] = {}
+    for e in entries:
+        count, face = kinds.get((e.method, e.each), (0, 0))
+        kinds[e.method, e.each] = (count + e.vouchers, face + e.face)
+    lines = [
+        (f"{method_name(method)}, {count} \u00d7 {money(each)}" if each else method_name(method), face)
+        for (method, each), (count, face) in sorted(kinds.items())
+    ]
+    return Table("Voucher claim sheet", heads, rows, total, tuple(lines))
+
+
+# ----- payouts -----
+
+
+def payout_table(group: str, payouts: Sequence[Payout], at: Callable[[str], datetime]) -> Table:
+    """What was paid out, less what was reversed, in the period each entry was made."""
+    cash = sum(p.paid for p in payouts if p.source == FROM_DRAWER)
+    other = sum(p.paid for p in payouts if p.source != FROM_DRAWER)
+    rounding = sum(p.rounding for p in payouts)
+    lines = (("Before cash rounding", cash + other - rounding), ("Cash rounding", rounding)) if rounding else ()
+    heads: tuple[Column, ...]
+    if group == "payee":
+        latest = {p.payee_id: (p.payee, p.kind) for p in payouts}
+        rows = [
+            (name, kind,
+             sum(p.paid for p in payouts if p.payee_id == who and p.source == FROM_DRAWER),
+             sum(p.paid for p in payouts if p.payee_id == who and p.source != FROM_DRAWER),
+             sum(p.paid for p in payouts if p.payee_id == who))
+            for who, (name, kind) in latest.items()
+        ]  # fmt: skip
+        rows.sort(key=lambda row: (str(row[0]).casefold(), str(row[1]).casefold()))
+        heads = (Column("Payee"), Column("Kind", place="below"), Column("Cash drawer", "money"),
+                 Column("Other", "money"), Column("Paid", "money"))  # fmt: skip
+        return Table("Payouts by payee", heads, tuple(rows), ("Total", None, cash, other, cash + other), lines)
+    heads = (
+        Column("Payee"), Column("Number", "count"), Column("When", "time"), Column("Cash drawer", "money"),
+        Column("Other", "money"), Column("Kind", place="below"), Column("Rate", "money", "file"),
+        Column("Unit", place="file"), Column("Quantity", "number", "file"),
+        Column("Before rounding", "money", "file"), Column("Note", place="below"), Column("Clerk", place="file"),
+        Column("Allowed by", place="file"), Column("Reverses number", "count", "file"),
+    )  # fmt: skip
+    entries = tuple(
+        (p.payee, p.id, at(p.at), p.paid if p.source == FROM_DRAWER else None,
+         None if p.source == FROM_DRAWER else p.paid, p.kind, p.rate, p.unit, p.quantity, p.amount, p.note, p.clerk,
+         p.authorised_by, p.reverses)
+        for p in payouts
+    )  # fmt: skip
+    blank = (None,) * 4
+    total = ("Total", None, None, cash, other, *blank, cash + other - rounding, *blank)
+    return Table("Every payout", heads, entries, total, lines)
+
+
+# ----- on the screen, and in a file -----
+
+
+def _amount(cents: int) -> str:
+    whole, part = divmod(abs(cents), 100)
+    return f"{'-' if cents < 0 else ''}{whole}.{part:02d}"
+
+
+def quantities_text(quantities: Quantities) -> str:
+    """Pieces first, then each unit of weight: 12 + 3.5 kg."""
+    parts = [f"{quantity_text(quantities[unit])} {unit}".strip() for unit in sorted(quantities) if quantities[unit]]
+    return " + ".join(parts) or "0"
+
+
+def shown(value: Any, kind: str) -> str:
+    """A cell as the screen shows it."""
+    if value is None:
+        return ""
+    if isinstance(value, datetime):
+        return f"{value:%b} {value.day}, {value:%H:%M}"
+    if isinstance(value, date):
+        return f"{value:%a}, {value:%b} {value.day}, {value.year}"
+    if kind == "money":
+        return money(value)
+    if kind == "quantity" and not isinstance(value, str):
+        return quantities_text(value)
+    return quantity_text(value) if kind == "number" else str(value)
+
+
+def _written(value: Any, kind: str) -> str:
+    """A cell as a file has it: numbers bare, so that a spreadsheet can add them, and text made safe."""
+    if value is None:
+        return ""
+    if isinstance(value, datetime):
+        return f"{value:%Y-%m-%d %H:%M}"
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, str):
+        return sanitize_csv_cell(value)
+    if kind == "money":
+        return _amount(value)
+    return quantity_text(value) if kind == "number" else str(value)
+
+
+def export_csv(table: Table, about: Sequence[tuple[str, str]] = ()) -> str:
+    """The whole report as CSV: headings, rows and the total first, then what it adds up to and what it is.
+
+    Quantities get a column for each unit, since pieces and kilograms do not add up.
+    """
+    records = [*table.rows, table.total]
+    units = [
+        sorted({unit for record in records for unit in record[at]}) if column.kind == "quantity" else []
+        for at, column in enumerate(table.columns)
+    ]
+    heads: list[str] = []
+    for column, found in zip(table.columns, units):
+        if column.kind != "quantity":
+            heads.append(column.title)
+        elif set(found) <= {""}:
+            heads.append(column.title)
+            found[:] = [""]
+        else:
+            heads += [f"{column.title} ({unit or 'pieces'})" for unit in found]
+
+    def cells(record: Sequence[Any]) -> list[str]:
+        out: list[str] = []
+        for value, column, found in zip(record, table.columns, units):
+            if found:
+                out += [quantity_text(value[unit]) if unit in value else "" for unit in found]
+            else:
+                out.append(_written(value, column.kind))
+        return out
+
+    buffer = io.StringIO(newline="")
+    writer = csv.writer(buffer, lineterminator="\r\n")
+    writer.writerow([sanitize_csv_cell(head) for head in heads])
+    writer.writerows(cells(record) for record in records)
+    writer.writerow([])
+    writer.writerows([sanitize_csv_cell(label), _amount(cents)] for label, cents in table.lines)
+    notes = [note for note in (*table.notes, table.problem) if note]
+    writer.writerows([sanitize_csv_cell(note)] for note in notes)
+    writer.writerows([sanitize_csv_cell(label), sanitize_csv_cell(text)] for label, text in about)
+    return buffer.getvalue()

@@ -138,7 +138,7 @@ def test_an_older_till_gets_the_day_close_and_never_shows_its_key_again(
         db.close()
     till = till_for(["--trial", str(tmp_path)])
     assert till and not till.needs_setup and till.recovery_key == ""
-    assert list(tmp_path.glob("till.db.before-14-from-13*"))
+    assert list(tmp_path.glob(f"till.db.before-{len(database.MIGRATIONS)}-from-13*"))
     assert till.day_totals().since == ""
 
 
