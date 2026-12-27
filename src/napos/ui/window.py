@@ -50,7 +50,7 @@ class TillView(QQuickView):
 def make_view(controller: Controller) -> QQuickView:
     use_bundled_font()
     view = TillView(controller)
-    view.setTitle("Not Another POS (demo)")
+    view.setTitle(f"Not Another POS ({'trial' if controller.till.saves else 'demo'})")
     view.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
     view.rootContext().setContextProperty("app", controller)
     view.setSource(QUrl.fromLocalFile(str(QML)))
