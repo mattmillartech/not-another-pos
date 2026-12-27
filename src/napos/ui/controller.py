@@ -2659,6 +2659,11 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self.printer, self.scale = self._devices.printer, self._devices.scale
         self.till.use_drawer(self._devices.drawer)
 
+    def stop_timers(self) -> None:
+        """Stop the UI timers so a closed window does not leave active timers behind."""
+        self._idle.stop()
+        self._poll.stop()
+
     def close(self) -> None:
         """Give the ports back."""
         if self._devices is not None:

@@ -3122,3 +3122,17 @@ def test_reversed_cash_says_to_use_the_key_when_no_drawer_is_connected(screen, c
     controller.confirmReverse()
     enter(controller)
     assert ("Open the drawer with its key." in controller.view["message"]) == told
+
+
+def test_closing_the_view_stops_timers_and_unloads_qml(app) -> None:
+    controller = Controller()
+    view = make_view(controller)
+    view.show()
+    QTest.qWait(50)
+    admin(controller)
+    assert controller._idle.isActive()
+    assert not view.source().isEmpty()
+    view.close()
+    assert not controller._idle.isActive()
+    assert not controller._poll.isActive()
+    assert view.source().isEmpty()
