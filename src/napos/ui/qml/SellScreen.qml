@@ -6,7 +6,7 @@ Item {
     required property var app
     property var v: screen.app.view
     property var w: screen.app.weighing  // follows the scale without redrawing the rest
-    Header { app: screen.app; title: screen.v.shop + "  \u00b7  " + screen.v.clerk; bannerCenter: 452 }
+    Header { app: screen.app; title: screen.v.shop + "  \u00b7  " + screen.v.clerk; bannerCenter: 452; bannerRight: 584 }
     Btn { x: 592; y: 4; width: 112; height: 48; size: 17; primary: screen.v.parkedOpen; text: screen.v.parkedCount > 0 ? "Parked (" + screen.v.parkedCount + ")" : "Parked"; onTapped: screen.app.toggleParked() }
     Btn { x: 712; y: 4; width: 84; height: 48; size: 17; text: "Drawer"; onTapped: screen.app.openDrawer("no_sale") }
     Btn { x: 804; y: 4; width: 116; height: 48; size: 17; text: "Switch clerk"; onTapped: screen.app.go("start") }
@@ -20,8 +20,17 @@ Item {
         Row {
             spacing: 8
             Rectangle {
-                width: 408; height: 56; radius: 8; color: "white"; border.color: "#8b949e"
-                Label { x: 16; anchors.verticalCenter: parent.verticalCenter; color: "#5b6670"; text: "Search or scan" }
+                width: 408; height: 56; radius: 8
+                color: screen.v.scannerProblem ? "#fff8eb" : "white"
+                border.color: screen.v.scannerProblem ? "#d9822b" : "#8b949e"
+                Label {
+                    x: 16; width: 376
+                    anchors.verticalCenter: parent.verticalCenter
+                    font.pixelSize: screen.v.scannerProblem ? 15 : 18
+                    font.bold: !!screen.v.scannerProblem
+                    color: screen.v.scannerProblem ? "#8a4b08" : "#5b6670"
+                    text: screen.v.scannerProblem || "Scan a barcode or tap an item"
+                }
             }
             Btn {
                 width: 184
@@ -73,12 +82,7 @@ Item {
                 }
             }
         }
-        Row {
-            spacing: 8
-            Btn { width: 196; text: "Previous"; enabled: screen.v.page > 0; onTapped: screen.app.turnPage(-1) }
-            Label { width: 192; height: 56; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: "Page " + (screen.v.page + 1) + " of " + screen.v.pages }
-            Btn { width: 196; text: "Next"; enabled: screen.v.page + 1 < screen.v.pages; onTapped: screen.app.turnPage(1) }
-        }
+        Pager { page: screen.v.page; pages: screen.v.pages; onTurned: function(delta) { screen.app.turnPage(delta) } }
         Label { width: 600; height: 32; color: "#a3261b"; font.bold: true; text: screen.v.message }
     }
 
@@ -92,33 +96,16 @@ Item {
         visible: !!off.d.mode
         Label { width: 600; font.pixelSize: 28; font.bold: true; text: off.d.title || "" }
         Label { y: 40; width: 600; color: "#4a545e"; text: off.d.current ? "Now " + off.d.current : (off.d.hint || "") }
-        Row {
+        DiscountEntry {
+            app: screen.app
             y: 80
-            spacing: 8
-            visible: off.d.mode === "admin" && !off.d.line
-            Btn { width: 160; selected: !off.d.byAmount; text: "Percent"; onTapped: screen.app.discountByAmount(false) }
-            Btn { width: 160; selected: !!off.d.byAmount; text: "Amount"; onTapped: screen.app.discountByAmount(true) }
+            enteringValue: off.d.mode === "admin"
+            byAmount: !!off.d.byAmount
+            line: !!off.d.line
+            kind: off.d.kind || ""
+            unit: off.d.unit || ""
+            entry: screen.v.entry || ""
         }
-        Row {
-            y: 80
-            spacing: 8
-            visible: off.d.mode === "admin" && !!off.d.line
-            Btn { width: 192; selected: off.d.kind === "percent"; text: "Percent off"; onTapped: screen.app.discountKind("percent") }
-            Btn { width: 192; selected: off.d.kind === "amount"; text: "Amount off"; onTapped: screen.app.discountKind("amount") }
-            Btn { width: 192; selected: off.d.kind === "override"; text: "Set price"; onTapped: screen.app.discountKind("override") }
-        }
-        Label {
-            y: 144
-            font.pixelSize: 48
-            text: off.d.mode !== "admin"
-                ? (screen.v.entry || "-")
-                : off.d.kind === "override"
-                    ? "$" + (screen.v.entry || "0") + (off.d.unit || "")
-                    : off.d.byAmount
-                        ? "$" + (screen.v.entry || "0")
-                        : (screen.v.entry || "0") + "%"
-        }
-        Keypad { app: screen.app; y: 224 }
         Label { x: 340; y: 236; width: 250; wrapMode: Text.WordWrap; font.pixelSize: 24; text: off.d.preview || "" }
         Row {
             y: 560
@@ -150,6 +137,7 @@ Item {
             Keypad { app: screen.app; x: 0; y: 200 }
             Btn { y: 536; width: 160; height: 72; text: "Cancel"; onTapped: screen.app.cancelEntry() }
             Btn { x: 168; y: 536; width: 160; height: 72; primary: true; text: screen.w.action || "Add"; enabled: !!screen.w.valid; onTapped: screen.app.acceptEntry() }
+            Label { y: 624; width: 592; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
             Label { x: 340; y: 212; width: 252; wrapMode: Text.WordWrap; color: "#4a545e"; visible: !!screen.w.discount; text: "Line discount: " + (screen.w.discount || "") }
             Btn { x: 340; y: 536; width: 252; height: 72; visible: !!screen.w.replacing; text: "Discount item"; onTapped: screen.app.openLineDiscount() }
         }
@@ -317,6 +305,7 @@ Item {
             Btn { width: 160; height: 72; text: "Cancel"; onTapped: screen.app.cancelCustomAmount() }
             Btn { width: 240; height: 72; primary: true; text: customPanel.c.action || "Add"; enabled: !!customPanel.c.valid; onTapped: screen.app.acceptCustomAmount() }
         }
+        Label { y: 608; width: 592; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
     }
 
     Item {
@@ -379,13 +368,7 @@ Item {
                 }
             }
         }
-        Row {
-            y: 600
-            spacing: 8
-            Btn { width: 196; text: "Previous"; enabled: screen.v.parkedPage > 0; onTapped: screen.app.turnParked(-1) }
-            Label { width: 192; height: 56; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: "Page " + (screen.v.parkedPage + 1) + " of " + screen.v.parkedPages }
-            Btn { width: 196; text: "Next"; enabled: screen.v.parkedPage + 1 < screen.v.parkedPages; onTapped: screen.app.turnParked(1) }
-        }
+        Pager { y: 600; page: screen.v.parkedPage; pages: screen.v.parkedPages; onTurned: function(delta) { screen.app.turnParked(delta) } }
         Label { y: 664; width: 600; height: 32; color: "#a3261b"; font.bold: true; text: screen.v.message }
     }
 

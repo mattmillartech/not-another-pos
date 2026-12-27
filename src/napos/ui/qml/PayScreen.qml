@@ -17,8 +17,8 @@ Item {
         visible: !screen.p.reversing
 
         Label { font.pixelSize: 24; text: screen.p.headline }
-        Label { id: dueFigure; y: 30; font.pixelSize: 48; font.bold: true; text: screen.p.due }
-        Label { x: Math.max(260, dueFigure.width + 16); y: 52; color: "#4a545e"; text: screen.p.rounded }
+        Label { id: dueFigure; y: 30; width: Math.min(implicitWidth, 340); font.pixelSize: 48; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 24; font.bold: true; text: screen.p.due }
+        Label { x: Math.max(260, dueFigure.width + 16); y: 52; width: Math.max(0, 600 - x); fontSizeMode: Text.HorizontalFit; minimumPixelSize: 12; color: "#4a545e"; text: screen.p.rounded }
         Label {
             y: 92
             width: 600

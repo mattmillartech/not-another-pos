@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+from time import monotonic
 
 from PySide6.QtCore import QUrl
-from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication
+from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication, QKeyEvent
 from PySide6.QtQuick import QQuickView
 
+from ..devices import KeyboardScanner
 from .controller import Controller
 
 QML = Path(__file__).parent / "qml" / "Main.qml"
@@ -30,10 +32,24 @@ def use_bundled_font() -> str:
     return families[0]
 
 
+class TillView(QQuickView):
+    """The window. No screen takes typed text, so all that keys can do is scan."""
+
+    def __init__(self, controller: Controller) -> None:
+        super().__init__()
+        self.controller = controller  # must outlive the screens
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        scanner = self.controller.scanner
+        if isinstance(scanner, KeyboardScanner):
+            # The time of the press, not of its arrival: a busy till hands over many at once.
+            scanner.key(event.text(), event.timestamp() or int(monotonic() * 1000), event.isAutoRepeat())
+        super().keyPressEvent(event)
+
+
 def make_view(controller: Controller) -> QQuickView:
     use_bundled_font()
-    view = QQuickView()
-    view.controller = controller  # type: ignore[attr-defined]  # must outlive the screens
+    view = TillView(controller)
     view.setTitle("Not Another POS (demo)")
     view.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
     view.setInitialProperties({"app": controller})

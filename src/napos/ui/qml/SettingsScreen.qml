@@ -106,15 +106,14 @@ Item {
         y: 80
         visible: !!screen.v.newCode.title
         Label { width: 380; wrapMode: Text.WordWrap; text: screen.v.newCode.title || "" }
-        Row {
+        DiscountEntry {
+            app: screen.app
             y: 32
-            spacing: 8
-            visible: !!screen.v.newCode.code
-            Btn { width: 160; selected: !screen.v.newCode.byAmount; text: "Percent"; onTapped: screen.app.discountByAmount(false) }
-            Btn { width: 160; selected: !!screen.v.newCode.byAmount; text: "Amount"; onTapped: screen.app.discountByAmount(true) }
+            keypadY: 140
+            enteringValue: !!screen.v.newCode.code
+            byAmount: !!screen.v.newCode.byAmount
+            entry: screen.v.entry || ""
         }
-        Label { y: 96; font.pixelSize: 48; text: !screen.v.newCode.code ? (screen.v.entry || "-") : screen.v.newCode.byAmount ? "$" + (screen.v.entry || "0") : (screen.v.entry || "0") + "%" }
-        Keypad { app: screen.app; y: 172 }
         Row {
             y: 508
             spacing: 8
