@@ -1,0 +1,41 @@
+# Starter Arch Linux PKGBUILD for not-another-pos.
+# Keep pkgver aligned with pyproject.toml.
+pkgname=not-another-pos
+pkgver=0.0.1
+pkgrel=1
+pkgdesc="A free and open-source point of sale for small shops and market stalls"
+arch=('any')
+url="https://github.com/mattmillartech/not-another-pos"
+license=('GPL-3.0-or-later')
+depends=(
+  'python>=3.12'
+  'libglvnd'
+  'libxkbcommon'
+  'libxkbcommon-x11'
+  'fontconfig'
+  'dbus'
+  'glib2'
+  'libxcb'
+  'xcb-util'
+  'xcb-util-cursor'
+  'xcb-util-image'
+  'xcb-util-keysyms'
+  'xcb-util-renderutil'
+  'xcb-util-wm'
+)
+makedepends=('python-build' 'python-installer' 'python-hatchling')
+source=("${pkgname}-${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  python -m build --wheel --no-isolation
+}
+
+package() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  python -m installer --destdir="${pkgdir}" dist/*.whl
+  install -Dm644 packaging/linux/napos-kiosk.service \
+    "${pkgdir}/usr/lib/systemd/user/napos-kiosk.service"
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

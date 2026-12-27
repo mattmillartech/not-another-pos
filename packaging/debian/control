@@ -1,0 +1,32 @@
+Source: not-another-pos
+Section: misc
+Priority: optional
+Maintainer: Not Another POS Maintainers <maintainers@example.invalid>
+Build-Depends: debhelper-compat (= 13),
+               dh-python,
+               pybuild-plugin-pyproject,
+               python3-all (>= 3.12),
+               python3-hatchling
+Standards-Version: 4.6.2
+Rules-Requires-Root: no
+
+Package: not-another-pos
+Architecture: all
+Depends: ${python3:Depends},
+         ${misc:Depends},
+         libegl1,
+         libgl1,
+         libxkbcommon0,
+         libxkbcommon-x11-0,
+         libfontconfig1,
+         libdbus-1-3,
+         libxcb-cursor0,
+         libxcb-icccm4,
+         libxcb-image0,
+         libxcb-keysyms1,
+         libxcb-render-util0,
+         libxcb-shape0,
+         libxcb-util1
+Description: Free and open-source point of sale for small shops and market stalls
+ Native Qt 6 touch-screen point-of-sale application that runs offline with
+ encrypted local storage and fullscreen kiosk startup.

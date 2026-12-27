@@ -1,0 +1,237 @@
+"""Tests for --fullscreen CLI launch, mode-aware window titles, and starter packaging templates."""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from pathlib import Path
+
+import pytest
+from trial import open_past_setup
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("QT_QUICK_BACKEND", "software")
+
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQuick import QQuickItem
+from PySide6.QtTest import QTest
+
+from napos import __main__ as start
+from napos.ui.controller import Controller
+from napos.ui.window import make_view
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+@pytest.fixture(scope="module")
+def qt_app() -> QGuiApplication:
+    return QGuiApplication.instance() or QGuiApplication([])
+
+
+def test_parse_args_demo_windowed_and_fullscreen() -> None:
+    windowed = start.parse_args(["--demo"])
+    assert windowed == start.LaunchOptions(mode="demo", trial_dir=None, fullscreen=False)
+
+    kiosk = start.parse_args(["--demo", "--fullscreen"])
+    assert kiosk == start.LaunchOptions(mode="demo", trial_dir=None, fullscreen=True)
+
+
+def test_parse_args_trial_windowed_and_fullscreen(tmp_path: Path) -> None:
+    windowed = start.parse_args(["--trial", str(tmp_path)])
+    assert windowed == start.LaunchOptions(mode="trial", trial_dir=tmp_path, fullscreen=False)
+
+    kiosk = start.parse_args(["--trial", str(tmp_path), "--fullscreen"])
+    assert kiosk == start.LaunchOptions(mode="trial", trial_dir=tmp_path, fullscreen=True)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        [],
+        ["--fullscreen"],
+        ["--demo", "--trial", "/tmp/example"],
+    ],
+)
+def test_parse_args_rejects_invalid_mode_combinations(arguments: list[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        start.parse_args(arguments)
+    assert exc.value.code == 2
+
+
+def test_make_view_sets_mode_aware_window_title(qt_app: QGuiApplication, tmp_path: Path) -> None:
+    demo_view = make_view(Controller())
+    try:
+        assert demo_view.title() == "Not Another POS (demo)"
+        assert (demo_view.width(), demo_view.height()) == (1024, 768)
+    finally:
+        demo_view.setSource(QUrl())
+        demo_view.close()
+
+    till, _ = open_past_setup(tmp_path)
+    try:
+        trial_controller = Controller(till)
+        trial_view = make_view(trial_controller)
+        try:
+            assert trial_view.title() == "Not Another POS (trial)"
+            assert (trial_view.width(), trial_view.height()) == (1024, 768)
+        finally:
+            trial_view.setSource(QUrl())
+            trial_view.close()
+
+        explicit_demo = make_view(trial_controller, mode="demo")
+        try:
+            assert explicit_demo.title() == "Not Another POS (demo)"
+        finally:
+            explicit_demo.setSource(QUrl())
+            explicit_demo.close()
+    finally:
+        till.close()
+
+
+def test_main_qml_keeps_scale_one_at_1024x768(qt_app: QGuiApplication) -> None:
+    view = make_view(Controller(), mode="demo")
+    try:
+        view.show()
+        QTest.qWait(50)
+        root = view.rootObject()
+        assert isinstance(root, QQuickItem)
+        canvas = root.childItems()[0]
+        assert (view.width(), view.height()) == (1024, 768)
+        assert canvas.scale() == pytest.approx(1.0)
+        assert 48.0 * canvas.scale() == pytest.approx(48.0)
+    finally:
+        view.setSource(QUrl())
+        view.close()
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "expected_method"),
+    [
+        ([], "show"),
+        (["--fullscreen"], "showFullScreen"),
+    ],
+)
+@pytest.mark.parametrize("mode", ["demo", "trial"])
+def test_main_dispatches_show_vs_show_fullscreen(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    extra_args: list[str],
+    expected_method: str,
+) -> None:
+    calls: list[str] = []
+    seen_modes: list[str | None] = []
+    opened_tills: list[object] = []
+
+    class FakeApp:
+        def __init__(self, argv: list[str]) -> None:
+            self.argv = argv
+
+        def exec(self) -> int:
+            calls.append("exec")
+            return 0
+
+    class FakeView:
+        def show(self) -> None:
+            calls.append("show")
+
+        def showFullScreen(self) -> None:
+            calls.append("showFullScreen")
+
+        def setSource(self, url: QUrl) -> None:
+            calls.append(f"setSource:{url.toString()}")
+
+    real_open_till = start.open_till
+
+    def fake_open_till(options: start.LaunchOptions) -> object:
+        till = real_open_till(options)
+        if till is not None:
+            opened_tills.append(till)
+        return till
+
+    def fake_make_view(controller: Controller, mode: start.RunMode | None = None) -> FakeView:
+        seen_modes.append(mode)
+        return FakeView()
+
+    monkeypatch.setattr(start, "QGuiApplication", FakeApp)
+    monkeypatch.setattr(start, "open_till", fake_open_till)
+    monkeypatch.setattr(start, "make_view", fake_make_view)
+
+    argv = ["--demo", *extra_args] if mode == "demo" else ["--trial", str(tmp_path), *extra_args]
+    try:
+        code = start.main(argv)
+    finally:
+        for till in opened_tills:
+            close = getattr(till, "close", None)
+            if callable(close):
+                close()
+
+    assert code == 0
+    assert seen_modes == [mode]
+    assert calls == [expected_method, "exec", "setSource:"]
+
+
+def test_starter_packaging_templates_exist_and_match_pyproject() -> None:
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    project = pyproject["project"]
+    name = project["name"]
+    version = project["version"]
+    license_id = project["license"]
+
+    expected_files = [
+        ROOT / "packaging" / "README.md",
+        ROOT / "packaging" / "linux" / "napos-kiosk.service",
+        ROOT / "packaging" / "debian" / "control",
+        ROOT / "packaging" / "debian" / "rules",
+        ROOT / "packaging" / "debian" / "napos-kiosk.service",
+        ROOT / "packaging" / "arch" / "PKGBUILD",
+        ROOT / "packaging" / "fedora" / "not-another-pos.spec",
+        ROOT / "packaging" / "windows" / "install-kiosk.ps1",
+        ROOT / "packaging" / "windows" / "napos-kiosk-startup.cmd",
+    ]
+    for path in expected_files:
+        assert path.is_file(), f"Missing packaging template: {path}"
+
+    # Verify systemd user service units
+    for unit_path in (
+        ROOT / "packaging" / "linux" / "napos-kiosk.service",
+        ROOT / "packaging" / "debian" / "napos-kiosk.service",
+    ):
+        unit = unit_path.read_text(encoding="utf-8")
+        assert "Restart=on-failure" in unit
+        assert "ExecStart=/usr/bin/napos --trial ${NAPOS_DATA_DIR} --fullscreen" in unit
+        assert "NAPOS_DATA_DIR=%h/" in unit
+        assert "till.key" not in unit
+        assert "PRAGMA key" not in unit
+
+    # Verify Debian starter metadata
+    deb_control = (ROOT / "packaging" / "debian" / "control").read_text(encoding="utf-8")
+    assert f"Source: {name}" in deb_control
+    assert f"Package: {name}" in deb_control
+    deb_rules = (ROOT / "packaging" / "debian" / "rules").read_text(encoding="utf-8")
+    assert "napos-kiosk.service" in deb_rules
+
+    # Verify Arch starter PKGBUILD
+    pkgbuild = (ROOT / "packaging" / "arch" / "PKGBUILD").read_text(encoding="utf-8")
+    assert f"pkgname={name}" in pkgbuild
+    assert f"pkgver={version}" in pkgbuild
+    assert f"license=('{license_id}')" in pkgbuild
+    assert "napos-kiosk.service" in pkgbuild
+
+    # Verify Fedora starter RPM spec
+    spec = (ROOT / "packaging" / "fedora" / "not-another-pos.spec").read_text(encoding="utf-8")
+    assert f"Name:           {name}" in spec
+    assert f"Version:        {version}" in spec
+    assert f"License:        {license_id}" in spec
+    assert "napos-kiosk.service" in spec
+
+    # Verify Windows 10/11 installer and Startup template
+    ps1 = (ROOT / "packaging" / "windows" / "install-kiosk.ps1").read_text(encoding="utf-8")
+    assert "--trial" in ps1 and "--fullscreen" in ps1
+    assert "LOCALAPPDATA" in ps1
+    assert "Startup" in ps1
+
+    cmd = (ROOT / "packaging" / "windows" / "napos-kiosk-startup.cmd").read_text(encoding="utf-8")
+    assert "--trial" in cmd and "--fullscreen" in cmd
+    assert "LOCALAPPDATA" in cmd
