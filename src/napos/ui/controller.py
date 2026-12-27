@@ -351,9 +351,7 @@ class Controller(QObject):
             "clerks": self.till.clerks(),
             "lock": self._lock_view(),
             "naming": self._naming_view(),
-            "people": [
-                {"name": p.name, "set": bool(p.passcode), "admin": p.admin} for p in self.till.people.values()
-            ],
+            "people": [{"name": p.name, "set": bool(p.passcode), "admin": p.admin} for p in self.till.people.values()],
             "message": self._message,
             "categories": demo.CATEGORIES,
             "category": self._category,
@@ -439,7 +437,9 @@ class Controller(QObject):
             "name": product.name,
             "price": money(product.price) + (f" / {product.unit}" if product.weighed else " each"),
             "unit": product.unit,
-            "help": "Type the new quantity." if replacing and not product.weighed else "No scale is set up. Type the weight.",
+            "help": "Type the new quantity."
+            if replacing and not product.weighed
+            else "No scale is set up. Type the weight.",
             "action": ("Replace " if replacing else "Add ") + money(line_total(product.price, quantity)),
             "total": money(line_total(product.price, quantity)),
             "valid": quantity > 0,
@@ -503,7 +503,12 @@ class Controller(QObject):
         shown = every[self._admin_page * ADMIN_ROWS : (self._admin_page + 1) * ADMIN_ROWS]
         return {
             "list": [
-                {"key": q.key, "name": q.name + (" (hidden)" if q.hidden else ""), "price": money(q.price), "on": q.key == p.key}
+                {
+                    "key": q.key,
+                    "name": q.name + (" (hidden)" if q.hidden else ""),
+                    "price": money(q.price),
+                    "on": q.key == p.key,
+                }
                 for q in shown
             ],
             "newName": self._new_name,
@@ -713,6 +718,7 @@ class Controller(QObject):
             self._weigh, self._line, self._entry = key, None, ""
             self._emit()
             return
+
         def add() -> None:
             self.sale.add(product)
             self._undo = None

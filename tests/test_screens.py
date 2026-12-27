@@ -489,7 +489,10 @@ def test_a_clerk_with_a_passcode_needs_it(screen) -> None:
     controller.removePasscode("Sam")
     controller.removePasscode("Admin")
     assert {p["name"]: p["set"] for p in controller.view["people"]} == {
-        "Alex": False, "Sam": False, "Riley": False, "Admin": True
+        "Alex": False,
+        "Sam": False,
+        "Riley": False,
+        "Admin": True,
     }
 
 

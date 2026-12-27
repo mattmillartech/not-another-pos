@@ -170,7 +170,15 @@ class Store:
         ).fetchall()
         return [
             Product(
-                key, name, price, category, bool(weighed), unit, count if counted else None, bool(voucher), tax,
+                key,
+                name,
+                price,
+                category,
+                bool(weighed),
+                unit,
+                count if counted else None,
+                bool(voucher),
+                tax,
                 bool(hidden),
             )
             for key, name, price, category, weighed, unit, counted, voucher, tax, hidden, count in rows
@@ -184,20 +192,20 @@ class Store:
             self._put_tax_settings(settings)
 
     def _put_tax_settings(self, settings: TaxSettings) -> None:
-            keys = {rate.key for rate in settings.rates}
-            used = self.db.execute("SELECT DISTINCT tax FROM product WHERE tax NOT IN ('', 'none')").fetchall()
-            missing = {row[0] for row in used} | ({settings.default} - {""})
-            if missing - keys:
-                raise ValueError(f"tax rates still in use: {sorted(missing - keys)}")
-            self.db.execute("DELETE FROM tax_rate")
-            for rate in settings.rates:
-                self.db.execute("INSERT INTO tax_rate VALUES (?, ?, ?)", (rate.key, rate.name, rate.points))
-            for name, value in (
-                ("tax.enabled", str(int(settings.enabled))),
-                ("tax.included", str(int(settings.included))),
-                ("tax.default", settings.default),
-            ):
-                self.db.execute("INSERT OR REPLACE INTO setting VALUES (?, ?)", (name, value))
+        keys = {rate.key for rate in settings.rates}
+        used = self.db.execute("SELECT DISTINCT tax FROM product WHERE tax NOT IN ('', 'none')").fetchall()
+        missing = {row[0] for row in used} | ({settings.default} - {""})
+        if missing - keys:
+            raise ValueError(f"tax rates still in use: {sorted(missing - keys)}")
+        self.db.execute("DELETE FROM tax_rate")
+        for rate in settings.rates:
+            self.db.execute("INSERT INTO tax_rate VALUES (?, ?, ?)", (rate.key, rate.name, rate.points))
+        for name, value in (
+            ("tax.enabled", str(int(settings.enabled))),
+            ("tax.included", str(int(settings.included))),
+            ("tax.default", settings.default),
+        ):
+            self.db.execute("INSERT OR REPLACE INTO setting VALUES (?, ?)", (name, value))
 
     def tax_settings(self) -> TaxSettings:
         values = dict(self.db.execute("SELECT name, value FROM setting WHERE name LIKE 'tax.%'").fetchall())
