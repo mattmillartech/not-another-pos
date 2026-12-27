@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import stat
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -12,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from threading import Event, Thread
+from types import SimpleNamespace
 
 import anyio
 import pytest
@@ -462,3 +464,62 @@ def test_oversized_frames_are_answered_and_the_session_goes_on(desk: AgentDesk) 
         normal = exchange(_frame(6, ""))
         assert normal["id"] == 6 and not normal["result"].get("isError")
         process.stdin.close()
+
+
+def _deny(patch: pytest.MonkeyPatch, denied: Path) -> None:
+    """Answer for a file as Windows does when it may not be opened: no link count, and no reading."""
+    lstat, read = Path.lstat, exchange_module._read_json
+    listed = SimpleNamespace(st_mode=stat.S_IFREG, st_nlink=0, st_dev=0, st_ino=0, st_size=1)
+    listed.st_mtime_ns = listed.st_ctime_ns = 0
+
+    def fake_lstat(path: Path) -> object:
+        return listed if path == denied else lstat(path)
+
+    def fake_read(path: Path, limit: int) -> tuple[object, exchange_module.Stamp]:
+        if path == denied:
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return read(path, limit)
+
+    patch.setattr(Path, "lstat", fake_lstat)
+    patch.setattr(exchange_module, "_read_json", fake_read)
+
+
+def test_a_file_listed_without_a_link_count_is_not_removed(desk: AgentDesk, monkeypatch: pytest.MonkeyPatch) -> None:
+    desk.enable()
+    item = Connector(desk.exchange.folder).propose("change", PRODUCT.key, "", {"price_cents": 800})["id"]
+    slot = next(desk.exchange.slots())
+    with monkeypatch.context() as patch:
+        _deny(patch, slot)
+        desk.refresh()
+        assert desk.problem == "A proposal could not be read: Permission denied."
+    assert slot.exists()
+    desk.refresh()
+    assert list(desk.proposals) == [item]
+
+
+def test_approving_an_unreadable_proposal_says_why(desk: AgentDesk, monkeypatch: pytest.MonkeyPatch) -> None:
+    desk.enable()
+    Connector(desk.exchange.folder).propose("change", PRODUCT.key, "", {"price_cents": 800})
+    desk.refresh()
+    captured = list(desk.proposals.values())
+    slot = next(desk.exchange.slots())
+    with monkeypatch.context() as patch:
+        _deny(patch, slot)
+        assert desk.decide(captured, True, "Example admin", bytes) == (
+            0,
+            ["A proposal could not be read: Permission denied."],
+        )
+    assert slot.exists() and desk.till.products[PRODUCT.key].price == 725
+
+
+def test_a_loop_of_links_is_refused_without_stopping_the_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def looped(path: Path, strict: bool = False) -> Path:
+        raise RuntimeError("Symlink loop")  # what Python 3.12 does
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "resolve", looped)
+        exchange = Exchange(tmp_path / "file" / "exchange")
+    assert exchange.folder == tmp_path / "file" / "exchange"
+    (tmp_path / "file").write_text("not a directory")
+    with pytest.raises(ValueError, match="real directories"):
+        exchange.initialise()

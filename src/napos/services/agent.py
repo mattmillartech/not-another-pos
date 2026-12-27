@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
-from ..agent.exchange import ACCESS, CATALOG, LOCK_WAIT, REQUEST, RESULTS, CachedProposals, Exchange
+from ..agent.exchange import ACCESS, CATALOG, LOCK_WAIT, REQUEST, RESULTS, CachedProposals, Exchange, ExchangeBusy
 from ..agent.protocol import MAX_CATALOG, MAX_RESULTS, CatalogItem, Proposal, decode_image
 from ..data.store import CatalogDecision
 from ..domain.sale import Product
@@ -45,6 +46,7 @@ class AgentDesk:
         self.requested: frozenset[str] = frozenset()
         self.proposals: dict[str, Proposal] = {}
         self.problem = ""  # why a proposal in the queue could not be read
+        self.cleanup_pending = False  # access is revoked, but the files are still there
         self._exported: dict[str, str] = {}
         self._cache: CachedProposals = {}
         self._results: list[dict[str, str]] | None = None
@@ -61,9 +63,14 @@ class AgentDesk:
         self._cache.clear()
         self._exported.clear()
         self._results = None
-        if initialised:
-            with self.exchange.locked(inbox=False, wait=LOCK_WAIT if wait else 0):
+        self.cleanup_pending = initialised
+        self._clean_up(wait=LOCK_WAIT if wait else 0)
+
+    def _clean_up(self, *, wait: float = 0) -> None:
+        if self.cleanup_pending:
+            with self.exchange.locked(inbox=False, wait=wait):
                 self.exchange.clear()
+            self.cleanup_pending = False
 
     def enable(self) -> None:
         if self.epoch:
@@ -73,6 +80,7 @@ class AgentDesk:
         self.exchange.initialise()
         with self.exchange.locked():
             self.exchange.clear()
+            self.cleanup_pending = False
             self.epoch = uuid4().hex
             try:
                 self._publish()
@@ -115,6 +123,8 @@ class AgentDesk:
 
     def refresh(self) -> bool:
         if not self.epoch:
+            with suppress(ExchangeBusy):  # try again at the next poll
+                self._clean_up()
             return False
         with self.exchange.locked():
             self._publish()
@@ -191,10 +201,15 @@ class AgentDesk:
         if not self.epoch or not actor:
             raise ValueError("Agent access and administrator authorization are required.")
         with self.exchange.locked(wait=DECIDE_WAIT):
-            pending = {item.id: (path, item) for path, item in self.exchange.pending(self.epoch).items()}
+            unreadable: list[str] = []
+            queued = self.exchange.pending(self.epoch, problems=unreadable)
+            pending = {item.id: (path, item) for path, item in queued.items()}
             for item in requested:
                 found = pending.get(item.id)
                 try:
+                    if found is None and unreadable:  # it may be the one that could not be read
+                        problems.append(unreadable[0])
+                        continue
                     if found is None or found[1] != item or self._discard_decided(found[0], item):
                         problems.append("A proposal changed or was already reviewed.")
                         continue

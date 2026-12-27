@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -15,6 +16,7 @@ from uuid import uuid4
 from PySide6.QtCore import Property, QCoreApplication, QObject, QTimer, Signal, Slot
 
 from .. import demo
+from ..agent.exchange import ExchangeBusy
 from ..agent.protocol import Proposal
 from ..data.store import MAX_DRAWER_CASH
 from ..devices import BarcodeScanner, DeviceError, DrawerDevice, Patience, ReceiptPrinter
@@ -3154,7 +3156,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         old_error, changed = self._agent_error, False
         try:
             if self._agent_reset_needed:
-                self._agent.desk.reset()
+                with suppress(ExchangeBusy):  # access is revoked; refresh() clears the files later
+                    self._agent.desk.reset()
                 self._agent_reset_needed = False
             changed = self._agent.desk.refresh()
             self._agent_error = self._agent.desk.problem
@@ -3177,8 +3180,9 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             if panel.desk.epoch:
                 self._agent_reset_needed = True
                 self.pollAgent()
-                if not panel.desk.epoch:  # off, though the next poll may still have files to clear
-                    self._emit(Good("Agent access is off."))
+                if not panel.desk.epoch:
+                    later = " Cleanup is pending." if panel.desk.cleanup_pending else ""
+                    self._emit(Good(f"Agent access is off.{later}"))
             else:
                 panel.desk.enable()
                 self._emit(Good("Agent access is on."))

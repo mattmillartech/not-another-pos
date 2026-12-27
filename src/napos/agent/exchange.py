@@ -34,6 +34,10 @@ LOCK_WAIT = 10.0
 LOCK_RETRY = 0.05  # seconds between attempts
 
 
+class ExchangeBusy(ValueError):
+    """Another process holds the lock."""
+
+
 def _directory(path: Path) -> None:
     info = path.lstat()
     if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & WINDOWS_REPARSE:
@@ -139,8 +143,12 @@ def _invalid_constant(value: str) -> object:
     raise ValueError(f"Invalid JSON constant: {value}")
 
 
-def _stamp(info: os.stat_result) -> Stamp:
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or getattr(info, "st_file_attributes", 0) & WINDOWS_REPARSE:
+def _stamp(info: os.stat_result, *, listed: bool = False) -> Stamp:
+    # For a file it may not open, Windows answers lstat from the directory listing, which has
+    # no link count. That is not a planted link: opening the file then says what is wrong.
+    links = (0, 1) if listed else (1,)
+    attributes = getattr(info, "st_file_attributes", 0)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink not in links or attributes & WINDOWS_REPARSE:
         raise ValueError("Exchange files must be regular files with one link.")
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
@@ -215,7 +223,11 @@ class Exchange:
         # A system may put a link above the folder (a moved home or data directory), so those
         # are followed once, here. The folder itself and everything in it must not be a link.
         path = Path(os.path.abspath(folder))
-        self.folder = path.parent.resolve() / path.name
+        try:
+            parent = path.parent.resolve()
+        except (OSError, RuntimeError):  # before Python 3.13 a loop of links raises here
+            parent = path.parent  # left as it is, for _parents() to refuse
+        self.folder = parent / path.name
         self.inbox = self.folder / "inbox"
 
     def _parents(self) -> None:
@@ -249,14 +261,14 @@ class Exchange:
             info = (self.folder / LOCK).lstat()
         except FileNotFoundError:
             return False
-        _stamp(info)
+        _stamp(info, listed=True)
         return True
 
     def active(self) -> bool:
         self._parents()
         try:
             _directory(self.folder)
-            _stamp((self.folder / ACCESS).lstat())
+            _stamp((self.folder / ACCESS).lstat(), listed=True)
         except FileNotFoundError:
             return False
         return True
@@ -273,7 +285,9 @@ class Exchange:
             try:
                 _lock(fd, wait)
             except OSError as error:
-                raise ValueError("The exchange is busy. Try again.") from error
+                if error.errno not in _BUSY:
+                    raise
+                raise ExchangeBusy("The exchange is busy. Try again.") from error
             yield
         finally:
             os.close(fd)
@@ -318,7 +332,7 @@ class Exchange:
             invalid = False
             try:
                 # Anything planted that is not a plain file fails here, without being opened.
-                current = _stamp(path.lstat())
+                current = _stamp(path.lstat(), listed=True)
                 cached = cache.get(path) if cache is not None else None
                 if cached and current == cached[0]:
                     item = cached[1]
