@@ -549,6 +549,10 @@ MIGRATIONS = (
     """
     UPDATE pending_payment SET customer = 'No name' WHERE method = 'Invoice' AND customer = '';
     """,
+    # 19: speed up standing invoice payment lookups by invoice_id and reverses.
+    """
+    CREATE INDEX invoice_payment_by_invoice_reverses ON invoice_payment(invoice_id, reverses);
+    """,
 )
 
 
