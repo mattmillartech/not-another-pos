@@ -23,7 +23,7 @@ Item {
             }
         }
     }
-    Header { title: v.shop + "  \u00b7  " + v.clerk; bannerCenter: 452 }
+    Header { title: v.shop + "  \u00b7  " + v.clerk; bannerCenter: 452; bannerRight: 584 }
     Btn { x: 592; y: 4; width: 112; height: 48; size: 17; primary: v.parkedOpen; text: v.parkedCount > 0 ? "Parked (" + v.parkedCount + ")" : "Parked"; onTapped: app.toggleParked() }
     Btn { x: 712; y: 4; width: 84; height: 48; size: 17; text: "Drawer"; onTapped: app.openDrawer("no_sale") }
     Btn { x: 804; y: 4; width: 116; height: 48; size: 17; text: "Switch clerk"; onTapped: app.go("start") }
@@ -99,6 +99,7 @@ Item {
                     }
                 }
             }
+            Btn { visible: v.moreCategories !== ""; width: 113; height: 56; size: 17; text: v.moreCategories; onTapped: app.turnCategories(1) }
         }
         Item {
             width: 600
@@ -512,7 +513,8 @@ Item {
         Rectangle {
             anchors.centerIn: parent
             width: 720
-            height: 164 + noticeLines.height
+            // One height for every page, so that Next stays where it is.
+            height: 164 + (v.notice.pages > 1 ? 376 : noticeLines.height)
             radius: 12
             color: "white"
             Label { x: 24; y: 16; width: 672; font.pixelSize: 24; font.bold: true; text: v.notice.title || "" }
@@ -525,6 +527,16 @@ Item {
                     model: v.notice.lines || []
                     Label { width: 672; wrapMode: Text.WordWrap; maximumLineCount: 2; text: modelData }
                 }
+            }
+            Row {
+                x: 24
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 104
+                spacing: 8
+                visible: v.notice.pages > 1
+                Btn { width: 216; text: "Previous"; enabled: v.notice.page > 0; onTapped: app.turnNotice(-1) }
+                Label { width: 224; height: 56; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: "Page " + (v.notice.page + 1) + " of " + v.notice.pages }
+                Btn { width: 216; text: "Next"; enabled: v.notice.page + 1 < v.notice.pages; onTapped: app.turnNotice(1) }
             }
             Btn { x: 24; anchors.bottom: parent.bottom; anchors.bottomMargin: 16; width: 328; height: 72; text: "Hold it again"; onTapped: app.answerNotice(false) }
             Btn { x: 368; anchors.bottom: parent.bottom; anchors.bottomMargin: 16; width: 328; height: 72; primary: true; text: v.notice.action || ""; onTapped: app.answerNotice(true) }

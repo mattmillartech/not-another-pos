@@ -83,7 +83,7 @@ class RefundDesk:
     def _unit(self, row: int) -> str:
         """The unit of weight, empty for a line not sold by weight."""
         assert self.past
-        return self.past.units[row] if self.past.keys[row] else ""
+        return self.past.units[row] if self.past.weighed(row) else ""
 
     def _amount(self, row: int, quantity: int) -> str:
         """A quantity on this line. A weight is always net: the container was never sold."""
@@ -239,7 +239,10 @@ class RefundDesk:
                     "back": quantity_text(self.back[row]),
                     "amount": money(amounts[row]) if amounts else money(0),
                     "left": line.quantity > line.returned,
-                    "counted": product is not None and product.stock is not None and self.back[row] > 0,
+                    "counted": product is not None
+                    and product.stock is not None
+                    and product.counted_like(self.past.weighed(row), self.past.units[row])
+                    and self.back[row] > 0,
                     "restock": row in self.restock,
                     "custom": custom,
                 }

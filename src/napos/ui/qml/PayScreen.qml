@@ -14,10 +14,10 @@ Item {
         visible: !p.reversing
 
         Label { font.pixelSize: 24; text: p.headline }
-        Label { id: dueFigure; y: 30; font.pixelSize: 48; font.bold: true; text: p.due }
-        Label { x: Math.max(260, dueFigure.width + 16); y: 52; color: "#4a545e"; text: p.rounded }
+        Label { id: dueFigure; y: 30; width: Math.min(implicitWidth, 340); font.pixelSize: 48; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 24; font.bold: true; text: p.due }
+        Label { x: Math.max(260, dueFigure.width + 16); y: 52; width: Math.max(0, 600 - x); fontSizeMode: Text.HorizontalFit; minimumPixelSize: 12; color: "#4a545e"; text: p.rounded }
         Label {
-            y: 96
+            y: 92
             width: 600
             wrapMode: Text.WordWrap
             maximumLineCount: 2
@@ -26,19 +26,19 @@ Item {
         }
 
         Label {
-            y: 146
+            y: 138
             width: 600
             wrapMode: Text.WordWrap
-            maximumLineCount: 1
+            maximumLineCount: 2
             color: "#a3261b"
             font.bold: true
             text: v.message || (p.mode === "cash" ? p.hint : "")
         }
 
         Item {
-            y: 176
+            y: 184
             width: 600
-            height: 520
+            height: 512
             visible: p.mode === "cash"
             Grid {
                 columns: 2
@@ -59,9 +59,9 @@ Item {
         }
 
         Item {
-            y: 176
+            y: 184
             width: 600
-            height: 520
+            height: 512
             visible: p.mode === "others"
 
             Rectangle {
@@ -159,7 +159,7 @@ Item {
         }
 
         Item {
-            y: 176
+            y: 184
             visible: p.mode === "card"
             Label { text: "Key this amount into the card terminal" }
             Label { y: 34; font.pixelSize: 72; font.bold: true; text: p.pending }
@@ -173,7 +173,7 @@ Item {
         }
 
         Item {
-            y: 176
+            y: 184
             visible: p.mode === "voucher"
             Label { font.pixelSize: 24; font.bold: true; text: p.voucherName + ", " + p.voucherValue + " each" }
             Row {

@@ -75,6 +75,10 @@ class PastSale:
     tare_weights: list[int] = field(default_factory=list)
     tare_sources: list[str] = field(default_factory=list)
 
+    def weighed(self, position: int) -> bool:
+        """Whether the line was sold by weight. A line sold by piece can have a unit too, such as a bunch."""
+        return self.gross_weights[position] > 0
+
 
 DRAWER_EVENT_KINDS = ("no_sale", "cash_drop", "float_top_up")
 MAX_DRAWER_CASH = 1_000_000  # cents: the most one cash drop or float top-up may be
@@ -443,6 +447,14 @@ class Store:
         row = self.db.execute("SELECT counted FROM product WHERE key = ?", (key,)).fetchone()
         return bool(row and row[0])
 
+    def _moves(self, key: str, weighed: bool, unit: str) -> bool:
+        """Whether goods sold that way move this product's count.
+
+        They do not once it is sold another way: half a kilogram is not half a piece.
+        """
+        row = self.db.execute("SELECT counted, weighed, unit FROM product WHERE key = ?", (key,)).fetchone()
+        return bool(row and row[0] and bool(row[1]) == weighed and (not weighed or row[2] == unit))
+
     # ----- sales -----
 
     def save_sale(self, checkout: str, clerk: str, sale: Sale, parked_id: int | None = None) -> int:
@@ -482,7 +494,7 @@ class Store:
                      line.discount_kind, line.discount_value, line.discount_cents, line.discount_label,
                      line.gross_weight, line.tare_weight, line.tare_source),
                 )  # fmt: skip
-                if p.key and self._counted(p.key):
+                if self._moves(p.key, p.weighed, p.unit):
                     self._movement(p.key, "sold", -line.quantity, number)
             for position, payment in enumerate(sale.payments):
                 method = payment.rules
@@ -845,6 +857,18 @@ class Store:
             originally = sum(applied for p, applied in mine if method not in CARDS or p == position)
             return Back(method, amount, position, originally)
 
+        # The most cash this sale may give back in all: the money taken for it that has not gone back on
+        # a card, rounded down to a coin. An invoice, and a method given back in its own form, is not money taken.
+        taken = self.db.execute(
+            "SELECT coalesce(sum(applied), 0) FROM payment"
+            " WHERE sale_id = ? AND method <> ? AND NOT restricted AND NOT same_form",
+            (number, INVOICE),
+        ).fetchone()[0]
+        on_cards = self.db.execute(
+            "SELECT coalesce(sum(m.amount), 0) FROM refund_method m JOIN refund r ON r.id = m.refund_id"
+            " WHERE r.sale_id = ? AND m.held = 0 AND m.given_by NOT IN (?, ?)",
+            (number, CASH_KEY, INVOICE),
+        ).fetchone()[0]
         cash_now = 0
         other: list[Back] = []
         for part in choice.money_parts:
@@ -853,9 +877,13 @@ class Store:
                 cash_now += part.amount
             else:
                 other.append(back(by, part.amount, part.payment))
+                on_cards += part.amount if by in CARDS else 0
+        most = (taken - on_cards) // cash_step * cash_step
         other += [back(part.key, part.amount, 0) for part in choice.methods if part.amount and not part.vouchers]
         # Rounded on the running total for the sale, less what has already been handed over.
-        cash = max(0, round_cash(cash_before + cash_now, cash_step) - paid_before) if cash_now else 0
+        cash = 0
+        if cash_now:
+            cash = max(0, min(round_cash(cash_before + cash_now, cash_step), most) - paid_before)
         return Handover(cash, tuple(other), choice.vouchers, choice.forfeited)
 
     def save_refund(
@@ -910,8 +938,9 @@ class Store:
                 self.db.execute(
                     "INSERT INTO refund_line VALUES (?, ?, ?, ?, ?)", (refund_id, position, quantity, amount, tax)
                 )
-                if position in restock and past.keys[position] and self._counted(past.keys[position]):
-                    self._movement(past.keys[position], "returned", quantity, number)
+                key = past.keys[position]
+                if position in restock and self._moves(key, past.weighed(position), past.units[position]):
+                    self._movement(key, "returned", quantity, number)
             rows = [(part, 1, part.key) for part in confirmed.choice.methods]
             rows += [(part, 0, self._given_by(part.key, cash_instead_of_card)) for part in confirmed.choice.money_parts]
             for part, held, by in rows:
