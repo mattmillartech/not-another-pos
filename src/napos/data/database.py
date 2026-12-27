@@ -12,6 +12,8 @@ from urllib.parse import quote
 
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
+from .permissions import restrict_file
+
 Connection = Any  # sqlcipher3 ships no type information
 
 # A migration is never edited once a version has been released. Nothing has been
@@ -415,6 +417,7 @@ def backup(connection: Connection, destination: Path, key: bytes, replace: bool 
             reader.execute("DETACH DATABASE copy")
         finally:
             reader.close()
+        restrict_file(partial)
         check = sqlcipher.connect(str(partial))
         try:
             check.execute(f"PRAGMA key = \"x'{key.hex()}'\"")

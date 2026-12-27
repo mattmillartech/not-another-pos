@@ -1,5 +1,7 @@
 """The screens on a real encrypted database: what is sold stays sold."""
 
+import os
+import stat
 from dataclasses import replace
 from pathlib import Path
 
@@ -578,3 +580,18 @@ def test_reversed_payments_still_belong_to_a_sale_that_was_parked(tmp_path: Path
     assert till.store.db.execute(
         "SELECT count(*) FROM payment_reversal r JOIN sale s ON s.checkout = r.checkout"
     ).fetchone() == (1,)
+
+
+def test_open_trial_restricts_existing_folder_key_and_database(tmp_path: Path) -> None:
+    folder = tmp_path / "trial"
+    folder.mkdir(mode=0o755)
+    if os.name != "nt":
+        os.chmod(folder, 0o755)
+    till, _ = open_in(folder)
+    try:
+        if os.name != "nt":
+            assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+            assert stat.S_IMODE((folder / "till.key").stat().st_mode) == 0o600
+            assert stat.S_IMODE((folder / "till.db").stat().st_mode) == 0o600
+    finally:
+        till.store.db.close()

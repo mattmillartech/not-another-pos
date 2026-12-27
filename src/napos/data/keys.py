@@ -10,6 +10,8 @@ import os
 import secrets
 from pathlib import Path
 
+from .permissions import restrict_file
+
 LENGTH = 32
 
 
@@ -22,6 +24,11 @@ def create_key(path: Path) -> bytes:
         file.write(key)
         file.flush()
         os.fsync(file.fileno())
+    try:
+        restrict_file(path)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
     if os.name != "nt":  # Windows cannot open a folder to sync it
         folder = os.open(path.parent, os.O_RDONLY)
         try:
