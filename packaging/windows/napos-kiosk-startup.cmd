@@ -8,11 +8,11 @@ rem Never store database passwords or key file paths in this script.
 
 setlocal
 if "%NAPOS_DATA_DIR%"=="" set "NAPOS_DATA_DIR=%LOCALAPPDATA%\napos\till"
-if "%NAPOS_EXE%"=="" set "NAPOS_EXE=%LOCALAPPDATA%\napos\venv\Scripts\napos.exe"
+if "%NAPOS_EXE%"=="" set "NAPOS_EXE=%LOCALAPPDATA%\napos\venv\Scripts\napos-gui.exe"
 
 if exist "%NAPOS_EXE%" (
     start "" "%NAPOS_EXE%" --trial "%NAPOS_DATA_DIR%" --fullscreen
 ) else (
-    start "" napos --trial "%NAPOS_DATA_DIR%" --fullscreen
+    start "" napos-gui --trial "%NAPOS_DATA_DIR%" --fullscreen
 )
 endlocal

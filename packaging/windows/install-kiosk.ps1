@@ -5,7 +5,7 @@
 .DESCRIPTION
     Installs not-another-pos into a per-user Python virtual environment and
     creates a Windows Startup folder shortcut that launches:
-        napos --trial <DataDir> --fullscreen
+        napos-gui --trial <DataDir> --fullscreen
 
     Keep DataDir inside the till user's private profile directory (default:
     %LOCALAPPDATA%\napos\till). Never store database passwords or key file
@@ -30,10 +30,13 @@ if ($LASTEXITCODE -ne 0) {
 # Create virtual environment and install not-another-pos
 & $python.Source -m venv $InstallDir
 $venvPython = Join-Path $InstallDir "Scripts\python.exe"
-$naposExe = Join-Path $InstallDir "Scripts\napos.exe"
+$naposExe = Join-Path $InstallDir "Scripts\napos-gui.exe"
 
 & $venvPython -m pip install --upgrade pip
 & $venvPython -m pip install $PackageSource
+if ($LASTEXITCODE -ne 0) {
+    throw "Installing Not Another POS failed."
+}
 
 if (-not (Test-Path $naposExe)) {
     throw "Expected entry point not found: $naposExe"

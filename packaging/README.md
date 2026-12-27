@@ -31,7 +31,7 @@ The `napos-kiosk.service` unit starts the till in fullscreen mode inside the gra
 
 ### Windows 10/11
 
-Run `packaging/windows/install-kiosk.ps1` as the till user to install the package into a private virtual environment and create a Windows Startup shortcut launching `napos --trial <dir> --fullscreen`, or copy `packaging/windows/napos-kiosk-startup.cmd` into `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\`.
+Run `packaging/windows/install-kiosk.ps1` as the till user to install the package into a private virtual environment and create a Windows Startup shortcut launching `napos-gui --trial <dir> --fullscreen`, or copy `packaging/windows/napos-kiosk-startup.cmd` into `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\`.
 
 ## Security Rules
 

@@ -53,6 +53,7 @@ install -Dm644 packaging/linux/napos-kiosk.service %{buildroot}%{_userunitdir}/n
 %license LICENSE
 %doc README.md
 %{_bindir}/napos
+%{_bindir}/napos-gui
 %{_userunitdir}/napos-kiosk.service
 
 %changelog

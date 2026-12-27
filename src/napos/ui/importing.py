@@ -53,7 +53,7 @@ def _usb_roots() -> list[tuple[str, Path]]:
     for user_dir in user_dirs:
         try:
             skip.add(user_dir.resolve())
-        except OSError:
+        except (OSError, RuntimeError):
             pass
     seen: set[Path] = set()
     for base in candidates:
@@ -66,7 +66,7 @@ def _usb_roots() -> list[tuple[str, Path]]:
         for child in children:
             try:
                 resolved = child.resolve()
-            except OSError:
+            except (OSError, RuntimeError):
                 continue
             if resolved not in skip and resolved not in seen:
                 seen.add(resolved)
