@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -58,7 +58,7 @@ PARKED_ROWS = 4  # parked baskets on one page
 NOTICE_ROWS = 6  # things listed on one page about a resumed basket
 FAVOURITES = "Favourites"  # the tab that shows every product
 TABS = 5  # category buttons on the sale screen, Favourites and More included
-ADMIN_ROWS = 8  # products on one page of the admin list
+ADMIN_ROWS = 7  # products on one page of the admin list
 # Those that need the admin passcode.
 ADMIN_SCREENS = (
     "admin",
@@ -259,6 +259,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._message = ""
         self._admin = "jam" if "jam" in self.products else next(iter(self.products))
         self._admin_page = 0
+        self._admin_query = ""
+        self._admin_category = ""
         self._desk = self._new_desk()
         self._importer = CatalogImportDesk()
         self._start_paying_out(demo.CASH_STEP)
@@ -685,7 +687,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             "title": title,
             "text": naming.text,
             # A capital starts each name; Shift gives one anywhere else.
-            "upper": naming.shift or (not naming.text and naming.purpose not in ("search", "barcode", "unit")),
+            "upper": naming.shift
+            or (not naming.text and naming.purpose not in ("search", "admin_search", "barcode", "unit")),
             "shift": naming.shift,
             "hint": "Scan it, or type it here."
             if naming.purpose == "barcode" and self.scanner is not None
@@ -1389,11 +1392,22 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             "pending": money(sale.pending.applied if sale.pending else 0),
         }
 
+    def _admin_products(self) -> list[Product]:
+        """The products shown in Admin Products, including hidden ones, narrowed by category and search."""
+        items: Iterable[Product] = self.products.values()
+        if self._admin_category:
+            items = (p for p in items if p.category == self._admin_category)
+        return filter_products(items, self._admin_query, include_hidden=True)
+
+    def _admin_pages(self, count: int) -> int:
+        return max((count - 1) // ADMIN_ROWS + 1, 1)
+
     def _admin_view(self) -> dict[str, Any]:
         p = self.products[self._admin]
-        every = list(self.products.values())
-        pages = (len(every) - 1) // ADMIN_ROWS + 1
-        shown = every[self._admin_page * ADMIN_ROWS : (self._admin_page + 1) * ADMIN_ROWS]
+        every = self._admin_products()
+        pages = self._admin_pages(len(every))
+        page = min(self._admin_page, pages - 1)
+        shown = every[page * ADMIN_ROWS : (page + 1) * ADMIN_ROWS]
         return {
             "list": [
                 {
@@ -1404,6 +1418,9 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
                 }
                 for q in shown
             ],
+            "search": self._admin_query,
+            "categoryFilter": self._admin_category,
+            "filtered": bool(self._admin_query or self._admin_category),
             "newName": self._new_name,
             "newBarcode": self._new_barcode,
             "attaching": self._attaching,
@@ -1422,7 +1439,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             "marks": [{"key": k, "name": name, "on": k in p.eligible} for k, name in self.till.for_marked.items()],
             "marksText": self._marks_text(p),
             "hidden": p.hidden,
-            "page": self._admin_page,
+            "page": page,
             "pages": pages,
             "key": p.key,
             "name": p.name,
@@ -2761,10 +2778,41 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         status = self.scanner.status()
         return "" if status.connected else status.message or "Barcode scanner is unplugged. Tap items to sell."
 
+    def _admin_scan_active(self) -> bool:
+        """Whether a barcode scan on Admin Products looks up and selects a product."""
+        return (
+            self._screen == "admin"
+            and self._elevated
+            and self._lock is None
+            and self._naming is None
+            and self._drawer_action is None
+            and not self._pricing
+            and not self._receiving
+            and not self._correcting
+            and not self._editing_tare
+            and not self._attaching
+            and not self._marking
+        )
+
     def _on_scan(self, code: str) -> None:
         """Add what was scanned, or say why it was not."""
         if self._naming and self._naming.purpose == "barcode" and self._elevated and not self._lock:
             self._naming.text, self._naming.message = code, self._code_taken(code)  # saved only by OK
+            self._emit()
+            return
+        if self._admin_scan_active():
+            product = scanned(self.products.values(), code)
+            if product is None:
+                self._admin_notice = f"No product has the barcode {code[:20]}."
+                self._emit()
+                return
+            keys = [item.key for item in self._admin_products()]
+            if product.key not in keys:
+                self._admin_query, self._admin_category = "", ""
+                keys = [item.key for item in self._admin_products()]
+            self._admin = product.key
+            self._admin_page = keys.index(product.key) // ADMIN_ROWS
+            self._admin_notice = f"Found {product.name}."
             self._emit()
             return
         if not self._scan_active():
@@ -2935,13 +2983,40 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._admin, self._pricing, self._editing_tare, self._entry = key, False, False, ""
         self._attach_picked = bool(self._attaching)
         self._new_name, self._new_barcode, self._receiving = "", "", False
-        self._correcting, self._correction_reason = False, ""
+        self._correcting, self._correction_reason, self._admin_notice = False, "", ""
         self._emit()
 
     @Slot(int)
     def turnAdmin(self, by: int) -> None:
-        last = (len(self.products) - 1) // ADMIN_ROWS
-        self._admin_page = max(0, min(self._admin_page + by, last))
+        last = self._admin_pages(len(self._admin_products())) - 1
+        self._admin_page = max(0, min(min(self._admin_page, last) + by, last))
+        self._emit()
+
+    @Slot()
+    def openAdminSearch(self) -> None:
+        if self._elevated and self._screen == "admin":
+            self._naming = Naming(
+                "admin_search",
+                self._admin_query,
+                title="Search products by name, barcode or code",
+                hint="Leave blank and tap OK to show all.",
+            )
+            self._emit()
+
+    @Slot()
+    def clearAdminFilters(self) -> None:
+        if self._elevated and self._screen == "admin":
+            self._admin_query, self._admin_category, self._admin_page, self._admin_notice = "", "", 0, ""
+            self._emit()
+
+    @Slot()
+    def cycleAdminCategory(self) -> None:
+        if not (self._elevated and self._screen == "admin"):
+            return
+        choices = ["", *dict.fromkeys(p.category for p in self.products.values() if p.category)]
+        at = choices.index(self._admin_category) + 1 if self._admin_category in choices else 0
+        self._admin_category = choices[at % len(choices)]
+        self._admin_page = 0
         self._emit()
 
     @Slot()
@@ -2987,13 +3062,19 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         if not self._elevated or not self._pricing or not typed:
             return
         if self._new_name:
-            category = self._tab if self._tab != FAVOURITES else next(iter(self._categories()), "Food")
+            category = self._admin_category or (
+                self._tab if self._tab != FAVOURITES else next(iter(self._categories()), "Food")
+            )
             changed = Product(uuid4().hex[:8], self._new_name, typed, category, barcode=self._new_barcode)
         else:
             changed = replace(self.products[self._admin], price=typed)
         if self._save(lambda: self.till.put_product(changed)):
             self._admin, self._new_name, self._new_barcode = changed.key, "", ""
-            self._admin_page = list(self.products).index(changed.key) // ADMIN_ROWS
+            keys = [item.key for item in self._admin_products()]
+            if changed.key not in keys:
+                self._admin_query, self._admin_category = "", ""
+                keys = [item.key for item in self._admin_products()]
+            self._admin_page = keys.index(changed.key) // ADMIN_ROWS
             self._pricing, self._entry = False, ""
             self._emit()
 
@@ -3097,6 +3178,28 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             return
         if not self._elevated:
             return
+        if naming.purpose == "admin_search":
+            self._admin_query = name
+            self._admin_page = 0
+            self._naming = None
+            self._emit()
+            return
+        if naming.purpose == "category":
+            if not name:
+                naming.message = "Type a category name."
+                self._emit()
+                return
+            found = (p.category for p in self.products.values() if p.category)
+            known = list(dict.fromkeys([*self._known_categories, *found]))
+            category = next((c for c in known if c.casefold() == name.casefold()), name)
+            if self._change_product(category=category):
+                self._known_categories = list(dict.fromkeys([*known, category]))
+                self._naming = None
+                self._emit()
+            else:
+                naming.message = self._message
+                self._emit()
+            return
         if naming.purpose == "barcode":
             barcode = naming.text.strip()
             if taken := self._code_taken(barcode):
@@ -3133,11 +3236,23 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
                 naming.message = self._message
         self._emit()
 
-    def _change_product(self, **changes: object) -> None:
+    def _change_product(self, **changes: object) -> bool:
         if not self._elevated or self._screen != "admin":
-            return
+            return False
         changed = replace(self.products[self._admin], **changes)  # type: ignore[arg-type]
         if self._save(lambda: self.till.put_product(changed)):
+            self._emit()
+            return True
+        return False
+
+    @Slot()
+    def newCategory(self) -> None:
+        if self._elevated and self._screen == "admin":
+            self._naming = Naming(
+                "category",
+                title=f"New category for {self.products[self._admin].name}",
+                hint="Type a category name for this product.",
+            )
             self._emit()
 
     @Slot()

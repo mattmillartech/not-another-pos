@@ -298,8 +298,9 @@ def test_every_product_can_be_reached_in_admin(screen) -> None:
     controller.start("Alex")
     admin(controller)
     names = [row["name"] for row in controller.view["admin"]["list"]]
-    controller.turnAdmin(1)
-    names += [row["name"] for row in controller.view["admin"]["list"]]
+    for _ in range(controller.view["admin"]["pages"] - 1):
+        controller.turnAdmin(1)
+        names += [row["name"] for row in controller.view["admin"]["list"]]
     assert len(set(names)) == len(controller.products)
 
 
@@ -3122,3 +3123,99 @@ def test_reversed_cash_says_to_use_the_key_when_no_drawer_is_connected(screen, c
     controller.confirmReverse()
     enter(controller)
     assert ("Open the drawer with its key." in controller.view["message"]) == told
+
+
+def test_admin_search_and_category_filter_find_hidden_items_and_handle_empty_results(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller)
+    controller.pick("tea")
+    controller.toggleHidden()
+
+    # Search finds hidden items by name or barcode
+    controller.openAdminSearch()
+    type_name(controller, "tea")
+    view = controller.view["admin"]
+    assert view["search"] == "tea" and view["filtered"] is True
+    assert [row["key"] for row in view["list"]] == ["tea"]
+    assert view["pages"] == 1
+
+    # Combining category filter with search narrows to matching items or shows empty state
+    controller.cycleAdminCategory()  # Food
+    view = controller.view["admin"]
+    assert view["categoryFilter"] == "Food"
+    assert view["list"] == [] and view["page"] == 0 and view["pages"] == 1
+
+    # Clearing filters restores the full product list
+    controller.clearAdminFilters()
+    view = controller.view["admin"]
+    assert view["search"] == "" and view["categoryFilter"] == "" and not view["filtered"]
+    assert len(view["list"]) == 7 and view["pages"] == 3
+
+    # Category filter alone narrows list and includes hidden items in that category
+    while controller.view["admin"]["categoryFilter"] != "Gifts":
+        controller.cycleAdminCategory()
+    keys = [row["key"] for row in controller.view["admin"]["list"]]
+    assert "tea" in keys and all(controller.products[k].category == "Gifts" for k in keys)
+
+
+def test_admin_barcode_scan_selects_product_and_handles_unknown_codes(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller)
+    controller.pick("tea")
+    controller.toggleHidden()
+    controller.pick("bread")
+    assert controller.view["admin"]["page"] == 0
+
+    # Filter to Food, then scan a hidden Gifts item: clears filter, selects product, jumps to its page
+    controller.cycleAdminCategory()
+    assert controller.view["admin"]["categoryFilter"] == "Food"
+    controller._on_scan(controller.products["tea"].barcode)
+    view = controller.view["admin"]
+    assert view["key"] == "tea"
+    assert view["categoryFilter"] == ""
+    assert any(row["key"] == "tea" and row["on"] for row in view["list"])
+    assert "Tea tin" in controller.view["adminNotice"]
+
+    # Unknown barcode shows admin notice and keeps current selection
+    controller._on_scan("999999999")
+    assert controller.view["admin"]["key"] == "tea"
+    assert "999999999" in controller.view["adminNotice"]
+
+    # Scanning during barcode edit mode still fills the barcode prompt instead of jumping
+    controller.editBarcode()
+    controller._on_scan("888888888")
+    assert controller.view["naming"]["text"] == "888888888"
+    controller.nameCancel()
+
+
+def test_admin_can_create_a_new_category_on_the_touch_keyboard(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller)
+    controller.pick("jam")
+
+    # Empty / whitespace-only category is rejected
+    controller.newCategory()
+    controller.nameKey(" ")
+    controller.nameKey(" ")
+    controller.nameOk()
+    assert controller.view["naming"]["message"] == "Type a category name."
+    controller.nameBack()
+    controller.nameBack()
+
+    # Whitespace is normalized and new category persists and joins cycleCategory
+    type_name(controller, "bakery   treats  ")
+    assert not controller.view["naming"]
+    assert controller.products["jam"].category == "Bakery treats"
+    assert controller.view["admin"]["category"] == "Bakery treats"
+
+    # Cycling category moves away and comes back to the newly created category
+    controller.cycleCategory()
+    assert controller.view["admin"]["category"] != "Bakery treats"
+    seen = {controller.view["admin"]["category"]}
+    for _ in range(10):
+        controller.cycleCategory()
+        seen.add(controller.view["admin"]["category"])
+    assert "Bakery treats" in seen

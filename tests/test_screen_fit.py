@@ -393,3 +393,20 @@ def test_much_change_for_a_certificate_waits_for_the_admin(shop: Shop) -> None:
     assert not other["ready"] and other["problem"] == "It gives $10,000.00 in change at most."
     app.acceptOther()
     assert not app.view["lock"] and not app.sale.payments
+
+
+def test_admin_search_filters_and_new_category_fit_the_screen(shop: Shop) -> None:
+    app = shop.app
+    shop.admin("admin")
+    shop.clear()
+    shop.tap("New")
+    shop.write("artisan sourdough bakery")
+    assert app.view["admin"]["category"] == "Artisan sourdough bakery"
+    shop.clear()
+    shop.tap("Search")
+    shop.write("zzzz-no-match")
+    shop.read("No matching products")
+    shop.clear()
+    shop.tap("Clear filters")
+    assert not app.view["admin"]["filtered"]
+    shop.clear()
