@@ -18,9 +18,11 @@ Item {
         font.pixelSize: 24
     }
     Grid {
+        id: choicesGrid
         x: 16; y: 120; columns: 4; spacing: 8
         Repeater {
             model: picker.visible ? picker.pictures.choices : []
+            onModelChanged: choicesGrid.forceLayout()
             Rectangle {
                 width: 242; height: 166; radius: 8
                 color: area.pressed ? "#d5dbe1" : "white"

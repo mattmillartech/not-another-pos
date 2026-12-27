@@ -78,6 +78,10 @@ PRINTER_FAILED = "The receipt did not print. The sale is saved."
 PRINTER_WAIT = 5.0  # seconds before the clerk is told that the printer does not answer
 RECEIPT_ROWS = 6  # lines listed on the saved screen
 IDLE_SECONDS = 120  # an unattended admin screen locks after this
+MAX_IMPORT_PICTURES = 512  # bound decoder calls per CSV preview, including failed reads
+MAX_IMPORT_PICTURE_MIB = 16  # bound the JPEG data retained across the preview and commit
+MAX_IMPORT_PICTURE_BYTES = MAX_IMPORT_PICTURE_MIB * 1024 * 1024
+STAFF_DISCOUNTS_CLEARED = "Staff discounts cleared because they exceed the limit."
 
 
 class _BgBridge(QObject):
@@ -465,7 +469,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             self._picture_choices = []
             dirty_set.add("admin")
         if self.sale.clear_excess_staff_discounts(self.till.staff_discount_limit):
-            message = f"{message} Staff discounts cleared because they exceed the limit.".strip()
+            message = f"{message} {STAFF_DISCOUNTS_CLEARED}".strip()
             dirty_set.update(("cart", "discount"))
         if self._screen != "devices" or not self._elevated:
             self._test_print = None
@@ -1050,6 +1054,23 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             return None, "Combined discounts exceed the staff limit on an item."
         return candidate, ""
 
+    def _admin_discount(self) -> tuple[Sale | None, bool]:
+        if self.sale.frozen:
+            return None, False
+        candidate = replace(self.sale, lines=list(self.sale.lines))
+        index = self._discount_line
+        if index is None:
+            discount = self._typed_discount()
+            if discount is None:
+                return None, False
+            candidate.set_discount(discount)
+        else:
+            if not 0 <= index < len(candidate.lines) or (typed := self._typed_line_discount()) is None:
+                return None, False
+            kind, value = typed
+            candidate.set_line_discount(index, kind, value, self._approver)
+        return candidate, candidate.clear_excess_staff_discounts(self.till.staff_discount_limit)
+
     def _discount_view(self) -> dict[str, Any]:
         if not self._discounting:
             return {}
@@ -1068,6 +1089,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
                 "removable": label is not None and not admin_discount_label(label),
                 "preview": f"{money(sale.total)} becomes {money(with_staff.total)}" if with_staff else "",
             }
+        changed, cleared = self._admin_discount() if self._discounting == "admin" else (None, False)
         if self._discount_line is not None and 0 <= self._discount_line < len(sale.lines):
             line = sale.lines[self._discount_line]
             view = {
@@ -1085,18 +1107,14 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
                 "unit": f" / {line.product.unit}" if line.product.weighed else " each",
                 "preview": "",
             }
-            typed_line = self._typed_line_discount() if self._discounting == "admin" else None
-            if typed_line is not None:
-                kind, value = typed_line
-                candidate = replace(line, discount_kind=kind, discount_value=value)
+            if changed is not None:
+                candidate = changed.lines[self._discount_line]
                 preview = f"{money(line.subtotal)} becomes {money(candidate.subtotal)}"
-                if sale.discount:  # it changes with the line, so the line's own tax would mislead
-                    lines = [candidate if i == self._discount_line else other for i, other in enumerate(sale.lines)]
-                    changed = replace(sale, lines=lines)
+                if sale.discount or cleared:
                     preview += f"\nSale total {money(sale.total)} becomes {money(changed.total)}"
                     if changed.tax_total:
                         preview += f", {money(changed.tax_total)} tax " + (
-                            "included" if all(x.tax_included for x in lines if x.tax_points) else "in total"
+                            "included" if all(x.tax_included for x in changed.lines if x.tax_points) else "in total"
                         )
                 elif candidate.tax_points:
                     if candidate.tax_included:
@@ -1116,10 +1134,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             "unit": "",
             "preview": "",
         }
-        discount = self._typed_discount() if self._discounting == "admin" else None
-        if discount:
-            after = replace(sale, discount=discount).total
-            view["preview"] = f"{money(sale.total)} becomes {money(after)}"
+        if changed is not None:
+            view["preview"] = f"{money(sale.total)} becomes {money(changed.total)}"
         return view
 
     def _cached(self, name: str, build: Callable[[], dict[str, Any]]) -> dict[str, Any]:
@@ -2503,21 +2519,13 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             return
         if self._discounting != "admin":
             return
-        if self._discount_line is not None and 0 <= self._discount_line < len(self.sale.lines):
-            typed_line = self._typed_line_discount()
-            if typed_line is not None:
-                kind, value = typed_line
-                self._undo = self._basket_before_discount(self._discount_line)
-                self.sale.set_line_discount(self._discount_line, kind, value, self._approver)
-                self._discounting, self._discount_line, self._entry = "", None, ""
-                self._emit(dirty=("discount", "cart"))
+        candidate, cleared = self._admin_discount()
+        if candidate is None:
             return
-        discount = self._typed_discount()
-        if discount:
-            self.sale.set_discount(discount)
-            self._undo = None  # an older basket would bring its older discount
-            self._discounting, self._entry = "", ""
-            self._emit(dirty=("discount", "cart"))
+        self._undo = self._basket_before_discount(self._discount_line) if self._discount_line is not None else None
+        self.sale.lines, self.sale.discount = candidate.lines, candidate.discount
+        self._discounting, self._discount_line, self._entry = "", None, ""
+        self._emit(STAFF_DISCOUNTS_CLEARED if cleared else "", dirty=("discount", "cart"))
 
     @Slot()
     def removeDiscount(self) -> None:
@@ -3158,6 +3166,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         if resumed.cart.resumed:
             first.append("The till closed before this sale was finished. Check whether money was taken for it.")
         notes = [f"Taken off, because the code has gone or changed: {gone}." for gone in resumed.gone]
+        if resumed.staff_discounts_cleared:
+            notes.append(STAFF_DISCOUNTS_CLEARED)
         notes += self._take_marks()
         short: set[str] = set()
 
@@ -4556,11 +4566,34 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
 
         def work() -> Any:
             folder = path.resolve().parent if path else None
+            pictures: dict[str, bytes | str] = {}
+            picture_bytes = 0
+            byte_limit_reached = False
 
             def load_picture(name: str) -> bytes:
+                nonlocal picture_bytes, byte_limit_reached
                 if folder is None:
                     raise ValueError("Picture files need a CSV folder.")
-                return read_csv_picture(folder, name)
+                cached = pictures.get(name)
+                if isinstance(cached, bytes):
+                    return cached
+                if cached is not None:
+                    raise ValueError(cached)
+                if len(pictures) >= MAX_IMPORT_PICTURES:
+                    raise ValueError(f"Use at most {MAX_IMPORT_PICTURES} different pictures per CSV. Split the import.")
+                if byte_limit_reached:
+                    raise ValueError(f"Pictures exceed {MAX_IMPORT_PICTURE_MIB} MiB per CSV. Split the import.")
+                try:
+                    picture = read_csv_picture(folder, name)
+                except ValueError as error:
+                    pictures[name] = str(error)
+                    raise
+                if picture_bytes + len(picture) > MAX_IMPORT_PICTURE_BYTES:
+                    byte_limit_reached = True
+                    raise ValueError(f"Pictures exceed {MAX_IMPORT_PICTURE_MIB} MiB per CSV. Split the import.")
+                pictures[name] = picture
+                picture_bytes += len(picture)
+                return picture
 
             return validate_import(parsed, mapping, existing, tax_keys, mode, source, methods, load_picture)
 

@@ -55,7 +55,8 @@ class Resumed:
 
     cart: ParkedCart
     held: ParkedCart | None  # the basket that was on screen, now parked
-    gone: tuple[str, ...]  # discounts no longer valid on this basket
+    gone: tuple[str, ...]  # code discounts no longer valid on this basket
+    staff_discounts_cleared: bool = False
 
 
 @contextmanager
@@ -243,10 +244,10 @@ class Till:
         self.parked = [held, *rest] if held else rest
         cart, gone = cart.checked(self.codes, by)
         sale = cart.sale
-        if sale.clear_excess_staff_discounts(self.staff_discount_limit):
+        staff_discounts_cleared = sale.clear_excess_staff_discounts(self.staff_discount_limit)
+        if staff_discounts_cleared:
             cart = replace(cart, lines=tuple(sale.lines), discount=sale.discount)
-            gone.append("staff discounts over the current limit")
-        return Resumed(cart, held, tuple(gone)), attempt, problem
+        return Resumed(cart, held, tuple(gone), staff_discounts_cleared), attempt, problem
 
     def discard_parked(self, parked_id: int) -> None:
         with writing():

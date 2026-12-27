@@ -3269,6 +3269,78 @@ def test_staff_limit_setting_clears_an_unpaid_discount_and_zero_requires_admin(s
     assert controller.view["lock"]["title"] == "Admin passcode"
 
 
+@pytest.mark.parametrize(
+    ("kind", "price", "entry", "expected", "cleared"),
+    [("override", 1000, "15", "$15.00", True), ("percent", 595, "10", "$5.35", False)],
+)
+def test_admin_line_preview_matches_apply_after_staff_discount(screen, kind, price, entry, expected, cleared) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.till.put_product(replace(controller.products["bread"], price=price, tax="none"))
+    controller.tap("bread")
+    if cleared:
+        controller.openDiscount()
+    else:
+        controller.typeQuantity(0)
+        controller.openLineDiscount()
+    for digit in "10":
+        controller.key(digit)
+    controller.applyDiscount()
+
+    controller.typeQuantity(0)
+    controller.openLineDiscount()
+    controller.adminDiscount()
+    enter(controller)
+    controller.discountKind(kind)
+    for digit in entry:
+        controller.key(digit)
+    preview = controller.view["discount"]["preview"]
+    if cleared:
+        assert preview.splitlines()[-1] == f"Sale total $9.00 becomes {expected}"
+    else:
+        assert preview == f"$5.36 becomes {expected}"
+    controller.applyDiscount()
+    assert controller.view["total"] == expected
+    assert controller.sale.lines[0].discount_label == "Admin"
+    assert ("Staff discounts cleared" in controller.view["message"]) == cleared
+
+
+def test_admin_sale_preview_matches_replacing_a_staff_percentage(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.till.put_product(replace(controller.products["bread"], price=595, tax="none"))
+    controller.tap("bread")
+    controller.openDiscount()
+    for digit in "10":
+        controller.key(digit)
+    controller.applyDiscount()
+    controller.openDiscount()
+    for digit in "10":
+        controller.key(digit)
+    controller.adminDiscount()
+    enter(controller)
+    assert controller.view["discount"]["preview"] == "$5.36 becomes $5.35"
+    controller.applyDiscount()
+    assert controller.view["total"] == "$5.35"
+    assert controller.sale.discount == Discount("Admin", points=1000)
+
+
+def test_resuming_after_staff_limit_drops_explains_why_discount_was_cleared(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    original = controller.view["total"]
+    controller.openDiscount()
+    controller.key("9")
+    controller.applyDiscount()
+    assert controller.view["total"] != original
+    controller.holdCart()
+    controller.till.set_staff_discount_limit(500)
+    controller.resumeParked(controller.till.parked[0].id)
+    assert controller.view["total"] == original
+    assert controller.view["notice"]["lines"] == ["Staff discounts cleared because they exceed the limit."]
+
+
 def test_hidden_product_cannot_be_added_from_a_stale_tile(screen) -> None:
     controller, _, _ = screen
     controller.start("Alex")
@@ -3366,6 +3438,41 @@ def test_catalogue_picture_files_round_trip_and_stay_inside_the_csv_folder(scree
         parsed, mapping, {}, (), picture_loader=lambda value: read_csv_picture(exported.parent, value)
     )
     assert copied.can_commit and QImage.fromData(copied.new_products[0].picture).width() == 320
+
+
+@pytest.mark.parametrize(
+    ("limit", "value", "message", "decoded"),
+    [
+        ("MAX_IMPORT_PICTURES", 2, "at most 2 different pictures", ["one.jpg", "two.jpg"]),
+        ("MAX_IMPORT_PICTURE_BYTES", 6, "Pictures exceed", ["one.jpg", "two.jpg", "three.jpg"]),
+    ],
+)
+def test_import_preview_reuses_picture_loads_and_bounds_new_ones(
+    screen, tmp_path, monkeypatch, limit, value, message, decoded
+) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "import")
+    calls = []
+
+    def read_picture(folder: Path, name: str) -> bytes:
+        assert folder == tmp_path.resolve()
+        calls.append(name)
+        if name == "two.jpg":
+            raise ValueError("Invalid test picture.")
+        return b"test"
+
+    monkeypatch.setattr(f"napos.ui.controller.{limit}", value)
+    monkeypatch.setattr("napos.ui.controller.read_csv_picture", read_picture)
+    names = ["one.jpg", "one.jpg", "two.jpg", "two.jpg", "three.jpg", "four.jpg", "one.jpg"]
+    csv = "key,name,price,picture\n" + "".join(f"cup-{n},Cup {n},2.00,{name}\n" for n, name in enumerate(names))
+    result = preview_file(controller, tmp_path / "catalogue.csv", csv)
+    assert calls == decoded
+    assert result["errorCount"] == 4
+    assert result["newCount"] == 3
+    errors = controller._importer.dry_run.errors
+    assert [error.message for error in errors[:2]] == ["Invalid test picture."] * 2
+    assert all(message in error.message and "Split the import" in error.message for error in errors[2:])
 
 
 def test_encrypted_backup_contains_the_catalogue_picture(screen, tmp_path) -> None:
