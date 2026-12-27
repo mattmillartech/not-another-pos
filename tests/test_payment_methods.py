@@ -425,6 +425,74 @@ def test_an_invoice_and_a_card_on_one_sale_are_each_given_back_their_own(till: T
     assert [(b.method, b.amount, b.originally) for b in back] == [("Debit", 1649, 1649), ("Debit", 1000, 1000)]
 
 
+def test_invoice_queries_drive_from_invoice_table_and_use_composite_index(till: Till) -> None:
+    number = invoiced(till, "tea")
+    book = InvoiceStore(till.store)
+    db = till.store.db
+
+    def plan_for(action: object) -> list[str]:
+        seen: list[str] = []
+        db.set_trace_callback(seen.append)
+        try:
+            assert callable(action)
+            action()
+        finally:
+            db.set_trace_callback(None)
+        assert len(seen) == 1
+        return [str(row[3]) for row in db.execute(f"EXPLAIN QUERY PLAN {seen[0]}")]
+
+    counts_plan = plan_for(book.counts)
+    assert "MATERIALIZE summary" in counts_plan
+    assert "SCAN v" in counts_plan
+    assert not any(
+        step == "SCAN s" or step.startswith(("SCAN s ", "SEARCH s ")) or "sale" in step.split() for step in counts_plan
+    )
+    assert any("invoice_payment_by_invoice_reverses" in step for step in counts_plan)
+    assert sum("SEARCH r USING COVERING INDEX refund_by_sale" in step for step in counts_plan) == 1
+
+    for owed in (True, False):
+        list_plan = plan_for(lambda owed=owed: book.invoices(owed, 8))
+        assert "MATERIALIZE base" in list_plan
+        assert "SCAN v" in list_plan
+        assert not any(step == "SCAN s" or step.startswith("SCAN s ") for step in list_plan)
+        assert any("SEARCH s USING INTEGER PRIMARY KEY" in step for step in list_plan)
+        assert any("invoice_payment_by_invoice_reverses" in step for step in list_plan)
+        # Once inside MATERIALIZE base for returned, once in the outer query for refunded on paginated rows.
+        assert sum("SEARCH r USING COVERING INDEX refund_by_sale" in step for step in list_plan) == 2
+
+    one_plan = plan_for(lambda: book.invoice(number))
+    assert any("SEARCH v USING INTEGER PRIMARY KEY" in step for step in one_plan)
+    assert any("invoice_payment_by_invoice_reverses" in step for step in one_plan)
+    assert not any(step == "SCAN s" or step.startswith("SCAN s ") for step in one_plan)
+
+
+def test_invoice_desk_view_runs_counts_only_once(till: Till) -> None:
+    service = InvoiceService(till, 5)
+    unpaid = invoiced(till, "tea", customer="Ash")
+    paid = invoiced(till, "pie", customer="Birch")
+    returned = invoiced(till, "tea", customer="Cedar")
+    service.mark_paid("p1", service.book.invoice(paid), "Debit", "", "Alex", "1234", 0.0)
+    give_back(till, returned, [1000], "r1")
+
+    desk = InvoiceDesk(service)
+    queries: list[str] = []
+    till.store.db.set_trace_callback(queries.append)
+    try:
+        view = desk.view()
+    finally:
+        till.store.db.set_trace_callback(None)
+
+    assert len(queries) == 2
+    assert view["tabs"] == ["Unpaid (1)", "Paid (2)"]
+    assert view["pages"] == 1
+    assert [row["id"] for row in view["rows"]] == [unpaid]
+
+    desk.show(False)
+    paid_view = desk.view()
+    assert paid_view["pages"] == 1
+    assert [row["id"] for row in paid_view["rows"]] == [returned, paid]
+
+
 # ----- upgrading -----
 
 

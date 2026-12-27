@@ -195,12 +195,13 @@ class InvoiceDesk:
 
     # ----- what the screen reads -----
 
-    def _pages(self) -> int:
-        owed, _, others = self.service.book.counts()
+    def _pages(self, counts: tuple[int, int, int] | None = None) -> int:
+        owed, _, others = self.service.book.counts() if counts is None else counts
         return max(((owed if self.owed else others) - 1) // ROWS + 1, 1)
 
     def view(self) -> dict[str, Any]:
-        owed, total, others = self.service.book.counts()
+        counts = self.service.book.counts()
+        owed, total, others = counts
         found = self.service.book.invoices(self.owed, ROWS, self.page * ROWS) if self.mode == "list" else []
         return {
             "mode": self.mode,
@@ -219,7 +220,7 @@ class InvoiceDesk:
                 for one in found
             ],
             "page": self.page,
-            "pages": self._pages(),
+            "pages": self._pages(counts),
             "one": self._one_view(self.one) if self.one else {},
             "ways": [{"name": way, "on": way == self.way} for way in WAYS],
             "way": self.way,

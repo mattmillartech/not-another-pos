@@ -8,18 +8,67 @@ from .database import transaction
 from .store import STANDING, Store
 
 # An invoice gets smaller with a refund only while it is owed. Once it is paid, the refund gives money back.
-ROWS = f"""
-    SELECT s.id AS number, s.at, s.clerk, v.customer, v.note, v.amount,
-        (SELECT coalesce(sum(m.amount), 0) FROM refund r JOIN refund_method m ON m.refund_id = r.id
-         WHERE r.sale_id = s.id AND m.given_by = '{INVOICE}') AS returned,
+OWED = "payment IS NULL AND amount > returned"
+
+
+def _returned(sale_id: str) -> str:
+    return (
+        f"(SELECT coalesce(sum(m.amount), 0) FROM refund r JOIN refund_method m ON m.refund_id = r.id"
+        f" WHERE r.sale_id = {sale_id} AND m.given_by = '{INVOICE}')"
+    )
+
+
+def _refunded(sale_id: str) -> str:
+    return (
+        f"EXISTS (SELECT 1 FROM refund r JOIN refund_method m ON m.refund_id = r.id"
+        f" WHERE r.sale_id = {sale_id} AND NOT m.held AND m.method = '{INVOICE}' AND m.given_by <> '{INVOICE}')"
+    )
+
+
+SINGLE = f"""
+    SELECT v.sale_id AS number, s.at, s.clerk, v.customer, v.note, v.amount,
+        {_returned("v.sale_id")} AS returned,
         i.id AS payment, i.at AS paid_at, i.way, i.amount AS settled, i.paid, i.note AS paid_note,
         i.clerk AS paid_clerk, i.authorised_by,
-        EXISTS (SELECT 1 FROM refund r JOIN refund_method m ON m.refund_id = r.id
-         WHERE r.sale_id = s.id AND NOT m.held AND m.method = '{INVOICE}' AND m.given_by <> '{INVOICE}') AS refunded
-    FROM invoice v JOIN sale s ON s.id = v.sale_id
+        {_refunded("v.sale_id")} AS refunded
+    FROM invoice v
+    CROSS JOIN sale s ON s.id = v.sale_id
     LEFT JOIN invoice_payment i ON i.invoice_id = v.sale_id AND {STANDING}
+    WHERE v.sale_id = ?
 """
-OWED = "payment IS NULL AND amount > returned"
+COUNTS = f"""
+    WITH summary AS MATERIALIZED (
+        SELECT v.amount, {_returned("v.sale_id")} AS returned, i.id AS payment
+        FROM invoice v
+        LEFT JOIN invoice_payment i ON i.invoice_id = v.sale_id AND {STANDING}
+    )
+    SELECT coalesce(sum({OWED}), 0), coalesce(sum(CASE WHEN {OWED} THEN amount - returned ELSE 0 END), 0),
+        coalesce(sum(NOT ({OWED})), 0)
+    FROM summary
+"""
+
+
+def _invoices_sql(where: str) -> str:
+    return f"""
+        WITH base AS MATERIALIZED (
+            SELECT v.sale_id AS number, v.amount, {_returned("v.sale_id")} AS returned, i.id AS payment
+            FROM invoice v
+            LEFT JOIN invoice_payment i ON i.invoice_id = v.sale_id AND {STANDING}
+            ORDER BY v.sale_id DESC
+        ),
+        page AS (
+            SELECT number, returned, payment FROM base WHERE {where} ORDER BY number DESC LIMIT ? OFFSET ?
+        )
+        SELECT v.sale_id AS number, s.at, s.clerk, v.customer, v.note, v.amount, b.returned,
+            i.id AS payment, i.at AS paid_at, i.way, i.amount AS settled, i.paid, i.note AS paid_note,
+            i.clerk AS paid_clerk, i.authorised_by,
+            {_refunded("v.sale_id")} AS refunded
+        FROM page b
+        CROSS JOIN invoice v ON v.sale_id = b.number
+        CROSS JOIN sale s ON s.id = b.number
+        LEFT JOIN invoice_payment i ON i.id = b.payment
+        ORDER BY b.number DESC
+    """
 
 
 class InvoiceStore:
@@ -35,7 +84,7 @@ class InvoiceStore:
         return [name for name, _ in rows]
 
     def invoice(self, number: int) -> Invoice:
-        row = self.db.execute(f"{ROWS} WHERE s.id = ?", (number,)).fetchone()
+        row = self.db.execute(SINGLE, (number,)).fetchone()
         if not row:
             raise ValueError("there is no such invoice")
         return _invoice(row)
@@ -43,17 +92,12 @@ class InvoiceStore:
     def invoices(self, owed: bool, limit: int, offset: int = 0) -> list[Invoice]:
         """Those still owed, or the others, newest first."""
         where = OWED if owed else f"NOT ({OWED})"
-        rows = self.db.execute(
-            f"SELECT * FROM ({ROWS}) WHERE {where} ORDER BY number DESC LIMIT ? OFFSET ?", (limit, offset)
-        )
+        rows = self.db.execute(_invoices_sql(where), (limit, offset))
         return [_invoice(row) for row in rows]
 
     def counts(self) -> tuple[int, int, int]:
         """How many are owed, what they come to, and how many are not owed."""
-        count, owed, others = self.db.execute(
-            f"SELECT coalesce(sum({OWED}), 0), coalesce(sum(CASE WHEN {OWED} THEN amount - returned ELSE 0 END), 0),"
-            f" coalesce(sum(NOT ({OWED})), 0) FROM ({ROWS})"
-        ).fetchone()
+        count, owed, others = self.db.execute(COUNTS).fetchone()
         return int(count), int(owed), int(others)
 
     def _for_request(self, request: str) -> tuple[int, str, int, bool] | None:
