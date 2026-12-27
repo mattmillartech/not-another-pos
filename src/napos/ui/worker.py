@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any, TypeVar
 
 from PySide6.QtCore import QObject, Signal, Slot
@@ -12,7 +13,7 @@ from PySide6.QtCore import QObject, Signal, Slot
 from ..data.invoices import InvoiceStore
 from ..data.payouts import PayoutStore
 from ..data.reports import ReportStore
-from ..data.store import DayClose, DayTotals, Handover, PastSale, Quote
+from ..data.store import CatalogDecision, DayClose, DayTotals, Handover, PastSale, Quote
 from ..domain.access import Person
 from ..domain.devices import DeviceSettings
 from ..domain.discount import Discount
@@ -32,6 +33,7 @@ class TillSnapshot:
     """Immutable UI-thread view of the till's in-memory state."""
 
     products: dict[str, Product]
+    catalog_revisions: dict[str, str]
     tax: TaxSettings
     weigh: WeighSettings
     devices: DeviceSettings
@@ -50,6 +52,7 @@ class TillSnapshot:
     pending: PendingCheckout | None
     day_totals: DayTotals
     recovery_key: str
+    agent_dir: Path | None = None
     result: Any = None
 
     @property
@@ -62,6 +65,7 @@ def snapshot_till(till: Till, result: Any = None) -> TillSnapshot:
     pending = replace(till.pending, sale=snapshot_sale(till.pending.sale)) if till.pending is not None else None
     return TillSnapshot(
         products=dict(till.products),
+        catalog_revisions=dict(till.catalog_revisions),
         tax=till.tax,
         weigh=till.weigh,
         devices=till.devices,
@@ -80,6 +84,7 @@ def snapshot_till(till: Till, result: Any = None) -> TillSnapshot:
         pending=pending,
         day_totals=till.day_totals(),
         recovery_key=till.recovery_key,
+        agent_dir=till.agent_dir,
         result=result,
     )
 
@@ -165,11 +170,11 @@ class TillWorker(QObject):
             return
         self.writeSucceeded.emit(snapshot_till(self._till, result=result))
 
-    @Slot(object)
-    def put_product(self, product: Product) -> None:
+    @Slot(object, str)
+    def put_product(self, product: Product, actor: str = "") -> None:
         assert self._till is not None
         try:
-            self._till.put_product(product)
+            self._till.put_product(product, actor=actor)
         except SaveFailed as error:
             self.writeFailed.emit(str(error))
             return
@@ -452,12 +457,35 @@ class _WorkerBookProxy:
         return method
 
 
+class _WorkerStoreProxy:
+    """Proxies Store calls used by AgentDesk onto the writer QThread."""
+
+    def __init__(
+        self,
+        read: Callable[[Callable[[Till], Any]], Any],
+        mutate: Callable[[Callable[[Till], Any]], Any],
+    ) -> None:
+        self._read = read
+        self._mutate = mutate
+
+    def proposal_results(self, epoch: str, limit: int) -> list[dict[str, str]]:
+        return list(self._read(lambda till: till.store.proposal_results(epoch, limit)))
+
+    def proposal_decided(self, proposal_id: str) -> bool:
+        return bool(self._read(lambda till: till.store.proposal_decided(proposal_id)))
+
+    def reject_product_proposal(self, actor: str, decision: CatalogDecision) -> None:
+        self._mutate(lambda till: till.store.reject_product_proposal(actor, decision))
+
+
 class WorkerTillProxy:
-    """Proxy for RefundDesk, DayCloseService, PayoutService, InvoiceService, MethodDesk and ReportDesk."""
+    """Proxy for RefundDesk, DayCloseService, PayoutService, InvoiceService, MethodDesk, ReportDesk and AgentDesk."""
 
     def __init__(
         self,
         get_products: Callable[[], dict[str, Product]],
+        get_catalog_revisions: Callable[[], dict[str, str]],
+        get_weigh: Callable[[], WeighSettings],
         get_people: Callable[[], dict[str, Person]],
         get_others: Callable[[], dict[str, OtherMethod]],
         get_methods: Callable[[], dict[str, Method]],
@@ -470,6 +498,8 @@ class WorkerTillProxy:
         mutate: Callable[[Callable[[Till], Any]], Any],
     ) -> None:
         self._get_products = get_products
+        self._get_catalog_revisions = get_catalog_revisions
+        self._get_weigh = get_weigh
         self._get_people = get_people
         self._get_others = get_others
         self._get_methods = get_methods
@@ -480,10 +510,26 @@ class WorkerTillProxy:
         self._get_day_totals = get_day_totals
         self._read = read
         self._mutate = mutate
+        self._store = _WorkerStoreProxy(read, mutate)
+
+    @property
+    def store(self) -> _WorkerStoreProxy:
+        return self._store
 
     @property
     def products(self) -> dict[str, Product]:
         return self._get_products()
+
+    @property
+    def catalog_revisions(self) -> dict[str, str]:
+        return self._get_catalog_revisions()
+
+    @property
+    def weigh(self) -> WeighSettings:
+        return self._get_weigh()
+
+    def put_product(self, product: Product, *, actor: str = "", proposal: CatalogDecision | None = None) -> None:
+        self._mutate(lambda till: till.put_product(product, actor=actor, proposal=proposal))
 
     @property
     def people(self) -> dict[str, Person]:

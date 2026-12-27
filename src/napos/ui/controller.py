@@ -15,6 +15,7 @@ from uuid import uuid4
 from PySide6.QtCore import Property, QCoreApplication, QObject, Qt, QThread, QTimer, Signal, Slot
 
 from .. import demo
+from ..agent.protocol import Proposal
 from ..data.store import MAX_DRAWER_CASH, DayClose, DayTotals
 from ..devices import BarcodeScanner, DeviceError, DrawerDevice, Patience, ReceiptPrinter
 from ..devices.hardware import Devices, Hardware
@@ -51,17 +52,19 @@ from ..domain.scale import (
 )
 from ..domain.tax import NO_TAX, TaxRate, TaxSettings, tax_on
 from ..services.access import Attempt, hash_passcode
+from ..services.agent import AgentDesk
 from ..services.catalog import filter_products
 from ..services.day_close import DayCloseService, DaySummary
 from ..services.refunds import RefundDesk
 from ..services.till import Resumed, SaveFailed, Till, open_demo
+from .agent_review import AgentReview
 from .devices import TEST_SLIP, after, devices_view, scale_line
 from .importing import CatalogImportDesk, write_catalog_file, write_errors_file, write_template_file
 from .invoicing import Invoicing
 from .methods import SettingUpMethods
 from .paying import Paying
 from .paying_out import PayingOut, demo_payees
-from .pictures import PICTURES_PER_PAGE, find_pictures, picture_roots, picture_source, read_csv_picture
+from .pictures import PICTURES_PER_PAGE, decode_picture, find_pictures, picture_roots, picture_source, read_csv_picture
 from .reporting import Reporting
 from .worker import TillSnapshot, TillWorker, WorkerTillProxy, snapshot_sale, snapshot_till
 
@@ -77,6 +80,7 @@ ADMIN_ROWS = 8  # products on one page of the admin list
 # Those that need the admin passcode.
 ADMIN_SCREENS = (
     "admin",
+    "agent",
     "settings",
     "devices",
     "methods",
@@ -87,6 +91,7 @@ ADMIN_SCREENS = (
     "payouts",
     "reports",
 )
+AGENT_POLL = 2000  # milliseconds between checks for newly submitted proposals
 SCALE_POLL = 250  # milliseconds between looks at the scale while something is weighed
 PRINTER_FAILED = "The receipt did not print. The sale is saved."
 PRINTER_WAIT = 5.0  # seconds before the clerk is told that the printer does not answer
@@ -194,7 +199,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
     _request_complete = Signal(str, str, object, object)
     _request_save_pending = Signal(str, str, object, object)
     _request_import_products = Signal(object, object, bool)
-    _request_put_product = Signal(object)
+    _request_put_product = Signal(object, str)
     _request_complete_setup = Signal(str)
     _request_receive_stock = Signal(str, int, str)
     _request_correct_stock = Signal(str, int, str)
@@ -337,6 +342,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._discounting = ""  # "", "staff", "code" or "admin"
         self._editing_staff_limit = False
         self._discount_line: int | None = None  # cart line being discounted, or None for whole sale
+        self._admin_actor = ""  # the administrator who unlocked the current admin session
         self._approver = ""  # the admin who opened the discount panel or the admin screens
         self._discount_kind = "percent"  # for a line: "percent", "amount" or "override"
         self._by_amount = False  # the admin's whole-sale discount is an amount, not a percentage
@@ -365,6 +371,17 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._short: set[str] = set()  # its items that go past their count
         self._confirm_discard: int | None = None
         self._note_for: int | None = None
+
+        agent_source: Any = self._proxy if self._proxy is not None else self.till
+        self._agent = AgentReview(AgentDesk(agent_source, self._agent_dir)) if self._agent_dir else None
+        self._agent_error = ""
+        self._agent_reset_needed = self._agent is not None
+        self._agent_poll = QTimer(self)
+        self._agent_poll.setInterval(AGENT_POLL)
+        self._agent_poll.timeout.connect(self.pollAgent)
+        self.pollAgent()
+        if self._agent is not None and QCoreApplication.instance() is not None:
+            self._agent_poll.start()
 
     def _start_worker(self, open_till: Callable[[], Till]) -> None:
         thread = QThread()
@@ -416,6 +433,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._snapshot = worker._open_snapshot
         self._proxy = WorkerTillProxy(
             lambda: self.products,
+            lambda: self._catalog_revisions,
+            lambda: self._weigh_settings,
             lambda: self._people,
             lambda: self._others,
             lambda: self._payment_methods,
@@ -451,7 +470,16 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             self._devices = None
 
     def close(self) -> None:
-        """Release hardware ports, finish any queued database writes, and shut down the writer QThread cleanly."""
+        """Revoke agent access, release hardware ports, finish queued writes, and shut down the writer QThread."""
+        agent_poll = getattr(self, "_agent_poll", None)
+        if agent_poll is not None:
+            agent_poll.stop()
+        agent = getattr(self, "_agent", None)
+        if agent is not None:
+            try:
+                agent.desk.reset(wait=True)
+            except (OSError, ValueError) as error:
+                logging.getLogger(__name__).warning("Could not clear the agent exchange: %s", error)
         self._close_devices()
         if self._thread is None:
             return
@@ -462,6 +490,20 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             thread.wait()
         self._worker = None
         self._proxy = None
+
+    @property
+    def _agent_dir(self) -> Path | None:
+        if self._snapshot is not None:
+            return self._snapshot.agent_dir
+        assert self.till is not None
+        return self.till.agent_dir
+
+    @property
+    def _catalog_revisions(self) -> dict[str, str]:
+        if self._snapshot is not None:
+            return self._snapshot.catalog_revisions
+        assert self.till is not None
+        return self.till.catalog_revisions
 
     @property
     def products(self) -> dict[str, Product]:
@@ -1037,6 +1079,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
 
     def _unlocked(self, lock: Lock, by: str, message: str = "") -> None:
         """Do what the passcode was asked for."""
+        if lock.then in ADMIN_SCREENS and not self._elevated:
+            self._admin_actor = by
         if lock.act:
             self._message = ""
             lock.act(by)
@@ -1080,6 +1124,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         if not self._elevated:
             return
         self._elevated = False
+        self._admin_actor = ""
         self._editing_staff_limit = False
         self._pricing, self._editing_tare, self._entry, self._rate, self._new_code = False, False, "", None, None
         self._naming, self._new_name, self._new_barcode = None, "", ""
@@ -1435,7 +1480,6 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
                 "manualWeightAdmin": self._weigh_settings.manual_weight_admin,
                 "manualTareAdmin": self._weigh_settings.manual_tare_admin,
             },
-            "totalCents": sale.total,
             "frozen": not self._can_edit(),
             "discount": self._discount_view(),
             "discountText": self._discount_text(),
@@ -1451,6 +1495,10 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             "saved": self._saved,
             "scannerProblem": self._scanner_problem(),
             "admin": self._admin_view(),
+            "hasAgent": self._agent is not None,
+            "agentPending": len(self._agent.desk.proposals) if self._agent else 0,
+            "agentError": self._agent_error,
+            "agent": self._agent.view() if self._screen == "agent" and self._elevated and self._agent else {},
             "importing": self._importer.view() if self._screen == "import" else {},
             "refund": self._desk.view() if self._screen == "refund" else {},
             "close": self._close_view() if self._screen == "close" else {},
@@ -2027,7 +2075,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             product = replace(self.products[self._admin], picture=picture)
             self._run_write(
                 lambda: self.till.put_product(product),  # type: ignore[union-attr]
-                lambda: self._request_put_product.emit(product),
+                lambda: self._request_put_product.emit(product, ""),
                 lambda _: self.closePictures(),
             )
 
@@ -2037,7 +2085,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             product = replace(self.products[self._admin], picture=b"")
             self._run_write(
                 lambda: self.till.put_product(product),  # type: ignore[union-attr]
-                lambda: self._request_put_product.emit(product),
+                lambda: self._request_put_product.emit(product, ""),
                 lambda _: self._emit(),
             )
 
@@ -2210,7 +2258,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
 
     @Slot(str)
     def go(self, screen: str) -> None:
-        if self._saving or self._needs_setup:
+        if self._saving or self._needs_setup or (screen == "agent" and self._agent is None):
             return
         if (self._screen == "import" and self._importer.busy) or (self._screen == "reports" and self._report_busy):
             return  # a file is being read or written; it takes a moment
@@ -2255,6 +2303,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             self._found_printers, self._found_ports = self.hardware.printers(), self.hardware.ports()
         if screen not in ADMIN_SCREENS:
             self._elevated = False  # leaving the admin screens locks them
+            self._admin_actor = ""
         elif not self._elevated:
             self._ask_admin(screen)
             return
@@ -2352,7 +2401,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
 
         self._run_write(
             lambda: self.till.put_product(changed),  # type: ignore[union-attr]
-            lambda: self._request_put_product.emit(changed),
+            lambda: self._request_put_product.emit(changed, ""),
             done,
         )
 
@@ -3690,6 +3739,113 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._staged_card, self._reversing, self._note_for = "", False, None
         self._emit()
 
+    # ----- agent connector -----
+
+    @Slot()
+    def pollAgent(self) -> None:
+        if self._agent is None or self._saving:
+            return
+        old_error, changed = self._agent_error, False
+        try:
+            if self._agent_reset_needed:
+                self._agent.desk.reset()
+                self._agent_reset_needed = False
+            changed = self._agent.desk.refresh()
+            self._agent_error = ""
+        except (ValueError, OSError, SaveFailed) as error:
+            self._agent_error = str(error)
+        if changed or old_error != self._agent_error:
+            self.changed.emit()  # an agent cannot extend the administrator's idle timer
+
+    def _agent_admin(self) -> AgentReview | None:
+        if (
+            not self._saving
+            and self._screen == "agent"
+            and self._elevated
+            and not self._lock
+            and not self._agent_reset_needed
+        ):
+            return self._agent
+        return None
+
+    @Slot()
+    def toggleAgent(self) -> None:
+        panel = self._agent_admin()
+        if panel is None:
+            return
+        try:
+            if panel.desk.epoch:
+                self._agent_reset_needed = True
+                self.pollAgent()
+                if not self._agent_reset_needed:
+                    self._emit(Good("Agent access is off."))
+            else:
+                panel.desk.enable()
+                self._emit(Good("Agent access is on."))
+        except (ValueError, OSError, SaveFailed) as error:
+            self._emit(f"Could not change agent access: {error}")
+
+    @Slot()
+    def askAgentPictures(self) -> None:
+        panel = self._agent_admin()
+        if panel is None or not panel.desk.epoch:
+            return
+        try:
+            panel.desk.ask()
+            self._emit(Good(f"Asked for pictures for {len(panel.desk.requested)} products."))
+        except (ValueError, OSError, SaveFailed) as error:
+            self._emit(f"Could not request pictures: {error}")
+
+    @Slot(int)
+    def turnAgent(self, step: int) -> None:
+        panel = self._agent_admin()
+        if panel is not None:
+            panel.turn(step)
+            self._emit()
+
+    @Slot(str, bool)
+    def reviewAgentProposal(self, ticket: str, approve: bool) -> None:
+        panel = self._agent_admin()
+        if panel is not None and (item := panel.reviewed(ticket)) is not None:
+            self._authorize_agent_decision([item], approve)
+
+    @Slot()
+    def approveAgentPictures(self) -> None:
+        panel = self._agent_admin()
+        if panel is not None:
+            pictures = [item for item in panel.desk.proposals.values() if item.kind == "picture"]
+            if pictures:
+                self._authorize_agent_decision(pictures, True)
+
+    def _authorize_agent_decision(self, items: list[Proposal], approve: bool) -> None:
+        action = "Approve" if approve else "Reject"
+        if len(items) == 1:
+            item = items[0]
+            product = self.products.get(item.product_key)
+            name = product.name if product else str(item.fields.get("name", "unavailable product"))
+            kind = {"picture": "picture for", "change": "changes to", "product": "new product"}[item.kind]
+            target = f"{kind} {name}"
+        else:
+            target = f"{len(items)} picture proposals"
+        self._ask_admin("agent", f"{action} {target}.", act=lambda actor: self._decide_agent(items, approve, actor))
+
+    def _decide_agent(self, items: list[Proposal], approve: bool, actor: str) -> None:
+        panel = self._agent_admin()
+        if panel is None:
+            return
+        try:
+            count, problems = panel.desk.decide(items, approve, actor, decode_picture)
+        except (ValueError, OSError, SaveFailed) as error:
+            self.pollAgent()
+            self._emit(f"Could not finish the review: {error}")
+            return
+        self.pollAgent()
+        action = "Approved" if approve else "Rejected"
+        if problems:
+            self._emit(f"{action} {count}. {problems[0]}")
+        else:
+            self._emit(Good(f"{action} {count} proposal(s)."))
+
     # ----- admin, refund, close -----
 
     @Slot(str)
@@ -3750,7 +3906,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
 
         self._run_write(
             lambda: self.till.put_product(changed),  # type: ignore[union-attr]
-            lambda: self._request_put_product.emit(changed),
+            lambda: self._request_put_product.emit(changed, ""),
             done,
         )
 
@@ -3764,6 +3920,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             changed = Product(uuid4().hex[:8], self._new_name, typed, category, barcode=self._new_barcode)
         else:
             changed = replace(self.products[self._admin], price=typed)
+        actor = self._admin_actor
 
         def done(_: Any) -> None:
             self._admin, self._new_name, self._new_barcode = changed.key, "", ""
@@ -3772,8 +3929,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             self._emit()
 
         self._run_write(
-            lambda: self.till.put_product(changed),  # type: ignore[union-attr]
-            lambda: self._request_put_product.emit(changed),
+            lambda: self.till.put_product(changed, actor=actor),  # type: ignore[union-attr]
+            lambda: self._request_put_product.emit(changed, actor),
             done,
         )
 
@@ -3787,7 +3944,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         changed = replace(p, tax=choices[(choices.index(p.tax) + 1) % len(choices)])
         self._run_write(
             lambda: self.till.put_product(changed),  # type: ignore[union-attr]
-            lambda: self._request_put_product.emit(changed),
+            lambda: self._request_put_product.emit(changed, ""),
             lambda _: self._emit(),
         )
 
@@ -3912,7 +4069,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
 
             self._run_write(
                 lambda: self.till.put_product(changed),  # type: ignore[union-attr]
-                lambda: self._request_put_product.emit(changed),
+                lambda: self._request_put_product.emit(changed, ""),
                 done_barcode,
                 failed_barcode,
             )
@@ -3951,7 +4108,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
 
         self._run_write(
             lambda: self.till.put_product(changed),  # type: ignore[union-attr]
-            lambda: self._request_put_product.emit(changed),
+            lambda: self._request_put_product.emit(changed, ""),
             done,
             failed,
         )
@@ -3962,7 +4119,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         changed = replace(self.products[self._admin], **changes)  # type: ignore[arg-type]
         self._run_write(
             lambda: self.till.put_product(changed),  # type: ignore[union-attr]
-            lambda: self._request_put_product.emit(changed),
+            lambda: self._request_put_product.emit(changed, ""),
             lambda _: self._emit(),
         )
 
@@ -4288,7 +4445,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         changed = replace(p, stock=0 if p.stock is None else None)
         self._run_write(
             lambda: self.till.put_product(changed),  # type: ignore[union-attr]
-            lambda: self._request_put_product.emit(changed),
+            lambda: self._request_put_product.emit(changed, ""),
             lambda _: self._emit(),
         )
 
@@ -4769,26 +4926,28 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
                 nonlocal picture_bytes, byte_limit_reached
                 if folder is None:
                     raise ValueError("Picture files need a CSV folder.")
+                too_big = f"Pictures exceed {MAX_IMPORT_PICTURE_MIB} MiB per CSV. Split the import."
                 cached = pictures.get(name)
-                if isinstance(cached, bytes):
-                    return cached
-                if cached is not None:
-                    raise ValueError(cached)
-                if len(pictures) >= MAX_IMPORT_PICTURES:
-                    raise ValueError(f"Use at most {MAX_IMPORT_PICTURES} different pictures per CSV. Split the import.")
-                if byte_limit_reached:
-                    raise ValueError(f"Pictures exceed {MAX_IMPORT_PICTURE_MIB} MiB per CSV. Split the import.")
-                try:
-                    picture = read_csv_picture(folder, name)
-                except ValueError as error:
-                    pictures[name] = str(error)
-                    raise
-                if picture_bytes + len(picture) > MAX_IMPORT_PICTURE_BYTES:
+                if cached is None:
+                    if len(pictures) >= MAX_IMPORT_PICTURES:
+                        raise ValueError(
+                            f"Use at most {MAX_IMPORT_PICTURES} different pictures per CSV. Split the import."
+                        )
+                    if byte_limit_reached:
+                        raise ValueError(too_big)
+                    try:
+                        cached = read_csv_picture(folder, name)
+                    except ValueError as error:
+                        cached = str(error)
+                    pictures[name] = cached
+                if isinstance(cached, str):
+                    raise ValueError(cached)  # noqa: TRY004  (a remembered failure, not a wrong type)
+                # Each product stores its own copy, so a picture counts once for every row that uses it.
+                if picture_bytes + len(cached) > MAX_IMPORT_PICTURE_BYTES:
                     byte_limit_reached = True
-                    raise ValueError(f"Pictures exceed {MAX_IMPORT_PICTURE_MIB} MiB per CSV. Split the import.")
-                pictures[name] = picture
-                picture_bytes += len(picture)
-                return picture
+                    raise ValueError(too_big)
+                picture_bytes += len(cached)
+                return cached
 
             return validate_import(parsed, mapping, existing, tax_keys, mode, source, methods, load_picture)
 

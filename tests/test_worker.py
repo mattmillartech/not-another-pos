@@ -793,3 +793,69 @@ def test_custom_methods_and_invoices_execute_off_gui_thread(qt_app: QCoreApplica
         assert len(set(seen_threads.values())) == 1, "all SQLite work must share one dedicated writer QThread"
     finally:
         controller.close()
+
+
+def test_agent_proposals_execute_off_gui_thread(qt_app: QCoreApplication, tmp_path: Path) -> None:
+    from napos.agent.sdk import Connector
+
+    gui_tid = threading.get_ident()
+    seen_threads: dict[str, int] = {}
+
+    def instrument(till: Till) -> None:
+        seen_threads["open"] = threading.get_ident()
+        for target, names in (
+            (till, ("put_product",)),
+            (till.store, ("proposal_results", "proposal_decided", "reject_product_proposal")),
+        ):
+            for name in names:
+                real = getattr(target, name)
+
+                def make_wrapper(method_name: str, fn: Any) -> Any:
+                    def wrapped(*args: Any, **kwargs: Any) -> Any:
+                        seen_threads[method_name] = threading.get_ident()
+                        return fn(*args, **kwargs)
+
+                    return wrapped
+
+                setattr(target, name, make_wrapper(name, real))
+
+    controller = make_trial_controller(tmp_path, on_open=instrument)
+    try:
+        assert controller.view["hasAgent"] is True
+        assert controller._agent_dir is not None
+        open_admin(controller, "agent")
+        controller.toggleAgent()
+        assert controller.view["agent"]["enabled"] is True
+
+        connector = Connector(controller._agent_dir)
+        connector.propose("change", "jam", "Update price", {"price_cents": 625})
+        connector.propose("change", "bread", "Hide bread", {"hidden": True})
+        controller.pollAgent()
+        assert controller.view["agent"]["count"] == 2
+
+        # Approve first proposal
+        first_ticket = controller.view["agent"]["item"]["ticket"]
+        controller.reviewAgentProposal(first_ticket, True)
+        while controller.view["lock"]:
+            enter_passcode(controller)
+        assert controller.view["agent"]["count"] == 1
+
+        # Reject second proposal
+        second_ticket = controller.view["agent"]["item"]["ticket"]
+        controller.reviewAgentProposal(second_ticket, False)
+        while controller.view["lock"]:
+            enter_passcode(controller)
+        assert controller.view["agent"]["count"] == 0
+
+        for method_name in (
+            "open",
+            "proposal_results",
+            "proposal_decided",
+            "put_product",
+            "reject_product_proposal",
+        ):
+            assert method_name in seen_threads, f"{method_name} was not invoked"
+            assert seen_threads[method_name] != gui_tid, f"{method_name} ran on the Qt GUI thread"
+        assert len(set(seen_threads.values())) == 1, "all SQLite work must share one dedicated writer QThread"
+    finally:
+        controller.close()

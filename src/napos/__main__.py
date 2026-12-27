@@ -32,11 +32,14 @@ def _till_opener(arguments: list[str]) -> Callable[[], Till] | None:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--demo", action="store_true", help="made-up products, nothing saved")
     mode.add_argument("--trial", type=Path, metavar="DIR", help="save sales in an encrypted database in DIR")
+    parser.add_argument("--agent-dir", type=Path, metavar="DIR", help="use this exchange folder for agent access")
     chosen = parser.parse_args(arguments)
     if chosen.demo:
+        if chosen.agent_dir is not None:
+            parser.error("--agent-dir requires --trial")
         return None
-    folder = chosen.trial
-    return lambda: open_trial(folder, demo.PRODUCTS, demo.TAX, demo.people())
+    folder, agent_dir = chosen.trial, chosen.agent_dir
+    return lambda: open_trial(folder, demo.PRODUCTS, demo.TAX, demo.people(), agent_dir=agent_dir)
 
 
 def till_for(arguments: list[str]) -> Till | None:
