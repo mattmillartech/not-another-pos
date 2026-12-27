@@ -791,6 +791,181 @@ def test_undo_does_not_change_a_discount_given_after_the_removal(screen) -> None
     assert not controller.view["canUndo"] and controller.view["total"] == "$3.25"
 
 
+def test_adding_items_clears_an_admin_discount(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("coffee")
+    discounted(controller, "5", "0")
+    assert controller.view["total"] == "$1.37"
+
+    controller.tap("soap")
+    assert controller.sale.discount is None
+    assert controller.view["total"] == "$8.74"
+    assert "Admin discount cleared" in controller.view["message"]
+
+    # Fixed-amount admin discount cleared by adding a weighed product.
+    controller.openDiscount()
+    controller.adminDiscount()
+    enter(controller)
+    controller.discountByAmount(True)
+    controller.key("2")
+    controller.applyDiscount()
+    assert controller.view["total"] == "$6.74"
+
+    controller.tap("cheese")
+    for ch in "0.5":
+        controller.key(ch)
+    controller.acceptEntry()
+    assert controller.sale.discount is None
+    assert controller.view["total"] == "$18.24"
+    assert "Admin discount cleared" in controller.view["message"]
+
+    # Admin discount cleared by adding a custom amount.
+    discounted(controller, "1", "0")
+    assert controller.sale.discount is not None
+    controller.openCustomAmount()
+    enter(controller)
+    controller.key("3")
+    controller.acceptCustomAmount()
+    assert controller.sale.discount is None
+    assert controller.view["total"] == "$21.24"
+    assert "Admin discount cleared" in controller.view["message"]
+
+
+def test_changing_quantity_clears_an_admin_discount(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    discounted(controller, "5", "0")
+    assert controller.view["total"] == "$3.25"
+
+    controller.step(0, 1)
+    assert controller.sale.discount is None
+    assert controller.view["total"] == "$13.00"
+    assert "Admin discount cleared" in controller.view["message"]
+
+    discounted(controller, "5", "0")
+    controller.step(0, -1)
+    assert controller.sale.discount is None
+    assert controller.view["total"] == "$6.50"
+    assert "Admin discount cleared" in controller.view["message"]
+
+    discounted(controller, "5", "0")
+    controller.typeQuantity(0)
+    controller.key("3")
+    controller.acceptEntry()
+    assert controller.sale.discount is None
+    assert controller.view["total"] == "$19.50"
+    assert "Admin discount cleared" in controller.view["message"]
+
+    controller.tap("cheese")
+    controller.key("1")
+    controller.acceptEntry()
+    discounted(controller, "2", "0")
+    controller.typeQuantity(1)
+    for ch in "0.5":
+        controller.key(ch)
+    controller.acceptEntry()
+    assert controller.sale.discount is None
+    assert controller.view["total"] == "$29.00"
+    assert "Admin discount cleared" in controller.view["message"]
+
+
+def test_removing_a_line_clears_admin_discount_and_undo_restores_both(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("coffee")
+    controller.tap("bread")
+    discounted(controller, "5", "0")
+    assert controller.view["total"] == "$4.62"
+
+    controller.remove(0)
+    assert controller.sale.discount is None
+    assert controller.view["total"] == "$6.50"
+    assert "Admin discount cleared" in controller.view["message"]
+
+    controller.undo()
+    assert controller.sale.discount is not None and controller.sale.discount.label == "Admin"
+    assert controller.view["count"] == 2
+    assert controller.view["total"] == "$4.62"
+
+
+def test_declining_out_of_stock_keeps_admin_discount_and_accepting_clears_it(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("coffee")
+    discounted(controller, "5", "0")
+    assert controller.view["total"] == "$1.37"
+
+    controller.tap("cookie")  # stock is 0
+    assert controller.view["ask"] == "Cookie"
+    assert controller.sale.discount is not None
+
+    controller.answer(False)
+    assert controller.sale.discount is not None and controller.sale.discount.label == "Admin"
+    assert controller.view["total"] == "$1.37"
+    assert controller.view["message"] == ""
+
+    controller.tap("cookie")
+    controller.answer(True)
+    assert controller.sale.discount is None
+    assert controller.view["total"] == "$4.50"
+    assert "Admin discount cleared" in controller.view["message"]
+
+
+def test_discount_code_survives_basket_edits(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.openDiscount()
+    for digit in "555":
+        controller.key(digit)
+    controller.applyCode()
+    assert controller.view["total"] == "$5.85"
+
+    controller.tap("coffee")
+    assert controller.sale.discount is not None and controller.sale.discount.label == "Code 555"
+    assert controller.view["total"] == "$8.32"
+    assert controller.view["message"] == ""
+
+    controller.step(0, 1)
+    assert controller.sale.discount is not None and controller.sale.discount.label == "Code 555"
+    assert controller.view["total"] == "$14.17"
+    assert controller.view["message"] == ""
+
+    controller.typeQuantity(0)
+    controller.key("1")
+    controller.acceptEntry()
+    assert controller.sale.discount is not None and controller.sale.discount.label == "Code 555"
+    assert controller.view["total"] == "$8.32"
+    assert controller.view["message"] == ""
+
+    controller.remove(1)
+    assert controller.sale.discount is not None and controller.sale.discount.label == "Code 555"
+    assert controller.view["total"] == "$5.85"
+    assert controller.view["message"] == ""
+
+
+def test_pr1_coffee_admin_discount_cannot_expand_to_ten_pies(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("coffee")
+    discounted(controller, "1", "0", "0")
+    assert controller.view["total"] == "$0.00"
+
+    controller.tap("pie")
+    assert controller.sale.discount is None
+    assert "Admin discount cleared" in controller.view["message"]
+    controller.typeQuantity(1)
+    for digit in "10":
+        controller.key(digit)
+    controller.acceptEntry()
+    controller.remove(0)
+    assert controller.sale.discount is None
+    assert controller.view["discountText"] == ""
+    assert controller.view["total"] == "$165.00"
+
+
 def type_name(controller: Controller, name: str) -> None:
     for letter in name:
         controller.nameKey(letter.lower())
