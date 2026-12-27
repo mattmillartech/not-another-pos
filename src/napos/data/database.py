@@ -137,7 +137,12 @@ MIGRATIONS = (
     """,
     # 4: products taken off the sale screen
     "ALTER TABLE product ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;",
-    # 5: product preset tare and immutable gross/tare/net weights on sale lines
+    # 5: cover stock sums in the movement index
+    """
+    DROP INDEX IF EXISTS stock_by_product;
+    CREATE INDEX stock_by_product ON stock_movement(product_key, quantity);
+    """,
+    # 6: product preset tare and immutable gross/tare/net weights on sale lines
     """
     ALTER TABLE product ADD COLUMN tare INTEGER NOT NULL DEFAULT 0 CHECK (tare >= 0);
     ALTER TABLE sale_line ADD COLUMN gross_weight INTEGER NOT NULL DEFAULT 0 CHECK (gross_weight >= 0);
