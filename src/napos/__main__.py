@@ -21,6 +21,7 @@ from . import demo
 from .data.lock import TillInUse
 from .devices import CashDrawerSimulator, KeyboardScanner, ReceiptPrinterSimulator
 from .devices.hardware import Hardware
+from .domain.scale import ScaleSimulator
 from .services.till import Till, open_trial
 from .ui.controller import Controller, demo_till
 from .ui.window import make_view
@@ -69,8 +70,13 @@ def controller_for(till: Till | None, hardware: Hardware | None = None) -> Contr
     Settings, and none until then. The scanner is real in both.
     """
     if till is None:
+        scale = ScaleSimulator(live=True)
+        scale.set_reading(350, unit="kg", stable=True)
         return Controller(
-            demo_till(CashDrawerSimulator()), printer=ReceiptPrinterSimulator(), scanner=KeyboardScanner()
+            demo_till(CashDrawerSimulator()),
+            printer=ReceiptPrinterSimulator(),
+            scanner=KeyboardScanner(),
+            scale=scale,
         )
     return Controller(till, scanner=KeyboardScanner(), hardware=hardware or Hardware())
 

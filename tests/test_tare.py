@@ -16,6 +16,7 @@ from napos.domain.discount import Discount
 from napos.domain.receipt import ReceiptLine, format_receipt_line
 from napos.domain.sale import Product, Sale
 from napos.domain.scale import (
+    MAX_READING_AGE,
     TARE_MANUAL,
     TARE_PRESET,
     TARE_SCALE,
@@ -120,6 +121,30 @@ def test_scale_reading_validation() -> None:
     assert sim.read() == ScaleReading(250, "kg", True, now)
     sim.set_connected(False)
     assert sim.read() is None
+
+
+def test_scale_simulator_live_mode_refreshes_timestamp() -> None:
+    clock = [1000.0]
+    live_sim = ScaleSimulator(clock=lambda: clock[0], live=True)
+    static_sim = ScaleSimulator(clock=lambda: clock[0])
+    live_sim.set_reading(350, unit="kg", stable=True)
+    static_sim.set_reading(350, unit="kg", stable=True)
+
+    clock[0] += MAX_READING_AGE + 1.0
+
+    live_reading = live_sim.read()
+    assert live_reading == ScaleReading(350, "kg", True, clock[0])
+    assert check_reading(live_reading, "kg", clock[0]) == (350, "")
+
+    static_reading = static_sim.read()
+    assert static_reading == ScaleReading(350, "kg", True, 1000.0)
+    assert check_reading(static_reading, "kg", clock[0]) == (None, "Scale reading is stale.")
+
+    live_sim.clear()
+    assert live_sim.read() is None
+    live_sim.set_reading(350, unit="kg", stable=True)
+    live_sim.set_connected(False)
+    assert live_sim.read() is None
 
 
 def test_migration_from_v4_preserves_catalog_and_sales(tmp_path: Path) -> None:
