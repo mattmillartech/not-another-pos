@@ -1,5 +1,7 @@
 """The screens on a real encrypted database: what is sold stays sold."""
 
+import os
+import stat
 from dataclasses import replace
 from pathlib import Path
 
@@ -152,6 +154,59 @@ def test_a_missing_database_is_not_replaced_by_an_empty_one(tmp_path: Path) -> N
     with pytest.raises(FileNotFoundError):
         open_in(tmp_path)
     assert not (tmp_path / "till.db").exists()
+
+
+def test_open_trial_creates_and_syncs_database_before_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from napos.services import till as till_module
+
+    events: list[str] = []
+    real_fsync = os.fsync
+    real_sync_folder = till_module.sync_folder
+    real_create_key = till_module.create_key
+
+    def track_fsync(fd: int) -> None:
+        events.append("fsync")
+        real_fsync(fd)
+
+    def track_sync_folder(folder: Path) -> None:
+        events.append("sync_folder")
+        real_sync_folder(folder)
+
+    def track_create_key(path: Path) -> bytes:
+        db_file = tmp_path / "till.db"
+        assert db_file.exists() and db_file.stat().st_size == 0
+        if os.name != "nt":
+            assert stat.S_IMODE(db_file.stat().st_mode) == 0o600
+        events.append("create_key")
+        return real_create_key(path)
+
+    monkeypatch.setattr(os, "fsync", track_fsync)
+    monkeypatch.setattr(till_module, "sync_folder", track_sync_folder)
+    monkeypatch.setattr(till_module, "create_key", track_create_key)
+
+    till, recovery = open_in(tmp_path)
+    till.store.db.close()
+
+    assert len(recovery) == 1
+    key_index = events.index("create_key")
+    assert "fsync" in events[:key_index]
+    assert "sync_folder" in events[:key_index]
+
+
+def test_open_trial_recovers_from_empty_database_without_key(tmp_path: Path) -> None:
+    (tmp_path / "till.db").touch()
+    assert not (tmp_path / "till.key").exists()
+
+    till, recovery = open_in(tmp_path)
+    assert (tmp_path / "till.key").exists()
+    assert len(recovery) == 1
+    assert len(till.products) == len(demo.PRODUCTS)
+    till.store.db.close()
+
+    again, again_recovery = open_in(tmp_path)
+    assert again_recovery == []
+    assert len(again.products) == len(demo.PRODUCTS)
+    again.store.db.close()
 
 
 def test_stock_received_is_not_reported_unsaved_when_only_the_reread_fails(tmp_path: Path) -> None:

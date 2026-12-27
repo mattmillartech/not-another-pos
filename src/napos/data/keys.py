@@ -13,6 +13,17 @@ from pathlib import Path
 LENGTH = 32
 
 
+def sync_folder(folder: Path) -> None:
+    """Flush directory entries to disk on POSIX so new or renamed files survive power loss."""
+    if os.name == "nt":  # Windows cannot open a folder to sync it
+        return
+    handle = os.open(folder, os.O_RDONLY)
+    try:
+        os.fsync(handle)
+    finally:
+        os.close(handle)
+
+
 def create_key(path: Path) -> bytes:
     """Make a new key file. Fails if one is already there."""
     key = secrets.token_bytes(LENGTH)
@@ -22,12 +33,7 @@ def create_key(path: Path) -> bytes:
         file.write(key)
         file.flush()
         os.fsync(file.fileno())
-    if os.name != "nt":  # Windows cannot open a folder to sync it
-        folder = os.open(path.parent, os.O_RDONLY)
-        try:
-            os.fsync(folder)
-        finally:
-            os.close(folder)
+    sync_folder(path.parent)
     return key
 
 

@@ -142,6 +142,58 @@ def test_backup_reads_back_with_its_schema_version(tmp_path: Path, store: Store,
         backup(store.db, tmp_path / "copy.db", key)
 
 
+def test_backup_fsyncs_before_rename_and_syncs_parent_folder(
+    tmp_path: Path, store: Store, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from napos.data import database
+
+    destination = tmp_path / "copy.db"
+    events: list[tuple[str, object]] = []
+    real_fsync = os.fsync
+    real_replace = Path.replace
+    real_sync_folder = database.sync_folder
+
+    def track_fsync(fd: int) -> None:
+        events.append(("fsync", fd))
+        real_fsync(fd)
+
+    def track_replace(self: Path, target: Path) -> Path:
+        if target == destination:
+            events.append(("replace", target))
+        return real_replace(self, target)
+
+    def track_sync_folder(folder: Path) -> None:
+        events.append(("sync_folder", folder))
+        real_sync_folder(folder)
+
+    monkeypatch.setattr(os, "fsync", track_fsync)
+    monkeypatch.setattr(Path, "replace", track_replace)
+    monkeypatch.setattr(database, "sync_folder", track_sync_folder)
+
+    backup(store.db, destination, key)
+
+    replace_index = events.index(("replace", destination))
+    sync_folder_index = events.index(("sync_folder", destination.parent))
+    assert any(kind == "fsync" for kind, _ in events[:replace_index])
+    assert sync_folder_index > replace_index
+    if os.name != "nt":
+        assert any(kind == "fsync" for kind, _ in events[sync_folder_index + 1 :])
+
+
+def test_backup_rejects_foreign_key_violations(tmp_path: Path, store: Store, key: bytes) -> None:
+    store.db.execute("PRAGMA foreign_keys = OFF")
+    store.db.execute(
+        "INSERT INTO stock_movement (product_key, at, kind, quantity)"
+        " VALUES ('no-such-product', '2026-01-01T00:00:00+00:00', 'received', 1000)"
+    )
+    store.db.execute("PRAGMA foreign_keys = ON")
+    destination = tmp_path / "broken.db"
+    with pytest.raises(RuntimeError, match="foreign key"):
+        backup(store.db, destination, key)
+    assert not destination.exists()
+    assert not list(tmp_path.glob("*.partial-*"))
+
+
 def test_tax_settings_are_kept_and_a_full_return_reverses_every_cent(store: Store) -> None:
     settings = TaxSettings(True, False, (TaxRate("standard", "Standard", 725),), "standard")
     store.put_tax_settings(settings)
