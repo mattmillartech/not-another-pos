@@ -100,7 +100,7 @@ def test_a_count_holds_until_the_drawer_moves_and_the_next_day_starts_with_it(tm
     sale.pay_cash(500)
     number = till.complete("chk-1", "Alex", sale)
 
-    desk = RefundDesk(till, demo.CASH_STEP, {"Voucher": (demo.VOUCHER_NAME, demo.VOUCHER_VALUE)})
+    desk = RefundDesk(till, demo.CASH_STEP)
     desk.open(number)
     desk.all(1)
     desk.reason, desk.cash_instead = "Changed their mind", True
@@ -138,7 +138,7 @@ def test_an_older_till_gets_the_day_close_and_never_shows_its_key_again(
         db.close()
     till = till_for(["--trial", str(tmp_path)])
     assert till and not till.needs_setup and till.recovery_key == ""
-    assert list(tmp_path.glob("till.db.before-14-from-13*"))
+    assert list(tmp_path.glob(f"till.db.before-{len(database.MIGRATIONS)}-from-13*"))
     assert till.day_totals().since == ""
 
 
@@ -337,7 +337,7 @@ def test_trial_close_day_full_flow_with_stale_warning_and_finish(tmp_path: Path)
 
     controller.tap("bread")
     controller.go("pay")
-    controller.payMode("other")
+    controller.payMode("others")
     controller.stageCard("Debit")
     controller.startCard()
     controller.cardResult("approved")
@@ -515,7 +515,8 @@ def test_a_voucher_refund_leaves_the_drawer_shut(shop) -> None:
     controller, drawer, _ = shop
     controller.tap("bread")
     controller.go("pay")
-    controller.acceptVouchers()
+    controller.payOther("")
+    controller.acceptOther()
     controller.payMode("others")
     controller.startCard()
     controller.cardResult("approved")

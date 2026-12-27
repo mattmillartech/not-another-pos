@@ -14,6 +14,7 @@ from PySide6.QtCore import QPoint, Qt, qInstallMessageHandler
 from PySide6.QtGui import QFont, QFontDatabase, QFontMetrics, QGuiApplication
 from PySide6.QtTest import QTest
 
+from napos import demo
 from napos.domain.discount import Discount
 from napos.ui.controller import Controller
 from napos.ui.window import make_view, use_bundled_font
@@ -279,9 +280,9 @@ def test_a_voucher_sale_offers_one_voucher_fewer(screen) -> None:
     for key in ("bread", "bread", "jam"):
         controller.tap(key)
     controller.go("pay")
-    controller.payMode("voucher")
+    controller.payOther("")
     controller.voucherStep(1)
-    controller.acceptVouchers()
+    controller.acceptOther()
     controller.quickCash(0)
     controller.acceptCash()
     controller.newSale()
@@ -1096,9 +1097,9 @@ def test_product_details_are_changed_with_a_tap(screen) -> None:
     controller.cycleCategory()
     controller.toggleCounted()  # a counted item cannot change between pieces and weight
     controller.toggleWeighed()
-    controller.toggleVoucherOk()
+    controller.openMarks()
     p = controller.products["cookie"]
-    assert (p.category, p.weighed, p.unit, p.voucher_ok) == ("Drinks", True, "kg", True)
+    assert (p.category, p.weighed, p.unit, p.eligible) == ("Drinks", True, "kg", demo.VOUCHERS)
     controller.toggleHidden()
     controller.go("sell")
     assert "cookie" not in [t["key"] for t in controller.view["tiles"]]
@@ -1126,7 +1127,7 @@ def test_a_changed_product_does_not_join_the_old_basket_line(screen) -> None:
     controller.tap("bread")
     admin(controller)
     controller.pick("bread")
-    controller.toggleVoucherOk()
+    controller.openMarks()
     controller.go("sell")
     controller.tap("bread")
     assert [row["quantity"] for row in controller.view["cart"]] == ["1", "1"]
@@ -1183,9 +1184,9 @@ def test_pay_screen_shows_payment_summary_and_blocks_sell_once_frozen(screen) ->
     assert controller.view["screen"] == "sell"
     # Take a partial voucher payment and verify the basket is locked.
     controller.go("pay")
-    controller.payMode("voucher")
+    controller.payOther("")
     controller.voucherStep(1)  # two $5 vouchers = $10.00
-    controller.acceptVouchers()
+    controller.acceptOther()
     assert controller.view["screen"] == "pay" and controller.sale.frozen
     pay = controller.view["pay"]
     assert pay["locked"]
@@ -1327,8 +1328,8 @@ def test_every_payment_can_be_paged_through_before_reversing(screen) -> None:
     controller.tap("pie")
     controller.tap("bread")
     controller.go("pay")
-    controller.payMode("voucher")
-    controller.acceptVouchers()
+    controller.payOther("")
+    controller.acceptOther()
     for _ in range(5):
         controller.quickCash(100)
         controller.acceptCash()
@@ -2126,8 +2127,8 @@ def test_hold_disabled_when_frozen_and_auto_park_on_resume(screen) -> None:
 
     # Partial tender freezes the basket: Hold is disabled and resume is blocked
     controller.go("pay")
-    controller.payMode("voucher")
-    controller.acceptVouchers()
+    controller.payOther("")
+    controller.acceptOther()
     controller.go("sell")
     assert controller.view["frozen"] and not controller.view["canHold"]
     controller.holdCart()
@@ -2617,10 +2618,13 @@ def test_exact_cash_does_not_become_the_split_amount(screen) -> None:
     controller.start("Alex")
     controller.sale.add_custom(1732, "Basket")
     controller.go("pay")
-    for mode in ("others", "voucher", "others"):
+    for mode in ("others", "cash", "others"):
         controller.quickCash(0)
         controller.payMode(mode)
         assert controller.view["entry"] == ""
+    controller.quickCash(0)
+    controller.payOther("")
+    assert controller.view["entry"] == ""
     controller.stageCard("Debit")
     assert controller.view["pay"]["splitAmount"] == "$17.32"
     controller.startCard()
@@ -2807,14 +2811,15 @@ def test_primary_button_labels_fit_in_bundled_font(screen) -> None:
     assert family.startswith("Inter")
     assert family in QFontDatabase.families()
 
-    # Primary button labels in PayScreen.qml must fit within their inner widths (button width - 8px margins).
+    # Primary button labels in PayScreen.qml and PayMethods.qml must fit within their inner widths (width - 8px margins).
     primary_buttons = [
         ("Accept cash", 24, 328),
         ("Finish: nothing to pay", 24, 328),
         ("Start Credit $100.00", 22, 316),
         ("Approved", 24, 192),
-        ("Accept $10.00 in vouchers", 22, 392),
-        ("Accept $100.00 in vouchers", 22, 392),
+        ("Accept $10.00 in vouchers", 22, 436),
+        ("Accept $100.00 in vouchers", 22, 436),
+        ("Record invoice $100.00", 22, 436),
     ]
     for label, pixel_size, button_width in primary_buttons:
         font = QFont(family)
@@ -2828,7 +2833,8 @@ def test_primary_button_labels_fit_in_bundled_font(screen) -> None:
     controller.tap("bread")
     controller.tap("bread")
     controller.go("pay")
-    controller.payMode("voucher")
+    controller.payMode("others")
+    controller.payOther("")
     controller.voucherStep(1)
     check_nothing_covered(view)
     voucher_labels = [
@@ -3026,9 +3032,9 @@ def check_nothing_covered(view) -> None:
 def pay_by(controller: Controller, vouchers: int, debits: list[int]) -> None:
     """Vouchers, then card amounts, then the rest in cash."""
     controller.go("pay")
-    controller.payMode("voucher")
+    controller.payOther("")
     controller.voucherStep(vouchers - 1)
-    controller.acceptVouchers()
+    controller.acceptOther()
     for cents in debits:
         controller.payMode("others")
         for pressed in f"{cents / 100:.2f}":

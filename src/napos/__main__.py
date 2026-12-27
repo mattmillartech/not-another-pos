@@ -33,7 +33,7 @@ def till_for(arguments: list[str]) -> Till | None:
     chosen = parser.parse_args(arguments)
     if chosen.demo:
         return None
-    return open_trial(chosen.trial, demo.PRODUCTS, demo.TAX, demo.METHODS, demo.people())
+    return open_trial(chosen.trial, demo.PRODUCTS, demo.TAX, demo.people())
 
 
 def in_terminal(stream: TextIO | None) -> bool:
