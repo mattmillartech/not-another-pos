@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 
 from ..domain.access import Person
 from ..domain.devices import DeviceSettings
-from ..domain.discount import CODE, DEFAULT_STAFF_LIMIT, PERCENT_POINTS, Discount
+from ..domain.discount import CODE, DEFAULT_STAFF_LIMIT, PERCENT_POINTS, Discount, code_in
 from ..domain.methods import OtherMethod
 from ..domain.money import CASH_STEPS, round_cash
 from ..domain.refunds import CARDS, INVOICE, Choice, Method, MethodReturn, Plan, Refunded, SoldLine, Tender, plan_refund
@@ -706,11 +706,15 @@ class Store:
             if found:
                 return int(found[0])
             self._check_staff_discounts(sale)
+            discount_label = (
+                ("Discount code" if code_in(sale.discount.label) else sale.discount.label)
+                if sale.discount and sale.discount_total
+                else ""
+            )
             number = self.db.execute(
                 "INSERT INTO sale (checkout, at, clerk, total, rounding, discount, discount_label)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (checkout, self.clock(), clerk, sale.total, sale.rounding, sale.discount_total,
-                 sale.discount.label if sale.discount and sale.discount_total else ""),
+                (checkout, self.clock(), clerk, sale.total, sale.rounding, sale.discount_total, discount_label),
             ).lastrowid  # fmt: skip
             for position, line in enumerate(sale.priced()):
                 p = line.product

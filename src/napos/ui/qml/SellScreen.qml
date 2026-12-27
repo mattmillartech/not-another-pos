@@ -267,7 +267,7 @@ Item {
             line: !!off.d.line
             kind: off.d.kind || ""
             unit: off.d.unit || ""
-            entry: v.entry || ""
+            entry: off.d.mode === "admin" ? (v.entry || "") : (off.d.dots || "")
         }
         Label { x: 340; y: 236; width: 250; wrapMode: Text.WordWrap; font.pixelSize: 24; text: off.d.preview || "" }
         Row {
@@ -276,7 +276,7 @@ Item {
             Btn { width: 136; height: 72; text: "Cancel"; onTapped: app.closeDiscount() }
             Btn {
                 width: 136; height: 72; primary: true; text: "Apply"
-                enabled: off.d.mode === "code" ? v.entry !== "" : !!off.d.preview
+                enabled: off.d.mode === "code" ? !!off.d.dots : !!off.d.preview
                 onTapped: off.d.mode === "code" ? app.applyCode() : app.applyDiscount()
             }
             Btn { width: 144; height: 72; visible: off.d.mode !== "admin"; text: "Ask admin"; onTapped: app.adminDiscount() }
