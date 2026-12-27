@@ -42,3 +42,19 @@ jobs:
       - run: uv run --locked pytest
         env:
           QT_QPA_PLATFORM: offscreen
+
+  fedora:
+    name: test (fedora)
+    runs-on: ubuntu-24.04
+    container: fedora:latest
+    steps:
+      - name: Display libraries
+        run: dnf install -y git libglvnd-egl libglvnd-glx libxkbcommon fontconfig dbus-libs glib2
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.3.2
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - run: uv run --locked pytest
+        env:
+          QT_QPA_PLATFORM: offscreen
