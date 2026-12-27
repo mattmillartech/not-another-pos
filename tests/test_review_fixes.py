@@ -20,6 +20,7 @@ from trial import add_demo_voucher, open_past_setup
 from ui_helpers import admin, enter, sell
 
 from napos import demo
+from napos.agent.protocol import Proposal
 from napos.data import database
 from napos.data.database import MIGRATIONS, connect
 from napos.data.invoices import InvoiceStore
@@ -27,6 +28,7 @@ from napos.data.store import Store
 from napos.devices import KeyboardScanner, ReceiptPrinterSimulator
 from napos.domain.money import round_cash
 from napos.domain.sale import Product, Sale
+from napos.services.agent import AgentDesk
 from napos.services.methods import MethodDesk
 from napos.ui.controller import Controller
 from napos.ui.window import make_view
@@ -75,7 +77,7 @@ def old_database(folder: Path, version: int, set_up: bool) -> tuple[Path, bytes]
     return path, key
 
 
-@pytest.mark.parametrize("version", [19, 24])
+@pytest.mark.parametrize("version", [19, 20])  # as main 3b7d1ea and main 52f5b7d left a database
 def test_an_upgraded_till_goes_on_rounding_to_five_cents(tmp_path: Path, version: int) -> None:
     path, key = old_database(tmp_path, version, set_up=True)
     store = Store(connect(path, key))
@@ -94,22 +96,35 @@ def schema(db: database.Connection) -> list[tuple[str, str]]:
     return db.execute("SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name").fetchall()
 
 
-@pytest.mark.parametrize(("version", "edited"), [(19, False), (24, False), (20, False), (20, True)])
-def test_every_way_to_the_newest_schema_gives_the_same_one(tmp_path: Path, version: int, edited: bool) -> None:
-    """Migration 20 was once edited to drop an index itself, so some databases at 20 have lost it already."""
+@pytest.mark.parametrize("version", [19, 20], ids=["main-3b7d1ea", "main-52f5b7d"])
+def test_a_database_from_either_main_upgrades_to_the_schema_of_a_new_one(tmp_path: Path, version: int) -> None:
     fresh = connect(tmp_path / "fresh.db", secrets.token_bytes(32))
-    path, key = old_database(tmp_path, version, set_up=False)
-    if edited:
-        with pytest.MonkeyPatch.context() as old:
-            old.setattr(database, "MIGRATIONS", MIGRATIONS[:20])
-            db = connect(path, key)
-        db.execute("DROP INDEX invoice_payment_by_invoice")
-        db.close()
+    path, key = old_database(tmp_path, version, set_up=True)
     upgraded = connect(path, key)
     assert schema(upgraded) == schema(fresh)
-    assert "invoice_payment_by_invoice" not in [name for name, _ in schema(fresh)]
+    assert upgraded.execute("PRAGMA user_version").fetchone() == fresh.execute("PRAGMA user_version").fetchone()
+    names = [name for name, _ in schema(fresh)]
+    assert "catalog_audit" in names and "invoice_payment_by_invoice" not in names
     upgraded.close()
     fresh.close()
+
+
+def test_the_connector_migration_keeps_the_number_main_released_it_under() -> None:
+    assert "CREATE TABLE catalog_audit" in MIGRATIONS[19]
+
+
+def test_an_upgrade_from_main_keeps_its_audit_trail(tmp_path: Path) -> None:
+    path, key = old_database(tmp_path, 20, set_up=False)
+    with pytest.MonkeyPatch.context() as old:
+        old.setattr(database, "MIGRATIONS", MIGRATIONS[:20])
+        db = connect(path, key)
+    db.execute(
+        "INSERT INTO catalog_audit (at, actor, product_key, kind, decision) VALUES ('t', 'Admin', 'k', 'a', 'b')"
+    )
+    db.close()
+    upgraded = connect(path, key)
+    assert upgraded.execute("SELECT actor, product_key FROM catalog_audit").fetchall() == [("Admin", "k")]
+    upgraded.close()
 
 
 @pytest.mark.parametrize(("sold_at", "now"), [(1, 5), (1, 10), (5, 1)])
@@ -259,6 +274,21 @@ def test_the_admin_is_told_a_method_was_switched_off(app: QGuiApplication) -> No
     controller.markProduct("Voucher")
     assert "is now switched off" in controller.view["message"]
     assert not controller.till.others["Voucher"].active and "Voucher" not in controller.sale.methods
+
+
+def test_marking_and_agent_proposals_respect_each_other(tmp_path: Path, app: QGuiApplication) -> None:
+    till, _ = open_past_setup(tmp_path)
+    add_demo_voucher(till)
+    key = next(iter(till.products))
+    before = till.catalog_revisions[key]
+    till.set_eligible([key], "Voucher", "Voucher" not in till.products[key].eligible)
+    assert till.catalog_revisions[key] != before
+    desk = AgentDesk(till, tmp_path / "exchange")
+    for category in ("Favourites", "FAVOURITES"):
+        fields = {"name": "New thing", "price_cents": 100, "category": category, "weighed": False, "unit": ""}
+        with pytest.raises(ValueError, match="own tab"):
+            desk.prepare(Proposal.create("a" * 32, "product", "", "", "", "", fields), lambda data: data)
+    till.close()
 
 
 def test_owed_in_all_ignores_the_search(app: QGuiApplication) -> None:

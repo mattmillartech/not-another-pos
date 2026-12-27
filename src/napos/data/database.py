@@ -551,11 +551,27 @@ MIGRATIONS = (
     """,
     # 19: optional small catalogue pictures, included automatically in database backups
     "ALTER TABLE product ADD COLUMN picture BLOB NOT NULL DEFAULT X'';",
-    # 20: speed up standing invoice payment lookups by invoice_id and reverses.
+    # 20: manual price edits and authenticated decisions on agent proposals.
+    """
+    CREATE TABLE catalog_audit (
+        id INTEGER PRIMARY KEY,
+        at TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        product_key TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        decision TEXT NOT NULL,
+        proposal_id TEXT UNIQUE,
+        epoch TEXT,
+        before TEXT,
+        after TEXT
+    );
+    CREATE INDEX catalog_audit_epoch ON catalog_audit(epoch, id);
+    """,
+    # 21: speed up standing invoice payment lookups by invoice_id and reverses.
     """
     CREATE INDEX invoice_payment_by_invoice_reverses ON invoice_payment(invoice_id, reverses);
     """,
-    # 21: epoch-second expression indexes for offset-agnostic report and payout periods, and a stock receipt index
+    # 22: epoch-second expression indexes for offset-agnostic report and payout periods, and a stock receipt index
     # for finding unpaid deliveries in newest-first order without scanning all movements.
     """
     CREATE INDEX sale_by_epoch ON sale(CAST(strftime('%s', at) AS INTEGER));
@@ -565,23 +581,23 @@ MIGRATIONS = (
     CREATE INDEX payment_reversal_by_epoch ON payment_reversal(CAST(strftime('%s', at) AS INTEGER));
     CREATE INDEX stock_by_kind_id ON stock_movement(kind, id);
     """,
-    # 22: pinned favourites and their tile order on the Favourites tab.
+    # 23: pinned favourites and their tile order on the Favourites tab.
     """
     ALTER TABLE product ADD COLUMN favourite INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE product ADD COLUMN favourite_order INTEGER NOT NULL DEFAULT 0;
     """,
-    # 23: soft deactivation of cashiers; existing people stay active
+    # 24: soft deactivation of cashiers; existing people stay active
     """
     ALTER TABLE person ADD COLUMN active INTEGER NOT NULL DEFAULT 1;
     """,
-    # 24: optional parent group name and size label on each product row so multi-size items share one sell tile.
+    # 25: optional parent group name and size label on each product row so multi-size items share one sell tile.
     """
     ALTER TABLE product ADD COLUMN group_name TEXT NOT NULL DEFAULT '';
     ALTER TABLE product ADD COLUMN size_label TEXT NOT NULL DEFAULT '';
     """,
-    # 25: the index that 20 made redundant. Some databases lost it already, under an edited 20.
+    # 26: the index that 21 made redundant. Some databases may have lost it already.
     "DROP INDEX IF EXISTS invoice_payment_by_invoice;",
-    # 26: a till set up before cash rounding was a setting rounded to 5 cents, and goes on doing so. Each sale
+    # 27: a till set up before cash rounding was a setting rounded to 5 cents, and goes on doing so. Each sale
     # keeps the step it was rounded to, for its refunds; one saved before this gets the till's.
     """
     INSERT OR IGNORE INTO setting SELECT 'cash.step', '5'
@@ -590,7 +606,7 @@ MIGRATIONS = (
     UPDATE sale SET cash_step =
         coalesce((SELECT CAST(value AS INTEGER) FROM setting WHERE name = 'cash.step'), 1);
     """,
-    # 27: a held or unfinished basket keeps each product's group and size apart from its name
+    # 28: a held or unfinished basket keeps each product's group and size apart from its name
     """
     ALTER TABLE parked_line ADD COLUMN group_name TEXT NOT NULL DEFAULT '';
     ALTER TABLE parked_line ADD COLUMN size_label TEXT NOT NULL DEFAULT '';

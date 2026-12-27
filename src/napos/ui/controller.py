@@ -17,6 +17,8 @@ from uuid import uuid4
 from PySide6.QtCore import Property, QCoreApplication, QObject, QTimer, Signal, Slot
 
 from .. import demo
+from ..agent.exchange import ExchangeBusy
+from ..agent.protocol import Proposal
 from ..data.reports import local as local_time
 from ..data.store import MAX_DRAWER_CASH, SavedReceipt
 from ..devices import BarcodeScanner, CashDrawer, DeviceError, Patience, ReceiptPrinter
@@ -42,17 +44,19 @@ from ..domain.scale import (
 from ..domain.shop import ShopProfile
 from ..domain.tax import NO_TAX, TaxRate, TaxSettings, tax_on
 from ..services.access import Attempt, check, hash_passcode
+from ..services.agent import AgentDesk
 from ..services.catalog import filter_products
 from ..services.day_close import DayCloseService, DaySummary, format_z_report
 from ..services.refunds import RefundDesk
 from ..services.till import Resumed, SaveFailed, Till, open_demo
+from .agent_review import AgentReview
 from .devices import TEST_SLIP, after, devices_view, scale_line
 from .importing import CatalogImportDesk, write_catalog_file, write_errors_file, write_template_file
 from .invoicing import Invoicing
 from .methods import SettingUpMethods
 from .paying import Paying
 from .paying_out import PayingOut, demo_payees
-from .pictures import PICTURES_PER_PAGE, find_pictures, picture_roots, picture_source, read_csv_picture
+from .pictures import PICTURES_PER_PAGE, decode_picture, find_pictures, picture_roots, picture_source, read_csv_picture
 from .reporting import Reporting
 from .staff import ManagingStaff
 from .state import Good, Naming
@@ -72,6 +76,7 @@ ADMIN_ROWS = 7  # products on one page of the admin list
 # Those that need the admin passcode.
 ADMIN_SCREENS = (
     "admin",
+    "agent",
     "settings",
     "shop",
     "devices",
@@ -87,6 +92,7 @@ ADMIN_SCREENS = (
 )
 CLOSE_METHOD_ROWS = 4  # payment methods on one page of CloseScreen
 CLOSE_DONE_METHOD_ROWS = 5  # payment methods on one page of CloseDoneScreen
+AGENT_POLL = 2000  # milliseconds between checks for newly submitted proposals
 SCALE_POLL = 250  # milliseconds between looks at the scale while something is weighed
 PRINTER_FAILED = "The receipt did not print. The sale is saved."
 PRINTER_WAIT = 5.0  # seconds before the clerk is told that the printer does not answer
@@ -304,6 +310,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._discounting = ""  # "", "staff", "code" or "admin"
         self._editing_staff_limit = False
         self._discount_line: int | None = None  # cart line being discounted, or None for whole sale
+        self._admin_actor = ""  # the administrator who unlocked the current admin session
         self._approver = ""  # the admin who opened the discount panel or the admin screens
         self._discount_kind = "percent"  # for a line: "percent", "amount" or "override"
         self._by_amount = False  # the admin's whole-sale discount is an amount, not a percentage
@@ -338,6 +345,16 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._confirm_discard: int | None = None
         self._confirm_clear = False
         self._note_for: int | None = None
+
+        self._agent = AgentReview(AgentDesk(self.till, self.till.agent_dir)) if self.till.agent_dir else None
+        self._agent_error = ""
+        self._agent_reset_needed = self._agent is not None
+        self._agent_poll = QTimer(self)
+        self._agent_poll.setInterval(AGENT_POLL)
+        self._agent_poll.timeout.connect(self.pollAgent)
+        self.pollAgent()
+        if self._agent is not None and QCoreApplication.instance() is not None:
+            self._agent_poll.start()
 
     def field_snapshot(self) -> tuple[object, ...]:
         """What is typed in every field that physical keys reach."""
@@ -916,6 +933,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     def _unlocked(self, lock: Lock, by: str, message: str = "") -> None:
         """Do what the passcode was asked for."""
+        if lock.then in ADMIN_SCREENS and not self._elevated:
+            self._admin_actor = by
         if lock.act:
             self._message = ""
             lock.act(by)
@@ -957,6 +976,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         if not self._elevated:
             return
         self._elevated = False
+        self._admin_actor = ""
         self._editing_staff_limit = False
         self._pricing, self._editing_tare, self._entry, self._rate, self._new_code = False, False, "", None, None
         self._naming, self._new_name, self._new_barcode = None, "", ""
@@ -1340,6 +1360,10 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             "saved": self._saved,
             "scannerProblem": self._scanner_problem(),
             "admin": self._admin_view(),
+            "hasAgent": self._agent is not None,
+            "agentPending": len(self._agent.desk.proposals) if self._agent else 0,
+            "agentError": self._agent_error,
+            "agent": self._agent.view() if self._screen == "agent" and self._elevated and self._agent else {},
             "importing": self._importer.view() if self._screen == "import" else {},
             "refund": self._refund_view() if self._screen == "refund" else {},
             "close": self._close_view() if self._screen == "close" else {},
@@ -2246,7 +2270,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     @Slot(str)
     def go(self, screen: str) -> None:
-        if self.till.needs_setup:
+        if self.till.needs_setup or (screen == "agent" and self._agent is None):
             return
         if (
             (self._screen == "import" and self._importer.busy)
@@ -2303,6 +2327,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             self._found_printers, self._found_ports = self.hardware.printers(), self.hardware.ports()
         if screen not in ADMIN_SCREENS:
             self._elevated = False  # leaving the admin screens locks them
+            self._admin_actor = ""
         elif not self._elevated:
             self._ask_admin(screen)
             return
@@ -3420,7 +3445,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     def _open_devices(self) -> None:
         """Set up the printer, drawer and scale as the settings say, letting go of the ones before."""
         assert self.hardware is not None
-        self._release_devices()
+        self._close_devices()
         self._devices = self.hardware.open(self.till.devices)
         self.printer, self.scale = self._devices.printer, self._devices.scale
         self.till.use_drawer(self._devices.drawer)
@@ -3429,13 +3454,20 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         """Stop the UI timers so a closed window does not leave active timers behind."""
         self._idle.stop()
         self._poll.stop()
+        self._agent_poll.stop()
 
     def close(self) -> None:
-        """Finish submitted drawer work and give the ports back, for good."""
+        """Revoke agent access, finish submitted drawer work and give the ports back, for good."""
+        self._agent_poll.stop()
+        if self._agent is not None:
+            try:
+                self._agent.desk.reset(wait=True)  # gives up after a while, so the till can still close
+            except (OSError, ValueError) as error:
+                logging.getLogger(__name__).warning("Could not clear the agent exchange: %s", error)
         self._drawer_executor.shutdown()
-        self._release_devices()
+        self._close_devices()
 
-    def _release_devices(self) -> None:
+    def _close_devices(self) -> None:
         if self._devices is not None:
             with suppress(RuntimeError):  # shut down already, which waited for them
                 # One worker, so the pulses submitted before this are done once it is.
@@ -4044,6 +4076,109 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._staged_card, self._reversing, self._note_for = "", False, None
         self._emit()
 
+    # ----- agent connector -----
+
+    @Slot()
+    def pollAgent(self) -> None:
+        if self._agent is None:
+            return
+        old_error, changed = self._agent_error, False
+        try:
+            if self._agent_reset_needed:
+                with suppress(ExchangeBusy):  # access is revoked; refresh() clears the files later
+                    self._agent.desk.reset()
+                self._agent_reset_needed = False
+            changed = self._agent.desk.refresh()
+            self._agent_error = self._agent.desk.problem
+        except (ValueError, OSError, SaveFailed) as error:
+            self._agent_error = str(error)
+        if changed or old_error != self._agent_error:
+            self.changed.emit()  # an agent cannot extend the administrator's idle timer
+
+    def _agent_admin(self) -> AgentReview | None:
+        if self._screen == "agent" and self._elevated and not self._lock and not self._agent_reset_needed:
+            return self._agent
+        return None
+
+    @Slot()
+    def toggleAgent(self) -> None:
+        panel = self._agent_admin()
+        if panel is None:
+            return
+        try:
+            if panel.desk.epoch:
+                self._agent_reset_needed = True
+                self.pollAgent()
+                if not panel.desk.epoch:
+                    later = " Cleanup is pending." if panel.desk.cleanup_pending else ""
+                    self._emit(Good(f"Agent access is off.{later}"))
+            else:
+                panel.desk.enable()
+                self._emit(Good("Agent access is on."))
+        except (ValueError, OSError, SaveFailed) as error:
+            self._emit(f"Could not change agent access: {error}")
+
+    @Slot()
+    def askAgentPictures(self) -> None:
+        panel = self._agent_admin()
+        if panel is None or not panel.desk.epoch:
+            return
+        try:
+            panel.desk.ask()
+            self._emit(Good(f"Asked for pictures for {len(panel.desk.requested)} products."))
+        except (ValueError, OSError, SaveFailed) as error:
+            self._emit(f"Could not request pictures: {error}")
+
+    @Slot(int)
+    def turnAgent(self, step: int) -> None:
+        panel = self._agent_admin()
+        if panel is not None:
+            panel.turn(step)
+            self._emit()
+
+    @Slot(str, bool)
+    def reviewAgentProposal(self, ticket: str, approve: bool) -> None:
+        panel = self._agent_admin()
+        if panel is not None and (item := panel.reviewed(ticket)) is not None:
+            self._authorize_agent_decision([item], approve)
+
+    @Slot()
+    def approveAgentPictures(self) -> None:
+        panel = self._agent_admin()
+        if panel is not None:
+            pictures = [item for item in panel.desk.proposals.values() if item.kind == "picture"]
+            if pictures:
+                self._authorize_agent_decision(pictures, True)
+
+    def _authorize_agent_decision(self, items: list[Proposal], approve: bool) -> None:
+        action = "Approve" if approve else "Reject"
+        if len(items) == 1:
+            item = items[0]
+            product = self.products.get(item.product_key)
+            name = product.display_name if product else str(item.fields.get("name", "unavailable product"))
+            kind = {"picture": "picture for", "change": "changes to", "product": "new product"}[item.kind]
+            target = f"{kind} {name}"
+        else:
+            target = f"{len(items)} picture proposals"
+        self._ask_admin("agent", f"{action} {target}.", act=lambda actor: self._decide_agent(items, approve, actor))
+
+    def _decide_agent(self, items: list[Proposal], approve: bool, actor: str) -> None:
+        panel = self._agent_admin()
+        if panel is None:
+            return
+        try:
+            count, problems = panel.desk.decide(items, approve, actor, decode_picture)
+        except (ValueError, OSError, SaveFailed) as error:
+            self.pollAgent()
+            self._emit(f"Could not finish the review: {error}")
+            return
+        self.pollAgent()
+        action = "Approved" if approve else "Rejected"
+        if problems:
+            self._emit(f"{action} {count}. {problems[0]}")
+        else:
+            self._emit(Good(f"{action} {count} proposal(s)."))
+
     # ----- admin, refund, close -----
 
     @Slot(str)
@@ -4163,7 +4298,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             changed = Product(uuid4().hex[:8], self._new_name, typed, category, barcode=self._new_barcode)
         else:
             changed = replace(self.products[self._admin], price=typed)
-        if self._save(lambda: self.till.put_product(changed)):
+        if self._save(lambda: self.till.put_product(changed, actor=self._admin_actor)):
             self._admin, self._new_name, self._new_barcode = changed.key, "", ""
             keys = [item.key for item in self._admin_products()]
             if changed.key not in keys:

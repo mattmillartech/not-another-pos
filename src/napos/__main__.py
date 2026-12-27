@@ -38,6 +38,7 @@ class LaunchOptions:
     mode: RunMode
     trial_dir: Path | None = None
     fullscreen: bool = False
+    agent_dir: Path | None = None
 
 
 def parse_args(arguments: list[str]) -> LaunchOptions:
@@ -50,16 +51,19 @@ def parse_args(arguments: list[str]) -> LaunchOptions:
         action="store_true",
         help="open the till window fullscreen for kiosk displays",
     )
+    parser.add_argument("--agent-dir", type=Path, metavar="DIR", help="use this exchange folder for agent access")
     chosen = parser.parse_args(arguments)
     if chosen.demo:
+        if chosen.agent_dir is not None:
+            parser.error("--agent-dir requires --trial")
         return LaunchOptions(mode="demo", fullscreen=chosen.fullscreen)
-    return LaunchOptions(mode="trial", trial_dir=chosen.trial, fullscreen=chosen.fullscreen)
+    return LaunchOptions(mode="trial", trial_dir=chosen.trial, fullscreen=chosen.fullscreen, agent_dir=chosen.agent_dir)
 
 
 def open_till(options: LaunchOptions) -> Till | None:
     if options.trial_dir is None:
         return None
-    return open_trial(options.trial_dir, demo.PRODUCTS, demo.TAX, demo.people())
+    return open_trial(options.trial_dir, demo.PRODUCTS, demo.TAX, demo.people(), agent_dir=options.agent_dir)
 
 
 def till_for(arguments: list[str]) -> Till | None:

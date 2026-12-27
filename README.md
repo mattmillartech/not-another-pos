@@ -38,3 +38,8 @@ The first start of a trial shows a 64-digit recovery key on its setup screen. Wr
 GPL-3.0-or-later. See [LICENSE](LICENSE).
 
 The screens use the Inter font, which is under the SIL Open Font License 1.1. See [its licence](src/napos/ui/fonts/LICENSE.txt).
+
+## Agent connector
+
+Administrators can share the catalogue with an MCP client and review proposed pictures,
+product changes and new products. See the [agent connector setup](docs/agent-connector.md).
