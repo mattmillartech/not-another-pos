@@ -98,6 +98,26 @@ One payout is at most $10,000.00 from the drawer and $100,000.00 any other way.
 
 Confirming asks for the admin passcode, also from the admin screens. The passcode allows that one record and no other, and the lock screen names it. The record is saved before the drawer opens. **Settings** can switch the passcode off (it is on until then), which itself asks for the passcode. A drop larger than the expected cash asks **Record it anyway** first. The result stays on the panel until **Done**, and **Cancel** and **Done** sit over nothing that a second tap could sell, pay or record.
 
+## Reports
+
+**Admin → Reports** has four tabs: **Sales**, **Voucher claim**, **Payouts** and **Close day**. Choose what to show, then **Show report**, then **Export CSV**.
+
+- **Which days**: today, yesterday, this or last week (from Monday), this or last month, since the last close, or any dates, stepped by day or month. **Since last close** takes in exactly the records that Close day does, and **Day closed before** goes back through the days already closed.
+- **One row for each** product, category, way of paying, day or clerk. **Columns** switches each column on or off:
+  - Quantity is what was sold less what came back, with pieces and each unit of weight apart.
+  - Gross is the shelf price times the quantity. Net is gross less discounts and refunds. All of these are before tax, also where prices include it.
+  - Tax is what was charged less what was given back. Total is net plus tax.
+- By way of paying the columns are payments, taken, given back and kept, the same amounts as in Close day. A sale paid two ways has no discount or tax of its own for each, so those columns are not offered.
+- A refund counts on the day it was made, under the clerk who made it, and by the way the money went back.
+- Under the total, the report goes from the goods to the money: cash rounding, voucher value given up on refunds, and what was taken less given back, with each way of paying. A payment reversed before its sale was finished is in no total, and a line says how many there were. If the records ever disagree, the report says so in red.
+- Under a weighed product, small print shows how much of the weight was typed and how much came from the scale. A custom amount is listed as **Custom amount** with its label.
+- **Saved layouts** keeps the days, rows and columns under a name. Tap one to have it again. **Save changes**, **Save as a new layout** and **Delete this layout** work on them. **Keep it** takes the exact place of **Delete this layout**, so a double tap keeps the layout.
+- **Voucher claim** lists every voucher payment with its receipt number, count and face value, how much of that was used and how much was not, then the vouchers handed back. The total to claim is the count and face value left.
+- **Payouts** has one row per payee or per payout, less what was reversed.
+- **Export CSV** asks for a folder, as product files do, and never replaces a file. The file has headings, rows and the total first, then the lines under the total, the days and when it was made. Weights typed and from the scale have columns of their own. Amounts are plain numbers, and text that a spreadsheet would run as a formula gets an apostrophe in front. The file is not encrypted.
+
+**Show report**, **Export CSV** and **Save here** have nothing that acts under a second tap. The demo's Close day starts from made-up takings that no sale stands behind, and its report since the last close says so.
+
 ## Close the day
 
 **Reports → Close day**: shows totals per way of paying, refunds, payouts, float top-ups, cash drops, and expected drawer cash (opening float + cash sales + float top-ups − cash refunds − cash payouts − cash drops). Warn when parked baskets remain open. They can be resumed or discarded first; any left stay held after the close. Type the counted cash; the difference shows, in words: over or short. **Save count** lets selling continue. Further drawer activity (including cash sales, cash refunds, no-sale opens, cash drops, and float top-ups) marks the count stale: it is shown as the previous count and no difference is shown until the drawer is counted again. **Finish day** requires a current count and no checkout that has taken money and is not finished. It records the admin who closed, returns to Start, and the next day starts with the counted cash as its float.

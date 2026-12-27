@@ -424,13 +424,100 @@ def administration(folder: Path) -> None:
         shop.picture("38-sale-with-tax")
 
 
+def reporting(folder: Path) -> None:
+    with demo_shop(folder) as shop, tempfile.TemporaryDirectory() as files:
+        app = shop.app
+        app.start("Alex")
+        shop.admin("settings")
+        app.toggleTax()
+        app.go("sell")
+        for keys, vouchers in (
+            (("bread", "jam", "pie"), 2),
+            (("coffee", "lemonade", "candle"), 0),
+            (("juice", "bread", "soap"), 1),
+            (("honey", "bag"), 0),
+        ):
+            for key in keys:
+                app.tap(key)
+            shop.weigh("cheese" if vouchers else "nuts", "0.35")
+            app.go("pay")
+            if vouchers:
+                app.payMode("voucher")
+                for _ in range(vouchers - 1):
+                    app.voucherStep(1)
+                app.acceptVouchers()
+                app.payMode("others")
+                shop.type("10")
+                app.stageCard("Debit")
+                app.startCard()
+                app.cardResult("approved")
+                app.payMode("cash")
+            app.quickCash(0)
+            app.acceptCash()
+            shop.wait(lambda: not app.view["saved"].get("printing"))
+            app.newSale()
+        shop.admin("refund")
+        app.refundOpen(1)
+        app.refundLineAll(0)
+        app.refundReason("Damaged or spoiled")
+        app.refundReview()
+        app.refundConfirm()
+        app.refundBack()
+        app.go("payouts")
+        for kind, row, rate, typed in ((0, 0, 1, "23"), (1, 2, 0, "7.5")):
+            app.payoutKind(app.view["payouts"]["kinds"][kind]["id"])
+            app.payoutPayee(app.view["payouts"]["payees"][row]["id"])
+            app.payoutRate(app.view["payouts"]["rates"][rate]["id"])
+            shop.type(typed)
+            app.payoutReview()
+            app.payoutConfirm()
+            shop.passcode()
+            app.payoutDone()
+
+        def save(name: str) -> None:
+            app.reportSaveAs()
+            shop.write(name)
+            app.nameOk()
+
+        app.go("reports")
+        app.reportGroup("method")
+        app.reportPeriod("close")
+        save("day sheet")
+        app.reportShow()
+        shop.picture("51-report-ways-of-paying")
+        app.reportChange()
+        app.reportGroup("product")
+        app.reportPeriod("dates")
+        app.reportStep("first", "day", -13)
+        save("two weeks by product")
+        shop.picture("49-reports")
+        app.reportShow()
+        shop.picture("50-report-by-product")
+        app.set_import_folder(Path(files))
+        app.reportExport()
+        assert app._saving_to
+        app._saving_to.folder = Path("/media/till/USB stick")  # made up: the real one has another name every time
+        app._emit()
+        shop.picture("52-export-report")
+        app.reportCancelExport()
+        app.reportChange()
+        app.reportTab("vouchers")
+        app.reportShow()
+        shop.picture("53-voucher-claim")
+        app.reportChange()
+        app.reportTab("payouts")
+        app.reportGroup("payout")
+        app.reportShow()
+        shop.picture("54-payouts-report")
+
+
 def make(folder: Path) -> list[str]:
     """Write every picture in the folder, remove any that is no longer made, and say which there are."""
     folder.mkdir(parents=True, exist_ok=True)
     drives, importing._usb_roots = importing._usb_roots, list  # not the disks of whoever makes them
     try:
         with tempfile.TemporaryDirectory() as new:
-            for scenes in (setting_up_and_unfinished, selling, paying, administration, paying_out):
+            for scenes in (setting_up_and_unfinished, selling, paying, administration, paying_out, reporting):
                 scenes(Path(new))
             pictures = sorted(Path(new).glob("*.png"))
             for old in folder.glob("*.png"):
