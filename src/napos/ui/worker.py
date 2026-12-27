@@ -14,6 +14,7 @@ from ..data.payouts import PayoutStore
 from ..data.reports import ReportStore
 from ..data.store import DayClose, DayTotals, Handover, PastSale, Quote
 from ..domain.access import Person
+from ..domain.devices import DeviceSettings
 from ..domain.discount import Discount
 from ..domain.methods import OtherMethod
 from ..domain.refunds import Method
@@ -33,6 +34,7 @@ class TillSnapshot:
     products: dict[str, Product]
     tax: TaxSettings
     weigh: WeighSettings
+    devices: DeviceSettings
     people: dict[str, Person]
     codes: dict[str, Discount]
     others: dict[str, OtherMethod]
@@ -61,6 +63,7 @@ def snapshot_till(till: Till, result: Any = None) -> TillSnapshot:
         products=dict(till.products),
         tax=till.tax,
         weigh=till.weigh,
+        devices=till.devices,
         people={name: replace(person) for name, person in till.people.items()},
         codes=dict(till.codes),
         others=dict(till.others),
@@ -282,6 +285,16 @@ class TillWorker(QObject):
         assert self._till is not None
         try:
             self._till.set_weigh(settings)
+        except SaveFailed as error:
+            self.writeFailed.emit(str(error))
+            return
+        self.writeSucceeded.emit(snapshot_till(self._till))
+
+    @Slot(object)
+    def set_devices(self, settings: DeviceSettings) -> None:
+        assert self._till is not None
+        try:
+            self._till.set_devices(settings)
         except SaveFailed as error:
             self.writeFailed.emit(str(error))
             return

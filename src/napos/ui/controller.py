@@ -8,7 +8,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
-from time import time
+from time import monotonic, time
 from typing import Any
 from uuid import uuid4
 
@@ -17,8 +17,11 @@ from PySide6.QtCore import Property, QCoreApplication, QObject, Qt, QThread, QTi
 from .. import demo
 from ..data.store import MAX_DRAWER_CASH, DayClose, DayTotals
 from ..devices import BarcodeScanner, DeviceError, DrawerDevice, Patience, ReceiptPrinter
+from ..devices.hardware import Devices, Hardware
+from ..devices.printer import EscposPrinter
 from ..domain.access import Person, usable
 from ..domain.catalog_csv import ImportMode, PresetName, parse_csv_bytes, validate_import
+from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS, DeviceSettings
 from ..domain.discount import CODE, Discount, code_in
 from ..domain.methods import OtherMethod
 from ..domain.money import ONE, line_total, money, parse_decimal, quantity_text
@@ -52,6 +55,7 @@ from ..services.catalog import filter_products
 from ..services.day_close import DayCloseService, DaySummary
 from ..services.refunds import RefundDesk
 from ..services.till import Resumed, SaveFailed, Till, open_demo
+from .devices import TEST_SLIP, after, devices_view, scale_line
 from .importing import CatalogImportDesk, write_catalog_file, write_errors_file, write_template_file
 from .invoicing import Invoicing
 from .methods import SettingUpMethods
@@ -70,7 +74,18 @@ FAVOURITES = "Favourites"  # the tab that shows every product
 TABS = 5  # category buttons on the sale screen, Favourites and More included
 ADMIN_ROWS = 8  # products on one page of the admin list
 # Those that need the admin passcode.
-ADMIN_SCREENS = ("admin", "settings", "methods", "refund", "invoices", "close", "import", "payouts", "reports")
+ADMIN_SCREENS = (
+    "admin",
+    "settings",
+    "devices",
+    "methods",
+    "refund",
+    "invoices",
+    "close",
+    "import",
+    "payouts",
+    "reports",
+)
 SCALE_POLL = 250  # milliseconds between looks at the scale while something is weighed
 PRINTER_FAILED = "The receipt did not print. The sale is saved."
 PRINTER_WAIT = 5.0  # seconds before the clerk is told that the printer does not answer
@@ -186,6 +201,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
     _request_close_day = Signal(str, object, int, int)
     _request_set_custom_passcode = Signal(bool)
     _request_set_weigh = Signal(object)
+    _request_set_devices = Signal(object)
     _request_park = Signal(str, object, str, object)
     _request_resume = Signal(int, str, object, str, float)
     _request_discard_parked = Signal(int)
@@ -203,12 +219,14 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         scale: Scale | None = None,
         printer: ReceiptPrinter | None = None,
         scanner: BarcodeScanner | None = None,
+        hardware: Hardware | None = None,
     ) -> None:
         super().__init__()
         self._thread: QThread | None = None
         self._worker: TillWorker | None = None
         self._snapshot: TillSnapshot | None = None
         self._proxy: WorkerTillProxy | None = None
+        self._devices: Devices | None = None
         self._saving = False
         self._on_success: Callable[[TillSnapshot], None] | None = None
         self._on_error: Callable[[str], None] | None = None
@@ -220,7 +238,13 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             self.till = till or demo_till()
         self.scale = scale
         self.printer = printer
-        self._simulated = self._drawer_simulated or (printer is not None and printer.status().simulated)
+        self.hardware = hardware  # this computer's ports and printers; None where stand-ins are used
+        self._found_printers: list[str] = []
+        self._found_ports: list[str] = []
+        if hardware is not None:
+            self._open_devices()
+        self._simulated = self._drawer_simulated or (self.printer is not None and self.printer.status().simulated)
+        self._test_print: object | None = None
         self._printer_call = Patience("printer", PRINTER_WAIT)
         self.scanner = scanner
         self._last_receipt: tuple[str, ...] = ()
@@ -238,6 +262,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._poll.setInterval(SCALE_POLL)
         self._poll.timeout.connect(self.refreshScale)
         self._live: tuple[bool, int | None, str] = (False, None, "")  # the scale as the screen shows it
+        self._line_shown = ""  # and as Admin > Devices shows it
         self.sale = self._new_sale()
         self._checkout = uuid4().hex
         self._unsaved: int | None = None  # change owed on a paid sale that did not save
@@ -350,6 +375,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._request_close_day.connect(worker.close_day, queued)
         self._request_set_custom_passcode.connect(worker.set_custom_passcode, queued)
         self._request_set_weigh.connect(worker.set_weigh, queued)
+        self._request_set_devices.connect(worker.set_devices, queued)
         self._request_park.connect(worker.park, queued)
         self._request_resume.connect(worker.resume, queued)
         self._request_discard_parked.connect(worker.discard_parked, queued)
@@ -405,8 +431,15 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._snapshot = snapshot
         return result
 
+    def _close_devices(self) -> None:
+        """Give the hardware ports back."""
+        if self._devices is not None:
+            self._devices.close()
+            self._devices = None
+
     def close(self) -> None:
-        """Finish any queued database writes and shut down the writer QThread cleanly."""
+        """Release hardware ports, finish any queued database writes, and shut down the writer QThread cleanly."""
+        self._close_devices()
         if self._thread is None:
             return
         thread = self._thread
@@ -476,6 +509,20 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             return self._snapshot.weigh
         assert self.till is not None
         return self.till.weigh
+
+    @property
+    def _device_settings(self) -> DeviceSettings:
+        if self._snapshot is not None:
+            return self._snapshot.devices
+        assert self.till is not None
+        return self.till.devices
+
+    def _use_drawer(self, drawer: DrawerDevice | None) -> None:
+        if self._worker is not None:
+            self._worker_mutate_sync(lambda till: till.use_drawer(drawer))
+            return
+        assert self.till is not None
+        self.till.use_drawer(drawer)
 
     @property
     def _custom_passcode(self) -> bool:
@@ -635,6 +682,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         async_emit()
 
     def _emit(self, message: str = "") -> None:
+        if self._screen != "devices" or not self._elevated:
+            self._test_print = None
         self._message = message
         if message:
             self._admin_notice = ""
@@ -644,7 +693,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             else:
                 self._idle.stop()
             product = self._weighing_product()
-            if self.scale is None or product is None or not product.weighed:
+            weighing = product is not None and product.weighed
+            if self.scale is None or not (weighing or self._screen == "devices"):
                 self._poll.stop()
             elif not self._poll.isActive():
                 self._poll.start()
@@ -1325,6 +1375,10 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             "reports": self._reports_view() if self._screen == "reports" else {},
             "invoices": self._invoices_view() if self._screen == "invoices" else {},
             "methods": self._methods_view() if self._screen == "methods" else {},
+            "hasHardware": self.hardware is not None,
+            "devices": devices_view(self._device_settings, self._weigh_settings.unit)
+            if self._screen == "devices"
+            else {},
         }
 
     def _unfinished_view(self) -> dict[str, Any]:
@@ -2012,6 +2066,10 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._reset_paying()
         if screen == "reports" and self._screen != "reports":
             self._new_reports()  # before the passcode, so that an old report never comes back as today's
+        if screen == "devices" and self._screen != "devices":
+            if self.hardware is None:
+                return
+            self._found_printers, self._found_ports = self.hardware.printers(), self.hardware.ports()
         if screen not in ADMIN_SCREENS:
             self._elevated = False  # leaving the admin screens locks them
         elif not self._elevated:
@@ -2513,8 +2571,9 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
     def refreshScale(self) -> None:
         """Show what the scale reads now. A timer calls this while something is weighed."""
         live = self._sample()
-        if live != self._live:
-            self._live = live
+        line = self._scale_line() if self._screen == "devices" else ""
+        if live != self._live or line != self._line_shown:
+            self._live, self._line_shown = live, line
             self.weighingChanged.emit()
 
     @Slot()
@@ -3070,9 +3129,10 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._pay, self._undo, self._screen = "cash", None, "sell" if self._clerk else "start"
         self._restored, self._settling = False, ""
         done = "Payments reversed. The basket is unlocked."
-        if cash_back and not self._opens_drawer:
-            done = f"{done} Open the drawer with its key."
-        self._emit(f"{done} {problem}" if problem else Good(done))
+        key = "Open the drawer with its key." if cash_back and not self._has_drawer else ""
+        details = "\n".join(filter(None, (key, problem)))
+        message = f"{done}\n{details}" if details else done
+        self._emit(message if problem else Good(message))
 
     @Slot(int)
     def quickCash(self, cents: int) -> None:
@@ -3126,6 +3186,99 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             done,
             lambda problem: self._emit(f"Not recorded, so the payment stays pending. Try again: {problem}"),
         )
+
+    # ----- devices -----
+
+    def _open_devices(self) -> None:
+        """Set up the printer, drawer and scale as the settings say, letting go of the ones before."""
+        assert self.hardware is not None
+        self._close_devices()
+        self._devices = self.hardware.open(self._device_settings)
+        self.printer, self.scale = self._devices.printer, self._devices.scale
+        self._use_drawer(self._devices.drawer)
+
+    def _scale_line(self) -> str:
+        if self.scale is None:
+            return "No scale chosen."
+        reading = self.scale.read()
+        if reading is None:
+            status = getattr(self.scale, "status", None)
+            return status().message if status else "Nothing heard from the scale."
+        return scale_line(reading)
+
+    @Property(str, notify=weighingChanged)
+    def scaleLine(self) -> str:
+        return self._scale_line() if self._screen == "devices" else ""
+
+    def _set_devices(self, **changes: Any) -> None:
+        if self._saving or not (self._elevated and self._screen == "devices"):
+            return
+        before = self._device_settings
+        settings = replace(before, **changes)
+        printer_changed = (settings.printer, settings.columns) != (before.printer, before.columns)
+
+        def done(_snapshot: TillSnapshot | None) -> None:
+            if printer_changed:
+                self._test_print = None
+            self._open_devices()
+            self._emit()
+
+        self._run_write(
+            lambda: self.till.set_devices(settings),  # type: ignore[union-attr]
+            lambda: self._request_set_devices.emit(settings),
+            done,
+        )
+
+    @Slot()
+    def nextPrinter(self) -> None:
+        self._set_devices(printer=after(self._device_settings.printer, ["", *self._found_printers]))
+
+    @Slot()
+    def togglePaper(self) -> None:
+        self._set_devices(columns=after(self._device_settings.columns, PAPER_COLUMNS))
+
+    @Slot()
+    def toggleDrawerPluggedIn(self) -> None:
+        self._set_devices(drawer=not self._device_settings.drawer)
+
+    @Slot()
+    def nextScalePort(self) -> None:
+        self._set_devices(scale_port=after(self._device_settings.scale_port, ["", *self._found_ports]))
+
+    @Slot()
+    def nextScaleSpeed(self) -> None:
+        self._set_devices(scale_baud=after(self._device_settings.scale_baud, SCALE_SPEEDS))
+
+    @Slot()
+    def toggleWeightUnit(self) -> None:
+        if self._saving or not (self._elevated and self._screen == "devices"):
+            return
+        changed = replace(self._weigh_settings, unit=after(self._weigh_settings.unit, ("kg", "lb")))
+        self._run_write(
+            lambda: self.till.set_weigh(changed),  # type: ignore[union-attr]
+            lambda: self._request_set_weigh.emit(changed),
+            lambda _: self._emit(),
+        )
+
+    @Slot()
+    def testPrinter(self) -> None:
+        printer = self.printer
+        if self._saving or not (self._elevated and self._screen == "devices") or printer is None:
+            return
+
+        request = self._test_print = object()
+
+        def done(_result: Any, error: Exception | None) -> None:
+            if self._test_print is not request:
+                return
+            self._test_print = None
+            if error is None:
+                self._emit(Good("Sent to the printer. Check the paper."))
+            else:
+                self._emit(str(error) if isinstance(error, DeviceError) else "The test slip did not print.")
+
+        self._emit()
+        self._run_off_thread(lambda: self._send_receipt(printer, TEST_SLIP), done)
 
     # ----- scanner, receipt printer -----
 
@@ -3199,7 +3352,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         """The whole receipt for the sale on screen, for the printer."""
         sale = self.sale
         when = datetime.fromtimestamp(self.now()).strftime("%Y-%m-%d %H:%M")
-        receipt = [demo.SHOP, f"Receipt #{number}  \u00b7  {self._seller}", when, *lines]
+        receipt = ["TRIAL: not a real sale"] if self.hardware is not None else []
+        receipt += [demo.SHOP, f"Receipt #{number}  \u00b7  {self._seller}", when, *lines]
         if (saved := sale.shelf_total - sale.subtotal + sale.discount_total) > 0:
             receipt.append(f"Discounts, taken off above  {money(saved)}")
         receipt.append(f"Total  {money(sale.total)}")
@@ -3218,6 +3372,23 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             receipt.append(f"Change  {money(change)}")
         return tuple(receipt)
 
+    def _send_receipt(self, printer: ReceiptPrinter, lines: tuple[str, ...], *, reprint: bool = False) -> None:
+        if not isinstance(printer, EscposPrinter):
+            self._printer_call.call(lambda: printer.print_receipt(lines, reprint=reprint))
+            return
+        deadline = monotonic() + PRINTER_WAIT
+        try:
+            self._printer_call.call(
+                lambda: printer.print_receipt(lines, reprint=reprint, deadline=deadline), deadline=deadline
+            )
+        except DeviceError as error:
+            if error.code == "timeout":
+                raise DeviceError(
+                    "The printer did not answer. Check the printer and its queue before retrying.",
+                    code="printer_status_unknown",
+                ) from error
+            raise
+
     def _print(self, reprint: bool) -> None:
         """Print the last receipt away from the screen thread. The sale is saved whatever happens."""
         printer, receipt, number = self.printer, self._last_receipt, self._saved["receipt"]
@@ -3226,7 +3397,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._saved = {**self._saved, "printing": True, "printerAlert": "", "reprintStatus": ""}
 
         def done(_: Any, error: Exception | None) -> None:
-            problem = ""
+            problem = code = ""
             if error is not None:
                 code = error.code if isinstance(error, DeviceError) else type(error).__name__
                 logging.getLogger(__name__).warning("the receipt did not print: %s", code)
@@ -3236,11 +3407,12 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
                 self._saved = {**self._saved, "printing": False, "printerAlert": problem, "reprintStatus": printed}
                 self._emit(self._message)
             elif problem and self._scan_active() and not self._message:
-                self._emit(f"The receipt for sale {number} did not print. The sale is saved.")
+                if code in ("printer_status_unknown", "printer_cancel_unconfirmed"):
+                    self._emit(f"Receipt {number} unconfirmed. Check the printer and its queue.")
+                else:
+                    self._emit(f"The receipt for sale {number} did not print. The sale is saved.")
 
-        self._run_off_thread(
-            lambda: self._printer_call.call(lambda: printer.print_receipt(receipt, reprint=reprint)), done
-        )
+        self._run_off_thread(lambda: self._send_receipt(printer, receipt, reprint=reprint), done)
 
     def _finish_saved(self, number: int, change: int, drawer_alert: str) -> None:
         self._unsaved, self._recorded, self._active, self._restored = None, True, None, False
@@ -3614,7 +3786,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             return
         self._change_product(
             weighed=not product.weighed,
-            unit="" if product.weighed else "kg",
+            unit="" if product.weighed else self._weigh_settings.unit,
             tare=0 if product.weighed else product.tare,
         )
 
