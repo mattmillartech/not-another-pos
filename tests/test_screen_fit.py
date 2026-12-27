@@ -18,11 +18,13 @@ from PySide6.QtQml import QQmlExpression, qmlContext
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 
+from napos.__main__ import till_for
 from napos.domain.invoices import CUSTOMER_LENGTH, WAYS
 from napos.domain.methods import OtherMethod
 from napos.domain.payouts import Payee, PayeeKind, Rate
 from napos.domain.sale import Product
 from napos.services.invoices import InvoiceService
+from napos.services.till import Till
 from napos.ui.controller import Controller
 from napos.ui.window import make_view
 
@@ -42,12 +44,30 @@ class Words:
 class Shop:
     """The till's window, and what can be read on it."""
 
-    def __init__(self) -> None:
+    def __init__(self, till: Till | None = None) -> None:
         MESSAGES.clear()
-        self.app = Controller()
+        self.app = Controller(till)
         self.view = make_view(self.app)
         self.view.show()
-        self.app.start("Alex")
+        if till is None:
+            self.app.start("Alex")
+
+    def button(self, text: str) -> QQuickItem:
+        """The one visible Btn with this label."""
+        QTest.qWait(50)
+        found: list[QQuickItem] = []
+
+        def look(item: QQuickItem) -> None:
+            if not item.isVisible():
+                return
+            if item.metaObject().className().startswith("Btn_") and item.property("text") == text:
+                found.append(item)
+            for child in item.childItems():
+                look(child)
+
+        look(self.view.rootObject())
+        assert len(found) == 1, (text, len(found))
+        return found[0]
 
     def words(self) -> list[Words]:
         QTest.qWait(50)
@@ -419,3 +439,79 @@ def test_much_change_for_a_certificate_waits_for_the_admin(shop: Shop) -> None:
     assert not other["ready"] and other["problem"] == "It gives $10,000.00 in change at most."
     app.acceptOther()
     assert not app.view["lock"] and not app.sale.payments
+
+
+def test_lock_screen_keypad_renders_and_dispatches_taps(shop: Shop) -> None:
+    app = shop.app
+    app.go("admin")
+    assert app.view["lock"]
+    shop.read("\u232b")
+    shop.read("OK")
+    ok = shop.button("OK")
+    assert ok.isEnabled() and ok.property("primary") is True
+
+    for key in ("1", "2", "3", "9"):
+        shop.tap(key)
+    assert app.view["lock"]["dots"] == "\u25cf " * 4
+
+    shop.tap("\u232b")
+    assert app.view["lock"]["dots"] == "\u25cf " * 3
+
+    shop.tap("4")
+    shop.tap("OK")
+    assert not app.view["lock"] and app.view["screen"] == "admin"
+
+
+def test_setup_screen_keypad_disables_ok_until_ready_and_completes_setup(tmp_path: Path) -> None:
+    gui = QGuiApplication.instance() or QGuiApplication([])
+    assert gui
+    before = qInstallMessageHandler(lambda kind, context, text: MESSAGES.append(text))
+    till = till_for(["--trial", str(tmp_path)])
+    assert isinstance(till, Till)
+    setup_shop = Shop(till)
+    try:
+        app = setup_shop.app
+        assert app.view["screen"] == "setup"
+        setup_shop.clear()
+        setup_shop.read("\u232b")
+        ok = setup_shop.button("OK")
+        assert ok.property("primary") is True
+        assert not ok.isEnabled() and ok.property("color").name() == "#e4e4e4"
+
+        # Clicking disabled OK does not invoke setupOk
+        setup_shop.tap("OK")
+        assert app.view["setup"]["message"] == ""
+
+        # Digits and backspace work while OK remains disabled
+        for key in ("4", "8", "2", "9"):
+            setup_shop.tap(key)
+        assert app.view["setup"]["dots"] == "\u25cf " * 4
+        assert not ok.isEnabled()
+        setup_shop.tap("OK")
+        assert app.view["setup"]["message"] == ""
+
+        setup_shop.tap("\u232b")
+        assert app.view["setup"]["dots"] == "\u25cf " * 3
+        setup_shop.tap("1")
+        assert app.view["setup"]["dots"] == "\u25cf " * 4
+
+        # Confirming recovery key enables OK with primary styling
+        setup_shop.tap("I have recorded the recovery key")
+        assert app.view["setup"]["canSubmit"] is True
+        ok = setup_shop.button("OK")
+        assert ok.isEnabled() and ok.property("color").name() == "#14633f"
+
+        setup_shop.tap("OK")
+        assert app.view["setup"]["confirming"] is True
+        assert not setup_shop.button("OK").isEnabled()
+
+        for key in ("4", "8", "2", "1"):
+            setup_shop.tap(key)
+        setup_shop.tap("OK")
+        assert app.view["screen"] == "start" and not till.needs_setup
+    finally:
+        setup_shop.view.close()
+        till.close()
+        qInstallMessageHandler(before)
+    errors = [m for m in MESSAGES if ".qml" in m]
+    assert not errors, errors
