@@ -494,26 +494,47 @@ def voucher_table(entries: Sequence[VoucherEntry], method_name: Callable[[str], 
 # ----- payouts -----
 
 
+@dataclass(slots=True)
+class _PayeeSums:
+    payee: str
+    kind: str
+    cash: int = 0
+    other: int = 0
+
+
 def payout_table(group: str, payouts: Sequence[Payout], at: Callable[[str], datetime]) -> Table:
     """What was paid out, less what was reversed, in the period each entry was made."""
+    heads: tuple[Column, ...]
+    if group == "payee":
+        cash = 0
+        other = 0
+        rounding = 0
+        by_payee: dict[int, _PayeeSums] = {}
+        for p in payouts:
+            rounding += p.rounding
+            entry = by_payee.get(p.payee_id)
+            if entry is None:
+                entry = _PayeeSums(p.payee, p.kind)
+                by_payee[p.payee_id] = entry
+            else:
+                entry.payee = p.payee
+                entry.kind = p.kind
+            if p.source == FROM_DRAWER:
+                cash += p.paid
+                entry.cash += p.paid
+            else:
+                other += p.paid
+                entry.other += p.paid
+        lines = (("Before cash rounding", cash + other - rounding), ("Cash rounding", rounding)) if rounding else ()
+        rows = [(s.payee, s.kind, s.cash, s.other, s.cash + s.other) for s in by_payee.values()]
+        rows.sort(key=lambda row: (row[0].casefold(), row[1].casefold()))
+        heads = (Column("Payee"), Column("Kind", place="below"), Column("Cash drawer", "money"),
+                 Column("Other", "money"), Column("Paid", "money"))  # fmt: skip
+        return Table("Payouts by payee", heads, tuple(rows), ("Total", None, cash, other, cash + other), lines)
     cash = sum(p.paid for p in payouts if p.source == FROM_DRAWER)
     other = sum(p.paid for p in payouts if p.source != FROM_DRAWER)
     rounding = sum(p.rounding for p in payouts)
     lines = (("Before cash rounding", cash + other - rounding), ("Cash rounding", rounding)) if rounding else ()
-    heads: tuple[Column, ...]
-    if group == "payee":
-        latest = {p.payee_id: (p.payee, p.kind) for p in payouts}
-        rows = [
-            (name, kind,
-             sum(p.paid for p in payouts if p.payee_id == who and p.source == FROM_DRAWER),
-             sum(p.paid for p in payouts if p.payee_id == who and p.source != FROM_DRAWER),
-             sum(p.paid for p in payouts if p.payee_id == who))
-            for who, (name, kind) in latest.items()
-        ]  # fmt: skip
-        rows.sort(key=lambda row: (str(row[0]).casefold(), str(row[1]).casefold()))
-        heads = (Column("Payee"), Column("Kind", place="below"), Column("Cash drawer", "money"),
-                 Column("Other", "money"), Column("Paid", "money"))  # fmt: skip
-        return Table("Payouts by payee", heads, tuple(rows), ("Total", None, cash, other, cash + other), lines)
     heads = (
         Column("Payee"), Column("Number", "count"), Column("When", "time"), Column("Cash drawer", "money"),
         Column("Other", "money"), Column("Kind", place="below"), Column("Rate", "money", "file"),
