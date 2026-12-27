@@ -346,7 +346,7 @@ def test_reload_failure_is_not_reported_as_save_failure(qt_app: QCoreApplication
         controller.pick("bread")
 
         def break_reload(till: Till) -> None:
-            def fail() -> list[object]:
+            def fail(keys: object = None) -> list[object]:
                 raise sqlcipher.OperationalError("busy")
 
             till.store.products = fail  # type: ignore[assignment,method-assign]
