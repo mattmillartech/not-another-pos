@@ -12,21 +12,24 @@ Status: proposed. No code has been written against it yet.
 ## Features
 
 - Products with sizes or other variations, each with its own price.
-- Custom amounts: ring up a one-off amount on the sales screen as an immutable checkout line with an optional label and tax choice, without adding or editing a catalogue product. Clerks can add custom amounts by default, or settings can require an admin passcode for each custom amount.
+- Custom amounts: ring up a one-off amount on the sales screen as an immutable checkout line with an optional label and tax choice, without adding or editing a catalogue product. Each one needs the admin passcode unless the owner switches that off in the settings, and is at most $1,000.00.
 - Optional stock counts per product or size: they fall with each sale, and are received and corrected in admin.
 - Sales tax set for the whole till (on or off, rates, default, included in prices or added) and per item.
 - Optional rounding of cash to the smallest coin in use.
-- Items sold by piece or by weight. Weight comes from a serial scale or is typed in.
+- Items sold by piece or by weight. Weight comes from a serial scale or is typed in. A product can have a preset tare for its container, and only the net weight is charged.
 - Quantities: tap to add, plus and minus buttons, or type a number, fractions included.
 - Barcodes and short lookup codes per product and size. A USB scanner that types like a keyboard works. An unknown code offers to add the product.
 - Payment methods, each tracked separately: cash, debit and credit on a standalone card terminal, invoice, and methods you define.
 - A defined method can have fixed voucher values, give no change, require refunds in the same form, apply only to some products, and produce a claim sheet. Government voucher programmes are one use.
-- Discounts, allowed by an admin passcode or a separate discount code.
+- Split payments, with a summary of what has been paid and what is left. Payments on an unfinished sale can be reversed with the admin passcode. Card charges must first be voided on the terminal, and every reversal is recorded.
+- Discounts on one line or the whole sale, allowed by an admin passcode or a separate discount code. A code for a fixed amount works once per sale. Only the admin can set a one-off price for a line.
+- An unpaid basket can be held while someone else is served, and resumed later with the prices and discounts it had. It survives a restart, and stays saved after it is resumed until its sale is done.
 - Refunds and payment corrections, made against the original sale. Returned items are picked with plus and minus buttons.
 - A refund gives money back first, with one limit that comes before it: a method that pays only for marked products can never be left paying for more than the marked products the customer keeps. Its vouchers go back whole, and never so many that the goods kept would be underpaid. The clerk can give one voucher fewer and the money instead, where that leaves the limit intact.
 - A method limited to marked products is always refunded in its own form. Each sale line keeps which methods could pay for it at the time of sale.
 - Payouts to workers and suppliers.
 - A day is opened with a float and closed by counting the drawer.
+- The drawer can be opened without a sale, cash taken out of it and float put in. Each one needs a reason and the admin passcode, unless the owner switches the passcode off in the settings, and is at most $10,000.00.
 - Reports you can lay out yourself and export. There is no accounting integration.
 - Control of the cash drawer.
 - Later: a local interface that lets software propose product and price changes. An admin approves them on the till with a passcode.
@@ -60,7 +63,9 @@ Rules for the data:
 - Money is stored as whole cents and weights as fixed-point numbers.
 - A sale line keeps the name, price, unit and discount as they were at the time. A payment keeps the rules of its method as they were at the time.
 - Sales are not edited. A refund or correction is a new record linked to the original.
+- A payment reversed before its sale is finished leaves a record: checkout number, clerk, time, method, amount and who allowed it. It is written before the payment leaves the basket, and the database refuses to change or delete it.
 - A sale is committed under a unique checkout number before the receipt prints. A reprint never opens the drawer or records another sale.
+- A no-sale, cash drop or float top-up is recorded before the drawer opens: clerk, time, amount, reason and who allowed it. The database refuses to change, delete or replace the record.
 - Passcodes are stored only as salted Argon2id hashes, with limits on retries.
 - The database uses WAL with `synchronous=FULL`. Schema changes are numbered migrations, with a backup taken first.
 

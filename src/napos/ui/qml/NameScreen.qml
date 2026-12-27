@@ -8,7 +8,7 @@ Rectangle {
     Header { title: screen.n.title || ""; admin: !!screen.n.admin }
     Rectangle {
         x: 16; y: 80; width: 992; height: 72; radius: 8; color: "white"; border.color: "#8b949e"
-        Label { x: 16; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 32; text: (screen.n.text || "") + "|" }
+        Label { x: 16; width: 960; elide: Text.ElideLeft; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 32; text: (screen.n.text || "") + "|" }
     }
     Label { x: 16; y: 168; width: 992; color: "#a3261b"; font.bold: true; text: screen.n.message || "" }
     Column {

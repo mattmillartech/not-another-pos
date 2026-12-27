@@ -7,28 +7,46 @@ Item {
     Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: app.go("sell") }
     Column {
         x: 16
-        y: 80
+        y: 68
         spacing: 8
-        Btn { width: 560; height: 64; selected: t.enabled; text: t.enabled ? "Charge sales tax: yes" : "Charge sales tax: no"; onTapped: app.toggleTax() }
-        Btn { width: 560; height: 64; visible: t.enabled; text: t.included ? "Shelf prices include tax" : "Tax is added to shelf prices"; onTapped: app.toggleTaxIncluded() }
+        Btn { width: 560; height: 56; selected: t.enabled; text: t.enabled ? "Charge sales tax: yes" : "Charge sales tax: no"; onTapped: app.toggleTax() }
+        Btn { width: 560; height: 56; visible: t.enabled; text: t.included ? "Shelf prices include tax" : "Tax is added to shelf prices"; onTapped: app.toggleTaxIncluded() }
         Label { visible: t.enabled; text: "Rates (tap a percentage to change it)" }
         Repeater {
             model: t.enabled ? t.rates : []
             Row {
                 spacing: 8
-                Label { width: 160; height: 64; verticalAlignment: Text.AlignVCenter; text: modelData.name }
-                Btn { width: 140; height: 64; size: 22; text: modelData.percent; onTapped: app.editRate(modelData.key) }
-                Btn { width: 244; height: 64; selected: modelData.isDefault; text: modelData.isDefault ? "Default for items" : "Make default"; onTapped: app.defaultRate(modelData.key) }
+                Label { width: 160; height: 52; verticalAlignment: Text.AlignVCenter; text: modelData.name }
+                Btn { width: 140; height: 52; size: 22; text: modelData.percent; onTapped: app.editRate(modelData.key) }
+                Btn { width: 244; height: 52; selected: modelData.isDefault; text: modelData.isDefault ? "Default for items" : "Make default"; onTapped: app.defaultRate(modelData.key) }
             }
         }
         Row {
             spacing: 8
             visible: t.enabled
-            Btn { width: 276; height: 64; text: "Add a rate"; enabled: t.rates.length < 5; onTapped: app.addRate() }
-            Btn { width: 276; height: 64; selected: t.noDefault; text: "No default rate"; onTapped: app.defaultRate("") }
+            Btn { width: 276; height: 56; text: "Add a rate"; enabled: t.rates.length < 5; onTapped: app.addRate() }
+            Btn { width: 276; height: 56; selected: t.noDefault; text: "No default rate"; onTapped: app.defaultRate("") }
+        }
+        Item { width: 1; height: 8 }
+        Label { text: "Weighing (when a scale is connected)" }
+        Row {
+            spacing: 8
+            Btn {
+                width: 276; height: 56; size: 16
+                selected: !!(v.weighSettings && v.weighSettings.manualWeightAdmin)
+                text: (v.weighSettings && v.weighSettings.manualWeightAdmin) ? "Type weight: admin" : "Type weight: anyone"
+                onTapped: app.toggleManualWeightAdmin()
+            }
+            Btn {
+                width: 276; height: 56; size: 16
+                selected: !!(v.weighSettings && v.weighSettings.manualTareAdmin)
+                text: (v.weighSettings && v.weighSettings.manualTareAdmin) ? "Type tare: admin" : "Type tare: anyone"
+                onTapped: app.toggleManualTareAdmin()
+            }
         }
     }
     Column {
+        id: codes
         x: 600
         y: 80
         spacing: 8
@@ -44,7 +62,7 @@ Item {
             }
         }
         Item { width: 1; height: 8 }
-        Label { text: "Discount codes" }
+        Label { text: "Discount codes, 4 at most" }
         Repeater {
             model: v.codes
             Row {
@@ -53,14 +71,25 @@ Item {
                 Btn { width: 140; text: "Remove"; onTapped: app.removeCode(modelData.code) }
             }
         }
-        Btn { width: 396; text: "Add a code"; enabled: v.codes.length < 4; onTapped: app.startCode() }
-        Item { width: 1; height: 8 }
-        Label { text: "Custom amount" }
+        Btn { width: 396; text: "Add a code"; visible: v.codes.length < 4; onTapped: app.startCode() }
+    }
+    // Below the longest list: four codes, which is the most, leave this row free.
+    Row {
+        x: 600
+        y: 672
+        spacing: 8
+        visible: codes.visible
         Btn {
-            width: 396
+            width: 194; height: 56; size: 16
             selected: !!v.customPasscode
-            text: v.customPasscode ? "Needs admin passcode: yes" : "Needs admin passcode: no"
+            text: v.customPasscode ? "Custom amount passcode: yes" : "Custom amount passcode: no"
             onTapped: app.toggleCustomPasscode()
+        }
+        Btn {
+            width: 194; height: 56; size: 16
+            selected: !!v.drawerPasscode
+            text: v.drawerPasscode ? "Cash drawer passcode: yes" : "Cash drawer passcode: no"
+            onTapped: app.toggleDrawerPasscode()
         }
     }
     Item {
