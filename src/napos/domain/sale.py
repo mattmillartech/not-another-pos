@@ -28,12 +28,19 @@ class Product:
     tax: str = ""  # empty for the till's default, "none", or a rate key
     hidden: bool = False  # kept for past sales, but not offered on the sale screen
     tare: int = 0  # default container tare in thousandths of `unit`
+    barcode: str = ""  # optional EAN/UPC/GTIN barcode
+    code: str = ""  # optional short lookup code
 
     def __post_init__(self) -> None:
         if self.tare < 0:
             raise ValueError("tare weight cannot be negative")
         if self.tare > 0 and not self.weighed:
             raise ValueError("only weighed products can have a default tare weight")
+
+
+def _as_sold(product: Product) -> Product:
+    """The product without what a sale line does not depend on."""
+    return replace(product, stock=None, hidden=False, barcode="", code="")
 
 
 LINE_DISCOUNT_KINDS = ("", "amount", "percent", "override")
@@ -144,6 +151,7 @@ class Sale:
     pending: Payment | None = None  # a card payment whose outcome is not known yet
     methods: dict[str, Method] = field(default_factory=dict)  # the till's configured methods
     discount: Discount | None = None
+    expected: int | None = None  # the total saved with a restored checkout, while its payments stand
 
     @property
     def shelf_total(self) -> int:
@@ -208,7 +216,12 @@ class Sale:
     @property
     def complete(self) -> bool:
         paid_up = bool(self.payments) or self.total == 0  # a sale discounted to nothing needs no payment
-        return bool(self.lines) and paid_up and self.due == 0 and self.pending is None
+        return bool(self.lines) and paid_up and self.due == 0 and self.pending is None and not self.mismatch
+
+    @property
+    def mismatch(self) -> bool:
+        """A restored checkout no longer adds up to what it did when money was taken for it."""
+        return self.expected is not None and self.expected != self.total
 
     @property
     def frozen(self) -> bool:
@@ -263,6 +276,11 @@ class Sale:
         if self.pending is not None:
             raise ValueError("settle the pending card payment first")
 
+    def _can_take(self) -> None:
+        self._no_pending()
+        if self.mismatch:
+            raise ValueError("this sale no longer adds up to its saved total")
+
     def add(
         self,
         product: Product,
@@ -296,7 +314,7 @@ class Sale:
                 if line.custom:
                     continue
                 # A change to the product, its tax, or a line discount applies to separate lines only.
-                same = replace(line.product, stock=None) == replace(product, stock=None)
+                same = _as_sold(line.product) == _as_sold(product)
                 if (
                     same
                     and (line.tax_points, line.tax_included) == (new.tax_points, new.tax_included)
@@ -404,7 +422,7 @@ class Sale:
         The amount must be one that can be paid in coins. A balance too small for
         any coin rounds to nothing, and is settled by taking 0.
         """
-        self._no_pending()
+        self._can_take()
         owed = self.cash_due
         if self.due <= 0 or received % self.cash_step or received < 0 or (received == 0 and owed > 0):
             raise ValueError("not an amount of cash that can be taken")
@@ -419,14 +437,14 @@ class Sale:
 
     def pay_exact(self, method: str, amount: int) -> Payment:
         """A card or invoice payment of `amount`, never more than is due."""
-        self._no_pending()
+        self._can_take()
         payment = self._exact(method, amount)
         self.payments.append(payment)
         return payment
 
     def start_card(self, method: str, amount: int) -> None:
         """Note a card payment before the amount goes into the terminal."""
-        self._no_pending()
+        self._can_take()
         self.pending = self._exact(method, amount)
 
     def settle_card(self, approved: bool) -> None:
@@ -435,9 +453,11 @@ class Sale:
         if approved:
             self.payments.append(self.pending)
         self.pending = None
+        if not self.frozen:
+            self.expected = None  # the basket can change again
 
     def pay_vouchers(self, face_value: int) -> Payment:
-        self._no_pending()
+        self._can_take()
         rules = self.rules_for("Voucher")
         if not rules.denomination or face_value % rules.denomination:
             raise ValueError("vouchers are taken whole")
@@ -459,7 +479,9 @@ class Sale:
         reversed_payments = list(self.payments)
         self.payments.clear()
         self.rounding = 0
+        self.expected = None
         return reversed_payments
+
 
 def item_count(lines: Iterable[Line]) -> int:
     """Units in a basket. A weighed line, or part of a piece, counts as one."""
@@ -523,3 +545,13 @@ class ParkedCart:
             gone.append(f"{discount.label} on the sale")
             discount = None
         return replace(self, lines=tuple(lines), discount=discount), gone
+
+
+@dataclass(frozen=True)
+class PendingCheckout:
+    """A checkout that had taken money, or may have, when the till stopped."""
+
+    checkout: str
+    clerk: str
+    sale: Sale
+    parked_id: int | None = None  # the parked cart it was resumed from
