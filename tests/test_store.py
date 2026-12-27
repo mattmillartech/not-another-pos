@@ -375,3 +375,95 @@ def test_line_discounts_snapshot_in_sqlcipher_and_reverse_discounted_net_and_tax
     second = refund(store, "ldr2", number, [1000, 1000])
     assert (second.vouchers, second.other) == (1, (Back("Debit", 600, 1, 1150),))
     assert store.db.execute("SELECT sum(amount), sum(tax) FROM refund_line").fetchone() == (1650, 150)
+
+
+def test_drawer_events_validate_amounts_and_reasons(store: Store) -> None:
+    no_sale = store.record_drawer_event("no_sale", 0, "Alex", "  Make   change  ")
+    assert (no_sale.kind, no_sale.amount, no_sale.clerk, no_sale.reason) == ("no_sale", 0, "Alex", "Make change")
+
+    top_up = store.record_drawer_event("float_top_up", 5000, "Alex", "Add coins")
+    assert (top_up.kind, top_up.amount) == ("float_top_up", 5000)
+
+    drop = store.record_drawer_event("cash_drop", 12000, "Sam", "Safe drop")
+    assert (drop.kind, drop.amount) == ("cash_drop", -12000)
+
+    assert store.drawer_totals() == (5000, 12000)
+    assert [e.kind for e in store.drawer_events()] == ["no_sale", "float_top_up", "cash_drop"]
+
+    with pytest.raises(ValueError, match="reason"):
+        store.record_drawer_event("no_sale", 0, "Alex", "   ")
+    with pytest.raises(ValueError, match="zero"):
+        store.record_drawer_event("no_sale", 100, "Alex", "Make change")
+    for kind in ("cash_drop", "float_top_up"):
+        with pytest.raises(ValueError, match="positive"):
+            store.record_drawer_event(kind, 0, "Alex", "Mid-shift")
+        with pytest.raises(ValueError, match="positive"):
+            store.record_drawer_event(kind, -500, "Alex", "Mid-shift")
+        with pytest.raises(ValueError, match="reason"):
+            store.record_drawer_event(kind, 500, "Alex", "")
+    with pytest.raises(ValueError, match="unknown"):
+        store.record_drawer_event("payout", 500, "Alex", "Wages")
+
+
+def test_drawer_event_commits_before_pulse_and_survives_hardware_fault(store: Store) -> None:
+    from napos.services.till import SaveFailed, Till
+
+    pulses: list[int] = []
+    till = Till(store, METHODS, drawer=lambda: pulses.append(len(store.drawer_events())))
+
+    event = till.cash_drop(2500, "Alex", "Safe drop")
+    assert event.amount == -2500
+    assert pulses == [1]  # committed in SQLCipher before the pulse ran
+
+    # A database failure must not pulse the drawer.
+    store.db.execute("CREATE TRIGGER fail_drawer BEFORE INSERT ON cash_drawer_event BEGIN SELECT RAISE(ABORT, 'disk'); END")
+    with pytest.raises(SaveFailed, match="disk"):
+        till.no_sale("Alex", "Check drawer")
+    assert pulses == [1]
+    store.db.execute("DROP TRIGGER fail_drawer")
+
+    # A hardware fault after commit must preserve the audit record and never duplicate pulses.
+    fault_calls = 0
+
+    def broken_drawer() -> None:
+        nonlocal fault_calls
+        fault_calls += 1
+        raise OSError("drawer cable unplugged")
+
+    faulty_till = Till(store, METHODS, drawer=broken_drawer)
+    saved = faulty_till.float_top_up(3000, "Sam", "Add change")
+    assert saved.amount == 3000
+    assert fault_calls == 1
+    assert "unplugged" in faulty_till.last_drawer_error
+    assert len(store.drawer_events()) == 2
+
+
+def test_drawer_event_optional_passcode_gating_in_service(store: Store) -> None:
+    from napos.domain.access import Person
+    from napos.services.access import hash_passcode
+    from napos.services.till import SaveFailed, Till
+
+    store.put_people([Person("Admin", admin=True, passcode=hash_passcode("4321")), Person("Alex")])
+    pulses = 0
+
+    def pulse() -> None:
+        nonlocal pulses
+        pulses += 1
+
+    till = Till(store, METHODS, drawer=pulse)
+    assert not till.drawer_passcode_required
+    till.no_sale("Alex", "Make change")
+    assert pulses == 1
+
+    till.set_drawer_passcode_required(True)
+    assert store.drawer_passcode_required()
+
+    with pytest.raises(SaveFailed, match="Admin passcode required"):
+        till.cash_drop(1000, "Alex", "Safe drop")
+    with pytest.raises(SaveFailed, match="Wrong passcode"):
+        till.cash_drop(1000, "Alex", "Safe drop", passcode="0000", now=100.0)
+    assert pulses == 1
+
+    event = till.cash_drop(1000, "Alex", "Safe drop", passcode="4321", now=101.0)
+    assert event.amount == -1000 and pulses == 2
+

@@ -7,15 +7,30 @@ Item {
     Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: app.go("sell") }
     Column {
         x: 40
-        y: 100
-        spacing: 16
+        y: 84
+        spacing: 12
         Label { font.pixelSize: 24; text: "Opening float   " + c.float }
         Label { font.pixelSize: 24; text: "Cash sales   " + c.sales }
+        Label { font.pixelSize: 24; text: "Float top-ups   " + c.topUps }
         Label { font.pixelSize: 24; text: "Cash payouts   " + c.payouts }
+        Label { font.pixelSize: 24; text: "Cash drops   " + c.drops }
         Label { font.pixelSize: 32; font.bold: true; text: "Expected in drawer   " + c.expected }
         Label { visible: c.counted !== ""; font.pixelSize: 24; text: c.countedLabel + "   " + c.counted }
         Label { visible: c.difference !== ""; font.pixelSize: 24; text: "Difference   " + c.difference }
-        Label { visible: c.stale; width: 540; wrapMode: Text.WordWrap; font.pixelSize: 24; font.bold: true; color: "#a3261b"; text: "The drawer changed after this count. Count again." }
+        Label { visible: c.stale; width: 540; wrapMode: Text.WordWrap; font.pixelSize: 22; font.bold: true; color: "#a3261b"; text: "The drawer changed after this count. Count again." }
+    }
+    Column {
+        x: 40
+        y: 560
+        spacing: 8
+        Label { font.pixelSize: 18; color: "#4a545e"; text: "Cash drawer actions" }
+        Row {
+            spacing: 8
+            Btn { width: 174; height: 64; text: "No-Sale"; onTapped: app.openDrawer("no_sale") }
+            Btn { width: 174; height: 64; text: "Cash Drop"; onTapped: app.openDrawer("cash_drop") }
+            Btn { width: 174; height: 64; text: "Float Top-Up"; onTapped: app.openDrawer("float_top_up") }
+        }
+        Label { width: 540; wrapMode: Text.WordWrap; color: "#1f3b57"; font.bold: true; text: v.message }
     }
     Label { x: 620; y: 100; text: "Type the counted cash" }
     Label { x: 620; y: 128; font.pixelSize: 48; text: "$" + (v.entry || "0") }

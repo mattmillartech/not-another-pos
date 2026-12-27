@@ -185,6 +185,22 @@ MIGRATIONS = (
     ALTER TABLE sale_line ADD COLUMN tare_source TEXT NOT NULL DEFAULT '';
     UPDATE sale_line SET gross_weight = quantity WHERE unit <> '' AND product_key <> '';
     """,
+    # 9: audited cash drawer events (no-sale opens, cash drops, float top-ups)
+    """
+    CREATE TABLE cash_drawer_event (
+        id INTEGER PRIMARY KEY,
+        at TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('no_sale', 'cash_drop', 'float_top_up')),
+        amount INTEGER NOT NULL,
+        clerk TEXT NOT NULL,
+        reason TEXT NOT NULL CHECK (length(trim(reason)) > 0),
+        CHECK (
+            (kind = 'no_sale' AND amount = 0)
+            OR (kind = 'cash_drop' AND amount < 0)
+            OR (kind = 'float_top_up' AND amount > 0)
+        )
+    );
+    """,
 )
 
 

@@ -7,7 +7,7 @@ Item {
     Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: app.go("sell") }
     Column {
         x: 16
-        y: 80
+        y: 68
         spacing: 8
         Btn { width: 560; height: 56; selected: t.enabled; text: t.enabled ? "Charge sales tax: yes" : "Charge sales tax: no"; onTapped: app.toggleTax() }
         Btn { width: 560; height: 56; visible: t.enabled; text: t.included ? "Shelf prices include tax" : "Tax is added to shelf prices"; onTapped: app.toggleTaxIncluded() }
@@ -74,14 +74,23 @@ Item {
         Btn { width: 396; text: "Add a code"; visible: v.codes.length < 4; onTapped: app.startCode() }
     }
     // Below the longest list: four codes, which is the most, leave this row free.
-    Btn {
+    Row {
         x: 600
         y: 672
-        width: 396
+        spacing: 8
         visible: codes.visible
-        selected: !!v.customPasscode
-        text: v.customPasscode ? "Custom amounts need the passcode: yes" : "Custom amounts need the passcode: no"
-        onTapped: app.toggleCustomPasscode()
+        Btn {
+            width: 194; height: 56; size: 16
+            selected: !!v.customPasscode
+            text: v.customPasscode ? "Custom amount passcode: yes" : "Custom amount passcode: no"
+            onTapped: app.toggleCustomPasscode()
+        }
+        Btn {
+            width: 194; height: 56; size: 16
+            selected: !!v.drawerPasscodeRequired
+            text: v.drawerPasscodeRequired ? "Cash drawer passcode: yes" : "Cash drawer passcode: no"
+            onTapped: app.toggleDrawerPasscode()
+        }
     }
     Item {
         x: 620

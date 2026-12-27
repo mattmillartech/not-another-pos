@@ -64,9 +64,31 @@ class Lock:
 class Naming:
     """A name being typed on the screen keyboard."""
 
-    purpose: str  # "new" or "rename"
+    purpose: str  # "new", "rename", or "drawer_reason"
     text: str = ""
     shift: bool = False
+    message: str = ""
+
+
+DRAWER_TITLES = {
+    "no_sale": "No-Sale",
+    "cash_drop": "Cash Drop",
+    "float_top_up": "Float Top-Up",
+}
+DRAWER_REASONS = {
+    "no_sale": ["Make change", "Check drawer", "Mistake"],
+    "cash_drop": ["Safe drop", "Bank deposit", "Excess cash"],
+    "float_top_up": ["Add change", "Mid-shift float", "Manager top-up"],
+}
+
+
+@dataclass
+class DrawerAction:
+    """An in-progress audited no-sale, cash drop, or float top-up."""
+
+    kind: str  # "no_sale", "cash_drop", or "float_top_up"
+    reason: str = ""
+    authorized: bool = False
     message: str = ""
 
 
@@ -151,6 +173,8 @@ class Controller(QObject):
         self._new_name = ""  # a new product waiting for its price
         self._correcting = False
         self._cash_moves = 0
+        self._drawer_activity = 0
+        self._drawer_action: DrawerAction | None = None
         self._counted: int | None = None
         self._count_at = 0
         self._undo: tuple[list[Line], Discount | None] | None = None  # the lines and discount before the last removal
@@ -182,7 +206,12 @@ class Controller(QObject):
     def _emit(self, message: str = "") -> None:
         self._message = message
         if QCoreApplication.instance() is not None:
-            if self._elevated or self._discounting == "admin" or (self._custom and self.till.custom_passcode):
+            if (
+                self._elevated
+                or self._discounting == "admin"
+                or (self._custom and self.till.custom_passcode)
+                or (self._drawer_action and self._drawer_action.authorized)
+            ):
                 self._idle.start()  # every action puts the lock off again
             else:
                 self._idle.stop()
@@ -321,6 +350,9 @@ class Controller(QObject):
         elif screen == "type_weight":
             self._weight_admin_ok = True
             self._weigh_by("manual")
+        elif screen.startswith("drawer:"):  # the admin allows one drawer action without opening admin screens
+            kind = screen.split(":", 1)[1]
+            self._drawer_action, self._entry = DrawerAction(kind=kind, authorized=True), ""
         elif screen:
             self._screen = screen
         self._emit(message)
@@ -336,11 +368,17 @@ class Controller(QObject):
             if self._naming and self._naming.purpose == "custom":
                 self._naming = None
             self._emit()
+        if self._drawer_action and self._drawer_action.authorized and not self._elevated:
+            self._drawer_action, self._entry = None, ""
+            if self._naming and self._naming.purpose == "drawer_reason":
+                self._naming = None
+            self._emit()
         if not self._elevated:
             return
         self._elevated = False
         self._pricing, self._editing_tare, self._entry, self._rate, self._new_code = False, False, "", None, None
         self._naming, self._new_name, self._correcting = None, "", False
+        self._drawer_action = None
         self._lock = Lock("admin", then=self._screen)
         self._emit()
 
@@ -367,18 +405,52 @@ class Controller(QObject):
             return {}
         if naming.purpose == "custom":
             title = "Label for custom amount"
+        elif naming.purpose == "drawer_reason":
+            title = "Reason for drawer action"
         elif naming.purpose == "new":
             title = "Name of the new product"
         else:
             title = "New name"
         return {
             "title": title,
-            "admin": naming.purpose != "custom",
             "text": naming.text,
             # A capital starts each name; Shift gives one anywhere else.
             "upper": naming.shift or not naming.text,
             "shift": naming.shift,
             "message": naming.message,
+            "admin": naming.purpose != "custom" and (naming.purpose != "drawer_reason" or self._elevated),
+        }
+
+    def _drawer_view(self) -> dict[str, Any]:
+        action = self._drawer_action
+        if action is None:
+            return {}
+        needs_amount = action.kind != "no_sale"
+        typed = self._typed_cents() if needs_amount else 0
+        valid_amount = (not needs_amount) or (typed is not None and typed > 0)
+        reason = " ".join(action.reason.split())
+        hint = ""
+        if not valid_amount:
+            hint = "Enter a positive amount."
+        elif not reason:
+            hint = "Select or type a reason."
+        confirm_labels = {
+            "no_sale": "Open drawer",
+            "cash_drop": f"Record drop {money(typed)}" if typed else "Record drop",
+            "float_top_up": f"Record top-up {money(typed)}" if typed else "Record top-up",
+        }
+        return {
+            "kind": action.kind,
+            "title": DRAWER_TITLES[action.kind],
+            "needsAmount": needs_amount,
+            "amount": money(typed) if typed is not None else "$0.00",
+            "reason": action.reason,
+            "reasons": DRAWER_REASONS[action.kind],
+            "canConfirm": valid_amount and bool(reason),
+            "confirmText": confirm_labels[action.kind],
+            "hint": hint,
+            "message": action.message,
+            "admin": self._elevated,
         }
 
     def _custom_view(self) -> dict[str, Any]:
@@ -546,6 +618,8 @@ class Controller(QObject):
             "clerks": self.till.clerks(),
             "lock": self._lock_view(),
             "naming": self._naming_view(),
+            "drawer": self._drawer_view(),
+            "drawerPasscodeRequired": self.till.drawer_passcode_required,
             "people": [
                 {"name": p.name, "set": bool(p.passcode), "admin": p.admin} for p in self.till.people.values()
             ],
@@ -952,16 +1026,20 @@ class Controller(QObject):
         }
 
     def _close_view(self) -> dict[str, Any]:
+        top_ups, drops = self.till.drawer_totals()
         float_cents, sales, payouts = 15000, 42635 + self._cash_moves, 6000
-        expected = float_cents + sales - payouts
+        expected = float_cents + sales + top_ups - payouts - drops
         counted = self._counted
-        stale = counted is not None and self._count_at != self._cash_moves
+        stale = counted is not None and self._count_at != self._drawer_activity
         typed = self._typed_cents()
         return {
             "float": money(float_cents),
             "sales": money(sales),
+            "topUps": money(top_ups),
             "payouts": money(payouts),
+            "drops": money(drops),
             "expected": money(expected),
+            "drawerEvents": len(self.till.drawer_events()),
             "counted": "" if counted is None else money(counted),
             "countedLabel": "Previous count" if stale else "Counted",
             "difference": "" if counted is None or stale else money(counted - expected),
@@ -1008,6 +1086,7 @@ class Controller(QObject):
         self._ask, self._rate = None, None
         self._discounting, self._discount_line, self._new_code = "", None, None
         self._naming, self._new_name, self._correcting = None, "", False
+        self._drawer_action = None
         self._pay, self._pricing, self._editing_tare = "card" if self.sale.pending else "cash", False, False
         self._staged_card, self._reversing = "", False
         if screen not in ADMIN_SCREENS:
@@ -1268,12 +1347,18 @@ class Controller(QObject):
 
     @Slot(str)
     def key(self, pressed: str) -> None:
+        if self._drawer_action is not None and self._drawer_action.kind == "no_sale":
+            return
         if pressed == "back":
             self._entry = self._entry[:-1]
         else:
             candidate = self._entry + pressed
-            typing_code = (self._discounting == "code" and self._screen == "sell") or (
-                self._new_code == "" and self._screen == "settings"
+            typing_code = (
+                self._drawer_action is None
+                and (
+                    (self._discounting == "code" and self._screen == "sell")
+                    or (self._new_code == "" and self._screen == "settings")
+                )
             )
             if typing_code:  # a code is plain digits
                 if pressed.isdigit() and len(candidate) <= 8:
@@ -1281,11 +1366,14 @@ class Controller(QObject):
                     self._emit()
                 return
             quantity = (
-                self._weigh
-                or self._line is not None
-                or self._screen == "refund"
-                or self._correcting
-                or self._editing_tare
+                self._drawer_action is None
+                and (
+                    self._weigh
+                    or self._line is not None
+                    or self._screen == "refund"
+                    or self._correcting
+                    or self._editing_tare
+                )
             )
             places = 3 if quantity else 2
             try:
@@ -1619,7 +1707,10 @@ class Controller(QObject):
 
     def _reversed(self, payments: list[Payment], problem: str) -> None:
         """The till has recorded the reversal and taken the payments off the sale."""
-        self._cash_moves -= sum(p.applied for p in payments if p.method == "Cash")
+        cash = sum(p.applied for p in payments if p.method == "Cash")
+        self._cash_moves -= cash
+        if cash:
+            self._drawer_activity += 1
         self._reversing, self._staged_card, self._entry = False, "", ""
         self._pay, self._undo, self._screen = "cash", None, "sell"
         self._emit(problem or "Payments reversed. The basket is unlocked.")
@@ -1641,6 +1732,8 @@ class Controller(QObject):
             return
         payment = self.sale.pay_cash(self._typed_cents() or 0)
         self._cash_moves += payment.applied
+        if payment.applied:
+            self._drawer_activity += 1
         self._entry = ""
         self._finish_or_stay(payment.change)
 
@@ -1841,6 +1934,17 @@ class Controller(QObject):
         if naming.purpose == "custom":
             self._custom_label = name
             self._naming = None
+            self._emit()
+            return
+        if naming.purpose == "drawer_reason":
+            if self._drawer_action is None:
+                self._naming = None
+            elif not name:
+                naming.message = "Type a reason."
+            else:
+                self._drawer_action.reason = name
+                self._drawer_action.message = ""
+                self._naming = None
             self._emit()
             return
         if not self._elevated:
@@ -2123,14 +2227,104 @@ class Controller(QObject):
             problem = self._desk.confirm(self._clerk or demo.ADMIN)
             if saved is None and self._desk.done is not None:
                 self._cash_moves -= self._desk.done.cash  # it left the drawer
+                if self._desk.done.cash:
+                    self._drawer_activity += 1
             return problem
 
         self._desk_does(act)
+
+    # ----- cash drawer actions -----
+
+    @Slot()
+    def toggleDrawerPasscode(self) -> None:
+        if not self._elevated:
+            return
+        if self._save(lambda: self.till.set_drawer_passcode_required(not self.till.drawer_passcode_required)):
+            self._emit()
+
+    @Slot(str)
+    def openDrawer(self, kind: str) -> None:
+        if kind not in DRAWER_TITLES:
+            return
+        if self._unsaved is not None:
+            self._emit("Save this sale first.")
+            return
+        if self.sale.pending:
+            self._emit("Settle the card payment first.")
+            return
+        if self._ask is not None:
+            return
+        if self.till.drawer_passcode_required and not self._elevated:
+            self._ask_admin(f"drawer:{kind}")
+            return
+        self._drawer_action = DrawerAction(kind=kind, authorized=self._elevated)
+        self._entry = ""
+        self._emit()
+
+    @Slot(str)
+    def drawerKind(self, kind: str) -> None:
+        if self._drawer_action is None or kind not in DRAWER_TITLES:
+            return
+        if self._drawer_action.kind != kind:
+            self._drawer_action.kind = kind
+            self._drawer_action.reason = ""
+            self._drawer_action.message = ""
+            self._entry = ""
+            self._emit()
+
+    @Slot(str)
+    def drawerReason(self, reason: str) -> None:
+        if self._drawer_action is None:
+            return
+        self._drawer_action.reason = reason
+        self._drawer_action.message = ""
+        self._emit()
+
+    @Slot()
+    def drawerTypeReason(self) -> None:
+        if self._drawer_action is None:
+            return
+        self._naming = Naming("drawer_reason", self._drawer_action.reason)
+        self._emit()
+
+    @Slot()
+    def drawerCancel(self) -> None:
+        if self._drawer_action is None:
+            return
+        self._drawer_action, self._entry = None, ""
+        self._emit()
+
+    @Slot()
+    def drawerConfirm(self) -> None:
+        action = self._drawer_action
+        if action is None:
+            return
+        amount = 0 if action.kind == "no_sale" else (self._typed_cents() or 0)
+        clerk = self._clerk or demo.ADMIN
+        try:
+            event = self.till.record_drawer_event(
+                action.kind,
+                amount,
+                clerk,
+                action.reason,
+                authorized=action.authorized or self._elevated,
+            )
+        except SaveFailed as error:
+            action.message = str(error)
+            self._emit()
+            return
+        self._drawer_activity += 1
+        self._drawer_action, self._entry = None, ""
+        label = DRAWER_TITLES[event.kind]
+        summary = f"{label} recorded." if event.amount == 0 else f"{label} of {money(abs(event.amount))} recorded."
+        if self.till.last_drawer_error:
+            summary = f"{summary} Drawer pulse failed: {self.till.last_drawer_error}"
+        self._emit(summary)
 
     @Slot()
     def saveCount(self) -> None:
         typed = self._typed_cents()
         if typed is None:
             return
-        self._counted, self._count_at, self._entry = typed, self._cash_moves, ""
+        self._counted, self._count_at, self._entry = typed, self._drawer_activity, ""
         self._emit()
