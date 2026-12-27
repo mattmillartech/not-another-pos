@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 
 from ..domain.access import Person
 from ..domain.devices import DeviceSettings
-from ..domain.discount import CODE, Discount
+from ..domain.discount import CODE, DEFAULT_STAFF_LIMIT, PERCENT_POINTS, Discount
 from ..domain.methods import OtherMethod
 from ..domain.money import round_cash
 from ..domain.refunds import CARDS, INVOICE, Choice, Method, MethodReturn, Plan, Refunded, SoldLine, Tender, plan_refund
@@ -320,12 +320,12 @@ class Store:
             raise ValueError(f"there is no tax rate called {product.tax!r}")
         self.db.execute(
             "INSERT INTO product (key, name, price, category, weighed, unit, counted, eligible, tax, hidden, tare,"
-            " barcode, code)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET name = excluded.name,"
+            " barcode, code, picture)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET name = excluded.name,"
             " price = excluded.price, category = excluded.category, weighed = excluded.weighed,"
             " unit = excluded.unit, counted = excluded.counted, eligible = excluded.eligible,"
             " tax = excluded.tax, hidden = excluded.hidden, tare = excluded.tare,"
-            " barcode = excluded.barcode, code = excluded.code",
+            " barcode = excluded.barcode, code = excluded.code, picture = excluded.picture",
             (
                 product.key,
                 product.name,
@@ -340,6 +340,7 @@ class Store:
                 product.tare,
                 product.barcode,
                 product.code,
+                product.picture,
             ),
         )
         # Counting starts, or starts again, from the count given now: sales made
@@ -360,7 +361,7 @@ class Store:
             params = wanted
         rows = self.db.execute(
             "SELECT p.key, p.name, p.price, p.category, p.weighed, p.unit, p.counted, p.eligible, p.tax, p.hidden,"
-            " p.tare, p.barcode, p.code,"
+            " p.tare, p.barcode, p.code, p.picture,"
             " CASE WHEN p.counted"
             " THEN (SELECT coalesce(sum(quantity), 0) FROM stock_movement m WHERE m.product_key = p.key)"
             " ELSE NULL END"
@@ -382,6 +383,7 @@ class Store:
                 int(tare),
                 barcode,
                 code,
+                picture,
             )
             for (
                 key,
@@ -397,6 +399,7 @@ class Store:
                 tare,
                 barcode,
                 code,
+                picture,
                 count,
             ) in rows
         ]
@@ -495,6 +498,26 @@ class Store:
             default=values.get("tax.default", ""),
         )
 
+    def staff_discount_limit(self) -> int:
+        row = self.db.execute("SELECT value FROM setting WHERE name = 'staff_discount.limit'").fetchone()
+        return int(row[0]) if row is not None else DEFAULT_STAFF_LIMIT
+
+    def _check_staff_discounts(self, sale: Sale) -> None:
+        if not sale.staff_discounts_fit(self.staff_discount_limit()):
+            raise ValueError("Staff discounts exceed the current limit.")
+
+    def put_staff_discount_limit(self, limit: int) -> None:
+        if not 0 <= limit <= PERCENT_POINTS:
+            raise ValueError("the staff discount limit must be from 0 to 100 percent")
+        with transaction(self.db):
+            if self.db.execute("SELECT 1 FROM pending_checkout LIMIT 1").fetchone():
+                raise ValueError("Finish or reverse the unfinished checkout first.")
+            self.db.execute(
+                "INSERT INTO setting VALUES ('staff_discount.limit', ?)"
+                " ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+                (str(limit),),
+            )
+
     def custom_amount_passcode(self) -> bool:
         """Whether custom amounts need the admin passcode. They do until the owner switches it off."""
         row = self.db.execute("SELECT value FROM setting WHERE name = 'custom_amount.passcode'").fetchone()
@@ -580,6 +603,7 @@ class Store:
             found = self.db.execute("SELECT id FROM sale WHERE checkout = ?", (checkout,)).fetchone()
             if found:
                 return int(found[0])
+            self._check_staff_discounts(sale)
             number = self.db.execute(
                 "INSERT INTO sale (checkout, at, clerk, total, rounding, discount, discount_label)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -1107,6 +1131,7 @@ class Store:
             self._drop_pending(checkout)
             if not sale.frozen:
                 return
+            self._check_staff_discounts(sale)
             off = sale.discount
             self.db.execute(
                 "INSERT INTO pending_checkout (checkout, at, clerk, parked_id, total, rounding, cash_step,"

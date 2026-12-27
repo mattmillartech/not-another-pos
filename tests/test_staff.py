@@ -1,4 +1,4 @@
-"""Staff lifecycle: migration 19, add/rename/deactivate/reactivate, passcodes, reports, and Start screen paging."""
+"""Staff lifecycle: migration 20, add/rename/deactivate/reactivate, passcodes, reports, and Start screen paging."""
 
 from __future__ import annotations
 
@@ -103,11 +103,11 @@ def shop(app: QGuiApplication) -> Iterator[StaffShop]:
 # ----- Migration & persistence -----
 
 
-def test_migration_19_defaults_existing_people_to_active(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_migration_20_defaults_existing_people_to_active(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     db_path = tmp_path / "till.db"
     key = bytes(range(32))
     with monkeypatch.context() as old:
-        old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:18])
+        old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:19])
         conn = database.connect(db_path, key)
         conn.execute(
             "INSERT INTO person (name, admin, passcode, failures, locked_until) VALUES "
@@ -115,7 +115,7 @@ def test_migration_19_defaults_existing_people_to_active(tmp_path: Path, monkeyp
             "('Alex', 0, 'hash-alex', 2, 123.0), "
             "('Sam', 0, '', 0, 0.0)"
         )
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 18
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 19
         conn.close()
 
     upgraded = database.connect(db_path, key)
