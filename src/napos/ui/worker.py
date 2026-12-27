@@ -9,11 +9,12 @@ from typing import Any, TypeVar
 
 from PySide6.QtCore import QObject, Signal, Slot
 
-from ..data.store import Handover, PastSale, Quote
+from ..data.store import DrawerDay, Handover, PastSale, Quote
 from ..domain.access import Person
 from ..domain.discount import Discount
 from ..domain.refunds import Method
-from ..domain.sale import Product, Sale
+from ..domain.sale import ParkedCart, Product, Sale
+from ..domain.scale import WeighSettings
 from ..domain.tax import TaxSettings
 from ..services.till import SaveFailed, Till
 
@@ -26,10 +27,16 @@ class TillSnapshot:
 
     products: dict[str, Product]
     tax: TaxSettings
+    weigh: WeighSettings
     people: dict[str, Person]
     codes: dict[str, Discount]
     methods: dict[str, Method]
     saves: bool
+    custom_passcode: bool
+    drawer_passcode: bool
+    opens_drawer: bool
+    parked: tuple[ParkedCart, ...]
+    drawer_day: DrawerDay
     result: Any = None
 
 
@@ -38,10 +45,16 @@ def snapshot_till(till: Till, result: Any = None) -> TillSnapshot:
     return TillSnapshot(
         products=dict(till.products),
         tax=till.tax,
+        weigh=till.weigh,
         people={name: replace(person) for name, person in till.people.items()},
         codes=dict(till.codes),
         methods=dict(till.methods),
         saves=till.saves,
+        custom_passcode=till.custom_passcode,
+        drawer_passcode=till.drawer_passcode,
+        opens_drawer=till.opens_drawer,
+        parked=tuple(till.parked),
+        drawer_day=till.drawer_day(),
         result=result,
     )
 
@@ -86,11 +99,11 @@ class TillWorker(QObject):
         finally:
             self._opened.set()
 
-    @Slot(str, str, object)
-    def complete(self, checkout: str, clerk: str, sale: Sale) -> None:
+    @Slot(str, str, object, object)
+    def complete(self, checkout: str, clerk: str, sale: Sale, active: int | None) -> None:
         assert self._till is not None
         try:
-            number = self._till.complete(checkout, clerk, sale)
+            number = self._till.complete(checkout, clerk, sale, active)
         except SaveFailed as error:
             self.writeFailed.emit(str(error))
             return
@@ -181,6 +194,128 @@ class TillWorker(QObject):
             self.writeFailed.emit(str(error))
             return
         self.writeSucceeded.emit(snapshot_till(self._till, result=handover))
+
+    @Slot(bool)
+    def set_custom_passcode(self, required: bool) -> None:
+        assert self._till is not None
+        try:
+            self._till.set_custom_passcode(required)
+        except SaveFailed as error:
+            self.writeFailed.emit(str(error))
+            return
+        self.writeSucceeded.emit(snapshot_till(self._till))
+
+    @Slot(object)
+    def set_weigh(self, settings: WeighSettings) -> None:
+        assert self._till is not None
+        try:
+            self._till.set_weigh(settings)
+        except SaveFailed as error:
+            self.writeFailed.emit(str(error))
+            return
+        self.writeSucceeded.emit(snapshot_till(self._till))
+
+    @Slot(str, object, str, object)
+    def park(self, clerk: str, sale: Sale, checkout: str, active: int | None) -> None:
+        assert self._till is not None
+        try:
+            cart = self._till.park(clerk, sale, checkout, active)
+        except SaveFailed as error:
+            self.writeFailed.emit(str(error))
+            return
+        self.writeSucceeded.emit(snapshot_till(self._till, result=cart))
+
+    @Slot(int, str, object, str, float)
+    def resume(
+        self,
+        parked_id: int,
+        clerk: str,
+        current: tuple[Sale, str, int | None] | None,
+        code: str,
+        now: float,
+    ) -> None:
+        assert self._till is not None
+        try:
+            result = self._till.resume(parked_id, clerk, current, code, now)
+        except (SaveFailed, ValueError) as error:
+            self.writeFailed.emit(str(error))
+            return
+        self.writeSucceeded.emit(snapshot_till(self._till, result=result))
+
+    @Slot(int)
+    def discard_parked(self, parked_id: int) -> None:
+        assert self._till is not None
+        try:
+            self._till.discard_parked(parked_id)
+        except SaveFailed as error:
+            self.writeFailed.emit(str(error))
+            return
+        self.writeSucceeded.emit(snapshot_till(self._till))
+
+    @Slot(int, str)
+    def set_parked_note(self, parked_id: int, note: str) -> None:
+        assert self._till is not None
+        try:
+            self._till.set_parked_note(parked_id, note)
+        except SaveFailed as error:
+            self.writeFailed.emit(str(error))
+            return
+        self.writeSucceeded.emit(snapshot_till(self._till))
+
+    @Slot(bool, str, str, float)
+    def try_passcode(self, admin_only: bool, name: str, code: str, now: float) -> None:
+        assert self._till is not None
+        people = self._till.admins() if admin_only else [self._till.people[name]]
+        result = self._till.try_passcode(people, code, now)
+        self.writeSucceeded.emit(snapshot_till(self._till, result=result))
+
+    @Slot(str, str, str, object, object, str, float)
+    def reverse_payments(
+        self,
+        request: str,
+        checkout: str,
+        clerk: str,
+        sale: Sale,
+        voided: frozenset[int],
+        code: str,
+        now: float,
+    ) -> None:
+        assert self._till is not None
+        try:
+            result = self._till.reverse_payments(request, checkout, clerk, sale, voided, code, now)
+        except (SaveFailed, ValueError) as error:
+            self.writeFailed.emit(str(error))
+            return
+        self.writeSucceeded.emit(snapshot_till(self._till, result=result))
+
+    @Slot(bool, str, float)
+    def set_drawer_passcode(self, required: bool, code: str, now: float) -> None:
+        assert self._till is not None
+        try:
+            result = self._till.set_drawer_passcode(required, code, now)
+        except (SaveFailed, ValueError) as error:
+            self.writeFailed.emit(str(error))
+            return
+        self.writeSucceeded.emit(snapshot_till(self._till, result=result))
+
+    @Slot(str, str, int, str, str, str, float)
+    def record_drawer_event(
+        self,
+        request: str,
+        kind: str,
+        cents: int,
+        clerk: str,
+        reason: str,
+        code: str,
+        now: float,
+    ) -> None:
+        assert self._till is not None
+        try:
+            result = self._till.record_drawer_event(request, kind, cents, clerk, reason, code, now)
+        except (SaveFailed, ValueError) as error:
+            self.writeFailed.emit(str(error))
+            return
+        self.writeSucceeded.emit(snapshot_till(self._till, result=result))
 
     @Slot(object, object, object)
     def run_read(self, call: Callable[[Till], Any], box: list[Any], done: threading.Event) -> None:

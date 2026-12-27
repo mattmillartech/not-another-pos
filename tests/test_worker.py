@@ -396,3 +396,127 @@ def test_close_drains_queued_commit_and_closes_database_cleanly(qt_app: QCoreApp
         assert reopened.products["bread"].stock == 7000
     finally:
         reopened.store.db.close()
+
+
+def test_new_till_operations_execute_off_gui_thread(qt_app: QCoreApplication, tmp_path: Path) -> None:
+    gui_tid = threading.get_ident()
+    seen_threads: dict[str, int] = {}
+    callback_threads: list[int] = []
+
+    def instrument(till: Till) -> None:
+        seen_threads["open"] = threading.get_ident()
+        for name in (
+            "park",
+            "resume",
+            "set_parked_note",
+            "discard_parked",
+            "record_drawer_event",
+            "reverse_payments",
+            "set_custom_passcode",
+            "set_weigh",
+            "set_drawer_passcode",
+        ):
+            real = getattr(till, name)
+
+            def make_wrapper(method_name: str, fn: Any) -> Any:
+                def wrapped(*args: Any, **kwargs: Any) -> Any:
+                    seen_threads[method_name] = threading.get_ident()
+                    return fn(*args, **kwargs)
+
+                return wrapped
+
+            setattr(till, name, make_wrapper(name, real))
+
+    controller = make_trial_controller(tmp_path, on_open=instrument)
+    controller.changed.connect(lambda: callback_threads.append(threading.get_ident()))
+    try:
+        controller.start("Alex")
+
+        # 1. Parked carts: hold, edit note, resume, hold again, discard
+        controller.tap("bread")
+        controller.holdCart()
+        wait_saved(controller)
+        assert controller.view["parkedCount"] == 1
+        parked_id = controller._parked[0].id
+
+        controller.toggleParked()
+        controller.editParkedNote(parked_id)
+        for ch in "table 1":
+            controller.nameKey(ch)
+        controller.nameOk()
+        wait_saved(controller)
+        assert controller._parked[0].note == "Table 1"
+
+        controller.resumeParked(parked_id)
+        wait_saved(controller)
+        assert len(controller.sale.lines) == 1
+
+        controller.holdCart()
+        wait_saved(controller)
+        parked_id = controller._parked[0].id
+        controller.toggleParked()
+        controller.askDiscardParked(parked_id)
+        controller.confirmDiscardParked(parked_id)
+        wait_saved(controller)
+        assert controller.view["parkedCount"] == 0
+
+        # 2. Partial payment reversal (requires admin passcode)
+        controller.tap("bread")
+        controller.tap("bread")
+        controller.go("pay")
+        controller.quickCash(100)
+        controller.acceptCash()
+        assert controller.sale.frozen
+        controller.startReverse()
+        controller.confirmReverse()
+        while controller.view["lock"]:
+            enter_passcode(controller)
+        assert controller.view["screen"] == "sell"
+        assert not controller.sale.frozen
+
+        # 3. Cash drawer no-sale event (requires admin passcode by default)
+        controller.openDrawer("no_sale")
+        controller.drawerReason("Make change")
+        controller.drawerConfirm()
+        while controller.view["lock"]:
+            enter_passcode(controller)
+        assert controller.view["drawer"]["done"]
+        controller.drawerCancel()
+
+        # 4. Settings: custom passcode, weigh settings, drawer passcode
+        open_admin(controller, "settings")
+        custom_before = controller.view["customPasscode"]
+        controller.toggleCustomPasscode()
+        wait_saved(controller)
+        assert controller.view["customPasscode"] is (not custom_before)
+
+        weight_before = controller.view["weighSettings"]["manualWeightAdmin"]
+        controller.toggleManualWeightAdmin()
+        wait_saved(controller)
+        assert controller.view["weighSettings"]["manualWeightAdmin"] is (not weight_before)
+
+        drawer_before = controller.view["drawerPasscode"]
+        controller.toggleDrawerPasscode()
+        while controller.view["lock"]:
+            enter_passcode(controller)
+        assert controller.view["drawerPasscode"] is (not drawer_before)
+
+        expected = (
+            "open",
+            "park",
+            "resume",
+            "set_parked_note",
+            "discard_parked",
+            "record_drawer_event",
+            "reverse_payments",
+            "set_custom_passcode",
+            "set_weigh",
+            "set_drawer_passcode",
+        )
+        for method_name in expected:
+            assert method_name in seen_threads, f"{method_name} was not invoked"
+            assert seen_threads[method_name] != gui_tid, f"{method_name} ran on the Qt GUI thread"
+        assert len(set(seen_threads.values())) == 1, "all SQLite work must share one dedicated writer QThread"
+        assert callback_threads and set(callback_threads) == {gui_tid}, "UI updates must run on the Qt GUI thread"
+    finally:
+        controller.close()
