@@ -123,6 +123,8 @@ class DayTotals:
     last_sale: int  # the last of each kind counted here
     last_refund: int
     last_event: int
+    payouts: int = 0  # cash paid out of the drawer to payees, less what was reversed
+    last_payout: int = 0  # counts the payouts not made in cash too
 
     @property
     def cash_sales(self) -> int:
@@ -450,11 +452,20 @@ class Store:
         if difference and self._counted(key):
             self._movement(key, "corrected", difference, None, note)
 
-    def _movement(self, key: str, kind: str, quantity: int, sale_id: int | None, note: str = "") -> None:
-        self.db.execute(
+    def receive(self, key: str, quantity: int, note: str) -> int:
+        """Add what was delivered of a counted product, inside the caller's transaction. Returns the movement."""
+        if quantity <= 0:
+            raise ValueError("received quantity must be above zero")
+        if not self._counted(key):
+            raise ValueError("the stock of that product is not counted")
+        return self._movement(key, "received", quantity, None, note)
+
+    def _movement(self, key: str, kind: str, quantity: int, sale_id: int | None, note: str = "") -> int:
+        added = self.db.execute(
             "INSERT INTO stock_movement (product_key, at, kind, quantity, sale_id, note) VALUES (?, ?, ?, ?, ?, ?)",
             (key, self.clock(), kind, quantity, sale_id, note),
         )
+        return int(added.lastrowid)
 
     def _counted(self, key: str) -> bool:
         row = self.db.execute("SELECT counted FROM product WHERE key = ?", (key,)).fetchone()
@@ -681,15 +692,15 @@ class Store:
     # ----- the day -----
 
     def day_totals(self) -> DayTotals:
-        """Every sale, refund and drawer event saved since the last close.
+        """Every sale, refund, drawer event and payout saved since the last close.
 
         They are found by number, not by time: a sale in the same second as a close, or
         one saved after the clock was set back, is counted in exactly one day.
         """
         closed = self.db.execute(
-            "SELECT at, counted, last_sale, last_refund, last_event FROM day_close ORDER BY id DESC LIMIT 1"
+            "SELECT at, counted, last_sale, last_refund, last_event, last_payout FROM day_close ORDER BY id DESC LIMIT 1"
         ).fetchone()
-        since, opening, sale, refund, event = closed or ("", 0, 0, 0, 0)
+        since, opening, sale, refund, event, payout = closed or ("", 0, 0, 0, 0, 0)
         sales = self.db.execute(
             "SELECT method, sum(applied) FROM payment WHERE sale_id > ? GROUP BY method ORDER BY min(rowid)", (sale,)
         ).fetchall()
@@ -709,6 +720,9 @@ class Store:
             " FROM cash_drawer_event WHERE id > ?",
             (event,),
         ).fetchone()
+        paid_out = self.db.execute(
+            "SELECT coalesce(sum(paid), 0) FROM payout WHERE id > ? AND source = 'cash'", (payout,)
+        ).fetchone()[0]
 
         def last(table: str, before: int) -> int:
             return int(self.db.execute(f"SELECT max(coalesce(max(id), 0), ?) FROM {table}", (before,)).fetchone()[0])
@@ -724,6 +738,8 @@ class Store:
             last("sale", sale),
             last("refund", refund),
             last("cash_drawer_event", event),
+            int(paid_out),
+            last("payout", payout),
         )
 
     def close_day(self, closed_by: str, confirmed: DayTotals, expected: int, counted: int) -> DayClose:
@@ -745,11 +761,11 @@ class Store:
             at = self.clock()
             self.db.execute(
                 "INSERT INTO day_close (at, closed_by, opening_float, cash_sales, cash_refunds, top_ups, drops,"
-                " expected, counted, last_sale, last_refund, last_event)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " expected, counted, last_sale, last_refund, last_event, payouts, last_payout)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (at, closed_by, confirmed.opening_float, confirmed.cash_sales, confirmed.cash_refunds,
                  confirmed.top_ups, confirmed.drops, expected, counted, confirmed.last_sale, confirmed.last_refund,
-                 confirmed.last_event),
+                 confirmed.last_event, confirmed.payouts, confirmed.last_payout),
             )  # fmt: skip
         return DayClose(at, closed_by, expected, counted)
 
