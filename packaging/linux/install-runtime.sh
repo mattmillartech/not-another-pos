@@ -18,7 +18,7 @@ for launcher in napos napos-gui; do
     cat > "$launcher_dir/$launcher" <<LAUNCHER
 #!/bin/sh
 export PYTHONPATH=$runtime_dir
-exec /usr/bin/python3 -m napos "\$@"
+exec /usr/bin/python3 -P -m napos "\$@"
 LAUNCHER
     chmod 0755 "$launcher_dir/$launcher"
 done

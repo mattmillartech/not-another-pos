@@ -14,6 +14,7 @@ Rules-Requires-Root: no
 Package: not-another-pos
 Architecture: any
 Depends: ${python3:Depends},
+         ${napos:Python-ABI},
          ${misc:Depends},
          ${shlibs:Depends},
          libglib2.0-0t64,
