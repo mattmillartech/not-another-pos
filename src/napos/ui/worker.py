@@ -9,7 +9,7 @@ from typing import Any, TypeVar
 
 from PySide6.QtCore import QObject, Signal, Slot
 
-from ..data.store import DrawerDay, Handover, PastSale, Quote
+from ..data.store import DayClose, DayTotals, Handover, PastSale, Quote
 from ..domain.access import Person
 from ..domain.discount import Discount
 from ..domain.refunds import Method
@@ -34,12 +34,18 @@ class TillSnapshot:
     saves: bool
     custom_passcode: bool
     drawer_passcode: bool
+    has_drawer: bool
     opens_drawer: bool
     drawer_simulated: bool
     parked: tuple[ParkedCart, ...]
     pending: PendingCheckout | None
-    drawer_day: DrawerDay
+    day_totals: DayTotals
+    recovery_key: str
     result: Any = None
+
+    @property
+    def needs_setup(self) -> bool:
+        return bool(self.recovery_key)
 
 
 def snapshot_till(till: Till, result: Any = None) -> TillSnapshot:
@@ -55,11 +61,13 @@ def snapshot_till(till: Till, result: Any = None) -> TillSnapshot:
         saves=till.saves,
         custom_passcode=till.custom_passcode,
         drawer_passcode=till.drawer_passcode,
+        has_drawer=till.has_drawer,
         opens_drawer=till.opens_drawer,
         drawer_simulated=till.drawer_simulated,
         parked=tuple(till.parked),
         pending=pending,
-        drawer_day=till.drawer_day(),
+        day_totals=till.day_totals(),
+        recovery_key=till.recovery_key,
         result=result,
     )
 
@@ -155,22 +163,32 @@ class TillWorker(QObject):
             return
         self.writeSucceeded.emit(snapshot_till(self._till))
 
-    @Slot(str, int)
-    def receive(self, key: str, units: int) -> None:
+    @Slot(str)
+    def complete_setup(self, code: str) -> None:
         assert self._till is not None
         try:
-            self._till.receive(key, units)
-        except SaveFailed as error:
+            self._till.complete_setup(code)
+        except (SaveFailed, ValueError) as error:
             self.writeFailed.emit(str(error))
             return
         self.writeSucceeded.emit(snapshot_till(self._till))
 
-    @Slot(str, int)
-    def correct_stock(self, key: str, counted: int) -> None:
+    @Slot(str, int, str)
+    def receive_stock(self, key: str, quantity: int, note: str) -> None:
         assert self._till is not None
         try:
-            self._till.correct_stock(key, counted)
-        except SaveFailed as error:
+            self._till.receive_stock(key, quantity, note)
+        except (SaveFailed, ValueError) as error:
+            self.writeFailed.emit(str(error))
+            return
+        self.writeSucceeded.emit(snapshot_till(self._till))
+
+    @Slot(str, int, str)
+    def correct_stock(self, key: str, counted: int, reason: str) -> None:
+        assert self._till is not None
+        try:
+            self._till.correct_stock(key, counted, reason)
+        except (SaveFailed, ValueError) as error:
             self.writeFailed.emit(str(error))
             return
         self.writeSucceeded.emit(snapshot_till(self._till))
@@ -229,7 +247,18 @@ class TillWorker(QObject):
         except SaveFailed as error:
             self.writeFailed.emit(str(error))
             return
-        self.writeSucceeded.emit(snapshot_till(self._till, result=handover))
+        drawer_alert = self._till.open_for_refund(request) if handover.cash else ""
+        self.writeSucceeded.emit(snapshot_till(self._till, result=(handover, drawer_alert)))
+
+    @Slot(str, object, int, int)
+    def close_day(self, admin: str, confirmed: DayTotals, expected: int, counted: int) -> None:
+        assert self._till is not None
+        try:
+            closed = self._till.close_day(admin, confirmed, expected, counted)
+        except (SaveFailed, ValueError) as error:
+            self.writeFailed.emit(str(error))
+            return
+        self.writeSucceeded.emit(snapshot_till(self._till, result=closed))
 
     @Slot(bool)
     def set_custom_passcode(self, required: bool) -> None:
@@ -369,7 +398,7 @@ class TillWorker(QObject):
         """Close the SQLCipher connection on this thread and stop the event loop."""
         try:
             if self._till is not None:
-                self._till.store.db.close()
+                self._till.close()
                 self._till = None
         finally:
             thread = self.thread()
@@ -378,19 +407,39 @@ class TillWorker(QObject):
 
 
 class WorkerTillProxy:
-    """Read-only proxy for RefundDesk so SQLCipher reads stay on the writer QThread."""
+    """Read-only proxy for RefundDesk and DayCloseService so SQLCipher reads stay on the writer QThread."""
 
     def __init__(
         self,
         get_products: Callable[[], dict[str, Product]],
+        get_saves: Callable[[], bool],
+        get_has_drawer: Callable[[], bool],
+        get_day_totals: Callable[[], DayTotals],
         read: Callable[[Callable[[Till], Any]], Any],
     ) -> None:
         self._get_products = get_products
+        self._get_saves = get_saves
+        self._get_has_drawer = get_has_drawer
+        self._get_day_totals = get_day_totals
         self._read = read
 
     @property
     def products(self) -> dict[str, Product]:
         return self._get_products()
+
+    @property
+    def saves(self) -> bool:
+        return self._get_saves()
+
+    @property
+    def has_drawer(self) -> bool:
+        return self._get_has_drawer()
+
+    def day_totals(self) -> DayTotals:
+        return self._get_day_totals()
+
+    def close_day(self, admin: str, confirmed: DayTotals, expected: int, counted: int) -> DayClose:
+        raise RuntimeError("day close writes must be dispatched asynchronously through Controller")
 
     def sale_count(self) -> int:
         return int(self._read(lambda till: till.sale_count()))

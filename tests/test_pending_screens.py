@@ -12,10 +12,11 @@ os.environ.setdefault("QT_QUICK_BACKEND", "software")
 from PySide6.QtCore import QPoint, Qt, qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
+from trial import open_past_setup
 
 from napos import demo
 from napos.services.access import hash_passcode
-from napos.services.till import Till, open_trial
+from napos.services.till import Till
 from napos.ui.controller import Controller
 from napos.ui.window import make_view
 
@@ -47,12 +48,12 @@ class Shop:
         )
 
     def open(self) -> Controller:
-        self.till = open_trial(self.folder, demo.PRODUCTS, demo.TAX, demo.METHODS, lambda _: None, demo.people())
+        self.till, _ = open_past_setup(self.folder)
         self.controller = Controller(self.till)
         return self.controller
 
     def crash(self) -> Controller:
-        self.till.store.db.close()
+        self.till.close()
         return self.open()
 
     def enter(self, code: str) -> None:
@@ -73,7 +74,7 @@ class Shop:
 def shop(tmp_path: Path):
     shop = Shop(tmp_path)
     yield shop
-    shop.till.store.db.close()
+    shop.till.close()
 
 
 def cash(controller: Controller, cents: int) -> None:

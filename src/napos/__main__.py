@@ -19,6 +19,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from . import demo
+from .data.lock import TillInUse
 from .devices import CashDrawerSimulator, KeyboardScanner, ReceiptPrinterSimulator
 from .services.till import Till, open_trial
 from .ui.controller import Controller, demo_till
@@ -34,7 +35,7 @@ def _till_opener(arguments: list[str]) -> Callable[[], Till] | None:
     if chosen.demo:
         return None
     folder = chosen.trial
-    return lambda: open_trial(folder, demo.PRODUCTS, demo.TAX, demo.METHODS, show_recovery, demo.people())
+    return lambda: open_trial(folder, demo.PRODUCTS, demo.TAX, demo.METHODS, demo.people())
 
 
 def till_for(arguments: list[str]) -> Till | None:
@@ -42,16 +43,12 @@ def till_for(arguments: list[str]) -> Till | None:
     return None if open_till is None else open_till()
 
 
-class NeedsTerminal(RuntimeError):
-    pass
-
-
 def in_terminal(stream: TextIO | None) -> bool:
     """Whether someone can read what is written to this stream."""
     if stream is None or not stream.isatty():
         return False
     if sys.platform == "win32":
-        # Windows also calls NUL a terminal, and a key written there is seen by nobody.
+        # Windows also calls NUL a terminal, and what is written there is seen by nobody.
         import ctypes
         import msvcrt
 
@@ -61,16 +58,6 @@ def in_terminal(stream: TextIO | None) -> bool:
             return True
         return bool(ctypes.windll.kernel32.GetConsoleMode(ctypes.c_void_p(handle), ctypes.byref(ctypes.c_ulong())))
     return True
-
-
-def show_recovery(recovery: str) -> None:
-    if not in_terminal(sys.stderr):
-        raise NeedsTerminal(
-            "Cannot display the recovery key without an interactive terminal; run first-time setup in a terminal."
-            " Nothing is lost: start the till once from a terminal, and it shows the key and finishes setting up."
-        )
-    print("Write this recovery key down and keep it away from this computer:", file=sys.stderr)
-    print(f"  {recovery}", file=sys.stderr, flush=True)
 
 
 def show_problem(message: str) -> None:
@@ -101,6 +88,14 @@ def main(argv: list[str] | None = None) -> int:
     assert isinstance(app, QGuiApplication)
     try:
         controller = controller_for(open_till)
+    except TillInUse as error:  # nothing is wrong, so no trace of the program either
+        if owned_app:
+            app.shutdown()
+        if in_terminal(sys.stderr):
+            print(error, file=sys.stderr)
+        else:
+            show_problem(str(error))
+        return 1
     except Exception as error:
         if owned_app:
             app.shutdown()

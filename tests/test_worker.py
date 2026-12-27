@@ -66,14 +66,28 @@ def open_admin(controller: Controller, screen: str = "admin") -> None:
         enter_passcode(controller)
 
 
-def make_trial_controller(folder: Path, on_open: Any = None) -> Controller:
+def complete_setup(controller: Controller, code: str = "1234") -> None:
+    if controller.view["screen"] != "setup":
+        return
+    controller.setupToggleConfirm()
+    for _ in range(2):
+        for digit in code:
+            controller.setupKey(digit)
+        controller.setupOk()
+    wait_saved(controller)
+
+
+def make_trial_controller(folder: Path, on_open: Any = None, *, setup: bool = True) -> Controller:
     def factory() -> Till:
-        till = open_trial(folder, demo.PRODUCTS, demo.TAX, demo.METHODS, lambda _: None, demo.people())
+        till = open_trial(folder, demo.PRODUCTS, demo.TAX, demo.METHODS, demo.people())
         if on_open is not None:
             on_open(till)
         return till
 
-    return Controller(factory)
+    controller = Controller(factory)
+    if setup and controller.view["screen"] == "setup":
+        complete_setup(controller)
+    return controller
 
 
 def test_demo_mode_does_not_spawn_worker_thread(qt_app: QCoreApplication) -> None:
@@ -95,7 +109,18 @@ def test_writes_execute_off_gui_thread_and_preserve_pragmas(qt_app: QCoreApplica
         pragmas["synchronous"] = till.store.db.execute("PRAGMA synchronous").fetchone()[0]
         pragmas["foreign_keys"] = till.store.db.execute("PRAGMA foreign_keys").fetchone()[0]
 
-        for name in ("complete", "put_product", "receive", "correct_stock", "set_tax", "put_code", "keep", "refund"):
+        for name in (
+            "complete_setup",
+            "complete",
+            "put_product",
+            "receive_stock",
+            "correct_stock",
+            "set_tax",
+            "put_code",
+            "keep",
+            "refund",
+            "close_day",
+        ):
             real = getattr(till, name)
 
             def make_wrapper(method_name: str, fn: Any) -> Any:
@@ -107,8 +132,13 @@ def test_writes_execute_off_gui_thread_and_preserve_pragmas(qt_app: QCoreApplica
 
             setattr(till, name, make_wrapper(name, real))
 
-    controller = make_trial_controller(tmp_path, on_open=instrument)
+    controller = make_trial_controller(tmp_path, on_open=instrument, setup=False)
     try:
+        # 0. First-run setup (complete_setup)
+        assert controller.view["screen"] == "setup"
+        complete_setup(controller)
+        assert controller.view["screen"] == "start"
+
         # 1. Sale completion (cash)
         controller.start("Alex")
         controller.tap("bread")
@@ -131,11 +161,14 @@ def test_writes_execute_off_gui_thread_and_preserve_pragmas(qt_app: QCoreApplica
         wait_saved(controller)
         assert controller.products["bread"].price == 450
 
-        controller.receive(5)
+        controller.startReceive()
+        controller.key("5")
+        controller.saveReceive()
         wait_saved(controller)
         assert controller.products["bread"].stock == 12000
 
         controller.startCorrection()
+        controller.setCorrectionReason("Counted")
         for ch in "10":
             controller.key(ch)
         controller.saveCorrection()
@@ -168,20 +201,30 @@ def test_writes_execute_off_gui_thread_and_preserve_pragmas(qt_app: QCoreApplica
         wait_saved(controller)
         assert controller.view["refund"]["mode"] == "done"
 
+        # 5. Close day (close_day)
+        controller.go("close")
+        controller.key("0")
+        controller.saveCount()
+        controller.finishDay()
+        wait_saved(controller)
+        assert controller.view["screen"] == "start"
+
         assert pragmas["journal_mode"].lower() == "wal"
         assert pragmas["synchronous"] == 2  # FULL
         assert pragmas["foreign_keys"] == 1  # ON
 
         expected = (
             "open",
+            "complete_setup",
             "complete",
             "put_product",
-            "receive",
+            "receive_stock",
             "correct_stock",
             "set_tax",
             "put_code",
             "keep",
             "refund",
+            "close_day",
         )
         for method_name in expected:
             assert method_name in seen_threads, f"{method_name} was not invoked"
@@ -196,11 +239,11 @@ def test_busy_guard_blocks_double_taps_and_screen_transitions_while_saving(
 ) -> None:
     started = threading.Event()
     release = threading.Event()
-    calls = {"complete": 0, "receive": 0, "set_tax": 0}
+    calls = {"complete": 0, "receive_stock": 0, "set_tax": 0}
 
     def instrument(till: Till) -> None:
         real_complete = till.complete
-        real_receive = till.receive
+        real_receive = till.receive_stock
         real_set_tax = till.set_tax
 
         def gated_complete(*args: Any, **kwargs: Any) -> int:
@@ -210,7 +253,7 @@ def test_busy_guard_blocks_double_taps_and_screen_transitions_while_saving(
             return real_complete(*args, **kwargs)
 
         def gated_receive(*args: Any, **kwargs: Any) -> None:
-            calls["receive"] += 1
+            calls["receive_stock"] += 1
             started.set()
             release.wait(timeout=5)
             real_receive(*args, **kwargs)
@@ -222,7 +265,7 @@ def test_busy_guard_blocks_double_taps_and_screen_transitions_while_saving(
             real_set_tax(*args, **kwargs)
 
         till.complete = gated_complete  # type: ignore[method-assign]
-        till.receive = gated_receive  # type: ignore[method-assign]
+        till.receive_stock = gated_receive  # type: ignore[method-assign]
         till.set_tax = gated_set_tax  # type: ignore[method-assign]
 
     controller = make_trial_controller(tmp_path, on_open=instrument)
@@ -252,18 +295,20 @@ def test_busy_guard_blocks_double_taps_and_screen_transitions_while_saving(
         # Admin double-tap guard on receive
         open_admin(controller, "admin")
         controller.pick("bread")
+        controller.startReceive()
+        controller.key("1")
         started.clear()
         release.clear()
-        controller.receive(1)
+        controller.saveReceive()
         assert controller.view["saving"] is True
         assert started.wait(timeout=2)
-        controller.receive(1)
+        controller.saveReceive()
         controller.toggleCounted()
         controller.cycleTax()
         controller.go("sell")
         release.set()
         wait_saved(controller)
-        assert calls["receive"] == 1
+        assert calls["receive_stock"] == 1
         assert controller.products["bread"].stock == 8000
 
         # Settings double-tap guard on tax
@@ -360,7 +405,9 @@ def test_reload_failure_is_not_reported_as_save_failure(qt_app: QCoreApplication
             till.store.products = fail  # type: ignore[assignment,method-assign]
 
         controller._worker_read(break_reload)
-        controller.receive(4)
+        controller.startReceive()
+        controller.key("4")
+        controller.saveReceive()
         wait_saved(controller)
 
         assert controller.view["message"] == ""
@@ -398,12 +445,12 @@ def test_close_drains_queued_commit_and_closes_database_cleanly(qt_app: QCoreApp
     assert controller._thread is None
 
     # Reopen from disk to confirm the queued sale committed cleanly
-    reopened = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.METHODS, lambda _: None, demo.people())
+    reopened = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.METHODS, demo.people())
     try:
         assert reopened.store.sale_count() == 1
         assert reopened.products["bread"].stock == 7000
     finally:
-        reopened.store.db.close()
+        reopened.close()
 
 
 def test_new_till_operations_execute_off_gui_thread(qt_app: QCoreApplication, tmp_path: Path) -> None:
