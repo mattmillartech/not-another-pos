@@ -2,6 +2,7 @@
 
 import os
 import re
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -1856,8 +1857,8 @@ def test_hold_disabled_when_frozen_and_auto_park_on_resume(screen) -> None:
     controller.toggleParked()
     controller.resumeParked(1)
     assert controller.view["cart"][0]["name"] == "Bread loaf"
-    assert controller.view["parkedCount"] == 1
-    assert controller.view["parked"][0]["id"] == 2
+    assert [cart.id for cart in controller.till.parked] == [2]
+    assert controller.view["message"] == "The basket that was here is now Hold #2."
 
     # Partial tender freezes the basket: Hold is disabled and resume is blocked
     controller.go("pay")
@@ -1961,3 +1962,156 @@ def test_every_action_can_be_reached_from_a_screen() -> None:
     slots = re.findall(r"@Slot\([^)]*\)\n    def (\w+)", Path(module.__file__).read_text(encoding="utf-8"))
     by_timer = {"idle", "refreshScale"}
     assert slots and [name for name in slots if name not in by_timer and not re.search(rf"app\.{name}\b", qml)] == []
+
+
+def test_a_parked_basket_shows_its_units_discounts_and_day(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    for _ in range(3):
+        controller.tap("bread")
+    controller.tap("soap")
+    controller.typeQuantity(0)
+    controller.openLineDiscount()
+    for pressed in "555":
+        controller.key(pressed)
+    controller.applyCode()
+    controller.openDiscount()
+    for pressed in "555":
+        controller.key(pressed)
+    controller.applyCode()
+    total = controller.view["total"]
+    controller.holdCart()
+    controller.toggleParked()
+    row = controller.view["parked"][0]
+    assert "4 items" in row["meta"] and not row["earlier"] and row["total"] == total
+    assert "off the sale (Code 555)" in row["discounts"] and "Bread loaf: 10% off" in row["discounts"]
+    later = controller.now() + 86400
+    controller.now = lambda: later
+    row = controller.view["parked"][0]
+    assert row["earlier"] and "earlier day" in row["meta"]
+
+
+def test_resuming_says_what_changed_and_checks_the_stock(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    for _ in range(3):
+        controller.tap("bread")
+    controller.tap("soap")
+    controller.typeQuantity(1)
+    controller.openLineDiscount()
+    for pressed in "555":
+        controller.key(pressed)
+    controller.applyCode()
+    controller.holdCart()
+
+    till = controller.till
+    till.put_product(replace(till.products["bread"], price=700))
+    till.correct_stock("bread", 2000)
+    till.put_code("555", None)
+    controller.sale.tax = till.tax
+    till.set_tax(replace(till.tax, enabled=True))
+    controller.resumeParked(1)
+    notice = controller.view["notice"]
+    text = " ".join(notice["lines"])
+    assert "Code 555 on Soap bar" in text and "Bread loaf is $7.00 now. This basket keeps $6.50." in text
+    assert "The tax on Soap bar has changed. This basket keeps no tax." in text
+    assert "Not enough Bread loaf: 3 in this basket, 2 left." in text and notice["action"] == "Sell anyway"
+    assert controller.view["total"] == "$25.49" and not controller.view["canHold"]
+    controller.answerNotice(False)  # hold it again
+    assert controller.view["count"] == 0 and [cart.id for cart in till.parked] == [1]
+    controller.resumeParked(1)
+    controller.answerNotice(True)
+    controller.step(0, 1)  # already allowed past the count
+    assert not controller.view["ask"] and controller.view["cart"][0]["quantity"] == "4"
+
+
+def test_an_admin_price_needs_the_admin_when_another_clerk_resumes(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.typeQuantity(0)
+    controller.openLineDiscount()
+    controller.adminDiscount()
+    enter(controller)
+    controller.discountKind("override")
+    controller.key("5")
+    controller.applyDiscount()
+    controller.holdCart()
+    controller.go("start")
+    controller.start("Sam")
+    controller.tap("soap")
+    controller.resumeParked(1)
+    assert "Alex" in controller.view["lock"]["message"]
+    controller.lockCancel()
+    assert controller.view["cart"][0]["name"] == "Soap bar" and controller.view["parkedCount"] == 1
+    controller.resumeParked(1)
+    enter(controller)
+    assert controller.view["total"] == "$5.00" and [cart.id for cart in controller.till.parked] == [2]
+
+
+def test_a_cleared_basket_is_not_kept_and_one_that_cannot_be_dropped_stays(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    for clear in (controller.clear, lambda: controller.remove(0)):
+        controller.tap("bread")
+        controller.holdCart()
+        controller.resumeParked(controller.till.parked[0].id)
+        db = controller.till.store.db
+        db.execute("CREATE TRIGGER fail BEFORE DELETE ON parked_cart BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+        clear()
+        assert controller.view["count"] == 1 and "disk full" in controller.view["message"]
+        db.execute("DROP TRIGGER fail")
+        clear()
+        assert controller.view["count"] == 0 and controller.till.store.parked_carts() == []
+
+
+def test_a_double_tap_on_discard_keeps_the_basket(screen) -> None:
+    controller, _, tap = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.holdCart()
+    tap(648, 28)  # Parked
+    for _ in range(2):
+        tap(512, 219)  # Discard, then Keep it in the same place
+    assert controller.view["parkedCount"] == 1 and not controller.view["parked"][0]["confirming"]
+    tap(512, 219)
+    tap(344, 219)  # Discard it
+    assert controller.view["parkedCount"] == 0
+
+
+def test_the_fullest_parked_list_and_notice_fit(screen) -> None:
+    controller, view, _ = screen
+    controller.start("Alex")
+    for _ in range(4):
+        for key in ("pie", "bread", "soap", "candle"):
+            controller.tap(key)
+        controller.typeQuantity(0)
+        controller.openLineDiscount()
+        for pressed in "555":
+            controller.key(pressed)
+        controller.applyCode()
+        controller.openDiscount()
+        for pressed in "555":
+            controller.key(pressed)
+        controller.applyCode()
+        controller.holdCart()
+        controller.editParkedNote(controller.till.parked[0].id)
+        for _ in range(40):
+            controller.nameKey("w")
+        controller.nameOk()
+    till = controller.till
+    for key in ("pie", "bread", "soap", "candle"):
+        till.put_product(replace(till.products[key], price=99999, hidden=True))
+    later = controller.now() + 86400
+    controller.now = lambda: later
+    controller.toggleParked()
+
+    def fits() -> None:
+        QTest.qWait(60)
+        for text, left, top, right, bottom in labels(view.rootObject()):
+            assert left >= -0.5 and right <= 1024.5 and bottom <= 768.5, text
+
+    fits()
+    controller.resumeParked(till.parked[0].id)
+    assert len(controller.view["notice"]["lines"]) == 6 and controller.view["notice"]["lines"][-1].startswith("and ")
+    fits()

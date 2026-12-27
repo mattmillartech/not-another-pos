@@ -9,6 +9,7 @@ Rectangle {
     color: admin ? "#6b2d0f" : "#1f3b57"
     Label {
         x: 16
+        width: banner.x - 32
         anchors.verticalCenter: parent.verticalCenter
         color: "white"
         font.pixelSize: 22
@@ -16,6 +17,7 @@ Rectangle {
         text: parent.title
     }
     Label {
+        id: banner
         x: Math.round(parent.bannerCenter - width / 2)
         anchors.verticalCenter: parent.verticalCenter
         color: "#ffd76a"

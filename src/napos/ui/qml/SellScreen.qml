@@ -4,7 +4,7 @@ Item {
     property var v: app.view
     property var w: app.weighing  // follows the scale without redrawing the rest
     Header { title: v.shop + "  \u00b7  " + v.clerk; bannerCenter: 452 }
-    Btn { x: 592; y: 4; width: 112; height: 48; size: 17; selected: v.parkedOpen; text: v.parkedCount > 0 ? "Parked (" + v.parkedCount + ")" : "Parked"; onTapped: app.toggleParked() }
+    Btn { x: 592; y: 4; width: 112; height: 48; size: 17; primary: v.parkedOpen; text: v.parkedCount > 0 ? "Parked (" + v.parkedCount + ")" : "Parked"; onTapped: app.toggleParked() }
     Btn { x: 712; y: 4; width: 84; height: 48; size: 17; text: "Drawer"; onTapped: app.openDrawer("no_sale") }
     Btn { x: 804; y: 4; width: 116; height: 48; size: 17; text: "Switch clerk"; onTapped: app.go("start") }
     Btn { x: 928; y: 4; width: 88; height: 48; size: 17; text: "Admin"; onTapped: app.go("admin") }
@@ -336,53 +336,36 @@ Item {
                 Repeater {
                     model: v.parked
                     Rectangle {
+                        id: held
+                        property bool confirming: modelData.confirming
                         width: 600
                         height: 126
                         radius: 8
                         color: "white"
-                        border.color: "#c3cad1"
-                        Label {
-                            x: 12
-                            y: 6
-                            width: 440
-                            font.pixelSize: 20
-                            font.bold: true
-                            elide: Text.ElideRight
-                            text: modelData.label
-                        }
-                        Label {
-                            anchors.right: parent.right
-                            anchors.rightMargin: 12
-                            y: 6
-                            font.pixelSize: 22
-                            font.bold: true
-                            text: modelData.total
-                        }
-                        Label {
-                            x: 12
-                            y: 32
-                            width: 576
-                            font.pixelSize: 15
-                            elide: Text.ElideRight
-                            color: modelData.removed ? "#a3261b" : "#4a545e"
-                            text: modelData.meta
-                        }
+                        border.color: modelData.earlier ? "#a3261b" : "#c3cad1"
+                        Label { x: 12; y: 2; width: 560 - heldTotal.width; font.pixelSize: 19; font.bold: true; text: modelData.label }
+                        Label { id: heldTotal; anchors.right: parent.right; anchors.rightMargin: 12; y: 2; font.pixelSize: 20; font.bold: true; text: modelData.total }
+                        Label { x: 12; y: 25; width: 576; font.pixelSize: 14; color: modelData.earlier ? "#a3261b" : "#4a545e"; text: modelData.meta }
+                        Label { x: 12; y: 41; width: 576 - heldWarnings.width - 12; font.pixelSize: 14; color: "#4a545e"; text: modelData.discounts }
+                        Label { id: heldWarnings; anchors.right: parent.right; anchors.rightMargin: 12; y: 41; font.pixelSize: 14; font.bold: true; color: "#a3261b"; text: modelData.warnings }
                         Row {
-                            visible: !modelData.confirming
+                            visible: !held.confirming
                             x: 12
-                            y: 56
+                            y: 59
                             spacing: 8
                             Btn { width: 240; height: 64; primary: true; text: "Resume"; enabled: !v.frozen; onTapped: app.resumeParked(modelData.id) }
                             Btn { width: 152; height: 64; text: "Note"; onTapped: app.editParkedNote(modelData.id) }
                             Btn { width: 168; height: 64; danger: true; text: "Discard"; onTapped: app.askDiscardParked(modelData.id) }
                         }
+                        // Keep it takes the place of Discard, so a double tap discards nothing.
                         Row {
-                            visible: !!modelData.confirming
+                            visible: held.confirming
                             x: 12
-                            y: 56
+                            y: 59
                             spacing: 8
-                            Btn { width: 284; height: 64; text: "Keep"; onTapped: app.cancelDiscardParked() }
-                            Btn { width: 284; height: 64; danger: true; text: "Confirm discard"; onTapped: app.confirmDiscardParked(modelData.id) }
+                            Label { width: 240; height: 64; verticalAlignment: Text.AlignVCenter; font.bold: true; text: "Discard this basket?" }
+                            Btn { width: 152; height: 64; danger: true; text: "Discard it"; onTapped: app.confirmDiscardParked(modelData.id) }
+                            Btn { width: 168; height: 64; text: "Keep it"; onTapped: app.cancelDiscardParked() }
                         }
                     }
                 }
@@ -399,6 +382,33 @@ Item {
     }
 
     Cart { x: 616; y: 64 }
+
+    Rectangle {
+        anchors.fill: parent
+        visible: !!v.notice.title
+        color: "#99000000"
+        MouseArea { anchors.fill: parent }
+        Rectangle {
+            anchors.centerIn: parent
+            width: 720
+            height: 164 + noticeLines.height
+            radius: 12
+            color: "white"
+            Label { x: 24; y: 16; width: 672; font.pixelSize: 24; font.bold: true; text: v.notice.title || "" }
+            Column {
+                id: noticeLines
+                x: 24
+                y: 56
+                spacing: 8
+                Repeater {
+                    model: v.notice.lines || []
+                    Label { width: 672; wrapMode: Text.WordWrap; maximumLineCount: 2; text: modelData }
+                }
+            }
+            Btn { x: 24; anchors.bottom: parent.bottom; anchors.bottomMargin: 16; width: 328; height: 72; text: "Hold it again"; onTapped: app.answerNotice(false) }
+            Btn { x: 368; anchors.bottom: parent.bottom; anchors.bottomMargin: 16; width: 328; height: 72; primary: true; text: v.notice.action || ""; onTapped: app.answerNotice(true) }
+        }
+    }
 
     Rectangle {
         anchors.fill: parent

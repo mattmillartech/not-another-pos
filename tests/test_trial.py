@@ -9,6 +9,7 @@ from sqlcipher3 import dbapi2 as sqlcipher
 from napos import demo
 from napos.data import database
 from napos.data.keys import create_key
+from napos.domain.sale import Sale
 from napos.services.till import Till, open_trial
 from napos.ui.controller import Controller
 
@@ -252,6 +253,11 @@ def test_a_version_4_database_with_sales_is_upgraded(tmp_path: Path, monkeypatch
     quote = till.quotes(1, [500], 5, False)[0]
     till.refund("r1", 1, "Alex", "Damaged", quote, frozenset({0}), 5, False)
     assert quote.handover.cash == 1000 and till.products["ham"].stock == 0
+    # What later versions added works on it too.
+    assert (till.drawer_day().sales, till.drawer_day().refunds) == (0, 1000)
+    basket = Sale(tax=till.tax, methods=till.methods)
+    basket.add_weighed(till.products["ham"], 300, 50, "manual")
+    assert till.park("Alex", basket, "c2").lines[0].gross_weight == 300
 
 
 def test_a_count_that_cannot_be_saved_is_said_on_the_lock_screen(tmp_path: Path) -> None:
@@ -441,20 +447,8 @@ def test_the_drawers_cash_is_right_after_a_restart(tmp_path: Path) -> None:
     assert "$106.50" in asking and "opening float" in asking
 
 
-def test_parked_carts_survive_trial_restart_with_snapshots_and_off_thread_io(tmp_path: Path) -> None:
-    import threading
-
+def test_parked_carts_survive_a_restart_as_they_were(tmp_path: Path) -> None:
     till, _ = open_in(tmp_path)
-    caller_thread = threading.current_thread().ident
-    worker_threads: list[int | None] = []
-    real_park = till.store.park_cart
-
-    def spy_park(*args: object, **kwargs: object) -> object:
-        worker_threads.append(threading.current_thread().ident)
-        return real_park(*args, **kwargs)  # type: ignore[arg-type]
-
-    till.store.park_cart = spy_park  # type: ignore[method-assign]
-
     controller = Controller(till)
     controller.start("Alex")
     admin(controller, "settings")
@@ -477,7 +471,6 @@ def test_parked_carts_survive_trial_restart_with_snapshots_and_off_thread_io(tmp
     controller.tap("coffee")
     controller.holdCart()
     assert controller.view["parkedCount"] == 2
-    assert worker_threads and all(tid != caller_thread for tid in worker_threads)
     assert till.products["bread"].stock == 8000
     assert till.store.sale_count() == 0
 
@@ -520,5 +513,61 @@ def test_parked_carts_survive_trial_restart_with_snapshots_and_off_thread_io(tmp
     assert c2.view["parkedCount"] == 0
     assert c2.view["cart"][0]["total"] == "$2.75"
     assert "Removed from catalogue" in c2.view["cart"][0]["detail"]
-    assert "Removed from catalogue" in c2.view["message"]
+    told = " ".join(c2.view["notice"]["lines"])
+    assert "removed from the catalogue" in told and "Coffee is $4.00 now. This basket keeps $2.75." in told
     reopened.store.db.close()
+
+
+def test_a_resumed_basket_comes_back_after_a_crash(tmp_path: Path) -> None:
+    till, _ = open_in(tmp_path)
+    controller = Controller(till)
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.holdCart()
+    controller.tap("coffee")
+    controller.resumeParked(1)  # the coffee is held as 2
+    assert [cart.id for cart in till.parked] == [2]
+    till.store.db.close()  # the till stops with the first basket on screen
+
+    again, _ = open_in(tmp_path)
+    controller = Controller(again)
+    controller.start("Alex")
+    assert controller.view["count"] == 0 and controller.view["parkedCount"] == 2
+    controller.toggleParked()
+    rows = {row["id"]: row for row in controller.view["parked"]}
+    assert "Not finished" in rows[1]["warnings"] and not rows[2]["warnings"]
+    controller.resumeParked(1)
+    assert "money was taken" in controller.view["notice"]["lines"][0]
+    controller.answerNotice(True)
+    controller.go("pay")
+    controller.quickCash(0)
+    controller.acceptCash()
+    again.store.db.close()
+
+    last, _ = open_in(tmp_path)
+    assert [cart.id for cart in last.parked] == [2] and last.sale_count() == 1
+
+
+def test_reversed_payments_still_belong_to_a_sale_that_was_parked(tmp_path: Path) -> None:
+    till, _ = open_in(tmp_path)
+    controller = Controller(till)
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.go("pay")
+    controller.quickCash(500)
+    controller.acceptCash()
+    controller.go("sell")
+    controller.holdCart()  # part paid: it cannot be parked
+    assert till.parked == [] and controller.sale.paid == 500
+    controller.startReverse()
+    controller.confirmReverse()
+    while controller.view["lock"]:
+        enter(controller)
+    controller.holdCart()
+    controller.resumeParked(1)
+    controller.go("pay")
+    controller.quickCash(0)
+    controller.acceptCash()
+    assert till.store.db.execute(
+        "SELECT count(*) FROM payment_reversal r JOIN sale s ON s.checkout = r.checkout"
+    ).fetchone() == (1,)

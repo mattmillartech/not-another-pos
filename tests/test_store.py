@@ -5,6 +5,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
+from threading import Thread
 
 import pytest
 from sqlcipher3 import dbapi2 as sqlcipher
@@ -22,6 +23,7 @@ from napos.data.store import (
     Store,
 )
 from napos.domain.access import Person
+from napos.domain.discount import Discount
 from napos.domain.refunds import Choice, Method
 from napos.domain.sale import Product, Sale
 from napos.domain.tax import TaxRate, TaxSettings
@@ -521,83 +523,120 @@ def test_the_days_cash_is_read_only_after_a_write(store: Store, monkeypatch: pyt
     assert till.drawer_day().sales == 0 and len(reads) == 2  # a new day began
 
 
-def test_parked_cart_round_trip_and_ledger_isolation(store: Store) -> None:
-    from napos.domain.discount import Discount
-
+def full_basket() -> Sale:
+    """One of everything that a line can carry."""
     settings = TaxSettings(True, False, (TaxRate("std", "Standard", 1000),), "std")
-    store.put_tax_settings(settings)
     cheese = Product("cheese", "Cheese", 1899, "Food", weighed=True, unit="kg")
-    store.put_product(cheese)
-
     sale = Sale(tax=settings, methods=METHODS)
     sale.add(BREAD, 2000)
-    sale.add(cheese, 350, typed_weight=True)
-    sale.set_discount(Discount("Admin", points=1000))
+    sale.set_line_discount(0, "percent", 1000, "Code 555")
+    sale.add_weighed(cheese, 400, 50, "manual", typed_weight=True)
+    sale.set_line_discount(1, "override", 1500, "Admin")
+    sale.add_custom(450, "Delivery", "none")
+    sale.set_line_discount(2, "amount", 100, "Admin")
+    sale.set_discount(Discount("Code 777", amount=50))
+    return sale
 
-    parked = store.park_cart("Alex", sale, note="Blue jacket")
-    assert parked.id == 1 and parked.note == "Blue jacket" and parked.item_count == 2
-    assert parked.total == sale.total
 
-    # Parking never touches sales, payments, stock movements, or receipt numbers.
-    assert store.db.execute("SELECT count(*) FROM sale").fetchone()[0] == 0
-    assert store.db.execute("SELECT count(*) FROM payment").fetchone()[0] == 0
+def test_a_parked_basket_keeps_everything_and_touches_no_ledger(store: Store) -> None:
+    sale = full_basket()
+    cart = store.park_cart("Alex", sale, "c1")
+    assert cart == store.parked_carts()[0] and cart.checkout == "c1"
+    assert [replace(line.product, stock=0) for line in cart.lines] == [
+        replace(line.product, stock=0) for line in sale.lines
+    ]
+    assert [replace(line, product=BREAD, tare_weight=0, tare_source="") for line in cart.lines] == [
+        replace(line, product=BREAD, tare_weight=0, tare_source="") for line in sale.lines
+    ]
+    assert (cart.lines[1].gross_weight, cart.lines[1].tare_weight, cart.lines[1].tare_source) == (400, 50, "manual")
+    assert (cart.total, cart.sale.tax_total, cart.discount) == (sale.total, sale.tax_total, sale.discount)
+    assert cart.item_count == 4  # two loaves, one weighed, one custom amount
+    for table in ("sale", "payment"):
+        assert store.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
     assert store.stock("bread") == 8000
+    store.update_parked_note(cart.id, "Red hat")
+    assert store.parked_carts()[0].note == "Red hat"
+    store.discard_parked_cart(cart.id)
+    assert store.parked_carts() == [] and store.db.execute("SELECT count(*) FROM parked_line").fetchone()[0] == 0
+    assert store.save_sale("c9", "Alex", paid_sale()) == 1  # hold numbers use up no receipt numbers
 
-    store.update_parked_note(parked.id, "Red hat")
-    listed = store.parked_carts()
-    assert len(listed) == 1 and listed[0].note == "Red hat"
 
-    resumed = store.take_parked_cart(parked.id)
-    assert len(resumed.lines) == 2
-    assert resumed.lines[0].product.price == 650 and resumed.lines[0].quantity == 2000
-    assert resumed.lines[0].tax_points == 1000 and not resumed.lines[0].tax_included
-    assert resumed.lines[1].quantity == 350 and resumed.lines[1].typed_weight
-    assert resumed.discount == Discount("Admin", points=1000)
+def test_a_resumed_basket_stays_saved_until_its_sale_is(store: Store) -> None:
+    first = store.park_cart("Alex", full_basket(), "c1")
+    store.update_parked_note(first.id, "Red hat")
+    cart, held = store.resume_cart(first.id)
+    assert held is None and not cart.resumed
+    assert [(c.id, c.resumed) for c in store.parked_carts()] == [(first.id, True)]
+
+    # Held again it keeps its number and note, with the lines it has now.
+    again = store.park_cart("Sam", paid := Sale(lines=[*cart.lines[:1]]), "c1", first.id)
+    assert (again.id, again.note, again.clerk, len(again.lines), again.resumed) == (1, "Red hat", "Sam", 1, False)
+
+    store.resume_cart(first.id)
+    paid.pay_cash(paid.total)
+    store.db.execute("CREATE TRIGGER fail BEFORE INSERT ON sale BEGIN SELECT RAISE(ABORT, 'disk'); END")
+    with pytest.raises(sqlcipher.DatabaseError):
+        store.save_sale("c1", "Sam", paid, first.id)
+    assert len(store.parked_carts()) == 1
+    store.db.execute("DROP TRIGGER fail")
+    store.save_sale("c1", "Sam", paid, first.id)
     assert store.parked_carts() == []
-    assert store.db.execute("SELECT count(*) FROM parked_line").fetchone()[0] == 0
-
-    # Hold numbers stay sequential and never consume receipt numbers.
-    second = store.park_cart("Sam", sale)
-    assert second.id == 2
-    store.discard_parked_cart(second.id)
-    assert store.parked_carts() == []
-    assert store.stock("bread") == 8000
-    receipt = store.save_sale("c1", "Alex", paid_sale())
-    assert receipt == 1
 
 
-def test_empty_and_frozen_baskets_cannot_be_parked(store: Store) -> None:
-    empty = Sale()
+def test_a_failed_resume_leaves_both_baskets_alone(store: Store) -> None:
+    store.park_cart("Alex", full_basket(), "c1")
+    store.db.execute(
+        "CREATE TRIGGER fail BEFORE UPDATE OF resumed ON parked_cart BEGIN SELECT RAISE(ABORT, 'disk'); END"
+    )
+    with pytest.raises(sqlcipher.DatabaseError):
+        store.resume_cart(1, ("Alex", full_basket(), "c2", None))
+    with pytest.raises(ValueError, match="no longer there"):
+        store.resume_cart(99, ("Alex", full_basket(), "c2", None))
+    assert [cart.checkout for cart in store.parked_carts()] == ["c1"]
+
+
+def test_empty_and_paid_baskets_cannot_be_parked(store: Store) -> None:
     with pytest.raises(ValueError, match="empty"):
-        store.park_cart("Alex", empty)
-
+        store.park_cart("Alex", Sale(), "c1")
     partial = Sale(methods=METHODS)
     partial.add(BREAD, 2000)
     partial.pay_vouchers(500)
-    assert partial.frozen and not partial.can_park
-    with pytest.raises(ValueError, match="payment"):
-        store.park_cart("Alex", partial)
-
     pending = Sale(methods=METHODS)
     pending.add(BREAD)
     pending.start_card("Debit", 650)
-    assert pending.frozen and not pending.can_park
-    with pytest.raises(ValueError, match="payment"):
-        store.park_cart("Alex", pending)
+    for sale in (partial, pending):
+        with pytest.raises(ValueError, match="payment"):
+            store.park_cart("Alex", sale, "c1")
+    assert store.parked_carts() == []
 
 
-def test_migration_5_upgrades_v4_database_with_backup(tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch) -> None:
-    from napos.data import database
+def test_the_database_connection_belongs_to_one_thread(store: Store) -> None:
+    problems: list[Exception] = []
 
-    with monkeypatch.context() as old:
-        old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:4])
-        db = database.connect(tmp_path / "v4.db", key)
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
-        db.close()
-    upgraded = Store(connect(tmp_path / "v4.db", key))
-    assert upgraded.db.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS)
-    assert list(tmp_path.glob(f"v4.db.before-{len(MIGRATIONS)}-from-4*"))
-    sale = Sale()
-    sale.add(SOAP)
-    assert upgraded.park_cart("Alex", sale).id == 1
-    upgraded.db.close()
+    def use() -> None:
+        try:
+            store.parked_carts()
+        except sqlcipher.ProgrammingError as error:
+            problems.append(error)
+
+    thread = Thread(target=use)
+    thread.start()
+    thread.join()
+    assert problems
+
+
+def test_another_clerk_needs_the_admin_for_what_an_admin_allowed(store: Store) -> None:
+    till = drawer_till(store)
+    till.put_code("555", Discount("Code 555", points=1000))
+    till.put_code("777", Discount("Code 777", amount=50))
+    till.park("Alex", full_basket(), "c1")
+    assert not till.resume_needs_admin(1, "Alex") and till.resume_needs_admin(1, "Sam")
+    for code in ("", "0000"):
+        resumed, attempt, _ = till.resume(1, "Sam", None, code, 1.0)
+        assert resumed is None and attempt.person is None and not store.parked_carts()[0].resumed
+    till.put_code("555", Discount("Code 555", points=500))  # changed since
+    till.put_code("777", None)  # and removed
+    resumed, _, _ = till.resume(1, "Sam", None, "4321", 2.0)
+    assert resumed and resumed.gone == ("Code 555 on Bread", "Code 777 on the sale")
+    assert [line.discount_kind for line in resumed.cart.lines] == ["", "override", "amount"]
+    assert resumed.cart.discount is None and till.parked == []

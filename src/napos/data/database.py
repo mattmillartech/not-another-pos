@@ -213,13 +213,15 @@ MIGRATIONS = (
     CREATE INDEX sale_by_time ON sale(at);
     CREATE INDEX refund_by_time ON refund(at);
     """,
-    # 10: parked carts, isolated from sales, payments and stock movements
+    # 10: baskets set aside unpaid. A resumed one keeps its row until its sale is saved or cleared.
     """
     CREATE TABLE parked_cart (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
+        checkout TEXT NOT NULL UNIQUE,
         at TEXT NOT NULL,
         clerk TEXT NOT NULL,
         note TEXT NOT NULL DEFAULT '',
+        resumed INTEGER NOT NULL DEFAULT 0,
         discount_label TEXT NOT NULL DEFAULT '',
         discount_points INTEGER NOT NULL DEFAULT 0,
         discount_amount INTEGER NOT NULL DEFAULT 0
@@ -235,10 +237,16 @@ MIGRATIONS = (
         unit TEXT NOT NULL,
         voucher_ok INTEGER NOT NULL,
         tax TEXT NOT NULL,
+        custom INTEGER NOT NULL,
         quantity INTEGER NOT NULL CHECK (quantity > 0),
         typed_weight INTEGER NOT NULL,
         tax_points INTEGER NOT NULL,
         tax_included INTEGER NOT NULL,
+        discount_kind TEXT NOT NULL,
+        discount_value INTEGER NOT NULL,
+        discount_label TEXT NOT NULL,
+        tare_weight INTEGER NOT NULL,
+        tare_source TEXT NOT NULL,
         PRIMARY KEY (parked_id, position)
     );
     """,
@@ -251,7 +259,7 @@ class WrongKey(Exception):
 
 def connect(path: Path, key: bytes) -> Connection:
     """Open the database, creating it if needed, and apply any migrations."""
-    connection = sqlcipher.connect(str(path), isolation_level=None, check_same_thread=False)
+    connection = sqlcipher.connect(str(path), isolation_level=None)
     try:
         # A raw key: the hex form skips key stretching, which random bytes do not need.
         connection.execute(f"PRAGMA key = \"x'{key.hex()}'\"")

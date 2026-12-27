@@ -14,11 +14,11 @@ from PySide6.QtCore import Property, QCoreApplication, QObject, QTimer, Signal, 
 from .. import demo
 from ..data.store import MAX_DRAWER_CASH
 from ..domain.access import usable
-from ..domain.discount import Discount
+from ..domain.discount import CODE, Discount
 from ..domain.money import ONE, line_total, money, parse_decimal, quantity_text
 from ..domain.receipt import ReceiptLine, format_receipt_line
 from ..domain.refunds import CARDS
-from ..domain.sale import CUSTOM_LABEL, MAX_CUSTOM, Line, ParkedCart, Payment, Product, Sale
+from ..domain.sale import CUSTOM_LABEL, MAX_CUSTOM, Line, Payment, Product, Sale, item_count
 from ..domain.scale import (
     TARE_MANUAL,
     TARE_NONE,
@@ -30,7 +30,7 @@ from ..domain.scale import (
 )
 from ..domain.tax import NO_TAX, TaxRate, TaxSettings, tax_on
 from ..services.access import Attempt, hash_passcode
-from ..services.till import SaveFailed, Till, open_demo
+from ..services.till import Resumed, SaveFailed, Till, open_demo
 from .refunding import RefundDesk
 
 PAGE = 16  # product tiles on one page
@@ -38,6 +38,7 @@ ROWS = 4  # cart rows on one page
 REVERSAL_ROWS = 5  # payments on one page of the reversal panel
 RECORDED_ROWS = 4  # payments shown one by one in the payment summary
 PARKED_ROWS = 4  # parked baskets on one page
+NOTICE_ROWS = 6  # things listed about a resumed basket
 ADMIN_ROWS = 8  # products on one page of the admin list
 ADMIN_SCREENS = ("admin", "settings", "refund", "close")  # need the admin passcode
 SCALE_POLL = 250  # milliseconds between looks at the scale while something is weighed
@@ -107,7 +108,7 @@ def demo_till() -> Till:
         if person.admin:
             person.passcode = hash_passcode(demo.ADMIN_PASSCODE)
     till = open_demo(demo.PRODUCTS, demo.TAX, demo.METHODS, people)
-    till.put_code(demo.DISCOUNT_CODE, Discount(f"Code {demo.DISCOUNT_CODE}", points=1000))
+    till.put_code(demo.DISCOUNT_CODE, Discount(CODE + demo.DISCOUNT_CODE, points=1000))
     return till
 
 
@@ -185,6 +186,10 @@ class Controller(QObject):
         self._undo: tuple[list[Line], Discount | None] | None = None  # the lines and discount before the last removal
         self._parked_open = False
         self._parked_page = 0
+        self._active: int | None = None  # the parked cart that the sale on screen was resumed from
+        self._resuming = 0  # the parked cart waiting for the admin passcode
+        self._notice: list[str] = []  # what the clerk is told about a resumed basket
+        self._short: set[str] = set()  # its items that go past their count
         self._confirm_discard: int | None = None
         self._note_for: int | None = None
 
@@ -297,7 +302,7 @@ class Controller(QObject):
                 self._lock = None
                 if person.admin:
                     self._demo_hint = False
-                if lock.then in ("reverse", "drawer", "drawer_passcode"):  # the till checks these itself
+                if lock.then in ("reverse", "drawer", "drawer_passcode", "resume"):  # the till checks these itself
                     self._try_passcode(lock, code)
                 else:
                     self._unlocked(lock, lock.name)
@@ -318,6 +323,17 @@ class Controller(QObject):
             if result.person:
                 self._lock = None
                 self._reversed(taken, unsaved)
+                return
+        elif lock.then == "resume":
+            try:
+                result, unsaved = self._resume(self._resuming, code)
+            except (SaveFailed, ValueError) as error:
+                self._lock = None
+                self._emit(f"Not resumed: {error}")
+                return
+            if result.person:
+                self._lock = None
+                self._emit(unsaved)
                 return
         elif lock.then in ("drawer", "drawer_passcode"):
             try:
@@ -655,10 +671,11 @@ class Controller(QObject):
             "entering": bool(self._weigh) or self._line is not None or self._custom,
             "custom": self._custom_view(),
             "customPasscode": self.till.custom_passcode,
-            "canHold": self._can_edit() and sale.can_park and not self._weigh and self._line is None and not self._custom,
+            "canHold": self._can_hold(),
             "parkedOpen": self._parked_open,
             "parkedCount": len(self.till.parked),
-            "parked": self._parked_view(),
+            "parked": self._parked_view() if self._parked_open else [],
+            "notice": self._notice_view(),
             "parkedPage": min(self._parked_page, self._parked_pages() - 1),
             "parkedPages": self._parked_pages(),
             "total": money(sale.total),
@@ -715,32 +732,53 @@ class Controller(QObject):
         return max((len(self.till.parked) - 1) // PARKED_ROWS + 1, 1)
 
     def _parked_view(self) -> list[dict[str, Any]]:
-        pages = self._parked_pages()
-        page = min(self._parked_page, pages - 1)
-        shown = self.till.parked[page * PARKED_ROWS : (page + 1) * PARKED_ROWS]
+        page = min(self._parked_page, self._parked_pages() - 1)
+        today = datetime.fromtimestamp(self.now()).date()
         rows = []
-        for cart in shown:
-            when = datetime.fromisoformat(cart.at).astimezone().strftime("%b %d, %H:%M")
-            items = f"{cart.item_count} item" if cart.item_count == 1 else f"{cart.item_count} items"
-            removed = any(not line.custom and self._product_removed(line.product.key) for line in cart.lines)
-            parts = [when, items]
-            if cart.clerk:
-                parts.append(cart.clerk)
-            if removed:
-                parts.append("Item removed from catalogue")
+        for cart in self.till.parked[page * PARKED_ROWS : (page + 1) * PARKED_ROWS]:
+            held = datetime.fromisoformat(cart.at).astimezone()
+            count = cart.item_count
+            parts = [f"{held:%H:%M}", f"{count} item" if count == 1 else f"{count} items", cart.clerk]
+            if held.date() < today:
+                parts[0] = f"Held on an earlier day: {held:%b} {held.day}, {held:%H:%M}"
+            sale = cart.sale
+            discounts = []
+            if cart.discount and sale.discount_total:
+                discounts.append(f"{money(sale.discount_total)} off the sale ({cart.discount.label})")
+            marked = [line for line in cart.lines if line.discount_kind]
+            if len(marked) == 1:
+                discounts.append(f"{marked[0].product.name}: {self._line_discount_text(marked[0])}")
+            elif marked:
+                discounts.append(f"{len(marked)} lines discounted")
+            warnings = []
+            if cart.resumed:
+                warnings.append("Not finished when the till closed")
+            if any(not line.custom and self._product_removed(line.product.key) for line in cart.lines):
+                warnings.append("Item removed from catalogue")
             rows.append(
                 {
                     "id": cart.id,
                     "label": f"Hold #{cart.id}" + (f"  \u00b7  {cart.note}" if cart.note else ""),
-                    "note": cart.note,
-                    "time": when,
                     "meta": "  \u00b7  ".join(parts),
-                    "total": money(cart.total),
-                    "removed": removed,
+                    "earlier": held.date() < today,
+                    "discounts": "  \u00b7  ".join(discounts),
+                    "warnings": "  \u00b7  ".join(warnings),
+                    "total": money(sale.total),
                     "confirming": self._confirm_discard == cart.id,
                 }
             )
         return rows
+
+    def _notice_view(self) -> dict[str, Any]:
+        if not self._notice:
+            return {}
+        more = len(self._notice) - NOTICE_ROWS
+        shown = self._notice[:NOTICE_ROWS] if more <= 0 else self._notice[: NOTICE_ROWS - 1]
+        return {
+            "title": f"Hold #{self._active} is back",
+            "lines": shown + ([f"and {more + 1} more"] if more > 0 else []),
+            "action": "Sell anyway" if self._short else "Carry on",
+        }
 
     def _row(self, index: int) -> dict[str, Any]:
         line = self.sale.lines[index]
@@ -922,7 +960,7 @@ class Controller(QObject):
             return None
 
     def _item_count(self) -> int:
-        return sum(1 if line.product.weighed or line.quantity % ONE else line.quantity // ONE for line in self.sale.lines)
+        return item_count(self.sale.lines)
 
     def _reversal_view(self) -> dict[str, Any]:
         """What to hand back or void before the payments come off the sale."""
@@ -1167,6 +1205,7 @@ class Controller(QObject):
         self._pay, self._pricing, self._editing_tare = "card" if self.sale.pending else "cash", False, False
         self._staged_card, self._reversing = "", False
         self._parked_open, self._confirm_discard, self._note_for = False, None, None
+        self._notice, self._short = [], set()
         if screen not in ADMIN_SCREENS:
             self._elevated = False  # leaving the admin screens locks them
         elif not self._elevated:
@@ -1211,6 +1250,7 @@ class Controller(QObject):
             index = self._line
             self._reset_weighing()
             self._discounting, self._discount_line = "code", index
+            self._parked_open, self._confirm_discard = False, None
             self._emit()
 
     @Slot(int)
@@ -1319,7 +1359,7 @@ class Controller(QObject):
 
     def _can_edit(self) -> bool:
         """The basket changes only on the sale screen, before any money is involved."""
-        return self._screen == "sell" and not self.sale.frozen and self._ask is None
+        return self._screen == "sell" and not self.sale.frozen and self._ask is None and not self._notice
 
     def _show_last(self) -> None:
         self._cart_back = 0
@@ -1658,6 +1698,8 @@ class Controller(QObject):
     def remove(self, index: int) -> None:
         if not self._can_edit():
             return
+        if len(self.sale.lines) == 1 and not self._let_go():
+            return
         self._undo = self._basket()
         if self._line is not None:
             self._reset_weighing()
@@ -1671,7 +1713,7 @@ class Controller(QObject):
 
     @Slot()
     def clear(self) -> None:
-        if not self._can_edit() or not self.sale.lines:
+        if not self._can_edit() or not self.sale.lines or not self._let_go():
             return
         self._undo = self._basket()
         if self._line is not None:
@@ -1700,29 +1742,52 @@ class Controller(QObject):
 
     # ----- parked carts -----
 
+    def _can_hold(self) -> bool:
+        busy = self._weigh or self._line is not None or self._custom
+        return self._can_edit() and self.sale.can_park and not busy
+
+    def _let_go(self) -> bool:
+        """The basket is being cleared, so the parked cart it came from goes too."""
+        active = self._active
+        if active is not None:
+            if not self._save(lambda: self.till.discard_parked(active)):
+                return False
+            self._active = None
+        return True
+
+    def _show_sale(self, sale: Sale, checkout: str, active: int | None) -> None:
+        """Put another basket on the sale screen, with nothing left over from the last one."""
+        self.sale, self._recorded, self._checkout, self._active = sale, False, checkout, active
+        self._allowed, self._ask, self._undo, self._cart_back = set(), None, None, 0
+        self._reset_weighing()
+        self._discounting, self._discount_line = "", None
+        self._custom, self._custom_label, self._custom_tax = False, "", ""
+        self._parked_open, self._confirm_discard = False, None
+        self._notice, self._short = [], set()
+
     @Slot()
     def holdCart(self) -> None:
-        """Park the active unpaid basket in one tap and clear the Sell screen for the next shopper."""
-        if not self._can_edit() or not self.sale.can_park or self._weigh or self._line is not None:
+        """Set the unpaid basket aside in one tap and start an empty one."""
+        if not self._can_hold():
             return
-        saved: list[ParkedCart] = []
-        if not self._save(lambda: saved.append(self.till.park(self._clerk, self.sale))):
+        try:
+            held = self.till.park(self._clerk, self.sale, self._checkout, self._active)
+        except SaveFailed as error:
+            self._emit(f"Not held: {error}")
             return
-        self.sale = self._new_sale()
-        self._checkout = uuid4().hex
-        self._allowed, self._ask, self._undo, self._cart_back = set(), None, None, 0
-        self._discounting, self._entry = "", ""
-        self._parked_open, self._confirm_discard = False, None
-        self._emit(f"Basket held as Hold #{saved[0].id}.")
+        self._show_sale(self._new_sale(), uuid4().hex, None)
+        self._emit(f"Basket held as Hold #{held.id}.")
 
     @Slot()
     def toggleParked(self) -> None:
-        if self._screen != "sell" or self._ask is not None:
+        if self._screen != "sell" or self._ask or self._notice:
             return
         self._parked_open = not self._parked_open
         self._confirm_discard = None
         if self._parked_open:
-            self._weigh, self._line, self._entry, self._discounting = None, None, "", ""
+            self._reset_weighing()
+            self._discounting, self._discount_line = "", None
+            self._custom, self._custom_label, self._custom_tax = False, "", ""
             self._parked_page = 0
         self._emit()
 
@@ -1740,44 +1805,85 @@ class Controller(QObject):
 
     @Slot(int)
     def resumeParked(self, parked_id: int) -> None:
-        """Load a parked basket onto the Sell screen, auto-parking any active unpaid basket first."""
-        if self._screen != "sell" or self._ask is not None:
+        """Bring a parked basket back, holding the one on screen first."""
+        if self._screen != "sell" or self._ask or self._notice:
             return
         if self.sale.frozen:
-            self._emit("Finish or settle the current payment first.")
+            self._emit("Finish or reverse the current payment first.")
             return
-        auto_parked: list[ParkedCart] = []
-        if self.sale.lines and not self._save(lambda: auto_parked.append(self.till.park(self._clerk, self.sale))):
-            return
-        resumed: list[ParkedCart] = []
-        if not self._save(lambda: resumed.append(self.till.resume_parked(parked_id))):
-            return
-        cart = resumed[0]
+        try:
+            if self.till.resume_needs_admin(parked_id, self._clerk):
+                self._resuming = parked_id
+                clerk = self.till.parked_cart(parked_id).clerk
+                self._ask_admin("resume", f"An admin allowed {clerk} a discount on this basket.")
+                return
+            _, message = self._resume(parked_id, "")
+        except (SaveFailed, ValueError) as error:
+            message = f"Not resumed: {error}"
+        self._emit(message)
+
+    def _resume(self, parked_id: int, code: str) -> tuple[Attempt, str]:
+        current = (self.sale, self._checkout, self._active) if self.sale.lines else None
+        resumed, attempt, problem = self.till.resume(parked_id, self._clerk, current, code, self.now())
+        if resumed is None:
+            return attempt, problem
+        cart = resumed.cart
         sale = self._new_sale()
-        removed_names: list[str] = []
         for line in cart.lines:
-            current = self.products.get(line.product.key)
-            if not line.custom and (current is None or current.hidden):
-                removed_names.append(line.product.name)
-            snap = replace(
-                line.product,
-                stock=current.stock if current is not None else None,
-                hidden=current.hidden if current is not None else True,
-            )
-            sale.lines.append(replace(line, product=snap))
+            product = self.products.get(line.product.key)
+            if product is not None and not line.custom:
+                line = replace(line, product=replace(line.product, stock=product.stock, hidden=product.hidden))
+            sale.lines.append(line)
         sale.discount = cart.discount
-        self.sale, self._recorded = sale, False
-        self._checkout = uuid4().hex
-        self._allowed, self._ask, self._undo, self._cart_back = set(), None, None, 0
-        self._weigh, self._line, self._entry, self._discounting = None, None, "", ""
-        self._parked_open, self._confirm_discard = False, None
-        notes: list[str] = []
-        if auto_parked:
-            notes.append(f"Previous basket held as Hold #{auto_parked[0].id}.")
-        if removed_names:
-            unique = ", ".join(dict.fromkeys(removed_names))
-            notes.append(f"Removed from catalogue: {unique}.")
-        self._emit(" ".join(notes))
+        self._show_sale(sale, cart.checkout, cart.id)
+        self._notice, self._short = self._resume_notes(resumed)
+        if resumed.held:
+            moved = f"The basket that was here is now Hold #{resumed.held.id}."
+            if self._notice:
+                self._notice.append(moved)
+            else:
+                problem = f"{moved} {problem}".strip()
+        return attempt, problem
+
+    def _resume_notes(self, resumed: Resumed) -> tuple[list[str], set[str]]:
+        """What the clerk should know about a basket that comes back, and the items past their count."""
+        notes = [f"Taken off, because the code has gone or changed: {gone}." for gone in resumed.gone]
+        if resumed.cart.resumed:
+            notes.insert(0, "The till closed before this sale was finished. Check whether money was taken for it.")
+        short: set[str] = set()
+
+        def price(product: Product) -> str:
+            return money(product.price) + (f" / {product.unit}" if product.weighed else "")
+
+        for line in self.sale.lines:
+            name, now = line.product.name, None if line.custom else self.products.get(line.product.key)
+            if not line.custom and (now is None or now.hidden):
+                notes.append(f"{name} has been removed from the catalogue.")
+            if now is not None and price(now) != price(line.product):
+                notes.append(f"{name} is {price(now)} now. This basket keeps {price(line.product)}.")
+            rate = self.tax.rate_for(now.tax if now else line.product.tax)
+            if (line.tax_points, line.tax_included) != ((rate.points, self.tax.included) if rate else (0, False)):
+                old = _percent(line.tax_points) + (" included" if line.tax_included else " added")
+                notes.append(f"The tax on {name} has changed. This basket keeps {old if line.tax_points else 'no tax'}.")
+            wanted = self.sale.in_basket(line.product.key)
+            if now is not None and now.stock is not None and wanted > now.stock and now.key not in short:
+                short.add(now.key)
+                left = quantity_text(max(now.stock, 0))
+                notes.append(f"Not enough {name}: {quantity_text(wanted)} in this basket, {left} left.")
+        return list(dict.fromkeys(notes)), short
+
+    @Slot(bool)
+    def answerNotice(self, go_on: bool) -> None:
+        """Go on with the resumed basket, or hold it again."""
+        if not self._notice:
+            return
+        if go_on:
+            self._allowed |= self._short
+        self._notice, self._short = [], set()
+        if go_on:
+            self._emit()
+        else:
+            self.holdCart()
 
     @Slot(int)
     def askDiscardParked(self, parked_id: int) -> None:
@@ -1960,12 +2066,12 @@ class Controller(QObject):
             self._emit()
             return
         try:
-            number = self.till.complete(self._checkout, self._clerk, self.sale)
+            number = self.till.complete(self._checkout, self._clerk, self.sale, self._active)
         except SaveFailed as error:  # the paid sale stays on screen
             self._unsaved = change
             self._emit(f"Not saved: {error}")
             return
-        self._unsaved, self._recorded = None, True
+        self._unsaved, self._recorded, self._active = None, True, None
         receipt_lines = [
             format_receipt_line(
                 ReceiptLine(
@@ -1999,15 +2105,8 @@ class Controller(QObject):
 
     @Slot()
     def newSale(self) -> None:
-        self.sale, self._recorded = self._new_sale(), False
-        self._checkout = uuid4().hex
-        self._allowed, self._ask = set(), None
-        self._screen, self._undo, self._cart_back = "sell", None, 0
-        self._reset_weighing()
-        self._discounting, self._discount_line = "", None
-        self._staged_card, self._reversing = "", False
-        self._custom, self._custom_label, self._custom_tax = False, "", ""
-        self._parked_open, self._confirm_discard, self._note_for = False, None, None
+        self._show_sale(self._new_sale(), uuid4().hex, None)
+        self._screen, self._staged_card, self._reversing, self._note_for = "sell", "", False, None
         self._emit()
 
     # ----- admin, refund, close -----
@@ -2254,7 +2353,7 @@ class Controller(QObject):
             self._emit("Type a percentage up to 100, or an amount.")
             return
         code = self._new_code
-        saved = replace(discount, label=f"Code {code}")
+        saved = replace(discount, label=CODE + code)
         if self._save(lambda: self.till.put_code(code, saved)):
             self._new_code, self._entry = None, ""
             self._emit()
@@ -2444,7 +2543,7 @@ class Controller(QObject):
 
     @Slot(str)
     def openDrawer(self, kind: str) -> None:
-        if kind not in DRAWER_TITLES or self._screen not in ("sell", "close") or self._ask is not None:
+        if kind not in DRAWER_TITLES or self._screen not in ("sell", "close") or self._ask or self._notice:
             return
         if self._screen == "close" and not self._elevated:
             return

@@ -4,12 +4,10 @@ from __future__ import annotations
 
 import logging
 import secrets
-import weakref
 from collections.abc import Callable, Iterable, Iterator
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TypeVar
 
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
@@ -25,8 +23,6 @@ from ..domain.scale import WeighSettings
 from ..domain.tax import TaxSettings
 from .access import Attempt, check
 
-T = TypeVar("T")
-
 DATABASE = "till.db"
 KEY = "till.key"
 CODE_QUIET = 8 * 3600  # seconds with no wrong discount code before the count starts again
@@ -34,6 +30,15 @@ CODE_QUIET = 8 * 3600  # seconds with no wrong discount code before the count st
 
 class SaveFailed(Exception):
     """Nothing was written. The message says why."""
+
+
+@dataclass(frozen=True)
+class Resumed:
+    """A parked basket taken back to the sale screen."""
+
+    cart: ParkedCart
+    held: ParkedCart | None  # the basket that was on screen, now parked
+    gone: tuple[str, ...]  # discounts taken off because their code has gone or changed
 
 
 @contextmanager
@@ -72,48 +77,65 @@ class Till:
         self.drawer_passcode = store.drawer_passcode()
         self._day = store.drawer_day(store.day_start())
         self._day_stale = False  # something may have moved cash since it was read
-        self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="napos-db")
-        weakref.finalize(self, self._worker.shutdown, False)
-        self.parked: list[ParkedCart] = self._off_thread(store.parked_carts)
-
-    def _off_thread(self, work: Callable[[], T]) -> T:
-        """Run database work off the QML/UI thread on a single serialized worker."""
-        return self._worker.submit(work).result()
+        self.parked = store.parked_carts()  # all but the one on the sale screen
 
     # ----- parked carts -----
 
-    def park(self, clerk: str, sale: Sale, note: str = "") -> ParkedCart:
-        """Park an unpaid basket off the UI thread and update the in-memory list."""
+    def park(self, clerk: str, sale: Sale, checkout: str, active: int | None = None) -> ParkedCart:
+        """Set an unpaid basket aside. `active` is the parked cart it was resumed from, if any."""
         with _writing():
-            cart = self._off_thread(lambda: self.store.park_cart(clerk, sale, note))
+            cart = self.store.park_cart(clerk, sale, checkout, active)
         self.parked = [cart, *self.parked]
         return cart
 
-    def resume_parked(self, parked_id: int) -> ParkedCart:
-        """Take a parked basket back off the UI thread so it can be resumed."""
-        try:
-            with _writing():
-                cart = self._off_thread(lambda: self.store.take_parked_cart(parked_id))
-        except KeyError as error:
-            raise SaveFailed("that parked basket is no longer there") from error
-        self.parked = [c for c in self.parked if c.id != parked_id]
-        return cart
+    def parked_cart(self, parked_id: int) -> ParkedCart:
+        for cart in self.parked:
+            if cart.id == parked_id:
+                return cart
+        raise ValueError("that parked basket is no longer there")
+
+    def resume_needs_admin(self, parked_id: int, clerk: str) -> bool:
+        """What an admin allowed one clerk is allowed again before another clerk sells it."""
+        cart = self.parked_cart(parked_id)
+        return cart.clerk != clerk and cart.admin_allowed
+
+    def resume(
+        self,
+        parked_id: int,
+        clerk: str,
+        current: tuple[Sale, str, int | None] | None = None,
+        code: str = "",
+        now: float = 0.0,
+    ) -> tuple[Resumed | None, Attempt, str]:
+        """Take a parked basket back, parking the one on screen (`current`) in the same step.
+
+        The admin passcode is checked here when it is needed. Without the right one
+        nothing changes. The saved basket stays, marked as resumed, until its sale is
+        saved, held again or cleared, so a crash cannot lose it.
+        """
+        attempt, problem, by = Attempt(), "", ""
+        if self.resume_needs_admin(parked_id, clerk):
+            attempt, problem = self.try_passcode(self.admins(), code, now)
+            if attempt.person is None:
+                return None, attempt, problem
+            by = attempt.person.name
+        with _writing():
+            cart, held = self.store.resume_cart(parked_id, (clerk, *current) if current else None)
+        rest = [other for other in self.parked if other.id != parked_id]
+        self.parked = [held, *rest] if held else rest
+        cart, gone = cart.checked(self.codes, by)
+        return Resumed(cart, held, tuple(gone)), attempt, problem
 
     def discard_parked(self, parked_id: int) -> None:
-        """Discard a parked basket off the UI thread."""
         with _writing():
-            self._off_thread(lambda: self.store.discard_parked_cart(parked_id))
-        self.parked = [c for c in self.parked if c.id != parked_id]
+            self.store.discard_parked_cart(parked_id)
+        self.parked = [cart for cart in self.parked if cart.id != parked_id]
 
     def set_parked_note(self, parked_id: int, note: str) -> None:
-        """Update the optional note on a parked basket off the UI thread."""
-        clean = note.strip()
+        clean = " ".join(note.split())
         with _writing():
-            self._off_thread(lambda: self.store.update_parked_note(parked_id, clean))
-        self.parked = [
-            ParkedCart(c.id, c.at, c.clerk, c.lines, c.discount, clean) if c.id == parked_id else c
-            for c in self.parked
-        ]
+            self.store.update_parked_note(parked_id, clean)
+        self.parked = [replace(cart, note=clean) if cart.id == parked_id else cart for cart in self.parked]
 
     def try_code(self, code: str, now: float) -> tuple[Discount | None, int]:
         """The discount for a typed code, or how many seconds to wait first.
@@ -173,10 +195,10 @@ class Till:
         except sqlcipher.Error:
             logging.getLogger(__name__).exception("saved, but the products could not be read again")
 
-    def complete(self, checkout: str, clerk: str, sale: Sale) -> int:
-        """Record a paid sale and return its receipt number."""
+    def complete(self, checkout: str, clerk: str, sale: Sale, active: int | None = None) -> int:
+        """Record a paid sale and return its receipt number. `active` is the parked cart it came from."""
         with _writing():
-            number = self.store.save_sale(checkout, clerk, sale)
+            number = self.store.save_sale(checkout, clerk, sale, active)
         self._day_stale = True
         counted = [
             line.product.key

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 
-from .discount import Discount, shares
+from .discount import Discount, code_in, shares
 from .money import ONE, line_total, round_cash
 from .refunds import CARDS, CASH, INVOICE, Method
 from .scale import TARE_SOURCES
@@ -460,9 +461,14 @@ class Sale:
         self.rounding = 0
         return reversed_payments
 
+def item_count(lines: Iterable[Line]) -> int:
+    """Units in a basket. A weighed line, or part of a piece, counts as one."""
+    return sum(1 if line.product.weighed or line.quantity % ONE else line.quantity // ONE for line in lines)
+
+
 @dataclass(frozen=True)
 class ParkedCart:
-    """An unpaid basket set aside so the cashier can serve the next shopper."""
+    """An unpaid basket set aside so the next customer can be served."""
 
     id: int
     at: str
@@ -470,12 +476,50 @@ class ParkedCart:
     lines: tuple[Line, ...]
     discount: Discount | None = None
     note: str = ""
+    checkout: str = ""  # kept, so payments reversed before it was parked still belong to its sale
+    resumed: bool = False  # it was on the sale screen, and its sale was never finished
 
     @property
     def item_count(self) -> int:
-        return len(self.lines)
+        return item_count(self.lines)
+
+    @property
+    def sale(self) -> Sale:
+        """The basket as it was priced, for its totals."""
+        return Sale(lines=[replace(line) for line in self.lines], discount=self.discount)
 
     @property
     def total(self) -> int:
-        """Gross total using each line's saved price and tax snapshot."""
-        return Sale(lines=[replace(line) for line in self.lines], discount=self.discount).total
+        return self.sale.total
+
+    @property
+    def admin_allowed(self) -> bool:
+        """Whether an admin, not a code, allowed any of its discounts."""
+        labels = [line.discount_label for line in self.lines if line.discount_kind]
+        if self.discount:
+            labels.append(self.discount.label)
+        return any(not code_in(label) for label in labels)
+
+    def checked(self, codes: Mapping[str, Discount], admin: str = "") -> tuple[ParkedCart, list[str]]:
+        """This basket without the discounts whose code has gone or changed since, and what was taken off.
+
+        `admin` is who has just allowed the rest again, when that was needed.
+        """
+        gone: list[str] = []
+        lines = []
+        for line in self.lines:
+            code = code_in(line.discount_label)
+            if line.discount_kind and code:
+                now = codes.get(code)
+                still = ("percent", now.points) if now and now.points else ("amount", now.amount if now else 0)
+                if now is None or (line.discount_kind, line.discount_value) != still:
+                    gone.append(f"{line.discount_label} on {line.product.name}")
+                    line = replace(line, discount_kind="", discount_value=0, discount_label="")
+            elif line.discount_kind and admin:
+                line = replace(line, discount_label=admin)
+            lines.append(line)
+        discount = self.discount
+        if discount and code_in(discount.label) and codes.get(code_in(discount.label)) != discount:
+            gone.append(f"{discount.label} on the sale")
+            discount = None
+        return replace(self, lines=tuple(lines), discount=discount), gone
