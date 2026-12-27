@@ -10,6 +10,19 @@ Minimal, documented starter templates for packaging Not Another POS and auto-sta
 
 `pyproject.toml` is the single source of truth for package metadata (`name = "not-another-pos"`, `version = "0.0.1"`, `GPL-3.0-or-later`, Python `>= 3.12`, and console entry point `napos = "napos.__main__:main"`). Update package versions here when cutting a release.
 
+## Preparing the Linux package runtime
+
+Prepare the offline wheelhouse on the target distribution and architecture with its system Python. Include it in the source archive for the Arch or Ubuntu build. The package build verifies the lockfile hashes and fails if a compatible wheel is absent.
+
+```bash
+mkdir -p packaging/wheelhouse
+uv export --locked --no-dev --no-emit-project -o packaging/wheelhouse/requirements.txt
+/usr/bin/python3 -m pip download --only-binary=:all: --require-hashes \
+  -r packaging/wheelhouse/requirements.txt -d packaging/wheelhouse
+```
+
+The Arch and Ubuntu templates install the four application runtime dependencies and their transitive requirements into the package. On a clean target, run `/usr/bin/napos --help` before enabling the kiosk service.
+
 ## Kiosk Boot Startup
 
 ### Linux (`systemd` user service)
