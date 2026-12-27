@@ -102,7 +102,9 @@ def test_admin_preset_tare_preloads_and_bills_net_weight(scale_screen) -> None:
     controller.quickCash(0)
     controller.acceptCash()
     assert controller.view["screen"] == "saved"
-    assert any("Net 0.5 kg (Gross 0.525 kg, Tare 0.025 kg Preset)" in line for line in controller.view["saved"]["lines"])
+    assert any(
+        "Net 0.5 kg (Gross 0.525 kg, Tare 0.025 kg Preset)" in line for line in controller.view["saved"]["lines"]
+    )
 
     # Refund screen shows net/gross/tare and bases returnable qty on net weight (0.5).
     open_admin(controller, "refund")

@@ -174,9 +174,7 @@ def test_weigh_settings_and_receipt_line_formatting(tmp_path: Path) -> None:
     store.put_weigh_settings(WeighSettings(manual_weight_admin=True, manual_tare_admin=True))
     assert store.weigh_settings() == WeighSettings(True, True)
 
-    tared = format_receipt_line(
-        ReceiptLine("Strawberries", "kg", 500, 525, 25, TARE_MANUAL, True, 600)
-    )
+    tared = format_receipt_line(ReceiptLine("Strawberries", "kg", 500, 525, 25, TARE_MANUAL, True, 600))
     assert "Net 0.5 kg" in tared
     assert "Gross 0.525 kg" in tared
     assert "Tare 0.025 kg Manual" in tared

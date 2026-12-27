@@ -393,7 +393,9 @@ def test_line_discounts_snapshot_in_sqlcipher_and_reverse_discounted_net_and_tax
     assert store.db.execute("SELECT sum(amount), sum(tax) FROM refund_line").fetchone() == (1650, 150)
 
 
-def event(store: Store, request: str, kind: str, cents: int, reason: str = "Safe drop", by: str = "") -> CashDrawerEvent:
+def event(
+    store: Store, request: str, kind: str, cents: int, reason: str = "Safe drop", by: str = ""
+) -> CashDrawerEvent:
     return store.save_drawer_event(request, kind, cents, "Alex", reason, by)[0]
 
 
@@ -644,7 +646,9 @@ def test_another_clerk_needs_the_admin_for_what_an_admin_allowed(store: Store) -
 
 def test_import_products_commits_atomically_with_opening_stock_and_codes(store: Store) -> None:
     number = store.save_sale("c1", "Alex", paid_sale())
-    before_lines = store.db.execute("SELECT name, price FROM sale_line WHERE sale_id = ? ORDER BY position", (number,)).fetchall()
+    before_lines = store.db.execute(
+        "SELECT name, price FROM sale_line WHERE sale_id = ? ORDER BY position", (number,)
+    ).fetchall()
     batch = [
         Product("muffin", "Muffin", 350, "Food", stock=15000, barcode="5001", code="M1"),
         replace(BREAD, price=700, barcode="5002", code="B1"),
@@ -657,7 +661,9 @@ def test_import_products_commits_atomically_with_opening_stock_and_codes(store: 
     assert by_key["bread"].price == 700 and by_key["bread"].barcode == "5002"
     assert by_key["soap"].stock == 4000
     # Past sale_line snapshots are never modified by catalog imports.
-    after_lines = store.db.execute("SELECT name, price FROM sale_line WHERE sale_id = ? ORDER BY position", (number,)).fetchall()
+    after_lines = store.db.execute(
+        "SELECT name, price FROM sale_line WHERE sale_id = ? ORDER BY position", (number,)
+    ).fetchall()
     assert after_lines == before_lines
 
 

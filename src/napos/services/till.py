@@ -70,6 +70,7 @@ class Till:
         self.weigh = store.weigh_settings()
         self.people = {person.name: person for person in store.people()}
         self.products = {product.key: product for product in store.products()}
+        self.catalog_version = 0
         self._stale: set[str] = set()  # products whose last read failed
         self.codes = store.discount_codes()
         self._code_tries = store.code_tries()
@@ -120,10 +121,18 @@ class Till:
                 return cart
         raise ValueError("that parked basket is no longer there")
 
-    def resume_needs_admin(self, parked_id: int, clerk: str) -> bool:
-        """What an admin allowed one clerk is allowed again before another clerk sells it."""
+    def admin_reason(self, owner: str, clerk: str, sale: Sale) -> str:
+        """What an admin allowed the owner of a basket, and must allow again before another clerk sells it."""
+        if owner == clerk:
+            return ""
+        if sale.admin_allowed:
+            return "a discount"
+        return "a custom amount" if self.custom_passcode and any(line.custom for line in sale.lines) else ""
+
+    def resume_needs_admin(self, parked_id: int, clerk: str) -> str:
+        """Why resuming this basket needs the admin passcode, or nothing when it does not."""
         cart = self.parked_cart(parked_id)
-        return cart.clerk != clerk and cart.admin_allowed
+        return self.admin_reason(cart.clerk, clerk, cart.sale)
 
     def resume(
         self,
@@ -210,6 +219,7 @@ class Till:
             try:
                 for product in self.store.products(wanted):
                     self.products[product.key] = product
+                self.catalog_version += 1
                 self._stale.clear()
             except sqlcipher.Error:
                 self._stale.update(wanted)
@@ -217,6 +227,7 @@ class Till:
             return
         try:
             self.products = {product.key: product for product in self.store.products()}
+            self.catalog_version += 1
             self._stale.clear()
         except sqlcipher.Error:
             logging.getLogger(__name__).exception("saved, but the products could not be read again")
@@ -258,6 +269,7 @@ class Till:
         with _writing():
             self.store.put_product(product)
         self.products[product.key] = product  # still right if the read below fails
+        self.catalog_version += 1
         self._reload((product.key,))
 
     def import_products(
@@ -269,6 +281,7 @@ class Till:
             result = self.store.import_products(batch, counts, add_only=add_only)
         for product in batch:
             self.products[product.key] = product  # still right if the read below fails
+        self.catalog_version += 1
         self._reload()
         return result
 

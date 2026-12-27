@@ -34,9 +34,10 @@ Item {
         Row {
             spacing: 8
             Repeater {
-                model: app.categories
+                model: s.categories
                 Btn { width: 113; height: 56; size: 17; text: modelData; selected: s.category === modelData; onTapped: app.category(modelData) }
             }
+            Btn { visible: s.moreCategories !== ""; width: 113; height: 56; size: 17; text: s.moreCategories; onTapped: app.turnCategories(1) }
         }
         Item {
             width: 600
@@ -393,7 +394,8 @@ Item {
         Rectangle {
             anchors.centerIn: parent
             width: 720
-            height: 164 + noticeLines.height
+            // One height for every page, so that Next stays where it is.
+            height: 164 + (p.notice.pages > 1 ? 376 : noticeLines.height)
             radius: 12
             color: "white"
             Label { x: 24; y: 16; width: 672; font.pixelSize: 24; font.bold: true; text: p.notice.title || "" }
@@ -406,6 +408,16 @@ Item {
                     model: p.notice.lines || []
                     Label { width: 672; wrapMode: Text.WordWrap; maximumLineCount: 2; text: modelData }
                 }
+            }
+            Row {
+                x: 24
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 104
+                spacing: 8
+                visible: p.notice.pages > 1
+                Btn { width: 216; text: "Previous"; enabled: p.notice.page > 0; onTapped: app.turnNotice(-1) }
+                Label { width: 224; height: 56; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: "Page " + (p.notice.page + 1) + " of " + p.notice.pages }
+                Btn { width: 216; text: "Next"; enabled: p.notice.page + 1 < p.notice.pages; onTapped: app.turnNotice(1) }
             }
             Btn { x: 24; anchors.bottom: parent.bottom; anchors.bottomMargin: 16; width: 328; height: 72; text: "Hold it again"; onTapped: app.answerNotice(false) }
             Btn { x: 368; anchors.bottom: parent.bottom; anchors.bottomMargin: 16; width: 328; height: 72; primary: true; text: p.notice.action || ""; onTapped: app.answerNotice(true) }
