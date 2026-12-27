@@ -171,11 +171,22 @@ class Store:
             if opening:
                 self._movement(product.key, "corrected", opening, None, "opening count")
 
-    def products(self) -> list[Product]:
+    def products(self, keys: Iterable[str] | None = None) -> list[Product]:
+        params: tuple[str, ...] = ()
+        where = ""
+        if keys is not None:
+            wanted = tuple(dict.fromkeys(keys))
+            if not wanted:
+                return []
+            where = f" WHERE p.key IN ({', '.join('?' for _ in wanted)})"
+            params = wanted
         rows = self.db.execute(
             "SELECT p.key, p.name, p.price, p.category, p.weighed, p.unit, p.counted, p.voucher_ok, p.tax, p.hidden,"
-            " (SELECT coalesce(sum(quantity), 0) FROM stock_movement m WHERE m.product_key = p.key)"
-            " FROM product p ORDER BY p.rowid"
+            " CASE WHEN p.counted"
+            " THEN (SELECT coalesce(sum(quantity), 0) FROM stock_movement m WHERE m.product_key = p.key)"
+            " ELSE NULL END"
+            f" FROM product p{where} ORDER BY p.rowid",
+            params,
         ).fetchall()
         return [
             Product(

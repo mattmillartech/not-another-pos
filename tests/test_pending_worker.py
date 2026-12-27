@@ -404,10 +404,10 @@ def test_reload_failure_shows_saved_screen_with_stale_stock_warning_and_refresh(
         till = open_trial_till(tmp_path)
         real_products = till.store.products
 
-        def flaky_products():
+        def flaky_products(keys=None):
             if fail_reload["active"]:
                 raise sqlcipher.OperationalError("database busy during reload")
-            return real_products()
+            return real_products(keys)
 
         till.store.products = flaky_products  # type: ignore[method-assign]
         return till

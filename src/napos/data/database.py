@@ -138,7 +138,12 @@ MIGRATIONS = (
     """,
     # 4: products taken off the sale screen
     "ALTER TABLE product ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;",
-    # 5: durable pending checkouts (frozen basket, partial tenders and pending card attempts)
+    # 5: cover stock sums in the movement index
+    """
+    DROP INDEX IF EXISTS stock_by_product;
+    CREATE INDEX stock_by_product ON stock_movement(product_key, quantity);
+    """,
+    # 6: durable pending checkouts (frozen basket, partial tenders and pending card attempts)
     """
     CREATE TABLE pending_checkout (
         checkout TEXT PRIMARY KEY,
