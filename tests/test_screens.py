@@ -2116,7 +2116,9 @@ def test_the_fullest_parked_list_and_notice_fit(screen) -> None:
 
     fits()
     controller.resumeParked(till.parked[0].id)
-    assert len(controller.view["notice"]["lines"]) == 6 and controller.view["notice"]["lines"][-1].startswith("and ")
+    assert len(controller.view["notice"]["lines"]) == 6 and controller.view["notice"]["pages"] == 2
+    fits()
+    controller.turnNotice(1)
     fits()
 
 
