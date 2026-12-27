@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from sqlcipher3 import dbapi2 as sqlcipher
 from trial import open_past_setup
+from ui_helpers import admin, enter, sell, type_keys
 
 from napos import __main__ as start
 from napos import demo
@@ -20,27 +21,6 @@ from napos.domain.sale import Sale
 from napos.services.access import hash_passcode
 from napos.services.till import open_trial
 from napos.ui.controller import Controller
-
-
-def enter(controller: Controller, code: str = "1234") -> None:
-    for digit in code:
-        controller.lockKey(digit)
-    controller.lockOk()
-
-
-def admin(controller: Controller, screen: str = "admin") -> None:
-    """Open an admin screen, giving the passcode (or choosing it) when asked."""
-    controller.go(screen)
-    while controller.view["lock"]:
-        enter(controller)
-
-
-def sell(controller: Controller, *keys: str) -> None:
-    for key in keys:
-        controller.tap(key)
-    controller.go("pay")
-    controller.quickCash(0)
-    controller.acceptCash()
 
 
 def test_sales_stock_prices_and_tax_survive_a_restart(tmp_path: Path) -> None:
@@ -54,8 +34,7 @@ def test_sales_stock_prices_and_tax_survive_a_restart(tmp_path: Path) -> None:
     admin(controller)
     controller.pick("coffee")
     controller.editPrice()
-    for pressed in "3.10":
-        controller.key(pressed)
+    type_keys(controller, "3.10")
     controller.savePrice()
     admin(controller, "settings")
     controller.toggleTax()
@@ -496,8 +475,7 @@ def test_the_drawers_cash_is_right_after_a_restart(tmp_path: Path) -> None:
     sell(controller, "bread")  # $6.50 in cash
     controller.newSale()
     controller.openDrawer("float_top_up")
-    for pressed in "100":
-        controller.key(pressed)
+    type_keys(controller, "100")
     controller.drawerReason("Add change")
     controller.drawerConfirm()
     while controller.view["lock"]:  # chosen, typed again, and that same typing allows the top-up
@@ -510,8 +488,7 @@ def test_the_drawers_cash_is_right_after_a_restart(tmp_path: Path) -> None:
     controller.start("Alex")
     assert controller._day().expected == 10650
     controller.openDrawer("cash_drop")
-    for pressed in "106.51":
-        controller.key(pressed)
+    type_keys(controller, "106.51")
     controller.drawerReason("Safe drop")
     controller.drawerConfirm()
     asking = controller.view["drawer"]["asking"]
@@ -529,8 +506,7 @@ def test_parked_carts_survive_a_restart_as_they_were(tmp_path: Path) -> None:
     # Basket 1: piece item + weighed typed item + note
     controller.tap("bread")
     controller.tap("cheese")
-    for ch in "0.35":
-        controller.key(ch)
+    type_keys(controller, "0.35")
     controller.acceptEntry()
     controller.holdCart()
     controller.editParkedNote(1)
@@ -549,8 +525,7 @@ def test_parked_carts_survive_a_restart_as_they_were(tmp_path: Path) -> None:
     admin(controller)
     controller.pick("coffee")
     controller.editPrice()
-    for ch in "4.00":
-        controller.key(ch)
+    type_keys(controller, "4.00")
     controller.savePrice()
     controller.toggleHidden()
     till.close()
