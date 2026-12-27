@@ -54,7 +54,7 @@ Item {
             Label { y: 360; font.pixelSize: 36; text: p.received }
             Label { x: 240; y: 336; text: p.part ? "Part payment" : "Change" }
             Label { x: 240; y: 360; font.pixelSize: 36; font.bold: true; text: p.part ? p.received : p.change }
-            Btn { y: 440; width: 224; height: 72; size: 22; text: "Other methods"; enabled: !v.saving; onTapped: app.payMode("others") }
+            Btn { y: 440; width: 224; height: 72; size: 20; text: "Other payment methods"; enabled: !v.saving; onTapped: app.payMode("others") }
             Btn { x: 240; y: 440; width: 328; height: 72; primary: true; size: 24; text: p.nothingDue ? "Finish: nothing to pay" : "Accept cash"; enabled: p.canAccept && !v.saving; onTapped: app.acceptCash() }
         }
 

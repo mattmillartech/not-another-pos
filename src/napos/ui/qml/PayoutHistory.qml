@@ -61,10 +61,10 @@ Item {
                 model: screen.p.totals || []
                 Item {
                     width: 392; height: 42
-                    Label { width: 164; text: modelData.payee }
-                    Label { y: 22; width: 164; font.pixelSize: 14; color: "#4a545e"; text: modelData.kind }
-                    Label { x: 160; width: 112; horizontalAlignment: Text.AlignRight; text: modelData.cash }
-                    Label { x: 280; width: 112; horizontalAlignment: Text.AlignRight; text: modelData.other }
+                    Label { width: 392; text: modelData.payee }
+                    Label { y: 22; width: 156; height: 20; verticalAlignment: Text.AlignVCenter; font.pixelSize: 14; color: "#4a545e"; text: modelData.kind }
+                    Label { x: 160; y: 21; width: 112; horizontalAlignment: Text.AlignRight; font.pixelSize: 17; text: modelData.cash }
+                    Label { x: 280; y: 21; width: 112; horizontalAlignment: Text.AlignRight; font.pixelSize: 17; text: modelData.other }
                 }
             }
         }

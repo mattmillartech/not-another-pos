@@ -123,6 +123,7 @@ class Naming:
     shift: bool = False
     message: str = ""
     title: str = ""
+    hint: str = ""  # an example, or what else helps, under what is typed
     done: Callable[[str], str] | None = None  # takes the text on OK, and says what is wrong with it, if anything
 
 
@@ -1061,7 +1062,9 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             # A capital starts each name; Shift gives one anywhere else.
             "upper": naming.shift or (not naming.text and naming.purpose not in ("search", "barcode", "unit")),
             "shift": naming.shift,
-            "hint": "Scan it, or type it here." if naming.purpose == "barcode" and self.scanner is not None else "",
+            "hint": "Scan it, or type it here."
+            if naming.purpose == "barcode" and self.scanner is not None
+            else naming.hint,
             "message": naming.message,
             "admin": naming.purpose not in ("custom", "note", "search", "invoice")
             and (naming.purpose != "drawer_reason" or self._elevated),

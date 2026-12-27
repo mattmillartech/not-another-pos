@@ -523,7 +523,8 @@ def payout_table(group: str, payouts: Sequence[Payout], at: Callable[[str], date
     )  # fmt: skip
     entries = tuple(
         (p.payee, p.id, at(p.at), p.paid if p.source == FROM_DRAWER else None,
-         None if p.source == FROM_DRAWER else p.paid, p.kind, p.rate, p.unit, p.quantity, p.amount, p.note, p.clerk,
+         None if p.source == FROM_DRAWER else p.paid, p.kind, p.rate, p.unit,
+         -p.quantity if p.reverses and p.quantity else p.quantity, p.amount, p.note, p.clerk,
          p.authorised_by, p.reverses)
         for p in payouts
     )  # fmt: skip

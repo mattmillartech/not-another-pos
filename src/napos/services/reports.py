@@ -40,6 +40,7 @@ from .day_close import DEMO_PAYOUTS, DEMO_SALES
 from .till import Till, writing
 
 ROWS = 9  # report rows on one page
+LINES = 8  # amounts under the total at once
 LAYOUTS = 5  # saved layouts on one page
 EARLIEST = date(2000, 1, 1)
 
@@ -72,6 +73,7 @@ class ReportDesk:
         self.picked = 0  # the saved layout this started from
         self.removing = False
         self.page = 0
+        self.line_page = 0
         self.layout_page = 0
         self.table: Table | None = None  # the report on screen, once it is made
         self.label = ""
@@ -223,7 +225,7 @@ class ReportDesk:
             table = voucher_table(self.book.vouchers(reach), self.method_name)
         else:
             table = payout_table(self.group, self.book.payouts(reach), local)
-        self.table, self.page, self.removing = table, 0, False
+        self.table, self.page, self.line_page, self.removing = table, 0, 0, False
         self.file_name = f"{re.sub(r'[^a-z]+', '-', table.title.lower())}-{when}.csv"
 
     def change(self) -> None:
@@ -235,6 +237,11 @@ class ReportDesk:
             self.layout_page = max(0, min(self.layout_page + by, _pages(len(self._mine()), LAYOUTS) - 1))
         else:
             self.page = max(0, min(self.page + by, _pages(len(self.table.rows), ROWS) - 1))
+
+    def more_lines(self) -> None:
+        """The next amounts under the total, and after the last of them the first again."""
+        if self.table is not None:
+            self.line_page = (self.line_page + 1) % _pages(len(self.table.lines), LINES)
 
     def export(self) -> tuple[str, str]:
         """The name and the contents of the file for the report on screen."""
@@ -316,7 +323,12 @@ class ReportDesk:
             "total": row(table.total, True),
             "page": self.page,
             "pages": _pages(len(table.rows), ROWS),
-            "lines": [{"label": label, "amount": money(cents)} for label, cents in table.lines],
+            "lines": [
+                {"label": label, "amount": money(cents)}
+                for label, cents in table.lines[self.line_page * LINES : (self.line_page + 1) * LINES]
+            ],
+            "linePage": self.line_page,
+            "linePages": _pages(len(table.lines), LINES),
             "notes": " ".join(note for note in (*table.notes, self._demo_note()) if note),
             "problem": table.problem,
         }

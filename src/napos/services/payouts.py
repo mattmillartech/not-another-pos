@@ -355,7 +355,7 @@ class PayoutDesk:
         except ValueError:
             number = 0
         if not number:
-            return None, f"Type how many: {rate.unit}." if rate else "Type an amount above zero."
+            return None, f"Type the number of units ({rate.unit})." if rate else "Type an amount above zero."
         order = Order(
             self.payee,
             line_total(rate.cents, number) if rate else number,
@@ -479,6 +479,7 @@ class PayoutDesk:
             elif self.tab == "kinds":
                 self.edited = self.service.put_kind(PayeeKind(0, name))
                 self.kind = self.kind or self.edited
+                self._turn_to_edited()
             else:
                 kind = self.kind
                 if self.tab == "payees" and self.edited:
@@ -486,16 +487,26 @@ class PayoutDesk:
                 number = self.service.put_payee(Payee(0, kind, name))
                 if self.tab == "pay":
                     self.choose_payee(number)
+                    self.pages["payees"] = [p.id for p in self._payees()].index(number) // PAYEES
                 else:
                     self.edited = number
+                    self._turn_to_edited()
         except ValueError as error:
             return str(error)
         return ""
+
+    def _turn_to_edited(self) -> None:
+        """Show the page of the list that has what was just added or renamed."""
+        lists: dict[str, list[int]] = {
+            "payees": list(self.service.payees), "kinds": list(self.service.kinds), "rates": list(self.service.rates)
+        }  # fmt: skip
+        self.pages[self.tab] = lists[self.tab].index(self.edited) // SETUP_ROWS
 
     def rename(self, name: str) -> str:
         try:
             if self.tab == "payees":
                 self.service.put_payee(replace(self.service.payees[self.edited], name=name))
+                self._turn_to_edited()  # they are listed by name
             elif self.tab == "kinds":
                 self.service.put_kind(replace(self.service.kinds[self.edited], name=name))
             elif self.tab == "rates":
@@ -568,6 +579,7 @@ class PayoutDesk:
         try:
             if self.new_unit:
                 self.edited = self.service.put_rate(Rate(0, self.new_unit, cents))
+                self._turn_to_edited()
             else:
                 self.service.put_rate(replace(self.service.rates[self.edited], cents=cents))
         except ValueError as error:
@@ -651,7 +663,7 @@ class PayoutDesk:
             "byHand": self.by_hand,
             "chosen": rate is not None or self.by_hand,
             "shown": f"{text} \u00d7 {money(rate.cents)}" if rate else f"${text}",
-            "asks": f"How many: {rate.unit}" if rate else "Amount" if self.by_hand else "",
+            "asks": f"Number of units ({rate.unit})" if rate else "Amount" if self.by_hand else "",
             "sum": _worked_out(order.rate, order.unit, order.quantity) if order else "",
             "paid": money(paid),
             "paidCents": paid,
