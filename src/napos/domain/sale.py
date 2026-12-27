@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 
@@ -48,8 +49,9 @@ class Product:
 
     @property
     def display_name(self) -> str:
-        """Product name with its size label when set and not already part of the name."""
-        if self.size_label and self.size_label.casefold() not in self.name.casefold():
+        """Product name with its size label when set and not already part of the name, as words of its own."""
+        size = re.escape(self.size_label.casefold())
+        if self.size_label and not re.search(rf"(?<![^\s(\[]){size}(?![^\s)\],])", self.name.casefold()):
             return f"{self.name} ({self.size_label})"
         return self.name
 

@@ -10,9 +10,9 @@ Item {
         admin: true
         adminNav: true
         actions: [
-            Btn { width: 80; height: 48; text: "Staff"; onTapped: componentRoot.app.go("staff") },
-            Btn { width: 148; height: 48; size: 16; text: "Shop & receipts"; onTapped: componentRoot.app.go("shop") },
-            Btn { width: 184; height: 48; size: 15; text: "Other payment methods"; onTapped: componentRoot.app.go("methods") }
+            Btn { width: 64; height: 48; text: "Staff"; onTapped: componentRoot.app.go("staff") },
+            Btn { width: 100; height: 48; size: 16; text: "Shop & receipts"; onTapped: componentRoot.app.go("shop") },
+            Btn { width: 124; height: 48; size: 15; text: "Other payment methods"; onTapped: componentRoot.app.go("methods") }
         ]
     }
     Column {

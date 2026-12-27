@@ -443,7 +443,13 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             message = f"{message} {STAFF_DISCOUNTS_CLEARED}".strip()
         if self._screen not in ("devices", "shop") or not self._elevated:
             self._test_print = None
+        if self.till.switched_off:
+            names, self.till.switched_off = ", ".join(self.till.switched_off), []
+            self._sync_methods()
+            message = f"{message} {names} is now switched off: no product is marked for it.".strip()
         self._message = message
+        if self._admin not in self.products:  # a till that started with no products has some after an import
+            self._admin = next(iter(self.products), "")
         if message:
             self._admin_notice = ""
         if QCoreApplication.instance() is not None:
@@ -2640,6 +2646,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         typed = self._typed_cents()
         if not self._custom or not self._can_edit() or not typed or typed > MAX_CUSTOM:
             return
+        self._confirm_clear = False
         self.sale.add_custom(typed, self._custom_label, self._custom_tax)
         self._custom, self._entry, self._custom_label, self._custom_tax = False, "", "", ""
         self._undo = None
@@ -2858,6 +2865,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     @Slot()
     def acceptEntry(self) -> None:
+        self._confirm_clear = False
         product = self._weighing_product()
         if product is None or not self._can_edit():
             return
@@ -4092,13 +4100,13 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     @Slot()
     def editBarcode(self) -> None:
-        if self._elevated and self._screen == "admin":
+        if self._elevated and self._screen == "admin" and self._admin in self.products:
             self._naming = Naming("barcode", self.products[self._admin].barcode)
             self._emit()
 
     @Slot()
     def editGroup(self) -> None:
-        if self._elevated and self._screen == "admin":
+        if self._elevated and self._screen == "admin" and self._admin in self.products:
             p = self.products[self._admin]
             self._naming = Naming(
                 "group",
@@ -4110,7 +4118,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     @Slot()
     def editSize(self) -> None:
-        if self._elevated and self._screen == "admin":
+        if self._elevated and self._screen == "admin" and self._admin in self.products:
             p = self.products[self._admin]
             self._naming = Naming(
                 "size",
@@ -4122,7 +4130,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     @Slot()
     def editTare(self) -> None:
-        if self._elevated and self.products[self._admin].weighed:
+        if self._elevated and self._admin in self.products and self.products[self._admin].weighed:
             self._editing_tare, self._pricing, self._receiving, self._correcting = True, False, False, False
             self._entry, self._new_name, self._new_barcode, self._correction_reason = "", "", "", ""
             self._emit()
@@ -4168,7 +4176,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     @Slot()
     def cycleTax(self) -> None:
         """Default, then no tax, then each rate in turn."""
-        if not self._elevated:
+        if not self._elevated or self._admin not in self.products:
             return
         p = self.products[self._admin]
         choices = ["", NO_TAX, *(r.key for r in self.tax.rates)]
@@ -4189,7 +4197,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     @Slot()
     def renameProduct(self) -> None:
-        if self._elevated and self._screen == "admin":
+        if self._elevated and self._screen == "admin" and self._admin in self.products:
             self._naming = Naming("rename", self.products[self._admin].name)
             self._emit()
 
@@ -4283,6 +4291,10 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
                 naming.message = "Type a category name."
                 self._emit()
                 return
+            if name.casefold() == FAVOURITES.casefold():
+                naming.message = f"{FAVOURITES} is the till's own tab. Choose another name."
+                self._emit()
+                return
             found = (p.category for p in self.products.values() if p.category)
             known = list(dict.fromkeys([*self._known_categories, *found]))
             category = next((c for c in known if c.casefold() == name.casefold()), name)
@@ -4357,7 +4369,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     @Slot()
     def newCategory(self) -> None:
-        if self._elevated and self._screen == "admin":
+        if self._elevated and self._screen == "admin" and self._admin in self.products:
             self._naming = Naming(
                 "category",
                 title=f"New category for {self.products[self._admin].name}",

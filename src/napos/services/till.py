@@ -129,6 +129,7 @@ class Till:
         self.people = {person.name: person for person in store.people()}
         self.products = {product.key: product for product in store.products()}
         self._stale: set[str] = set()  # products whose last read failed
+        self.switched_off: list[str] = []  # methods just switched off, for the screen to say so
         self.codes = store.discount_codes()
         self._code_tries = store.code_tries()
         self.custom_passcode = store.custom_amount_passcode()
@@ -405,11 +406,27 @@ class Till:
                 problem = "\n".join(filter(None, (drawer_problem, problem)))
         return attempt, problem
 
+    def _marked_methods(self) -> set[str]:
+        return {key for product in self.products.values() for key in product.eligible}
+
+    def _switch_off_unmarked(self, before: set[str]) -> None:
+        """A method for marked products that has just lost its last one can pay for nothing."""
+        for key in before - self._marked_methods():
+            method = self.others.get(key)
+            if method is not None and method.restricted and method.active:
+                try:
+                    self.put_method(replace(method, active=False))
+                except SaveFailed:  # the products are saved, and saying otherwise would be wrong
+                    continue
+                self.switched_off.append(method.name)
+
     def put_product(self, product: Product) -> None:
+        before = self._marked_methods()
         with writing():
             self.store.put_product(product)
         self.products[product.key] = product  # still right if the read below fails
         self._reload((product.key,))
+        self._switch_off_unmarked(before)
 
     def set_eligible(self, keys: Iterable[str], method: str, marked: bool) -> None:
         """Mark or unmark these products for a restricted payment method, all or none."""
@@ -423,22 +440,26 @@ class Till:
                 changed.append(replace(product, eligible=eligible))
         if not changed:
             return
+        before = self._marked_methods()
         with writing():
             self.store.import_products(changed)
         for product in changed:
             self.products[product.key] = product  # still right if the read below fails
         self._reload(tuple(product.key for product in changed))
+        self._switch_off_unmarked(before)
 
     def import_products(
         self, products: Iterable[Product], counts: Mapping[str, int] | None = None, *, add_only: bool = False
     ) -> tuple[int, int]:
         """Add or change products, all or none. `counts` corrects the stock of products already counted."""
         batch = list(products)
+        before = self._marked_methods()
         with writing():
             result = self.store.import_products(batch, counts, add_only=add_only)
         for product in batch:
             self.products[product.key] = product  # still right if the read below fails
         self._reload()
+        self._switch_off_unmarked(before)
         return result
 
     def receive_stock(self, key: str, quantity: int, note: str = "") -> None:
