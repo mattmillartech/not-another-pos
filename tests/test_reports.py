@@ -816,12 +816,13 @@ def test_vouchers_scopes_restricted_and_mixed_offset_refunds(till: Till) -> None
     ]
 
 
-def test_migration_19_upgrades_existing_database_and_passes_backup(
+def test_epoch_indexes_upgrade_existing_database_and_pass_backup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     key = create_key(tmp_path / "till.key")
     with monkeypatch.context() as old:
-        old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:18])
+        before_epoch_indexes = 21  # Catalogue pictures and invoice-payment indexes already exist.
+        old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:before_epoch_indexes])
         db = database.connect(tmp_path / "till.db", key)
         db.execute(
             "INSERT INTO product (key, name, price, category, counted) VALUES ('bread', 'Bread', 650, 'Food', 1)"
