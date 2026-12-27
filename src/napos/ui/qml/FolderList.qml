@@ -34,7 +34,7 @@ Item {
         font.pixelSize: 16
         color: "#374151"
         elide: Text.ElideLeft
-        text: "Folder: " + (list.f.folder || "")
+        text: "Folder: " + (list.f.folderLabel || list.f.folder || "")
     }
     Column {
         y: 96
