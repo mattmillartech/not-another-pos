@@ -178,6 +178,89 @@ def test_each_admin_section_leads_back_to_admin_without_locking(shop: Shop, scre
     assert shop.app.view["screen"] == "admin" and not shop.app.view["lock"]
 
 
+def test_refund_header_geometry_in_list_and_detail_modes(shop: Shop) -> None:
+    app = shop.app
+    app.tap("coffee")
+    app.go("pay")
+    app.quickCash(0)
+    app.acceptCash()
+    receipt = app.view["saved"]["receipt"]
+    app.newSale()
+    shop.admin("refund")
+
+    def header_items() -> tuple[QQuickItem, dict[str, QRectF]]:
+        QTest.qWait(50)
+        headers: list[QQuickItem] = []
+        buttons: dict[str, QRectF] = {}
+
+        def walk(item: QQuickItem) -> None:
+            if not item.isVisible():
+                return
+            name = item.metaObject().className()
+            if name.startswith("Header_"):
+                headers.append(item)
+            elif name.startswith("Btn_"):
+                rect = item.mapRectToScene(QRectF(0, 0, item.width(), item.height()))
+                if rect.bottom() <= 56:
+                    buttons[item.property("text")] = rect
+            for child in item.childItems():
+                walk(child)
+
+        walk(shop.view.rootObject())
+        assert len(headers) == 1
+        return headers[0], buttons
+
+    def check_header_fit() -> None:
+        for saves in (False, True):
+            app.till.saves = saves
+            app.changed.emit()
+            header = [words for words in shop.words() if words.at.bottom() <= 56]
+            assert any(words.text.startswith("TRIAL" if saves else "DEMO") for words in header)
+            for number, one in enumerate(header):
+                assert not one.cut and one.size >= 15, one
+                assert not any(one.at.intersects(other.at) for other in header[number + 1 :]), one
+
+    # List mode: Admin sits at x=600 leaving a 144px gap before Back to sales.
+    header, buttons = header_items()
+    assert app.view["refund"]["mode"] == "list"
+    assert header.property("bannerRight") == 592
+    assert set(buttons) == {"Admin", "Back to sales"}
+    assert buttons["Admin"] == QRectF(600, 4, 88, 48)
+    assert buttons["Back to sales"] == QRectF(848, 4, 168, 48)
+    check_header_fit()
+
+    # Sale detail mode: Admin hides and Sales list occupies x=696..840.
+    app.refundOpen(receipt)
+    header, buttons = header_items()
+    assert app.view["refund"]["mode"] == "sale"
+    assert header.property("bannerRight") == 688
+    assert set(buttons) == {"Sales list", "Back to sales"}
+    assert buttons["Sales list"] == QRectF(696, 4, 144, 48)
+    assert buttons["Back to sales"] == QRectF(848, 4, 168, 48)
+    check_header_fit()
+
+    # Review detail mode: Change occupies the same x=696..840 slot.
+    app.refundAll(True)
+    app.refundReason("Changed their mind")
+    app.refundReview()
+    header, buttons = header_items()
+    assert app.view["refund"]["mode"] == "review"
+    assert header.property("bannerRight") == 688
+    assert set(buttons) == {"Change", "Back to sales"}
+    assert buttons["Change"] == QRectF(696, 4, 144, 48)
+    assert buttons["Back to sales"] == QRectF(848, 4, 168, 48)
+    check_header_fit()
+
+    # Returning to list mode restores Admin at x=600, away from the Sales list tap zone.
+    shop.tap("Change")
+    assert app.view["refund"]["mode"] == "sale"
+    shop.tap("Sales list")
+    header, buttons = header_items()
+    assert app.view["refund"]["mode"] == "list"
+    assert header.property("bannerRight") == 592
+    assert buttons["Admin"] == QRectF(600, 4, 88, 48)
+
+
 def test_a_report_with_every_way_of_paying_can_be_read(shop: Shop) -> None:
     ways = pay_every_way(shop)
     shop.admin("reports")
