@@ -95,8 +95,7 @@ def test_admin_preset_tare_preloads_and_bills_net_weight(scale_screen) -> None:
     row = controller.view["cart"][0]
     assert row["quantity"] == "0.5 kg"
     assert row["total"] == "$9.50"
-    assert "Gross 0.525" in row["detail"]
-    assert "Tare 0.025 (Preset)" in row["detail"]
+    assert row["weights"] == "Gross 0.525 \u2212 Tare 0.025 (Preset)"
 
     # Complete sale and verify receipt lines & refund display.
     controller.go("pay")
@@ -168,6 +167,7 @@ def test_live_scale_tare_capture_and_blocking_conditions(scale_screen) -> None:
 
     # Fresh reading succeeds and clears live tare override for next weighing.
     scale.set_reading(650, unit="kg", stable=True)
+    controller.refreshScale()
     controller.acceptEntry()
     assert controller.view["count"] == 1
     assert controller.sale.lines[0].quantity == 500
@@ -209,11 +209,12 @@ def test_clear_tare_type_tare_and_mode_switch_clearing(scale_screen) -> None:
     assert controller.view["weigh"]["tareText"] == "0.045 kg"
     assert controller.view["weigh"]["tareSource"] == "Manual"
 
-    # Switching weighing mode clears live/manual tare override.
+    # Switching weighing mode goes back to the product's own tare.
     controller.useManualWeight()
     assert controller.view["weigh"]["mode"] == "manual"
-    assert controller.view["weigh"]["tareText"] == "0 kg"
-    assert controller.view["weigh"]["tareSource"] == "None"
+    assert controller.view["weigh"]["tareText"] == "0.025 kg"
+    assert controller.view["weigh"]["tareSource"] == "Preset"
+    assert controller.view["weigh"]["help"].startswith("Type gross weight, container included")
 
     # Manual tare + manual weight works cleanly.
     controller.startTypeTare()
@@ -259,3 +260,125 @@ def test_admin_passcode_settings_for_manual_weight_and_manual_tare(scale_screen)
     assert controller.view["weigh"]["mode"] == "manual"
     # Mode switch cleared the manual tare override.
     assert controller.view["weigh"]["tareSource"] == "None"
+
+
+def preset(controller: Controller, key: str, tare: str) -> None:
+    open_admin(controller, "admin")
+    controller.pick(key)
+    controller.editTare()
+    type_digits(controller, tare)
+    controller.saveTare()
+    controller.go("sell")
+
+
+def texts(item) -> list:
+    """Every visible text item under this one."""
+    if not item.isVisible():
+        return []
+    found = [item] if item.property("truncated") is not None else []
+    for child in item.childItems():
+        found += texts(child)
+    return found
+
+
+def test_the_screen_follows_the_scale_and_only_the_shown_weight_is_added(scale_screen) -> None:
+    controller, scale, _, view = scale_screen
+    controller.start("Alex")
+    controller.tap("nuts")
+    redraws: list[int] = []
+    controller.changed.connect(lambda: redraws.append(1))
+    scale.set_reading(400)
+    QTest.qWait(400)
+    assert controller.weighing["netText"] == "0.4 kg" and controller.weighing["valid"]
+    assert any(t.property("text") == "0.4 kg" for t in texts(view.rootObject()))
+    assert not redraws  # the cart is left alone, so a tap on it is not lost
+    scale.set_reading(900)  # heavier in the moment before the tap
+    controller.acceptEntry()
+    assert controller.view["count"] == 0 and "weight changed" in controller.view["message"].lower()
+    assert controller.view["weigh"]["netText"] == "0.9 kg"
+    controller.acceptEntry()
+    assert controller.sale.lines[0].quantity == 900
+    QTest.qWait(300)
+    assert not controller._poll.isActive()
+
+
+def test_changing_mode_restores_the_line_tare_when_weighing_again(scale_screen) -> None:
+    controller, scale, _, _ = scale_screen
+    controller.start("Alex")
+    controller.tap("nuts")
+    scale.set_reading(150)
+    controller.captureTare()
+    scale.set_reading(650)
+    controller.refreshScale()
+    controller.acceptEntry()
+    controller.typeQuantity(0)
+    controller.clearTare()
+    controller.useManualWeight()
+    assert controller.view["weigh"]["tareText"] == "0.15 kg"
+    type_digits(controller, "0.75")
+    controller.acceptEntry()
+    line = controller.sale.lines[0]
+    assert (line.quantity, line.gross_weight, line.tare_weight, line.typed_weight) == (600, 750, 150, True)
+
+
+def test_a_heavier_weight_at_an_admin_price_needs_the_admin(scale_screen) -> None:
+    controller, scale, _, _ = scale_screen
+    controller.start("Alex")
+    preset(controller, "cheese", "0.025")
+    controller.tap("cheese")
+    scale.set_reading(525)
+    controller.refreshScale()
+    controller.acceptEntry()
+    controller.typeQuantity(0)
+    controller.openLineDiscount()
+    controller.adminDiscount()
+    enter_passcode(controller)
+    controller.discountKind("override")
+    type_digits(controller, "10")
+    controller.applyDiscount()
+    assert controller.view["total"] == "$5.00"
+    controller.typeQuantity(0)
+    controller.clearTare()  # the same reading with no tare is a higher net weight
+    assert controller.view["weigh"]["total"] == "$5.25"
+    controller.acceptEntry()
+    assert controller.view["lock"] and controller.view["total"] == "$5.00"
+    enter_passcode(controller)
+    assert controller.view["total"] == "$5.25" and controller.sale.lines[0].tare_weight == 0
+
+
+def test_cart_saved_and_refund_screens_show_everything(scale_screen) -> None:
+    controller, _, _, view = scale_screen
+    controller.start("Alex")
+    preset(controller, "cheese", "0.025")
+    controller.tap("cheese")
+    controller.useManualWeight()
+    type_digits(controller, "10.525")
+    controller.acceptEntry()
+    controller.typeQuantity(0)
+    controller.openLineDiscount()
+    controller.adminDiscount()
+    enter_passcode(controller)
+    controller.discountKind("override")
+    type_digits(controller, "12.5")
+    controller.applyDiscount()
+    QTest.qWait(40)
+    shown = texts(view.rootObject())
+    for wanted in ("Typed", "Tare 0.025 (Preset)"):
+        found = [t for t in shown if wanted in t.property("text")]
+        assert found and not any(t.property("truncated") for t in found)
+    for key in ("bread", "coffee", "soap", "tea", "juice", "bag", "card"):
+        controller.tap(key)
+    controller.go("pay")
+    controller.quickCash(0)
+    controller.acceptCash()
+    assert len(controller.view["saved"]["lines"]) == 6 and controller.view["saved"]["more"] == "and 2 more lines"
+    controller.newSale()
+    open_admin(controller, "refund")
+    controller.refundOpen(1)
+    controller.refundType(0)
+    assert controller.view["refund"]["typing"]["ask"] == (
+        "What weight came back, without the container? Up to 10.5 kg net."
+    )
+    type_digits(controller, "10.525")
+    controller.refundTyped()
+    assert controller.view["message"] == "Only 10.5 kg net can come back."

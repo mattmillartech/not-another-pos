@@ -1,4 +1,4 @@
-"""Plain-text receipt lines and weighed sales report rows."""
+"""Plain-text receipt lines."""
 
 from __future__ import annotations
 
@@ -11,31 +11,13 @@ from .scale import tare_source_label
 @dataclass(frozen=True)
 class ReceiptLine:
     name: str
-    unit: str
+    unit: str  # the unit of weight, empty for a line not sold by weight
     quantity: int  # billed quantity (net weight for weighed lines)
     gross_weight: int
     tare_weight: int
     tare_source: str
     typed_weight: bool
     total_cents: int
-
-
-@dataclass(frozen=True)
-class WeighedReportRow:
-    sale_id: int
-    at: str
-    clerk: str
-    product_key: str
-    name: str
-    unit: str
-    gross_weight: int
-    tare_weight: int
-    net_weight: int
-    tare_source: str
-    typed_weight: bool
-    line_total: int
-    discount: int
-    tax: int
 
 
 def format_weight_breakdown(
@@ -45,7 +27,7 @@ def format_weight_breakdown(
     tare_source: str,
     unit: str,
 ) -> str:
-    """Format gross, tare (with source), and net weight for receipts, cart and reports."""
+    """Format gross, tare (with source), and net weight for receipts and refunds."""
     suffix = f" {unit}" if unit else ""
     if tare_weight <= 0:
         return f"{quantity_text(net_weight)}{suffix}"

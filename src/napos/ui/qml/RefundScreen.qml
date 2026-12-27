@@ -53,7 +53,7 @@ Item {
                 Rectangle {
                     width: 600; height: 116; radius: 8; color: "white"; border.color: "#c3cad1"
                     Label { x: 12; y: 8; width: 440; elide: Text.ElideRight; font.bold: true; text: modelData.name }
-                    Label { x: 12; y: 34; color: "#4a545e"; text: modelData.sold }
+                    Label { x: 12; y: 35; width: 576; font.pixelSize: 16; color: "#4a545e"; text: modelData.sold }
                     Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 10; font.pixelSize: 24; text: modelData.amount }
                     Btn { x: 12; y: 60; width: 220; height: 48; visible: modelData.counted; selected: modelData.restock; text: modelData.restock ? "Back into stock: yes" : "Back into stock: no"; onTapped: app.refundRestock(modelData.row) }
                     Row {
@@ -84,7 +84,7 @@ Item {
     Item {
         visible: screen.typing
         Label { x: 16; y: 72; width: 580; elide: Text.ElideRight; font.pixelSize: 28; font.bold: true; text: screen.typing ? screen.r.typing.name : "" }
-        Label { x: 16; y: 116; text: screen.typing ? "How many came back? Up to " + screen.r.typing.left + "." : "" }
+        Label { x: 16; y: 116; text: screen.typing ? screen.r.typing.ask : "" }
         Label { x: 16; y: 150; font.pixelSize: 48; text: screen.v.entry || "0" }
         Keypad { x: 16; y: 224 }
         Btn { x: 16; y: 560; width: 160; height: 72; text: "Cancel"; onTapped: app.refundTypeCancel() }

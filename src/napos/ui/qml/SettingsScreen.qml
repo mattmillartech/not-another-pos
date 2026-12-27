@@ -7,7 +7,7 @@ Item {
     Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: app.go("sell") }
     Column {
         x: 16
-        y: 80
+        y: 68
         spacing: 8
         Btn { width: 560; height: 56; selected: t.enabled; text: t.enabled ? "Charge sales tax: yes" : "Charge sales tax: no"; onTapped: app.toggleTax() }
         Btn { width: 560; height: 56; visible: t.enabled; text: t.included ? "Shelf prices include tax" : "Tax is added to shelf prices"; onTapped: app.toggleTaxIncluded() }
@@ -46,6 +46,7 @@ Item {
         }
     }
     Column {
+        id: codes
         x: 600
         y: 80
         spacing: 8
@@ -61,7 +62,7 @@ Item {
             }
         }
         Item { width: 1; height: 8 }
-        Label { text: "Discount codes" }
+        Label { text: "Discount codes, 4 at most" }
         Repeater {
             model: v.codes
             Row {
@@ -70,7 +71,26 @@ Item {
                 Btn { width: 140; text: "Remove"; onTapped: app.removeCode(modelData.code) }
             }
         }
-        Btn { width: 396; text: "Add a code"; enabled: v.codes.length < 4; onTapped: app.startCode() }
+        Btn { width: 396; text: "Add a code"; visible: v.codes.length < 4; onTapped: app.startCode() }
+    }
+    // Below the longest list: four codes, which is the most, leave this row free.
+    Row {
+        x: 600
+        y: 672
+        spacing: 8
+        visible: codes.visible
+        Btn {
+            width: 194; height: 56; size: 16
+            selected: !!v.customPasscode
+            text: v.customPasscode ? "Custom amount passcode: yes" : "Custom amount passcode: no"
+            onTapped: app.toggleCustomPasscode()
+        }
+        Btn {
+            width: 194; height: 56; size: 16
+            selected: !!v.drawerPasscode
+            text: v.drawerPasscode ? "Cash drawer passcode: yes" : "Cash drawer passcode: no"
+            onTapped: app.toggleDrawerPasscode()
+        }
     }
     Item {
         x: 620

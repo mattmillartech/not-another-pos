@@ -21,7 +21,7 @@ MAX_READING_AGE = 5.0  # seconds before a scale reading is considered stale
 
 
 def tare_source_label(source: str) -> str:
-    """Plain label for a tare source shown on screen, receipts and reports."""
+    """Plain label for a tare source shown on screen and receipts."""
     return {
         TARE_NONE: "None",
         TARE_PRESET: "Preset",
@@ -77,7 +77,8 @@ class Scale(Protocol):
     @property
     def connected(self) -> bool: ...
 
-    def read(self) -> ScaleReading | None: ...
+    def read(self) -> ScaleReading | None:
+        """The latest reading, at once. This is called on the screen thread, so it never waits for the port."""
 
 
 class ScaleSimulator:
