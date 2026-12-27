@@ -1,6 +1,8 @@
 """Load the real screens off screen and drive a sale through them."""
 
 import os
+import re
+from pathlib import Path
 
 import pytest
 
@@ -1154,6 +1156,12 @@ def test_custom_amount_keypad_label_fallback_and_pay_disabled(screen) -> None:
     assert controller.view["custom"]["label"] == "Custom amount"
     assert not controller.view["custom"]["valid"]
 
+    # The panel is on the screen, not only in the controller.
+    tap(88, 620)  # Cancel
+    assert not controller.view["custom"]
+    tap(516, 92)
+    enter(controller)
+
     # Zero and excess decimal places are rejected
     controller.key("0")
     assert not controller.view["custom"]["valid"]
@@ -1942,3 +1950,14 @@ def test_parked_controls_fit_1024x768_without_overlap(screen) -> None:
         for b, rb in items[i + 1 :]:
             overlaps = ra[0] < rb[2] and ra[2] > rb[0] and ra[1] < rb[3] and ra[3] > rb[1]
             assert not overlaps, f"{a} {ra} overlaps {b} {rb}"
+
+
+def test_every_action_can_be_reached_from_a_screen() -> None:
+    """A merge once dropped a whole panel while its controller tests still passed."""
+    from napos.ui import controller as module
+
+    folder = Path(module.__file__).parent
+    qml = "".join(path.read_text(encoding="utf-8") for path in (folder / "qml").glob("*.qml"))
+    slots = re.findall(r"@Slot\([^)]*\)\n    def (\w+)", Path(module.__file__).read_text(encoding="utf-8"))
+    by_timer = {"idle", "refreshScale"}
+    assert slots and [name for name in slots if name not in by_timer and not re.search(rf"app\.{name}\b", qml)] == []

@@ -267,6 +267,52 @@ Item {
     }
 
     Item {
+        id: customPanel
+        property var c: v.custom
+        x: 8
+        y: 64
+        width: 600
+        height: 696
+        visible: !!c.open
+        Label { width: 600; font.pixelSize: 28; font.bold: true; text: "Custom amount" }
+        Row {
+            y: 44
+            spacing: 8
+            Rectangle {
+                width: 424; height: 48; radius: 8; color: "white"; border.color: "#8b949e"
+                Label {
+                    x: 16; width: 392; anchors.verticalCenter: parent.verticalCenter
+                    color: customPanel.c.hasLabel ? "#16202a" : "#5b6670"
+                    text: customPanel.c.label || "Custom amount"
+                }
+            }
+            Btn { width: 168; height: 48; text: "Label"; onTapped: app.editCustomLabel() }
+        }
+        Label { y: 108; width: 336; font.pixelSize: 48; text: "$" + (v.entry || "0") }
+        Label { x: 344; y: 120; width: 256; font.pixelSize: 36; visible: !!customPanel.c.showTotal; text: customPanel.c.total || "" }
+        Label { x: 344; y: 112; width: 256; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: customPanel.c.problem || "" }
+        Keypad { x: 0; y: 184 }
+        Btn {
+            x: 344; y: 184; width: 256; height: 72
+            visible: !!customPanel.c.taxEnabled
+            selected: !!customPanel.c.taxOn
+            text: customPanel.c.taxText || "Tax"
+            onTapped: app.toggleCustomTax()
+        }
+        Label {
+            x: 344; y: 268; width: 256; wrapMode: Text.WordWrap; color: "#4a545e"
+            visible: !!customPanel.c.taxEnabled
+            text: customPanel.c.taxNote || ""
+        }
+        Row {
+            y: 520
+            spacing: 8
+            Btn { width: 160; height: 72; text: "Cancel"; onTapped: app.cancelCustomAmount() }
+            Btn { width: 240; height: 72; primary: true; text: customPanel.c.action || "Add"; enabled: !!customPanel.c.valid; onTapped: app.acceptCustomAmount() }
+        }
+    }
+
+    Item {
         x: 8
         y: 64
         width: 600
