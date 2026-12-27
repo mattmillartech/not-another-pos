@@ -196,11 +196,14 @@ class ReportStore:
         ]
         where, values = reach.rows("refund", "r")
         for at, receipt, method, clerk, count, each, settled in self.db.execute(
-            "SELECT r.at, r.sale_id, m.method, r.clerk, m.vouchers, t.denomination, m.amount + m.forfeited"
+            "SELECT r.at, r.sale_id, m.method, r.clerk, m.vouchers,"
+            " (SELECT max(p.denomination) FROM payment p WHERE p.sale_id = r.sale_id AND p.method = m.method),"
+            " m.amount + m.forfeited"
             " FROM refund r JOIN refund_method m ON m.refund_id = r.id AND m.held"
-            " JOIN (SELECT sale_id, method, max(denomination) AS denomination, max(restricted) AS restricted"
-            "  FROM payment GROUP BY sale_id, method) t ON t.sale_id = r.sale_id AND t.method = m.method"
-            f" WHERE {where} AND (t.denomination > 0 OR t.restricted) ORDER BY r.id, m.rowid",
+            f" WHERE {where} AND EXISTS ("
+            "  SELECT 1 FROM payment p WHERE p.sale_id = r.sale_id AND p.method = m.method"
+            "  AND (p.denomination > 0 OR p.restricted)"
+            " ) ORDER BY r.id, m.rowid",
             values,
         ):
             face = count * each if each else settled

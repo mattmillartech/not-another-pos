@@ -309,3 +309,41 @@ def test_the_desk_keeps_the_same_payout_until_it_is_done(
         desk.confirm("Alex", "1234", 0.0)
     desk.finish()
     assert desk.request != request and service.book.count((0, 2**40)) == 1
+
+
+class _PlanSpy:
+    def __init__(self, db: database.Connection) -> None:
+        self._db = db
+        self.plans: list[tuple[str, list[str]]] = []
+
+    def execute(self, sql: str, params: tuple[object, ...] = ()) -> object:
+        if sql.lstrip().upper().startswith("SELECT"):
+            rows = self._db.execute(f"EXPLAIN QUERY PLAN {sql}", params).fetchall()
+            self.plans.append((sql, [row[3] for row in rows]))
+        return self._db.execute(sql, params)
+
+
+def test_payout_and_unpaid_receipt_queries_use_indexes(till: Till, service: PayoutService) -> None:
+    pay(service, HOUR)
+    till.receive_stock("jam", 6000, "back door")
+
+    spy = _PlanSpy(till.store.db)
+    book = service.book
+    book.db = spy
+
+    bounds = (0, 2**40)
+    book.between(bounds, 50, 0)
+    book.count(bounds)
+    book.totals(bounds)
+    payout_lines = [line for _, lines in spy.plans for line in lines]
+
+    receipt_start = len(spy.plans)
+    book.unpaid_receipts(100)
+    receipt_lines = [line for _, lines in spy.plans[receipt_start:] for line in lines]
+
+    assert len([line for line in payout_lines if "SEARCH " in line and "payout_by_epoch" in line]) == 3, payout_lines
+    assert not any(line.startswith("SCAN ") for line in payout_lines), payout_lines
+    assert any("SEARCH " in line and "stock_by_kind_id" in line for line in receipt_lines), receipt_lines
+    assert not any(line.startswith("SCAN ") or "TEMP B-TREE FOR ORDER BY" in line for line in receipt_lines), (
+        receipt_lines
+    )
