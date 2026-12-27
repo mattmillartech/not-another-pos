@@ -6,18 +6,18 @@ from pathlib import Path
 
 import pytest
 from sqlcipher3 import dbapi2 as sqlcipher
+from trial import open_past_setup
 
-from napos import demo
 from napos.domain.discount import Discount
 from napos.domain.sale import Sale
 from napos.domain.tax import TaxRate, TaxSettings
-from napos.services.till import Till, open_trial
+from napos.services.till import Till
 
 TAX = TaxSettings(enabled=True, included=False, rates=(TaxRate("r", "Rate", 1300),), default="r")
 
 
 def open_in(folder: Path) -> Till:
-    return open_trial(folder, demo.PRODUCTS, demo.TAX, demo.METHODS, lambda _: None, demo.people())
+    return open_past_setup(folder)[0]
 
 
 def full_basket(till: Till) -> Sale:

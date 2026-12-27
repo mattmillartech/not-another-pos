@@ -12,28 +12,17 @@ Item {
         width: 560
         spacing: 6
 
-        Label { font.pixelSize: 18; font.bold: true; color: "#4a545e"; text: "Sales by payment method" }
-        Label { visible: !c.salesByMethod || c.salesByMethod.length === 0; font.pixelSize: 17; color: "#5b6670"; text: "No sales recorded today." }
+        Label { font.pixelSize: 16; color: "#4a545e"; text: c.since || "" }
         Repeater {
-            model: c.salesByMethod || []
+            model: [{ "method": "", "sales": "Sales", "refunds": "Refunds" }].concat(c.byMethod || [], [{ "method": "Total", "sales": c.totalSales, "refunds": c.totalRefunds }])
             Item {
+                property bool strong: modelData.method === "" || modelData.method === "Total"
                 width: 560
                 height: 22
-                Label { font.pixelSize: 18; text: modelData.method }
-                Label { x: 360; width: 200; horizontalAlignment: Text.AlignRight; font.pixelSize: 18; text: modelData.amount }
+                Label { width: 250; font.pixelSize: 18; font.bold: parent.strong; text: modelData.method }
+                Label { x: 260; width: 140; horizontalAlignment: Text.AlignRight; font.pixelSize: 18; font.bold: parent.strong; text: modelData.sales || "" }
+                Label { x: 420; width: 140; horizontalAlignment: Text.AlignRight; font.pixelSize: 18; font.bold: parent.strong; text: modelData.refunds || "" }
             }
-        }
-        Item {
-            width: 560
-            height: 24
-            Label { font.pixelSize: 18; font.bold: true; text: "Total sales" }
-            Label { x: 360; width: 200; horizontalAlignment: Text.AlignRight; font.pixelSize: 18; font.bold: true; text: c.totalSales }
-        }
-        Item {
-            width: 560
-            height: 24
-            Label { font.pixelSize: 18; font.bold: true; text: "Total refunds" }
-            Label { x: 360; width: 200; horizontalAlignment: Text.AlignRight; font.pixelSize: 18; font.bold: true; text: c.totalRefunds }
         }
 
         Rectangle { width: 560; height: 1; color: "#c3cad1" }
@@ -45,14 +34,14 @@ Item {
                 width: 560
                 height: 22
                 Label { font.pixelSize: 18; text: modelData[0] }
-                Label { x: 360; width: 200; horizontalAlignment: Text.AlignRight; font.pixelSize: 18; text: modelData[1] }
+                Label { x: 360; width: 200; horizontalAlignment: Text.AlignRight; font.pixelSize: 18; text: modelData[1] || "" }
             }
         }
-        Label { font.pixelSize: 26; font.bold: true; text: "Expected in drawer   " + c.expected }
-        Label { visible: c.counted !== ""; font.pixelSize: 20; text: c.countedLabel + "   " + c.counted }
-        Label { visible: c.difference !== ""; font.pixelSize: 20; text: "Difference   " + c.difference }
+        Label { font.pixelSize: 26; font.bold: true; text: "Expected in drawer   " + (c.expected || "") }
+        Label { visible: !!c.counted; font.pixelSize: 20; text: c.countedLabel + "   " + c.counted }
+        Label { visible: !!c.difference; font.pixelSize: 20; text: "Difference   " + c.difference }
         Label {
-            visible: c.stale
+            visible: !!c.stale
             width: 560
             wrapMode: Text.WordWrap
             font.pixelSize: 18
@@ -67,7 +56,7 @@ Item {
             font.pixelSize: 18
             font.bold: true
             color: "#a3261b"
-            text: (c.parkedCount === 1 ? "1 parked basket is still open." : c.parkedCount + " parked baskets are still open.") + " Resume or discard before finishing the day."
+            text: (c.parkedCount === 1 ? "1 parked basket is still open." : c.parkedCount + " parked baskets are still open.") + " Resume or discard first, or finish the day and leave " + (c.parkedCount === 1 ? "it" : "them") + " held."
         }
     }
 
@@ -88,7 +77,7 @@ Item {
     Label { x: 620; y: 68; text: "Type the counted cash" }
     Label { x: 620; y: 96; font.pixelSize: 44; text: "$" + (v.entry || "0") }
     Keypad { x: 620; y: 156; keyHeight: 64 }
-    Btn { x: 620; y: 452; width: 328; height: 64; primary: !c.canFinish; text: "Save count"; enabled: c.canSave; onTapped: app.saveCount() }
+    Btn { x: 620; y: 452; width: 328; height: 64; primary: !c.canFinish; text: "Save count"; enabled: !!c.canSave; onTapped: app.saveCount() }
     Btn { x: 620; y: 528; width: 328; height: 64; primary: !!c.canFinish; text: "Finish day"; enabled: !!c.canFinish; onTapped: app.finishDay() }
     Label {
         x: 620

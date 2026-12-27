@@ -17,17 +17,27 @@ Item {
         Row {
             spacing: 8
             Rectangle {
-                width: 408; height: 56; radius: 8
+                width: 276; height: 56; radius: 8
                 color: v.scannerProblem ? "#fff8eb" : "white"
                 border.color: v.scannerProblem ? "#d9822b" : "#8b949e"
                 Label {
-                    x: 16; width: 376
+                    x: 12; width: 252
                     anchors.verticalCenter: parent.verticalCenter
+                    wrapMode: v.search ? Text.NoWrap : Text.WordWrap
+                    maximumLineCount: 2
                     font.pixelSize: v.scannerProblem ? 15 : 18
                     font.bold: !!v.scannerProblem
                     color: v.scannerProblem ? "#8a4b08" : "#5b6670"
-                    text: v.scannerProblem || "Scan a barcode or tap an item"
+                    text: v.scannerProblem || (v.search ? "Found: " + v.search : "Scan a barcode or tap an item")
                 }
+            }
+            Btn {
+                width: 124
+                height: 56
+                selected: v.search !== ""
+                text: v.search ? "Show all" : "Search"
+                enabled: !v.frozen || v.search !== ""
+                onTapped: v.search ? app.clearSearch() : app.openSearch()
             }
             Btn {
                 width: 184
@@ -51,6 +61,7 @@ Item {
             Btn { visible: v.moreCategories !== ""; width: 113; height: 56; size: 17; text: v.moreCategories; onTapped: app.turnCategories(1) }
         }
         Item {
+            z: 1
             width: 600
             height: 464
             Grid {
@@ -88,49 +99,20 @@ Item {
                 font.pixelSize: 22
                 text: "No matching products"
             }
-            Rectangle {
-                anchors.centerIn: parent
-                width: 560
-                height: 220
+            Rectangle {  // its buttons lie on the paging row, so a second tap on Dismiss sells nothing
+                y: 300
+                width: 600
+                height: 228
                 radius: 10
                 color: "white"
                 border.color: "#1f3b57"
                 border.width: 2
                 visible: !!v.unknownCode
-                Column {
-                    anchors.fill: parent
-                    anchors.margins: 20
-                    spacing: 16
-                    Label {
-                        width: 520
-                        font.pixelSize: 24
-                        font.bold: true
-                        elide: Text.ElideRight
-                        text: "Unknown code: " + (v.unknownCode || "")
-                    }
-                    Label {
-                        width: 520
-                        wrapMode: Text.WordWrap
-                        color: "#4a545e"
-                        text: "No product matches this barcode or lookup code. Add it in Admin or dismiss to continue selling."
-                    }
-                    Row {
-                        spacing: 12
-                        Btn {
-                            width: 254
-                            height: 64
-                            primary: true
-                            text: "Add product"
-                            onTapped: app.addUnknownProduct()
-                        }
-                        Btn {
-                            width: 254
-                            height: 64
-                            text: "Dismiss"
-                            onTapped: app.dismissUnknownCode()
-                        }
-                    }
-                }
+                MouseArea { anchors.fill: parent }
+                Label { x: 16; y: 16; width: 568; font.pixelSize: 24; font.bold: true; text: "Unknown code: " + (v.unknownCode || "") }
+                Label { x: 16; y: 60; width: 568; wrapMode: Text.WordWrap; color: "#4a545e"; text: "No product has this code. Add it with the admin passcode, or dismiss this to go on selling." }
+                Btn { x: 8; y: 164; width: 184; height: 56; primary: true; text: "Add product"; onTapped: app.addUnknownProduct() }
+                Btn { x: 204; y: 164; width: 184; height: 56; text: "Dismiss"; onTapped: app.dismissUnknownCode() }
             }
         }
         Pager { page: v.page; pages: v.pages; onTurned: function(delta) { app.turnPage(delta) } }

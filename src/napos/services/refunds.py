@@ -165,7 +165,7 @@ class RefundDesk:
             self._made = quote
         except SaveFailed as error:
             return f"Not saved: {error}"
-        return ""
+        return self.till.open_for_refund(self.request) if self.done.cash else ""
 
     # ----- what the screen reads -----
 

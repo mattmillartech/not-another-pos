@@ -5,7 +5,6 @@ import stat
 import subprocess
 from collections.abc import Callable, Iterator
 from dataclasses import replace
-from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from threading import Thread
 from typing import Any
@@ -21,7 +20,6 @@ from napos.data.store import (
     MAX_DRAWER_CASH,
     Back,
     CashDrawerEvent,
-    DrawerDay,
     Handover,
     Quote,
     RefundChanged,
@@ -596,7 +594,7 @@ def test_drawer_events_validate_amounts_and_reasons(store: Store) -> None:
     )  # fmt: skip
     assert event(store, "b", "float_top_up", 5000).amount == 5000
     assert event(store, "c", "cash_drop", MAX_DRAWER_CASH).amount == -MAX_DRAWER_CASH
-    day = store.drawer_day(store.day_start())
+    day = store.day_totals()
     assert (day.top_ups, day.drops, day.events) == (5000, MAX_DRAWER_CASH, 3)
 
     for kind, cents, reason, problem in (
@@ -632,24 +630,76 @@ def test_a_drawer_event_is_recorded_once_and_never_changed(store: Store) -> None
     assert store.db.execute("SELECT id, amount FROM cash_drawer_event").fetchall() == [(1, -500)]
 
 
-def test_the_days_cash_leaves_out_other_days_and_counts_refunds(store: Store) -> None:
-    today = store.clock()
-    store.clock = lambda: (datetime.now(UTC) - timedelta(days=2)).isoformat(timespec="seconds")
-    event(store, "old", "cash_drop", 700)
-    store.save_sale("old", "Alex", paid_sale())
-    store.clock = lambda: today
-    since = store.day_start()
-    assert datetime.fromisoformat(since).astimezone().time() == time.min
-    assert store.drawer_day(since) == DrawerDay(since, 0, 0, 0, 0, 0)
-
+def test_a_day_runs_from_one_close_to_the_next_whatever_the_clock_says(store: Store) -> None:
+    store.clock = lambda: "2026-01-02T10:00:00+00:00"  # one second for everything
+    event(store, "float", "float_top_up", 5000)
     sale = Sale(cash_step=5)
     sale.add(SOAP)
     sale.pay_cash(2000)  # 5.99 is 6.00 in cash, and 14.00 change
-    number = store.save_sale("new", "Alex", sale)
-    event(store, "new", "float_top_up", 5000)
-    assert store.drawer_day(since) == DrawerDay(since, 600, 0, 5000, 0, 1)
-    refund(store, "r", number, [1000], cash_step=5)
-    assert store.drawer_day(since).refunds == 600
+    first = store.save_sale("first", "Alex", sale)
+    day = store.day_totals()
+    assert (day.since, day.opening_float, day.cash_sales, day.top_ups, day.events) == ("", 0, 600, 5000, 1)
+
+    closed = store.close_day("Admin", day, 5600, 5550)
+    assert (closed.closed_by, closed.difference) == ("Admin", -50)
+    day = store.day_totals()
+    assert day.since == closed.at and day.opening_float == 5550  # what was counted is still in the drawer
+    assert (day.sales_by_method, day.refunds_by_method, day.top_ups, day.drops, day.events) == ((), (), 0, 0, 0)
+
+    # The same second as the close, then a clock set back: each is counted once, and in this day.
+    store.save_sale("second", "Alex", paid_sale())
+    store.clock = lambda: "2020-01-01T00:00:00+00:00"
+    event(store, "drop", "cash_drop", 700)
+    refund(store, "r", first, [1000], cash_step=5)
+    day = store.day_totals()
+    assert day.sales_by_method == (("Voucher", 500), ("Cash", 1400)) and (day.cash_refunds, day.drops) == (600, 700)
+
+    # Closing again at once closes an empty day and loses nothing.
+    store.close_day("Admin", day, 0, 4000)
+    store.close_day("Admin", store.day_totals(), 4000, 4000)
+    assert store.day_totals().opening_float == 4000 and store.day_totals().sales_by_method == ()
+
+
+def test_a_day_is_closed_only_as_it_was_shown_and_never_changed(store: Store) -> None:
+    shown = store.day_totals()
+    store.save_sale("c", "Alex", paid_sale())
+    with pytest.raises(ValueError, match="count again"):
+        store.close_day("Admin", shown, 0, 0)
+    with pytest.raises(ValueError, match="negative"):
+        store.close_day("Admin", store.day_totals(), 0, -1)
+    with pytest.raises(ValueError, match="admin"):
+        store.close_day("", store.day_totals(), 0, 0)
+    part_paid = Sale(lines=paid_sale().lines)
+    part_paid.pay_cash(100)
+    store.save_pending("p", "Alex", part_paid)
+    with pytest.raises(ValueError, match="not finished"):
+        store.close_day("Admin", store.day_totals(), 0, 0)
+    store.save_reversal("r", "p", "Alex", "Admin", part_paid)
+    store.close_day("Admin", store.day_totals(), 0, 0)
+    columns = "id, at, closed_by, opening_float, cash_sales, cash_refunds, top_ups, drops, expected, counted"
+    for statement in (
+        "UPDATE day_close SET counted = 1",
+        "DELETE FROM day_close",
+        f"REPLACE INTO day_close ({columns}, last_sale, last_refund, last_event) VALUES (1, '', 'x'{', 0' * 10})",
+    ):
+        with pytest.raises(sqlcipher.DatabaseError, match="never"):
+            store.db.execute(statement)
+
+
+def test_the_day_shows_refunds_by_the_way_they_were_given_back(store: Store) -> None:
+    sale = Sale(methods=METHODS)
+    sale.add(BREAD)
+    sale.add(SOAP)
+    sale.pay_vouchers(500)
+    sale.start_card("Debit", 300)
+    sale.settle_card(True)
+    sale.pay_cash(sale.cash_due)
+    number = store.save_sale("c", "Alex", sale)
+    sold = dict(store.day_totals().sales_by_method)
+    assert sold["Voucher"] == 500 and sold["Debit"] == 300 and sum(sold.values()) == sale.total
+    refund(store, "r", number, [1000, 1000])
+    day = store.day_totals()
+    assert dict(day.refunds_by_method) == sold and day.cash_refunds == day.cash_sales
 
 
 def drawer_till(store: Store, drawer: Callable[[], None] | None = None) -> Till:
@@ -664,7 +714,7 @@ def test_the_till_checks_the_passcode_for_each_drawer_event(store: Store, monkey
 
     def saving(*event: Any) -> tuple[CashDrawerEvent, bool]:
         saved = save(*event)
-        recorded.append(store.drawer_day("").events)
+        recorded.append(store.day_totals().events)
         return saved
 
     monkeypatch.setattr(store, "save_drawer_event", saving)
@@ -675,13 +725,13 @@ def test_the_till_checks_the_passcode_for_each_drawer_event(store: Store, monkey
         assert saved is None and attempt.person is None
     with pytest.raises(ValueError, match="not a clerk"):
         till.record_drawer_event("a", "cash_drop", 1000, "Nobody", "Safe drop", "4321", 100.0)
-    assert pulses == [] and store.drawer_day("").events == 0
+    assert pulses == [] and store.day_totals().events == 0
 
     saved, _, problem = till.record_drawer_event("a", "cash_drop", 1000, "Alex", "Safe drop", "4321", 101.0)
     assert saved and (saved.amount, saved.authorised_by, problem) == (-1000, "Admin", "")
     assert pulses == [1]  # recorded before the drawer opened
     till.record_drawer_event("a", "cash_drop", 1000, "Alex", "Safe drop", "4321", 102.0)
-    assert pulses == [1] and till.drawer_day().drops == 1000  # a repeat neither records nor opens again
+    assert pulses == [1] and till.day_totals().drops == 1000  # a repeat neither records nor opens again
 
     # Switching the passcode off needs it too.
     assert till.set_drawer_passcode(False, "0000", 103.0)[0].person is None
@@ -707,21 +757,19 @@ def test_a_drawer_event_that_is_not_saved_opens_nothing_and_a_fault_keeps_the_re
     store.db.execute("DROP TRIGGER fail")
     saved, _, problem = till.record_drawer_event("a", "no_sale", 0, "Alex", "Check drawer", "4321", 2.0)
     assert saved and "unplugged" in problem and calls == ["pulse"]
-    assert store.drawer_day("").events == 1
+    assert store.day_totals().events == 1
 
 
-def test_the_days_cash_is_read_only_after_a_write(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_days_totals_are_read_only_after_a_write(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
     till = drawer_till(store)
-    reads: list[str] = []
-    real = store.drawer_day
-    monkeypatch.setattr(store, "drawer_day", lambda since: reads.append(since) or real(since))
+    reads: list[int] = []
+    real = store.day_totals
+    monkeypatch.setattr(store, "day_totals", lambda: reads.append(1) or real())
     for _ in range(20):
-        till.drawer_day()
+        till.day_totals()
     assert reads == []
     till.complete("c", "Alex", paid_sale())
-    assert till.drawer_day().sales == till.drawer_day().sales > 0 and len(reads) == 1
-    store.clock = lambda: (datetime.now(UTC) + timedelta(days=1)).isoformat(timespec="seconds")
-    assert till.drawer_day().sales == 0 and len(reads) == 2  # a new day began
+    assert till.day_totals().cash_sales == till.day_totals().cash_sales > 0 and len(reads) == 1
 
 
 def full_basket() -> Sale:

@@ -321,20 +321,33 @@ MIGRATIONS = (
     CREATE INDEX refund_by_sale ON refund(sale_id);
     CREATE INDEX refund_method_by_refund ON refund_method(refund_id);
     """,
-    # 14: trading day sessions for opening float and end-of-day closure
+    # 14: closed days. Each keeps the last sale, refund and drawer event it took in, so the next day
+    # starts right after them whatever the clock says; rows are only ever added. A till set up before
+    # has shown its recovery key already.
     """
-    CREATE TABLE trading_day (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        opened_at TEXT NOT NULL,
-        opened_by TEXT NOT NULL DEFAULT '',
-        opening_float INTEGER NOT NULL DEFAULT 0 CHECK (opening_float >= 0),
-        closed_at TEXT NOT NULL DEFAULT '',
-        closed_by TEXT NOT NULL DEFAULT '',
-        expected_cash INTEGER NOT NULL DEFAULT 0,
-        counted_cash INTEGER,
-        difference INTEGER NOT NULL DEFAULT 0
+    CREATE TABLE day_close (
+        id INTEGER PRIMARY KEY,
+        at TEXT NOT NULL,
+        closed_by TEXT NOT NULL CHECK (closed_by <> ''),
+        opening_float INTEGER NOT NULL,
+        cash_sales INTEGER NOT NULL,
+        cash_refunds INTEGER NOT NULL,
+        top_ups INTEGER NOT NULL,
+        drops INTEGER NOT NULL,
+        expected INTEGER NOT NULL,
+        counted INTEGER NOT NULL CHECK (counted >= 0),
+        last_sale INTEGER NOT NULL,
+        last_refund INTEGER NOT NULL,
+        last_event INTEGER NOT NULL
     );
-    CREATE INDEX trading_day_open ON trading_day(closed_at);
+    CREATE TRIGGER day_close_no_update BEFORE UPDATE ON day_close
+    BEGIN SELECT RAISE(ABORT, 'closed days are never changed'); END;
+    CREATE TRIGGER day_close_no_delete BEFORE DELETE ON day_close
+    BEGIN SELECT RAISE(ABORT, 'closed days are never deleted'); END;
+    CREATE TRIGGER day_close_no_replace BEFORE INSERT ON day_close
+    WHEN EXISTS (SELECT 1 FROM day_close WHERE id = NEW.id)
+    BEGIN SELECT RAISE(ABORT, 'closed days are never replaced'); END;
+    INSERT INTO setting SELECT 'setup.recovery_confirmed', '1' FROM setting WHERE name = 'setup.done';
     """,
 )
 

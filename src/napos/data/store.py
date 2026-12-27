@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime
 
 from ..domain.access import Person
 from ..domain.discount import CODE, Discount
@@ -110,49 +110,41 @@ class CashDrawerEvent:
 
 
 @dataclass(frozen=True)
-class DrawerDay:
-    """What moved the cash in the drawer since the day began. Every amount is zero or more."""
+class DayTotals:
+    """What the till saved since the last close, or since its first sale before there is one."""
 
-    since: str
-    sales: int  # after rounding and change, from saved sales
-    refunds: int
+    since: str  # when that close was; empty before the first
+    opening_float: int  # what was counted in the drawer then
+    sales_by_method: tuple[tuple[str, int], ...]  # after rounding and change
+    refunds_by_method: tuple[tuple[str, int], ...]  # by how it was given back
     top_ups: int
     drops: int
     events: int  # how many drawer events, no-sales included
+    last_sale: int  # the last of each kind counted here
+    last_refund: int
+    last_event: int
+
+    @property
+    def cash_sales(self) -> int:
+        return dict(self.sales_by_method).get(CASH_KEY, 0)
+
+    @property
+    def cash_refunds(self) -> int:
+        return dict(self.refunds_by_method).get(CASH_KEY, 0)
 
 
 @dataclass(frozen=True)
-class TradingDay:
-    """One trading day session from opening float through end-of-day closure."""
+class DayClose:
+    """A closed day, as it was recorded."""
 
-    id: int
-    opened_at: str
-    opened_by: str
-    opening_float: int
-    closed_at: str = ""
-    closed_by: str = ""
-    expected_cash: int = 0
-    counted_cash: int | None = None
-    difference: int = 0
+    at: str
+    closed_by: str
+    expected: int
+    counted: int
 
-
-@dataclass(frozen=True)
-class DayTotals:
-    """Persisted trading totals for all payment methods, refunds, and cash drawer activity."""
-
-    since: str
-    opening_float: int
-    sales_by_method: tuple[tuple[str, int], ...]
-    refunds_by_method: tuple[tuple[str, int], ...]
-    cash_sales: int
-    cash_refunds: int
-    total_refunds: int
-    payouts: int
-    top_ups: int
-    drops: int
-    drawer_events: int
-    sale_count: int
-    refund_count: int
+    @property
+    def difference(self) -> int:
+        return self.counted - self.expected
 
 
 def check_drawer_event(kind: str, cents: int, reason: str) -> str:
@@ -245,25 +237,27 @@ class Store:
     def put_people(self, people: Iterable[Person]) -> None:
         with transaction(self.db):
             for person in people:
-                self.db.execute(
-                    "INSERT INTO person VALUES (?, ?, ?, ?, ?) ON CONFLICT(name) DO UPDATE SET admin = excluded.admin,"
-                    " passcode = excluded.passcode, failures = excluded.failures, locked_until = excluded.locked_until",
-                    (person.name, person.admin, person.passcode, person.failures, person.locked_until),
-                )
+                self._put_person(person)
+
+    def _put_person(self, person: Person) -> None:
+        self.db.execute(
+            "INSERT INTO person VALUES (?, ?, ?, ?, ?) ON CONFLICT(name) DO UPDATE SET admin = excluded.admin,"
+            " passcode = excluded.passcode, failures = excluded.failures, locked_until = excluded.locked_until",
+            (person.name, person.admin, person.passcode, person.failures, person.locked_until),
+        )
 
     def initialised(self) -> bool:
         return self.db.execute("SELECT 1 FROM setting WHERE name = 'setup.done'").fetchone() is not None
 
     def recovery_confirmed(self) -> bool:
-        row = self.db.execute("SELECT value FROM setting WHERE name = 'setup.recovery_confirmed'").fetchone()
-        return row is not None and row[0] == "1"
+        """Whether the owner has said that the recovery key is written down."""
+        return self.db.execute("SELECT 1 FROM setting WHERE name = 'setup.recovery_confirmed'").fetchone() is not None
 
-    def confirm_recovery(self) -> None:
+    def finish_setup(self, admin: Person) -> None:
+        """Save the admin's first passcode and that the recovery key is written down, both or neither."""
         with transaction(self.db):
-            self.db.execute(
-                "INSERT INTO setting VALUES ('setup.recovery_confirmed', '1')"
-                " ON CONFLICT(name) DO UPDATE SET value = '1'"
-            )
+            self._put_person(admin)
+            self.db.execute("INSERT INTO setting VALUES ('setup.recovery_confirmed', '1') ON CONFLICT(name) DO NOTHING")
 
     def initialise(self, products: Iterable[Product], tax: TaxSettings) -> None:
         """Fill a new database with its first products and settings, all or nothing."""
@@ -436,7 +430,7 @@ class Store:
             raise ValueError("the sign does not match the kind of movement")
         self._movement(key, kind, quantity, None, note)
 
-    def correct_stock(self, key: str, counted: int, note: str = "counted") -> None:
+    def correct_stock(self, key: str, counted: int, note: str) -> None:
         """Bring a counted product's stock to what was counted on the shelf."""
         cleaned = " ".join(note.split())
         if not cleaned:
@@ -677,172 +671,80 @@ class Store:
             ).lastrowid
         return CashDrawerEvent(int(number), at, kind, signed, clerk, cleaned, authorised_by), True
 
-    def current_day(self) -> TradingDay | None:
-        """The currently open trading day, if one has been opened."""
-        row = self.db.execute(
-            "SELECT id, opened_at, opened_by, opening_float, closed_at, closed_by,"
-            " expected_cash, counted_cash, difference"
-            " FROM trading_day WHERE closed_at = '' ORDER BY id DESC LIMIT 1"
-        ).fetchone()
-        if not row:
-            return None
-        return TradingDay(
-            int(row[0]),
-            row[1],
-            row[2],
-            int(row[3]),
-            row[4],
-            row[5],
-            int(row[6]),
-            None if row[7] is None else int(row[7]),
-            int(row[8]),
-        )
+    # ----- the day -----
 
-    def open_day(self, opening_float: int = 0, opened_by: str = "") -> TradingDay:
-        """Open a trading day with the given float, or return the already-open day."""
-        if opening_float < 0:
-            raise ValueError("opening float cannot be negative")
-        with transaction(self.db):
-            existing = self.current_day()
-            if existing is not None:
-                return existing
-            at = self.clock()
-            day_id = self.db.execute(
-                "INSERT INTO trading_day (opened_at, opened_by, opening_float) VALUES (?, ?, ?)",
-                (at, opened_by, opening_float),
-            ).lastrowid
-        return TradingDay(int(day_id), at, opened_by, opening_float)
+    def day_totals(self) -> DayTotals:
+        """Every sale, refund and drawer event saved since the last close.
 
-    def close_day(self, closed_by: str, expected_cash: int, counted_cash: int) -> TradingDay:
-        """Record end-of-day closure for the current trading day."""
-        if counted_cash < 0:
-            raise ValueError("counted cash cannot be negative")
-        with transaction(self.db):
-            day = self.current_day()
-            if day is None:
-                opened_at = self.day_start()
-                day_id = self.db.execute(
-                    "INSERT INTO trading_day (opened_at, opened_by, opening_float) VALUES (?, ?, 0)",
-                    (opened_at, closed_by),
-                ).lastrowid
-                day = TradingDay(int(day_id), opened_at, closed_by, 0)
-            at = self.clock()
-            difference = counted_cash - expected_cash
-            self.db.execute(
-                "UPDATE trading_day SET closed_at = ?, closed_by = ?, expected_cash = ?,"
-                " counted_cash = ?, difference = ? WHERE id = ?",
-                (at, closed_by, expected_cash, counted_cash, difference, day.id),
-            )
-        return TradingDay(
-            day.id,
-            day.opened_at,
-            day.opened_by,
-            day.opening_float,
-            at,
-            closed_by,
-            expected_cash,
-            counted_cash,
-            difference,
-        )
-
-    def day_start(self) -> str:
-        """When the trading day began, written the way times are saved.
-
-        Uses the open trading day's start time when one is open, otherwise the
-        last closed trading day's close time, falling back to local midnight.
+        They are found by number, not by time: a sale in the same second as a close, or
+        one saved after the clock was set back, is counted in exactly one day.
         """
-        current = self.current_day()
-        if current is not None:
-            return current.opened_at
-        last_closed = self.db.execute(
-            "SELECT closed_at FROM trading_day WHERE closed_at <> '' ORDER BY id DESC LIMIT 1"
+        closed = self.db.execute(
+            "SELECT at, counted, last_sale, last_refund, last_event FROM day_close ORDER BY id DESC LIMIT 1"
         ).fetchone()
-        if last_closed:
-            return str(last_closed[0])
-        today = datetime.fromisoformat(self.clock()).astimezone().date()
-        midnight = datetime.combine(today, time.min).astimezone()  # its own offset, also when the clocks change
-        return midnight.astimezone(UTC).isoformat(timespec="seconds")
-
-    def drawer_day(self, since: str) -> DrawerDay:
-        """The cash moved by saved sales, refunds and drawer events since then."""
+        since, opening, sale, refund, event = closed or ("", 0, 0, 0, 0)
         sales = self.db.execute(
-            "SELECT coalesce(sum(p.applied), 0) FROM sale s JOIN payment p ON p.sale_id = s.id"
-            " WHERE s.at >= ? AND p.method = ?",
-            (since, CASH_KEY),
+            "SELECT method, sum(applied) FROM payment WHERE sale_id > ? GROUP BY method ORDER BY min(rowid)", (sale,)
+        ).fetchall()
+        cash_back = self.db.execute(
+            "SELECT coalesce(sum(money_paid), 0) FROM refund WHERE id > ?", (refund,)
         ).fetchone()[0]
-        refunds = self.db.execute("SELECT coalesce(sum(money_paid), 0) FROM refund WHERE at >= ?", (since,)).fetchone()[
-            0
-        ]
+        # Cash is what was handed over, after rounding, so its unrounded parts are left out here.
+        others = self.db.execute(
+            "SELECT CASE WHEN held THEN method ELSE given_by END AS way, sum(amount) FROM refund_method"
+            " WHERE refund_id > ? AND (held OR given_by <> ?) GROUP BY way HAVING sum(amount) > 0"
+            " ORDER BY min(rowid)",
+            (refund, CASH_KEY),
+        ).fetchall()
+        refunds = [(CASH_KEY, cash_back)] if cash_back else []
         top_ups, drops, events = self.db.execute(
             "SELECT coalesce(sum(max(amount, 0)), 0), coalesce(sum(max(-amount, 0)), 0), count(*)"
-            " FROM cash_drawer_event WHERE at >= ?",
-            (since,),
+            " FROM cash_drawer_event WHERE id > ?",
+            (event,),
         ).fetchone()
-        return DrawerDay(since, int(sales), int(refunds), int(top_ups), int(drops), int(events))
 
-    def day_totals(self, since: str) -> DayTotals:
-        """All persisted sales by payment method, refunds, and cash drawer activity since `since`."""
-        current = self.current_day()
-        opening_float = current.opening_float if current is not None and current.opened_at == since else 0
-        sale_rows = self.db.execute(
-            "SELECT p.method, coalesce(sum(p.applied), 0)"
-            " FROM sale s JOIN payment p ON p.sale_id = s.id"
-            " WHERE s.at >= ? GROUP BY p.method ORDER BY min(s.id), min(p.position)",
-            (since,),
-        ).fetchall()
-        sales_by_method = tuple((str(method), int(total)) for method, total in sale_rows)
-        cash_sales = sum(total for method, total in sales_by_method if method == CASH_KEY)
-        sale_count = int(self.db.execute("SELECT count(*) FROM sale WHERE at >= ?", (since,)).fetchone()[0])
+        def last(table: str, before: int) -> int:
+            return int(self.db.execute(f"SELECT max(coalesce(max(id), 0), ?) FROM {table}", (before,)).fetchone()[0])
 
-        cash_refunds, refund_count = self.db.execute(
-            "SELECT coalesce(sum(money_paid), 0), count(*) FROM refund WHERE at >= ?",
-            (since,),
-        ).fetchone()
-        other_refund_rows = self.db.execute(
-            "SELECT m.given_by, coalesce(sum(m.amount), 0)"
-            " FROM refund r JOIN refund_method m ON m.refund_id = r.id"
-            " WHERE r.at >= ? AND m.held = 0 AND m.given_by <> '' AND m.given_by <> ?"
-            " GROUP BY m.given_by ORDER BY min(r.id)",
-            (since, CASH_KEY),
-        ).fetchall()
-        voucher_refund_rows = self.db.execute(
-            "SELECT m.method, coalesce(sum(m.amount), 0)"
-            " FROM refund r JOIN refund_method m ON m.refund_id = r.id"
-            " WHERE r.at >= ? AND m.held = 0 AND m.vouchers > 0"
-            " GROUP BY m.method ORDER BY min(r.id)",
-            (since,),
-        ).fetchall()
-        refund_list: list[tuple[str, int]] = []
-        if int(cash_refunds):
-            refund_list.append((CASH_KEY, int(cash_refunds)))
-        for method, amount in other_refund_rows:
-            if int(amount):
-                refund_list.append((str(method), int(amount)))
-        for method, amount in voucher_refund_rows:
-            if int(amount):
-                refund_list.append((str(method), int(amount)))
-        total_refunds = sum(amount for _, amount in refund_list)
-
-        top_ups, drops, events = self.db.execute(
-            "SELECT coalesce(sum(max(amount, 0)), 0), coalesce(sum(max(-amount, 0)), 0), count(*)"
-            " FROM cash_drawer_event WHERE at >= ?",
-            (since,),
-        ).fetchone()
         return DayTotals(
-            since=since,
-            opening_float=opening_float,
-            sales_by_method=sales_by_method,
-            refunds_by_method=tuple(refund_list),
-            cash_sales=cash_sales,
-            cash_refunds=int(cash_refunds),
-            total_refunds=total_refunds,
-            payouts=0,
-            top_ups=int(top_ups),
-            drops=int(drops),
-            drawer_events=int(events),
-            sale_count=sale_count,
-            refund_count=int(refund_count),
+            since,
+            opening,
+            tuple((method, int(amount)) for method, amount in sales),
+            tuple((method, int(amount)) for method, amount in [*refunds, *others]),
+            int(top_ups),
+            int(drops),
+            int(events),
+            last("sale", sale),
+            last("refund", refund),
+            last("cash_drawer_event", event),
         )
+
+    def close_day(self, closed_by: str, confirmed: DayTotals, expected: int, counted: int) -> DayClose:
+        """Record the close of the day that was on screen, with what was counted in the drawer.
+
+        If anything has been saved since those totals were read, nothing is closed. Nor
+        is it while a checkout holds money that no sale has yet: that cash would be in
+        the count of one day and in the sales of the next.
+        """
+        if type(counted) is not int or counted < 0:
+            raise ValueError("counted cash cannot be negative")
+        if not closed_by:
+            raise ValueError("a close needs the admin who made it")
+        with transaction(self.db):
+            if self.db.execute("SELECT 1 FROM pending_checkout").fetchone():
+                raise ValueError("a checkout that has taken money is not finished; settle it first")
+            if self.day_totals() != confirmed:
+                raise ValueError("something was saved since the count; count again")
+            at = self.clock()
+            self.db.execute(
+                "INSERT INTO day_close (at, closed_by, opening_float, cash_sales, cash_refunds, top_ups, drops,"
+                " expected, counted, last_sale, last_refund, last_event)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (at, closed_by, confirmed.opening_float, confirmed.cash_sales, confirmed.cash_refunds,
+                 confirmed.top_ups, confirmed.drops, expected, counted, confirmed.last_sale, confirmed.last_refund,
+                 confirmed.last_event),
+            )  # fmt: skip
+        return DayClose(at, closed_by, expected, counted)
 
     # ----- refunds -----
 

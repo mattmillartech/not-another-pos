@@ -1263,7 +1263,7 @@ def test_reversing_cash_needs_the_passcode_and_leaves_a_record(screen) -> None:
     controller.quickCash(500)
     controller.acceptCash()
     checkout = controller._checkout
-    assert controller.sale.frozen and controller._drawer_cash()["sales"] == 42635 + 500
+    assert controller.sale.frozen and controller._day().cash_sales == 42635 + 500
     tap(816, 656)  # Reverse payment
     assert controller.view["pay"]["reversing"]
     assert controller.view["pay"]["reversal"]["rows"][0]["todo"] == "Give back $5.00"
@@ -1277,7 +1277,7 @@ def test_reversing_cash_needs_the_passcode_and_leaves_a_record(screen) -> None:
     tap(308, 724)
     enter(controller)
     assert controller.view["screen"] == "sell" and not controller.view["frozen"]
-    assert controller.sale.payments == [] and controller._drawer_cash()["sales"] == 42635
+    assert controller.sale.payments == [] and controller._day().cash_sales == 42635
     assert "unlocked" in controller.view["message"]
     assert not controller._elevated  # the passcode allowed this one step only
     controller.clear()
@@ -1361,7 +1361,7 @@ def test_a_reversal_that_cannot_be_saved_leaves_the_payments(screen) -> None:
     controller.confirmReverse()
     enter(controller)
     assert "disk full" in controller.view["message"] and controller.view["screen"] == "pay"
-    assert controller.sale.paid == 500 and controller._drawer_cash()["sales"] == 42635 + 500
+    assert controller.sale.paid == 500 and controller._day().cash_sales == 42635 + 500
     db.execute("DROP TRIGGER fail")
     controller.confirmReverse()
     enter(controller)
@@ -2263,7 +2263,7 @@ def test_resuming_says_what_changed_and_checks_the_stock(screen) -> None:
 
     till = controller.till
     till.put_product(replace(till.products["bread"], price=700))
-    till.correct_stock("bread", 2000)
+    till.correct_stock("bread", 2000, "Stock count")
     till.put_code("555", None)
     controller.sale.tax = till.tax
     till.set_tax(replace(till.tax, enabled=True))
@@ -2633,7 +2633,7 @@ def test_the_important_lines_of_a_resume_notice_come_first_and_the_rest_are_page
     controller.holdCart()
     for key in keys:
         controller.till.put_product(replace(controller.products[key], price=99999))
-    controller.till.correct_stock("candle", 0)
+    controller.till.correct_stock("candle", 0, "Stock count")
     controller.tap("coffee")
     controller.resumeParked(1)
     notice = controller.view["notice"]

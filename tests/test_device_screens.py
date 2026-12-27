@@ -13,9 +13,10 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
-from PySide6.QtCore import QCoreApplication, QEvent, Qt, qInstallMessageHandler
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt, qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication, QKeyEvent
 from PySide6.QtTest import QTest
+from trial import open_past_setup
 
 from napos import demo
 from napos.__main__ import controller_for
@@ -326,7 +327,7 @@ def test_only_the_demo_simulates_devices_and_it_says_so(app: QGuiApplication, tm
 
     shown = sell(controller_for(None))
     assert "simulated" in shown["simulated"] and shown["canReprint"]
-    till = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.METHODS, lambda _: None, demo.people())
+    till, _ = open_past_setup(tmp_path)
     try:
         trial = controller_for(till)
         shown = sell(trial)
@@ -334,3 +335,40 @@ def test_only_the_demo_simulates_devices_and_it_says_so(app: QGuiApplication, tm
         assert not (shown["simulated"] or shown["canReprint"] or shown["printerAlert"] or shown["drawerAlert"])
     finally:
         till.store.db.close()
+
+
+def test_a_new_till_is_set_up_and_a_day_closed_by_touch(app: QGuiApplication, tmp_path: Path) -> None:
+    till = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.METHODS, demo.people())
+    scanner = BarcodeScannerSimulator()
+    controller = Controller(till, scanner=scanner)
+    view = _mount(controller)
+
+    def tap(x: int, y: int) -> None:
+        QTest.mouseClick(view, Qt.MouseButton.LeftButton, pos=QPoint(x, y))
+        QTest.qWait(30)
+
+    try:
+        assert controller.view["screen"] == "setup"
+        tap(300, 435)  # the key is written down
+        for _ in range(2):
+            for _ in range(4):
+                tap(690, 405)  # 1
+            tap(920, 485)  # OK
+        assert controller.view["screen"] == "start" and not till.needs_setup
+        tap(512, 270)  # first clerk
+        scanner.scan("777888999")
+        for _ in range(3):
+            tap(300, 695)  # Dismiss, and again by mistake
+        assert controller.view["unknownCode"] == "" and controller.view["count"] == 0
+        controller.go("close")
+        for _ in range(4):
+            controller.lockKey("1")
+        controller.lockOk()
+        assert controller.view["screen"] == "close"
+        tap(780, 410)  # 0
+        tap(780, 484)  # Save count
+        assert controller.view["close"]["canFinish"]
+        tap(780, 560)  # Finish day
+        assert controller.view["screen"] == "start" and till.day_totals().since
+    finally:
+        _unmount(view)
