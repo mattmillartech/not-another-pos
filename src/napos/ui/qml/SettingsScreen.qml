@@ -37,4 +37,5 @@ Item {
         Keypad { y: 100 }
         Btn { y: 436; width: 328; height: 72; primary: true; text: "Save rate"; enabled: v.entry !== ""; onTapped: app.saveRate() }
     }
+    Label { x: 16; y: 730; width: 500; color: "#a3261b"; font.bold: true; text: v.message }
 }

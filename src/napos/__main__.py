@@ -1,22 +1,44 @@
-"""`napos --demo`: the screens with made-up data. Nothing is saved."""
+"""Run the till screens.
+
+`napos --demo`       made-up products, nothing saved.
+`napos --trial DIR`  made-up products, sales saved in an encrypted database in DIR.
+
+Neither is for real selling yet: there are no passcodes.
+"""
 
 from __future__ import annotations
 
+import argparse
 import sys
+from pathlib import Path
 
 from PySide6.QtGui import QGuiApplication
 
+from . import demo
+from .services.till import Till, open_trial
 from .ui.controller import Controller
 from .ui.window import make_view
 
 
+def till_for(arguments: list[str]) -> Till | None:
+    parser = argparse.ArgumentParser(prog="napos", description="Not Another POS")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--demo", action="store_true", help="made-up products, nothing saved")
+    mode.add_argument("--trial", type=Path, metavar="DIR", help="save sales in an encrypted database in DIR")
+    chosen = parser.parse_args(arguments)
+    if chosen.demo:
+        return None
+    till, recovery = open_trial(chosen.trial, demo.PRODUCTS, demo.TAX, demo.METHODS)
+    if recovery:
+        print("Write this recovery key down and keep it away from this computer:", file=sys.stderr)
+        print(f"  {recovery}", file=sys.stderr)
+    return till
+
+
 def main(argv: list[str] | None = None) -> int:
-    arguments = sys.argv[1:] if argv is None else argv
-    if arguments != ["--demo"]:
-        print("Only the demo exists so far. Run: napos --demo", file=sys.stderr)
-        return 2
+    till = till_for(sys.argv[1:] if argv is None else argv)
     app = QGuiApplication(sys.argv[:1])
-    controller = Controller()
+    controller = Controller(till)
     view = make_view(controller)
     view.show()
     return app.exec()

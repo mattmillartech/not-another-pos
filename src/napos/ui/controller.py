@@ -1,16 +1,18 @@
-"""What the QML screens see. Demo only: nothing is saved."""
+"""What the QML screens see. The demo saves nothing; a trial saves sales, products and tax."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from uuid import uuid4
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
 
 from .. import demo
 from ..domain.money import ONE, line_total, money, parse_decimal, quantity_text, round_cash
 from ..domain.sale import Product, Sale
-from ..domain.tax import NO_TAX, TaxRate
+from ..domain.tax import NO_TAX, TaxRate, TaxSettings
+from ..services.till import SaveFailed, Till
 
 PAGE = 16  # product tiles on one page
 ROWS = 4  # cart rows on one page
@@ -25,11 +27,12 @@ def _percent(points: int) -> str:
 class Controller(QObject):
     changed = Signal()
 
-    def __init__(self) -> None:
+    def __init__(self, till: Till | None = None) -> None:
         super().__init__()
-        self.products: dict[str, Product] = {p.key: p for p in demo.PRODUCTS}
-        self.tax = demo.TAX
-        self.sale = Sale(cash_step=demo.CASH_STEP, tax=self.tax, methods=demo.METHODS)
+        self.till = till or Till(demo.PRODUCTS, demo.TAX, demo.METHODS)
+        self.sale = self._new_sale()
+        self._checkout = uuid4().hex
+        self._unsaved: int | None = None  # change owed on a paid sale that did not save
         self._screen = "start"
         self._rate: str | None = None  # tax rate whose percentage is being typed
         self._clerk = ""
@@ -44,16 +47,35 @@ class Controller(QObject):
         self._allowed: set[str] = set()  # items already allowed past their count in this sale
         self._pay = "cash"
         self._vouchers = 1
-        self._receipt = 1000
         self._saved: dict = {}
         self._message = ""
-        self._admin = "jam"
+        self._admin = "jam" if "jam" in self.products else next(iter(self.products))
         self._admin_page = 0
         self._refund = [0, 0, 0]
         self._cash_moves = 0
         self._counted: int | None = None
         self._count_at = 0
         self._undo: list | None = None
+
+    @property
+    def products(self) -> dict[str, Product]:
+        return self.till.products
+
+    @property
+    def tax(self) -> TaxSettings:
+        return self.till.tax
+
+    def _new_sale(self) -> Sale:
+        return Sale(cash_step=demo.CASH_STEP, tax=self.till.tax, methods=self.till.methods)
+
+    def _save(self, write: Callable[[], None]) -> bool:
+        """Write a change, telling the clerk if it could not be saved."""
+        try:
+            write()
+        except SaveFailed as error:
+            self._emit(f"Not saved: {error}")
+            return False
+        return True
 
     def _emit(self, message: str = "") -> None:
         self._message = message
@@ -76,6 +98,8 @@ class Controller(QObject):
         return {
             "screen": self._screen,
             "shop": demo.SHOP,
+            "saves": self.till.saves,
+            "banner": "TRIAL: saved on this computer" if self.till.saves else "DEMO: nothing is saved",
             "clerk": self._clerk,
             "clerks": demo.CLERKS,
             "message": self._message,
@@ -167,6 +191,7 @@ class Controller(QObject):
         face = self._vouchers * demo.VOUCHER_VALUE
         applied = min(face, sale.voucher_due)
         return {
+            "unsaved": self._unsaved is not None,
             "mode": self._pay,
             "total": money(sale.total),
             "headline": "Cash due" if rounded and cash_view else "Still to pay",
@@ -280,6 +305,11 @@ class Controller(QObject):
     @Slot(str)
     def go(self, screen: str) -> None:
         if screen == "pay" and not self.sale.lines:
+            return
+        if self.till.saves and screen in ("refund", "close"):
+            return  # these screens still show made-up figures
+        if self._unsaved is not None and screen != "pay":
+            self._emit("Save this sale first.")
             return
         if self.sale.pending and screen != "pay":
             self._emit("Settle the card payment first.")
@@ -513,18 +543,26 @@ class Controller(QObject):
         if not self.sale.complete:
             self._emit()
             return
-        self._receipt += 1
-        self._saved = {"receipt": str(self._receipt), "total": money(self.sale.total), "change": money(change)}
-        for line in self.sale.lines:
-            product = self.products[line.product.key]
-            if product.stock is not None:
-                self.products[product.key] = replace(product, stock=product.stock - line.quantity)
+        try:
+            number = self.till.complete(self._checkout, self._clerk, self.sale)
+        except SaveFailed as error:  # the paid sale stays on screen
+            self._unsaved = change
+            self._emit(f"Not saved: {error}")
+            return
+        self._unsaved = None
+        self._saved = {"receipt": str(number), "total": money(self.sale.total), "change": money(change)}
         self._screen = "saved"
         self._emit()
 
     @Slot()
+    def saveAgain(self) -> None:
+        if self._unsaved is not None:
+            self._finish_or_stay(self._unsaved)
+
+    @Slot()
     def newSale(self) -> None:
-        self.sale = Sale(cash_step=demo.CASH_STEP, tax=self.tax, methods=demo.METHODS)
+        self.sale = self._new_sale()
+        self._checkout = uuid4().hex
         self._allowed, self._ask = set(), None
         self._screen, self._entry, self._undo, self._cart_back = "sell", "", None, 0
         self._line, self._weigh = None, None
@@ -553,24 +591,27 @@ class Controller(QObject):
         typed = self._typed_cents()
         if not self._pricing or not typed:
             return
-        self.products[self._admin] = replace(self.products[self._admin], price=typed)
-        self._pricing, self._entry = False, ""
-        self._emit()
+        changed = replace(self.products[self._admin], price=typed)
+        if self._save(lambda: self.till.put_product(changed)):
+            self._pricing, self._entry = False, ""
+            self._emit()
 
     @Slot()
     def cycleTax(self) -> None:
         """Default, then no tax, then each rate in turn."""
         p = self.products[self._admin]
         choices = ["", NO_TAX, *(r.key for r in self.tax.rates)]
-        self.products[p.key] = replace(p, tax=choices[(choices.index(p.tax) + 1) % len(choices)])
-        self._emit()
+        changed = replace(p, tax=choices[(choices.index(p.tax) + 1) % len(choices)])
+        if self._save(lambda: self.till.put_product(changed)):
+            self._emit()
 
     # ----- tax settings -----
 
     def _set_tax(self, **changes: object) -> None:
-        self.tax = replace(self.tax, **changes)  # type: ignore[arg-type]
-        self.sale.tax = self.tax  # lines already in the basket keep their rate
-        self._emit()
+        settings = replace(self.tax, **changes)  # type: ignore[arg-type]
+        if self._save(lambda: self.till.set_tax(settings)):
+            self.sale.tax = self.tax  # lines already in the basket keep their rate
+            self._emit()
 
     @Slot()
     def toggleTax(self) -> None:
@@ -609,14 +650,13 @@ class Controller(QObject):
     @Slot()
     def toggleCounted(self) -> None:
         p = self.products[self._admin]
-        self.products[p.key] = replace(p, stock=0 if p.stock is None else None)
-        self._emit()
+        changed = replace(p, stock=0 if p.stock is None else None)
+        if self._save(lambda: self.till.put_product(changed)):
+            self._emit()
 
     @Slot(int)
     def receive(self, units: int) -> None:
-        p = self.products[self._admin]
-        if p.stock is not None:
-            self.products[p.key] = replace(p, stock=p.stock + units * ONE)
+        if self._save(lambda: self.till.receive(self._admin, units)):
             self._emit()
 
     @Slot(int, int)

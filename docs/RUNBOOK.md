@@ -18,7 +18,7 @@ Start with Python 3.12, one exact PySide6 release, sqlcipher3 and argon2-cffi. C
     QT_QPA_PLATFORM=offscreen uv run --locked pytest
     uv run --locked napos --demo
 
-Demo uses a disposable encrypted database and simulators. On every PR run the first four steps on Ubuntu 24.04 in GitHub Actions and build the package from packaging/. Test pure rules with pytest, services with fakes, migrations and recovery with real temporary encrypted files, controllers and loaded QML with pytest-qt. Verify the packaged driver reports a cipher version, opens the fixture with the right key and rejects schema reads with a wrong key or plain SQLite. Test the packaged text keyboard and real touch separately.
+The demo keeps everything in memory. `napos --trial DIR` saves sales, products and tax in an encrypted database in DIR, with made-up products; device simulators are not built yet. On every PR run the first four steps on Ubuntu 24.04 in GitHub Actions and build the package from packaging/. Test pure rules with pytest, services with fakes, migrations and recovery with real temporary encrypted files, controllers and loaded QML with pytest-qt. Verify the packaged driver reports a cipher version, opens the fixture with the right key and rejects schema reads with a wrong key or plain SQLite. Test the packaged text keyboard and real touch separately.
 
 ## Ledger and recovery
 

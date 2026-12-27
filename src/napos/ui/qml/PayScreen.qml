@@ -111,4 +111,16 @@ Item {
     }
 
     Cart { x: 616; y: 64 }
+
+    Btn {
+        x: 8
+        y: 672
+        width: 600
+        height: 88
+        visible: p.unsaved
+        primary: true
+        size: 24
+        text: "Paid but not saved. Try saving again"
+        onTapped: app.saveAgain()
+    }
 }

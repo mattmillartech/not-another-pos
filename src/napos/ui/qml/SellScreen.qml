@@ -4,7 +4,7 @@ Item {
     property var v: app.view
     Header { title: v.shop + "  \u00b7  " + v.clerk }
     Btn { x: 896; y: 4; width: 120; height: 48; text: "Admin"; onTapped: app.go("admin") }
-    Btn { x: 752; y: 4; width: 136; height: 48; text: "Refund"; onTapped: app.go("refund") }
+    Btn { x: 752; y: 4; width: 136; height: 48; text: "Refund"; enabled: !v.saves; onTapped: app.go("refund") }
 
     Column {
         x: 8

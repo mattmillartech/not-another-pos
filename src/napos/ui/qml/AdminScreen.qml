@@ -15,7 +15,7 @@ Item {
                 width: 195
                 text: modelData === "Reports" ? "Close day" : modelData
                 selected: modelData === "Products"
-                enabled: modelData !== "Payouts"
+                enabled: modelData !== "Payouts" && !(v.saves && (modelData === "Sales" || modelData === "Reports"))
                 onTapped: {
                     if (modelData === "Reports") app.go("close")
                     if (modelData === "Sales") app.go("refund")
@@ -76,4 +76,5 @@ Item {
             Btn { width: 152; height: 64; text: "Correct"; enabled: false }
         }
     }
+    Label { x: 16; y: 730; width: 500; color: "#a3261b"; font.bold: true; text: v.message }
 }
