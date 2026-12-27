@@ -351,6 +351,204 @@ MIGRATIONS = (
     BEGIN SELECT RAISE(ABORT, 'closed days are never replaced'); END;
     INSERT INTO setting SELECT 'setup.recovery_confirmed', '1' FROM setting WHERE name = 'setup.done';
     """,
+    # 15: payouts. Kinds, payees and rates are the owner's to change. A payout copies the names and the
+    # rate it was made with, and is only ever added: a wrong one is reversed by a second row with the
+    # opposite amounts. Stock a payout paid for is linked to it.
+    """
+    CREATE TABLE payee_kind (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL CHECK (name <> ''),
+        brings_stock INTEGER NOT NULL DEFAULT 0,
+        active INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE TABLE payee (
+        id INTEGER PRIMARY KEY,
+        kind_id INTEGER NOT NULL REFERENCES payee_kind(id),
+        name TEXT NOT NULL CHECK (name <> ''),
+        active INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE TABLE payout_rate (
+        id INTEGER PRIMARY KEY,
+        kind_id INTEGER REFERENCES payee_kind(id),
+        unit TEXT NOT NULL CHECK (unit <> ''),
+        cents INTEGER NOT NULL CHECK (typeof(cents) = 'integer' AND cents > 0),
+        active INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE TABLE payout (
+        id INTEGER PRIMARY KEY,
+        request TEXT NOT NULL UNIQUE,
+        at TEXT NOT NULL,
+        payee_id INTEGER NOT NULL REFERENCES payee(id),
+        payee TEXT NOT NULL CHECK (payee <> ''),
+        kind TEXT NOT NULL CHECK (kind <> ''),
+        rate INTEGER CHECK (rate IS NULL OR (typeof(rate) = 'integer' AND rate > 0)),
+        unit TEXT NOT NULL,
+        quantity INTEGER CHECK (quantity IS NULL OR (typeof(quantity) = 'integer' AND quantity > 0)),
+        amount INTEGER NOT NULL CHECK (typeof(amount) = 'integer'),
+        paid INTEGER NOT NULL CHECK (typeof(paid) = 'integer'),
+        source TEXT NOT NULL CHECK (source IN ('cash', 'other')),
+        note TEXT NOT NULL,
+        clerk TEXT NOT NULL CHECK (clerk <> ''),
+        authorised_by TEXT NOT NULL CHECK (authorised_by <> ''),
+        reverses INTEGER UNIQUE REFERENCES payout(id),
+        CHECK ((rate IS NULL) = (quantity IS NULL) AND (rate IS NULL) = (unit = '')),
+        CHECK (rate IS NULL OR abs(amount) = (rate * quantity + 500) / 1000),
+        CHECK (source = 'cash' OR paid = amount),
+        CHECK ((reverses IS NULL AND amount > 0 AND paid > 0) OR (reverses IS NOT NULL AND amount < 0 AND paid < 0))
+    );
+    CREATE TRIGGER payout_no_update BEFORE UPDATE ON payout
+    BEGIN SELECT RAISE(ABORT, 'payouts are never changed'); END;
+    CREATE TRIGGER payout_no_delete BEFORE DELETE ON payout
+    BEGIN SELECT RAISE(ABORT, 'payouts are never deleted'); END;
+    CREATE TRIGGER payout_no_replace BEFORE INSERT ON payout
+    WHEN EXISTS (
+        SELECT 1 FROM payout WHERE id = NEW.id OR request = NEW.request OR reverses = NEW.reverses
+    )
+    BEGIN SELECT RAISE(ABORT, 'payouts are never replaced, and reversed only once'); END;
+    CREATE TRIGGER payout_reversal_is_exact BEFORE INSERT ON payout
+    WHEN NEW.reverses IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM payout WHERE id = NEW.reverses AND reverses IS NULL AND payee_id = NEW.payee_id
+        AND amount = -NEW.amount AND paid = -NEW.paid AND source = NEW.source
+    )
+    BEGIN SELECT RAISE(ABORT, 'a reversal must undo one whole payout'); END;
+    CREATE TABLE payout_receipt (
+        payout_id INTEGER NOT NULL REFERENCES payout(id),
+        movement_id INTEGER NOT NULL REFERENCES stock_movement(id),
+        PRIMARY KEY (payout_id, movement_id)
+    );
+    CREATE INDEX payout_by_movement ON payout_receipt(movement_id);
+    CREATE TRIGGER payout_receipt_no_update BEFORE UPDATE ON payout_receipt
+    BEGIN SELECT RAISE(ABORT, 'payouts are never changed'); END;
+    CREATE TRIGGER payout_receipt_no_delete BEFORE DELETE ON payout_receipt
+    BEGIN SELECT RAISE(ABORT, 'payouts are never deleted'); END;
+    CREATE TRIGGER payout_receipt_paid_once BEFORE INSERT ON payout_receipt
+    WHEN NOT EXISTS (SELECT 1 FROM stock_movement WHERE id = NEW.movement_id AND kind = 'received')
+    OR EXISTS (
+        SELECT 1 FROM payout_receipt r WHERE r.movement_id = NEW.movement_id
+        AND NOT EXISTS (SELECT 1 FROM payout p WHERE p.reverses = r.payout_id)
+    )
+    BEGIN SELECT RAISE(ABORT, 'only stock received and not paid for yet can go with a payout'); END;
+    ALTER TABLE day_close ADD COLUMN payouts INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE day_close ADD COLUMN last_payout INTEGER NOT NULL DEFAULT 0;
+    """,
+    # 16: reports. A sale line keeps the category it was sold in; one sold before this gets the category its
+    # product has now, the nearest there is. Report layouts are the owner's to change.
+    """
+    ALTER TABLE sale_line ADD COLUMN category TEXT NOT NULL DEFAULT '';
+    UPDATE sale_line SET category =
+        coalesce((SELECT category FROM product WHERE product.key = sale_line.product_key), '');
+    CREATE TABLE report_layout (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL CHECK (name <> ''),
+        report TEXT NOT NULL,
+        grouping TEXT NOT NULL,
+        columns TEXT NOT NULL,
+        period TEXT NOT NULL,
+        first_day TEXT NOT NULL,
+        last_day TEXT NOT NULL
+    );
+    """,
+    # 17: ways of paying that the owner sets up, and invoices. Before this every till had the demo's made-up
+    # voucher; one that has taken it keeps it. So does one whose owner has marked other products for it than
+    # the four samples that came marked, but there it is switched off. Each product now has a list of the methods for marked products
+    # that may pay for it, and so has each line sold. What an invoice was for and how it was paid are only
+    # ever added to: a wrong payment is undone by a second row with the opposite amounts.
+    """
+    CREATE TABLE payment_method (
+        key TEXT PRIMARY KEY,
+        name TEXT NOT NULL CHECK (name <> ''),
+        denomination INTEGER NOT NULL CHECK (typeof(denomination) = 'integer' AND denomination >= 0),
+        restricted INTEGER NOT NULL,
+        same_form INTEGER NOT NULL,
+        gives_change INTEGER NOT NULL,
+        active INTEGER NOT NULL,
+        CHECK (NOT restricted OR (same_form AND NOT gives_change)),
+        CHECK (NOT (denomination > 0 AND same_form AND gives_change))
+    );
+    CREATE UNIQUE INDEX payment_method_by_name ON payment_method(name COLLATE NOCASE);
+    INSERT INTO payment_method SELECT 'Voucher', 'Town voucher', 500, 1, 1, 0, 1
+        WHERE EXISTS (SELECT 1 FROM payment WHERE method = 'Voucher')
+        OR EXISTS (SELECT 1 FROM pending_payment WHERE method = 'Voucher')
+        OR EXISTS (SELECT 1 FROM payment_reversal WHERE method = 'Voucher');
+    INSERT INTO payment_method SELECT 'Voucher', 'Town voucher', 500, 1, 1, 0, 0
+        WHERE NOT EXISTS (SELECT 1 FROM payment_method) AND EXISTS (SELECT 1 FROM product WHERE voucher_ok)
+        AND EXISTS (SELECT 1 FROM product WHERE voucher_ok <> (key IN ('bread', 'juice', 'cheese', 'jam')));
+    ALTER TABLE product ADD COLUMN eligible TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sale_line ADD COLUMN eligible TEXT NOT NULL DEFAULT '';
+    ALTER TABLE parked_line ADD COLUMN eligible TEXT NOT NULL DEFAULT '';
+    ALTER TABLE pending_line ADD COLUMN eligible TEXT NOT NULL DEFAULT '';
+    UPDATE product SET eligible = 'Voucher' WHERE voucher_ok AND EXISTS (SELECT 1 FROM payment_method);
+    UPDATE sale_line SET eligible = 'Voucher' WHERE voucher_ok AND EXISTS (SELECT 1 FROM payment_method);
+    UPDATE parked_line SET eligible = 'Voucher' WHERE voucher_ok AND EXISTS (SELECT 1 FROM payment_method);
+    UPDATE pending_line SET eligible = 'Voucher' WHERE voucher_ok AND EXISTS (SELECT 1 FROM payment_method);
+    ALTER TABLE product DROP COLUMN voucher_ok;
+    ALTER TABLE sale_line DROP COLUMN voucher_ok;
+    ALTER TABLE parked_line DROP COLUMN voucher_ok;
+    ALTER TABLE pending_line DROP COLUMN voucher_ok;
+    ALTER TABLE payment ADD COLUMN gives_change INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE pending_payment ADD COLUMN gives_change INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE pending_payment ADD COLUMN customer TEXT NOT NULL DEFAULT '';
+    ALTER TABLE pending_payment ADD COLUMN note TEXT NOT NULL DEFAULT '';
+    CREATE TABLE invoice (
+        sale_id INTEGER PRIMARY KEY REFERENCES sale(id),
+        customer TEXT NOT NULL CHECK (customer <> ''),
+        note TEXT NOT NULL,
+        amount INTEGER NOT NULL CHECK (typeof(amount) = 'integer' AND amount > 0)
+    );
+    INSERT INTO invoice SELECT sale_id, 'No name', '', sum(applied) FROM payment
+        WHERE method = 'Invoice' GROUP BY sale_id HAVING sum(applied) > 0;
+    CREATE TRIGGER invoice_no_update BEFORE UPDATE ON invoice
+    BEGIN SELECT RAISE(ABORT, 'invoices are never changed'); END;
+    CREATE TRIGGER invoice_no_delete BEFORE DELETE ON invoice
+    BEGIN SELECT RAISE(ABORT, 'invoices are never deleted'); END;
+    CREATE TRIGGER invoice_no_replace BEFORE INSERT ON invoice
+    WHEN EXISTS (SELECT 1 FROM invoice WHERE sale_id = NEW.sale_id)
+    BEGIN SELECT RAISE(ABORT, 'invoices are never replaced'); END;
+    CREATE TABLE invoice_payment (
+        id INTEGER PRIMARY KEY,
+        request TEXT NOT NULL UNIQUE,
+        at TEXT NOT NULL,
+        invoice_id INTEGER NOT NULL REFERENCES invoice(sale_id),
+        way TEXT NOT NULL CHECK (way <> ''),
+        amount INTEGER NOT NULL CHECK (typeof(amount) = 'integer'),
+        paid INTEGER NOT NULL CHECK (typeof(paid) = 'integer'),
+        note TEXT NOT NULL,
+        clerk TEXT NOT NULL CHECK (clerk <> ''),
+        authorised_by TEXT NOT NULL CHECK (authorised_by <> ''),
+        reverses INTEGER UNIQUE REFERENCES invoice_payment(id),
+        CHECK (way = 'Cash' OR paid = amount),
+        CHECK ((reverses IS NULL AND amount > 0 AND paid >= 0) OR (reverses IS NOT NULL AND amount < 0 AND paid <= 0))
+    );
+    CREATE INDEX invoice_payment_by_invoice ON invoice_payment(invoice_id);
+    CREATE TRIGGER invoice_payment_no_update BEFORE UPDATE ON invoice_payment
+    BEGIN SELECT RAISE(ABORT, 'payments of invoices are never changed'); END;
+    CREATE TRIGGER invoice_payment_no_delete BEFORE DELETE ON invoice_payment
+    BEGIN SELECT RAISE(ABORT, 'payments of invoices are never deleted'); END;
+    CREATE TRIGGER invoice_payment_no_replace BEFORE INSERT ON invoice_payment
+    WHEN EXISTS (
+        SELECT 1 FROM invoice_payment WHERE id = NEW.id OR request = NEW.request OR reverses = NEW.reverses
+    )
+    BEGIN SELECT RAISE(ABORT, 'payments of invoices are never replaced, and undone only once'); END;
+    CREATE TRIGGER invoice_paid_once BEFORE INSERT ON invoice_payment
+    WHEN NEW.reverses IS NULL AND EXISTS (
+        SELECT 1 FROM invoice_payment p WHERE p.invoice_id = NEW.invoice_id AND p.reverses IS NULL
+        AND NOT EXISTS (SELECT 1 FROM invoice_payment r WHERE r.reverses = p.id)
+    )
+    BEGIN SELECT RAISE(ABORT, 'that invoice is already paid'); END;
+    CREATE TRIGGER invoice_undone_exactly BEFORE INSERT ON invoice_payment
+    WHEN NEW.reverses IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM invoice_payment WHERE id = NEW.reverses AND reverses IS NULL AND invoice_id = NEW.invoice_id
+        AND amount = -NEW.amount AND paid = -NEW.paid AND way = NEW.way
+    )
+    BEGIN SELECT RAISE(ABORT, 'that must undo one whole payment'); END;
+    ALTER TABLE day_close ADD COLUMN invoice_cash INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE day_close ADD COLUMN last_invoice_payment INTEGER NOT NULL DEFAULT 0;
+    """,
+    # 18: an unfinished checkout with an invoice from before invoices had a customer gets the same one as the
+    # sales saved then, or it could never be saved.
+    """
+    UPDATE pending_payment SET customer = 'No name' WHERE method = 'Invoice' AND customer = '';
+    """,
 )
 
 

@@ -8,19 +8,21 @@ The rules, in the order they bind:
 3. Money goes back first; vouchers go back whole.
 
 A method that is restricted, or must be refunded in its own form, is "held".
-One programme of fixed-value vouchers can be held on a sale.
+One programme of fixed-value vouchers, and one method for marked products, can
+be held on a sale; see `clash`.
 
 Money is tracked by the method that paid it: an invoice is reduced first, then
-cards, then cash, so cash never leaves the drawer for money not received.
+cards, then cash, so cash never leaves the drawer for money not received. An
+invoice paid since gives back the way it was paid, which the caller sees to.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, replace
 
 CASH = "Cash"
-INVOICE = "Invoice"  # money not yet received: a return reduces what is owed
+INVOICE = "Invoice"  # money not yet received: until it is paid, a return reduces what is owed
 CARDS = ("Debit", "Credit")  # given back on the card; anything else of this kind is given back as cash
 
 
@@ -30,10 +32,17 @@ class Method:
     denomination: int = 0  # face value of one voucher; 0 means any amount
     restricted: bool = False  # pays only for marked products
     same_form: bool = False  # refunded only in this method
+    change: bool = False  # what it is worth beyond the amount due is given back in cash
 
     @property
     def held(self) -> bool:
         return self.restricted or self.same_form
+
+
+def clash(methods: Iterable[Method]) -> bool:
+    """Whether these cannot pay for one sale together, because no refund of it could keep every rule."""
+    held = {method for method in methods if method.held}
+    return sum(method.denomination > 0 for method in held) > 1 or sum(method.restricted for method in held) > 1
 
 
 @dataclass(frozen=True)
@@ -61,7 +70,7 @@ class MethodReturn:
     amount: int  # cents of the sale this settles
     vouchers: int = 0
     forfeited: int = 0  # cents the customer chose to give up
-    payment: int = 0  # for card money, the payment it goes back to
+    payment: int = 0  # for card money or an invoice, the payment it goes back to
 
 
 @dataclass(frozen=True)
@@ -125,19 +134,23 @@ def plan_refund(
     """Work out what to give back for `quantities` of each line.
 
     `rounding` is the cash rounding on the original sale: cash is counted at its
-    unrounded value here, and the money given back is rounded by the caller.
+    unrounded value here, and the money given back is rounded by the caller. It was
+    made by the last payment, in cash or by giving change in cash.
     """
     if len(quantities) != len(lines):
         raise ValueError("one quantity per line")
+    if rounding and tenders and tenders[-1].method.change:
+        tenders = [*tenders[:-1], replace(tenders[-1], applied=tenders[-1].applied - rounding)]
+        rounding = 0
     amounts = tuple(line_refund(line, quantity) for line, quantity in zip(lines, quantities))
     amount = sum(amounts)
     kept_goods = sum(line.net - line.returned_amount - back for line, back in zip(lines, amounts))
 
-    # Money that can still be given back. Each card payment is kept apart.
+    # Money that can still be given back. Each card payment is kept apart, and so is an invoice.
     paid: dict[tuple[str, int], int] = {}
 
     def slot(key: str, payment: int) -> tuple[str, int]:
-        return (key, payment if key in CARDS else 0)
+        return (key, payment if key in (*CARDS, INVOICE) else 0)
 
     for tender in tenders:
         if not tender.method.held:
@@ -179,7 +192,7 @@ def plan_refund(
         held.append((method, left, max(0, left - may_keep), vouchers))
 
     programmes = [entry for entry in held if entry[0].denomination]
-    if len(programmes) > 1 or sum(entry[0].restricted for entry in held) > 1:
+    if clash(entry[0] for entry in held):
         raise RefundBlocked("more than one voucher or marked-products method on one sale")
 
     others = [entry for entry in held if not entry[0].denomination]  # any amount, such as a gift card
