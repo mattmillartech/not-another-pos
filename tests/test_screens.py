@@ -228,7 +228,9 @@ def test_a_refund_is_reviewed_confirmed_once_and_restocked(screen) -> None:
     tap(720, 590)  # first reason
     tap(820, 724)  # Review
     assert controller.view["refund"]["mode"] == "review"
-    tap(820, 724)  # Confirm
+    tap(820, 724)  # a second tap where Review was saves nothing
+    assert controller.view["refund"]["mode"] == "review"
+    tap(308, 724)  # Confirm
     assert controller.view["refund"]["mode"] == "done"
     controller.refundConfirm()  # a second press does nothing
     assert controller.till.store.db.execute("SELECT count(*), sum(money_paid) FROM refund").fetchone() == (1, 1300)
@@ -522,3 +524,65 @@ def test_the_demo_passcode_hint_goes_once_it_is_changed(screen) -> None:
     controller.go("sell")
     controller.go("admin")
     assert controller.view["lock"]["hint"] == ""
+
+
+def test_an_unset_typed_quantity_cannot_be_reviewed(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    sale(controller, "coffee", "coffee", "coffee")
+    admin(controller, "refund")
+    controller.refundOpen(1)
+    controller.refundStep(0, 1)
+    controller.refundReason("Something else")
+    controller.refundType(0)
+    controller.key("3")
+    controller.refundReview()
+    assert controller.view["refund"]["mode"] == "sale" and "Set or Cancel" in controller.view["message"]
+
+
+def test_a_receipt_that_does_not_exist_is_said(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "refund")
+    controller.key("9")
+    controller.refundOpenTyped()
+    assert controller.view["message"] == "There is no sale 9."
+    controller.key("1")
+    controller.key(".")
+    controller.refundOpenTyped()
+    assert controller.view["message"] == "Type a whole receipt number."
+
+
+def test_cash_refunded_in_the_demo_comes_off_the_drawer(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    sale(controller, "bread", "bread")
+    admin(controller, "close")
+    before = controller.view["close"]["expected"]
+    admin(controller, "refund")
+    controller.refundOpen(1)
+    controller.refundAll(True)
+    controller.refundReason("Something else")
+    controller.refundReview()
+    controller.refundConfirm()
+    admin(controller, "close")
+    assert (before, controller.view["close"]["expected"]) == ("$529.35", "$516.35")
+
+
+def test_a_long_return_is_read_back_in_pages(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    keys = [k for k, p in controller.products.items() if not p.weighed][:13]
+    for key in keys:
+        controller.tap(key)
+        controller.answer(True)
+    sale(controller)
+    admin(controller, "refund")
+    controller.refundOpen(1)
+    controller.refundAll(True)
+    controller.refundReason("Something else")
+    controller.refundReview()
+    view = controller.view["refund"]
+    assert len(view["returned"]) == 12 and view["reviewPages"] == 2
+    controller.refundTurn(1)
+    assert len(controller.view["refund"]["returned"]) == 1

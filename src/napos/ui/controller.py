@@ -870,6 +870,8 @@ class Controller(QObject):
     def refundOpenTyped(self) -> None:
         if self._entry.isdigit():
             self.refundOpen(int(self._entry))
+        else:
+            self._desk_does(lambda: "Type a whole receipt number.")
 
     @Slot()
     def refundBack(self) -> None:
@@ -933,7 +935,14 @@ class Controller(QObject):
 
     @Slot()
     def refundConfirm(self) -> None:
-        self._desk_does(lambda: self._desk.confirm(self._clerk or demo.ADMIN))
+        def act() -> str:
+            saved = self._desk.done
+            problem = self._desk.confirm(self._clerk or demo.ADMIN)
+            if saved is None and self._desk.done is not None:
+                self._cash_moves -= self._desk.done.cash  # it left the drawer
+            return problem
+
+        self._desk_does(act)
 
     @Slot()
     def saveCount(self) -> None:

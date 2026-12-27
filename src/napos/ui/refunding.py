@@ -13,6 +13,7 @@ from ..services.till import SaveFailed, Till
 
 SALES = 8  # past sales on one page
 LINES = 4  # sale lines on one page
+READ_BACK = 12  # returned lines on one page of the review
 REASONS = ("Changed their mind", "Damaged or spoiled", "Rang up wrong", "Something else")
 
 
@@ -39,6 +40,7 @@ class RefundDesk:
         self.reviewing = False
         self.typing: int | None = None
         self.line_page = 0
+        self.review_page = 0
         self.request = uuid4().hex  # one per refund, so a retry cannot pay twice
 
     # ----- what the clerk does -----
@@ -47,6 +49,9 @@ class RefundDesk:
         if self.number is None:
             last = max((self.till.sale_count() - 1) // SALES, 0)
             self.page = max(0, min(self.page + by, last))
+        elif self.reviewing:
+            last = max((sum(map(bool, self.back)) - 1) // READ_BACK, 0)
+            self.review_page = max(0, min(self.review_page + by, last))
         elif self.past:
             last = (len(self.past.lines) - 1) // LINES
             self.line_page = max(0, min(self.line_page + by, last))
@@ -124,9 +129,12 @@ class RefundDesk:
     def choose(self, index: int) -> None:
         self.choice = index
 
-    def review(self) -> None:
+    def review(self) -> str:
+        if self.typing is not None:
+            return "Press Set or Cancel on the quantity first."
         if self.reason and self._quote()[0]:
-            self.reviewing = True
+            self.reviewing, self.review_page = True, 0
+        return ""
 
     def confirm(self, clerk: str) -> str:
         quote, problem = self._quote()
@@ -248,16 +256,19 @@ class RefundDesk:
         typing = {}
         if self.typing is not None:
             typing = {"name": self.past.names[self.typing], "left": quantity_text(self._left(self.typing))}
+        returned = [
+            {"name": self.past.names[row], "quantity": quantity_text(q), "restock": row in self.restock}
+            for row, q in enumerate(self.back)
+            if q
+        ]
         return {
             "mode": "review" if self.reviewing else "sale",
             "title": title,
             "paid": "Paid with " + paid if paid else "Nothing was paid",
             "rows": self._rows(amounts),
-            "returned": [
-                {"name": self.past.names[row], "quantity": quantity_text(q), "restock": row in self.restock}
-                for row, q in enumerate(self.back)
-                if q
-            ],
+            "returned": returned[self.review_page * READ_BACK : (self.review_page + 1) * READ_BACK],
+            "reviewPage": self.review_page,
+            "reviewPages": max((len(returned) - 1) // READ_BACK + 1, 1),
             "page": self.line_page,
             "pages": (len(self.past.lines) - 1) // LINES + 1,
             "gives": self._gives(quote.handover, quote) if quote else [],
