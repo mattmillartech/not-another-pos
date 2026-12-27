@@ -234,6 +234,14 @@ class Till:
         self.products[product.key] = product  # still right if the read below fails
         self._reload((product.key,))
 
+    def import_products(self, products: Iterable[Product], *, add_only: bool = False) -> tuple[int, int]:
+        """Atomically import validated products and reload the in-memory catalogue."""
+        batch = list(products)
+        with _writing():
+            result = self.store.import_products(batch, add_only=add_only)
+        self._reload()
+        return result
+
     def receive(self, key: str, units: int) -> None:
         if self.products[key].stock is not None:
             with _writing():

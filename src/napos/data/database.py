@@ -250,6 +250,11 @@ MIGRATIONS = (
         PRIMARY KEY (parked_id, position)
     );
     """,
+    # 11: optional barcode and short lookup code
+    """
+    ALTER TABLE product ADD COLUMN barcode TEXT NOT NULL DEFAULT '';
+    ALTER TABLE product ADD COLUMN code TEXT NOT NULL DEFAULT '';
+    """,
 )
 
 

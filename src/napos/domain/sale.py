@@ -28,6 +28,8 @@ class Product:
     tax: str = ""  # empty for the till's default, "none", or a rate key
     hidden: bool = False  # kept for past sales, but not offered on the sale screen
     tare: int = 0  # default container tare in thousandths of `unit`
+    barcode: str = ""  # optional EAN/UPC/GTIN barcode
+    code: str = ""  # optional short lookup code
 
     def __post_init__(self) -> None:
         if self.tare < 0:

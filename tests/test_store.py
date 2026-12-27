@@ -640,3 +640,50 @@ def test_another_clerk_needs_the_admin_for_what_an_admin_allowed(store: Store) -
     assert resumed and resumed.gone == ("Code 555 on Bread", "Code 777 on the sale")
     assert [line.discount_kind for line in resumed.cart.lines] == ["", "override", "amount"]
     assert resumed.cart.discount is None and till.parked == []
+
+
+def test_import_products_commits_atomically_with_opening_stock_and_codes(store: Store) -> None:
+    number = store.save_sale("c1", "Alex", paid_sale())
+    before_lines = store.db.execute("SELECT name, price FROM sale_line WHERE sale_id = ? ORDER BY position", (number,)).fetchall()
+    batch = [
+        Product("muffin", "Muffin", 350, "Food", stock=15000, barcode="5001", code="M1"),
+        replace(BREAD, price=700, barcode="5002", code="B1"),
+        replace(SOAP, stock=4000, barcode="5003"),
+    ]
+    added, updated = store.import_products(batch, add_only=False)
+    assert (added, updated) == (1, 2)
+    by_key = {p.key: p for p in store.products()}
+    assert by_key["muffin"].stock == 15000 and by_key["muffin"].barcode == "5001" and by_key["muffin"].code == "M1"
+    assert by_key["bread"].price == 700 and by_key["bread"].barcode == "5002"
+    assert by_key["soap"].stock == 4000
+    # Past sale_line snapshots are never modified by catalog imports.
+    after_lines = store.db.execute("SELECT name, price FROM sale_line WHERE sale_id = ? ORDER BY position", (number,)).fetchall()
+    assert after_lines == before_lines
+
+
+def test_failed_import_rolls_back_all_products_and_stock_movements(store: Store) -> None:
+    before_products = store.products()
+    before_moves = store.db.execute("SELECT count(*) FROM stock_movement").fetchone()[0]
+
+    # Unknown tax rate on second row rolls back first row too.
+    with pytest.raises(ValueError, match="no tax rate"):
+        store.import_products(
+            [
+                Product("good", "Good item", 200, "Food", stock=10000),
+                Product("bad", "Bad item", 300, "Food", tax="unknown-rate"),
+            ]
+        )
+    assert store.products() == before_products
+    assert store.db.execute("SELECT count(*) FROM stock_movement").fetchone()[0] == before_moves
+
+    # add_only conflict on second row rolls back first row too.
+    with pytest.raises(ValueError, match="already exists"):
+        store.import_products(
+            [
+                Product("new-item", "New item", 250, "Food", stock=5000),
+                replace(SOAP, price=999),
+            ],
+            add_only=True,
+        )
+    assert store.products() == before_products
+    assert store.db.execute("SELECT count(*) FROM stock_movement").fetchone()[0] == before_moves

@@ -128,6 +128,25 @@ class Store:
         with transaction(self.db):
             self._put_product(product)
 
+    def import_products(self, products: Iterable[Product], *, add_only: bool = False) -> tuple[int, int]:
+        """Atomically import validated products in a single transaction.
+
+        Returns (added_count, updated_count). Never deletes products or modifies sales.
+        """
+        added = 0
+        updated = 0
+        with transaction(self.db):
+            for product in products:
+                exists = self.db.execute("SELECT 1 FROM product WHERE key = ?", (product.key,)).fetchone() is not None
+                if exists and add_only:
+                    raise ValueError(f"product key {product.key!r} already exists")
+                self._put_product(product)
+                if exists:
+                    updated += 1
+                else:
+                    added += 1
+        return added, updated
+
     def code_tries(self) -> tuple[int, float, float]:
         """Wrong discount codes so far, when the next may be tried, and when the last was."""
         row = self.db.execute("SELECT value FROM setting WHERE name = 'codes.tries'").fetchone()
@@ -189,11 +208,13 @@ class Store:
         if product.tax not in ("", "none") and not self.db.execute(known, (product.tax,)).fetchone():
             raise ValueError(f"there is no tax rate called {product.tax!r}")
         self.db.execute(
-            "INSERT INTO product (key, name, price, category, weighed, unit, counted, voucher_ok, tax, hidden, tare)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET name = excluded.name,"
+            "INSERT INTO product (key, name, price, category, weighed, unit, counted, voucher_ok, tax, hidden, tare,"
+            " barcode, code)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET name = excluded.name,"
             " price = excluded.price, category = excluded.category, weighed = excluded.weighed,"
             " unit = excluded.unit, counted = excluded.counted, voucher_ok = excluded.voucher_ok,"
-            " tax = excluded.tax, hidden = excluded.hidden, tare = excluded.tare",
+            " tax = excluded.tax, hidden = excluded.hidden, tare = excluded.tare,"
+            " barcode = excluded.barcode, code = excluded.code",
             (
                 product.key,
                 product.name,
@@ -206,6 +227,8 @@ class Store:
                 product.tax,
                 product.hidden,
                 product.tare,
+                product.barcode,
+                product.code,
             ),
         )
         # Counting starts, or starts again, from the count given now: sales made
@@ -226,7 +249,7 @@ class Store:
             params = wanted
         rows = self.db.execute(
             "SELECT p.key, p.name, p.price, p.category, p.weighed, p.unit, p.counted, p.voucher_ok, p.tax, p.hidden,"
-            " p.tare,"
+            " p.tare, p.barcode, p.code,"
             " CASE WHEN p.counted"
             " THEN (SELECT coalesce(sum(quantity), 0) FROM stock_movement m WHERE m.product_key = p.key)"
             " ELSE NULL END"
@@ -246,8 +269,12 @@ class Store:
                 tax,
                 bool(hidden),
                 int(tare),
+                barcode,
+                code,
             )
-            for key, name, price, category, weighed, unit, counted, voucher, tax, hidden, tare, count in rows
+            for (
+                key, name, price, category, weighed, unit, counted, voucher, tax, hidden, tare, barcode, code, count,
+            ) in rows
         ]
 
     # ----- weighing settings -----
