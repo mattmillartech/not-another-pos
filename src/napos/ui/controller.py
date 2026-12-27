@@ -2547,6 +2547,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._add_product(key, close_sizes=True)
 
     def _add_product(self, key: str, *, close_sizes: bool = False) -> None:
+        self._confirm_clear = False
         product = self.products.get(key)
         if product is None or product.hidden:
             self._unknown_code = ""
