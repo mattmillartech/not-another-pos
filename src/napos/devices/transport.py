@@ -6,6 +6,7 @@ confirm withdrawal, tell the caller that the job may still run.
 
 from __future__ import annotations
 
+import errno
 import glob
 import os
 import select
@@ -37,6 +38,22 @@ def _send_by(wait: float, deadline: float | None) -> float:
     return limit if deadline is None else min(limit, deadline)
 
 
+def _open_error(path: str, error: OSError) -> DeviceError:
+    if isinstance(error, PermissionError) or error.errno == errno.EACCES:
+        return DeviceError(
+            f"Permission denied for printer at {path}. Check permissions or join the lp group.",
+            code="printer_permission",
+        )
+    if isinstance(error, FileNotFoundError) or error.errno in (errno.ENOENT, errno.ENODEV):
+        return DeviceError(
+            f"The printer at {path} was not found. It may be unplugged.",
+            code="printer_missing",
+        )
+    if error.errno == errno.EBUSY:
+        return DeviceError(f"The printer at {path} is busy.", code="printer_busy")
+    return DeviceError(f"The printer at {path} cannot be opened.", code="printer_failed")
+
+
 class DeviceFile:
     """A printer that Linux shows as a file, such as /dev/usb/lp0. The user needs the right to write to it."""
 
@@ -55,7 +72,7 @@ class DeviceFile:
                 # Never made if missing. Nonblocking writes let us close and cancel a pending USB transfer.
                 number = os.open(self.path, os.O_WRONLY | os.O_APPEND | getattr(os, "O_NONBLOCK", 0))
             except OSError as error:
-                raise DeviceError(f"The printer at {self.path} cannot be opened.", code="printer_missing") from error
+                raise _open_error(self.path, error) from error
             try:
                 if data:
                     self._write(number, data, deadline)

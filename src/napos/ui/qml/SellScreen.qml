@@ -297,6 +297,38 @@ Item {
                 visible: w.mode === "manual" || !!w.enteringTare
                 Label { font.pixelSize: 38; font.bold: true; text: (w.enteringTare ? "Tare: " : "Gross: ") + (v.entry || "0") + " " + (w.unit || "") }
                 Keypad { x: 0; y: 56; keyHeight: 64 }
+                Rectangle {
+                    visible: !!w.scaleOffline
+                    x: 344
+                    y: 56
+                    width: 256
+                    height: Math.min(280, Math.max(104, offlineCol.implicitHeight + 24))
+                    radius: 8
+                    color: "#fdf0ee"
+                    border.color: "#a3261b"
+                    border.width: 2
+                    Column {
+                        id: offlineCol
+                        x: 12
+                        y: 12
+                        width: parent.width - 24
+                        spacing: 6
+                        Label {
+                            width: parent.width
+                            font.pixelSize: 18
+                            font.bold: true
+                            color: "#a3261b"
+                            text: "Scale offline"
+                        }
+                        Label {
+                            width: parent.width
+                            wrapMode: Text.WordWrap
+                            font.pixelSize: 15
+                            color: "#16202a"
+                            text: w.scaleWarning || ""
+                        }
+                    }
+                }
                 Btn {
                     y: 348; width: 160; height: 72
                     text: "Cancel"

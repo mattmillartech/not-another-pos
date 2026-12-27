@@ -1188,6 +1188,13 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
     def _scale_connected(self) -> bool:
         return self.scale is not None and self.scale.connected
 
+    def _scale_warning(self, connected: bool) -> str:
+        if self.scale is None or connected:
+            return ""
+        status = getattr(self.scale, "status", None)
+        message = status().message if callable(status) else ""
+        return message or "Scale disconnected. Check the scale or enter weight manually."
+
     def _sample(self) -> tuple[bool, int | None, str]:
         """The scale now: whether it is connected, the weight if it can be used, and if not, why."""
         product = self._weighing_product()
@@ -1304,6 +1311,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             tare_entry_valid = self._entry != "" and parse_decimal(self._entry, 3) >= 0
         except ValueError:
             tare_entry_valid = False
+        scale_offline = self.scale is not None and not self._live[0]
+        scale_warning = self._scale_warning(self._live[0])
         return {
             "name": product.name,
             "price": money(product.price) + f" / {unit}",
@@ -1311,6 +1320,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             "weighed": True,
             "replacing": replacing,
             "scaleConnected": self._live[0],
+            "scaleOffline": scale_offline,
+            "scaleWarning": scale_warning,
             "mode": mode,
             "enteringTare": self._entering_tare,
             "tareEntryValid": tare_entry_valid,
@@ -2303,7 +2314,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
     def refreshScale(self) -> None:
         """Show what the scale reads now. A timer calls this while something is weighed."""
         live = self._sample()
-        line = self._scale_line() if self._screen == "devices" else ""
+        line = self._scale_line() if self._screen == "devices" else self._scale_warning(live[0])
         if live != self._live or line != self._line_shown:
             self._live, self._line_shown = live, line
             self.weighingChanged.emit()
