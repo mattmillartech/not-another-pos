@@ -79,3 +79,38 @@ def test_weighed_goods_stay_on_their_own_lines() -> None:
     sale.add(CHEESE, 300, typed_weight=True)
     assert len(sale.lines) == 2
     assert sale.in_basket("cheese") == 550
+
+
+def test_cash_that_no_coins_could_make_is_refused() -> None:
+    sale = Sale(cash_step=5)
+    sale.add(SOAP, 2000)  # 11.98, cash due 12.00
+    with pytest.raises(ValueError):
+        sale.pay_cash(1199)
+    sale.pay_cash(1195)
+    assert (sale.due, sale.cash_due) == (3, 5)
+
+
+def test_a_balance_too_small_for_coins_settles_for_nothing() -> None:
+    sale = Sale(cash_step=5)
+    sale.add(SOAP)
+    sale.pay_exact("Debit", 597)
+    assert sale.cash_due == 0
+    sale.pay_cash(0)
+    assert (sale.due, sale.rounding, sale.complete) == (0, -2, True)
+
+
+def test_a_pending_card_payment_freezes_everything() -> None:
+    sale = Sale(cash_step=5)
+    sale.add(SOAP)
+    sale.start_card("Debit", 599)
+    for action in (lambda: sale.add(BREAD), lambda: sale.remove(0), lambda: sale.pay_cash(600)):
+        with pytest.raises(ValueError):
+            action()
+    sale.settle_card(False)
+    sale.add(BREAD)
+    assert sale.payments == []
+
+
+def test_negative_quantities_keep_their_value() -> None:
+    assert quantity_text(-500) == "-0.5"
+    assert quantity_text(-2000) == "-2"

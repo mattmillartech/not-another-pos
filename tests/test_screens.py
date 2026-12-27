@@ -135,3 +135,62 @@ def test_selling_past_the_count_asks_once(screen) -> None:
     controller.answer(True)
     controller.tap("cookie")
     assert controller.view["ask"] == "" and controller.view["total"] == "$3.50"
+
+
+def test_cart_cannot_change_on_the_pay_screen(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.go("pay")
+    controller.typeQuantity(0)
+    controller.step(0, 1)
+    controller.remove(0)
+    assert controller.view["total"] == "$6.50" and controller.view["weigh"] == {}
+    controller.quickCash(0)
+    controller.acceptCash()
+    controller.newSale()
+    assert controller.view["count"] == 0
+
+
+def test_an_unsure_card_payment_stays_until_settled(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.go("pay")
+    controller.payMode("others")
+    controller.payMode("card")
+    controller.cardResult("unsure")
+    controller.go("sell")
+    controller.payMode("cash")
+    assert controller.view["screen"] == "pay" and controller.view["pay"]["mode"] == "card"
+    controller.cardResult("approved")
+    assert controller.view["screen"] == "saved"
+
+
+def test_undo_never_reverts_a_later_change(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.tap("soap")
+    controller.remove(0)
+    controller.step(0, 1)
+    controller.undo()
+    assert [row["quantity"] for row in controller.view["cart"]] == ["2"]
+
+
+def test_refunding_everything_leaves_nothing_kept(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.go("refund")
+    controller.refundAll(True)
+    assert controller.view["refund"]["keep"] == "$0.00"
+
+
+def test_every_product_can_be_reached_in_admin(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.go("admin")
+    names = [row["name"] for row in controller.view["admin"]["list"]]
+    controller.turnAdmin(1)
+    names += [row["name"] for row in controller.view["admin"]["list"]]
+    assert len(set(names)) == len(controller.products)

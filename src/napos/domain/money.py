@@ -49,7 +49,8 @@ def money(cents: int) -> str:
 
 
 def quantity_text(quantity: int) -> str:
-    whole, part = divmod(quantity, ONE)
+    sign = "-" if quantity < 0 else ""
+    whole, part = divmod(abs(quantity), ONE)
     if not part:
-        return str(whole)
-    return f"{whole}.{part:03d}".rstrip("0")
+        return f"{sign}{whole}"
+    return f"{sign}{whole}.{part:03d}".rstrip("0")

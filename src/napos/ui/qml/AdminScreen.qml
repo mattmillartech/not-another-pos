@@ -32,11 +32,20 @@ Item {
             Btn {
                 width: 500
                 height: 62
+                size: 17
                 selected: modelData.on
                 text: modelData.name + "   " + modelData.price
                 onTapped: app.pick(modelData.key)
             }
         }
+    }
+    Row {
+        x: 8
+        y: 696
+        spacing: 8
+        Btn { width: 160; height: 64; text: "Previous"; enabled: a.page > 0; onTapped: app.turnAdmin(-1) }
+        Label { width: 164; height: 64; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: "Page " + (a.page + 1) + " of " + a.pages }
+        Btn { width: 160; height: 64; text: "Next"; enabled: a.page + 1 < a.pages; onTapped: app.turnAdmin(1) }
     }
     Item {
         x: 532

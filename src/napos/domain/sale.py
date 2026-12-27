@@ -52,6 +52,7 @@ class Sale:
     lines: list[Line] = field(default_factory=list)
     payments: list[Payment] = field(default_factory=list)
     rounding: int = 0  # cash rounding applied to this sale, may be negative
+    pending: Payment | None = None  # a card payment whose outcome is not known yet
 
     @property
     def total(self) -> int:
@@ -67,7 +68,12 @@ class Sale:
 
     @property
     def complete(self) -> bool:
-        return bool(self.lines) and bool(self.payments) and self.due == 0
+        return bool(self.lines) and bool(self.payments) and self.due == 0 and self.pending is None
+
+    @property
+    def frozen(self) -> bool:
+        """No changes to the basket once money has been taken or may have been."""
+        return bool(self.payments) or self.pending is not None
 
     @property
     def cash_due(self) -> int:
@@ -81,8 +87,12 @@ class Sale:
         return max(min(eligible - used, self.due), 0)
 
     def _editable(self) -> None:
-        if self.payments:
-            raise ValueError("the basket is frozen once a payment is taken")
+        if self.frozen:
+            raise ValueError("the basket is frozen once a payment is taken or pending")
+
+    def _no_pending(self) -> None:
+        if self.pending is not None:
+            raise ValueError("settle the pending card payment first")
 
     def add(self, product: Product, quantity: int = ONE, typed_weight: bool = False) -> None:
         self._editable()
@@ -110,10 +120,15 @@ class Sale:
         return sum(line.quantity for line in self.lines if line.product.key == key)
 
     def pay_cash(self, received: int) -> Payment:
-        """Take cash. Less than the amount due pays part of the sale."""
-        if received <= 0 or self.due <= 0:
-            raise ValueError("nothing to take")
+        """Take cash. Less than the amount due pays part of the sale.
+
+        The amount must be one that can be paid in coins. A balance too small for
+        any coin rounds to nothing, and is settled by taking 0.
+        """
+        self._no_pending()
         owed = self.cash_due
+        if self.due <= 0 or received % self.cash_step or received < 0 or (received == 0 and owed > 0):
+            raise ValueError("not an amount of cash that can be taken")
         if received >= owed:
             self.rounding += owed - self.due
             payment = Payment("Cash", owed, received)
@@ -124,13 +139,29 @@ class Sale:
 
     def pay_exact(self, method: str, amount: int) -> Payment:
         """A card or invoice payment of `amount`, never more than is due."""
+        self._no_pending()
         if not 0 < amount <= self.due:
             raise ValueError("amount must be above zero and no more than the amount due")
         payment = Payment(method, amount, amount)
         self.payments.append(payment)
         return payment
 
+    def start_card(self, method: str, amount: int) -> None:
+        """Note a card payment before the amount goes into the terminal."""
+        self._no_pending()
+        if not 0 < amount <= self.due:
+            raise ValueError("amount must be above zero and no more than the amount due")
+        self.pending = Payment(method, amount, amount)
+
+    def settle_card(self, approved: bool) -> None:
+        if self.pending is None:
+            raise ValueError("no card payment is pending")
+        if approved:
+            self.payments.append(self.pending)
+        self.pending = None
+
     def pay_vouchers(self, face_value: int) -> Payment:
+        self._no_pending()
         applied = min(face_value, self.voucher_due)
         if face_value <= 0 or applied <= 0:
             raise ValueError("vouchers cannot cover anything on this sale")

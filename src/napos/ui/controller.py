@@ -13,6 +13,7 @@ from ..domain.sale import Product, Sale
 
 PAGE = 16  # product tiles on one page
 ROWS = 4  # cart rows on one page
+ADMIN_ROWS = 8  # products on one page of the admin list
 
 
 class Controller(QObject):
@@ -35,11 +36,11 @@ class Controller(QObject):
         self._allowed: set[str] = set()  # items already allowed past their count in this sale
         self._pay = "cash"
         self._vouchers = 1
-        self._pending = 0
         self._receipt = 1000
         self._saved: dict = {}
         self._message = ""
         self._admin = "jam"
+        self._admin_page = 0
         self._refund = [0, 0, 0]
         self._cash_moves = 0
         self._counted: int | None = None
@@ -82,7 +83,7 @@ class Controller(QObject):
             "count": len(sale.lines),
             "total": money(sale.total),
             "totalCents": sale.total,
-            "frozen": bool(sale.payments),
+            "frozen": not self._can_edit(),
             "entry": self._entry,
             "weigh": self._entry_view(),
             "ask": self.products[self._ask[0]].name if self._ask else "",
@@ -160,7 +161,10 @@ class Controller(QObject):
             "rounded": f"rounded from {money(sale.due)}" if rounded else "",
             "received": money(received),
             "change": money(change),
-            "canAccept": received > 0 and sale.due > 0,
+            "canAccept": typed is not None
+            and sale.due > 0
+            and received % sale.cash_step == 0
+            and (received > 0 or sale.cash_due == 0),
             "part": 0 < received < sale.cash_due,
             "payments": [
                 {"method": demo.VOUCHER_NAME if p.method == "Voucher" else p.method, "amount": money(p.applied)}
@@ -175,13 +179,18 @@ class Controller(QObject):
             "voucherUnused": money(face - applied),
             "voucherRemaining": money(sale.due - applied),
             "canVoucher": applied > 0,
-            "pending": money(self._pending),
+            "pending": money(sale.pending.applied if sale.pending else 0),
         }
 
     def _admin_view(self) -> dict:
         p = self.products[self._admin]
+        every = list(self.products.values())
+        pages = (len(every) - 1) // ADMIN_ROWS + 1
+        shown = every[self._admin_page * ADMIN_ROWS : (self._admin_page + 1) * ADMIN_ROWS]
         return {
-            "list": [{"key": q.key, "name": q.name, "price": money(q.price), "on": q.key == p.key} for q in list(self.products.values())[:9]],
+            "list": [{"key": q.key, "name": q.name, "price": money(q.price), "on": q.key == p.key} for q in shown],
+            "page": self._admin_page,
+            "pages": pages,
             "key": p.key,
             "name": p.name,
             "price": money(p.price),
@@ -196,9 +205,10 @@ class Controller(QObject):
             {"name": name, "sold": count, "back": back, "amount": money(price * back)}
             for (name, price, count), back in zip(sold, self._refund)
         ]
-        give = round_cash(sum(price * back for (_, price, _), back in zip(sold, self._refund)), demo.CASH_STEP)
+        returned = sum(price * back for (_, price, _), back in zip(sold, self._refund))
+        give = round_cash(returned, demo.CASH_STEP)
         total = sum(price * count for _, price, count in sold)
-        return {"rows": rows, "give": money(give), "keep": money(total - give), "any": give > 0}
+        return {"rows": rows, "give": money(give), "keep": money(total - returned), "any": give > 0}
 
     def _close_view(self) -> dict:
         float_cents, sales, payouts = 15000, 42635 + self._cash_moves, 6000
@@ -227,8 +237,11 @@ class Controller(QObject):
     def go(self, screen: str) -> None:
         if screen == "pay" and not self.sale.lines:
             return
+        if self.sale.pending and screen != "pay":
+            self._emit("Settle the card payment first.")
+            return
         self._screen, self._entry, self._weigh, self._line = screen, "", None, None
-        self._pay, self._pricing = "cash", False
+        self._pay, self._pricing = "card" if self.sale.pending else "cash", False
         self._emit()
 
     @Slot(str)
@@ -248,12 +261,16 @@ class Controller(QObject):
         self._cart_back = max(0, min(self._cart_back - by * ROWS, most))
         self._emit()
 
+    def _can_edit(self) -> bool:
+        """The basket changes only on the sale screen, before any money is involved."""
+        return self._screen == "sell" and not self.sale.frozen
+
     def _show_last(self) -> None:
         self._cart_back = 0
 
     @Slot(str)
     def tap(self, key: str) -> None:
-        if self.sale.payments:
+        if not self._can_edit():
             return
         product = self.products[key]
         if product.weighed:
@@ -304,7 +321,7 @@ class Controller(QObject):
 
     @Slot()
     def acceptEntry(self) -> None:
-        if not self._entry_view().get("valid") or self.sale.payments:
+        if not self._entry_view().get("valid") or not self._can_edit():
             return
         quantity = parse_decimal(self._entry, 3)
         index, weighing = self._line, self._weigh
@@ -328,7 +345,7 @@ class Controller(QObject):
 
     @Slot(int)
     def typeQuantity(self, index: int) -> None:
-        if not self.sale.payments:
+        if self._can_edit():
             self._line, self._weigh, self._entry = index, None, ""
             self._emit()
 
@@ -341,7 +358,8 @@ class Controller(QObject):
     def step(self, index: int, by: int) -> None:
         line = self.sale.lines[index]
         quantity = line.quantity + by * ONE
-        if not self.sale.payments and quantity > 0:
+        if self._can_edit() and quantity > 0:
+            self._undo = None
             key = line.product.key
             wanted = self.sale.in_basket(key) - line.quantity + quantity
             if by > 0:
@@ -352,7 +370,7 @@ class Controller(QObject):
 
     @Slot(int)
     def remove(self, index: int) -> None:
-        if self.sale.payments:
+        if not self._can_edit():
             return
         self._undo = [replace(line) for line in self.sale.lines]
         self._line = None
@@ -361,7 +379,7 @@ class Controller(QObject):
 
     @Slot()
     def clear(self) -> None:
-        if self.sale.payments or not self.sale.lines:
+        if not self._can_edit() or not self.sale.lines:
             return
         self._undo = [replace(line) for line in self.sale.lines]
         self._line = None
@@ -370,8 +388,9 @@ class Controller(QObject):
 
     @Slot()
     def undo(self) -> None:
-        if self._undo is not None and not self.sale.payments:
+        if self._undo is not None and self._can_edit():
             self.sale.lines, self._undo = self._undo, None
+            self._line, self._weigh, self._entry = None, None, ""
             self._emit()
 
     # ----- paying -----
@@ -382,8 +401,13 @@ class Controller(QObject):
 
     @Slot(str)
     def payMode(self, mode: str) -> None:
+        if self.sale.pending:
+            self._emit("Settle the card payment first.")
+            return
         if mode == "card":
-            self._pending = self._split()
+            if self.sale.due <= 0:
+                return
+            self.sale.start_card("Debit", self._split())
         self._pay = mode
         if mode != "others":
             self._entry = ""
@@ -407,11 +431,14 @@ class Controller(QObject):
 
     @Slot(str)
     def cardResult(self, result: str) -> None:
+        if self.sale.pending is None:
+            return
         if result == "approved":
-            self.sale.pay_exact("Debit", self._pending)
+            self.sale.settle_card(True)
             self._pay, self._entry = "cash", ""
             self._finish_or_stay(0)
         elif result == "declined":
+            self.sale.settle_card(False)
             self._pay, self._entry = "cash", ""
             self._emit("Not approved. Nothing was taken.")
         else:
@@ -448,6 +475,7 @@ class Controller(QObject):
         self.sale = Sale(cash_step=demo.CASH_STEP)
         self._allowed, self._ask = set(), None
         self._screen, self._entry, self._undo, self._cart_back = "sell", "", None, 0
+        self._line, self._weigh = None, None
         self._emit()
 
     # ----- admin, refund, close -----
@@ -455,6 +483,12 @@ class Controller(QObject):
     @Slot(str)
     def pick(self, key: str) -> None:
         self._admin, self._pricing, self._entry = key, False, ""
+        self._emit()
+
+    @Slot(int)
+    def turnAdmin(self, by: int) -> None:
+        last = (len(self.products) - 1) // ADMIN_ROWS
+        self._admin_page = max(0, min(self._admin_page + by, last))
         self._emit()
 
     @Slot()
