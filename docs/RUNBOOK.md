@@ -14,7 +14,7 @@ Start with Python 3.12, one exact PySide6 release, sqlcipher3 and argon2-cffi. C
 
     uv sync --locked
     uv run --locked ruff check .
-    uv run --locked mypy src/napos/domain src/napos/services
+    uv run --locked mypy src/napos
     QT_QPA_PLATFORM=offscreen uv run --locked pytest
     uv run --locked napos --demo
 
