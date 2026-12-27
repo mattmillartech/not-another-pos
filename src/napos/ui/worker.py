@@ -35,6 +35,7 @@ class TillSnapshot:
     custom_passcode: bool
     drawer_passcode: bool
     opens_drawer: bool
+    drawer_simulated: bool
     parked: tuple[ParkedCart, ...]
     pending: PendingCheckout | None
     drawer_day: DrawerDay
@@ -55,6 +56,7 @@ def snapshot_till(till: Till, result: Any = None) -> TillSnapshot:
         custom_passcode=till.custom_passcode,
         drawer_passcode=till.drawer_passcode,
         opens_drawer=till.opens_drawer,
+        drawer_simulated=till.drawer_simulated,
         parked=tuple(till.parked),
         pending=pending,
         drawer_day=till.drawer_day(),
@@ -120,7 +122,8 @@ class TillWorker(QObject):
                     kept = True
             self.saleFailed.emit(str(error), kept)
             return
-        self.saleSaved.emit(number, snapshot_till(self._till))
+        drawer_alert = self._till.open_for_sale(number)
+        self.saleSaved.emit(number, snapshot_till(self._till, result=drawer_alert))
 
     @Slot(str, str, object, object)
     def save_pending(self, checkout: str, clerk: str, sale: Sale, active: int | None) -> None:

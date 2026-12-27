@@ -1,0 +1,92 @@
+"""Restrict sensitive files and folders so only the till's account can access them.
+
+On Windows the system and the computer's administrators keep access, as root does
+on Linux, so that backups run and an administrator can help a locked-out owner.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+import subprocess
+from functools import lru_cache
+from pathlib import Path
+
+SYSTEM = "S-1-5-18"
+ADMINISTRATORS = "S-1-5-32-544"
+
+
+def _run(tool: str, *arguments: str) -> str:
+    """Run a Windows tool by its full path, so one planted beside the till is not run instead."""
+    program = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", tool)
+    try:
+        done = subprocess.run(
+            [program, *arguments],
+            check=True,
+            capture_output=True,
+            timeout=30,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except subprocess.CalledProcessError as error:
+        detail = (error.stderr or error.stdout or b"").decode(errors="replace").strip()
+        raise OSError(f"{tool} failed: {detail or error}") from error
+    except subprocess.TimeoutExpired as error:
+        raise OSError(f"{tool} did not answer") from error
+    # The console's own code page, not UTF-8: a name with an accent must not be an error.
+    return done.stdout.decode(errors="replace")
+
+
+@lru_cache(maxsize=1)
+def _windows_account() -> str:
+    """The security identifier of this account. Its name may be ambiguous or not resolve."""
+    found = re.search(r'"(S-1-[0-9-]+)"', _run("whoami.exe", "/user", "/fo", "csv", "/nh"))
+    if not found:
+        raise OSError("could not determine the current user for file permissions")
+    return found[1]
+
+
+def _apply_windows_acl(path: Path, grant: str) -> None:
+    who = dict.fromkeys((_windows_account(), SYSTEM, ADMINISTRATORS))
+    _run("icacls.exe", str(path), "/inheritance:r", "/grant:r", *(f"*{account}:{grant}" for account in who))
+
+
+def restrict_file(path: Path) -> None:
+    """Make a file readable and writable only by the current user."""
+    if path.is_symlink():
+        raise OSError(f"{path} is a link; its target is left alone")
+    try:
+        if os.name == "nt":
+            _apply_windows_acl(path, "(F)")
+        else:
+            os.chmod(path, 0o600)
+    except OSError as error:
+        raise OSError(f"could not restrict permissions on {path}: {error}") from error
+
+
+def restrict_dir(path: Path) -> None:
+    """Make a directory accessible only by the current user.
+
+    Only for a folder the till made or found empty: anyone else using it is shut out.
+    """
+    try:
+        if os.name == "nt":
+            _apply_windows_acl(path, "(OI)(CI)(F)")
+        else:
+            os.chmod(path, 0o700)
+    except OSError as error:
+        raise OSError(f"could not restrict permissions on {path}: {error}") from error
+
+
+def try_to_restrict(path: Path) -> None:
+    """The same for a folder or an encrypted file, where failing would do more harm than wider access.
+
+    USB sticks and some shared folders cannot hold permissions at all.
+    """
+    try:
+        if path.is_dir():
+            restrict_dir(path)
+        else:
+            restrict_file(path)
+    except OSError as error:
+        logging.getLogger(__name__).warning("%s", error)
