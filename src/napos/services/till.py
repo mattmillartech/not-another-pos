@@ -29,6 +29,7 @@ from ..data.store import (
 from ..devices.base import Patience
 from ..devices.drawer import DrawerDevice, drawer_connected, drawer_simulated, open_cash_drawer
 from ..domain.access import MAX_WAIT, Person, usable, wait_after
+from ..domain.devices import DeviceSettings
 from ..domain.discount import Discount
 from ..domain.methods import MAX_ACTIVE, OtherMethod
 from ..domain.refunds import CARDS, Method
@@ -91,6 +92,7 @@ class Till:
         self.recovery_key = recovery_key  # only until the first setup is finished
         self.tax = store.tax_settings()
         self.weigh = store.weigh_settings()
+        self.devices = store.device_settings()
         self.people = {person.name: person for person in store.people()}
         self.products = {product.key: product for product in store.products()}
         self._stale: set[str] = set()  # products whose last read failed
@@ -392,7 +394,18 @@ class Till:
             self.store.put_weigh_settings(settings)
         self.weigh = settings
 
+    def set_devices(self, settings: DeviceSettings) -> None:
+        with writing():
+            self.store.put_device_settings(settings)
+        self.devices = settings
+
     # ----- cash drawer -----
+
+    def use_drawer(self, drawer: DrawerDevice | None) -> None:
+        """The drawer from now on, after the hardware was set up again."""
+        self._drawer = drawer
+        self.drawer_simulated = drawer_simulated(drawer)
+        self._drawer_call = Patience("drawer", DRAWER_WAIT)
 
     @property
     def has_drawer(self) -> bool:

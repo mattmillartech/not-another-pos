@@ -6,6 +6,8 @@ from collections.abc import Callable
 from typing import Protocol, runtime_checkable
 
 from .base import DeviceError, DeviceStatus
+from .escpos import KICK_DRAWER
+from .transport import Transport
 
 
 @runtime_checkable
@@ -74,3 +76,26 @@ class CashDrawerSimulator:
         if not self._connected:
             raise DeviceError("Cash drawer is unplugged.", code="drawer_unplugged")
         self.pulses += 1
+
+
+class PrinterDrawer:
+    """A cash drawer plugged into the receipt printer, which pulses it open. Nothing reports whether it opened."""
+
+    def __init__(self, transport: Transport) -> None:
+        self._transport = transport
+        self._problem = ""
+
+    @property
+    def connected(self) -> bool:
+        return not self._problem
+
+    def status(self) -> DeviceStatus:
+        return DeviceStatus("Cash drawer", connected=self.connected, message=self._problem)
+
+    def open(self) -> None:
+        try:
+            self._transport.send(KICK_DRAWER)
+        except DeviceError as error:
+            self._problem = str(error)
+            raise
+        self._problem = ""

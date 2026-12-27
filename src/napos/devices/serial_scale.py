@@ -1,0 +1,141 @@
+"""A scale on a serial port that sends its weight over and over, as many retail scales can (often called the
+CAS "PD-II" or "AP" data format). The till only listens: it never sends a command, so it can never zero or tare.
+
+One frame is 15 bytes: SOH STX, status (S steady, U not), sign (space, - for below zero, F too heavy), six
+characters of weight, two of unit, a check byte (the XOR of status through unit), ETX EOT.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+from collections.abc import Callable
+from decimal import Decimal, InvalidOperation
+from functools import reduce
+from operator import xor
+from time import time
+from typing import Protocol
+
+import serial
+from serial.tools import list_ports
+
+from ..domain.scale import MAX_READING_AGE, ScaleReading
+from .base import DeviceStatus
+
+HEAD = b"\x01\x02"
+TAIL = b"\x03\x04"
+LENGTH = 15
+UNITS = ("kg", "lb", "g", "oz")
+READ_WAIT = 0.2  # seconds a read waits for bytes, so that closing the till never waits longer
+RETRY_WAIT = 2.0  # seconds before a port that failed is opened again
+
+
+def reading_of(frame: bytes, at: float) -> ScaleReading | None:
+    """What one frame says, or nothing if it is damaged."""
+    body = frame[2:12]
+    if len(frame) != LENGTH or not frame.startswith(HEAD) or not frame.endswith(TAIL) or reduce(xor, body) != frame[12]:
+        return None
+    status, sign, digits, unit = chr(body[0]), chr(body[1]), body[2:8], body[8:10].decode("ascii", "replace")
+    unit = unit.strip().lower()
+    if unit not in UNITS or sign not in " -F":
+        return None
+    if sign == "F":
+        return ScaleReading(weight=0, unit=unit, stable=False, at=at, overloaded=True)
+    try:
+        weight = int(Decimal(digits.decode("ascii").strip()).scaleb(3))
+    except (InvalidOperation, ValueError, UnicodeDecodeError):
+        return None
+    return ScaleReading(weight=-weight if sign == "-" else weight, unit=unit, stable=status == "S", at=at)
+
+
+def take_frames(buffer: bytes, at: float) -> tuple[ScaleReading | None, bytes]:
+    """The newest whole frame in `buffer`, and the bytes still waiting for the rest of theirs."""
+    latest = None
+    while (start := buffer.find(HEAD)) >= 0 and len(buffer) - start >= LENGTH:
+        reading = reading_of(buffer[start : start + LENGTH], at)
+        latest = reading or latest
+        buffer = buffer[start + (LENGTH if reading else 1) :]
+    start = buffer.find(HEAD)
+    return latest, buffer[start:] if start >= 0 else buffer[-1:]
+
+
+class Link(Protocol):
+    """The part of an open serial port that is used."""
+
+    @property
+    def in_waiting(self) -> int: ...
+
+    def read(self, size: int = 1) -> bytes: ...
+
+    def close(self) -> None: ...
+
+
+def open_port(port: str, baud: int) -> Link:
+    return serial.Serial(port, baud, timeout=READ_WAIT)  # 8 data bits, no parity, 1 stop bit
+
+
+class SerialScale:
+    """Listens on a thread of its own, so that asking for the weight never waits for the port."""
+
+    def __init__(
+        self,
+        port: str,
+        baud: int,
+        clock: Callable[[], float] = time,
+        opener: Callable[[str, int], Link] = open_port,
+    ) -> None:
+        self.port = port
+        self._baud = baud
+        self._clock = clock
+        self._opener = opener
+        self._reading: ScaleReading | None = None
+        self._fault = ""
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._listen, daemon=True)
+        self._thread.start()
+
+    def _listen(self) -> None:
+        while not self._stop.is_set():
+            try:
+                link = self._opener(self.port, self._baud)
+                try:
+                    self._fault = ""
+                    waiting = b""
+                    while not self._stop.is_set():
+                        waiting += link.read(max(1, link.in_waiting))
+                        reading, waiting = take_frames(waiting, self._clock())
+                        self._reading = reading or self._reading
+                finally:
+                    link.close()
+            except (serial.SerialException, OSError, ValueError) as error:
+                if not self._fault:
+                    logging.getLogger(__name__).warning("the scale port failed: %s", type(error).__name__)
+                self._fault = f"{self.port} cannot be read. Another program may be using it."
+                self._reading = None
+                self._stop.wait(RETRY_WAIT)
+
+    def close(self) -> None:
+        """Stop listening and give the port back."""
+        self._stop.set()
+        self._thread.join(RETRY_WAIT)
+
+    @property
+    def connected(self) -> bool:
+        return self.read() is not None
+
+    def read(self) -> ScaleReading | None:
+        reading = self._reading
+        return reading if reading and self._clock() - reading.at <= MAX_READING_AGE else None
+
+    def status(self) -> DeviceStatus:
+        if self.connected:
+            return DeviceStatus("Scale", connected=True)
+        return DeviceStatus("Scale", connected=False, message=self._fault or f"Nothing heard on {self.port}.")
+
+
+def list_serial_ports() -> list[str]:
+    def number(name: str) -> tuple[str, int]:
+        head = name.rstrip("0123456789")
+        return head, int(name[len(head) :] or 0)
+
+    return sorted((port.device for port in list_ports.comports()), key=number)
