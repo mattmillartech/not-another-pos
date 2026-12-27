@@ -10,7 +10,7 @@ from uuid import uuid4
 from PySide6.QtCore import Property, QCoreApplication, QObject, QTimer, Signal, Slot
 
 from .. import demo
-from ..domain.access import usable, wait_after
+from ..domain.access import usable
 from ..domain.discount import Discount
 from ..domain.money import ONE, line_total, money, parse_decimal, quantity_text
 from ..domain.sale import Product, Sale
@@ -91,12 +91,11 @@ class Controller(QObject):
         self._desk = self._new_desk()
         self._discounting = ""  # "", "code" or "admin": which discount panel is open
         self._by_amount = False  # the admin's discount is an amount, not a percentage
-        self._bad_codes, self._codes_until = 0, 0.0
         self._new_code: str | None = None  # in Settings: "" while the code is typed, then the code
         self._cash_moves = 0
         self._counted: int | None = None
         self._count_at = 0
-        self._undo: list | None = None
+        self._undo: tuple | None = None  # the lines and discount before the last removal
 
     @property
     def products(self) -> dict[str, Product]:
@@ -125,7 +124,7 @@ class Controller(QObject):
     def _emit(self, message: str = "") -> None:
         self._message = message
         if QCoreApplication.instance() is not None:
-            if self._elevated:
+            if self._elevated or self._discounting == "admin":
                 self._idle.start()  # every action puts the lock off again
             else:
                 self._idle.stop()
@@ -165,6 +164,7 @@ class Controller(QObject):
         if self._lock is None:
             return
         self._lock = None
+        self._new_code = None
         if self._screen in ADMIN_SCREENS and not self._elevated:
             self._screen = "sell" if self._clerk else "start"  # the screen had locked itself
         self._emit()
@@ -233,11 +233,14 @@ class Controller(QObject):
 
     @Slot()
     def idle(self) -> None:
-        """Lock an admin screen nobody has touched for a while."""
+        """Lock an admin screen or panel nobody has touched for a while."""
+        if self._discounting == "admin":
+            self._discounting, self._entry = "", ""
+            self._emit()
         if not self._elevated:
             return
         self._elevated = False
-        self._pricing, self._entry, self._rate = False, "", None
+        self._pricing, self._entry, self._rate, self._new_code = False, "", None, None
         self._lock = Lock("admin", then=self._screen)
         self._emit()
 
@@ -429,10 +432,14 @@ class Controller(QObject):
             "received": money(received),
             "change": money(change),
             "hint": f"Cash must be a multiple of {money(sale.cash_step)}" if received % sale.cash_step else "",
-            "canAccept": typed is not None
-            and sale.due > 0
-            and received % sale.cash_step == 0
-            and (received > 0 or sale.cash_due == 0),
+            "nothingDue": bool(sale.lines) and sale.total == 0,
+            "canAccept": (bool(sale.lines) and sale.total == 0)
+            or (
+                typed is not None
+                and sale.due > 0
+                and received % sale.cash_step == 0
+                and (received > 0 or sale.cash_due == 0)
+            ),
             "part": 0 < received < sale.cash_due,
             "payments": [
                 {"method": demo.VOUCHER_NAME if p.method == "Voucher" else p.method, "amount": money(p.applied)}
@@ -549,12 +556,7 @@ class Controller(QObject):
         if screen not in ADMIN_SCREENS:
             self._elevated = False  # leaving the admin screens locks them
         elif not self._elevated:
-            admins = self.till.admins()
-            if any(person.passcode for person in admins):
-                self._lock = Lock("admin", then=screen)
-            else:  # first set-up: choose the admin passcode
-                self._lock = Lock("set", admins[0].name, then=screen)
-            self._emit()
+            self._ask_admin(screen)
             return
         if screen == "refund" and self._screen != "refund":
             self._desk = self._new_desk()
@@ -595,25 +597,20 @@ class Controller(QObject):
     def adminDiscount(self) -> None:
         if self._discounting == "code":
             self._entry = ""
-            self._lock = Lock("admin", then="discount")
-            self._emit()
+            self._ask_admin("discount")
 
     @Slot()
     def applyCode(self) -> None:
         if self._discounting != "code" or not self._can_edit() or not self._entry:
             return
         code, self._entry = self._entry, ""
-        wait = int(self._codes_until - self.now()) + 1 if self.now() < self._codes_until else 0
+        discount, wait = self.till.try_code(code, self.now())
         if wait:
             self._emit(f"Too many wrong codes. Wait {wait} seconds.")
             return
-        discount = self.till.codes.get(code)
         if discount is None:
-            self._bad_codes += 1
-            self._codes_until = self.now() + wait_after(self._bad_codes)
             self._emit("No discount has that code.")
             return
-        self._bad_codes = 0
         self.sale.set_discount(discount)
         self._discounting = ""
         self._emit()
@@ -637,6 +634,15 @@ class Controller(QObject):
             self.sale.set_discount(None)
             self._discounting, self._entry = "", ""
             self._emit()
+
+    def _ask_admin(self, then: str) -> None:
+        """Ask for the admin passcode, or on first set-up have one chosen."""
+        admins = self.till.admins()
+        if any(person.passcode for person in admins):
+            self._lock = Lock("admin", then=then)
+        else:
+            self._lock = Lock("set", admins[0].name, then=then)
+        self._emit()
 
     def _can_edit(self) -> bool:
         """The basket changes only on the sale screen, before any money is involved."""
@@ -687,7 +693,10 @@ class Controller(QObject):
             self._entry = self._entry[:-1]
         else:
             candidate = self._entry + pressed
-            if self._discounting == "code" or self._new_code == "":  # a code is plain digits
+            typing_code = (self._discounting == "code" and self._screen == "sell") or (
+                self._new_code == "" and self._screen == "settings"
+            )
+            if typing_code:  # a code is plain digits
                 if pressed.isdigit() and len(candidate) <= 8:
                     self._entry = candidate
                     self._emit()
@@ -730,7 +739,7 @@ class Controller(QObject):
     @Slot(int)
     def typeQuantity(self, index: int) -> None:
         if self._can_edit():
-            self._line, self._weigh, self._entry = index, None, ""
+            self._line, self._weigh, self._entry, self._discounting = index, None, "", ""
             self._emit()
 
     @Slot()
@@ -760,25 +769,30 @@ class Controller(QObject):
     def remove(self, index: int) -> None:
         if not self._can_edit():
             return
-        self._undo = [replace(line) for line in self.sale.lines]
+        self._undo = self._basket()
         self._line = None
         self.sale.remove(index)
+        if not self.sale.lines:  # a discount does not carry over to the next customer
+            self.sale.discount, self._discounting = None, ""
         self._emit()
 
     @Slot()
     def clear(self) -> None:
         if not self._can_edit() or not self.sale.lines:
             return
-        self._undo = [replace(line) for line in self.sale.lines]
+        self._undo = self._basket()
         self._line = None
         self.sale.lines.clear()
         self.sale.discount, self._discounting = None, ""
         self._emit()
 
+    def _basket(self) -> tuple:
+        return [replace(line) for line in self.sale.lines], self.sale.discount
+
     @Slot()
     def undo(self) -> None:
         if self._undo is not None and self._can_edit():
-            self.sale.lines, self._undo = self._undo, None
+            (self.sale.lines, self.sale.discount), self._undo = self._undo, None
             if self._line is not None:  # its position in the old list means nothing now
                 self._line, self._entry = None, ""
             self._emit()
@@ -813,6 +827,9 @@ class Controller(QObject):
     @Slot()
     def acceptCash(self) -> None:
         if not self._pay_view()["canAccept"]:
+            return
+        if self.sale.total == 0:  # discounted to nothing: saved with no payment
+            self._finish_or_stay(0)
             return
         payment = self.sale.pay_cash(self._typed_cents() or 0)
         self._cash_moves += payment.applied
@@ -979,7 +996,7 @@ class Controller(QObject):
 
     @Slot(str)
     def editRate(self, key: str) -> None:
-        self._rate, self._entry = key, ""
+        self._rate, self._entry, self._new_code = key, "", None
         self._emit()
 
     @Slot()
@@ -998,7 +1015,7 @@ class Controller(QObject):
         if number > 5:
             return
         rate = TaxRate(f"rate{number}", f"Rate {number}", 0)
-        self._rate, self._entry = rate.key, ""
+        self._rate, self._entry, self._new_code = rate.key, "", None
         self._set_tax(rates=(*self.tax.rates, rate))
 
     @Slot()

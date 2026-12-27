@@ -13,7 +13,7 @@ from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 from ..data.database import connect
 from ..data.keys import create_key, read_key, recovery_text
 from ..data.store import Handover, PastSale, Quote, Store
-from ..domain.access import Person
+from ..domain.access import MAX_WAIT, Person, wait_after
 from ..domain.discount import Discount
 from ..domain.money import ONE
 from ..domain.refunds import Method
@@ -50,6 +50,27 @@ class Till:
         self.people = {person.name: person for person in store.people()}
         self.products = {product.key: product for product in store.products()}
         self.codes = store.discount_codes()
+        self._code_tries = store.code_tries()
+
+    def try_code(self, code: str, now: float) -> tuple[Discount | None, int]:
+        """The discount for a typed code, or how many seconds to wait first.
+
+        A right code does not wipe the count of wrong ones, so it cannot be used
+        to go on guessing. The count lapses after a quiet spell.
+        """
+        count, until, last = self._code_tries
+        until = min(until, now + MAX_WAIT)  # the clock may have been set back
+        if now < until:
+            return None, int(until - now) + 1
+        discount = self.codes.get(code)
+        if discount is None:
+            count = 1 if now - last > MAX_WAIT else count + 1
+            self._code_tries = (count, now + wait_after(count), now)
+            try:
+                self.store.put_code_tries(*self._code_tries)
+            except sqlcipher.Error:
+                logging.getLogger(__name__).exception("the count of wrong codes was not saved")
+        return discount, 0
 
     def put_code(self, code: str, discount: Discount | None) -> None:
         """Add or change a discount code; None removes it."""

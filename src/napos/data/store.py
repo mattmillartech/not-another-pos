@@ -76,6 +76,21 @@ class Store:
         with transaction(self.db):
             self._put_product(product)
 
+    def code_tries(self) -> tuple[int, float, float]:
+        """Wrong discount codes so far, when the next may be tried, and when the last was."""
+        row = self.db.execute("SELECT value FROM setting WHERE name = 'codes.tries'").fetchone()
+        if not row:
+            return 0, 0.0, 0.0
+        count, until, last = json.loads(row[0])
+        return count, until, last
+
+    def put_code_tries(self, count: int, until: float, last: float) -> None:
+        with transaction(self.db):
+            self.db.execute(
+                "INSERT INTO setting VALUES ('codes.tries', ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+                (json.dumps([count, until, last]),),
+            )
+
     def discount_codes(self) -> dict[str, Discount]:
         rows = self.db.execute("SELECT code, points, amount FROM discount_code ORDER BY rowid")
         return {code: Discount(f"Code {code}", points, amount) for code, points, amount in rows}

@@ -659,3 +659,116 @@ def test_codes_are_added_and_removed_in_settings(screen) -> None:
     assert {"code": "777", "off": "$2.00"} in controller.view["codes"]
     controller.removeCode("777")
     assert [c["code"] for c in controller.view["codes"]] == ["555"]
+
+
+def discounted(controller: Controller, *digits: str) -> None:
+    """An admin discount on what is in the basket."""
+    controller.openDiscount()
+    controller.adminDiscount()
+    enter(controller)
+    for digit in digits:
+        controller.key(digit)
+    controller.applyDiscount()
+
+
+def test_a_discount_does_not_pass_to_the_next_customer_and_undo_brings_it_back(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("soap")
+    discounted(controller, "5", "0")
+    controller.clear()
+    controller.undo()
+    assert controller.view["total"] == "$2.99"
+    controller.remove(0)
+    controller.tap("soap")
+    assert controller.view["total"] == "$5.99"
+
+
+def test_a_sale_discounted_to_nothing_can_be_finished(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    discounted(controller, "1", "0", "0")
+    controller.go("pay")
+    assert controller.view["pay"]["nothingDue"] and controller.view["pay"]["canAccept"]
+    controller.acceptCash()
+    assert controller.view["screen"] == "saved" and controller.products["bread"].stock == 7000
+    controller.newSale()
+    admin(controller, "refund")
+    controller.refundOpen(1)
+    controller.refundAll(True)
+    controller.refundReason("Something else")
+    controller.refundReview()
+    controller.refundConfirm()
+    assert controller.view["refund"]["mode"] == "done" and controller.view["refund"]["gives"] == []
+    assert controller.products["bread"].stock == 7000
+
+
+def test_typing_a_quantity_closes_the_discount_panel(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("soap")
+    controller.openDiscount()
+    controller.typeQuantity(0)
+    assert not controller.view["discount"] and controller.view["weigh"]
+
+
+def test_a_left_behind_new_code_does_not_eat_the_decimal_point(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "settings")
+    controller.startCode()
+    controller.idle()
+    controller.lockCancel()
+    controller.tap("cheese")
+    for pressed in "1.25":
+        controller.key(pressed)
+    assert controller.view["entry"] == "1.25"
+
+
+def test_editing_a_tax_rate_closes_the_new_code_panel(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "settings")
+    controller.toggleTax()
+    controller.startCode()
+    controller.editRate("standard")
+    for pressed in "8.5":
+        controller.key(pressed)
+    assert controller.view["entry"] == "8.5" and not controller.view["newCode"]
+
+
+def test_an_admin_discount_panel_locks_when_left(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("soap")
+    controller.openDiscount()
+    controller.adminDiscount()
+    enter(controller)
+    assert controller._idle.isActive()
+    controller.idle()
+    assert not controller.view["discount"]
+    controller.key("9")
+    controller.applyDiscount()
+    assert controller.view["total"] == "$5.99"
+
+
+def test_a_known_code_does_not_wipe_the_count_of_wrong_ones(screen) -> None:
+    controller, _, _ = screen
+    controller.now = lambda: 100.0
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.openDiscount()
+
+    def type_code(code: str) -> None:
+        controller.openDiscount()
+        for digit in code:
+            controller.key(digit)
+        controller.applyCode()
+
+    for _attempt in range(4):
+        type_code("9")
+    type_code("555")
+    type_code("9")
+    type_code("555")
+    assert "Wait" in controller.view["message"]

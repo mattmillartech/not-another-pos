@@ -114,7 +114,8 @@ class Sale:
 
     @property
     def complete(self) -> bool:
-        return bool(self.lines) and bool(self.payments) and self.due == 0 and self.pending is None
+        paid_up = bool(self.payments) or self.total == 0  # a sale discounted to nothing needs no payment
+        return bool(self.lines) and paid_up and self.due == 0 and self.pending is None
 
     @property
     def frozen(self) -> bool:

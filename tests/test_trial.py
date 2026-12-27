@@ -231,3 +231,25 @@ def test_a_count_that_cannot_be_saved_is_said_on_the_lock_screen(tmp_path: Path)
     controller.go("admin")
     enter(controller, "0000")
     assert "disk full" in controller.view["lock"]["message"]
+
+
+def test_a_new_trial_has_a_passcode_chosen_before_an_admin_discount(tmp_path: Path) -> None:
+    till, _ = open_in(tmp_path)
+    controller = Controller(till)
+    controller.start("Alex")
+    controller.tap("coffee")
+    controller.openDiscount()
+    controller.adminDiscount()
+    assert controller.view["lock"]["title"] == "Choose a passcode for Admin"
+    enter(controller, "4821")
+    enter(controller, "4821")
+    assert controller.view["discount"]["mode"] == "admin" and controller.view["screen"] == "sell"
+
+
+def test_wrong_discount_codes_are_still_counted_after_a_restart(tmp_path: Path) -> None:
+    till, _ = open_in(tmp_path)
+    for _attempt in range(5):
+        till.try_code("000", 100.0)
+    till.store.db.close()
+    again, _ = open_in(tmp_path)
+    assert again.try_code("000", 101.0)[1] == 30
