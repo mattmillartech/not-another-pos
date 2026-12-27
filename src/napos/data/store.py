@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time
 
@@ -12,10 +12,17 @@ from ..domain.discount import CODE, Discount
 from ..domain.money import round_cash
 from ..domain.refunds import CARDS, INVOICE, Choice, Method, MethodReturn, Plan, Refunded, SoldLine, Tender, plan_refund
 from ..domain.refunds import CASH as CASH_KEY
-from ..domain.sale import Line, ParkedCart, Payment, Product, Sale
+from ..domain.sale import Line, ParkedCart, Payment, PendingCheckout, Product, Sale
 from ..domain.scale import WeighSettings
 from ..domain.tax import TaxRate, TaxSettings
 from .database import Connection, transaction
+
+# The columns that hold a line of an unfinished basket, in parked_line and in pending_line.
+LINE_COLUMNS = (
+    "product_key, name, price, category, weighed, unit, voucher_ok, tax, custom, quantity,"
+    " typed_weight, tax_points, tax_included, discount_kind, discount_value, discount_label,"
+    " tare_weight, tare_source, barcode, code"
+)
 
 
 class RefundChanged(ValueError):
@@ -116,15 +123,6 @@ def check_drawer_event(kind: str, cents: int, reason: str) -> str:
     return cleaned
 
 
-@dataclass(frozen=True)
-class PendingCheckout:
-    """An unresolved checkout persisted before external terminal action or after partial tenders."""
-
-    checkout: str
-    clerk: str
-    sale: Sale
-
-
 class Store:
     def __init__(self, connection: Connection, clock: Callable[[], str] = _now) -> None:
         self.db = connection
@@ -136,6 +134,28 @@ class Store:
         """Add or change a product. Stock is changed only by movements."""
         with transaction(self.db):
             self._put_product(product)
+
+    def import_products(
+        self, products: Iterable[Product], counts: Mapping[str, int] | None = None, *, add_only: bool = False
+    ) -> tuple[int, int]:
+        """Add or change these products, all or none, and say how many were added and changed.
+
+        `counts` is what the file gave as the stock of products already counted.
+        Each one is recorded as a correction, and no other product's stock moves.
+        """
+        batch = list(products)
+        with transaction(self.db):
+            known = {key for (key,) in self.db.execute("SELECT key FROM product")}
+            updated = [product.key for product in batch if product.key in known]
+            if updated and add_only:
+                raise ValueError(f"product key {updated[0]!r} already exists")
+            for key in updated:  # cleared first, so two products can swap barcodes
+                self.db.execute("UPDATE product SET barcode = '', code = '' WHERE key = ?", (key,))
+            for product in batch:
+                self._put_product(product)
+            for key, counted in (counts or {}).items():
+                self._correct(key, counted, "CSV import")
+        return len(batch) - len(updated), len(updated)
 
     def code_tries(self) -> tuple[int, float, float]:
         """Wrong discount codes so far, when the next may be tried, and when the last was."""
@@ -198,11 +218,13 @@ class Store:
         if product.tax not in ("", "none") and not self.db.execute(known, (product.tax,)).fetchone():
             raise ValueError(f"there is no tax rate called {product.tax!r}")
         self.db.execute(
-            "INSERT INTO product (key, name, price, category, weighed, unit, counted, voucher_ok, tax, hidden, tare)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET name = excluded.name,"
+            "INSERT INTO product (key, name, price, category, weighed, unit, counted, voucher_ok, tax, hidden, tare,"
+            " barcode, code)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET name = excluded.name,"
             " price = excluded.price, category = excluded.category, weighed = excluded.weighed,"
             " unit = excluded.unit, counted = excluded.counted, voucher_ok = excluded.voucher_ok,"
-            " tax = excluded.tax, hidden = excluded.hidden, tare = excluded.tare",
+            " tax = excluded.tax, hidden = excluded.hidden, tare = excluded.tare,"
+            " barcode = excluded.barcode, code = excluded.code",
             (
                 product.key,
                 product.name,
@@ -215,6 +237,8 @@ class Store:
                 product.tax,
                 product.hidden,
                 product.tare,
+                product.barcode,
+                product.code,
             ),
         )
         # Counting starts, or starts again, from the count given now: sales made
@@ -235,7 +259,7 @@ class Store:
             params = wanted
         rows = self.db.execute(
             "SELECT p.key, p.name, p.price, p.category, p.weighed, p.unit, p.counted, p.voucher_ok, p.tax, p.hidden,"
-            " p.tare,"
+            " p.tare, p.barcode, p.code,"
             " CASE WHEN p.counted"
             " THEN (SELECT coalesce(sum(quantity), 0) FROM stock_movement m WHERE m.product_key = p.key)"
             " ELSE NULL END"
@@ -255,8 +279,12 @@ class Store:
                 tax,
                 bool(hidden),
                 int(tare),
+                barcode,
+                code,
             )
-            for key, name, price, category, weighed, unit, counted, voucher, tax, hidden, tare, count in rows
+            for (
+                key, name, price, category, weighed, unit, counted, voucher, tax, hidden, tare, barcode, code, count,
+            ) in rows
         ]
 
     # ----- weighing settings -----
@@ -337,9 +365,12 @@ class Store:
     def correct_stock(self, key: str, counted: int) -> None:
         """Bring a counted product's stock to what was counted on the shelf."""
         with transaction(self.db):
-            difference = counted - self.stock(key)
-            if difference and self._counted(key):
-                self._movement(key, "corrected", difference, None, "counted")
+            self._correct(key, counted, "counted")
+
+    def _correct(self, key: str, counted: int, note: str) -> None:
+        difference = counted - self.stock(key)
+        if difference and self._counted(key):
+            self._movement(key, "corrected", difference, None, note)
 
     def _movement(self, key: str, kind: str, quantity: int, sale_id: int | None, note: str = "") -> None:
         self.db.execute(
@@ -351,209 +382,25 @@ class Store:
         row = self.db.execute("SELECT counted FROM product WHERE key = ?", (key,)).fetchone()
         return bool(row and row[0])
 
-    # ----- pending checkouts -----
-
-    def save_pending(self, checkout: str, clerk: str, sale: Sale) -> None:
-        """Persist a frozen basket, taken partial tenders, and any pending card attempt atomically."""
-        if not sale.lines:
-            raise ValueError("cannot save an empty pending checkout")
-        if not sale.frozen:
-            raise ValueError("checkout has no taken or pending payments")
-        discount = sale.discount
-        with transaction(self.db):
-            self.db.execute("DELETE FROM pending_checkout WHERE checkout = ?", (checkout,))
-            self.db.execute(
-                "INSERT INTO pending_checkout (checkout, at, clerk, total, rounding, discount,"
-                " discount_label, discount_points, discount_amount, cash_step)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    checkout,
-                    self.clock(),
-                    clerk,
-                    sale.total,
-                    sale.rounding,
-                    sale.discount_total,
-                    discount.label if discount else "",
-                    discount.points if discount else 0,
-                    discount.amount if discount else 0,
-                    sale.cash_step,
-                ),
-            )
-            for position, line in enumerate(sale.priced()):
-                p = line.product
-                self.db.execute(
-                    "INSERT INTO pending_line (checkout, position, product_key, name, price, category,"
-                    " weighed, unit, quantity, net, typed_weight, voucher_ok, tax_points, tax,"
-                    " tax_included, discount, product_tax, custom, discount_kind, discount_value,"
-                    " discount_cents, discount_label, tare_weight, tare_source)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        checkout,
-                        position,
-                        p.key,
-                        p.name,
-                        p.price,
-                        p.category,
-                        int(p.weighed),
-                        p.unit,
-                        line.quantity,
-                        line.gross,
-                        int(line.typed_weight),
-                        int(p.voucher_ok),
-                        line.tax_points,
-                        line.tax,
-                        int(line.tax_included),
-                        line.off,
-                        p.tax,
-                        int(line.custom),
-                        line.discount_kind,
-                        line.discount_value,
-                        line.discount_cents,
-                        line.discount_label,
-                        line.tare_weight,
-                        line.tare_source,
-                    ),
-                )
-            entries: list[tuple[Payment, int]] = [(payment, 0) for payment in sale.payments]
-            if sale.pending is not None:
-                entries.append((sale.pending, 1))
-            for position, (payment, is_pending) in enumerate(entries):
-                method = payment.rules
-                if method is None:
-                    raise ValueError("a payment has no method rules")
-                count = payment.received // method.denomination if method.denomination else 0
-                self.db.execute(
-                    "INSERT INTO pending_payment (checkout, position, method, applied, received,"
-                    " vouchers, denomination, restricted, same_form, pending)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        checkout,
-                        position,
-                        method.key,
-                        payment.applied,
-                        payment.received,
-                        count,
-                        method.denomination,
-                        int(method.restricted),
-                        int(method.same_form),
-                        is_pending,
-                    ),
-                )
-
-    def delete_pending(self, checkout: str) -> None:
-        """Remove a pending checkout once it no longer has taken or pending tenders."""
-        with transaction(self.db):
-            self.db.execute("DELETE FROM pending_checkout WHERE checkout = ?", (checkout,))
-
-    def pending_checkouts(self, tax: TaxSettings, methods: dict[str, Method]) -> list[PendingCheckout]:
-        """Return any unresolved checkouts in the order they were saved."""
-        rows = self.db.execute(
-            "SELECT checkout, clerk, rounding, discount_label, discount_points, discount_amount, cash_step"
-            " FROM pending_checkout ORDER BY rowid"
-        ).fetchall()
-        found: list[PendingCheckout] = []
-        for checkout, clerk, rounding, label, points, amount, cash_step in rows:
-            line_rows = self.db.execute(
-                "SELECT product_key, name, price, category, weighed, unit, quantity, typed_weight,"
-                " voucher_ok, tax_points, tax_included, discount, product_tax, custom,"
-                " discount_kind, discount_value, discount_label, tare_weight, tare_source"
-                " FROM pending_line WHERE checkout = ? ORDER BY position",
-                (checkout,),
-            ).fetchall()
-            lines = [
-                Line(
-                    Product(
-                        product_key,
-                        name,
-                        price,
-                        category,
-                        bool(weighed),
-                        unit,
-                        None,
-                        bool(voucher_ok),
-                        product_tax,
-                    ),
-                    quantity,
-                    bool(typed_weight),
-                    tax_points,
-                    bool(tax_included),
-                    off,
-                    custom=bool(custom),
-                    discount_kind=discount_kind,
-                    discount_value=discount_value,
-                    discount_label=discount_label,
-                    tare_weight=tare_weight,
-                    tare_source=tare_source,
-                )
-                for (
-                    product_key,
-                    name,
-                    price,
-                    category,
-                    weighed,
-                    unit,
-                    quantity,
-                    typed_weight,
-                    voucher_ok,
-                    tax_points,
-                    tax_included,
-                    off,
-                    product_tax,
-                    custom,
-                    discount_kind,
-                    discount_value,
-                    discount_label,
-                    tare_weight,
-                    tare_source,
-                ) in line_rows
-            ]
-            payment_rows = self.db.execute(
-                "SELECT method, applied, received, denomination, restricted, same_form, pending"
-                " FROM pending_payment WHERE checkout = ? ORDER BY position",
-                (checkout,),
-            ).fetchall()
-            payments: list[Payment] = []
-            pending: Payment | None = None
-            for method_key, applied, received, denomination, restricted, same_form, is_pending in payment_rows:
-                rules = Method(method_key, denomination, bool(restricted), bool(same_form))
-                payment = Payment(method_key, applied, received, rules)
-                if is_pending:
-                    pending = payment
-                else:
-                    payments.append(payment)
-            discount = Discount(label or "Discount", points, amount) if (points or amount) else None
-            sale = Sale(
-                cash_step=cash_step,
-                tax=tax,
-                lines=lines,
-                payments=payments,
-                rounding=rounding,
-                pending=pending,
-                methods=methods,
-                discount=discount,
-            )
-            found.append(PendingCheckout(checkout, clerk, sale))
-        return found
-
     # ----- sales -----
 
     def save_sale(self, checkout: str, clerk: str, sale: Sale, parked_id: int | None = None) -> int:
         """Save a completed sale once and return its receipt number.
 
-        The parked cart it was resumed from, if any, goes in the same step.
+        The parked cart it was resumed from, if any, and what was kept of it as
+        an unfinished checkout go in the same step.
 
         Saving the same checkout again returns the first receipt number and
-        writes nothing. Any matching pending checkout is deleted in the same
-        transaction.
+        writes nothing.
         """
         if not sale.complete:
             raise ValueError("the sale is not paid")
         with transaction(self.db):
             if parked_id is not None:
                 self.db.execute("DELETE FROM parked_cart WHERE id = ?", (parked_id,))
+            self._drop_pending(checkout)
             found = self.db.execute("SELECT id FROM sale WHERE checkout = ?", (checkout,)).fetchone()
             if found:
-                self.db.execute("DELETE FROM pending_checkout WHERE checkout = ?", (checkout,))
                 return int(found[0])
             number = self.db.execute(
                 "INSERT INTO sale (checkout, at, clerk, total, rounding, discount, discount_label)"
@@ -586,13 +433,13 @@ class Store:
                     (number, position, method.key, payment.applied, payment.received, count,
                      method.denomination, method.restricted, method.same_form),
                 )  # fmt: skip
-            self.db.execute("DELETE FROM pending_checkout WHERE checkout = ?", (checkout,))
         return int(number)
 
     def save_reversal(self, request: str, checkout: str, clerk: str, authorised_by: str, sale: Sale) -> None:
         """Record every payment on an unfinished sale as reversed, all or none.
 
-        Written before the payments leave the basket. Repeating a request writes nothing.
+        Written before the payments leave the basket. The checkout is no longer kept
+        for a restart from the same step on. Repeating a request writes nothing.
         """
         if not authorised_by:
             raise ValueError("a reversal needs an admin's approval")
@@ -603,6 +450,7 @@ class Store:
                 return
             if self.db.execute("SELECT 1 FROM sale WHERE checkout = ?", (checkout,)).fetchone():
                 raise ValueError("this sale is already saved; refund it instead")
+            self._drop_pending(checkout)
             at = self.clock()
             for position, payment in enumerate(sale.payments):
                 self.db.execute(
@@ -612,7 +460,6 @@ class Store:
                     (request, position, checkout, at, clerk, payment.method, payment.applied, payment.received,
                      authorised_by),
                 )  # fmt: skip
-            self.db.execute("DELETE FROM pending_checkout WHERE checkout = ?", (checkout,))
 
     def sale_count(self) -> int:
         return int(self.db.execute("SELECT count(*) FROM sale").fetchone()[0])
@@ -875,6 +722,120 @@ class Store:
                 )
         return handover
 
+    # ----- the lines of an unfinished basket, parked or part paid -----
+
+    def _put_lines(self, table: str, owner: str, owned_by: int | str, lines: Iterable[Line]) -> None:
+        for position, line in enumerate(lines):
+            p = line.product
+            values = (
+                p.key, p.name, p.price, p.category, p.weighed, p.unit,
+                p.voucher_ok, p.tax, line.custom, line.quantity, line.typed_weight, line.tax_points,
+                line.tax_included, line.discount_kind, line.discount_value, line.discount_label,
+                line.tare_weight, line.tare_source, p.barcode, p.code,
+            )  # fmt: skip
+            self.db.execute(
+                f"INSERT INTO {table} ({owner}, position, {LINE_COLUMNS})"
+                f" VALUES (?, ?, {', '.join('?' for _ in values)})",
+                (owned_by, position, *values),
+            )
+
+    def _lines(self, table: str, owner: str, owned_by: int | str) -> list[Line]:
+        return [
+            Line(
+                Product(
+                    key, name, price, category, bool(weighed), unit, voucher_ok=bool(voucher_ok), tax=tax,
+                    barcode=barcode, code=code,
+                ),
+                quantity,
+                bool(typed),
+                tax_points,
+                bool(tax_included),
+                custom=bool(custom),
+                discount_kind=kind,
+                discount_value=value,
+                discount_label=by,
+                tare_weight=tare,
+                tare_source=source,
+            )
+            for key, name, price, category, weighed, unit, voucher_ok, tax, custom, quantity, typed, tax_points,
+            tax_included, kind, value, by, tare, source, barcode, code in self.db.execute(
+                f"SELECT {LINE_COLUMNS} FROM {table} WHERE {owner} = ? ORDER BY position",
+                (owned_by,),
+            ).fetchall()
+        ]  # fmt: skip
+
+    # ----- checkouts that have taken money -----
+
+    def save_pending(self, checkout: str, clerk: str, sale: Sale, parked_id: int | None = None) -> None:
+        """Keep a checkout with taken or pending payments as it is now, so a restart finds it.
+
+        One whose only payment was declined has nothing left to keep, and goes.
+        A checkout that is already saved as a sale is never kept beside it.
+        """
+        with transaction(self.db):
+            if self.db.execute("SELECT 1 FROM sale WHERE checkout = ?", (checkout,)).fetchone():
+                self._drop_pending(checkout)
+                return
+            if not sale.payments and self.db.execute(
+                "SELECT 1 FROM pending_payment WHERE checkout = ? AND settled", (checkout,)
+            ).fetchone():
+                raise ValueError("this checkout has payments; reverse them first")
+            self._drop_pending(checkout)
+            if not sale.frozen:
+                return
+            off = sale.discount
+            self.db.execute(
+                "INSERT INTO pending_checkout (checkout, at, clerk, parked_id, total, rounding, cash_step,"
+                " discount_label, discount_points, discount_amount) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (checkout, self.clock(), clerk, parked_id, sale.total if sale.expected is None else sale.expected,
+                 sale.rounding, sale.cash_step, off.label if off else "", off.points if off else 0,
+                 off.amount if off else 0),
+            )  # fmt: skip
+            self._put_lines("pending_line", "checkout", checkout, sale.lines)
+            payments = [(payment, True) for payment in sale.payments]
+            if sale.pending:
+                payments.append((sale.pending, False))
+            for position, (payment, settled) in enumerate(payments):
+                method = payment.rules
+                if method is None:  # every payment taken by Sale carries its rules
+                    raise ValueError("a payment has no method rules")
+                self.db.execute(
+                    "INSERT INTO pending_payment VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (checkout, position, method.key, payment.applied, payment.received,
+                     method.denomination, method.restricted, method.same_form, settled),
+                )  # fmt: skip
+
+    def _drop_pending(self, checkout: str) -> None:
+        self.db.execute("DELETE FROM pending_checkout WHERE checkout = ?", (checkout,))
+
+    def pending_checkouts(self) -> list[PendingCheckout]:
+        """Checkouts that never finished, oldest first, each with the total it was saved with."""
+        found = []
+        for checkout, clerk, parked_id, total, rounding, step, label, points, amount in self.db.execute(
+            "SELECT checkout, clerk, parked_id, total, rounding, cash_step, discount_label, discount_points,"
+            " discount_amount FROM pending_checkout ORDER BY at, rowid"
+        ).fetchall():
+            sale = Sale(
+                cash_step=step,
+                lines=self._lines("pending_line", "checkout", checkout),
+                rounding=rounding,
+                discount=Discount(label, points, amount) if points or amount else None,
+                expected=total,
+            )
+            for method, applied, received, denomination, restricted, same_form, settled in self.db.execute(
+                "SELECT method, applied, received, denomination, restricted, same_form, settled"
+                " FROM pending_payment WHERE checkout = ? ORDER BY position",
+                (checkout,),
+            ).fetchall():
+                rules = Method(method, denomination, bool(restricted), bool(same_form))
+                payment = Payment(method, applied, received, rules)
+                if settled:
+                    sale.payments.append(payment)
+                else:
+                    sale.pending = payment
+            found.append(PendingCheckout(checkout, clerk, sale, parked_id))
+        return found
+
     # ----- parked carts -----
 
     def _put_parked(self, parked_id: int | None, checkout: str, clerk: str, sale: Sale) -> int:
@@ -900,18 +861,7 @@ class Store:
             if not changed:
                 raise ValueError("that parked basket is no longer there")
             self.db.execute("DELETE FROM parked_line WHERE parked_id = ?", (parked_id,))
-        for position, line in enumerate(sale.lines):
-            p = line.product
-            self.db.execute(
-                "INSERT INTO parked_line (parked_id, position, product_key, name, price, category, weighed, unit,"
-                " voucher_ok, tax, custom, quantity, typed_weight, tax_points, tax_included,"
-                " discount_kind, discount_value, discount_label, tare_weight, tare_source)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (parked_id, position, p.key, p.name, p.price, p.category, p.weighed, p.unit,
-                 p.voucher_ok, p.tax, line.custom, line.quantity, line.typed_weight, line.tax_points,
-                 line.tax_included, line.discount_kind, line.discount_value, line.discount_label,
-                 line.tare_weight, line.tare_source),
-            )  # fmt: skip
+        self._put_lines("parked_line", "parked_id", parked_id, sale.lines)
         return int(parked_id)
 
     def _parked(self, parked_id: int) -> ParkedCart:
@@ -923,28 +873,7 @@ class Store:
         if not row:
             raise ValueError("that parked basket is no longer there")
         at, clerk, note, checkout, resumed, label, points, amount = row
-        lines = tuple(
-            Line(
-                Product(key, name, price, category, bool(weighed), unit, voucher_ok=bool(voucher_ok), tax=tax),
-                quantity,
-                bool(typed),
-                tax_points,
-                bool(tax_included),
-                custom=bool(custom),
-                discount_kind=kind,
-                discount_value=value,
-                discount_label=by,
-                tare_weight=tare,
-                tare_source=source,
-            )
-            for key, name, price, category, weighed, unit, voucher_ok, tax, custom, quantity, typed, tax_points,
-            tax_included, kind, value, by, tare, source in self.db.execute(
-                "SELECT product_key, name, price, category, weighed, unit, voucher_ok, tax, custom, quantity,"
-                " typed_weight, tax_points, tax_included, discount_kind, discount_value, discount_label,"
-                " tare_weight, tare_source FROM parked_line WHERE parked_id = ? ORDER BY position",
-                (parked_id,),
-            ).fetchall()
-        )  # fmt: skip
+        lines = tuple(self._lines("parked_line", "parked_id", parked_id))
         discount = Discount(label, points, amount) if points or amount else None
         return ParkedCart(parked_id, at, clerk, lines, discount, note, checkout, bool(resumed))
 

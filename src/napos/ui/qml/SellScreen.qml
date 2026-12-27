@@ -49,6 +49,7 @@ Item {
                         color: area.pressed ? "#d5dbe1" : "white"
                         border.color: "#8b949e"
                         Text {
+                            textFormat: Text.PlainText
                             x: 6; y: 6; width: 132; height: 54
                             text: modelData.name
                             font.pixelSize: 18
@@ -72,45 +73,7 @@ Item {
             Label { width: 192; height: 56; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: "Page " + (v.page + 1) + " of " + v.pages }
             Btn { width: 196; text: "Next"; enabled: v.page + 1 < v.pages; onTapped: app.turnPage(1) }
         }
-        Item {
-            width: 600
-            height: 36
-            Label {
-                anchors.verticalCenter: parent.verticalCenter
-                width: 600
-                color: "#a3261b"
-                font.bold: true
-                visible: !v.stockStale
-                text: v.message
-            }
-            Rectangle {
-                anchors.fill: parent
-                radius: 6
-                color: "#fff3cd"
-                border.color: "#b7791f"
-                visible: v.stockStale
-                Label {
-                    x: 10
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: 420
-                    font.pixelSize: 16
-                    font.bold: true
-                    color: "#7c4a03"
-                    elide: Text.ElideRight
-                    text: "Stock counts may be out of date"
-                }
-                Btn {
-                    x: 444
-                    y: 2
-                    width: 152
-                    height: 32
-                    size: 15
-                    enabled: !v.busy
-                    text: v.busy ? "Refreshing..." : "Refresh stock"
-                    onTapped: app.refreshProducts()
-                }
-            }
-        }
+        Label { width: 600; height: 32; color: "#a3261b"; font.bold: true; text: v.message }
     }
 
     Item {

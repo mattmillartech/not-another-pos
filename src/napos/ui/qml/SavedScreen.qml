@@ -28,44 +28,6 @@ Item {
                 Label { visible: !!v.saved.more; width: 688; font.pixelSize: 16; font.bold: true; text: v.saved.more || "" }
             }
         }
-        Btn { anchors.horizontalCenter: parent.horizontalCenter; width: 400; height: 96; primary: true; size: 28; text: "New sale"; enabled: !v.busy; onTapped: app.newSale() }
-        Rectangle {
-            anchors.horizontalCenter: parent.horizontalCenter
-            width: 720
-            height: 96
-            radius: 8
-            color: "#fff3cd"
-            border.color: "#b7791f"
-            border.width: 2
-            visible: v.stockStale
-            Label {
-                x: 16
-                y: 14
-                width: 484
-                font.pixelSize: 20
-                font.bold: true
-                color: "#7c4a03"
-                text: "Stock counts may be out of date"
-            }
-            Label {
-                x: 16
-                y: 44
-                width: 484
-                font.pixelSize: 16
-                color: "#4a3b18"
-                elide: Text.ElideRight
-                text: v.reloadError ? ("Sale is saved. Reload failed: " + v.reloadError) : "Sale is saved. Refresh stock to update counts."
-            }
-            Btn {
-                x: 516
-                y: 16
-                width: 188
-                height: 64
-                size: 18
-                enabled: !v.busy
-                text: v.busy ? "Refreshing..." : "Refresh stock"
-                onTapped: app.refreshProducts()
-            }
-        }
+        Btn { anchors.horizontalCenter: parent.horizontalCenter; width: 400; height: 96; primary: true; size: 28; text: "New sale"; onTapped: app.newSale() }
     }
 }

@@ -72,7 +72,7 @@ Item {
                 primary: v.screen !== "pay"
                 size: 24
                 text: v.screen === "pay" ? "Back to the sale" : "Pay " + v.total
-                enabled: v.count > 0 && !v.entering && !(v.screen === "pay" && (v.frozen || v.pay.unsaved || v.pay.busy))
+                enabled: v.count > 0 && !v.entering
                 onTapped: app.go(v.screen === "pay" ? "sell" : "pay")
             }
         }

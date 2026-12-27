@@ -142,7 +142,6 @@ Item {
         height: 64
         size: 20
         danger: !p.reversing
-        enabled: !p.busy
         text: p.reversing ? "Keep payments" : "Reverse payment"
         onTapped: p.reversing ? app.cancelReverse() : app.startReverse()
     }
@@ -153,7 +152,7 @@ Item {
         height: 64
         size: 24
         text: "Back to the sale"
-        enabled: v.count > 0 && !v.entering && !p.locked && !p.unsaved && !p.busy
+        enabled: v.count > 0 && !v.entering && !p.locked && !p.unsaved
         onTapped: app.go("sell")
     }
 }

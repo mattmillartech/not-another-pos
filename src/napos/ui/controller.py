@@ -2,40 +2,40 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from pathlib import Path
 from time import time
-from typing import Any, TypeVar
+from typing import Any
 from uuid import uuid4
 
 from PySide6.QtCore import Property, QCoreApplication, QObject, QTimer, Signal, Slot
 
 from .. import demo
-from ..data.store import MAX_DRAWER_CASH, DrawerDay, PendingCheckout
-from ..domain.access import Person, usable
+from ..data.store import MAX_DRAWER_CASH
+from ..domain.access import usable
+from ..domain.catalog_csv import ImportMode, PresetName, parse_csv_bytes, validate_import
 from ..domain.discount import CODE, Discount
 from ..domain.money import ONE, line_total, money, parse_decimal, quantity_text
 from ..domain.receipt import ReceiptLine, format_receipt_line
-from ..domain.refunds import CARDS, Method
-from ..domain.sale import CUSTOM_LABEL, MAX_CUSTOM, Line, ParkedCart, Payment, Product, Sale, item_count
+from ..domain.refunds import CARDS
+from ..domain.sale import CUSTOM_LABEL, MAX_CUSTOM, Line, Payment, Product, Sale, item_count
 from ..domain.scale import (
     TARE_MANUAL,
     TARE_NONE,
     TARE_PRESET,
     TARE_SCALE,
     Scale,
-    WeighSettings,
     check_reading,
     tare_source_label,
 )
 from ..domain.tax import NO_TAX, TaxRate, TaxSettings, tax_on
 from ..services.access import Attempt, hash_passcode
 from ..services.till import Resumed, SaveFailed, Till, open_demo
+from .importing import CatalogImportDesk, write_catalog_file, write_errors_file, write_template_file
 from .refunding import RefundDesk
-from .worker import DatabaseWorker, TillSnapshot, WorkerTillProxy, snapshot_till
-
-T = TypeVar("T")
 
 PAGE = 16  # product tiles on one page
 ROWS = 4  # cart rows on one page
@@ -44,10 +44,16 @@ RECORDED_ROWS = 4  # payments shown one by one in the payment summary
 PARKED_ROWS = 4  # parked baskets on one page
 NOTICE_ROWS = 6  # things listed about a resumed basket
 ADMIN_ROWS = 8  # products on one page of the admin list
-ADMIN_SCREENS = ("admin", "settings", "refund", "close")  # need the admin passcode
+ADMIN_SCREENS = ("admin", "settings", "refund", "close", "import")  # need the admin passcode
 SCALE_POLL = 250  # milliseconds between looks at the scale while something is weighed
 RECEIPT_ROWS = 6  # lines listed on the saved screen
 IDLE_SECONDS = 120  # an unattended admin screen locks after this
+
+
+class _BgBridge(QObject):
+    """Delivers off-UI-thread task results back onto the Qt main thread."""
+
+    done = Signal(int, object, object)
 
 
 def _percent(points: int) -> str:
@@ -116,39 +122,18 @@ def demo_till() -> Till:
     return till
 
 
-def _clone_sale(sale: Sale) -> Sale:
-    return Sale(
-        cash_step=sale.cash_step,
-        tax=sale.tax,
-        lines=[replace(line) for line in sale.lines],
-        payments=list(sale.payments),
-        rounding=sale.rounding,
-        pending=sale.pending,
-        methods=dict(sale.methods),
-        discount=sale.discount,
-    )
-
-
 class Controller(QObject):
     changed = Signal()
     weighingChanged = Signal()  # apart from `changed`, so a moving scale does not redraw the cart
 
-    def __init__(
-        self, till: Till | None = None, scale: Scale | None = None, *, worker: DatabaseWorker | None = None
-    ) -> None:
+    def __init__(self, till: Till | None = None, scale: Scale | None = None) -> None:
         super().__init__()
-        self._worker = worker
+        self.till = till or demo_till()
         self.scale = scale
-        if worker is not None:
-            self.till: Till | None = None
-            self._snap: TillSnapshot | None = worker.call_sync(snapshot_till)
-        else:
-            self.till = till or demo_till()
-            self._snap = None
         self.now: Callable[[], float] = time
         self._lock: Lock | None = None
         self._elevated = False  # the admin passcode has been given
-        self._demo_hint = not self._saves  # until the demo's admin passcode is changed
+        self._demo_hint = not self.till.saves  # until the demo's admin passcode is changed
         self._idle = QTimer(self)
         self._idle.setSingleShot(True)
         self._idle.setInterval(IDLE_SECONDS * 1000)
@@ -160,9 +145,9 @@ class Controller(QObject):
         self.sale = self._new_sale()
         self._checkout = uuid4().hex
         self._unsaved: int | None = None  # change owed on a paid sale that did not save
-        self._recovered = False
-        self._busy = False
-        self._busy_text = ""
+        self._kept = True  # and whether at least its payments are saved, for a restart
+        self._restored = False  # the sale on screen was being paid when the till last stopped
+        self._settling = ""  # the admin finishing it in place of its clerk
         self._screen = "start"
         self._rate: str | None = None  # tax rate whose percentage is being typed
         self._clerk = ""
@@ -197,6 +182,12 @@ class Controller(QObject):
         self._admin = "jam" if "jam" in self.products else next(iter(self.products))
         self._admin_page = 0
         self._desk = self._new_desk()
+        self._importer = CatalogImportDesk()
+        self._bg = _BgBridge(self)
+        self._bg.done.connect(self._on_bg_done)
+        self._bg_seq = 0
+        self._bg_callbacks: dict[int, Callable[[Any, Exception | None], None]] = {}
+        self._admin_notice = ""  # non-error status message on Admin Products (e.g. export saved)
         self._discounting = ""  # "", "code" or "admin": which discount panel is open
         self._discount_line: int | None = None  # cart line being discounted, or None for whole sale
         self._approver = ""  # the admin who opened the discount panel
@@ -220,201 +211,26 @@ class Controller(QObject):
         self._short: set[str] = set()  # its items that go past their count
         self._confirm_discard: int | None = None
         self._note_for: int | None = None
-        self._restore_pending()
-
-    @property
-    def _saves(self) -> bool:
-        if self._snap is not None:
-            return self._snap.saves
-        assert self.till is not None
-        return self.till.saves
 
     @property
     def products(self) -> dict[str, Product]:
-        if self._snap is not None:
-            return self._snap.products
-        assert self.till is not None
         return self.till.products
 
     @property
     def tax(self) -> TaxSettings:
-        if self._snap is not None:
-            return self._snap.tax
-        assert self.till is not None
         return self.till.tax
 
-    @property
-    def _people(self) -> dict[str, Person]:
-        if self._snap is not None:
-            return self._snap.people
-        assert self.till is not None
-        return self.till.people
-
-    @property
-    def _codes(self) -> dict[str, Discount]:
-        if self._snap is not None:
-            return self._snap.codes
-        assert self.till is not None
-        return self.till.codes
-
-    @property
-    def _methods(self) -> dict[str, Method]:
-        if self._snap is not None:
-            return self._snap.methods
-        assert self.till is not None
-        return self.till.methods
-
-    @property
-    def _pending(self) -> tuple[PendingCheckout, ...]:
-        if self._snap is not None:
-            return self._snap.pending
-        assert self.till is not None
-        return tuple(self.till.pending)
-
-    @property
-    def _stock_stale(self) -> bool:
-        if self._snap is not None:
-            return self._snap.stock_stale
-        assert self.till is not None
-        return self.till.stock_stale
-
-    @property
-    def _reload_error(self) -> str:
-        if self._snap is not None:
-            return self._snap.reload_error
-        assert self.till is not None
-        return self.till.reload_error
-
-    @property
-    def _weigh_settings(self) -> WeighSettings:
-        if self._snap is not None:
-            return self._snap.weigh
-        assert self.till is not None
-        return self.till.weigh
-
-    @property
-    def _custom_passcode(self) -> bool:
-        if self._snap is not None:
-            return self._snap.custom_passcode
-        assert self.till is not None
-        return self.till.custom_passcode
-
-    @property
-    def _drawer_passcode(self) -> bool:
-        if self._snap is not None:
-            return self._snap.drawer_passcode
-        assert self.till is not None
-        return self.till.drawer_passcode
-
-    @property
-    def _opens_drawer(self) -> bool:
-        if self._snap is not None:
-            return self._snap.opens_drawer
-        assert self.till is not None
-        return self.till.opens_drawer
-
-    @property
-    def _parked(self) -> tuple[ParkedCart, ...]:
-        if self._snap is not None:
-            return self._snap.parked
-        assert self.till is not None
-        return tuple(self.till.parked)
-
-    def _drawer_day(self) -> DrawerDay:
-        if self._snap is not None:
-            return self._snap.day
-        assert self.till is not None
-        return self.till.drawer_day()
-
-    def _admins(self) -> list[Person]:
-        return [person for person in self._people.values() if person.admin]
-
-    def _clerks(self) -> list[str]:
-        return [person.name for person in self._people.values() if not person.admin]
-
-    def _apply_snapshot(self, snap: TillSnapshot) -> None:
-        self._snap = snap
-
-    def _run_sync(self, fn: Callable[[Till], T]) -> T:
-        if self._worker is not None:
-            def _wrapped(till: Till) -> tuple[T, TillSnapshot]:
-                result = fn(till)
-                return result, snapshot_till(till)
-
-            result, snap = self._worker.call_sync(_wrapped)
-            self._snap = snap
-            return result
-        assert self.till is not None
-        return fn(self.till)
-
-    def _run_async(
-        self,
-        fn: Callable[[Till], T],
-        on_done: Callable[[T], None],
-        on_error: Callable[[BaseException], None],
-        busy_text: str = "Saving...",
-    ) -> None:
-        if self._worker is not None:
-            self._busy = True
-            self._busy_text = busy_text
-            self._emit()
-
-            def _wrapped(till: Till) -> tuple[T, TillSnapshot]:
-                result = fn(till)
-                return result, snapshot_till(till)
-
-            def _handle_done(payload: tuple[T, TillSnapshot]) -> None:
-                result, snap = payload
-                self._busy = False
-                self._busy_text = ""
-                self._snap = snap
-                on_done(result)
-
-            def _handle_error(error: BaseException) -> None:
-                self._busy = False
-                self._busy_text = ""
-                on_error(error)
-
-            self._worker.submit(_wrapped, on_done=_handle_done, on_error=_handle_error)
-            return
-
-        assert self.till is not None
-        try:
-            result = fn(self.till)
-        except SaveFailed as error:
-            on_error(error)
-        else:
-            on_done(result)
-
-    def _restore_pending(self) -> bool:
-        unresolved = self._pending
-        if not unresolved:
-            return False
-        first = unresolved[0]
-        self.sale = _clone_sale(first.sale)
-        self._checkout = first.checkout
-        self._clerk = first.clerk
-        self._screen = "pay"
-        self._pay = "card" if self.sale.pending else "cash"
-        self._recovered = True
-        self._message = f"Recovered checkout {self._checkout}. Settle it before starting a new sale."
-        return True
-
     def _new_sale(self) -> Sale:
-        return Sale(cash_step=demo.CASH_STEP, tax=self.tax, methods=self._methods)
+        return Sale(cash_step=demo.CASH_STEP, tax=self.till.tax, methods=self.till.methods)
 
     def _new_desk(self) -> RefundDesk:
         names = {"Voucher": (demo.VOUCHER_NAME, demo.VOUCHER_VALUE)}
-        if self._worker is not None:
-            proxy: Any = WorkerTillProxy(self._worker, lambda: self.products, self._apply_snapshot)
-            return RefundDesk(proxy, demo.CASH_STEP, names)
-        assert self.till is not None
         return RefundDesk(self.till, demo.CASH_STEP, names)
 
-    def _save(self, write: Callable[[Till], None]) -> bool:
+    def _save(self, write: Callable[[], None]) -> bool:
         """Write a change, telling the clerk if it could not be saved."""
         try:
-            self._run_sync(write)
+            write()
         except SaveFailed as error:
             self._emit(f"Not saved: {error}")
             return False
@@ -422,11 +238,13 @@ class Controller(QObject):
 
     def _emit(self, message: str = "") -> None:
         self._message = message
+        if message:
+            self._admin_notice = ""
         if QCoreApplication.instance() is not None:
             if (
                 self._elevated
                 or self._discounting == "admin"
-                or (self._custom and self._custom_passcode)
+                or (self._custom and self.till.custom_passcode)
             ):
                 self._idle.start()  # every action puts the lock off again
             else:
@@ -439,6 +257,33 @@ class Controller(QObject):
         self._live = self._sample()
         self.changed.emit()
         self.weighingChanged.emit()
+
+    def _run_off_thread(
+        self,
+        work: Callable[[], Any],
+        on_done: Callable[[Any, Exception | None], None],
+    ) -> None:
+        """Run file I/O, CSV parsing or validation off the Qt UI thread. Never the database."""
+        self._bg_seq += 1
+        job_id = self._bg_seq
+        self._bg_callbacks[job_id] = on_done
+
+        def runner() -> None:
+            try:
+                result = work()
+                error: Exception | None = None
+            except Exception as exc:  # noqa: BLE001
+                result = None
+                error = exc
+            self._bg.done.emit(job_id, result, error)
+
+        threading.Thread(target=runner, daemon=True).start()
+
+    @Slot(int, object, object)
+    def _on_bg_done(self, job_id: int, result: Any, error: Any) -> None:
+        callback = self._bg_callbacks.pop(job_id, None)
+        if callback:
+            callback(result, error)
 
     # ----- passcodes -----
 
@@ -476,7 +321,8 @@ class Controller(QObject):
         self._lock = None
         self._new_code = None
         if self._screen in ADMIN_SCREENS and not self._elevated:
-            self._screen = "sell" if self._clerk else "start"  # the screen had locked itself
+            # the screen had locked itself
+            self._screen = "pay" if self.sale.frozen else "sell" if self._clerk else "start"
         self._emit()
 
     @Slot()
@@ -498,8 +344,8 @@ class Controller(QObject):
         elif code != lock.first:
             lock.first, lock.message = "", "They did not match. Start again."
         else:
-            person = replace(self._people[lock.name], passcode=hash_passcode(code), failures=0, locked_until=0.0)
-            if not self._save(lambda t: t.keep([person])):
+            person = replace(self.till.people[lock.name], passcode=hash_passcode(code), failures=0, locked_until=0.0)
+            if not self._save(lambda: self.till.keep([person])):
                 lock.first, lock.message = "", "Not saved. Try again."
             else:
                 self._lock = None
@@ -515,26 +361,15 @@ class Controller(QObject):
     def _try_passcode(self, lock: Lock, code: str) -> None:
         if lock.then == "reverse":
             taken = list(self.sale.payments)
-            candidate = _clone_sale(self.sale)
             try:
-                result, unsaved = self._run_sync(
-                    lambda t: t.reverse_payments(
-                        self._reversal,
-                        self._checkout,
-                        self._clerk,
-                        candidate,
-                        frozenset(self._voided),
-                        code,
-                        self.now(),
-                    )
+                result, unsaved = self.till.reverse_payments(
+                    self._reversal, self._checkout, self._seller, self.sale, frozenset(self._voided), code, self.now()
                 )
             except (SaveFailed, ValueError) as error:  # the payments stay on the sale
                 self._lock = None
                 self._emit(f"Not reversed: {error}")
                 return
             if result.person:
-                self.sale.reverse_payments()
-                self._recovered = False
                 self._lock = None
                 self._reversed(taken, unsaved)
                 return
@@ -554,8 +389,9 @@ class Controller(QObject):
                 if lock.then == "drawer":
                     result, unsaved = self._record_drawer(code)
                 else:
-                    target = not self._drawer_passcode
-                    result, unsaved = self._run_sync(lambda t: t.set_drawer_passcode(target, code, self.now()))
+                    result, unsaved = self.till.set_drawer_passcode(
+                        not self.till.drawer_passcode, code, self.now()
+                    )
             except (SaveFailed, ValueError) as error:
                 self._lock = None
                 if self._drawer_action:
@@ -567,13 +403,8 @@ class Controller(QObject):
                 self._emit(unsaved)
                 return
         else:
-            result, unsaved = self._run_sync(
-                lambda t: t.try_passcode(
-                    t.admins() if lock.kind == "admin" else [t.people[lock.name]],
-                    code,
-                    self.now(),
-                )
-            )
+            people = self.till.admins() if lock.kind == "admin" else [self.till.people[lock.name]]
+            result, unsaved = self.till.try_passcode(people, code, self.now())
         if result.person:
             self._lock = None
             if lock.kind == "clerk":
@@ -620,7 +451,7 @@ class Controller(QObject):
         if self._discounting == "admin":
             self._discounting, self._discount_line, self._entry = "", None, ""
             self._emit()
-        if self._custom and self._custom_passcode:
+        if self._custom and self.till.custom_passcode:
             self._custom, self._entry, self._custom_label, self._custom_tax = False, "", "", ""
             if self._naming and self._naming.purpose == "custom":
                 self._naming = None
@@ -636,17 +467,17 @@ class Controller(QObject):
 
     @Slot(str)
     def choosePasscode(self, name: str) -> None:
-        if self._elevated and name in self._people:
+        if self._elevated and name in self.till.people:
             self._lock = Lock("set", name)
             self._emit()
 
     @Slot(str)
     def removePasscode(self, name: str) -> None:
-        person = self._people.get(name)
+        person = self.till.people.get(name)
         if not self._elevated or person is None or person.admin:
             return  # the admin always has one
         cleared = replace(person, passcode="", failures=0, locked_until=0.0)
-        if self._save(lambda t: t.keep([cleared])):
+        if self._save(lambda: self.till.keep([cleared])):
             self._emit()
 
     # ----- what the screens read -----
@@ -796,7 +627,7 @@ class Controller(QObject):
                 else f"Discount code \u00b7 {line.product.name}",
                 "current": self._line_discount_text(line),
                 "hint": f"Demo code: {demo.DISCOUNT_CODE}"
-                if not self._saves and self._discounting == "code"
+                if not self.till.saves and self._discounting == "code"
                 else "",
                 "kind": self._discount_kind,
                 "byAmount": self._discount_kind != "percent",
@@ -828,7 +659,7 @@ class Controller(QObject):
             "line": False,
             "title": "Discount on this sale" if self._discounting == "admin" else "Discount code",
             "current": self._discount_text(),
-            "hint": f"Demo code: {demo.DISCOUNT_CODE}" if not self._saves and self._discounting == "code" else "",
+            "hint": f"Demo code: {demo.DISCOUNT_CODE}" if not self.till.saves and self._discounting == "code" else "",
             "kind": "amount" if self._by_amount else "percent",
             "byAmount": self._by_amount,
             "unit": "",
@@ -863,22 +694,20 @@ class Controller(QObject):
         return {
             "screen": self._screen,
             "shop": demo.SHOP,
-            "saves": self._saves,
-            "banner": "TRIAL: saved on this computer" if self._saves else "DEMO: nothing is saved",
-            "busy": self._busy,
-            "busyText": self._busy_text,
-            "stockStale": self._stock_stale,
-            "reloadError": self._reload_error,
-            "clerk": self._clerk,
-            "clerks": self._clerks(),
+            "saves": self.till.saves,
+            "banner": "TRIAL: saved on this computer" if self.till.saves else "DEMO: nothing is saved",
+            "clerk": self._seller,
+            "unfinished": self._unfinished_view(),
+            "clerks": self.till.clerks(),
             "lock": self._lock_view(),
             "naming": self._naming_view(),
             "drawer": self._drawer_view(),
-            "drawerPasscode": self._drawer_passcode,
+            "drawerPasscode": self.till.drawer_passcode,
             "people": [
-                {"name": p.name, "set": bool(p.passcode), "admin": p.admin} for p in self._people.values()
+                {"name": p.name, "set": bool(p.passcode), "admin": p.admin} for p in self.till.people.values()
             ],
             "message": self._message,
+            "adminNotice": self._admin_notice,
             "categories": demo.CATEGORIES,
             "category": self._category,
             "page": page,
@@ -892,10 +721,10 @@ class Controller(QObject):
             "lines": f"Lines {first + 1}-{end} of {count}" if count > ROWS else "",
             "entering": bool(self._weigh) or self._line is not None or self._custom,
             "custom": self._custom_view(),
-            "customPasscode": self._custom_passcode,
+            "customPasscode": self.till.custom_passcode,
             "canHold": self._can_hold(),
             "parkedOpen": self._parked_open,
-            "parkedCount": len(self._parked),
+            "parkedCount": len(self.till.parked),
             "parked": self._parked_view() if self._parked_open else [],
             "notice": self._notice_view(),
             "parkedPage": min(self._parked_page, self._parked_pages() - 1),
@@ -904,8 +733,8 @@ class Controller(QObject):
             "taxText": self._tax_text(),
             "taxSettings": self._tax_view(),
             "weighSettings": {
-                "manualWeightAdmin": self._weigh_settings.manual_weight_admin,
-                "manualTareAdmin": self._weigh_settings.manual_tare_admin,
+                "manualWeightAdmin": self.till.weigh.manual_weight_admin,
+                "manualTareAdmin": self.till.weigh.manual_tare_admin,
             },
             "totalCents": sale.total,
             "frozen": not self._can_edit(),
@@ -913,7 +742,7 @@ class Controller(QObject):
             "discountText": self._discount_text(),
             "codes": [
                 {"code": code, "off": money(d.amount) if d.amount else _percent(d.points)}
-                for code, d in self._codes.items()
+                for code, d in self.till.codes.items()
             ],
             "newCode": self._new_code_view(),
             "entry": self._entry,
@@ -922,8 +751,25 @@ class Controller(QObject):
             "pay": self._pay_view(),
             "saved": self._saved,
             "admin": self._admin_view(),
+            "importing": self._importer.view() if self._screen == "import" else {},
             "refund": self._desk.view() if self._screen == "refund" else {},
             "close": self._close_view(),
+        }
+
+    def _unfinished_view(self) -> dict[str, Any]:
+        """The checkout that was being paid when the till stopped, for the start screen."""
+        pending = self.till.pending
+        if pending is None:
+            return {}
+        sale = pending.sale
+        parts = [f"{money(sale.paid)} taken of {money(sale.expected or 0)}"]
+        if sale.pending:
+            parts.append(f"{money(sale.pending.applied)} {sale.pending.method} not settled")
+        who = f"tap {pending.clerk}, or have the admin do it" if pending.clerk in self.till.clerks() else "ask the admin"
+        return {
+            "clerk": pending.clerk,
+            "text": ", ".join(parts),
+            "todo": f"Settle it before selling again: {who}.",
         }
 
     def _shown(self) -> list[Product]:
@@ -951,13 +797,13 @@ class Controller(QObject):
         return product is None or product.hidden
 
     def _parked_pages(self) -> int:
-        return max((len(self._parked) - 1) // PARKED_ROWS + 1, 1)
+        return max((len(self.till.parked) - 1) // PARKED_ROWS + 1, 1)
 
     def _parked_view(self) -> list[dict[str, Any]]:
         page = min(self._parked_page, self._parked_pages() - 1)
         today = datetime.fromtimestamp(self.now()).date()
         rows = []
-        for cart in self._parked[page * PARKED_ROWS : (page + 1) * PARKED_ROWS]:
+        for cart in self.till.parked[page * PARKED_ROWS : (page + 1) * PARKED_ROWS]:
             held = datetime.fromisoformat(cart.at).astimezone()
             count = cart.item_count
             parts = [f"{held:%H:%M}", f"{count} item" if count == 1 else f"{count} items", cart.clerk]
@@ -1218,11 +1064,31 @@ class Controller(QObject):
 
     def _lock_reason(self) -> str:
         """Why the basket cannot be changed while paying."""
+        sale = self.sale
+        if not sale.frozen and self._unsaved is None:
+            return ""
+        if sale.mismatch:
+            how = "Settle the card payment, then use" if sale.pending else "Use"
+            return (
+                f"This sale adds up to {money(sale.total)} now, but it was {money(sale.expected or 0)} when money was"
+                f" taken. It cannot be finished. {how} Reverse payment and ring it up again."
+            )
         if self._unsaved is not None:
-            return "Paid in full but not saved. Try saving again."
-        if self.sale.pending:
-            return "Basket locked while a card payment is pending."
-        return "Basket locked: part of this sale is paid." if self.sale.frozen else ""
+            reason = "Paid in full but not saved. Try saving again."
+            if not self._kept:
+                reason += " Do not close the till before it is saved, or it will be lost."
+            elif self._restored:
+                reason += " The till stopped before it was saved. Check whether the change was given."
+            return reason
+        if sale.pending:
+            reason = "Basket locked while a card payment is pending."
+            if self._restored:
+                reason += " The till stopped before it was settled. Check the terminal's record."
+            return reason
+        reason = "Basket locked: part of this sale is paid."
+        if self._restored:
+            reason += " The till stopped before it was finished. Finish it, or use Reverse payment."
+        return reason
 
     def _pay_view(self) -> dict[str, Any]:
         sale = self.sale
@@ -1237,11 +1103,6 @@ class Controller(QObject):
         items = self._item_count()
         return {
             "unsaved": self._unsaved is not None,
-            "checkout": self._checkout,
-            "checkText": f"Check checkout {self._checkout}" if self._unsaved is not None else "",
-            "recovered": self._recovered,
-            "busy": self._busy,
-            "busyText": self._busy_text,
             "mode": self._pay,
             "total": money(sale.total),
             "itemCount": items,
@@ -1256,10 +1117,11 @@ class Controller(QObject):
             "received": money(received),
             "change": money(change),
             "hint": f"Cash must be a multiple of {money(sale.cash_step)}" if received % sale.cash_step else "",
-            "nothingDue": bool(sale.lines) and sale.total == 0,
-            "canAccept": (bool(sale.lines) and sale.total == 0)
+            "nothingDue": bool(sale.lines) and sale.total == 0 and not sale.mismatch,
+            "canAccept": (bool(sale.lines) and sale.total == 0 and not sale.mismatch)
             or (
                 typed is not None
+                and not sale.mismatch
                 and sale.due > 0
                 and received % sale.cash_step == 0
                 and (received > 0 or sale.cash_due == 0)
@@ -1273,7 +1135,7 @@ class Controller(QObject):
             "cards": [{"name": name, "ready": name in demo.CARDS_TAKEN} for name in CARDS],
             "splitAmount": money(self._split()),
             "stagedCard": self._staged_card,
-            "canStageCard": sale.due > 0 and sale.pending is None and self._unsaved is None,
+            "canStageCard": sale.due > 0 and sale.pending is None and self._unsaved is None and not sale.mismatch,
             "locked": sale.frozen,
             "lockReason": self._lock_reason(),
             "canReverse": sale.reversible,
@@ -1288,7 +1150,8 @@ class Controller(QObject):
             "voucherApplied": money(applied),
             "voucherUnused": money(face - applied),
             "voucherRemaining": money(sale.due - applied),
-            "canVoucher": applied > 0,
+            "canVoucher": applied > 0 and not sale.mismatch,
+            "canAdmin": sale.frozen and sale.pending is None and self._unsaved is None,
             "pending": money(sale.pending.applied if sale.pending else 0),
         }
 
@@ -1352,12 +1215,12 @@ class Controller(QObject):
 
     def _drawer_state(self) -> tuple[int, str]:
         """Differs from an earlier one once the drawer has moved or a new day has begun."""
-        return self._drawer_activity, self._drawer_day().since
+        return self._drawer_activity, self.till.drawer_day().since
 
     def _drawer_cash(self) -> dict[str, int]:
         """The parts of the cash expected in the drawer. The demo adds made-up trading to its own."""
-        day = self._drawer_day()
-        opening, sales, payouts = (0, 0, 0) if self._saves else (15000, 42635, 6000)
+        day = self.till.drawer_day()
+        opening, sales, payouts = (0, 0, 0) if self.till.saves else (15000, 42635, 6000)
         # Cash taken for the sale on screen is in the drawer before that sale is saved.
         taken = 0 if self._recorded else sum(p.applied for p in self.sale.payments if p.method == "Cash")
         parts = {
@@ -1380,56 +1243,85 @@ class Controller(QObject):
         typed = self._typed_cents()
         return {
             **{name: money(cents) for name, cents in cash.items()},
-            "drawerEvents": self._drawer_day().events,
+            "drawerEvents": self.till.drawer_day().events,
             "counted": "" if counted is None else money(counted),
             "countedLabel": "Previous count" if stale else "Counted",
             "difference": "" if counted is None or stale else money(counted - cash["expected"]),
             "stale": stale,
             "canSave": typed is not None,
-            "parkedCount": len(self._parked),
+            "parkedCount": len(self.till.parked),
         }
 
     # ----- what the screens do -----
 
     @Slot(str)
     def start(self, clerk: str) -> None:
-        if self._busy or self.sale.frozen or self._unsaved is not None:
-            return
-        person = self._people.get(clerk)
+        person = self.till.people.get(clerk)
         if person is None or person.admin:
             return
+        pending = self.till.pending
+        if pending and clerk != pending.clerk:
+            self._emit("Settle the unfinished checkout first.")
+            return
         if person.passcode:
-            self._lock = Lock("clerk", clerk, then="sell")
+            self._lock = Lock("clerk", clerk, then="sell", act=self._restore_checkout if pending else None)
+        elif pending:
+            self._restore_checkout(clerk)
         else:
             self._clerk, self._screen = clerk, "sell"
         self._emit()
 
+    @Slot()
+    def settleUnfinished(self) -> None:
+        """The admin settles the unfinished checkout, when its clerk is not there to."""
+        if self._screen == "start" and self.till.pending:
+            self._ask_admin("", f"To settle {self.till.pending.clerk}'s unfinished checkout.", self._restore_checkout)
+
+    def _restore_checkout(self, by: str) -> None:
+        """Put the unfinished checkout back on the pay screen for its clerk, or for the admin."""
+        if self.till.pending is None:
+            return
+        pending = self.till.restore_pending()
+        sale = pending.sale
+        self._show_sale(sale, pending.checkout, pending.parked_id)
+        if self.till.people[by].admin:
+            self._clerk, self._settling = "", by
+        else:
+            self._clerk, self._settling = by, ""
+        self._restored = True
+        if sale.complete:  # paid in full, and only the save is missing
+            self._unsaved, self._kept = sale.payments[-1].change if sale.payments else 0, True
+        self._screen, self._pay = "pay", "card" if sale.pending else "cash"
+        self._staged_card, self._reversing = "", False
+
+    @property
+    def _seller(self) -> str:
+        """Who is answerable for the sale on screen."""
+        return self._clerk or self._settling
+
     @Slot(str)
     def go(self, screen: str) -> None:
-        if self._busy:
-            return
+        if self._screen == "import" and self._importer.busy:
+            return  # a file is being read or written; it takes a moment
         if screen == "pay" and not self.sale.lines:
             return
-        if self._saves and screen == "close":
+        if self.till.saves and screen == "close":
             return  # this screen still shows made-up figures
         if self._unsaved is not None and screen != "pay":
-            self._emit(f"Check checkout {self._checkout}. Save this sale first.")
+            self._emit("Save this sale first.")
             return
         if self.sale.pending and screen != "pay":
             self._emit("Settle the card payment first.")
             return
-        if screen == "sell" and self.sale.frozen:
+        if screen in ("sell", "start") and self.sale.frozen:
             if self._screen == "pay":
                 self._emit("Part of this sale is paid. Finish it, or use Reverse payment.")
                 return
             screen = "pay"  # a part-paid sale is finished or reversed on the pay screen
-        if self.sale.frozen and screen == "start":
-            self._emit("Settle this checkout first.")
-            return
         if screen == "sell" and not self._clerk:
             screen = "start"  # admin was opened before anyone signed in
         if screen == "start":
-            self._clerk = ""
+            self._clerk, self._settling = "", ""
         self._reset_weighing()
         self._custom, self._custom_label, self._custom_tax = False, "", ""
         self._ask, self._rate = None, None
@@ -1447,6 +1339,9 @@ class Controller(QObject):
             return
         if screen == "refund" and self._screen != "refund":
             self._desk = self._new_desk()
+        if screen == "import" and self._screen != "import" and not self._importer.busy:
+            self._importer.reset()
+        self._admin_notice = ""
         self._screen = screen
         self._emit()
 
@@ -1511,8 +1406,7 @@ class Controller(QObject):
         if self._discounting != "code" or not self._can_edit() or not self._entry:
             return
         code, self._entry = self._entry, ""
-        now = self.now()
-        discount, wait = self._run_sync(lambda t: t.try_code(code, now))
+        discount, wait = self.till.try_code(code, self.now())
         if wait:
             self._emit(f"Too many wrong codes. Wait {wait} seconds.")
             return
@@ -1585,7 +1479,7 @@ class Controller(QObject):
 
     def _ask_admin(self, then: str, message: str = "", act: Callable[[str], None] | None = None) -> None:
         """Ask for the admin passcode, or on first set-up have one chosen."""
-        admins = self._admins()
+        admins = self.till.admins()
         if any(person.passcode for person in admins):
             self._lock = Lock("admin", then=then, message=message, act=act)
         else:
@@ -1610,7 +1504,7 @@ class Controller(QObject):
     def openCustomAmount(self) -> None:
         if not self._can_edit():
             return
-        if self._custom_passcode:
+        if self.till.custom_passcode:
             self._ask_admin("custom")
             return
         self._start_custom()
@@ -1657,8 +1551,7 @@ class Controller(QObject):
     def toggleCustomPasscode(self) -> None:
         if not self._elevated:
             return
-        target = not self._custom_passcode
-        if self._save(lambda t: t.set_custom_passcode(target)):
+        if self._save(lambda: self.till.set_custom_passcode(not self.till.custom_passcode)):
             self._emit()
 
     @Slot(str)
@@ -1758,7 +1651,7 @@ class Controller(QObject):
         product = self._weighing_product()
         if product is None or not product.weighed or not self._can_edit():
             return
-        if self._scale_connected() and self._weigh_settings.manual_tare_admin and not self._tare_admin_ok:
+        if self._scale_connected() and self.till.weigh.manual_tare_admin and not self._tare_admin_ok:
             self._ask_admin("type_tare")
             return
         self._entering_tare, self._entry = True, ""
@@ -1797,7 +1690,7 @@ class Controller(QObject):
         product = self._weighing_product()
         if product is None or not product.weighed or not self._can_edit():
             return
-        if self._scale_connected() and self._weigh_settings.manual_weight_admin and not self._weight_admin_ok:
+        if self._scale_connected() and self.till.weigh.manual_weight_admin and not self._weight_admin_ok:
             self._ask_admin("type_weight")
             return
         self._weigh_by("manual")
@@ -1986,7 +1879,7 @@ class Controller(QObject):
         """The basket is being cleared, so the parked cart it came from goes too."""
         active = self._active
         if active is not None:
-            if not self._save(lambda t: t.discard_parked(active)):
+            if not self._save(lambda: self.till.discard_parked(active)):
                 return False
             self._active = None
         return True
@@ -2000,15 +1893,15 @@ class Controller(QObject):
         self._custom, self._custom_label, self._custom_tax = False, "", ""
         self._parked_open, self._confirm_discard = False, None
         self._notice, self._short = [], set()
+        self._unsaved, self._kept, self._restored, self._settling = None, True, False, ""
 
     @Slot()
     def holdCart(self) -> None:
         """Set the unpaid basket aside in one tap and start an empty one."""
         if not self._can_hold():
             return
-        clerk, sale, checkout, active = self._clerk, _clone_sale(self.sale), self._checkout, self._active
         try:
-            held = self._run_sync(lambda t: t.park(clerk, sale, checkout, active))
+            held = self.till.park(self._clerk, self.sale, self._checkout, self._active)
         except SaveFailed as error:
             self._emit(f"Not held: {error}")
             return
@@ -2049,11 +1942,9 @@ class Controller(QObject):
             self._emit("Finish or reverse the current payment first.")
             return
         try:
-            needs_admin, clerk = self._run_sync(
-                lambda t: (t.resume_needs_admin(parked_id, self._clerk), t.parked_cart(parked_id).clerk)
-            )
-            if needs_admin:
+            if self.till.resume_needs_admin(parked_id, self._clerk):
                 self._resuming = parked_id
+                clerk = self.till.parked_cart(parked_id).clerk
                 self._ask_admin("resume", f"An admin allowed {clerk} a discount on this basket.")
                 return
             _, message = self._resume(parked_id, "")
@@ -2062,10 +1953,8 @@ class Controller(QObject):
         self._emit(message)
 
     def _resume(self, parked_id: int, code: str) -> tuple[Attempt, str]:
-        current = (_clone_sale(self.sale), self._checkout, self._active) if self.sale.lines else None
-        resumed, attempt, problem = self._run_sync(
-            lambda t: t.resume(parked_id, self._clerk, current, code, self.now())
-        )
+        current = (self.sale, self._checkout, self._active) if self.sale.lines else None
+        resumed, attempt, problem = self.till.resume(parked_id, self._clerk, current, code, self.now())
         if resumed is None:
             return attempt, problem
         cart = resumed.cart
@@ -2141,14 +2030,14 @@ class Controller(QObject):
     def confirmDiscardParked(self, parked_id: int) -> None:
         if self._confirm_discard != parked_id:
             return
-        if self._save(lambda t: t.discard_parked(parked_id)):
+        if self._save(lambda: self.till.discard_parked(parked_id)):
             self._confirm_discard = None
             self._parked_page = min(self._parked_page, self._parked_pages() - 1)
             self._emit()
 
     @Slot(int)
     def editParkedNote(self, parked_id: int) -> None:
-        cart = next((c for c in self._parked if c.id == parked_id), None)
+        cart = next((c for c in self.till.parked if c.id == parked_id), None)
         if cart is None:
             return
         self._note_for = parked_id
@@ -2162,10 +2051,29 @@ class Controller(QObject):
         typed = self._typed_cents()
         return min(typed, self.sale.due) if typed else self.sale.due
 
+    def _keep(self) -> str:
+        """Save the payments of the sale on screen for a restart. Returns what went wrong."""
+        try:
+            self.till.save_pending(self._checkout, self._seller, self.sale, self._active)
+        except SaveFailed as error:
+            return str(error)
+        return ""
+
+    def _pay_step(self, change: Callable[[], object]) -> str:
+        """Change the payments and save them, or do neither. Returns what went wrong.
+
+        The payment that completes the sale is left to the sale itself, which is saved next.
+        """
+        sale = self.sale
+        before = (list(sale.payments), sale.pending, sale.rounding, sale.expected)
+        change()
+        problem = "" if sale.complete else self._keep()
+        if problem:
+            sale.payments, sale.pending, sale.rounding, sale.expected = before
+        return problem
+
     @Slot(str)
     def payMode(self, mode: str) -> None:
-        if self._busy:
-            return
         if self.sale.pending:
             self._emit("Settle the card payment first.")
             return
@@ -2181,8 +2089,6 @@ class Controller(QObject):
 
     @Slot(str)
     def stageCard(self, method: str) -> None:
-        if self._busy:
-            return
         if self.sale.pending:
             self._emit("Settle the card payment first.")
             return
@@ -2195,44 +2101,30 @@ class Controller(QObject):
 
     @Slot()
     def cancelCard(self) -> None:
-        if not self._busy and self._staged_card:
+        if self._staged_card:
             self._staged_card = ""
             self._emit()
 
     @Slot()
     def startCard(self) -> None:
-        if self._busy:
-            return
         if self.sale.pending:
             self._emit("Settle the card payment first.")
             return
-        if self._unsaved is not None or self.sale.due <= 0:
+        if self._unsaved is not None or self.sale.due <= 0 or self.sale.mismatch:
             return
-        method = self._staged_card or demo.CARDS_TAKEN[0]
-        candidate = _clone_sale(self.sale)
-        candidate.start_card(method, self._split())
-        checkout, clerk = self._checkout, self._clerk
-
-        def on_saved(_: None) -> None:
-            self.sale.pending = candidate.pending
-            self._pay = "card"
-            self._staged_card, self._reversing, self._entry = "", False, ""
-            self._vouchers = 1
-            self._emit()
-
-        def on_failed(error: BaseException) -> None:
-            self._emit(f"Check checkout {self._checkout}. Not saved: {error}")
-
-        self._run_async(
-            lambda t: t.save_pending(checkout, clerk, candidate),
-            on_done=on_saved,
-            on_error=on_failed,
-            busy_text="Saving pending payment...",
-        )
+        method, amount = self._staged_card or demo.CARDS_TAKEN[0], self._split()
+        problem = self._pay_step(lambda: self.sale.start_card(method, amount))
+        if problem:  # nothing may go into the terminal that a restart would not know of
+            self._emit(f"Card payment not started, because it could not be saved: {problem}")
+            return
+        self._pay = "card"
+        self._staged_card, self._reversing, self._entry = "", False, ""
+        self._vouchers = 1
+        self._emit()
 
     @Slot()
     def startReverse(self) -> None:
-        if self._busy or self._reversing or not self.sale.reversible:
+        if self._reversing or not self.sale.reversible:
             return
         self._reversing, self._staged_card, self._entry = True, "", ""
         self._reversal, self._voided, self._reversal_page = uuid4().hex, set(), 0
@@ -2270,13 +2162,12 @@ class Controller(QObject):
         if any(p.applied for p in payments if p.method == "Cash"):
             self._drawer_activity += 1
         self._reversing, self._staged_card, self._entry = False, "", ""
-        self._pay, self._undo, self._screen = "cash", None, "sell"
+        self._pay, self._undo, self._screen = "cash", None, "sell" if self._clerk else "start"
+        self._restored, self._settling = False, ""
         self._emit(problem or "Payments reversed. The basket is unlocked.")
 
     @Slot(int)
     def quickCash(self, cents: int) -> None:
-        if self._busy:
-            return
         value = cents or self.sale.cash_due
         self._entry = f"{value // 100}.{value % 100:02d}"
         self._reversing = False
@@ -2284,13 +2175,18 @@ class Controller(QObject):
 
     @Slot()
     def acceptCash(self) -> None:
-        if self._busy or not self._pay_view()["canAccept"]:
+        if not self._pay_view()["canAccept"]:
             return
         self._reversing, self._staged_card = False, ""
         if self.sale.total == 0:  # discounted to nothing: saved with no payment
             self._finish_or_stay(0)
             return
-        payment = self.sale.pay_cash(self._typed_cents() or 0)
+        received = self._typed_cents() or 0
+        problem = self._pay_step(lambda: self.sale.pay_cash(received))
+        if problem:
+            self._emit(f"Cash not recorded. Hand it back or try again: {problem}")
+            return
+        payment = self.sale.payments[-1]
         if payment.applied:
             self._drawer_activity += 1
         self._entry = ""
@@ -2298,143 +2194,88 @@ class Controller(QObject):
 
     @Slot(str)
     def cardResult(self, result: str) -> None:
-        if self._busy or self.sale.pending is None:
+        if self.sale.pending is None:
             return
+        if result in ("approved", "declined"):
+            problem = self._pay_step(lambda: self.sale.settle_card(result == "approved"))
+            if problem:
+                self._emit(f"Not recorded, so the payment stays pending. Try again: {problem}")
+                return
         if result == "approved":
-            self.sale.settle_card(True)
             self._pay, self._entry, self._staged_card, self._reversing = "cash", "", "", False
             self._finish_or_stay(0)
         elif result == "declined":
-            self.sale.settle_card(False)
             self._pay, self._entry, self._staged_card, self._reversing = "cash", "", "", False
-            checkout, clerk = self._checkout, self._clerk
-            if self.sale.frozen:
-                snapshot_sale = _clone_sale(self.sale)
-                self._run_async(
-                    lambda t: t.save_pending(checkout, clerk, snapshot_sale),
-                    on_done=lambda _: self._emit("Not approved. Nothing was taken."),
-                    on_error=lambda err: self._emit(f"Check checkout {self._checkout}. Not saved: {err}"),
-                    busy_text="Updating checkout...",
-                )
-            else:
-                self._run_async(
-                    lambda t: t.clear_pending(checkout),
-                    on_done=lambda _: self._emit("Not approved. Nothing was taken."),
-                    on_error=lambda err: self._emit(f"Check checkout {self._checkout}. Not saved: {err}"),
-                    busy_text="Updating checkout...",
-                )
+            self._emit("Not approved. Nothing was taken.")
         else:
             self._emit("Check the terminal's record before going on. This payment stays pending.")
 
     @Slot(int)
     def voucherStep(self, by: int) -> None:
-        if self._busy:
-            return
         self._vouchers = max(1, min(self._vouchers + by, 20))
         self._emit()
 
     @Slot()
     def acceptVouchers(self) -> None:
-        if self._busy or not self._pay_view()["canVoucher"]:
+        if not self._pay_view()["canVoucher"]:
             return
         self._reversing, self._staged_card = False, ""
-        self.sale.pay_vouchers(self._vouchers * demo.VOUCHER_VALUE)
+        face_value = self._vouchers * demo.VOUCHER_VALUE
+        problem = self._pay_step(lambda: self.sale.pay_vouchers(face_value))
+        if problem:
+            self._emit(f"Vouchers not recorded. Hand them back or try again: {problem}")
+            return
         self._pay, self._entry = "cash", ""
         self._finish_or_stay(0)
 
     def _finish_or_stay(self, change: int) -> None:
-        checkout, clerk = self._checkout, self._clerk
-        snapshot_sale = _clone_sale(self.sale)
         if not self.sale.complete:
-            if self.sale.frozen:
-                self._run_async(
-                    lambda t: t.save_pending(checkout, clerk, snapshot_sale),
-                    on_done=lambda _: self._emit(),
-                    on_error=lambda err: self._emit(f"Check checkout {self._checkout}. Not saved: {err}"),
-                    busy_text="Saving partial payment...",
-                )
-            else:
-                self._emit()
-            return
-
-        active = self._active
-
-        def on_saved(number: int) -> None:
-            self._unsaved, self._recovered, self._recorded, self._active = None, False, True, None
-            receipt_lines = [
-                format_receipt_line(
-                    ReceiptLine(
-                        name=line.product.name,
-                        unit=line.product.unit if line.product.weighed else "",
-                        quantity=line.quantity,
-                        gross_weight=line.gross_weight,
-                        tare_weight=line.tare_weight,
-                        tare_source=line.tare_source,
-                        typed_weight=line.typed_weight,
-                        total_cents=line.gross,
-                    )
-                )
-                for line in self.sale.priced()[:RECEIPT_ROWS]
-            ]
-            more = len(self.sale.lines) - RECEIPT_ROWS
-            self._saved = {
-                "receipt": str(number),
-                "total": money(self.sale.total),
-                "change": money(change),
-                "lines": receipt_lines,
-                "more": f"and {more} more {'line' if more == 1 else 'lines'}" if more > 0 else "",
-            }
-            self._screen = "saved"
             self._emit()
-
-        def on_failed(error: BaseException) -> None:
-            self._unsaved = change
-            self._emit(f"Check checkout {self._checkout}. Not saved: {error}")
-
-        self._run_async(
-            lambda t: t.complete(checkout, clerk, snapshot_sale, active),
-            on_done=on_saved,
-            on_error=on_failed,
-            busy_text="Saving sale...",
-        )
+            return
+        try:
+            number = self.till.complete(self._checkout, self._seller, self.sale, self._active)
+        except SaveFailed as error:  # the paid sale stays on screen, and its payments are kept for a restart
+            self._unsaved, self._kept = change, self.sale.frozen and not self._keep()
+            self._emit(f"Not saved: {error}")
+            return
+        self._unsaved, self._recorded, self._active, self._restored = None, True, None, False
+        receipt_lines = [
+            format_receipt_line(
+                ReceiptLine(
+                    name=line.product.name,
+                    unit=line.product.unit if line.product.weighed else "",
+                    quantity=line.quantity,
+                    gross_weight=line.gross_weight,
+                    tare_weight=line.tare_weight,
+                    tare_source=line.tare_source,
+                    typed_weight=line.typed_weight,
+                    total_cents=line.gross,
+                )
+            )
+            for line in self.sale.priced()[:RECEIPT_ROWS]
+        ]
+        more = len(self.sale.lines) - RECEIPT_ROWS
+        self._saved = {
+            "receipt": str(number),
+            "total": money(self.sale.total),
+            "change": money(change),
+            "lines": receipt_lines,
+            "more": f"and {more} more {'line' if more == 1 else 'lines'}" if more > 0 else "",
+        }
+        self._screen = "saved"
+        self._emit()
 
     @Slot()
     def saveAgain(self) -> None:
-        if not self._busy and self._unsaved is not None:
+        if self._unsaved is not None:
             self._finish_or_stay(self._unsaved)
 
     @Slot()
-    def refreshProducts(self) -> None:
-        """Explicitly reload products and stock counts after a reload failure."""
-        if self._busy:
-            return
-
-        def on_done(ok: bool) -> None:
-            if ok:
-                self._emit()
-            else:
-                self._emit(f"Could not refresh stock: {self._reload_error}")
-
-        def on_error(error: BaseException) -> None:
-            self._emit(f"Could not refresh stock: {error}")
-
-        self._run_async(
-            lambda t: t.reload_products(),
-            on_done=on_done,
-            on_error=on_error,
-            busy_text="Refreshing stock...",
-        )
-
-    @Slot()
     def newSale(self) -> None:
-        if self._busy:
-            return
-        if self._restore_pending():
-            self._emit(self._message)
-            return
+        if self.sale.frozen and not self._recorded:
+            return  # money has been taken for the sale on screen
         self._show_sale(self._new_sale(), uuid4().hex, None)
-        self._recovered = False
-        self._screen = "sell" if self._clerk else "start"
+        self._screen = "sell" if self._clerk else "start"  # nobody is signed in after an admin settled a checkout
         self._staged_card, self._reversing, self._note_for = "", False, None
         self._emit()
 
@@ -2472,7 +2313,7 @@ class Controller(QObject):
         except ValueError:
             return
         changed = replace(self.products[self._admin], tare=tare)
-        if self._save(lambda t: t.put_product(changed)):
+        if self._save(lambda: self.till.put_product(changed)):
             self._editing_tare, self._entry = False, ""
             self._emit()
 
@@ -2486,7 +2327,7 @@ class Controller(QObject):
             changed = Product(uuid4().hex[:8], self._new_name, typed, category)
         else:
             changed = replace(self.products[self._admin], price=typed)
-        if self._save(lambda t: t.put_product(changed)):
+        if self._save(lambda: self.till.put_product(changed)):
             self._admin, self._new_name = changed.key, ""
             self._admin_page = list(self.products).index(changed.key) // ADMIN_ROWS
             self._pricing, self._entry = False, ""
@@ -2500,7 +2341,7 @@ class Controller(QObject):
         p = self.products[self._admin]
         choices = ["", NO_TAX, *(r.key for r in self.tax.rates)]
         changed = replace(p, tax=choices[(choices.index(p.tax) + 1) % len(choices)])
-        if self._save(lambda t: t.put_product(changed)):
+        if self._save(lambda: self.till.put_product(changed)):
             self._emit()
 
     # ----- product names and details -----
@@ -2572,7 +2413,7 @@ class Controller(QObject):
                 self._naming = None
                 self._emit()
                 return
-            if self._save(lambda t: t.set_parked_note(parked_id, name)):
+            if self._save(lambda: self.till.set_parked_note(parked_id, name)):
                 self._naming, self._note_for = None, None
             else:
                 naming.message = self._message
@@ -2589,7 +2430,7 @@ class Controller(QObject):
             self._naming, self._new_name, self._pricing, self._entry = None, name, True, ""
         else:
             changed = replace(self.products[self._admin], name=name)
-            if self._save(lambda t: t.put_product(changed)):
+            if self._save(lambda: self.till.put_product(changed)):
                 self._naming = None
             else:
                 naming.message = self._message
@@ -2599,7 +2440,7 @@ class Controller(QObject):
         if not self._elevated or self._screen != "admin":
             return
         changed = replace(self.products[self._admin], **changes)  # type: ignore[arg-type]
-        if self._save(lambda t: t.put_product(changed)):
+        if self._save(lambda: self.till.put_product(changed)):
             self._emit()
 
     @Slot()
@@ -2648,7 +2489,7 @@ class Controller(QObject):
         if counted % ONE and not product.weighed and not (product.stock or 0) % ONE:
             self._emit("Count whole items.")
             return
-        if self._save(lambda t: t.correct_stock(self._admin, counted)):
+        if self._save(lambda: self.till.correct_stock(self._admin, counted)):
             self._correcting, self._entry = False, ""
             self._emit()
 
@@ -2656,7 +2497,7 @@ class Controller(QObject):
 
     @Slot()
     def startCode(self) -> None:
-        if self._elevated and len(self._codes) < 4:
+        if self._elevated and len(self.till.codes) < 4:
             self._new_code, self._by_amount, self._entry, self._rate = "", False, "", None
             self._emit()
 
@@ -2683,13 +2524,13 @@ class Controller(QObject):
             return
         code = self._new_code
         saved = replace(discount, label=CODE + code)
-        if self._save(lambda t: t.put_code(code, saved)):
+        if self._save(lambda: self.till.put_code(code, saved)):
             self._new_code, self._entry = None, ""
             self._emit()
 
     @Slot(str)
     def removeCode(self, code: str) -> None:
-        if self._elevated and self._save(lambda t: t.put_code(code, None)):
+        if self._elevated and self._save(lambda: self.till.put_code(code, None)):
             self._emit()
 
     # ----- tax settings -----
@@ -2698,7 +2539,7 @@ class Controller(QObject):
         if not self._elevated:
             return
         settings = replace(self.tax, **changes)  # type: ignore[arg-type]
-        if self._save(lambda t: t.set_tax(settings)):
+        if self._save(lambda: self.till.set_tax(settings)):
             self.sale.tax = self.tax  # lines already in the basket keep their rate
             self._emit()
 
@@ -2714,16 +2555,16 @@ class Controller(QObject):
     def toggleManualWeightAdmin(self) -> None:
         if not self._elevated:
             return
-        changed = replace(self._weigh_settings, manual_weight_admin=not self._weigh_settings.manual_weight_admin)
-        if self._save(lambda t: t.set_weigh(changed)):
+        changed = replace(self.till.weigh, manual_weight_admin=not self.till.weigh.manual_weight_admin)
+        if self._save(lambda: self.till.set_weigh(changed)):
             self._emit()
 
     @Slot()
     def toggleManualTareAdmin(self) -> None:
         if not self._elevated:
             return
-        changed = replace(self._weigh_settings, manual_tare_admin=not self._weigh_settings.manual_tare_admin)
-        if self._save(lambda t: t.set_weigh(changed)):
+        changed = replace(self.till.weigh, manual_tare_admin=not self.till.weigh.manual_tare_admin)
+        if self._save(lambda: self.till.set_weigh(changed)):
             self._emit()
 
     @Slot(str)
@@ -2760,12 +2601,12 @@ class Controller(QObject):
             return
         p = self.products[self._admin]
         changed = replace(p, stock=0 if p.stock is None else None)
-        if self._save(lambda t: t.put_product(changed)):
+        if self._save(lambda: self.till.put_product(changed)):
             self._emit()
 
     @Slot(int)
     def receive(self, units: int) -> None:
-        if self._elevated and self._save(lambda t: t.receive(self._admin, units)):
+        if self._elevated and self._save(lambda: self.till.receive(self._admin, units)):
             self._emit()
 
     # ----- past sales and refunds -----
@@ -2924,7 +2765,7 @@ class Controller(QObject):
             action.asking = (
                 f"That is more than the {money(max(expected, 0))} in cash the till has recorded today."
                 " It does not know the opening float yet."
-                if self._saves
+                if self.till.saves
                 else f"That is more than the {money(max(expected, 0))} expected in the drawer."
             )
             self._emit()
@@ -2942,7 +2783,7 @@ class Controller(QObject):
                 self._emit()
 
     def _ask_or_record_drawer(self) -> None:
-        if self._drawer_passcode:
+        if self.till.drawer_passcode:
             self._ask_admin("drawer", self._drawer_view()["confirmText"])
             return
         try:
@@ -2958,11 +2799,9 @@ class Controller(QObject):
         if action is None or action.done:
             raise ValueError("there is nothing to record")
         cents = 0 if action.kind == "no_sale" else (self._typed_cents() or 0)
-        clerk = self._clerk or self._admins()[0].name
-        event, attempt, problem = self._run_sync(
-            lambda t: t.record_drawer_event(
-                action.request, action.kind, cents, clerk, action.reason, code, self.now()
-            )
+        clerk = self._clerk or self.till.admins()[0].name
+        event, attempt, problem = self.till.record_drawer_event(
+            action.request, action.kind, cents, clerk, action.reason, code, self.now()
         )
         if event is None:
             return attempt, problem
@@ -2970,7 +2809,7 @@ class Controller(QObject):
         self._entry = ""
         label = DRAWER_TITLES[event.kind]
         action.done = f"{label} of {money(abs(event.amount))} recorded." if event.amount else f"{label} recorded."
-        action.message = problem or ("" if self._opens_drawer else "Open the drawer with its key.")
+        action.message = problem or ("" if self.till.opens_drawer else "Open the drawer with its key.")
         return attempt, ""
 
     @Slot()
@@ -2980,3 +2819,233 @@ class Controller(QObject):
             return
         self._counted, self._count_at, self._entry = typed, self._drawer_state(), ""
         self._emit()
+
+    # ----- CSV catalog import and export -----
+
+    def set_import_folder(self, folder: Path) -> None:
+        """Set the starting folder for CSV import/export (used by tests and configuration)."""
+        self._importer.default_folder = folder.resolve()
+        self._importer.browse(folder)
+
+    @Slot()
+    def exportTemplate(self) -> None:
+        if not self._elevated or self._screen not in ("admin", "import"):
+            return
+        folder = self._importer.folder
+        if self._screen == "import":
+            self._importer.busy, self._importer.busy_text = True, "Exporting template..."
+            self._importer.error, self._importer.notice = "", ""
+            self._emit()
+
+        def done(result: Any, error: Exception | None) -> None:
+            self._importer.busy = False
+            if error is not None:
+                if self._screen == "import":
+                    self._importer.error = f"Could not export template: {error}"
+                    self._emit()
+                else:
+                    self._emit(f"Could not export template: {error}")
+                return
+            dest: Path = result
+            self._importer.refresh_entries()
+            if self._screen == "import":
+                self._importer.notice = f"Saved template: {dest.name}"
+                self._emit()
+            else:
+                self._admin_notice = f"Saved {dest.name} in {dest.parent.name or dest.parent}"
+                self._emit()
+
+        self._run_off_thread(lambda: write_template_file(folder), done)
+
+    @Slot()
+    def exportCatalog(self) -> None:
+        if not self._elevated or self._screen not in ("admin", "import"):
+            return
+        folder = self._importer.folder
+        snapshot = list(self.products.values())
+        if self._screen == "import":
+            self._importer.busy, self._importer.busy_text = True, "Exporting catalog..."
+            self._importer.error, self._importer.notice = "", ""
+            self._emit()
+
+        def done(result: Any, error: Exception | None) -> None:
+            self._importer.busy = False
+            if error is not None:
+                if self._screen == "import":
+                    self._importer.error = f"Could not export catalog: {error}"
+                    self._emit()
+                else:
+                    self._emit(f"Could not export catalog: {error}")
+                return
+            dest: Path = result
+            self._importer.refresh_entries()
+            if self._screen == "import":
+                self._importer.notice = f"Exported {len(snapshot)} products to {dest.name}"
+                self._emit()
+            else:
+                self._admin_notice = f"Saved {dest.name} in {dest.parent.name or dest.parent}"
+                self._emit()
+
+        self._run_off_thread(lambda: write_catalog_file(folder, snapshot), done)
+
+    @Slot(str)
+    def importBrowse(self, folder_path: str) -> None:
+        if self._elevated and self._screen == "import" and not self._importer.busy:
+            self._importer.browse(Path(folder_path))
+            self._emit()
+
+    @Slot()
+    def importUp(self) -> None:
+        if self._elevated and self._screen == "import" and not self._importer.busy:
+            self._importer.go_up()
+            self._emit()
+
+    @Slot(str)
+    def importSelectFile(self, file_path: str) -> None:
+        if not self._elevated or self._screen != "import" or self._importer.busy:
+            return
+        path = Path(file_path)
+        if path.is_dir():
+            self._importer.browse(path)
+            self._emit()
+            return
+        self._importer.busy = True
+        self._importer.busy_text = f"Reading {path.name}..."
+        self._importer.error = ""
+        self._importer.notice = ""
+        self._emit()
+
+        def work() -> Any:
+            return parse_csv_bytes(path.read_bytes())
+
+        def done(result: Any, error: Exception | None) -> None:
+            self._importer.busy = False
+            if error is not None:
+                self._importer.error = str(error)
+            else:
+                self._importer.set_parsed(path, result)
+            self._emit()
+
+        self._run_off_thread(work, done)
+
+    @Slot(int)
+    def importTurn(self, by: int) -> None:
+        if self._elevated and self._screen == "import" and not self._importer.busy:
+            self._importer.turn(by)
+            self._emit()
+
+    @Slot(str)
+    def importSetMode(self, mode: str) -> None:
+        if self._elevated and self._screen == "import" and not self._importer.busy and mode in ("upsert", "add_only"):
+            typed_mode: ImportMode = "add_only" if mode == "add_only" else "upsert"
+            self._importer.set_mode(typed_mode)
+            self._emit()
+
+    @Slot(str)
+    def importSetPreset(self, preset: str) -> None:
+        if (
+            self._elevated
+            and self._screen == "import"
+            and not self._importer.busy
+            and preset in ("native", "square", "shopify", "custom")
+        ):
+            typed_preset: PresetName = preset  # type: ignore[assignment]
+            self._importer.set_preset(typed_preset)
+            self._emit()
+
+    @Slot(str)
+    def importCycleColumn(self, field_name: str) -> None:
+        if self._elevated and self._screen == "import" and not self._importer.busy:
+            self._importer.cycle_column(field_name)
+            self._emit()
+
+    @Slot()
+    def importRunPreview(self) -> None:
+        if not self._elevated or self._screen != "import" or self._importer.busy or self._importer.parsed is None:
+            return
+        parsed = self._importer.parsed
+        mapping = dict(self._importer.mapping)
+        existing = dict(self.products)
+        tax_keys = tuple(r.key for r in self.tax.rates)
+        mode = self._importer.mode
+        source = self._importer.source
+        self._importer.busy = True
+        self._importer.busy_text = "Validating rows..."
+        self._importer.error = ""
+        self._emit()
+
+        def work() -> Any:
+            return validate_import(parsed, mapping, existing, tax_keys, mode=mode, source=source)
+
+        def done(result: Any, error: Exception | None) -> None:
+            self._importer.busy = False
+            if error is not None:
+                self._importer.error = str(error)
+            else:
+                self._importer.set_dry_run(result)
+            self._emit()
+
+        self._run_off_thread(work, done)
+
+    @Slot(str)
+    def importSetFilter(self, mode: str) -> None:
+        if self._elevated and self._screen == "import" and not self._importer.busy:
+            self._importer.set_filter(mode)
+            self._emit()
+
+    @Slot()
+    def importExportErrors(self) -> None:
+        if not self._elevated or self._screen != "import" or self._importer.busy:
+            return
+        dry = self._importer.dry_run
+        if dry is None or not dry.errors:
+            return
+        folder = self._importer.folder
+        self._importer.busy = True
+        self._importer.busy_text = "Saving error report..."
+        self._importer.error = ""
+        self._emit()
+
+        def done(result: Any, error: Exception | None) -> None:
+            self._importer.busy = False
+            if error is not None:
+                self._importer.error = f"Could not save error report: {error}"
+            else:
+                dest: Path = result
+                self._importer.notice = f"Saved error report: {dest.name}"
+            self._emit()
+
+        self._run_off_thread(lambda: write_errors_file(folder, dry), done)
+
+    @Slot()
+    def importCommit(self) -> None:
+        if not self._elevated or self._screen != "import" or self._importer.busy:
+            return
+        dry = self._importer.dry_run
+        if dry is None or not dry.can_commit:
+            return
+        batch, counts = dry.commit_products, dry.stock_counts
+        add_only = self._importer.mode == "add_only"
+        self._importer.busy = True
+        self._importer.busy_text = f"Importing {len(batch)} products..."
+        self._importer.error = ""
+        self._emit()
+
+        # On this thread: the database connection belongs to it, and nothing else can write meanwhile.
+        try:
+            added, updated = self.till.import_products(batch, counts, add_only=add_only)
+        except SaveFailed as error:
+            self._importer.error = f"Nothing was imported: {error}"
+        else:
+            self._importer.set_done(added, updated)
+        self._importer.busy = False
+        self._emit()
+
+    @Slot()
+    def importBack(self) -> None:
+        if not self._elevated or self._screen != "import" or self._importer.busy:
+            return
+        if not self._importer.back_step():
+            self.go("admin")
+        else:
+            self._emit()

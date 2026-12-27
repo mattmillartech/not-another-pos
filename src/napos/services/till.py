@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import secrets
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -13,21 +13,12 @@ from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
 from ..data.database import connect
 from ..data.keys import create_key, read_key, recovery_text
-from ..data.store import (
-    CashDrawerEvent,
-    DrawerDay,
-    Handover,
-    PastSale,
-    PendingCheckout,
-    Quote,
-    Store,
-    check_drawer_event,
-)
+from ..data.store import CashDrawerEvent, DrawerDay, Handover, PastSale, Quote, Store, check_drawer_event
 from ..domain.access import MAX_WAIT, Person, wait_after
 from ..domain.discount import Discount
 from ..domain.money import ONE
 from ..domain.refunds import CARDS, Method
-from ..domain.sale import ParkedCart, Product, Sale
+from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale
 from ..domain.scale import WeighSettings
 from ..domain.tax import TaxSettings
 from .access import Attempt, check
@@ -82,14 +73,37 @@ class Till:
         self._stale: set[str] = set()  # products whose last read failed
         self.codes = store.discount_codes()
         self._code_tries = store.code_tries()
-        self.pending: list[PendingCheckout] = store.pending_checkouts(self.tax, self.methods)
-        self.stock_stale: bool = False
-        self.reload_error: str = ""
         self.custom_passcode = store.custom_amount_passcode()
         self.drawer_passcode = store.drawer_passcode()
         self._day = store.drawer_day(store.day_start())
         self._day_stale = False  # something may have moved cash since it was read
-        self.parked = store.parked_carts()  # all but the one on the sale screen
+        # The checkout that was being paid when the till stopped, until it is back on screen.
+        # Only one is ever on screen, so there is at most one; any other waits for the next start.
+        self.pending: PendingCheckout | None = next(iter(store.pending_checkouts()), None)
+        paying = self.pending.parked_id if self.pending else None
+        # all but the one on the sale screen, or in the unfinished checkout
+        self.parked = [cart for cart in store.parked_carts() if cart.id != paying]
+
+    # ----- checkouts that have taken money -----
+
+    def save_pending(self, checkout: str, clerk: str, sale: Sale, active: int | None = None) -> None:
+        """Keep the payments of the sale on screen, so that a crash cannot lose them."""
+        with _writing():
+            self.store.save_pending(checkout, clerk, sale, active)
+
+    def restore_pending(self) -> PendingCheckout:
+        """Hand over the unfinished checkout. What is saved of it stays until its sale is saved or reversed."""
+        pending = self.pending
+        if pending is None:
+            raise ValueError("there is no unfinished checkout")
+        sale = pending.sale
+        sale.tax, sale.methods = self.tax, self.methods
+        for line in sale.lines:
+            product = self.products.get(line.product.key)
+            if product is not None and not line.custom:
+                line.product = replace(line.product, stock=product.stock, hidden=product.hidden)
+        self.pending = None
+        return pending
 
     # ----- parked carts -----
 
@@ -182,66 +196,35 @@ class Till:
         else:
             self.codes.pop(code, None)
 
-    def _reload(self, keys: Iterable[str] | None = None) -> bool:
+    def _reload(self, keys: Iterable[str] | None = None) -> None:
         """Read products again after a write, refreshing only `keys` when given.
 
         A failure here is not a failed write: the change is saved, and saying
-        otherwise would have the clerk enter it twice. Instead, record the
-        reload failure so the UI can warn that stock counts are stale and let
-        the clerk refresh them explicitly.
+        otherwise would have the clerk enter it twice.
         """
         if keys is not None:
             # A product whose read failed last time is read again with these.
             wanted = tuple(dict.fromkeys((*self._stale, *keys)))
             if not wanted:
-                return not self.stock_stale
+                return
             try:
                 for product in self.store.products(wanted):
                     self.products[product.key] = product
                 self._stale.clear()
-            except sqlcipher.Error as error:
+            except sqlcipher.Error:
                 self._stale.update(wanted)
-                self.stock_stale = True
-                self.reload_error = str(error)
                 logging.getLogger(__name__).exception("saved, but the products could not be read again")
-                return False
-            self.stock_stale = False
-            self.reload_error = ""
-            return True
+            return
         try:
             self.products = {product.key: product for product in self.store.products()}
             self._stale.clear()
-        except sqlcipher.Error as error:
-            self.stock_stale = True
-            self.reload_error = str(error)
+        except sqlcipher.Error:
             logging.getLogger(__name__).exception("saved, but the products could not be read again")
-            return False
-        self.stock_stale = False
-        self.reload_error = ""
-        return True
-
-    def reload_products(self) -> bool:
-        """Explicitly refresh products and stock counts from the database."""
-        return self._reload()
-
-    def save_pending(self, checkout: str, clerk: str, sale: Sale) -> None:
-        """Persist an unresolved checkout before terminal action or after partial tenders."""
-        with _writing():
-            self.store.save_pending(checkout, clerk, sale)
-        entry = PendingCheckout(checkout, clerk, sale)
-        self.pending = [item for item in self.pending if item.checkout != checkout] + [entry]
-
-    def clear_pending(self, checkout: str) -> None:
-        """Delete a pending checkout that no longer has taken or pending tenders."""
-        with _writing():
-            self.store.delete_pending(checkout)
-        self.pending = [item for item in self.pending if item.checkout != checkout]
 
     def complete(self, checkout: str, clerk: str, sale: Sale, active: int | None = None) -> int:
         """Record a paid sale and return its receipt number. `active` is the parked cart it came from."""
         with _writing():
             number = self.store.save_sale(checkout, clerk, sale, active)
-        self.pending = [item for item in self.pending if item.checkout != checkout]
         self._day_stale = True
         counted = [
             line.product.key
@@ -268,7 +251,6 @@ class Till:
         if attempt.person:
             with _writing():
                 self.store.save_reversal(request, checkout, clerk, attempt.person.name, sale)
-            self.pending = [item for item in self.pending if item.checkout != checkout]
             sale.reverse_payments()
         return attempt, problem
 
@@ -277,6 +259,18 @@ class Till:
             self.store.put_product(product)
         self.products[product.key] = product  # still right if the read below fails
         self._reload((product.key,))
+
+    def import_products(
+        self, products: Iterable[Product], counts: Mapping[str, int] | None = None, *, add_only: bool = False
+    ) -> tuple[int, int]:
+        """Add or change products, all or none. `counts` corrects the stock of products already counted."""
+        batch = list(products)
+        with _writing():
+            result = self.store.import_products(batch, counts, add_only=add_only)
+        for product in batch:
+            self.products[product.key] = product  # still right if the read below fails
+        self._reload()
+        return result
 
     def receive(self, key: str, units: int) -> None:
         if self.products[key].stock is not None:
@@ -425,9 +419,7 @@ class Till:
         if restock:
             try:
                 past = self.store.past_sale(number)
-            except sqlcipher.Error as error:
-                self.stock_stale = True
-                self.reload_error = str(error)
+            except sqlcipher.Error:
                 logging.getLogger(__name__).exception("saved, but the products could not be read again")
             else:
                 restocked = [
