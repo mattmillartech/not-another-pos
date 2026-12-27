@@ -46,6 +46,7 @@ Item {
                 onTapped: app.toggleManualTareAdmin()
             }
         }
+        Btn { width: 560; height: 56; visible: !!v.hasHardware; text: "Printer, drawer and scale"; onTapped: app.go("devices") }
     }
     Column {
         id: codes

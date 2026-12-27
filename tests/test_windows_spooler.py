@@ -1,0 +1,180 @@
+"""Exercise the Windows transport against a fake spooler, including on Linux."""
+
+from __future__ import annotations
+
+import ctypes
+import importlib.util
+import sys
+from ctypes import wintypes
+from types import ModuleType
+from unittest.mock import MagicMock
+
+import pytest
+
+from napos import demo
+from napos.devices import DeviceError
+from napos.devices.drawer import PrinterDrawer
+from napos.services.till import open_demo
+
+INVALID_PARAMETER = 87
+INSUFFICIENT_BUFFER = 122
+RPC_UNAVAILABLE = 1722
+PRINTER_OFFLINE = 0x20
+PRINTED = 0x80
+
+
+@pytest.fixture
+def spooler(monkeypatch: pytest.MonkeyPatch) -> tuple[ModuleType, MagicMock, MagicMock]:
+    api = MagicMock()
+    last_error = MagicMock()
+    # Load a separate copy of the Windows branch with the DLL calls replaced.
+    spec = importlib.util.find_spec("napos.devices.transport")
+    assert spec is not None and spec.loader is not None
+    driver = importlib.util.module_from_spec(spec)
+    with monkeypatch.context() as patch:
+        patch.setattr(ctypes, "WinDLL", lambda *args, **kwargs: api, raising=False)
+        patch.setattr(sys, "platform", "win32")
+        spec.loader.exec_module(driver)
+    monkeypatch.setattr(ctypes, "get_last_error", last_error, raising=False)
+    api.StartDocPrinterW.return_value = 123
+
+    def write(handle: object, data: bytes, size: int, written: object) -> bool:
+        ctypes.cast(written, ctypes.POINTER(wintypes.DWORD)).contents.value = size
+        return True
+
+    api.WritePrinter.side_effect = write
+    api.SetJobW.return_value = True
+    return driver, api, last_error
+
+
+def report_job(driver: ModuleType, api: MagicMock, last_error: MagicMock, status: int) -> None:
+    def get_job(handle: object, job: int, level: int, buffer: object, size: int, needed: object) -> bool:
+        if buffer is None:
+            ctypes.cast(needed, ctypes.POINTER(wintypes.DWORD)).contents.value = ctypes.sizeof(driver._JobInfo)
+            last_error.return_value = INSUFFICIENT_BUFFER
+            return False
+        driver._JobInfo.from_buffer(buffer).status = status
+        return True
+
+    api.GetJobW.side_effect = get_job
+
+
+@pytest.mark.parametrize("probe_succeeds", [False, True])
+def test_a_spooler_query_error_is_not_success(spooler: tuple[ModuleType, MagicMock, MagicMock], probe_succeeds: bool):
+    driver, api, last_error = spooler
+
+    def get_job(handle: object, job: int, level: int, buffer: object, size: int, needed: object) -> bool:
+        if probe_succeeds and buffer is None:
+            ctypes.cast(needed, ctypes.POINTER(wintypes.DWORD)).contents.value = ctypes.sizeof(driver._JobInfo)
+            last_error.return_value = INSUFFICIENT_BUFFER
+        else:
+            last_error.return_value = RPC_UNAVAILABLE
+        return False
+
+    api.GetJobW.side_effect = get_job
+    with pytest.raises(DeviceError, match="could not check") as failure:
+        driver.WindowsQueue("fake").send(b"receipt")
+    assert failure.value.code == "printer_status_unknown"
+    api.SetJobW.assert_called_once()
+
+
+def test_a_job_that_leaves_the_queue_is_success(spooler: tuple[ModuleType, MagicMock, MagicMock]) -> None:
+    driver, api, last_error = spooler
+    api.GetJobW.return_value = False
+    last_error.return_value = INVALID_PARAMETER
+    driver.WindowsQueue("fake").send(b"receipt")
+    api.SetJobW.assert_not_called()
+
+
+def test_a_retained_printed_job_is_success(spooler: tuple[ModuleType, MagicMock, MagicMock]) -> None:
+    driver, api, last_error = spooler
+    report_job(driver, api, last_error, PRINTED)
+    driver.WindowsQueue("fake").send(b"receipt")
+    api.SetJobW.assert_not_called()
+
+
+@pytest.mark.parametrize("cancelled", [True, False])
+def test_a_failed_job_reports_whether_cancellation_was_confirmed(
+    spooler: tuple[ModuleType, MagicMock, MagicMock], cancelled: bool
+) -> None:
+    driver, api, last_error = spooler
+    report_job(driver, api, last_error, PRINTER_OFFLINE)
+    api.SetJobW.return_value = cancelled
+    with pytest.raises(DeviceError) as failure:
+        driver.WindowsQueue("fake").send(b"receipt")
+    api.SetJobW.assert_called_once()
+    assert failure.value.code == ("printer_failed" if cancelled else "printer_cancel_unconfirmed")
+    if not cancelled:
+        assert "may still run" in str(failure.value)
+
+
+def test_a_drawer_job_delayed_opening_the_queue_does_not_submit_bytes(
+    spooler: tuple[ModuleType, MagicMock, MagicMock], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    driver, api, _ = spooler
+    clock = [0.0]
+
+    def open_queue(*args: object) -> bool:
+        clock[0] = 2.0
+        return True
+
+    monkeypatch.setattr(driver, "monotonic", lambda: clock[0])
+    api.OpenPrinterW.side_effect = open_queue
+    queue = driver.WindowsQueue("fake")
+    with pytest.raises(DeviceError, match="not taking data"):
+        queue.send(b"drawer", deadline=1.0)
+    api.StartDocPrinterW.assert_not_called()
+    api.WritePrinter.assert_not_called()
+    api.ClosePrinter.assert_called_once()
+
+
+def test_unknown_spooler_status_warns_the_clerk_before_using_the_key(
+    spooler: tuple[ModuleType, MagicMock, MagicMock],
+) -> None:
+    driver, api, last_error = spooler
+    api.GetJobW.return_value = False
+    last_error.return_value = RPC_UNAVAILABLE
+    till = open_demo(demo.PRODUCTS, demo.TAX, [], demo.people(), drawer=PrinterDrawer(driver.WindowsQueue("fake")))
+    try:
+        warning = till.saved(cash=True)
+        assert "Drawer pulse unconfirmed" in warning
+        assert "before using key" in warning
+        api.SetJobW.assert_called_once()
+    finally:
+        till.close()
+
+
+def test_expiry_during_a_windows_write_withdraws_the_job_before_ending_it(
+    spooler: tuple[ModuleType, MagicMock, MagicMock], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    driver, api, _ = spooler
+    clock = [0.0]
+    write = api.WritePrinter.side_effect
+
+    def slow_write(*args: object) -> bool:
+        clock[0] = 2.0
+        return write(*args)
+
+    monkeypatch.setattr(driver, "monotonic", lambda: clock[0])
+    api.WritePrinter.side_effect = slow_write
+    with pytest.raises(DeviceError, match="could not confirm submission"):
+        driver.WindowsQueue("fake").send(b"drawer", deadline=1.0)
+    api.SetJobW.assert_called_once()
+    api.EndDocPrinter.assert_not_called()
+
+
+def test_a_job_that_finishes_during_the_last_polling_sleep_is_kept(
+    spooler: tuple[ModuleType, MagicMock, MagicMock], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    driver, api, last_error = spooler
+    clock = [0.0]
+    monkeypatch.setattr(driver, "monotonic", lambda: clock[0])
+    report_job(driver, api, last_error, 0)
+
+    def sleep(seconds: float) -> None:
+        clock[0] += seconds
+        report_job(driver, api, last_error, PRINTED)
+
+    monkeypatch.setattr(driver, "sleep", sleep)
+    driver.WindowsQueue("fake", wait=0.01).send(b"receipt")
+    api.SetJobW.assert_not_called()
