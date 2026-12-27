@@ -146,6 +146,20 @@ def test_backup_from_missing_path_does_not_create_a_database(tmp_path: Path, key
     assert not destination.exists()
 
 
+def test_backup_leaves_the_wal_of_an_empty_source_alone(tmp_path: Path, key: bytes) -> None:
+    source = tmp_path / "till.db"
+    source.touch()
+    wal = tmp_path / "till.db-wal"
+    wal.write_bytes(b"unrecovered data")
+    destination = tmp_path / "backup.db"
+
+    with pytest.raises(FileNotFoundError, match="is empty"):
+        backup(source, destination, key)
+    assert source.stat().st_size == 0
+    assert wal.read_bytes() == b"unrecovered data"
+    assert not destination.exists()
+
+
 def test_backup_reads_back_with_its_schema_version(tmp_path: Path, store: Store, key: bytes) -> None:
     store.save_sale("c1", "Alex", paid_sale())
     backup_path = tmp_path / "copy.db"

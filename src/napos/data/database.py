@@ -554,6 +554,7 @@ MIGRATIONS = (
     # 20: speed up standing invoice payment lookups by invoice_id and reverses.
     """
     CREATE INDEX invoice_payment_by_invoice_reverses ON invoice_payment(invoice_id, reverses);
+    DROP INDEX invoice_payment_by_invoice;
     """,
 )
 
@@ -656,6 +657,8 @@ def backup(connection: Connection | Path, destination: Path, key: bytes, replace
     if destination.exists() and not replace:
         raise FileExistsError(destination)
     if isinstance(connection, Path):
+        if connection.exists() and connection.stat().st_size == 0:
+            raise FileNotFoundError(f"{connection} is empty. Restore the database from a backup.")
         source = str(connection)
     else:
         source = next(row[2] for row in connection.execute("PRAGMA database_list").fetchall() if row[1] == "main")
