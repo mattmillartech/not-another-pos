@@ -83,13 +83,18 @@ class TillView(QQuickView):
                     event.accept()
                     return
                 burst = kb_scanner.ends_burst(at)
-                if burst:
-                    controller.field_restore(self._before_burst)
-                kb_scanner.key(text or "\r", at, repeated)
-                if burst:
+                if burst and controller.field_takes_scan:
+                    # The code stays in the field, and its Enter goes on to submit it.
+                    kb_scanner.reset()
                     self._scan_ended = at
-                    event.accept()
-                    return
+                else:
+                    if burst:
+                        controller.field_restore(self._before_burst)
+                    kb_scanner.key(text or "\r", at, repeated)
+                    if burst:
+                        self._scan_ended = at
+                        event.accept()
+                        return
             elif editing and mode not in ("scan", "none"):
                 kb_scanner.reset()
             elif text:

@@ -165,7 +165,9 @@ class AgentDesk:
             ):
                 raise ValueError("The picture request no longer covers this product.")
             return replace(current, picture=decode(decode_image(fields["image_base64"])))
-        if str(fields.get("category", "")).casefold() == "favourites":
+        if str(fields.get("category", "")).casefold() == "favourites" and not (
+            current is not None and current.category.casefold() == "favourites"
+        ):
             raise ValueError("Favourites is the till's own tab. Choose another category.")
         name = str(fields["name"]) if "name" in fields else None
         if name is not None and any(

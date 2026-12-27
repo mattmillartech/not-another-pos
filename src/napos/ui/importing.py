@@ -188,6 +188,7 @@ class CatalogImportDesk(FolderPicker):
         self.done_added: int = 0
         self.done_updated: int = 0
         self.done_unchanged: int = 0
+        self.done_notice: str = ""
 
     def reset(self, folder: Path | None = None) -> None:
         if folder is not None:
@@ -207,6 +208,7 @@ class CatalogImportDesk(FolderPicker):
         self.done_added = 0
         self.done_updated = 0
         self.done_unchanged = 0
+        self.done_notice = ""
         self.notice = ""
         self.error = ""
         self.refresh_entries()
@@ -264,6 +266,7 @@ class CatalogImportDesk(FolderPicker):
         self.done_added = added
         self.done_updated = updated
         self.done_unchanged = self.dry_run.unchanged_count if self.dry_run else 0
+        self.done_notice = ""
         self.step = "done"
         self.error = ""
         self.notice = ""
@@ -375,6 +378,7 @@ class CatalogImportDesk(FolderPicker):
             "doneAdded": self.done_added,
             "doneUpdated": self.done_updated,
             "doneUnchanged": self.done_unchanged,
+            "doneNotice": self.done_notice,
         }
 
 

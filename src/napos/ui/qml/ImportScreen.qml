@@ -330,6 +330,15 @@ Item {
                     color: "#374151"
                     text: "Past sales and tax settings were not changed. Each changed stock count was recorded as a correction."
                 }
+                Label {
+                    objectName: "importNotice"
+                    width: 636
+                    visible: text !== ""
+                    wrapMode: Text.WordWrap
+                    font.bold: true
+                    color: "#a3261b"
+                    text: imp.doneNotice || ""
+                }
             }
         }
 

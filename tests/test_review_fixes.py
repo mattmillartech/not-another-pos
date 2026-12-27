@@ -26,6 +26,7 @@ from napos.data.database import MIGRATIONS, connect
 from napos.data.invoices import InvoiceStore
 from napos.data.store import Store
 from napos.devices import KeyboardScanner, ReceiptPrinterSimulator
+from napos.domain.catalog_csv import auto_map_headers, export_catalog_csv, parse_csv_bytes, validate_import
 from napos.domain.money import round_cash
 from napos.domain.sale import Product, Sale
 from napos.services.agent import AgentDesk
@@ -527,3 +528,168 @@ def test_a_scanner_that_sends_two_ends_confirms_nothing(
         assert controller._lock is not None and controller._lock.entry == "12" and not controller._lock.busy
     else:
         assert controller.view["naming"], "still open, so nothing was saved"
+
+
+# ----- scans that a field is waiting for -----
+
+
+@pytest.mark.parametrize("end", ["\r", "\r\n"])
+@pytest.mark.parametrize("opened", ["openSearch", "openAdminSearch"])
+def test_a_scan_searches(scanning: tuple[Controller, QQuickView], opened: str, end: str) -> None:
+    controller, view = scanning
+    controller.start("Alex")
+    if opened == "openAdminSearch":
+        admin(controller, "admin")
+    getattr(controller, opened)()
+    _AT[0] += 1000
+    press(view, "0001005" + end, 10)
+    assert not controller.view["naming"]
+    assert "0001005" in (controller._query, controller._admin_query)
+    assert not controller.sale.lines
+
+
+def test_a_scan_enters_a_discount_code(scanning: tuple[Controller, QQuickView]) -> None:
+    controller, view = scanning
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.openDiscount()
+    controller.discountCode()
+    _AT[0] += 1000
+    press(view, "12345\r\n", 10)
+    assert controller._entry == "12345"  # the screen shows dots for a code
+    assert [line.quantity for line in controller.sale.lines] == [1000]  # one bread, still
+
+
+# ----- what an upgrade makes of old money -----
+
+
+def money_database(folder: Path, confirmed: bool, sales: list[tuple[int, int, int]]) -> tuple[Path, bytes]:
+    """A database from main with cash sales given as (total, rounding, cash applied)."""
+    path, key = folder / "till.db", secrets.token_bytes(32)
+    with pytest.MonkeyPatch.context() as old:
+        old.setattr(database, "MIGRATIONS", MIGRATIONS[:20])
+        db = connect(path, key)
+    db.execute("INSERT INTO setting VALUES ('setup.done', '1')")
+    if confirmed:
+        db.execute("INSERT INTO setting VALUES ('setup.recovery_confirmed', '1')")
+    for number, (total, rounding, applied) in enumerate(sales, 1):
+        db.execute(
+            "INSERT INTO sale (id, checkout, at, clerk, total, rounding)"
+            " VALUES (?, ?, '2026-01-02T03:04:05', 'Alex', ?, ?)",
+            (number, f"c{number}", total, rounding),
+        )
+        db.execute(
+            "INSERT INTO sale_line (sale_id, position, product_key, name, price, unit, quantity, net,"
+            " typed_weight, eligible, tax_points, tax, tax_included)"
+            " VALUES (?, 0, 'thing', 'Thing', ?, '', 1, ?, 0, '', 0, 0, 0)",
+            (number, total, total),
+        )
+        db.execute(
+            "INSERT INTO payment (sale_id, position, method, applied, received, vouchers, denomination,"
+            " restricted, same_form) VALUES (?, 0, 'Cash', ?, ?, 0, 0, 0, 0)",
+            (number, applied, applied),
+        )
+    db.close()
+    return path, key
+
+
+@pytest.mark.parametrize(
+    ("confirmed", "sales", "till_step", "sale_steps"),
+    [
+        (False, [], 1, []),  # made, never set up
+        (True, [], 5, []),
+        (True, [(1002, -2, 1000)], 5, [5]),
+        (True, [(1004, -4, 1000)], 5, [10]),
+        (True, [(1002, 0, 1002)], 1, [1]),
+        (True, [(1002, 0, 1002), (1002, -2, 1000)], 1, [1, 5]),
+    ],
+)
+def test_an_upgrade_reads_the_rounding_from_what_was_paid(
+    tmp_path: Path, confirmed: bool, sales: list[tuple[int, int, int]], till_step: int, sale_steps: list[int]
+) -> None:
+    path, key = money_database(tmp_path, confirmed, sales)
+    store = Store(connect(path, key))
+    assert store.cash_step() == till_step
+    assert [row[0] for row in store.db.execute("SELECT cash_step FROM sale ORDER BY id")] == sale_steps
+    for number, (total, rounding, _) in enumerate(sales, 1):
+        assert store.quotes(number, [1])[0].handover.cash == total + rounding
+    store.db.close()
+
+
+# ----- marked products -----
+
+
+def test_the_import_says_which_method_it_switched_off(app: QGuiApplication) -> None:
+    controller = Controller()
+    admin(controller, "admin")
+    marked = [p for p in controller.products.values() if "Voucher" in p.eligible]
+    rows = "".join(f"{p.key},{p.name},{p.price / 100:.2f},no\n" for p in marked)
+    parsed = parse_csv_bytes(f"key,name,price,voucher_ok\n{rows}".encode())
+    dry = validate_import(
+        parsed,
+        auto_map_headers(parsed.headers)[1],
+        controller.till.products,
+        controller.till.tax.rates,
+        methods=controller.till.for_marked,
+    )
+    assert dry.can_commit, dry.errors
+    view = make_view(controller)
+    try:
+        controller.go("import")
+        controller._importer.set_dry_run(dry)
+        controller.importCommit()
+        controller._emit()  # any later redraw
+        QTest.qWait(30)
+        assert any("is now switched off" in text for text in shown(view))
+    finally:
+        view.setSource(QUrl())
+        view.close()
+
+
+def test_the_button_that_switched_a_method_off_switches_it_on(app: QGuiApplication) -> None:
+    controller = Controller()
+    controller.start("Alex")
+    admin(controller, "admin")
+    *others, last = [p.key for p in controller.products.values() if "Voucher" in p.eligible]
+    controller.till.set_eligible(others, "Voucher", False)
+    controller.pick(last)
+    controller.openMarks()
+    assert not controller.till.others["Voucher"].active
+    controller.openMarks()
+    assert "Voucher" in controller.products[last].eligible
+    assert controller.till.others["Voucher"].active and "Voucher" in controller.sale.methods
+    assert "switched on again" in controller.view["message"]
+    # One that the owner switched off stays off.
+    controller.till.put_method(replace(controller.till.others["Voucher"], active=False))
+    assert "Voucher" not in controller.till.markable
+
+
+# ----- a category called Favourites from before the name was taken -----
+
+
+def test_an_export_with_an_old_favourites_category_imports_again() -> None:
+    old = Product("thing", "Thing", 100, "Favourites")
+    parsed = parse_csv_bytes(export_catalog_csv([old]).encode())
+    mapping = auto_map_headers(parsed.headers)[1]
+    assert not validate_import(parsed, mapping, {"thing": old}, []).errors
+    for existing in ({}, {"thing": replace(old, category="Food")}):
+        assert validate_import(parsed, mapping, existing, []).errors
+
+
+# ----- a reprint that fails after the clerk has moved on -----
+
+
+def test_a_failed_reprint_adds_to_the_message_on_screen(app: QGuiApplication) -> None:
+    printer = ReceiptPrinterSimulator(connected=True)
+    controller = Controller(printer=printer)
+    controller.start("Alex")
+    sell(controller, "coffee", new_sale=True)
+    admin(controller, "refund")
+    controller.refundOpen(1)
+    printer.connected = False
+    controller.refundReprint()
+    controller.refundBack()
+    controller._emit("Something else went wrong.")
+    until(lambda: not controller._past_reprint["printing"])
+    message = controller.view["message"]
+    assert message.startswith("Something else went wrong.") and "sale 1" in message

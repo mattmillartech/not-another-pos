@@ -1967,7 +1967,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             "tareText": f"{quantity_text(p.tare)} {p.unit}" if p.tare else "none",
             "editingTare": self._editing_tare,
             "marking": self._marking,
-            "marks": [{"key": k, "name": name, "on": k in p.eligible} for k, name in self.till.for_marked.items()],
+            "marks": [{"key": k, "name": name, "on": k in p.eligible} for k, name in self.till.markable.items()],
             "marksText": self._marks_text(p),
             "hidden": p.hidden,
             "favourite": p.favourite,
@@ -2070,7 +2070,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
                 self._emit()
 
     def _marks_text(self, product: Product) -> str:
-        methods = self.till.for_marked
+        methods = self.till.markable
         on = sum(key in product.eligible for key in methods)
         if len(methods) == 1:
             return f"{next(iter(methods.values()))}: {'yes' if on else 'no'}"
@@ -2781,10 +2781,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             self._entry = self._entry[:-1]
         else:
             candidate = self._entry + pressed
-            typing_code = self._drawer_action is None and (
-                (self._discounting == "code" and self._screen == "sell")
-                or (self._new_code == "" and self._screen == "settings")
-            )
+            typing_code = self._drawer_action is None and self._typing_code()
             if typing_code:  # a code is plain digits
                 if pressed.isdigit() and len(candidate) <= 8:
                     self._entry = candidate
@@ -3742,6 +3739,20 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             return "keypad"
         return "none"
 
+    @property
+    def field_takes_scan(self) -> bool:
+        """Whether the open field is one that a scan is meant for: a product search, or a discount code."""
+        if self._lock is not None:
+            return False
+        if self._naming is not None:
+            return self._naming.purpose in ("search", "admin_search")
+        return self._drawer_action is None and self._typing_code()
+
+    def _typing_code(self) -> bool:
+        return (self._discounting == "code" and self._screen == "sell") or (
+            self._new_code == "" and self._screen == "settings"
+        )
+
     def _scan_active(self) -> bool:
         """Whether a scan adds to the basket. No other screen, panel or field ever gets one."""
         return (
@@ -3950,9 +3961,10 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
                 message = self._message
                 if problem and not self._showing_past_sale(screen, number):
                     if code in ("printer_status_unknown", "printer_cancel_unconfirmed"):
-                        message = f"Receipt {number} unconfirmed. Check the printer and its queue."
+                        note = f"Receipt {number} unconfirmed. Check the printer and its queue."
                     else:
-                        message = f"The receipt for sale {number} did not print. The sale is saved."
+                        note = f"The receipt for sale {number} did not print. The sale is saved."
+                    message = f"{message} {note}".strip()
                 self._emit(message)
 
         self._emit()
@@ -4540,7 +4552,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     @Slot()
     def openMarks(self) -> None:
         """Say which vouchers may pay for this product: at once when there is one sort, or in a list of them."""
-        methods = list(self.till.for_marked)
+        methods = list(self.till.markable)
         if len(methods) == 1:
             self.markProduct(methods[0])
         elif methods and self._elevated and self._screen == "admin":
@@ -4554,8 +4566,17 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     @Slot(str)
     def markProduct(self, method: str) -> None:
-        if method in self.till.for_marked:
-            self._change_product(eligible=self.products[self._admin].eligible ^ {method})
+        if method not in self.till.markable:
+            return
+        self._change_product(eligible=self.products[self._admin].eligible ^ {method})
+        try:
+            name = self.till.switch_back_on(method)
+        except (ValueError, SaveFailed) as error:
+            self._emit(str(error))
+            return
+        if name:
+            self._sync_methods()
+            self._emit(f"{name} is switched on again.")
 
     @Slot()
     def toggleHidden(self) -> None:
@@ -5629,6 +5650,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             self._importer.error = f"Nothing was imported: {error}"
         else:
             self._importer.set_done(added, updated)
+            if off := ", ".join(self.till.switched_off):
+                self._importer.done_notice = f"{off} is now switched off: no product is marked for it."
         self._importer.busy = False
         self._emit()
 

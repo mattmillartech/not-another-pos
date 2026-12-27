@@ -135,6 +135,7 @@ class Till:
         self.catalog_revisions = {key: uuid4().hex for key in self.products}
         self._stale: set[str] = set()  # products whose last read failed
         self.switched_off: list[str] = []  # methods just switched off, for the screen to say so
+        self.auto_off: set[str] = set()  # those of them the owner has not changed since
         self.codes = store.discount_codes()
         self._code_tries = store.code_tries()
         self.custom_passcode = store.custom_amount_passcode()
@@ -193,6 +194,26 @@ class Till:
         """The names of those that pay only for the products marked for them."""
         return {key: method.name for key, method in self.others.items() if method.restricted and method.active}
 
+    @property
+    def markable(self) -> dict[str, str]:
+        """`for_marked`, and those switched off for having no products, so a slip can be undone."""
+        return {
+            key: method.name
+            for key, method in self.others.items()
+            if method.restricted and (method.active or key in self.auto_off)
+        }
+
+    def switch_back_on(self, key: str) -> str:
+        """Put a method that was switched off for having no products back in use, once it has one.
+
+        Returns its name, or "" if there was nothing to do.
+        """
+        if key not in self.auto_off or key not in self._marked_methods():
+            return ""
+        method = replace(self.others[key], active=True)
+        self.put_method(method)
+        return method.name
+
     def method_name(self, method: str) -> str:
         """What a way of paying is called now. Records keep its key, so a new name covers the old ones too."""
         other = self.others.get(method)
@@ -210,6 +231,7 @@ class Till:
         with writing():
             self.store.put_method(method)
         self.others = others
+        self.auto_off.discard(method.key)
 
     # ----- checkouts that have taken money -----
 
@@ -423,6 +445,7 @@ class Till:
                     self.put_method(replace(method, active=False))
                 except SaveFailed:  # the products are saved, and saying otherwise would be wrong
                     continue
+                self.auto_off.add(key)
                 self.switched_off.append(method.name)
 
     def put_product(self, product: Product, *, actor: str = "", proposal: CatalogDecision | None = None) -> None:

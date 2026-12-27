@@ -601,10 +601,24 @@ MIGRATIONS = (
     # keeps the step it was rounded to, for its refunds; one saved before this gets the till's.
     """
     INSERT OR IGNORE INTO setting SELECT 'cash.step', '5'
-        WHERE EXISTS (SELECT 1 FROM setting WHERE name = 'setup.done') OR EXISTS (SELECT 1 FROM sale);
+        WHERE (EXISTS (SELECT 1 FROM setting WHERE name = 'setup.recovery_confirmed')
+            OR EXISTS (SELECT 1 FROM sale))
+        AND NOT EXISTS (SELECT 1 FROM payment WHERE
+            (method = 'Cash' AND (applied % 5 <> 0 OR received % 5 <> 0))
+            OR (gives_change AND (received - applied) % 5 <> 0));
     ALTER TABLE sale ADD COLUMN cash_step INTEGER NOT NULL DEFAULT 1 CHECK (cash_step > 0);
-    UPDATE sale SET cash_step =
-        coalesce((SELECT CAST(value AS INTEGER) FROM setting WHERE name = 'cash.step'), 1);
+    UPDATE sale SET cash_step = (SELECT CASE
+        WHEN EXISTS (SELECT 1 FROM payment p WHERE p.sale_id = sale.id AND (
+            (p.method = 'Cash' AND (p.applied % 5 <> 0 OR p.received % 5 <> 0))
+            OR (p.gives_change AND (p.received - p.applied) % 5 <> 0))) THEN 1
+        WHEN abs(sale.rounding) > 2 THEN 10
+        WHEN sale.rounding <> 0 AND till.step = 1 THEN 5
+        WHEN till.step = 10 AND EXISTS (SELECT 1 FROM payment p WHERE p.sale_id = sale.id AND (
+            (p.method = 'Cash' AND (p.applied % 10 <> 0 OR p.received % 10 <> 0))
+            OR (p.gives_change AND (p.received - p.applied) % 10 <> 0))) THEN 5
+        ELSE till.step END
+        FROM (SELECT coalesce((SELECT CAST(value AS INTEGER) FROM setting WHERE name = 'cash.step'), 1)
+            AS step) AS till);
     """,
     # 28: a held or unfinished basket keeps each product's group and size apart from its name
     """
