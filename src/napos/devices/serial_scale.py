@@ -83,12 +83,20 @@ def _port_fault(port: str, error: BaseException) -> str:
     code = getattr(error, "errno", None)
     if code is None and cause is not None:
         code = getattr(cause, "errno", None)
-    if isinstance(error, PermissionError) or isinstance(cause, PermissionError) or code == errno.EACCES:
+    # pyserial's Windows backend embeds WinError's repr in SerialException.
+    detail = str(error) if isinstance(error, serial.SerialException) else ""
+    if (
+        isinstance(error, PermissionError)
+        or isinstance(cause, PermissionError)
+        or code == errno.EACCES
+        or ": PermissionError(" in detail
+    ):
         return f"Permission denied on {port}. Check access or join the dialout or uucp group."
     if (
         isinstance(error, FileNotFoundError)
         or isinstance(cause, FileNotFoundError)
         or code in (errno.ENOENT, errno.ENODEV, errno.EIO)
+        or ": FileNotFoundError(" in detail
     ):
         return f"{port} was not found or the scale was unplugged."
     return f"{port} cannot be read. Another program may be using it."

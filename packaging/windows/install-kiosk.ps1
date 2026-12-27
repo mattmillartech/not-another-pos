@@ -51,7 +51,10 @@ $shortcutPath = Join-Path $startupDir "Not Another POS.lnk"
 $shell = New-Object -ComObject WScript.Shell
 $shortcut = $shell.CreateShortcut($shortcutPath)
 $shortcut.TargetPath = $naposExe
-$shortcut.Arguments = "--trial `"$DataDir`" --fullscreen"
+$DataDir = (Resolve-Path -LiteralPath $DataDir).ProviderPath
+# Windows doubles backslashes immediately before a closing argument quote.
+$quotedDataDir = $DataDir -replace '(\\+)$', '$1$1'
+$shortcut.Arguments = "--trial `"$quotedDataDir`" --fullscreen"
 $shortcut.WorkingDirectory = $DataDir
 $shortcut.Description = "Not Another POS (fullscreen kiosk)"
 $shortcut.Save()
