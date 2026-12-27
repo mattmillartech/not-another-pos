@@ -1,0 +1,2541 @@
+"""Load the real screens off screen and drive a sale through them."""
+
+import os
+import re
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("QT_QUICK_BACKEND", "software")
+
+from PySide6.QtCore import QPoint, Qt, qInstallMessageHandler
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtTest import QTest
+
+from napos.domain.discount import Discount
+from napos.ui.controller import Controller
+from napos.ui.window import make_view
+
+MESSAGES: list[str] = []
+
+
+def enter(controller: Controller, code: str = "1234") -> None:
+    for digit in code:
+        controller.lockKey(digit)
+    controller.lockOk()
+
+
+def admin(controller: Controller, screen: str = "admin") -> None:
+    """Open an admin screen, giving the passcode (or choosing it) when asked."""
+    controller.go(screen)
+    while controller.view["lock"]:
+        enter(controller)
+
+
+@pytest.fixture(scope="module")
+def app() -> QGuiApplication:
+    qInstallMessageHandler(lambda kind, context, text: MESSAGES.append(text))
+    return QGuiApplication.instance() or QGuiApplication([])
+
+
+@pytest.fixture
+def screen(app):
+    MESSAGES.clear()
+    controller = Controller()
+    view = make_view(controller)
+    view.show()
+    QTest.qWait(50)
+
+    def tap(x: int, y: int) -> None:
+        QTest.mouseClick(view, Qt.MouseButton.LeftButton, pos=QPoint(x, y))
+        QTest.qWait(30)
+
+    yield controller, view, tap
+    view.close()
+    errors = [m for m in MESSAGES if ".qml" in m]
+    assert not errors, errors
+
+
+def test_a_cash_sale_by_touch(screen) -> None:
+    controller, _, tap = screen
+    tap(512, 270)  # first clerk
+    assert controller.view["screen"] == "sell"
+    tap(80, 250)  # first product tile
+    tap(80, 250)
+    assert controller.view["total"] == "$13.00"
+    tap(815, 728)  # Pay
+    assert controller.view["screen"] == "pay"
+    tap(178, 276)  # $5 ... part payment
+    assert controller.view["pay"]["part"]
+    tap(178, 356)  # $20
+    assert controller.view["pay"]["change"] == "$7.00"
+    tap(412, 716)  # Accept cash
+    assert controller.view["screen"] == "saved"
+
+
+def test_every_screen_loads(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    for name in ("start", "sell", "admin", "refund", "close", "sell"):
+        admin(controller, name)
+        QTest.qWait(30)
+    controller.tap("cheese")
+    for pressed in "0.35":
+        controller.key(pressed)
+    controller.acceptEntry()
+    controller.tap("bread")
+    controller.go("pay")
+    for mode in ("others", "voucher", "card", "cash"):
+        controller.payMode(mode)
+        QTest.qWait(30)
+
+
+def test_stock_falls_only_when_a_sale_completes(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    assert controller.products["bread"].stock == 8000
+    controller.go("pay")
+    controller.quickCash(0)
+    controller.acceptCash()
+    assert controller.products["bread"].stock == 7000
+
+
+def test_typed_quantity_replaces_the_line(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("coffee")
+    controller.typeQuantity(0)
+    for pressed in "10":
+        controller.key(pressed)
+    controller.acceptEntry()
+    assert controller.view["total"] == "$27.50"
+
+
+def test_new_price_leaves_the_basket_line_alone(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("coffee")
+    admin(controller)
+    controller.pick("coffee")
+    controller.editPrice()
+    for pressed in "3.00":
+        controller.key(pressed)
+    controller.savePrice()
+    controller.go("sell")
+    controller.tap("coffee")
+    assert [row["total"] for row in controller.view["cart"]] == ["$2.75", "$3.00"]
+
+
+def test_cart_shows_the_newest_four_lines(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    for key in ("bread", "pie", "honey", "sandwich", "coffee", "lemonade"):
+        controller.tap(key)
+    assert [row["name"] for row in controller.view["cart"]][-1] == "Lemonade"
+    assert len(controller.view["cart"]) == 4
+    assert controller.view["cartBefore"] and not controller.view["cartAfter"]
+    controller.turnCart(-1)
+    assert controller.view["cart"][0]["name"] == "Bread loaf"
+
+
+def test_selling_past_the_count_asks_once(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("cookie")
+    assert controller.view["ask"] == "Cookie" and controller.view["count"] == 0
+    controller.answer(False)
+    assert controller.view["count"] == 0
+    controller.tap("cookie")
+    controller.answer(True)
+    controller.tap("cookie")
+    assert controller.view["ask"] == "" and controller.view["total"] == "$3.50"
+
+
+def test_cart_cannot_change_on_the_pay_screen(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.go("pay")
+    controller.typeQuantity(0)
+    controller.step(0, 1)
+    controller.remove(0)
+    assert controller.view["total"] == "$6.50" and controller.view["weigh"] == {}
+    controller.quickCash(0)
+    controller.acceptCash()
+    controller.newSale()
+    assert controller.view["count"] == 0
+
+
+def test_an_unsure_card_payment_stays_until_settled(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.go("pay")
+    controller.payMode("others")
+    controller.payMode("card")
+    controller.cardResult("unsure")
+    controller.go("sell")
+    controller.payMode("cash")
+    assert controller.view["screen"] == "pay" and controller.view["pay"]["mode"] == "card"
+    controller.cardResult("approved")
+    assert controller.view["screen"] == "saved"
+
+
+def test_undo_never_reverts_a_later_change(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.tap("soap")
+    controller.remove(0)
+    controller.step(0, 1)
+    controller.undo()
+    assert [row["quantity"] for row in controller.view["cart"]] == ["2"]
+
+
+def sale(controller: Controller, *keys: str) -> None:
+    for key in keys:
+        controller.tap(key)
+    controller.go("pay")
+    controller.quickCash(0)
+    controller.acceptCash()
+    controller.newSale()
+
+
+def test_refunding_everything_leaves_nothing_kept(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    sale(controller, "coffee", "bread")
+    admin(controller, "refund")
+    controller.refundOpen(1)
+    controller.refundAll(True)
+    view = controller.view["refund"]
+    assert view["keep"] == "$0.00" and view["gives"] == [{"label": "Cash", "amount": "$9.25"}]
+
+
+def test_a_refund_is_reviewed_confirmed_once_and_restocked(screen) -> None:
+    controller, _, tap = screen
+    controller.start("Alex")
+    sale(controller, "bread", "bread", "coffee")
+    assert controller.products["bread"].stock == 6000
+    admin(controller, "refund")
+    QTest.qWait(50)
+    assert controller.view["refund"]["sales"][0]["total"] == "$15.75"
+    tap(308, 96)  # the sale in the list
+    tap(564, 148)  # All on the first line
+    tap(130, 148)  # back into stock
+    assert controller.view["refund"]["gives"] == [{"label": "Cash", "amount": "$13.00"}]
+    tap(820, 724)  # Review is off until there is a reason
+    assert controller.view["refund"]["mode"] == "sale"
+    tap(720, 590)  # first reason
+    tap(820, 724)  # Review
+    assert controller.view["refund"]["mode"] == "review"
+    tap(820, 724)  # a second tap where Review was saves nothing
+    assert controller.view["refund"]["mode"] == "review"
+    tap(308, 724)  # Confirm
+    assert controller.view["refund"]["mode"] == "done"
+    controller.refundConfirm()  # a second press does nothing
+    assert controller.till.store.db.execute("SELECT count(*), sum(money_paid) FROM refund").fetchone() == (1, 1300)
+    assert controller.products["bread"].stock == 8000
+    controller.refundBack()
+    assert controller.view["refund"]["sales"][0]["refunded"]
+    controller.refundOpen(1)
+    assert controller.view["refund"]["rows"][0]["sold"] == "2 sold, 2 already back"
+
+
+def test_a_quantity_can_be_typed_and_not_more_than_was_sold(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("cheese")
+    for pressed in "0.35":
+        controller.key(pressed)
+    controller.acceptEntry()
+    sale(controller)
+    admin(controller, "refund")
+    for pressed in "1":
+        controller.key(pressed)
+    controller.refundOpenTyped()
+    controller.refundType(0)
+    for pressed in "0.5":
+        controller.key(pressed)
+    controller.refundTyped()
+    assert "Only 0.35" in controller.view["message"] and controller.view["refund"]["typing"]
+    controller.key("back")
+    controller.key("back")
+    controller.key("back")
+    for pressed in "0.1":
+        controller.key(pressed)
+    controller.refundTyped()
+    assert controller.view["refund"]["rows"][0]["back"] == "0.1"
+
+
+def test_a_voucher_sale_offers_one_voucher_fewer(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    for key in ("bread", "bread", "jam"):
+        controller.tap(key)
+    controller.go("pay")
+    controller.payMode("voucher")
+    controller.voucherStep(1)
+    controller.acceptVouchers()
+    controller.quickCash(0)
+    controller.acceptCash()
+    controller.newSale()
+    admin(controller, "refund")
+    controller.refundOpen(1)
+    controller.refundStep(0, 1)
+    controller.refundStep(1, 1)
+    view = controller.view["refund"]
+    assert view["gives"], view
+    assert all("voucher" in c.lower() or c == "The usual way" for c in view["choices"])
+
+
+def test_every_product_can_be_reached_in_admin(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller)
+    names = [row["name"] for row in controller.view["admin"]["list"]]
+    controller.turnAdmin(1)
+    names += [row["name"] for row in controller.view["admin"]["list"]]
+    assert len(set(names)) == len(controller.products)
+
+
+def test_undo_is_off_on_the_pay_screen_and_keeps_a_typed_weight(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.tap("soap")
+    controller.remove(1)
+    controller.go("pay")
+    assert not controller.view["canUndo"]
+    controller.go("sell")
+    controller.tap("cheese")
+    for pressed in "0.35":
+        controller.key(pressed)
+    controller.undo()
+    assert controller.view["entry"] == "0.35" and controller.view["weigh"]["name"] == "Cheese"
+    assert controller.view["count"] == 2
+
+
+def test_declining_sell_anyway_keeps_undo(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("soap")
+    controller.tap("cookie")
+    controller.answer(True)
+    controller.remove(0)
+    controller._allowed.clear()
+    controller.step(0, 1)
+    controller.answer(False)
+    assert controller.view["canUndo"]
+
+
+def test_the_clerk_is_told_why_cash_is_refused(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("soap")
+    controller.go("pay")
+    for pressed in "5.99":
+        controller.key(pressed)
+    assert controller.view["pay"]["hint"] == "Cash must be a multiple of $0.05"
+
+
+def test_nothing_changes_while_sell_anyway_is_asked(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("soap")
+    controller.tap("bread")
+    controller.remove(0)
+    controller.tap("cookie")
+    controller.undo()
+    controller.tap("soap")
+    assert [row["name"] for row in controller.view["cart"]] == ["Bread loaf"]
+    controller.answer(True)
+    assert [row["name"] for row in controller.view["cart"]] == ["Bread loaf", "Cookie"]
+
+
+def test_tax_is_switched_on_for_the_till_and_set_per_item(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("coffee")
+    assert controller.view["total"] == "$2.75"
+    controller.clear()
+    admin(controller, "settings")
+    controller.toggleTax()
+    controller.go("sell")
+    controller.tap("coffee")
+    assert controller.view["total"] == "$3.03" and controller.view["taxText"] == "$0.28 tax in total"
+    controller.clear()
+    admin(controller)
+    controller.pick("coffee")
+    controller.cycleTax()
+    controller.go("sell")
+    controller.tap("coffee")
+    assert controller.view["total"] == "$2.75" and controller.view["taxText"] == ""
+
+
+def test_a_rate_can_be_typed(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "settings")
+    controller.toggleTax()
+    controller.editRate("standard")
+    for pressed in "7.25":
+        controller.key(pressed)
+    controller.saveRate()
+    assert controller.view["taxSettings"]["rates"][0]["percent"] == "7.25%"
+
+
+def test_admin_opens_only_with_the_passcode_and_locks_on_the_way_out(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("coffee")
+    controller.go("admin")
+    assert controller.view["screen"] == "sell" and controller.view["lock"]["title"] == "Admin passcode"
+    enter(controller, "0000")
+    assert controller.view["lock"]["message"] == "Wrong passcode." and controller.view["screen"] == "sell"
+    enter(controller)
+    assert controller.view["screen"] == "admin" and controller.view["clerk"] == "Alex"
+    controller.go("settings")
+    assert controller.view["screen"] == "settings"  # no second passcode inside admin
+    controller.go("sell")
+    assert controller.view["total"] == "$2.75"
+    controller.go("admin")
+    assert controller.view["lock"]
+
+
+def test_the_lock_screen_is_worked_by_touch(screen) -> None:
+    controller, _, tap = screen
+    controller.start("Alex")
+    controller.go("admin")
+    QTest.qWait(50)
+    tap(956, 28)  # where Admin or Back would be: covered by the lock screen
+    assert controller.view["lock"] and controller.view["screen"] == "sell"
+
+
+def test_the_passcode_is_never_shown(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.go("admin")
+    controller.lockKey("5")
+    controller.lockKey("6")
+    assert controller.view["lock"]["dots"].split() == ["\u25cf", "\u25cf"]
+    assert controller.view["entry"] == "" and "56" not in str(controller.view["lock"])
+
+
+def test_nothing_is_changed_without_the_passcode(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.pick("coffee")
+    controller.editPrice()
+    for pressed in "1.00":
+        controller.key(pressed)
+    controller.savePrice()
+    controller.toggleTax()
+    controller.toggleCounted()
+    controller.choosePasscode("Admin")
+    assert controller.products["coffee"].price == 275 and not controller.tax.enabled
+    assert controller.products["coffee"].stock is None and not controller.view["lock"]
+
+
+def test_wrong_tries_make_the_next_one_wait(screen) -> None:
+    controller, _, _ = screen
+    now = [1000.0]
+    controller.now = lambda: now[0]
+    controller.start("Alex")
+    controller.go("admin")
+    for _attempt in range(5):
+        enter(controller, "0000")
+    assert "Wait 30 seconds" in controller.view["lock"]["message"]
+    enter(controller)  # right, but too soon
+    assert controller.view["screen"] == "sell"
+    controller.lockCancel()
+    controller.go("admin")
+    enter(controller)
+    assert controller.view["screen"] == "sell"
+    now[0] += 31
+    enter(controller)
+    assert controller.view["screen"] == "admin"
+
+
+def test_an_unattended_admin_screen_locks(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller)
+    controller.editPrice()
+    controller.idle()
+    assert controller.view["lock"]["title"] == "Admin passcode" and not controller.view["admin"]["pricing"]
+    controller.lockCancel()
+    assert controller.view["screen"] == "sell"
+    admin(controller)
+    controller.idle()
+    enter(controller)
+    assert controller.view["screen"] == "admin" and not controller.view["lock"]
+
+
+def test_a_clerk_with_a_passcode_needs_it(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "settings")
+    controller.choosePasscode("Sam")
+    enter(controller, "7788")
+    enter(controller, "7788")
+    controller.go("start")
+    controller.start("Sam")
+    assert controller.view["screen"] == "start" and controller.view["lock"]["title"] == "Sam's passcode"
+    enter(controller, "1234")  # the admin's is not Sam's
+    assert controller.view["screen"] == "start"
+    enter(controller, "7788")
+    assert controller.view["screen"] == "sell" and controller.view["clerk"] == "Sam"
+    admin(controller, "settings")
+    controller.removePasscode("Sam")
+    controller.removePasscode("Admin")
+    assert {p["name"]: p["set"] for p in controller.view["people"]} == {
+        "Alex": False,
+        "Sam": False,
+        "Riley": False,
+        "Admin": True,
+    }
+
+
+def test_setting_a_passcode_signs_nobody_in(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "settings")
+    controller.choosePasscode("Sam")
+    enter(controller, "7788")
+    enter(controller, "7788")
+    controller.go("sell")
+    assert controller.view["clerk"] == "Alex"
+
+
+def test_admin_can_be_reached_before_anyone_signs_in(screen) -> None:
+    controller, _, tap = screen
+    tap(956, 28)  # Admin on the start screen
+    assert controller.view["lock"]["title"] == "Admin passcode"
+    enter(controller)
+    assert controller.view["screen"] == "admin"
+    controller.go("sell")  # "Back to sales" with nobody signed in
+    assert controller.view["screen"] == "start"
+
+
+def test_the_demo_passcode_hint_goes_once_it_is_changed(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "settings")
+    controller.choosePasscode("Admin")
+    enter(controller, "5555")
+    enter(controller, "5555")
+    controller.go("sell")
+    controller.go("admin")
+    assert controller.view["lock"]["hint"] == ""
+
+
+def test_an_unset_typed_quantity_cannot_be_reviewed(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    sale(controller, "coffee", "coffee", "coffee")
+    admin(controller, "refund")
+    controller.refundOpen(1)
+    controller.refundStep(0, 1)
+    controller.refundReason("Something else")
+    controller.refundType(0)
+    controller.key("3")
+    controller.refundReview()
+    assert controller.view["refund"]["mode"] == "sale" and "Set or Cancel" in controller.view["message"]
+
+
+def test_a_receipt_that_does_not_exist_is_said(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "refund")
+    controller.key("9")
+    controller.refundOpenTyped()
+    assert controller.view["message"] == "There is no sale 9."
+    controller.key("1")
+    controller.key(".")
+    controller.refundOpenTyped()
+    assert controller.view["message"] == "Type a whole receipt number."
+
+
+def test_cash_refunded_in_the_demo_comes_off_the_drawer(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    sale(controller, "bread", "bread")
+    admin(controller, "close")
+    before = controller.view["close"]["expected"]
+    admin(controller, "refund")
+    controller.refundOpen(1)
+    controller.refundAll(True)
+    controller.refundReason("Something else")
+    controller.refundReview()
+    controller.refundConfirm()
+    admin(controller, "close")
+    assert (before, controller.view["close"]["expected"]) == ("$529.35", "$516.35")
+
+
+def test_a_long_return_is_read_back_in_pages(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    keys = [k for k, p in controller.products.items() if not p.weighed][:13]
+    for key in keys:
+        controller.tap(key)
+        controller.answer(True)
+    sale(controller)
+    admin(controller, "refund")
+    controller.refundOpen(1)
+    controller.refundAll(True)
+    controller.refundReason("Something else")
+    controller.refundReview()
+    view = controller.view["refund"]
+    assert len(view["returned"]) == 12 and view["reviewPages"] == 2
+    controller.refundTurn(1)
+    assert len(controller.view["refund"]["returned"]) == 1
+
+
+def test_a_discount_code_comes_off_the_sale_and_returns_give_back_what_was_paid(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.openDiscount()
+    for digit in "555":
+        controller.key(digit)
+    controller.applyCode()
+    assert controller.view["total"] == "$5.85" and controller.view["discountText"] == "$0.65 off"
+    assert controller.view["cart"][0]["total"] == "$6.50" and not controller.view["discount"]
+    sale(controller)
+    admin(controller, "refund")
+    controller.refundOpen(1)
+    controller.refundAll(True)
+    assert controller.view["refund"]["gives"] == [{"label": "Cash", "amount": "$5.85"}]
+
+
+def test_an_admin_discount_needs_the_passcode_and_opens_no_admin_screen(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.openDiscount()
+    controller.adminDiscount()
+    assert controller.view["lock"]["title"] == "Admin passcode"
+    enter(controller)
+    assert controller.view["screen"] == "sell" and controller.view["discount"]["mode"] == "admin"
+    for digit in "25":
+        controller.key(digit)
+    assert controller.view["discount"]["preview"] == "$6.50 becomes $4.87"
+    controller.applyDiscount()
+    assert controller.view["total"] == "$4.87"
+    controller.go("admin")
+    assert controller.view["lock"], "giving a discount must not leave the admin screens open"
+
+
+def test_wrong_codes_make_the_next_one_wait(screen) -> None:
+    controller, _, _ = screen
+    now = [100.0]
+    controller.now = lambda: now[0]
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.openDiscount()
+
+    def type_code(code: str) -> None:
+        for digit in code:
+            controller.key(digit)
+        controller.applyCode()
+
+    for _attempt in range(5):
+        type_code("9")
+    type_code("555")
+    assert "Wait" in controller.view["message"] and controller.view["total"] == "$6.50"
+    now[0] += 31
+    type_code("555")
+    assert controller.view["total"] == "$5.85"
+
+
+def test_codes_are_added_and_removed_in_settings(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "settings")
+    controller.startCode()
+    for digit in "777":
+        controller.key(digit)
+    controller.saveCode()
+    controller.discountByAmount(True)
+    controller.key("2")
+    controller.saveCode()
+    assert {"code": "777", "off": "$2.00"} in controller.view["codes"]
+    controller.removeCode("777")
+    assert [c["code"] for c in controller.view["codes"]] == ["555"]
+
+
+def discounted(controller: Controller, *digits: str) -> None:
+    """An admin discount on what is in the basket."""
+    controller.openDiscount()
+    controller.adminDiscount()
+    enter(controller)
+    for digit in digits:
+        controller.key(digit)
+    controller.applyDiscount()
+
+
+def test_a_discount_does_not_pass_to_the_next_customer_and_undo_brings_it_back(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("soap")
+    discounted(controller, "5", "0")
+    controller.clear()
+    controller.undo()
+    assert controller.view["total"] == "$2.99"
+    controller.remove(0)
+    controller.tap("soap")
+    assert controller.view["total"] == "$5.99"
+
+
+def test_a_sale_discounted_to_nothing_can_be_finished(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    discounted(controller, "1", "0", "0")
+    controller.go("pay")
+    assert controller.view["pay"]["nothingDue"] and controller.view["pay"]["canAccept"]
+    controller.acceptCash()
+    assert controller.view["screen"] == "saved" and controller.products["bread"].stock == 7000
+    controller.newSale()
+    admin(controller, "refund")
+    controller.refundOpen(1)
+    controller.refundAll(True)
+    controller.refundReason("Something else")
+    controller.refundReview()
+    controller.refundConfirm()
+    assert controller.view["refund"]["mode"] == "done" and controller.view["refund"]["gives"] == []
+    assert controller.products["bread"].stock == 7000
+
+
+def test_typing_a_quantity_closes_the_discount_panel(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("soap")
+    controller.openDiscount()
+    controller.typeQuantity(0)
+    assert not controller.view["discount"] and controller.view["weigh"]
+
+
+def test_a_left_behind_new_code_does_not_eat_the_decimal_point(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "settings")
+    controller.startCode()
+    controller.idle()
+    controller.lockCancel()
+    controller.tap("cheese")
+    for pressed in "1.25":
+        controller.key(pressed)
+    assert controller.view["entry"] == "1.25"
+
+
+def test_editing_a_tax_rate_closes_the_new_code_panel(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "settings")
+    controller.toggleTax()
+    controller.startCode()
+    controller.editRate("standard")
+    for pressed in "8.5":
+        controller.key(pressed)
+    assert controller.view["entry"] == "8.5" and not controller.view["newCode"]
+
+
+def test_an_admin_discount_panel_locks_when_left(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("soap")
+    controller.openDiscount()
+    controller.adminDiscount()
+    enter(controller)
+    assert controller._idle.isActive()
+    controller.idle()
+    assert not controller.view["discount"]
+    controller.key("9")
+    controller.applyDiscount()
+    assert controller.view["total"] == "$5.99"
+
+
+def test_a_known_code_does_not_wipe_the_count_of_wrong_ones(screen) -> None:
+    controller, _, _ = screen
+    controller.now = lambda: 100.0
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.openDiscount()
+
+    def type_code(code: str) -> None:
+        controller.openDiscount()
+        for digit in code:
+            controller.key(digit)
+        controller.applyCode()
+
+    for _attempt in range(4):
+        type_code("9")
+    type_code("555")
+    type_code("9")
+    type_code("555")
+    assert "Wait" in controller.view["message"]
+
+
+def test_undo_does_not_change_a_discount_given_after_the_removal(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("soap")
+    controller.tap("bread")
+    controller.remove(0)
+    discounted(controller, "5", "0")
+    assert not controller.view["canUndo"] and controller.view["total"] == "$3.25"
+
+
+def type_name(controller: Controller, name: str) -> None:
+    for letter in name:
+        controller.nameKey(letter.lower())
+    controller.nameOk()
+
+
+def test_a_new_product_needs_only_a_name_and_a_price_and_sells_at_once(screen) -> None:
+    controller, _, tap = screen
+    controller.start("Alex")
+    controller.tap("coffee")
+    admin(controller)
+    QTest.qWait(50)
+    tap(648, 720)  # New product
+    assert controller.view["naming"]["title"] == "Name of the new product"
+    type_name(controller, "plum jam")
+    for pressed in "8.50":
+        controller.key(pressed)
+    controller.savePrice()
+    assert controller.view["admin"]["name"] == "Plum jam" and controller.view["admin"]["price"] == "$8.50"
+    controller.go("sell")
+    assert controller.view["total"] == "$2.75", "the basket is left as it was"
+    controller.turnPage(1)
+    key = controller.view["tiles"][0]["key"]
+    controller.tap(key)
+    assert controller.view["total"] == "$11.25"
+
+
+def test_a_product_can_be_renamed_but_not_to_a_name_in_use(screen) -> None:
+    controller, _, tap = screen
+    controller.start("Alex")
+    admin(controller)
+    controller.pick("coffee")
+    controller.renameProduct()
+    for _ in "Coffee":
+        controller.nameBack()
+    type_name(controller, "lemonade")
+    assert "already a product" in controller.view["naming"]["message"]
+    for _ in "lemonade":
+        controller.nameBack()
+    QTest.qWait(50)
+    tap(61, 366)  # the q key
+    type_name(controller, "uiche")
+    assert controller.view["admin"]["name"] == "Quiche" and not controller.view["naming"]
+
+
+def test_product_details_are_changed_with_a_tap(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller)
+    controller.pick("cookie")
+    controller.cycleCategory()
+    controller.toggleCounted()  # a counted item cannot change between pieces and weight
+    controller.toggleWeighed()
+    controller.toggleVoucherOk()
+    p = controller.products["cookie"]
+    assert (p.category, p.weighed, p.unit, p.voucher_ok) == ("Drinks", True, "kg", True)
+    controller.toggleHidden()
+    controller.go("sell")
+    assert "cookie" not in [t["key"] for t in controller.view["tiles"]]
+
+
+def test_stock_is_corrected_to_what_is_on_the_shelf(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller)
+    controller.pick("bread")
+    controller.startCorrection()
+    for pressed in "5":
+        controller.key(pressed)
+    controller.saveCorrection()
+    assert controller.view["admin"]["stock"] == "5" and controller.products["bread"].stock == 5000
+
+
+def test_a_changed_product_does_not_join_the_old_basket_line(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    admin(controller)
+    controller.pick("bread")
+    controller.toggleVoucherOk()
+    controller.go("sell")
+    controller.tap("bread")
+    assert [row["quantity"] for row in controller.view["cart"]] == ["1", "1"]
+
+
+def test_hiding_the_only_product_on_a_page_shows_the_page_before(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller)
+    controller.newProduct()
+    type_name(controller, "plum")
+    controller.key("2")
+    controller.savePrice()
+    key = controller.view["admin"]["key"]
+    controller.go("sell")
+    controller.turnPage(1)
+    admin(controller)
+    controller.pick(key)
+    controller.toggleHidden()
+    controller.go("sell")
+    assert controller.view["page"] == 0 and len(controller.view["tiles"]) == 16
+
+
+def test_counted_pieces_are_not_turned_into_kilograms_or_halves(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller)
+    controller.pick("bread")
+    controller.toggleWeighed()
+    assert not controller.products["bread"].weighed and "Count stock off" in controller.view["message"]
+    controller.startCorrection()
+    for pressed in "1.5":
+        controller.key(pressed)
+    controller.saveCorrection()
+    assert controller.products["bread"].stock == 8000 and controller.view["message"] == "Count whole items."
+
+
+def test_pay_screen_shows_payment_summary_and_blocks_sell_once_frozen(screen) -> None:
+    controller, _, tap = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.tap("bread")
+    controller.tap("soap")
+    controller.go("pay")
+    pay = controller.view["pay"]
+    assert pay["total"] == "$18.99"
+    assert pay["itemCountText"] == "3 items in basket"
+    assert pay["payments"] == []
+    assert pay["remainingDue"] == "$18.99"
+    assert not pay["canReverse"]
+    assert not pay["locked"] and not controller.sale.frozen
+    # Before any payment is taken, Back to the sale works normally.
+    tap(816, 728)
+    assert controller.view["screen"] == "sell"
+    # Take a partial voucher payment and verify the basket is locked.
+    controller.go("pay")
+    controller.payMode("voucher")
+    controller.voucherStep(1)  # two $5 vouchers = $10.00
+    controller.acceptVouchers()
+    assert controller.view["screen"] == "pay" and controller.sale.frozen
+    pay = controller.view["pay"]
+    assert pay["locked"]
+    assert pay["payments"] == [{"method": "Town voucher", "amount": "$10.00"}]
+    assert pay["remainingDue"] == "$8.99"
+    assert pay["canReverse"]
+    # Tapping disabled Back to the sale does not leave PayScreen.
+    tap(816, 728)
+    assert controller.view["screen"] == "pay"
+    controller.go("sell")
+    assert controller.view["screen"] == "pay"
+    assert "Reverse payment" in controller.view["message"]
+
+
+def test_other_methods_inline_split_and_staged_debit_cancel(screen) -> None:
+    controller, _, tap = screen
+    controller.start("Alex")
+    for _ in range(4):
+        controller.tap("bread")  # $26.00
+    controller.tap("soap")  # + $5.99 = $31.99
+    controller.go("pay")
+    controller.payMode("others")
+    # Tap "2" then "0" on the inline keypad in Other methods -> $20.00.
+    tap(444, 436)  # 2
+    tap(444, 516)  # 0
+    assert controller.view["pay"]["splitAmount"] == "$20.00"
+    # Tap Debit -> staged only, not pending and not frozen.
+    tap(72, 382)  # Debit
+    assert controller.view["pay"]["stagedCard"] == "Debit"
+    assert controller.sale.pending is None and not controller.sale.frozen and not controller.view["pay"]["locked"]
+    # Accidental Debit tap can be cancelled freely.
+    tap(552, 716)  # Cancel
+    assert controller.view["pay"]["stagedCard"] == ""
+    assert controller.sale.pending is None and not controller.sale.frozen and not controller.view["pay"]["locked"]
+    assert controller.view["pay"]["mode"] == "others"
+    # Stage Debit again and confirm Start Debit.
+    tap(72, 382)  # Debit
+    tap(330, 716)  # Start Debit $20.00
+    assert controller.view["pay"]["mode"] == "card"
+    assert controller.sale.pending is not None and controller.view["pay"]["pending"] == "$20.00"
+    assert controller.view["pay"]["locked"] and not controller.view["pay"]["canReverse"]
+    controller.cardResult("approved")
+    pay = controller.view["pay"]
+    assert pay["mode"] == "cash"
+    assert pay["payments"] == [{"method": "Debit", "amount": "$20.00"}]
+    assert pay["remainingDue"] == "$11.99"
+    assert pay["due"] == "$12.00"  # cash due rounded to 5 cents
+    assert pay["cashDue"] == "$12.00" and pay["cashRounded"]
+    # Complete the rest in cash with Exact + Accept cash.
+    controller.quickCash(0)
+    controller.acceptCash()
+    assert controller.view["screen"] == "saved"
+
+
+def part_paid_by_debit(controller: Controller, cents: int = 500) -> None:
+    controller.go("pay")
+    controller.payMode("others")
+    for pressed in f"{cents // 100}.{cents % 100:02d}":
+        controller.key(pressed)
+    controller.stageCard("Debit")
+    controller.startCard()
+    controller.cardResult("approved")
+
+
+def reversals(controller: Controller) -> list[tuple]:
+    return controller.till.store.db.execute(
+        "SELECT checkout, clerk, method, amount, received, authorised_by FROM payment_reversal ORDER BY id"
+    ).fetchall()
+
+
+def test_reversing_cash_needs_the_passcode_and_leaves_a_record(screen) -> None:
+    controller, _, tap = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.tap("soap")
+    controller.go("pay")
+    controller.quickCash(500)
+    controller.acceptCash()
+    checkout = controller._checkout
+    assert controller.sale.frozen and controller._drawer_cash()["sales"] == 42635 + 500
+    tap(816, 656)  # Reverse payment
+    assert controller.view["pay"]["reversing"]
+    assert controller.view["pay"]["reversal"]["rows"][0]["todo"] == "Give back $5.00"
+    tap(308, 724)  # Confirm reversal
+    assert controller.view["lock"]["title"] == "Admin passcode"
+    enter(controller, "0000")
+    assert controller.view["lock"]["message"] == "Wrong passcode."
+    assert controller.sale.paid == 500 and reversals(controller) == []
+    controller.lockCancel()
+    assert controller.view["pay"]["reversing"] and controller.sale.paid == 500
+    tap(308, 724)
+    enter(controller)
+    assert controller.view["screen"] == "sell" and not controller.view["frozen"]
+    assert controller.sale.payments == [] and controller._drawer_cash()["sales"] == 42635
+    assert "unlocked" in controller.view["message"]
+    assert not controller._elevated  # the passcode allowed this one step only
+    controller.clear()
+    controller.newSale()
+    assert reversals(controller) == [(checkout, "Alex", "Cash", 500, 500, "Admin")]
+    assert controller._checkout != checkout
+
+
+def test_a_double_tap_on_reverse_payment_keeps_the_payments(screen) -> None:
+    controller, _, tap = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.go("pay")
+    controller.quickCash(500)
+    controller.acceptCash()
+    for x in (630, 816, 1000):
+        tap(x, 656)
+        tap(x, 656)
+        assert not controller.view["pay"]["reversing"] and not controller.view["lock"]
+        assert controller.sale.paid == 500
+
+
+def test_a_card_reversal_waits_until_the_clerk_says_it_was_voided(screen) -> None:
+    controller, _, tap = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    part_paid_by_debit(controller, 250)
+    tap(816, 656)  # Reverse payment
+    reversal = controller.view["pay"]["reversal"]
+    assert reversal["rows"][0]["todo"] == "Void $2.50 on the card terminal" and not reversal["ready"]
+    tap(308, 724)  # Confirm reversal is off
+    controller.confirmReverse()
+    assert not controller.view["lock"] and controller.sale.paid == 250
+    tap(484, 204)  # I voided it on the terminal
+    assert controller.view["pay"]["reversal"]["ready"]
+    tap(308, 724)
+    enter(controller)
+    assert controller.sale.payments == []
+    assert [row[2:] for row in reversals(controller)] == [("Debit", 250, 250, "Admin")]
+
+
+def test_every_payment_can_be_paged_through_before_reversing(screen) -> None:
+    controller, _, tap = screen
+    controller.start("Alex")
+    controller.tap("pie")
+    controller.tap("bread")
+    controller.go("pay")
+    controller.payMode("voucher")
+    controller.acceptVouchers()
+    for _ in range(5):
+        controller.quickCash(100)
+        controller.acceptCash()
+    part_paid_by_debit(controller, 100)
+    pay = controller.view["pay"]
+    assert (pay["earlier"], pay["earlierTotal"]) == (3, "$7.00")
+    controller.startReverse()
+    first = controller.view["pay"]["reversal"]
+    assert first["pages"] == 2 and first["rows"][0]["todo"] == "Give back 1 \u00d7 $5.00 Town voucher"
+    assert not first["ready"]
+    tap(512, 604)  # Next
+    rows = controller.view["pay"]["reversal"]["rows"]
+    assert [row["method"] for row in rows] == ["Cash", "Debit"]
+    controller.toggleVoided(0)  # a voucher cannot be voided on the terminal
+    assert controller._voided == set()
+    tap(484, 284)
+    controller.confirmReverse()
+    enter(controller)
+    assert len(reversals(controller)) == 7
+
+
+def test_a_reversal_that_cannot_be_saved_leaves_the_payments(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.go("pay")
+    controller.quickCash(500)
+    controller.acceptCash()
+    controller.startReverse()
+    db = controller.till.store.db
+    db.execute("CREATE TRIGGER fail BEFORE INSERT ON payment_reversal BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+    controller.confirmReverse()
+    enter(controller)
+    assert "disk full" in controller.view["message"] and controller.view["screen"] == "pay"
+    assert controller.sale.paid == 500 and controller._drawer_cash()["sales"] == 42635 + 500
+    db.execute("DROP TRIGGER fail")
+    controller.confirmReverse()
+    enter(controller)
+    assert controller.sale.payments == [] and len(reversals(controller)) == 1
+
+
+def test_a_paid_sale_that_did_not_save_is_not_called_part_paid(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    db = controller.till.store.db
+    db.execute("CREATE TRIGGER fail BEFORE INSERT ON sale BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+    controller.go("pay")
+    controller.quickCash(0)
+    controller.acceptCash()
+    pay = controller.view["pay"]
+    assert pay["unsaved"] and pay["lockReason"] == "Paid in full but not saved. Try saving again."
+    assert not pay["canReverse"]
+    controller.startReverse()
+    assert not controller.view["pay"]["reversing"]
+    db.execute("DROP TRIGGER fail")
+
+
+def test_a_part_paid_sale_goes_back_to_the_pay_screen_from_admin(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.go("pay")
+    controller.quickCash(500)
+    controller.acceptCash()
+    admin(controller)
+    controller.go("sell")
+    assert controller.view["screen"] == "pay" and not controller._elevated
+
+
+def open_custom(controller: Controller) -> None:
+    controller.openCustomAmount()
+    enter(controller)
+
+
+def test_custom_amount_keypad_label_fallback_and_pay_disabled(screen) -> None:
+    controller, _, tap = screen
+    controller.start("Alex")
+    controller.tap("bread")  # keep a catalog item in cart to confirm cart stays visible
+    tap(516, 92)  # Custom amount button beside Search or scan
+    enter(controller)
+    assert controller.view["custom"]["open"]
+    assert controller.view["entering"]  # Pay is disabled while entering custom amount
+    assert controller.view["count"] == 1  # cart remains visible
+    assert controller.view["custom"]["label"] == "Custom amount"
+    assert not controller.view["custom"]["valid"]
+
+    # The panel is on the screen, not only in the controller.
+    tap(88, 620)  # Cancel
+    assert not controller.view["custom"]
+    tap(516, 92)
+    enter(controller)
+
+    # Zero and excess decimal places are rejected
+    controller.key("0")
+    assert not controller.view["custom"]["valid"]
+    controller.key("back")
+    for pressed in "12.345":
+        controller.key(pressed)
+    assert controller.view["entry"] == "12.34"
+    assert controller.view["custom"]["valid"]
+    assert controller.view["custom"]["action"] == "Add $12.34"
+
+    controller.acceptCustomAmount()
+    assert not controller.view["custom"]
+    assert not controller.view["entering"]
+    assert controller.view["count"] == 2
+    row = controller.view["cart"][1]
+    assert row["name"] == "Custom amount"
+    assert row["custom"]
+    assert "Custom" in row["detail"]
+    assert row["total"] == "$12.34"
+
+    # Custom lines are immutable (stepping or typing quantity does nothing)
+    controller.step(1, 1)
+    controller.typeQuantity(1)
+    assert controller.view["cart"][1]["quantity"] == "1"
+    assert not controller.view["entering"]
+
+
+def test_custom_amount_custom_label_and_tax_toggle(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "settings")
+    controller.toggleTax()  # Standard 10% default, tax added
+    controller.go("sell")
+
+    open_custom(controller)
+    assert controller.view["custom"]["taxEnabled"]
+    assert controller.view["custom"]["taxOn"]
+    assert "Standard 10%" in controller.view["custom"]["taxText"]
+
+    # Edit custom label via on-screen keyboard
+    controller.editCustomLabel()
+    assert controller.view["naming"]["title"] == "Label for custom amount"
+    assert not controller.view["naming"]["admin"]
+    type_name(controller, "delivery")
+    assert controller.view["custom"]["label"] == "Delivery"
+
+    for pressed in "10.00":
+        controller.key(pressed)
+    assert controller.view["custom"]["total"] == "$11.00"
+    controller.acceptCustomAmount()
+    assert controller.view["total"] == "$11.00"
+    assert "$1.00 tax in total" in controller.view["taxText"]
+
+    # Add a second custom amount with tax toggled off and label cleared back to default
+    open_custom(controller)
+    controller.editCustomLabel()
+    controller.nameOk()  # empty label falls back to Custom amount
+    assert controller.view["custom"]["label"] == "Custom amount"
+    controller.toggleCustomTax()
+    assert not controller.view["custom"]["taxOn"]
+    assert controller.view["custom"]["taxText"] == "Tax: none"
+    for pressed in "5.00":
+        controller.key(pressed)
+    controller.acceptCustomAmount()
+    assert controller.view["total"] == "$16.00"
+    assert "$1.00 tax in total" in controller.view["taxText"]
+
+
+def test_custom_amounts_need_the_passcode_until_the_owner_switches_it_off(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    assert controller.view["customPasscode"]
+    controller.openCustomAmount()
+    assert controller.view["lock"] and not controller.view["custom"]
+    enter(controller)
+    assert controller.view["custom"]["open"] and not controller._elevated
+    for pressed in "4.50":
+        controller.key(pressed)
+    controller.acceptCustomAmount()
+    assert controller.view["total"] == "$4.50"
+
+    # The next one asks again.
+    controller.openCustomAmount()
+    assert controller.view["lock"] and not controller.view["custom"]
+    controller.lockCancel()
+    assert not controller.view["lock"] and not controller.view["custom"]
+
+    controller.toggleCustomPasscode()  # not without the admin passcode
+    assert controller.view["customPasscode"]
+    admin(controller, "settings")
+    controller.toggleCustomPasscode()
+    controller.go("sell")
+    controller.openCustomAmount()
+    assert controller.view["custom"]["open"] and not controller.view["lock"]
+
+
+def test_a_custom_amount_is_capped_and_says_so(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    open_custom(controller)
+    for pressed in "1000.01":
+        controller.key(pressed)
+    custom = controller.view["custom"]
+    assert not custom["valid"] and custom["problem"] == "The most for one custom amount is $1,000.00."
+    controller.acceptCustomAmount()
+    assert controller.view["count"] == 0
+    controller.key("back")
+    controller.key("0")
+    assert controller.view["custom"]["valid"] and not controller.view["custom"]["problem"]
+    controller.acceptCustomAmount()
+    assert controller.view["total"] == "$1,000.00"
+
+
+def test_the_passcode_setting_is_on_screen_with_four_discount_codes(screen) -> None:
+    controller, _, tap = screen
+    controller.start("Alex")
+    admin(controller, "settings")
+    for code in ("111", "222", "333"):
+        controller.startCode()
+        for pressed in code:
+            controller.key(pressed)
+        controller.saveCode()
+        controller.key("5")
+        controller.saveCode()
+    assert len(controller.view["codes"]) == 4
+    tap(697, 700)
+    assert not controller.view["customPasscode"]
+    tap(697, 640)  # the fourth code's row is above it, not under it
+    assert not controller.view["customPasscode"]
+
+
+def labels(item, found=None) -> list:
+    """Every visible text on screen, as (text, left, top, right, bottom) of its painted part."""
+    found = [] if found is None else found
+    if not item.isVisible():
+        return found
+    text = item.property("text")
+    if item.property("contentWidth") is not None and text and item.property("truncated") is not None:
+        painted = item.mapRectToScene(item.boundingRect())  # for a Text, the letters rather than the box
+        found.append((text, painted.left(), painted.top(), painted.right(), painted.bottom()))
+    for child in item.childItems():
+        labels(child, found)
+    return found
+
+
+def test_large_totals_overlap_nothing(screen) -> None:
+    controller, view, _ = screen
+    controller.start("Alex")
+    admin(controller, "settings")
+    controller.toggleTax()
+    controller.toggleCustomPasscode()
+    controller.go("sell")
+    controller.tap("pie")
+    controller.typeQuantity(0)
+    for pressed in "999":
+        controller.key(pressed)
+    controller.acceptEntry()
+    controller.answer(True)
+    for _ in range(5):
+        controller.openCustomAmount()
+        for pressed in "999.99":
+            controller.key(pressed)
+        controller.acceptCustomAmount()
+    controller.turnCart(-1)
+    controller.openDiscount()
+    for pressed in "555":
+        controller.key(pressed)
+    controller.applyCode()
+
+    def check() -> None:
+        QTest.qWait(60)
+        shown = labels(view.rootObject())
+        assert shown
+        for i, (text, left, top, right, bottom) in enumerate(shown):
+            assert right <= 1024.5 and bottom <= 768.5, text
+            for other, l2, t2, r2, b2 in shown[i + 1 :]:
+                # Lines of text sit close together; only a real overlap of the letters counts.
+                assert min(right, r2) - max(left, l2) <= 1 or min(bottom, b2) - max(top, t2) <= 6, (text, other)
+
+    check()
+    controller.openCustomAmount()
+    for pressed in "1000":
+        controller.key(pressed)
+    check()
+    controller.cancelCustomAmount()
+    controller.go("pay")
+    controller.quickCash(100)
+    controller.acceptCash()
+    check()
+
+
+def test_a_long_label_stays_inside_its_field(screen) -> None:
+    controller, view, _ = screen
+    controller.start("Alex")
+    open_custom(controller)
+    controller.editCustomLabel()
+    for _ in range(40):
+        controller.nameShift()
+        controller.nameKey("w")
+    QTest.qWait(50)
+    _, left, _, right, _ = next(entry for entry in labels(view.rootObject()) if entry[0].endswith("W|"))
+    assert left >= 16 and right <= 1008
+
+
+def test_refunding_custom_amount_never_prompts_restock(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    open_custom(controller)
+    for pressed in "9.00":
+        controller.key(pressed)
+    controller.acceptCustomAmount()
+    controller.go("pay")
+    controller.quickCash(0)
+    controller.acceptCash()
+    receipt = int(controller.view["saved"]["receipt"])
+    controller.newSale()
+
+    admin(controller, "refund")
+    controller.refundOpen(receipt)
+    controller.refundLineAll(0)
+    row = controller.view["refund"]["rows"][0]
+    assert row["custom"]
+    assert not row["counted"]  # never asks "Put back in stock?"
+    assert "Custom" in row["sold"]
+    controller.refundReason("Rang up wrong")
+    controller.refundReview()
+    controller.refundConfirm()
+    assert controller.view["refund"]["mode"] == "done"
+    assert controller.view["refund"]["gives"] == [{"label": "Cash", "amount": "$9.00"}]
+
+
+def test_per_line_discount_with_code_and_undo(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")  # $6.50
+    controller.tap("soap")  # $5.99
+    controller.typeQuantity(0)
+    assert controller.view["weigh"]["replacing"]
+    controller.openLineDiscount()
+    assert controller.view["discount"]["mode"] == "code" and controller.view["discount"]["line"]
+    for digit in "555":  # 10% demo code
+        controller.key(digit)
+    controller.applyCode()
+    assert controller.view["cart"][0]["total"] == "$5.85"
+    assert "10% off" in controller.view["cart"][0]["detail"]
+    assert controller.view["cart"][1]["total"] == "$5.99"
+    assert controller.view["total"] == "$11.84"
+    assert controller.products["bread"].price == 650
+
+    # Undo restores the line's previous state
+    assert controller.view["canUndo"]
+    controller.undo()
+    assert controller.view["cart"][0]["total"] == "$6.50"
+    assert "off" not in controller.view["cart"][0]["detail"]
+    assert controller.view["total"] == "$12.49"
+
+
+def test_per_line_admin_discount_modes_preview_with_tax_and_passcode_gating(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "settings")
+    controller.toggleTax()  # 10% tax added
+    controller.go("sell")
+    controller.tap("bread")  # $6.50 + $0.65 tax = $7.15
+    controller.typeQuantity(0)
+    controller.openLineDiscount()
+    controller.adminDiscount()
+    assert controller.view["lock"]["title"] == "Admin passcode"
+    enter(controller)
+    # Clerk stays signed in, basket stays intact, admin screens stay locked
+    assert controller.view["screen"] == "sell" and controller.view["clerk"] == "Alex"
+    assert controller.view["discount"]["mode"] == "admin" and controller.view["discount"]["line"]
+
+    # Amount off preview shows updated line total and tax
+    controller.discountKind("amount")
+    for ch in "1.50":
+        controller.key(ch)
+    assert "$6.50 becomes $5.00" in controller.view["discount"]["preview"]
+    assert "$0.50 tax" in controller.view["discount"]["preview"]
+    controller.applyDiscount()
+    assert controller.view["cart"][0]["total"] == "$5.00"
+    assert "$1.50 off" in controller.view["cart"][0]["detail"]
+    assert controller.view["total"] == "$5.50"
+
+    # Set price override (including $0.00 free item and custom price)
+    controller.typeQuantity(0)
+    assert controller.view["weigh"]["discount"] == "$1.50 off"
+    controller.openLineDiscount()
+    controller.adminDiscount()
+    enter(controller)
+    controller.discountKind("override")
+    for ch in "4.00":
+        controller.key(ch)
+    assert "$5.00 becomes $4.00" in controller.view["discount"]["preview"]
+    controller.applyDiscount()
+    assert controller.view["cart"][0]["total"] == "$4.00"
+    assert "Set $4.00" in controller.view["cart"][0]["detail"]
+    assert controller.view["total"] == "$4.40"
+    assert controller.products["bread"].price == 650
+
+    # Newly tapped bread does NOT merge into the discounted line
+    controller.tap("bread")
+    assert len(controller.view["cart"]) == 2
+    assert [row["total"] for row in controller.view["cart"]] == ["$4.00", "$6.50"]
+
+    # Admin screens are still gated after giving a line discount
+    controller.go("admin")
+    assert controller.view["lock"]
+
+
+def line_discount(controller: Controller, index: int, kind: str, typed: str) -> None:
+    """The admin gives one line a discount or a price."""
+    controller.typeQuantity(index)
+    controller.openLineDiscount()
+    controller.adminDiscount()
+    enter(controller)
+    controller.discountKind(kind)
+    for pressed in typed:
+        controller.key(pressed)
+    controller.applyDiscount()
+
+
+def give_code(controller: Controller, code: str) -> None:
+    for digit in code:
+        controller.key(digit)
+    controller.applyCode()
+
+
+def test_a_fixed_amount_code_works_once_per_sale(screen) -> None:
+    controller, _, _ = screen
+    controller.till.put_code("777", Discount("Code 777", amount=300))
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.tap("soap")
+    controller.typeQuantity(0)
+    controller.openLineDiscount()
+    give_code(controller, "777")
+    assert controller.view["total"] == "$9.49"
+    controller.typeQuantity(1)
+    controller.openLineDiscount()
+    give_code(controller, "777")
+    assert controller.view["message"] == "Code 777 is already used on this sale."
+    controller.openDiscount()
+    give_code(controller, "777")
+    assert controller.view["total"] == "$9.49" and "already used" in controller.view["message"]
+    controller.closeDiscount()
+    controller.typeQuantity(0)  # the same line may have it again
+    controller.openLineDiscount()
+    give_code(controller, "777")
+    assert controller.view["total"] == "$9.49"
+    controller.remove(0)  # and once that line is gone the code is free
+    controller.openDiscount()
+    give_code(controller, "777")
+    assert controller.view["total"] == "$2.99"
+    controller.typeQuantity(0)
+    controller.openLineDiscount()
+    give_code(controller, "777")
+    assert controller.view["total"] == "$2.99"
+
+
+def test_a_code_or_undo_cannot_change_a_price_the_admin_set(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    line_discount(controller, 0, "override", "4")
+    assert controller.sale.lines[0].discount_label == "Admin"
+    controller.typeQuantity(0)
+    controller.openLineDiscount()
+    give_code(controller, "555")
+    assert controller.view["total"] == "$4.00" and "admin set this price" in controller.view["message"]
+    controller.removeDiscount()
+    assert controller.view["total"] == "$6.50" and not controller.view["canUndo"]
+
+
+def test_more_at_an_admin_price_needs_the_admin_again(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    line_discount(controller, 0, "override", "4")
+    controller.step(0, 1)
+    assert controller.view["lock"]["title"] == "Admin passcode"
+    controller.lockCancel()
+    assert controller.view["total"] == "$4.00"
+    controller.typeQuantity(0)
+    controller.key("3")
+    controller.acceptEntry()
+    enter(controller, "0000")
+    assert controller.view["total"] == "$4.00"
+    enter(controller)
+    assert controller.view["total"] == "$12.00" and not controller.view["lock"]
+    controller.step(0, -1)  # fewer needs nobody
+    assert controller.view["total"] == "$8.00"
+    controller.typeQuantity(0)
+    controller.key("9")  # more than the 8 counted: the admin first, then the usual question
+    controller.acceptEntry()
+    enter(controller)
+    assert controller.view["ask"] == "Bread loaf" and controller.view["total"] == "$8.00"
+    controller.answer(True)
+    assert controller.view["total"] == "$36.00"
+
+
+def test_the_line_preview_shows_the_sale_total_under_a_sale_discount(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.tap("soap")
+    controller.openDiscount()
+    give_code(controller, "555")
+    assert controller.view["total"] == "$11.24"
+    controller.typeQuantity(0)
+    controller.openLineDiscount()
+    controller.adminDiscount()
+    enter(controller)
+    controller.discountKind("override")
+    controller.key("4")
+    preview = controller.view["discount"]["preview"]
+    controller.applyDiscount()
+    assert controller.view["total"] == "$8.99"
+    assert preview == "$6.50 becomes $4.00\nSale total $11.24 becomes $8.99"
+
+
+def test_a_custom_amount_can_be_discounted_sold_and_refunded(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.openCustomAmount()
+    enter(controller)
+    controller.key("9")
+    controller.acceptCustomAmount()
+    controller.discountCustom(0)
+    controller.adminDiscount()
+    enter(controller)
+    controller.discountKind("override")
+    for pressed in "1000.01":
+        controller.key(pressed)
+    assert not controller.view["discount"]["preview"]  # the cap on a custom amount holds here too
+    controller.discountKind("amount")
+    controller.key("2")
+    controller.applyDiscount()
+    assert controller.view["cart"][0]["detail"] == "$9.00 each \u00b7 Custom \u00b7 $2.00 off"
+    assert controller.view["total"] == "$7.00"
+    controller.go("pay")
+    controller.quickCash(0)
+    controller.acceptCash()
+    row = controller.till.store.db.execute("SELECT net, discount_kind, discount_label FROM sale_line").fetchone()
+    assert row == (700, "amount", "Admin")
+    controller.newSale()
+    admin(controller, "refund")
+    controller.refundOpen(1)
+    controller.refundAll(True)
+    assert controller.view["refund"]["gives"] == [{"label": "Cash", "amount": "$7.00"}]
+
+
+def drawer_event(controller: Controller, kind: str, amount: str = "", reason: str = "") -> None:
+    """Fill in the drawer panel and confirm it, as far as the passcode."""
+    controller.openDrawer(kind)
+    for pressed in amount:
+        controller.key(pressed)
+    controller.drawerReason(reason or controller.view["drawer"]["reasons"][0])
+    controller.drawerConfirm()
+
+
+def count(controller: Controller, amount: str) -> None:
+    for pressed in amount:
+        controller.key(pressed)
+    controller.saveCount()
+
+
+def test_drawer_events_change_the_expected_cash_and_make_a_count_stale(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "close")
+    names = ("float", "sales", "topUps", "refunds", "payouts", "drops", "expected")
+    assert [controller.view["close"][name] for name in names] == [
+        "$150.00", "$426.35", "$0.00", "$0.00", "$60.00", "$0.00", "$516.35"
+    ]  # fmt: skip
+    count(controller, "516.35")
+    assert controller.view["close"]["difference"] == "$0.00" and not controller.view["close"]["stale"]
+
+    # A no-sale moves no cash, but the drawer was open.
+    controller.openDrawer("no_sale")
+    assert not controller.view["drawer"]["canConfirm"] and "reason" in controller.view["drawer"]["hint"]
+    controller.drawerReason("Make change")
+    controller.drawerConfirm()
+    assert controller.view["lock"]  # asked for even inside the admin screens
+    enter(controller)
+    assert "No-Sale recorded." in controller.view["drawer"]["done"]
+    assert "key" in controller.view["drawer"]["message"]  # the demo has no drawer to open
+    controller.drawerCancel()
+    close = controller.view["close"]
+    assert close["expected"] == "$516.35" and close["stale"] and close["difference"] == ""
+
+    count(controller, "516.35")
+    controller.openDrawer("float_top_up")
+    controller.key("0")
+    assert not controller.view["drawer"]["canConfirm"]
+    controller.key("back")
+    for pressed in "50.00":
+        controller.key(pressed)
+    controller.drawerTypeReason()
+    assert controller.view["naming"]["title"] == "Reason for drawer action"
+    type_name(controller, "extra coins")
+    assert controller.view["drawer"]["reason"] == "Extra coins"
+    controller.drawerConfirm()
+    enter(controller)
+    controller.drawerCancel()
+    assert controller.view["close"]["stale"] and controller.view["close"]["expected"] == "$566.35"
+
+    drawer_event(controller, "cash_drop", "120")
+    enter(controller)
+    controller.drawerCancel()
+    close = controller.view["close"]
+    assert (close["topUps"], close["drops"], close["expected"], close["drawerEvents"]) == (
+        "$50.00", "$120.00", "$446.35", 3
+    )  # fmt: skip
+    count(controller, "446.35")
+    assert controller.view["close"]["difference"] == "$0.00"
+
+
+def drawer_rows(controller: Controller) -> list[tuple]:
+    return controller.till.store.db.execute(
+        "SELECT kind, amount, clerk, authorised_by FROM cash_drawer_event ORDER BY id"
+    ).fetchall()
+
+
+def test_an_approval_covers_only_the_drawer_event_it_was_given_for(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    drawer_event(controller, "no_sale")
+    assert controller.view["lock"]["title"] == "Admin passcode"
+    assert controller.view["lock"]["message"] == "Record no-sale"
+    enter(controller, "0000")
+    assert controller.view["lock"]["message"] == "Wrong passcode." and drawer_rows(controller) == []
+    enter(controller)
+    assert drawer_rows(controller) == [("no_sale", 0, "Alex", "Admin")]
+    # The panel is finished: it cannot be turned into something else or confirmed again.
+    controller.drawerKind("cash_drop")
+    controller.key("5")
+    controller.drawerConfirm()
+    assert controller.view["drawer"]["kind"] == "no_sale" and len(drawer_rows(controller)) == 1
+    controller.drawerCancel()
+
+    # The next event asks again, and nothing typed for one kind carries over to another.
+    drawer_event(controller, "float_top_up", "25")
+    controller.lockCancel()
+    controller.drawerKind("cash_drop")
+    assert controller.view["entry"] == "" and not controller.view["drawer"]["reason"]
+    controller.drawerCancel()
+    drawer_event(controller, "cash_drop", "25")
+    assert controller.view["lock"]["message"] == "Record drop $25.00"
+    enter(controller)
+    assert drawer_rows(controller)[1:] == [("cash_drop", -2500, "Alex", "Admin")]
+    assert not controller._elevated
+
+
+def test_switching_the_drawer_passcode_off_asks_for_it(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    assert controller.view["drawerPasscode"]
+    controller.toggleDrawerPasscode()  # not from the sale screen
+    assert not controller.view["lock"]
+    admin(controller, "settings")
+    controller.toggleDrawerPasscode()
+    controller.lockCancel()
+    assert controller.view["drawerPasscode"]
+    controller.toggleDrawerPasscode()
+    enter(controller)
+    assert not controller.view["drawerPasscode"] and controller.view["screen"] == "settings"
+    controller.go("sell")
+    drawer_event(controller, "no_sale")
+    assert not controller.view["lock"] and drawer_rows(controller) == [("no_sale", 0, "Alex", "")]
+
+
+def test_a_drop_larger_than_the_expected_cash_asks_first(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    drawer_event(controller, "cash_drop", "516.36")
+    assert "$516.35" in controller.view["drawer"]["asking"] and not controller.view["lock"]
+    controller.drawerAnswer(False)
+    assert not controller.view["drawer"]["asking"] and drawer_rows(controller) == []
+    controller.drawerConfirm()
+    controller.drawerAnswer(True)
+    enter(controller)
+    assert drawer_rows(controller) == [("cash_drop", -51636, "Alex", "Admin")]
+    controller.drawerCancel()
+    controller.openDrawer("float_top_up")
+    for pressed in "10000.01":
+        controller.key(pressed)
+    assert controller.view["drawer"]["hint"] == "The most for one is $10,000.00."
+
+
+def test_a_double_tap_in_the_drawer_panel_sets_off_nothing_else(screen) -> None:
+    controller, _, tap = screen
+    controller.start("Alex")
+    admin(controller, "settings")
+    controller.toggleDrawerPasscode()
+    enter(controller)
+    controller.go("sell")
+    controller.tap("bread")
+
+    def unchanged() -> None:
+        assert controller.view["screen"] == "sell" and controller.view["count"] == 1 and not controller.view["lock"]
+
+    tap(754, 28)  # Drawer
+    for _ in range(2):
+        tap(300, 704)  # Cancel
+    assert not controller.view["drawer"]
+    unchanged()
+    tap(754, 28)
+    tap(300, 280)  # the first reason
+    for _ in range(3):
+        tap(728, 704)  # Confirm
+    assert controller.view["drawer"]["done"] and len(drawer_rows(controller)) == 1
+    for _ in range(3):
+        tap(300, 704)  # Done
+    assert not controller.view["drawer"] and len(drawer_rows(controller)) == 1
+    unchanged()
+    # A second tap on the keyboard's OK does not reach Confirm.
+    controller.openDrawer("no_sale")
+    controller.drawerTypeReason()
+    controller.nameKey("x")
+    for _ in range(2):
+        tap(926, 700)
+    assert controller.view["drawer"]["reason"] == "X" and not controller.view["drawer"]["done"]
+
+
+def test_reversed_cash_leaves_the_expected_cash_and_makes_a_count_stale(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.go("pay")
+    controller.quickCash(500)
+    controller.acceptCash()
+    admin(controller, "close")
+    assert controller.view["close"]["expected"] == "$521.35"
+    count(controller, "521.35")
+    controller.go("sell")
+    controller.startReverse()
+    controller.confirmReverse()
+    enter(controller)
+    admin(controller, "close")
+    assert controller.view["close"]["expected"] == "$516.35" and controller.view["close"]["stale"]
+
+
+def test_hold_and_resume_parked_cart_in_demo_mode(screen) -> None:
+    controller, _, tap = screen
+    controller.start("Alex")
+    assert not controller.view["canHold"] and controller.view["parkedCount"] == 0
+
+    # Add items and verify Hold is disabled while entering a weight or quantity
+    controller.tap("bread")
+    assert controller.view["canHold"]
+    controller.tap("cheese")
+    assert not controller.view["canHold"]
+    for pressed in "0.5":
+        controller.key(pressed)
+    controller.acceptEntry()
+    assert controller.view["canHold"]
+
+    # Tap Hold in the 400px cart footer (x=616 + 128 + 8 + 64 = 816, y=64 + 416 + 8 + 56 + 8 + 64 + 8 + 32 = 656)
+    tap(816, 656)
+    assert controller.view["count"] == 0
+    assert controller.view["parkedCount"] == 1
+    assert controller.products["bread"].stock == 8000
+
+    # Serve next shopper while first cart is parked
+    sale(controller, "coffee")
+    assert controller.view["parkedCount"] == 1
+
+    # Open Parked via header button (x=644 + 56 = 700, y=28)
+    tap(700, 28)
+    assert controller.view["parkedOpen"]
+    assert len(controller.view["parked"]) == 1
+    assert controller.view["parked"][0]["label"] == "Hold #1"
+
+    # Resume cart 1 and verify weighed line + typed flag restored
+    controller.resumeParked(1)
+    assert not controller.view["parkedOpen"]
+    assert controller.view["parkedCount"] == 0
+    assert controller.view["count"] == 2
+    assert "Typed" in controller.view["cart"][1]["detail"]
+
+
+def test_hold_disabled_when_frozen_and_auto_park_on_resume(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.holdCart()
+    assert controller.view["parkedCount"] == 1
+
+    # Non-empty active basket is auto-parked when resuming another basket
+    controller.tap("coffee")
+    controller.toggleParked()
+    controller.resumeParked(1)
+    assert controller.view["cart"][0]["name"] == "Bread loaf"
+    assert [cart.id for cart in controller.till.parked] == [2]
+    assert controller.view["message"] == "The basket that was here is now Hold #2."
+
+    # Partial tender freezes the basket: Hold is disabled and resume is blocked
+    controller.go("pay")
+    controller.payMode("voucher")
+    controller.acceptVouchers()
+    controller.go("sell")
+    assert controller.view["frozen"] and not controller.view["canHold"]
+    controller.holdCart()
+    assert controller.view["parkedCount"] == 1
+    controller.toggleParked()
+    controller.resumeParked(2)
+    assert "payment" in controller.view["message"].lower()
+    assert controller.view["parkedCount"] == 1
+
+
+def test_parked_list_paging_discard_confirmation_and_close_day_warning(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    for key in ("bread", "coffee", "lemonade", "soap", "candle"):
+        controller.tap(key)
+        controller.holdCart()
+    assert controller.view["parkedCount"] == 5
+    assert controller.view["parkedPages"] == 2
+
+    controller.toggleParked()
+    assert len(controller.view["parked"]) == 4 and controller.view["parkedPage"] == 0
+    controller.turnParked(1)
+    assert len(controller.view["parked"]) == 1 and controller.view["parkedPage"] == 1
+
+    # Discard requires confirmation; Keep cancels, Confirm discard deletes without changing stock
+    target = controller.view["parked"][0]["id"]
+    controller.askDiscardParked(target)
+    assert controller.view["parked"][0]["confirming"]
+    controller.cancelDiscardParked()
+    assert not controller.view["parked"][0]["confirming"]
+    controller.askDiscardParked(target)
+    controller.confirmDiscardParked(target)
+    assert controller.view["parkedCount"] == 4
+    assert controller.view["parkedPages"] == 1 and controller.view["parkedPage"] == 0
+    assert controller.products["bread"].stock == 8000
+    assert controller.till.sale_count() == 0
+
+    # Close day warns when parked baskets remain open
+    admin(controller, "close")
+    assert controller.view["close"]["parkedCount"] == 4
+
+
+def test_parked_controls_fit_1024x768_without_overlap(screen) -> None:
+    from PySide6.QtQuick import QQuickItem
+
+    controller, view, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.holdCart()
+    controller.tap("coffee")
+    controller.toggleParked()
+    QTest.qWait(50)
+
+    root = view.rootObject()
+    assert root is not None
+
+    def buttons_by_text(item: QQuickItem, out: dict[str, tuple[float, float, float, float]]) -> None:
+        if not item.isVisible():
+            return
+        text = item.property("text")
+        if isinstance(text, str) and text and item.width() >= 48 and item.height() >= 48 and text not in out:
+            pos = item.mapToScene(item.position() * 0)
+            out[text] = (pos.x(), pos.y(), pos.x() + item.width(), pos.y() + item.height())
+            return  # do not descend into Btn's inner Text child
+        for child in item.childItems():
+            buttons_by_text(child, out)
+
+    rects: dict[str, tuple[float, float, float, float]] = {}
+    buttons_by_text(root, rects)
+
+    expected = ("Parked (1)", "Switch clerk", "Admin", "Back", "Resume", "Note", "Discard", "Clear", "Hold", "Discount")
+    for label in expected:
+        assert label in rects, f"missing visible button {label!r}: {sorted(rects)}"
+        x1, y1, x2, y2 = rects[label]
+        assert 0 <= x1 < x2 <= 1024 and 0 <= y1 < y2 <= 768, f"{label} out of 1024x768 bounds: {rects[label]}"
+        assert (x2 - x1) >= 48 and (y2 - y1) >= 48, f"{label} below 48x48 touch target: {rects[label]}"
+
+    for primary in ("Resume", "Clear", "Hold", "Discount"):
+        x1, y1, x2, y2 = rects[primary]
+        assert (y2 - y1) >= 64, f"{primary} below 64px height: {rects[primary]}"
+
+    # Verify no two checked buttons overlap
+    items = [(label, rects[label]) for label in expected]
+    for i, (a, ra) in enumerate(items):
+        for b, rb in items[i + 1 :]:
+            overlaps = ra[0] < rb[2] and ra[2] > rb[0] and ra[1] < rb[3] and ra[3] > rb[1]
+            assert not overlaps, f"{a} {ra} overlaps {b} {rb}"
+
+
+def test_every_action_can_be_reached_from_a_screen() -> None:
+    """A merge once dropped a whole panel while its controller tests still passed."""
+    from napos.ui import controller as module
+
+    folder = Path(module.__file__).parent
+    qml = "".join(path.read_text(encoding="utf-8") for path in (folder / "qml").glob("*.qml"))
+    slots = re.findall(r"@Slot\([^)]*\)\n    def (\w+)", Path(module.__file__).read_text(encoding="utf-8"))
+    by_timer = {"idle", "refreshScale", "_on_bg_done"}
+    assert slots and [name for name in slots if name not in by_timer and not re.search(rf"app\.{name}\b", qml)] == []
+
+
+def test_a_parked_basket_shows_its_units_discounts_and_day(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    for _ in range(3):
+        controller.tap("bread")
+    controller.tap("soap")
+    controller.typeQuantity(0)
+    controller.openLineDiscount()
+    for pressed in "555":
+        controller.key(pressed)
+    controller.applyCode()
+    controller.openDiscount()
+    for pressed in "555":
+        controller.key(pressed)
+    controller.applyCode()
+    total = controller.view["total"]
+    controller.holdCart()
+    controller.toggleParked()
+    row = controller.view["parked"][0]
+    assert "4 items" in row["meta"] and not row["earlier"] and row["total"] == total
+    assert "off the sale (Code 555)" in row["discounts"] and "Bread loaf: 10% off" in row["discounts"]
+    later = controller.now() + 86400
+    controller.now = lambda: later
+    row = controller.view["parked"][0]
+    assert row["earlier"] and "earlier day" in row["meta"]
+
+
+def test_resuming_says_what_changed_and_checks_the_stock(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    for _ in range(3):
+        controller.tap("bread")
+    controller.tap("soap")
+    controller.typeQuantity(1)
+    controller.openLineDiscount()
+    for pressed in "555":
+        controller.key(pressed)
+    controller.applyCode()
+    controller.holdCart()
+
+    till = controller.till
+    till.put_product(replace(till.products["bread"], price=700))
+    till.correct_stock("bread", 2000)
+    till.put_code("555", None)
+    controller.sale.tax = till.tax
+    till.set_tax(replace(till.tax, enabled=True))
+    controller.resumeParked(1)
+    notice = controller.view["notice"]
+    text = " ".join(notice["lines"])
+    assert "Code 555 on Soap bar" in text and "Bread loaf is $7.00 now. This basket keeps $6.50." in text
+    assert "The tax on Soap bar has changed. This basket keeps no tax." in text
+    assert "Not enough Bread loaf: 3 in this basket, 2 left." in text and notice["action"] == "Sell anyway"
+    assert controller.view["total"] == "$25.49" and not controller.view["canHold"]
+    controller.answerNotice(False)  # hold it again
+    assert controller.view["count"] == 0 and [cart.id for cart in till.parked] == [1]
+    controller.resumeParked(1)
+    controller.answerNotice(True)
+    controller.step(0, 1)  # already allowed past the count
+    assert not controller.view["ask"] and controller.view["cart"][0]["quantity"] == "4"
+
+
+def test_an_admin_price_needs_the_admin_when_another_clerk_resumes(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.typeQuantity(0)
+    controller.openLineDiscount()
+    controller.adminDiscount()
+    enter(controller)
+    controller.discountKind("override")
+    controller.key("5")
+    controller.applyDiscount()
+    controller.holdCart()
+    controller.go("start")
+    controller.start("Sam")
+    controller.tap("soap")
+    controller.resumeParked(1)
+    assert "Alex" in controller.view["lock"]["message"]
+    controller.lockCancel()
+    assert controller.view["cart"][0]["name"] == "Soap bar" and controller.view["parkedCount"] == 1
+    controller.resumeParked(1)
+    enter(controller)
+    assert controller.view["total"] == "$5.00" and [cart.id for cart in controller.till.parked] == [2]
+
+
+def test_a_cleared_basket_is_not_kept_and_one_that_cannot_be_dropped_stays(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    for clear in (controller.clear, lambda: controller.remove(0)):
+        controller.tap("bread")
+        controller.holdCart()
+        controller.resumeParked(controller.till.parked[0].id)
+        db = controller.till.store.db
+        db.execute("CREATE TRIGGER fail BEFORE DELETE ON parked_cart BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+        clear()
+        assert controller.view["count"] == 1 and "disk full" in controller.view["message"]
+        db.execute("DROP TRIGGER fail")
+        clear()
+        assert controller.view["count"] == 0 and controller.till.store.parked_carts() == []
+
+
+def test_a_double_tap_on_discard_keeps_the_basket(screen) -> None:
+    controller, _, tap = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.holdCart()
+    tap(648, 28)  # Parked
+    for _ in range(2):
+        tap(512, 219)  # Discard, then Keep it in the same place
+    assert controller.view["parkedCount"] == 1 and not controller.view["parked"][0]["confirming"]
+    tap(512, 219)
+    tap(344, 219)  # Discard it
+    assert controller.view["parkedCount"] == 0
+
+
+def test_the_fullest_parked_list_and_notice_fit(screen) -> None:
+    controller, view, _ = screen
+    controller.start("Alex")
+    for _ in range(4):
+        for key in ("pie", "bread", "soap", "candle"):
+            controller.tap(key)
+        controller.typeQuantity(0)
+        controller.openLineDiscount()
+        for pressed in "555":
+            controller.key(pressed)
+        controller.applyCode()
+        controller.openDiscount()
+        for pressed in "555":
+            controller.key(pressed)
+        controller.applyCode()
+        controller.holdCart()
+        controller.editParkedNote(controller.till.parked[0].id)
+        for _ in range(40):
+            controller.nameKey("w")
+        controller.nameOk()
+    till = controller.till
+    for key in ("pie", "bread", "soap", "candle"):
+        till.put_product(replace(till.products[key], price=99999, hidden=True))
+    later = controller.now() + 86400
+    controller.now = lambda: later
+    controller.toggleParked()
+
+    def fits() -> None:
+        QTest.qWait(60)
+        for text, left, top, right, bottom in labels(view.rootObject()):
+            assert left >= -0.5 and right <= 1024.5 and bottom <= 768.5, text
+
+    fits()
+    controller.resumeParked(till.parked[0].id)
+    assert len(controller.view["notice"]["lines"]) == 6 and controller.view["notice"]["pages"] == 2
+    fits()
+    controller.turnNotice(1)
+    fits()
+
+
+def wait_idle(controller: Controller, timeout_ms: int = 3000) -> None:
+    """Process Qt events until any off-UI-thread import/export task finishes."""
+    waited = 0
+    while waited < timeout_ms:
+        QTest.qWait(20)
+        waited += 20
+        imp = controller.view.get("importing") or {}
+        if not imp.get("busy") and not controller._bg_callbacks:
+            return
+    raise AssertionError("background import/export task did not finish in time")
+
+
+def test_import_screen_requires_admin_passcode_and_locks_on_idle(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.go("import")
+    assert controller.view["lock"]["title"] == "Admin passcode"
+    assert controller.view["screen"] == "sell"
+    enter(controller)
+    assert controller.view["screen"] == "import"
+    controller.idle()
+    assert controller.view["lock"]["title"] == "Admin passcode"
+
+
+def test_export_template_and_reimport_unchanged_end_to_end(screen, tmp_path) -> None:
+    controller, _, _ = screen
+    controller.set_import_folder(tmp_path)
+    admin(controller)
+    controller.exportTemplate()
+    wait_idle(controller)
+    template = tmp_path / "napos-catalogue-template.csv"
+    assert template.exists()
+    assert "napos-catalogue-template.csv" in controller.view["adminNotice"]
+
+    controller.go("import")
+    assert controller.view["screen"] == "import"
+    assert controller.view["importing"]["step"] == "files"
+    controller.importSelectFile(str(template))
+    wait_idle(controller)
+    assert controller.view["importing"]["step"] == "mapping"
+    assert controller.view["importing"]["preset"] == "native"
+
+    controller.importRunPreview()
+    wait_idle(controller)
+    imp = controller.view["importing"]
+    assert imp["step"] == "preview"
+    assert imp["errorCount"] == 0 and imp["newCount"] == 4 and imp["canCommit"]
+
+    controller.importCommit()
+    wait_idle(controller)
+    imp = controller.view["importing"]
+    assert imp["step"] == "done" and imp["doneAdded"] == 4
+    assert "apple-pie" in controller.products and controller.products["apple-pie"].stock == 10000
+    assert controller.products["apple-pie"].barcode == "0123456789012"
+
+
+def test_square_and_shopify_csv_auto_map_and_import(screen, tmp_path) -> None:
+    controller, _, _ = screen
+    controller.set_import_folder(tmp_path)
+    admin(controller, "import")
+
+    square_file = tmp_path / "square-export.csv"
+    square_file.write_text(
+        "Token,Item Name,SKU,Category,GTIN,Price,Unit,Current Quantity Main,Archived\n"
+        "T1,Cold Brew,cold-brew,Drinks,5550001112223,4.25,Each,9,N\n"
+        "T2,Bread loaf,bread,Food,,7.00,Each,8,N\n",
+        encoding="utf-8",
+    )
+    controller.importSelectFile(str(square_file))
+    wait_idle(controller)
+    assert controller.view["importing"]["preset"] == "square"
+    controller.importRunPreview()
+    wait_idle(controller)
+    imp = controller.view["importing"]
+    assert imp["newCount"] == 1 and imp["updateCount"] == 1 and imp["canCommit"]
+    controller.importCommit()
+    wait_idle(controller)
+    assert controller.products["cold-brew"].price == 425
+    assert controller.products["bread"].price == 700
+
+    shopify_file = tmp_path / "shopify-export.csv"
+    shopify_file.write_text(
+        "Handle,Title,Type,Variant SKU,Variant Inventory Qty,Variant Price,Variant Taxable,Variant Barcode,Status\n"
+        "matcha,Matcha Tin,Drinks,matcha-tin,5,14.00,FALSE,7778889990001,active\n",
+        encoding="utf-8",
+    )
+    controller.importBack()  # back to files from done
+    controller.importSelectFile(str(shopify_file))
+    wait_idle(controller)
+    assert controller.view["importing"]["preset"] == "shopify"
+    controller.importRunPreview()
+    wait_idle(controller)
+    assert controller.view["importing"]["canCommit"]
+    controller.importCommit()
+    wait_idle(controller)
+    assert controller.products["matcha-tin"].tax == "none"
+    assert controller.products["matcha-tin"].stock == 5000
+
+
+def test_invalid_csv_blocks_commit_exports_error_report_and_leaves_db_unchanged(screen, tmp_path) -> None:
+    controller, _, _ = screen
+    controller.set_import_folder(tmp_path)
+    before = dict(controller.products)
+    admin(controller, "import")
+
+    bad_file = tmp_path / "bad-catalog.csv"
+    bad_file.write_text(
+        "key,name,price,tax\n"
+        "good-one,Good One,3.50,\n"
+        "neg-one,Neg Price,-1.00,\n"
+        "bad-tax,Unknown Tax,4.00,missing_rate\n",
+        encoding="utf-8",
+    )
+    controller.importSelectFile(str(bad_file))
+    wait_idle(controller)
+    controller.importRunPreview()
+    wait_idle(controller)
+    imp = controller.view["importing"]
+    assert imp["step"] == "preview"
+    assert imp["errorCount"] == 2
+    assert not imp["canCommit"]
+
+    controller.importCommit()  # blocked; must do nothing
+    wait_idle(controller)
+    assert controller.view["importing"]["step"] == "preview"
+
+    controller.importExportErrors()
+    wait_idle(controller)
+    report = tmp_path / "napos-import-errors.csv"
+    assert report.exists()
+    content = report.read_text(encoding="utf-8")
+    assert "neg-one" not in content or "price" in content
+    assert "missing_rate" in content
+
+    controller.go("admin")
+    assert dict(controller.products) == before
+
+
+def test_export_catalog_csv_from_admin_products(screen, tmp_path) -> None:
+    controller, _, _ = screen
+    controller.set_import_folder(tmp_path)
+    admin(controller)
+    controller.exportCatalog()
+    wait_idle(controller)
+    dest = tmp_path / "napos-catalogue-export.csv"
+    assert dest.exists()
+    assert "bread,Bread loaf,6.50" in dest.read_text(encoding="utf-8")
+
+
+def preview_file(controller: Controller, path: Path, text: str) -> dict:
+    path.write_text(text, encoding="utf-8")
+    controller.importSelectFile(str(path))
+    wait_idle(controller)
+    controller.importRunPreview()
+    wait_idle(controller)
+    return controller.view["importing"]
+
+
+def test_a_partial_import_and_later_edits_keep_everything_else(screen, tmp_path) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    before = replace(controller.products["cheese"], tare=50, tax="reduced", barcode="501", code="C1")
+    controller.till.put_product(before)
+    admin(controller, "import")
+    imp = preview_file(
+        controller, tmp_path / "prices.csv", "key,name,price\ncheese,Cheese,20.00\nbread,Bread loaf,6.50\n"
+    )
+    assert (imp["updateCount"], imp["unchangedCount"], imp["stockCount"]) == (1, 1, 0)
+    controller.importCommit()
+    after = replace(before, price=2000)
+    assert controller.products["cheese"] == after
+    controller.go("admin")
+    controller.pick("cheese")
+    controller.renameProduct()
+    controller.nameKey("s")
+    controller.nameOk()
+    controller.toggleHidden()
+    assert controller.products["cheese"] == replace(after, name="Cheeses", hidden=True)
+    assert controller.till.store.products(["cheese"])[0] == controller.products["cheese"]
+
+
+def test_an_import_says_which_stock_it_corrects(screen, tmp_path) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "import")
+    imp = preview_file(controller, tmp_path / "count.csv", "key,name,price,stock\nbread,Bread loaf,6.50,3\n")
+    assert imp["stockCount"] == 1 and "stock 8 -> 3" in imp["previewRows"][0]["detail"]
+    controller.importCommit()
+    assert controller.view["importing"]["step"] == "done" and controller.products["bread"].stock == 3000
+
+
+def test_an_import_that_cannot_be_saved_says_so(screen, tmp_path) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "import")
+    preview_file(controller, tmp_path / "new.csv", "key,name,price\nbun,Bun,1.00\n")
+    controller.till.store.db.execute(
+        "CREATE TRIGGER fail BEFORE INSERT ON product BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+    )
+    controller.importCommit()
+    imp = controller.view["importing"]
+    assert imp["step"] == "preview" and "disk full" in imp["error"] and not imp["busy"]
+    assert "bun" not in controller.products
+
+
+def test_a_lock_while_a_file_is_read_does_not_lose_it(screen, tmp_path) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "import")
+    path = tmp_path / "new.csv"
+    path.write_text("key,name,price\nbun,Bun,1.00\n", encoding="utf-8")
+    controller.importSelectFile(str(path))
+    controller.go("admin")  # not while it is busy
+    assert controller.view["screen"] == "import"
+    controller.idle()
+    wait_idle(controller)
+    enter(controller)
+    assert controller.view["importing"]["step"] == "mapping"
+
+
+def test_names_are_never_read_as_markup() -> None:
+    """Qt guesses by default, and an <img> in a product's name made it fetch the picture."""
+    from napos.ui.window import QML
+
+    for path in QML.parent.glob("*.qml"):
+        source = path.read_text(encoding="utf-8")
+        assert len(re.findall(r"\bText \{", source)) == source.count("textFormat: Text.PlainText"), path.name
+
+
+def test_exact_cash_does_not_become_the_split_amount(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.sale.add_custom(1732, "Basket")
+    controller.go("pay")
+    for mode in ("others", "voucher", "others"):
+        controller.quickCash(0)
+        controller.payMode(mode)
+        assert controller.view["entry"] == ""
+    controller.stageCard("Debit")
+    assert controller.view["pay"]["splitAmount"] == "$17.32"
+    controller.startCard()
+    assert controller.view["pay"]["pending"] == "$17.32"
+    controller.cardResult("declined")
+    controller.quickCash(0)
+    controller.stageCard("Debit")
+    assert controller.view["pay"]["splitAmount"] == "$17.32"
+
+
+def test_the_important_lines_of_a_resume_notice_come_first_and_the_rest_are_paged(screen) -> None:
+    controller, view, _ = screen
+    controller.start("Alex")
+    keys = ("bread", "pie", "honey", "jam", "juice", "candle", "soap", "tea")
+    for key in keys:
+        controller.tap(key)
+    controller.holdCart()
+    for key in keys:
+        controller.till.put_product(replace(controller.products[key], price=99999))
+    controller.till.correct_stock("candle", 0)
+    controller.tap("coffee")
+    controller.resumeParked(1)
+    notice = controller.view["notice"]
+    assert "Hold #2" in notice["lines"][0] and "Not enough Candle" in notice["lines"][1]
+    assert (notice["page"], notice["pages"]) == (0, 2) and "more" not in notice["lines"][-1]
+    before = {text: spot for text, *spot in labels(view.rootObject())}["Next"]
+    seen = notice["lines"]
+    controller.turnNotice(1)
+    controller.turnNotice(1)
+    QTest.qWait(30)
+    assert {text: spot for text, *spot in labels(view.rootObject())}["Next"] == before
+    seen = seen + controller.view["notice"]["lines"]
+    assert len(seen) == 10 and controller.view["notice"]["page"] == 1
+    controller.answerNotice(True)
+    assert not controller.view["notice"]
+
+
+def test_categories_come_from_the_products(screen) -> None:
+    controller, _, tap = screen
+    controller.start("Alex")
+    assert controller.view["categories"] == ["Favourites", "Food", "Drinks", "By weight", "Gifts"]
+    assert not controller.view["moreCategories"]
+    controller.till.put_product(replace(controller.products["tea"], category="Herbs & teas"))
+    controller.till.put_product(replace(controller.products["coffee"], category="Hot drinks"))
+    controller.till.put_product(replace(controller.products["soap"], category="Unused", hidden=True))
+    controller.turnCategories(0)
+    QTest.qWait(30)
+    assert controller.view["categories"] == ["Favourites", "Food", "Hot drinks", "Drinks"]
+    assert controller.view["moreCategories"] == "More (1/2)"
+    tap(560, 156)  # More
+    assert controller.view["categories"] == ["Favourites", "By weight", "Gifts", "Herbs & teas"]
+    tap(438, 156)
+    assert [tile["name"] for tile in controller.view["tiles"]] == ["Tea tin"]
+    tap(560, 156)
+    assert controller.view["categories"][1] == "Food"
+
+    # A tab goes with its last product, and the screen falls back to Favourites.
+    controller.till.put_product(replace(controller.products["tea"], category="Gifts"))
+    controller.closeParked()
+    assert controller.view["category"] == "Favourites" and len(controller.view["tiles"]) == 15
+
+
+def test_changing_a_category_goes_through_the_products_own_and_back(screen) -> None:
+    controller, _, _ = screen
+    for key, product in list(controller.products.items()):
+        controller.till.put_product(replace(product, category="Herbs" if key == "tea" else "Preserves"))
+    admin(controller)
+    controller.pick("tea")
+    controller.cycleCategory()
+    assert controller.view["admin"]["category"] == "Preserves"
+    controller.cycleCategory()
+    assert controller.view["admin"]["category"] == "Herbs"
+    controller.newProduct()
+    for pressed in "dill":
+        controller.nameKey(pressed)
+    controller.nameOk()
+    controller.key("2")
+    controller.savePrice()
+    assert controller.view["admin"]["category"] in ("Herbs", "Preserves")
+
+
+def test_a_long_payment_message_shows_two_lines_clear_of_the_buttons(screen) -> None:
+    controller, view, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.go("pay")
+    for _ in range(4):
+        controller.quickCash(5)
+        controller.acceptCash()
+    message = "Cash not recorded. Hand it back or try again: the disk is full and nothing more can be written to it"
+    controller._emit(message)
+    QTest.qWait(30)
+    spots = {text: spot for text, *spot in labels(view.rootObject())}
+    _, top, _, bottom = spots[message]
+    assert bottom - top > 30 and bottom <= 64 + 184.5
+    taken = next(spot for text, spot in spots.items() if text.startswith("Taken: "))
+    assert taken[3] <= top + 0.5
+    assert max(spot[3] for spot in spots.values()) <= 768.5
+
+
+def test_a_tax_rate_can_be_cancelled_and_a_wrong_one_says_why(screen) -> None:
+    controller, _, tap = screen
+    admin(controller, "settings")
+    controller.toggleTax()
+    controller.editRate("standard")
+    for wrong in ("101", "."):
+        for pressed in wrong:
+            controller.key(pressed)
+        controller.saveRate()
+        assert "0 to 100" in controller.view["message"]
+        assert controller.view["taxSettings"]["editing"] == "Standard"
+        for _ in wrong:
+            controller.key("back")
+    controller.key("9")
+    tap(700, 572)  # Cancel
+    assert controller.view["taxSettings"]["editing"] == "" and controller.view["entry"] == ""
+    assert controller.tax.rates[0].points == 1000
+    controller.addRate()
+    controller.cancelRate()
+    assert len(controller.tax.rates) == 2
+
+
+def test_a_column_can_be_stepped_back(screen, tmp_path) -> None:
+    controller, _, tap = screen
+    (tmp_path / "items.csv").write_text("name,price,kind\nJam,5.00,Food\n", encoding="utf-8")
+    controller.set_import_folder(tmp_path)
+    admin(controller, "import")
+    controller.importSelectFile(str(tmp_path / "items.csv"))
+    wait_idle(controller)
+
+    def column() -> str:
+        return next(row["column"] for row in controller.view["importing"]["mapRows"] if row["field"] == "name")
+
+    assert column() == "name"
+    controller.importCycleColumn("name")
+    assert column() == "price"
+    controller.importCycleColumnBack("name")
+    assert column() == "name"
+    row = next(i for i, r in enumerate(controller.view["importing"]["mapRows"]) if r["field"] == "name")
+    QTest.qWait(30)
+    for _ in range(2):
+        tap(300, 248 + row * 72)  # the < beside the column
+    assert column() == "kind"
+
+
+def test_a_saved_error_report_is_not_shown_as_an_error(screen, tmp_path) -> None:
+    controller, view, _ = screen
+    (tmp_path / "bad.csv").write_text("key,name,price\na,Jam,nonsense\n", encoding="utf-8")
+    controller.set_import_folder(tmp_path)
+    admin(controller, "import")
+    controller.importSelectFile(str(tmp_path / "bad.csv"))
+    wait_idle(controller)
+    controller.importRunPreview()
+    wait_idle(controller)
+    controller.importExportErrors()
+    wait_idle(controller)
+    QTest.qWait(30)
+
+    def find(item):
+        text = item.property("text")
+        if item.isVisible() and isinstance(text, str) and text.startswith("Saved error report"):
+            return item
+        return next((found for child in item.childItems() if (found := find(child))), None)
+
+    assert find(view.rootObject()).property("color").name() == "#14633f"
+
+
+def test_screens_say_catalogue() -> None:
+    root = Path(__file__).parents[1] / "src/napos"
+    for path in (*root.glob("ui/*.py"), *root.glob("ui/qml/*.qml"), *root.glob("domain/*.py")):
+        for text in re.findall(r'"([^"\n]*)"', path.read_text(encoding="utf-8")):
+            assert text.endswith(".csv") or not re.search(r"\bcatalogs?\b", text, re.IGNORECASE), f"{path.name}: {text}"
+
+
+def test_screens_use_the_font_that_ships_with_the_app() -> None:
+    controller = Controller()
+    view = make_view(controller)
+    assert QGuiApplication.font().family().startswith("Inter")
+    view.close()

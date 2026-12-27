@@ -12,16 +12,26 @@ Status: proposed. No code has been written against it yet.
 ## Features
 
 - Products with sizes or other variations, each with its own price.
-- Items sold by piece or by weight. Weight comes from a serial scale or is typed in.
+- Custom amounts: ring up a one-off amount on the sales screen as an immutable checkout line with an optional label and tax choice, without adding or editing a catalogue product. Each one needs the admin passcode unless the owner switches that off in the settings, and is at most $1,000.00.
+- Products can be added and changed from a CSV file, and exported to one. A preview shows every change first, and a file is saved whole or not at all.
+- Optional stock counts per product or size: they fall with each sale, and are received and corrected in admin.
+- Sales tax set for the whole till (on or off, rates, default, included in prices or added) and per item.
+- Optional rounding of cash to the smallest coin in use.
+- Items sold by piece or by weight. Weight comes from a serial scale or is typed in. A product can have a preset tare for its container, and only the net weight is charged.
 - Quantities: tap to add, plus and minus buttons, or type a number, fractions included.
 - Barcodes and short lookup codes per product and size. A USB scanner that types like a keyboard works. An unknown code offers to add the product.
 - Payment methods, each tracked separately: cash, debit and credit on a standalone card terminal, invoice, and methods you define.
 - A defined method can have fixed voucher values, give no change, require refunds in the same form, apply only to some products, and produce a claim sheet. Government voucher programmes are one use.
-- Discounts, allowed by an admin passcode or a separate discount code.
+- Split payments, with a summary of what has been paid and what is left. Payments on an unfinished sale can be reversed with the admin passcode. Card charges must first be voided on the terminal, and every reversal is recorded.
+- A sale that has taken money, or has a card payment waiting, survives a crash or a closed till with everything on it. Its own clerk, or the admin, settles it before the till sells again.
+- Discounts on one line or the whole sale, allowed by an admin passcode or a separate discount code. A code for a fixed amount works once per sale. Only the admin can set a one-off price for a line.
+- An unpaid basket can be held while someone else is served, and resumed later with the prices and discounts it had. It survives a restart, and stays saved after it is resumed until its sale is done.
 - Refunds and payment corrections, made against the original sale. Returned items are picked with plus and minus buttons.
 - A refund gives money back first, with one limit that comes before it: a method that pays only for marked products can never be left paying for more than the marked products the customer keeps. Its vouchers go back whole, and never so many that the goods kept would be underpaid. The clerk can give one voucher fewer and the money instead, where that leaves the limit intact.
 - A method limited to marked products is always refunded in its own form. Each sale line keeps which methods could pay for it at the time of sale.
 - Payouts to workers and suppliers.
+- A day is opened with a float and closed by counting the drawer.
+- The drawer can be opened without a sale, cash taken out of it and float put in. Each one needs a reason and the admin passcode, unless the owner switches the passcode off in the settings, and is at most $10,000.00.
 - Reports you can lay out yourself and export. There is no accounting integration.
 - Control of the cash drawer.
 - Later: a local interface that lets software propose product and price changes. An admin approves them on the till with a passcode.
@@ -32,7 +42,7 @@ Qt 6 with QML screens, and Python (PySide6) for the logic.
 
 - Pricing, rounding, refunds and reports live in plain Python modules that do not import Qt, so they can be tested alone.
 - Scale, printer, drawer and database work runs off the screen thread.
-- Linux is the first target. Windows is wanted too.
+- Linux is the first target, on Ubuntu 24.04 LTS, Arch Linux and Fedora. Windows 10 and Windows 11 are targets too.
 - The main alternative considered was C# with Avalonia. It checks more at compile time, but Qt is the stronger fit for a Linux-first touch till.
 - Qt Virtual Keyboard is offered under GPL-3.0, which suits this project's licence.
 
@@ -55,7 +65,10 @@ Rules for the data:
 - Money is stored as whole cents and weights as fixed-point numbers.
 - A sale line keeps the name, price, unit and discount as they were at the time. A payment keeps the rules of its method as they were at the time.
 - Sales are not edited. A refund or correction is a new record linked to the original.
+- A payment reversed before its sale is finished leaves a record: checkout number, clerk, time, method, amount and who allowed it. It is written before the payment leaves the basket, and the database refuses to change or delete it.
+- Each payment is saved as it is taken, and a card payment before its amount goes into the terminal. What is saved goes in the step that saves the sale or records the reversal, so it is never lost and never counted twice.
 - A sale is committed under a unique checkout number before the receipt prints. A reprint never opens the drawer or records another sale.
+- A no-sale, cash drop or float top-up is recorded before the drawer opens: clerk, time, amount, reason and who allowed it. The database refuses to change, delete or replace the record.
 - Passcodes are stored only as salted Argon2id hashes, with limits on retries.
 - The database uses WAL with `synchronous=FULL`. Schema changes are numbered migrations, with a backup taken first.
 
@@ -64,7 +77,7 @@ Rules for the data:
 The till has to start without anyone typing a long key.
 
 - Where the computer has a working TPM 2.0, the database key is sealed to it.
-- Where it does not, the key sits in a file that only the till's account can read. That protects backups and a removed copy of the database, but not a stolen computer.
+- Where it does not, the key sits in a file that only the till's account can read. That protects backups and a removed copy of the database, but not a stolen computer. On Windows the file is only as private as the folder it is in, so keep it in the till account's own folder.
 - A printed recovery key is made at setup and kept somewhere else.
 
 The documentation will say plainly what each choice protects against.
@@ -89,4 +102,4 @@ Selling by weight may require an approved and inspected scale where you trade.
 ## Not decided
 
 - How it is packaged and updated.
-- Which Linux distribution is supported first.
+- Which Linux distribution goes on the till first. Ubuntu, Arch and Fedora are all supported.

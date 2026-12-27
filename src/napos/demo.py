@@ -1,0 +1,45 @@
+"""Made-up shop data for the demo. No real shop's products or people belong here."""
+
+from __future__ import annotations
+
+from .domain.access import Person
+from .domain.refunds import Method
+from .domain.sale import Product
+from .domain.tax import TaxRate, TaxSettings
+
+SHOP = "Demo Stall"
+CLERKS = ["Alex", "Sam", "Riley"]
+ADMIN = "Admin"
+ADMIN_PASSCODE = "1234"  # the demo only; a trial asks for its own
+DISCOUNT_CODE = "555"  # the demo only: 10% off
+CASH_STEP = 5
+CARDS_TAKEN = ("Debit",)  # the card methods that can be used so far
+VOUCHER_NAME = "Town voucher"
+VOUCHER_VALUE = 500
+METHODS = {"Voucher": Method("Voucher", denomination=VOUCHER_VALUE, restricted=True, same_form=True)}
+# Off until switched on in Settings. The rates are made up.
+TAX = TaxSettings(rates=(TaxRate("standard", "Standard", 1000), TaxRate("reduced", "Reduced", 500)), default="standard")
+
+PRODUCTS = [
+    Product("bread", "Bread loaf", 650, "Food", stock=8000, voucher_ok=True),
+    Product("pie", "Deep dish apple and blackcurrant family pie", 1650, "Food", stock=12000),
+    Product("cookie", "Cookie", 175, "Food", stock=0),
+    Product("sandwich", "Sandwich", 825, "Food"),
+    Product("coffee", "Coffee", 275, "Drinks"),
+    Product("lemonade", "Lemonade", 350, "Drinks"),
+    Product("juice", "Juice bottle", 450, "Drinks", stock=24000, voucher_ok=True),
+    Product("honey", "Honey jar", 1200, "Food", stock=5000),
+    Product("cheese", "Cheese", 1899, "By weight", weighed=True, unit="kg", voucher_ok=True),
+    Product("nuts", "Roasted nuts", 2450, "By weight", weighed=True, unit="kg"),
+    Product("soap", "Soap bar", 599, "Gifts"),
+    Product("candle", "Candle", 1399, "Gifts", stock=3000),
+    Product("card", "Greeting card", 425, "Gifts"),
+    Product("tea", "Tea tin", 999, "Gifts"),
+    Product("jam", "Jam", 799, "Food", stock=17000, voucher_ok=True),
+    Product("bag", "Cloth bag", 350, "Gifts"),
+]
+
+
+def people() -> list[Person]:
+    """The made-up clerks and the admin, none with a passcode yet."""
+    return [*(Person(name) for name in CLERKS), Person(ADMIN, admin=True)]

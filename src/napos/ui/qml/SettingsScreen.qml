@@ -1,0 +1,132 @@
+import QtQuick
+
+Item {
+    property var v: app.view
+    property var t: v.taxSettings
+    Header { title: "ADMIN  \u00b7  Settings"; admin: true }
+    Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: app.go("sell") }
+    Column {
+        x: 16
+        y: 68
+        spacing: 8
+        Btn { width: 560; height: 56; selected: t.enabled; text: t.enabled ? "Charge sales tax: yes" : "Charge sales tax: no"; onTapped: app.toggleTax() }
+        Btn { width: 560; height: 56; visible: t.enabled; text: t.included ? "Shelf prices include tax" : "Tax is added to shelf prices"; onTapped: app.toggleTaxIncluded() }
+        Label { visible: t.enabled; text: "Rates (tap a percentage to change it)" }
+        Repeater {
+            model: t.enabled ? t.rates : []
+            Row {
+                spacing: 8
+                Label { width: 160; height: 52; verticalAlignment: Text.AlignVCenter; text: modelData.name }
+                Btn { width: 140; height: 52; size: 22; text: modelData.percent; onTapped: app.editRate(modelData.key) }
+                Btn { width: 244; height: 52; selected: modelData.isDefault; text: modelData.isDefault ? "Default for items" : "Make default"; onTapped: app.defaultRate(modelData.key) }
+            }
+        }
+        Row {
+            spacing: 8
+            visible: t.enabled
+            Btn { width: 276; height: 56; text: "Add a rate"; enabled: t.rates.length < 5; onTapped: app.addRate() }
+            Btn { width: 276; height: 56; selected: t.noDefault; text: "No default rate"; onTapped: app.defaultRate("") }
+        }
+        Item { width: 1; height: 8 }
+        Label { text: "Weighing (when a scale is connected)" }
+        Row {
+            spacing: 8
+            Btn {
+                width: 276; height: 56; size: 16
+                selected: !!(v.weighSettings && v.weighSettings.manualWeightAdmin)
+                text: (v.weighSettings && v.weighSettings.manualWeightAdmin) ? "Type weight: admin" : "Type weight: anyone"
+                onTapped: app.toggleManualWeightAdmin()
+            }
+            Btn {
+                width: 276; height: 56; size: 16
+                selected: !!(v.weighSettings && v.weighSettings.manualTareAdmin)
+                text: (v.weighSettings && v.weighSettings.manualTareAdmin) ? "Type tare: admin" : "Type tare: anyone"
+                onTapped: app.toggleManualTareAdmin()
+            }
+        }
+    }
+    Column {
+        id: codes
+        x: 600
+        y: 80
+        spacing: 8
+        visible: !(t.enabled && t.editing !== "") && !v.newCode.title
+        Label { text: "Passcodes" }
+        Repeater {
+            model: v.people
+            Row {
+                spacing: 8
+                Label { width: 100; height: 56; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; text: modelData.name }
+                Btn { width: 140; text: modelData.set ? "Change" : "Set"; onTapped: app.choosePasscode(modelData.name) }
+                Btn { width: 140; text: "Remove"; visible: !modelData.admin; enabled: modelData.set; onTapped: app.removePasscode(modelData.name) }
+            }
+        }
+        Item { width: 1; height: 8 }
+        Label { text: "Discount codes, 4 at most" }
+        Repeater {
+            model: v.codes
+            Row {
+                spacing: 8
+                Label { width: 248; height: 56; verticalAlignment: Text.AlignVCenter; text: modelData.code + "  takes off " + modelData.off }
+                Btn { width: 140; text: "Remove"; onTapped: app.removeCode(modelData.code) }
+            }
+        }
+        Btn { width: 396; text: "Add a code"; visible: v.codes.length < 4; onTapped: app.startCode() }
+    }
+    // Below the longest list: four codes, which is the most, leave this row free.
+    Row {
+        x: 600
+        y: 672
+        spacing: 8
+        visible: codes.visible
+        Btn {
+            width: 194; height: 56; size: 16
+            selected: !!v.customPasscode
+            text: v.customPasscode ? "Custom amount passcode: yes" : "Custom amount passcode: no"
+            onTapped: app.toggleCustomPasscode()
+        }
+        Btn {
+            width: 194; height: 56; size: 16
+            selected: !!v.drawerPasscode
+            text: v.drawerPasscode ? "Cash drawer passcode: yes" : "Cash drawer passcode: no"
+            onTapped: app.toggleDrawerPasscode()
+        }
+    }
+    Item {
+        x: 620
+        y: 80
+        visible: !!v.newCode.title
+        Label { width: 380; wrapMode: Text.WordWrap; text: v.newCode.title || "" }
+        Row {
+            y: 32
+            spacing: 8
+            visible: !!v.newCode.code
+            Btn { width: 160; selected: !v.newCode.byAmount; text: "Percent"; onTapped: app.discountByAmount(false) }
+            Btn { width: 160; selected: !!v.newCode.byAmount; text: "Amount"; onTapped: app.discountByAmount(true) }
+        }
+        Label { y: 96; font.pixelSize: 48; text: !v.newCode.code ? (v.entry || "-") : v.newCode.byAmount ? "$" + (v.entry || "0") : (v.entry || "0") + "%" }
+        Keypad { y: 172 }
+        Row {
+            y: 508
+            spacing: 8
+            Btn { width: 160; height: 72; text: "Cancel"; onTapped: app.cancelCode() }
+            Btn { width: 160; height: 72; primary: true; text: v.newCode.code ? "Save" : "Next"; enabled: v.entry !== ""; onTapped: app.saveCode() }
+        }
+    }
+    Item {
+        x: 620
+        y: 100
+        visible: t.enabled && t.editing !== ""
+        Label { text: t.editing + ", percent" }
+        Label { y: 28; font.pixelSize: 48; text: (v.entry || "0") + "%" }
+        Keypad { y: 100 }
+        Row {
+            y: 436
+            spacing: 8
+            Btn { width: 160; height: 72; text: "Cancel"; onTapped: app.cancelRate() }
+            Btn { width: 160; height: 72; primary: true; text: "Save rate"; enabled: v.entry !== ""; onTapped: app.saveRate() }
+        }
+        Label { y: 520; width: 380; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
+    }
+    Label { visible: !(t.enabled && t.editing !== ""); x: 16; y: 730; width: 500; color: "#a3261b"; font.bold: true; text: v.message }
+}

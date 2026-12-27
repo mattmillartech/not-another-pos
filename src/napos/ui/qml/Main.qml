@@ -1,0 +1,41 @@
+import QtQuick
+
+Rectangle {
+    width: 1024
+    height: 768
+    color: "#20262c"
+
+    Rectangle {
+        anchors.centerIn: parent
+        width: 1024
+        height: 768
+        scale: Math.min(parent.width / width, parent.height / height)
+        color: "#eef1f4"
+        clip: true
+
+        Loader {
+            anchors.fill: parent
+            source: {
+                switch (app.view.screen) {
+                case "start": return "StartScreen.qml"
+                case "pay": return "PayScreen.qml"
+                case "saved": return "SavedScreen.qml"
+                case "admin": return "AdminScreen.qml"
+                case "import": return "ImportScreen.qml"
+                case "refund": return "RefundScreen.qml"
+                case "close": return "CloseScreen.qml"
+                case "settings": return "SettingsScreen.qml"
+                default: return "SellScreen.qml"
+                }
+            }
+        }
+        Loader {
+            anchors.fill: parent
+            source: app.view.drawer.kind ? "DrawerScreen.qml" : ""
+        }
+        Loader {
+            anchors.fill: parent
+            source: app.view.lock.title ? "LockScreen.qml" : app.view.naming.title ? "NameScreen.qml" : ""
+        }
+    }
+}

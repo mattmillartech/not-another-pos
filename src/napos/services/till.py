@@ -1,0 +1,486 @@
+"""What the screens act on: the catalogue, tax settings, sales and refunds."""
+
+from __future__ import annotations
+
+import logging
+import secrets
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
+
+from ..data.database import connect
+from ..data.keys import create_key, read_key, recovery_text
+from ..data.store import CashDrawerEvent, DrawerDay, Handover, PastSale, Quote, Store, check_drawer_event
+from ..domain.access import MAX_WAIT, Person, wait_after
+from ..domain.discount import Discount
+from ..domain.money import ONE
+from ..domain.refunds import CARDS, Method
+from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale
+from ..domain.scale import WeighSettings
+from ..domain.tax import TaxSettings
+from .access import Attempt, check
+
+DATABASE = "till.db"
+KEY = "till.key"
+CODE_QUIET = 8 * 3600  # seconds with no wrong discount code before the count starts again
+
+
+class SaveFailed(Exception):
+    """Nothing was written. The message says why."""
+
+
+@dataclass(frozen=True)
+class Resumed:
+    """A parked basket taken back to the sale screen."""
+
+    cart: ParkedCart
+    held: ParkedCart | None  # the basket that was on screen, now parked
+    gone: tuple[str, ...]  # discounts taken off because their code has gone or changed
+
+
+@contextmanager
+def _writing() -> Iterator[None]:
+    try:
+        yield
+    except (sqlcipher.Error, OSError, ValueError) as error:
+        raise SaveFailed(str(error)) from error
+
+
+class Till:
+    """What the screens act on, kept in an encrypted database.
+
+    `saves` is False for the demo, whose database lives only in memory.
+    """
+
+    def __init__(
+        self,
+        store: Store,
+        methods: dict[str, Method],
+        saves: bool = True,
+        drawer: Callable[[], None] | None = None,
+    ) -> None:
+        self.store = store
+        self.methods = methods
+        self.saves = saves
+        self._drawer = drawer  # opens the cash drawer; None when the till cannot
+        self.tax = store.tax_settings()
+        self.weigh = store.weigh_settings()
+        self.people = {person.name: person for person in store.people()}
+        self.products = {product.key: product for product in store.products()}
+        self._stale: set[str] = set()  # products whose last read failed
+        self.codes = store.discount_codes()
+        self._code_tries = store.code_tries()
+        self.custom_passcode = store.custom_amount_passcode()
+        self.drawer_passcode = store.drawer_passcode()
+        self._day = store.drawer_day(store.day_start())
+        self._day_stale = False  # something may have moved cash since it was read
+        # The checkout that was being paid when the till stopped, until it is back on screen.
+        # Only one is ever on screen, so there is at most one; any other waits for the next start.
+        self.pending: PendingCheckout | None = next(iter(store.pending_checkouts()), None)
+        paying = self.pending.parked_id if self.pending else None
+        # all but the one on the sale screen, or in the unfinished checkout
+        self.parked = [cart for cart in store.parked_carts() if cart.id != paying]
+
+    # ----- checkouts that have taken money -----
+
+    def save_pending(self, checkout: str, clerk: str, sale: Sale, active: int | None = None) -> None:
+        """Keep the payments of the sale on screen, so that a crash cannot lose them."""
+        with _writing():
+            self.store.save_pending(checkout, clerk, sale, active)
+
+    def restore_pending(self) -> PendingCheckout:
+        """Hand over the unfinished checkout. What is saved of it stays until its sale is saved or reversed."""
+        pending = self.pending
+        if pending is None:
+            raise ValueError("there is no unfinished checkout")
+        sale = pending.sale
+        sale.tax, sale.methods = self.tax, self.methods
+        for line in sale.lines:
+            product = self.products.get(line.product.key)
+            if product is not None and not line.custom:
+                line.product = replace(line.product, stock=product.stock, hidden=product.hidden)
+        self.pending = None
+        return pending
+
+    # ----- parked carts -----
+
+    def park(self, clerk: str, sale: Sale, checkout: str, active: int | None = None) -> ParkedCart:
+        """Set an unpaid basket aside. `active` is the parked cart it was resumed from, if any."""
+        with _writing():
+            cart = self.store.park_cart(clerk, sale, checkout, active)
+        self.parked = [cart, *self.parked]
+        return cart
+
+    def parked_cart(self, parked_id: int) -> ParkedCart:
+        for cart in self.parked:
+            if cart.id == parked_id:
+                return cart
+        raise ValueError("that parked basket is no longer there")
+
+    def admin_reason(self, owner: str, clerk: str, sale: Sale) -> str:
+        """What an admin allowed the owner of a basket, and must allow again before another clerk sells it."""
+        if owner == clerk:
+            return ""
+        if sale.admin_allowed:
+            return "a discount"
+        return "a custom amount" if self.custom_passcode and any(line.custom for line in sale.lines) else ""
+
+    def resume_needs_admin(self, parked_id: int, clerk: str) -> str:
+        """Why resuming this basket needs the admin passcode, or nothing when it does not."""
+        cart = self.parked_cart(parked_id)
+        return self.admin_reason(cart.clerk, clerk, cart.sale)
+
+    def resume(
+        self,
+        parked_id: int,
+        clerk: str,
+        current: tuple[Sale, str, int | None] | None = None,
+        code: str = "",
+        now: float = 0.0,
+    ) -> tuple[Resumed | None, Attempt, str]:
+        """Take a parked basket back, parking the one on screen (`current`) in the same step.
+
+        The admin passcode is checked here when it is needed. Without the right one
+        nothing changes. The saved basket stays, marked as resumed, until its sale is
+        saved, held again or cleared, so a crash cannot lose it.
+        """
+        attempt, problem, by = Attempt(), "", ""
+        if self.resume_needs_admin(parked_id, clerk):
+            attempt, problem = self.try_passcode(self.admins(), code, now)
+            if attempt.person is None:
+                return None, attempt, problem
+            by = attempt.person.name
+        with _writing():
+            cart, held = self.store.resume_cart(parked_id, (clerk, *current) if current else None)
+        rest = [other for other in self.parked if other.id != parked_id]
+        self.parked = [held, *rest] if held else rest
+        cart, gone = cart.checked(self.codes, by)
+        return Resumed(cart, held, tuple(gone)), attempt, problem
+
+    def discard_parked(self, parked_id: int) -> None:
+        with _writing():
+            self.store.discard_parked_cart(parked_id)
+        self.parked = [cart for cart in self.parked if cart.id != parked_id]
+
+    def set_parked_note(self, parked_id: int, note: str) -> None:
+        clean = " ".join(note.split())
+        with _writing():
+            self.store.update_parked_note(parked_id, clean)
+        self.parked = [replace(cart, note=clean) if cart.id == parked_id else cart for cart in self.parked]
+
+    def try_code(self, code: str, now: float) -> tuple[Discount | None, int]:
+        """The discount for a typed code, or how many seconds to wait first.
+
+        A right code does not wipe the count of wrong ones, so it cannot be used
+        to go on guessing. The count lapses after a quiet spell.
+        """
+        count, until, last = self._code_tries
+        until = min(until, now + MAX_WAIT)  # the clock may have been set back
+        if now < until:
+            return None, int(until - now) + 1
+        discount = self.codes.get(code)
+        if discount is None:
+            # Quiet is measured from the end of the last wait, so sitting one out does not start afresh.
+            count = 1 if now - max(until, last) > CODE_QUIET else count + 1
+            self._code_tries = (count, now + wait_after(count), now)
+            try:
+                self.store.put_code_tries(*self._code_tries)
+            except sqlcipher.Error:
+                logging.getLogger(__name__).exception("the count of wrong codes was not saved")
+        return discount, 0
+
+    def put_code(self, code: str, discount: Discount | None) -> None:
+        """Add or change a discount code; None removes it."""
+        with _writing():
+            if discount:
+                self.store.put_discount_code(code, discount)
+            else:
+                self.store.remove_discount_code(code)
+        if discount:
+            self.codes[code] = discount
+        else:
+            self.codes.pop(code, None)
+
+    def _reload(self, keys: Iterable[str] | None = None) -> None:
+        """Read products again after a write, refreshing only `keys` when given.
+
+        A failure here is not a failed write: the change is saved, and saying
+        otherwise would have the clerk enter it twice.
+        """
+        if keys is not None:
+            # A product whose read failed last time is read again with these.
+            wanted = tuple(dict.fromkeys((*self._stale, *keys)))
+            if not wanted:
+                return
+            try:
+                for product in self.store.products(wanted):
+                    self.products[product.key] = product
+                self._stale.clear()
+            except sqlcipher.Error:
+                self._stale.update(wanted)
+                logging.getLogger(__name__).exception("saved, but the products could not be read again")
+            return
+        try:
+            self.products = {product.key: product for product in self.store.products()}
+            self._stale.clear()
+        except sqlcipher.Error:
+            logging.getLogger(__name__).exception("saved, but the products could not be read again")
+
+    def complete(self, checkout: str, clerk: str, sale: Sale, active: int | None = None) -> int:
+        """Record a paid sale and return its receipt number. `active` is the parked cart it came from."""
+        with _writing():
+            number = self.store.save_sale(checkout, clerk, sale, active)
+        self._day_stale = True
+        counted = [
+            line.product.key
+            for line in sale.lines
+            if line.product.stock is not None
+            or ((current := self.products.get(line.product.key)) is not None and current.stock is not None)
+        ]
+        self._reload(counted)
+        return number
+
+    def reverse_payments(
+        self, request: str, checkout: str, clerk: str, sale: Sale, voided: frozenset[int], code: str, now: float
+    ) -> tuple[Attempt, str]:
+        """Record the payments as reversed, then take them off the sale.
+
+        `voided` holds the positions of the card payments that the clerk says were
+        voided on the terminal. The admin passcode is checked here, not only on the
+        screen. Without the right one nothing is written and nothing leaves the sale.
+        """
+        cards = {i for i, payment in enumerate(sale.payments) if payment.method in CARDS}
+        if cards - voided:
+            raise ValueError("void each card charge on the terminal first")
+        attempt, problem = self.try_passcode(self.admins(), code, now)
+        if attempt.person:
+            with _writing():
+                self.store.save_reversal(request, checkout, clerk, attempt.person.name, sale)
+            sale.reverse_payments()
+        return attempt, problem
+
+    def put_product(self, product: Product) -> None:
+        with _writing():
+            self.store.put_product(product)
+        self.products[product.key] = product  # still right if the read below fails
+        self._reload((product.key,))
+
+    def import_products(
+        self, products: Iterable[Product], counts: Mapping[str, int] | None = None, *, add_only: bool = False
+    ) -> tuple[int, int]:
+        """Add or change products, all or none. `counts` corrects the stock of products already counted."""
+        batch = list(products)
+        with _writing():
+            result = self.store.import_products(batch, counts, add_only=add_only)
+        for product in batch:
+            self.products[product.key] = product  # still right if the read below fails
+        self._reload()
+        return result
+
+    def receive(self, key: str, units: int) -> None:
+        if self.products[key].stock is not None:
+            with _writing():
+                self.store.move_stock(key, "received", units * ONE)
+            self._reload((key,))
+
+    def correct_stock(self, key: str, counted: int) -> None:
+        """Set a counted product's stock to what was counted on the shelf."""
+        with _writing():
+            self.store.correct_stock(key, counted)
+        self._reload((key,))
+
+    def set_tax(self, settings: TaxSettings) -> None:
+        with _writing():
+            self.store.put_tax_settings(settings)
+        self.tax = settings
+
+    def set_custom_passcode(self, required: bool) -> None:
+        with _writing():
+            self.store.put_custom_amount_passcode(required)
+        self.custom_passcode = required
+
+    def set_weigh(self, settings: WeighSettings) -> None:
+        with _writing():
+            self.store.put_weigh_settings(settings)
+        self.weigh = settings
+
+    # ----- cash drawer -----
+
+    @property
+    def opens_drawer(self) -> bool:
+        return self._drawer is not None
+
+    def set_drawer_passcode(self, required: bool, code: str, now: float) -> tuple[Attempt, str]:
+        """Switch the passcode for drawer events on or off, which itself needs the admin passcode."""
+        attempt, problem = self.try_passcode(self.admins(), code, now)
+        if attempt.person:
+            with _writing():
+                self.store.put_drawer_passcode(required)
+            self.drawer_passcode = required
+        return attempt, problem
+
+    def record_drawer_event(
+        self, request: str, kind: str, cents: int, clerk: str, reason: str, code: str, now: float
+    ) -> tuple[CashDrawerEvent | None, Attempt, str]:
+        """Record a no-sale, cash drop or float top-up, then open the drawer once.
+
+        While the passcode is required it is checked here, for this one event, and
+        the admin it belongs to is saved with it. Without the right one there is no
+        event, and nothing is written or opened. Also says what went wrong with
+        anything other than the record itself.
+        """
+        check_drawer_event(kind, cents, reason)
+        if clerk not in self.people:
+            raise ValueError("that is not a clerk on this till")
+        attempt, problem, by = Attempt(), "", ""
+        if self.drawer_passcode:
+            attempt, problem = self.try_passcode(self.admins(), code, now)
+            if attempt.person is None:
+                return None, attempt, problem
+            by = attempt.person.name
+        with _writing():
+            event, new = self.store.save_drawer_event(request, kind, cents, clerk, reason, by)
+        self._day_stale = True
+        if new and self._drawer is not None:
+            try:
+                self._drawer()
+            except Exception as error:  # the record stands, whatever the hardware does
+                logging.getLogger(__name__).exception("the drawer did not open")
+                problem = f"{problem} The drawer did not open: {error}".strip()
+        return event, attempt, problem
+
+    def drawer_day(self) -> DrawerDay:
+        """The cash moved today, read again only after a write or once a new day begins."""
+        try:
+            since = self.store.day_start()
+            if self._day_stale or since != self._day.since:
+                self._day = self.store.drawer_day(since)
+                self._day_stale = False
+        except sqlcipher.Error:
+            logging.getLogger(__name__).exception("the day's cash could not be read again")
+        return self._day
+
+    # ----- people -----
+
+    def admins(self) -> list[Person]:
+        return [person for person in self.people.values() if person.admin]
+
+    def clerks(self) -> list[str]:
+        return [person.name for person in self.people.values() if not person.admin]
+
+    def try_passcode(self, people: list[Person], code: str, now: float) -> tuple[Attempt, str]:
+        """Check a passcode and save the count of wrong tries, which must survive a restart.
+
+        Also says what went wrong if that count could not be saved.
+        """
+        attempt = check(people, code, now)
+        try:
+            self.keep(people)
+        except SaveFailed as error:
+            return attempt, f"Not saved: {error}"
+        return attempt, ""
+
+    def keep(self, people: Iterable[Person]) -> None:
+        """Save changes to these people."""
+        changed = list(people)
+        with _writing():
+            self.store.put_people(changed)
+        for person in changed:
+            self.people[person.name] = person
+
+    # ----- past sales and refunds -----
+
+    def sale_count(self) -> int:
+        return self.store.sale_count()
+
+    def recent_sales(self, limit: int, offset: int) -> list[tuple[int, str, str, int, int]]:
+        return self.store.recent_sales(limit, offset)
+
+    def past_sale(self, number: int) -> PastSale:
+        return self.store.past_sale(number)
+
+    def quotes(self, number: int, quantities: list[int], cash_step: int, cash_instead: bool) -> list[Quote]:
+        return self.store.quotes(number, quantities, cash_step, cash_instead)
+
+    def line_amounts(self, number: int, quantities: list[int]) -> tuple[int, ...]:
+        return tuple(self.store.plan(number, quantities).line_amounts)
+
+    def refund(
+        self,
+        request: str,
+        number: int,
+        clerk: str,
+        reason: str,
+        confirmed: Quote,
+        restock: frozenset[int],
+        cash_step: int,
+        cash_instead: bool,
+    ) -> Handover:
+        with _writing():
+            handover = self.store.save_refund(
+                request, number, clerk, reason, confirmed, restock, cash_step, cash_instead
+            )
+        self._day_stale = True
+        if restock:
+            try:
+                past = self.store.past_sale(number)
+            except sqlcipher.Error:
+                logging.getLogger(__name__).exception("saved, but the products could not be read again")
+            else:
+                restocked = [
+                    past.keys[pos]
+                    for pos in restock
+                    if pos < len(past.keys)
+                    and confirmed.quantities[pos]
+                    and (current := self.products.get(past.keys[pos])) is not None
+                    and current.stock is not None
+                ]
+                self._reload(restocked)
+        return handover
+
+
+def open_demo(
+    products: Iterable[Product], tax: TaxSettings, methods: dict[str, Method], people: Iterable[Person]
+) -> Till:
+    """A till whose database is in memory and is gone when it closes."""
+    store = Store(connect(Path(":memory:"), secrets.token_bytes(32)))
+    store.initialise(products, tax)
+    store.put_people(people)
+    return Till(store, methods, saves=False)
+
+
+def open_trial(
+    folder: Path,
+    products: Iterable[Product],
+    tax: TaxSettings,
+    methods: dict[str, Method],
+    show_recovery: Callable[[str], None],
+    people: Iterable[Person] = (),
+) -> Till:
+    """Open the trial database in `folder`, filling a new one with sample products.
+
+    `show_recovery` is given the recovery key before anything is filled, and
+    again on each start until the first setup has finished.
+    """
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    key_file, database = folder / KEY, folder / DATABASE
+    if key_file.exists():
+        if not database.exists():
+            # Never start a second, empty ledger beside an old key.
+            raise FileNotFoundError(f"{database} is missing. Restore it, or remove {KEY} to start a new trial.")
+        key = read_key(key_file)
+    elif database.exists():
+        raise FileNotFoundError(f"{database} has no key file beside it. Restore {KEY} from the recovery key.")
+    else:
+        key = create_key(key_file)
+        database.touch(mode=0o600)
+    store = Store(connect(database, key))
+    if not store.initialised():
+        show_recovery(recovery_text(key))
+        store.initialise(products, tax)
+    if not store.people():  # also a database from before there were passcodes
+        store.put_people(people)
+    return Till(store, methods)

@@ -10,8 +10,25 @@ A free and open-source point of sale for small shops and market stalls.
 
 ## Status
 
-Design stage. There is no runnable code yet. See [docs/design.md](docs/design.md).
+Early, and not ready for real selling yet. The screens can be tried with made-up products, and a trial mode saves sales in an encrypted database. See [the design](docs/design.md), [the screens](docs/UI.md) and [the runbook](docs/RUNBOOK.md).
+
+## Try the screens
+
+Ubuntu 24.04 LTS, Arch Linux and Fedora are the Linux targets, and Windows 10 and 11 are targets too. The tests run on each Linux and on Windows Server 2025, which stands in for Windows 10 and 11. The screens need a few system libraries:
+
+    sudo apt-get install libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3    # Ubuntu
+    sudo pacman -S --needed libglvnd libxkbcommon fontconfig dbus glib2             # Arch
+    sudo dnf install libglvnd-egl libglvnd-glx libxkbcommon fontconfig dbus-libs glib2    # Fedora
+
+With [uv](https://docs.astral.sh/uv/) installed:
+
+    uv run napos --demo          # nothing is saved
+    uv run napos --trial DIR     # sales are saved, encrypted, in DIR
+
+Both use made-up products. The demo's admin passcode is 1234; a new trial asks you to choose one. Refunds are under Admin, then Sales. In a trial the day-close screen is off. The pictures in [docs/screens](docs/screens) are of it.
 
 ## Licence
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).
+
+The screens use the Inter font, which is under the SIL Open Font License 1.1. See [its licence](src/napos/ui/fonts/LICENSE.txt).
