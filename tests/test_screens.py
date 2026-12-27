@@ -3739,3 +3739,129 @@ def test_pay_screen_wraps_warning_and_hides_subviews_when_unsaved(screen) -> Non
     assert not card_view.isVisible()
     assert not methods_view.isVisible()
     assert retry_btn.mapToScene(QPoint(0, 0)).y() + retry_btn.height() <= 760
+
+
+def test_disabled_buttons_show_inline_reasons_without_overlap(screen) -> None:
+    controller, view, _ = screen
+
+    def visible_texts() -> set[str]:
+        QTest.qWait(40)
+        items = labels(view.rootObject())
+        for i, (text, left, top, right, bottom) in enumerate(items):
+            assert right <= 1024.5 and bottom <= 768.5, text
+            for other, l2, t2, r2, b2 in items[i + 1 :]:
+                assert min(right, r2) - max(left, l2) <= 1 or min(bottom, b2) - max(top, t2) <= 6, (text, other)
+        return {text for text, *_ in items}
+
+    controller.start("Alex")
+    assert "Basket is empty" in visible_texts()
+
+    controller.tap("cheese")
+    assert "Finish entry first" in visible_texts()
+    controller.cancelEntry()
+
+    controller.tap("bread")
+    assert "Basket is empty" not in visible_texts()
+    controller.go("pay")
+    assert "Enter cash amount" in visible_texts()
+
+    admin(controller, "admin")
+    texts = visible_texts()
+    assert "Turn on in Settings" in texts
+
+    controller.go("settings")
+    controller.toggleTax()
+    while len(controller.view["taxSettings"]["rates"]) < 5:
+        controller.addRate()
+        controller.key("5")
+        controller.saveRate()
+    assert "Limit of 5 rates" in visible_texts()
+
+    controller.go("close")
+    texts = visible_texts()
+    assert "Type counted cash" in texts
+    assert "Save a count first" in texts
+
+
+def test_zero_price_disables_save_and_shows_inline_error(screen) -> None:
+    controller, view, _ = screen
+    controller.start("Alex")
+    admin(controller, "admin")
+    controller.pick("coffee")
+    controller.editPrice()
+    assert not controller.view["admin"]["canSavePrice"]
+    assert controller.view["admin"]["priceHint"] == ""
+
+    for bad in ("0", "0.00"):
+        for ch in bad:
+            controller.key(ch)
+        assert not controller.view["admin"]["canSavePrice"]
+        assert "more than $0.00" in controller.view["admin"]["priceHint"]
+        QTest.qWait(30)
+        assert shown(view, "Price must be more than $0.00.")
+        controller.savePrice()
+        assert "more than $0.00" in controller.view["message"]
+        assert controller.products["coffee"].price == 275
+        for _ in bad:
+            controller.key("back")
+
+    for ch in "3.50":
+        controller.key(ch)
+    assert controller.view["admin"]["canSavePrice"]
+    assert controller.view["admin"]["priceHint"] == ""
+    controller.savePrice()
+    assert controller.products["coffee"].price == 350
+
+
+def test_over_100_tax_rate_disables_save_and_shows_inline_error(screen) -> None:
+    controller, view, _ = screen
+    controller.start("Alex")
+    admin(controller, "settings")
+    controller.toggleTax()
+    controller.editRate("standard")
+    assert not controller.view["taxSettings"]["canSaveRate"]
+    assert controller.view["taxSettings"]["rateHint"] == ""
+
+    for ch in "150":
+        controller.key(ch)
+    assert not controller.view["taxSettings"]["canSaveRate"]
+    assert "0 to 100" in controller.view["taxSettings"]["rateHint"]
+    QTest.qWait(30)
+    assert shown(view, "0 to 100")
+    controller.saveRate()
+    assert "0 to 100" in controller.view["message"]
+    assert controller.view["taxSettings"]["editing"] == "Standard"
+
+    for _ in range(3):
+        controller.key("back")
+    for ch in "7.25":
+        controller.key(ch)
+    assert controller.view["taxSettings"]["canSaveRate"]
+    assert controller.view["taxSettings"]["rateHint"] == ""
+    controller.saveRate()
+    assert controller.view["taxSettings"]["rates"][0]["percent"] == "7.25%"
+
+
+def test_voucher_count_is_readonly_without_press_highlight(screen) -> None:
+    controller, view, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.go("pay")
+    controller.payOther("")
+    controller.voucherStep(1)
+    assert controller.view["pay"]["other"]["count"] == 2
+    QTest.qWait(40)
+
+    box = next(
+        item
+        for item in shown(view, "2")
+        if item.property("text") == "2" and item.width() == 120 and item.height() == 72
+    )
+    assert not any(child.metaObject().className() == "QQuickMouseArea" for child in box.childItems())
+    before = box.property("color").name()
+    center = box.mapToScene(box.boundingRect().center()).toPoint()
+    QTest.mousePress(view, Qt.MouseButton.LeftButton, pos=center)
+    QTest.qWait(20)
+    during = box.property("color").name()
+    QTest.mouseRelease(view, Qt.MouseButton.LeftButton, pos=center)
+    assert before == during

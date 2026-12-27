@@ -59,7 +59,7 @@ Item {
             Label { x: 240; y: 336; text: p.part ? "Part payment" : "Change" }
             Label { x: 240; y: 360; font.pixelSize: 36; font.bold: true; text: p.part ? p.received : p.change }
             Btn { y: 440; width: 224; height: 72; size: 20; text: "Other payment methods"; onTapped: app.payMode("others") }
-            Btn { x: 240; y: 440; width: 328; height: 72; primary: true; size: 24; text: p.nothingDue ? "Finish: nothing to pay" : "Accept cash"; enabled: p.canAccept; onTapped: app.acceptCash() }
+            Btn { x: 240; y: 440; width: 328; height: 72; primary: true; size: 24; text: p.nothingDue ? "Finish: nothing to pay" : "Accept cash"; enabled: p.canAccept; reason: p.hint ? "Check cash amount" : "Enter cash amount"; onTapped: app.acceptCash() }
         }
 
         Item {
@@ -103,6 +103,7 @@ Item {
                     size: 20
                     selected: p.stagedCard === text
                     enabled: p.canStageCard
+                    reason: "Nothing due"
                     text: p.cards[0]
                     onTapped: app.stageCard(text)
                 }
@@ -120,10 +121,11 @@ Item {
                     size: 20
                     selected: p.stagedCard === text
                     enabled: p.canStageCard
+                    reason: "Nothing due"
                     text: p.cards[1]
                     onTapped: app.stageCard(text)
                 }
-                Btn { width: 128; height: 108; size: 20; text: "Invoice"; enabled: p.canStageCard && !p.hasInvoice; onTapped: app.payInvoice() }
+                Btn { width: 128; height: 108; size: 20; text: "Invoice"; enabled: p.canStageCard && !p.hasInvoice; reason: p.hasInvoice ? "Already invoiced" : "Nothing due"; onTapped: app.payInvoice() }
             }
 
             Keypad { x: 272 }
@@ -258,6 +260,7 @@ Item {
             size: 24
             danger: true
             enabled: !!reversal.r.ready
+            reason: "Void cards first"
             text: "Confirm reversal"
             onTapped: app.confirmReverse()
         }

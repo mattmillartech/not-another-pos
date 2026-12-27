@@ -91,8 +91,8 @@ Item {
         Label { x: 620; y: 68; text: "Type the counted cash" }
         Label { x: 620; y: 96; font.pixelSize: 44; text: "$" + (v.entry || "0") }
         Keypad { x: 620; y: 156; keyHeight: 64 }
-        Btn { x: 620; y: 452; width: 328; height: 64; primary: !c.canFinish; text: "Save count"; enabled: !!c.canSave; onTapped: app.saveCount() }
-        Btn { x: 620; y: 528; width: 328; height: 64; primary: !!c.canFinish; text: "Finish day"; enabled: !!c.canFinish; onTapped: app.finishDay() }
+        Btn { x: 620; y: 452; width: 328; height: 64; primary: !c.canFinish; text: "Save count"; enabled: !!c.canSave; reason: "Type counted cash"; onTapped: app.saveCount() }
+        Btn { x: 620; y: 528; width: 328; height: 64; primary: !!c.canFinish; text: "Finish day"; enabled: !!c.canFinish; reason: c.stale ? "Count drawer again" : (c.finishReason || "").indexOf("unfinished") !== -1 ? "Finish checkout first" : "Save a count first"; onTapped: app.finishDay() }
         Column {
             x: 620
             y: 604

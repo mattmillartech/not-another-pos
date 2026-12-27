@@ -4,6 +4,8 @@ Rectangle {
     id: btn
     property alias text: label.text
     property string rightText: ""
+    property string reason: ""
+    readonly property bool showReason: !enabled && reason !== ""
     property bool primary: false
     property bool selected: false
     property bool danger: false
@@ -26,17 +28,37 @@ Rectangle {
         anchors.leftMargin: btn.rightText ? 12 : 4
         anchors.rightMargin: btn.rightText ? 8 : 4
         anchors.topMargin: 4
-        anchors.bottomMargin: 4
+        anchors.bottomMargin: btn.showReason ? reasonLabel.height + 6 : 4
         horizontalAlignment: btn.rightText ? Text.AlignLeft : Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
         wrapMode: btn.rightText ? Text.NoWrap : Text.WordWrap
-        maximumLineCount: btn.rightText ? 1 : 3
+        maximumLineCount: btn.rightText ? 1 : btn.showReason ? 2 : 3
         elide: Text.ElideRight
         font.pixelSize: btn.size
         fontSizeMode: btn.rightText ? Text.FixedSize : Text.Fit
         minimumPixelSize: 10
         font.bold: btn.primary
         color: !btn.enabled ? "#606060" : btn.primary || btn.selected ? "#ffffff" : btn.danger ? "#a3261b" : "#16202a"
+    }
+    Text {
+        id: reasonLabel
+        visible: btn.showReason
+        textFormat: Text.PlainText
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.margins: 4
+        height: Math.min(28, Math.round((btn.height - 10) * 0.42))
+        horizontalAlignment: Text.AlignHCenter
+        verticalAlignment: Text.AlignVCenter
+        wrapMode: Text.WordWrap
+        maximumLineCount: 2
+        elide: Text.ElideRight
+        font.pixelSize: 12
+        fontSizeMode: Text.Fit
+        minimumPixelSize: 9
+        color: "#5b6670"
+        text: btn.reason
     }
     Text {
         id: rightLabel

@@ -37,7 +37,7 @@ Item {
         Row {
             spacing: 8
             visible: t.enabled
-            Btn { width: 276; height: 56; text: "Add a rate"; enabled: t.rates.length < 5; onTapped: app.addRate() }
+            Btn { width: 276; height: 56; text: "Add a rate"; enabled: t.rates.length < 5; reason: "Limit of 5 rates"; onTapped: app.addRate() }
             Btn { width: 276; height: 56; selected: t.noDefault; text: "No default rate"; onTapped: app.defaultRate("") }
         }
         Item { width: 1; height: 8 }
@@ -127,7 +127,7 @@ Item {
             y: 508
             spacing: 8
             Btn { width: 160; height: 72; text: "Cancel"; onTapped: app.cancelCode() }
-            Btn { width: 160; height: 72; primary: true; text: v.newCode.code ? "Save" : "Next"; enabled: v.entry !== ""; onTapped: app.saveCode() }
+            Btn { width: 160; height: 72; primary: true; text: v.newCode.code ? "Save" : "Next"; enabled: v.entry !== ""; reason: v.newCode.code ? "Enter a value" : "Enter a code"; onTapped: app.saveCode() }
         }
     }
     Item {
@@ -141,9 +141,9 @@ Item {
             y: 436
             spacing: 8
             Btn { width: 160; height: 72; text: "Cancel"; onTapped: app.cancelRate() }
-            Btn { width: 160; height: 72; primary: true; text: "Save rate"; enabled: v.entry !== ""; onTapped: app.saveRate() }
+            Btn { width: 160; height: 72; primary: true; text: "Save rate"; enabled: !!t.canSaveRate; reason: t.rateHint ? "0% to 100% only" : "Enter a rate"; onTapped: app.saveRate() }
         }
-        Label { y: 520; width: 380; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
+        Label { y: 520; width: 380; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message || t.rateHint || "" }
     }
     Item {
         x: 620

@@ -159,7 +159,7 @@ Item {
             Row {
                 spacing: 8
                 Btn { width: 232; height: 48; size: 22; text: a.price; onTapped: app.editPrice() }
-                Btn { width: 240; height: 48; enabled: a.taxOn; text: a.taxOn ? a.taxChoice : "Tax is off"; onTapped: app.cycleTax() }
+                Btn { width: 240; height: 48; enabled: a.taxOn; reason: "Turn on in Settings"; text: a.taxOn ? a.taxChoice : "Tax is off"; onTapped: app.cycleTax() }
             }
             Row {
                 spacing: 8
@@ -260,11 +260,12 @@ Item {
             Btn {
                 y: 348; width: 328; height: 64; primary: true
                 text: a.editingTare ? "Save tare" : a.receiving ? "Receive stock" : "Save price"
-                enabled: v.entry !== ""
+                enabled: a.editingTare ? v.entry !== "" : a.receiving ? v.entry !== "" : !!a.canSavePrice
+                reason: a.editingTare ? "Enter a tare" : a.receiving ? "Enter a quantity" : (a.priceHint ? "Price must be over $0" : "Enter a price")
                 onTapped: a.editingTare ? app.saveTare() : a.receiving ? app.saveReceive() : app.savePrice()
             }
             Btn { x: 336; y: 348; width: 128; height: 64; text: "Cancel"; onTapped: app.pick(a.key) }
-            Label { y: 424; width: 464; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
+            Label { y: 424; width: 464; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message || (a.pricing ? (a.priceHint || "") : "") }
         }
 
         Item {
@@ -307,6 +308,7 @@ Item {
                 y: 432; width: 328; height: 60; primary: true
                 text: "Save count"
                 enabled: v.entry !== "" && !!a.correctionReason
+                reason: !a.correctionReason ? "Choose a reason" : "Enter a count"
                 onTapped: app.saveCorrection()
             }
             Btn { x: 336; y: 432; width: 128; height: 60; text: "Cancel"; onTapped: app.pick(a.key) }

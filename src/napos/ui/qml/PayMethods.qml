@@ -49,7 +49,7 @@ Item {
         Row {
             y: 44; spacing: 8
             Btn { width: 88; height: 72; size: 28; text: "\u2212"; enabled: !!screen.o.canLess; onTapped: app.voucherStep(-1) }
-            Label { width: 120; height: 72; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; font.pixelSize: 36; font.bold: true; text: screen.o.count || "" }
+            ValueBox { width: 120; height: 72; size: 28; bold: true; text: screen.o.count !== undefined ? String(screen.o.count) : "" }
             Btn { width: 88; height: 72; size: 28; text: "+"; enabled: !!screen.o.canMore; onTapped: app.voucherStep(1) }
         }
     }
@@ -77,7 +77,7 @@ Item {
         y: 440; spacing: 8
         visible: screen.p.mode === "voucher" || screen.p.mode === "amount"
         Btn { width: 156; height: 72; text: "Back"; onTapped: app.payMode("others") }
-        Btn { width: 436; height: 72; primary: true; size: 22; text: screen.o.action || ""; enabled: !!screen.o.ready; onTapped: app.acceptOther() }
+        Btn { width: 436; height: 72; primary: true; size: 22; text: screen.o.action || ""; enabled: !!screen.o.ready; reason: screen.o.problem ? "Check amount" : (screen.p.mode === "voucher" ? "Add a voucher" : "Enter an amount"); onTapped: app.acceptOther() }
     }
 
     // ----- an invoice -----

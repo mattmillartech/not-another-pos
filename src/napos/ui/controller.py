@@ -1708,6 +1708,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         shown = every[page * ADMIN_ROWS : (page + 1) * ADMIN_ROWS]
         pinned = self._pinned_products()
         pinned_at = next((i for i, q in enumerate(pinned) if q.key == p.key), None)
+        price_typed = self._typed_cents() if self._pricing else None
+        price_invalid = self._pricing and self._entry != "" and (price_typed is None or price_typed <= 0)
         return {
             "list": [
                 {
@@ -1752,6 +1754,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             "price": money(p.price),
             "pricing": self._pricing,
             "pictures": self._picture_view(),
+            "canSavePrice": self._pricing and price_typed is not None and price_typed > 0,
+            "priceHint": "Price must be more than $0.00." if price_invalid else "",
             "taxOn": self.tax.enabled,
             "taxChoice": "Tax: " + self._choice_name(p.tax),
             "counted": p.stock is not None,
@@ -1860,11 +1864,15 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         return name if choice else f"default ({name})"
 
     def _tax_view(self) -> dict[str, Any]:
+        rate_typed = self._typed_cents() if self._rate is not None else None
+        rate_invalid = self._rate is not None and self._entry != "" and (rate_typed is None or rate_typed > 10000)
         return {
             "enabled": self.tax.enabled,
             "included": self.tax.included,
             "noDefault": not self.tax.default,
             "editing": next((r.name for r in self.tax.rates if r.key == self._rate), ""),
+            "canSaveRate": self._rate is not None and rate_typed is not None and 0 <= rate_typed <= 10000,
+            "rateHint": "Type a percentage from 0 to 100, such as 7.25." if rate_invalid else "",
             "rates": [
                 {"key": r.key, "name": r.name, "percent": _percent(r.points), "isDefault": r.key == self.tax.default}
                 for r in self.tax.rates
@@ -3771,7 +3779,10 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     @Slot()
     def savePrice(self) -> None:
         typed = self._typed_cents()
-        if not self._elevated or not self._pricing or not typed:
+        if not self._elevated or not self._pricing:
+            return
+        if typed is None or typed <= 0:
+            self._emit("Price must be more than $0.00.")
             return
         if self._new_name:
             category = self._admin_category or (

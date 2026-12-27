@@ -65,9 +65,9 @@ Item {
             }
             Row {
                 spacing: 8
-                Btn { width: 128; height: 64; text: "Clear"; enabled: v.count > 0 && !v.frozen; onTapped: app.clear() }
-                Btn { width: 128; height: 64; text: "Hold"; enabled: v.canHold; onTapped: app.holdCart() }
-                Btn { width: 128; height: 64; text: "Discount"; selected: v.discountText !== ""; enabled: v.screen === "sell" && v.count > 0 && !v.frozen && !v.entering; onTapped: app.openDiscount() }
+                Btn { width: 128; height: 64; text: "Clear"; enabled: v.count > 0 && !v.frozen; reason: v.frozen ? "Payment taken" : "Basket is empty"; onTapped: app.clear() }
+                Btn { width: 128; height: 64; text: "Hold"; enabled: v.canHold; reason: v.entering ? "Finish entry first" : v.frozen ? "Payment taken" : "Basket is empty"; onTapped: app.holdCart() }
+                Btn { width: 128; height: 64; text: "Discount"; selected: v.discountText !== ""; enabled: v.screen === "sell" && v.count > 0 && !v.frozen && !v.entering; reason: v.entering ? "Finish entry first" : v.frozen ? "Payment taken" : v.count === 0 ? "Basket is empty" : "Return to Sell"; onTapped: app.openDiscount() }
             }
             Btn {
                 width: 400
@@ -76,6 +76,7 @@ Item {
                 size: 24
                 text: v.screen === "pay" ? "Back to the sale" : "Pay " + v.total
                 enabled: v.count > 0 && !v.entering
+                reason: v.entering ? "Finish entry first" : "Basket is empty"
                 onTapped: app.go(v.screen === "pay" ? "sell" : "pay")
             }
         }
