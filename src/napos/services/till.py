@@ -29,7 +29,7 @@ from ..data.store import (
 )
 from ..devices.base import DeviceError, Patience
 from ..devices.drawer import DrawerDevice, PrinterDrawer, drawer_connected, drawer_simulated, open_cash_drawer
-from ..domain.access import MAX_WAIT, Person, usable, wait_after
+from ..domain.access import MAX_WAIT, NAME_LENGTH, Person, tidy_name, usable, wait_after
 from ..domain.devices import DeviceSettings
 from ..domain.discount import Discount
 from ..domain.methods import MAX_ACTIVE, OtherMethod
@@ -531,7 +531,84 @@ class Till:
         return [person for person in self.people.values() if person.admin]
 
     def clerks(self) -> list[str]:
-        return [person.name for person in self.people.values() if not person.admin]
+        return [person.name for person in self.people.values() if not person.admin and person.active]
+
+    def staff(self) -> list[Person]:
+        return [person for person in self.people.values() if not person.admin]
+
+    def clerk_block_reason(self, name: str, action: str, *, signed_in: str = "", pending_owner: str = "") -> str:
+        """Plain-text reason a clerk cannot be renamed or deactivated right now, or empty if allowed."""
+        if signed_in and signed_in == name:
+            return f"{name} is signed in on the till. Switch clerks or return to the Start screen before {action}."
+        if (self.pending and self.pending.clerk == name) or (pending_owner and pending_owner == name):
+            return f"{name} has an unfinished checkout. Settle it on the Start screen before {action}."
+        return ""
+
+    def add_clerk(self, name: str) -> Person:
+        """Add a new active non-admin cashier with a unique trimmed name."""
+        cleaned = tidy_name(name)
+        if not cleaned:
+            raise ValueError("Type a name for this cashier.")
+        if len(cleaned) > NAME_LENGTH:
+            raise ValueError(f"Use {NAME_LENGTH} characters or fewer.")
+        for existing in self.people:
+            if existing.casefold() == cleaned.casefold():
+                raise ValueError(f"There is already someone named {existing}.")
+        person = Person(cleaned, admin=False, active=True)
+        with writing():
+            self.store.put_people([person])
+        self.people[person.name] = person
+        return person
+
+    def rename_clerk(self, old_name: str, new_name: str, *, signed_in: str = "", pending_owner: str = "") -> Person:
+        """Rename an existing non-admin cashier without altering past ledger records."""
+        person = self.people.get(old_name)
+        if person is None:
+            raise ValueError("That cashier is not on this till.")
+        if person.admin:
+            raise ValueError("Admin cannot be renamed.")
+        if reason := self.clerk_block_reason(old_name, "renaming", signed_in=signed_in, pending_owner=pending_owner):
+            raise ValueError(reason)
+        cleaned = tidy_name(new_name)
+        if not cleaned:
+            raise ValueError("Type a name for this cashier.")
+        if len(cleaned) > NAME_LENGTH:
+            raise ValueError(f"Use {NAME_LENGTH} characters or fewer.")
+        if cleaned == old_name:
+            return person
+        for existing in self.people:
+            if existing != old_name and existing.casefold() == cleaned.casefold():
+                raise ValueError(f"There is already someone named {existing}.")
+        with writing():
+            self.store.rename_person(old_name, cleaned)
+        updated = replace(person, name=cleaned)
+        self.people = {
+            (cleaned if key == old_name else key): (updated if key == old_name else value)
+            for key, value in self.people.items()
+        }
+        return updated
+
+    def set_clerk_active(self, name: str, active: bool, *, signed_in: str = "", pending_owner: str = "") -> Person:
+        """Soft-deactivate or reactivate a non-admin cashier."""
+        person = self.people.get(name)
+        if person is None:
+            raise ValueError("That cashier is not on this till.")
+        if person.admin:
+            raise ValueError("Admin cannot be deactivated.")
+        if person.active == active:
+            return person
+        if not active:
+            if reason := self.clerk_block_reason(
+                name, "deactivating", signed_in=signed_in, pending_owner=pending_owner
+            ):
+                raise ValueError(reason)
+            if len(self.clerks()) <= 1:
+                raise ValueError("At least one active cashier is required.")
+        updated = replace(person, active=active)
+        with writing():
+            self.store.put_people([updated])
+        self.people[name] = updated
+        return updated
 
     def try_passcode(self, people: list[Person], code: str, now: float) -> tuple[Attempt, str]:
         """Check a passcode and save the count of wrong tries, which must survive a restart.

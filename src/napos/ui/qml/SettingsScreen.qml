@@ -3,10 +3,11 @@ import QtQuick
 Item {
     property var v: app.view
     property var t: v.taxSettings
-    Header { title: "ADMIN  \u00b7  Settings"; admin: true; bannerRight: 536 }
-    Btn { x: 544; y: 4; width: 88; height: 48; text: "Admin"; onTapped: app.go("admin") }
-    Btn { x: 640; y: 4; width: 200; height: 48; size: 16; text: "Other payment methods"; onTapped: app.go("methods") }
-    Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: app.go("sell") }
+    Header { title: "ADMIN  \u00b7  Settings"; admin: true; bannerRight: 484 }
+    Btn { x: 492; y: 4; width: 80; height: 48; text: "Admin"; onTapped: app.go("admin") }
+    Btn { x: 580; y: 4; width: 80; height: 48; text: "Staff"; onTapped: app.go("staff") }
+    Btn { x: 668; y: 4; width: 192; height: 48; size: 16; text: "Other payment methods"; onTapped: app.go("methods") }
+    Btn { x: 868; y: 4; width: 148; height: 48; text: "Back to sales"; onTapped: app.go("sell") }
     Column {
         x: 16
         y: 68
@@ -56,12 +57,11 @@ Item {
         visible: !(t.enabled && t.editing !== "") && !v.newCode.title
         Label { text: "Passcodes" }
         Repeater {
-            model: v.people
+            model: (v.people || []).filter(function(p) { return p.admin })
             Row {
                 spacing: 8
                 Label { width: 100; height: 56; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; text: modelData.name }
                 Btn { width: 140; text: modelData.set ? "Change" : "Set"; onTapped: app.choosePasscode(modelData.name) }
-                Btn { width: 140; text: "Remove"; visible: !modelData.admin; enabled: modelData.set; onTapped: app.removePasscode(modelData.name) }
             }
         }
         Item { width: 1; height: 8 }

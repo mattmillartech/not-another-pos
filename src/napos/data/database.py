@@ -549,6 +549,10 @@ MIGRATIONS = (
     """
     UPDATE pending_payment SET customer = 'No name' WHERE method = 'Invoice' AND customer = '';
     """,
+    # 19: soft deactivation of cashiers; existing people stay active
+    """
+    ALTER TABLE person ADD COLUMN active INTEGER NOT NULL DEFAULT 1;
+    """,
 )
 
 

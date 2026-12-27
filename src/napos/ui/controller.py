@@ -49,8 +49,10 @@ from .methods import SettingUpMethods
 from .paying import Paying
 from .paying_out import PayingOut, demo_payees
 from .reporting import Reporting
+from .staff import ManagingStaff
 
 PAGE = 16  # product tiles on one page
+CLERK_PAGE = 6  # active clerks on one page of the start screen
 ROWS = 4  # cart rows on one page
 REVERSAL_ROWS = 5  # payments on one page of the reversal panel
 RECORDED_ROWS = 4  # payments shown one by one in the payment summary
@@ -65,6 +67,7 @@ ADMIN_SCREENS = (
     "settings",
     "devices",
     "methods",
+    "staff",
     "refund",
     "invoices",
     "close",
@@ -168,7 +171,7 @@ def demo_till(drawer: DrawerDevice | None = None) -> Till:
     return till
 
 
-class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObject):
+class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, ManagingStaff, QObject):
     changed = Signal()
     weighingChanged = Signal()  # apart from `changed`, so a moving scale does not redraw the cart
 
@@ -224,6 +227,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._rate: str | None = None  # tax rate whose percentage is being typed
         self._rate_added = False  # it was added just now, so Cancel takes it away again
         self._clerk = ""
+        self._clerk_page = 0
         self._owner = ""  # the clerk whose basket is on screen, also after a switch of clerks
         self._category = FAVOURITES
         self._tab_page = 0  # which category buttons are shown
@@ -264,6 +268,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._start_paying_out(demo.CASH_STEP)
         self._start_invoicing(demo.CASH_STEP)
         self._new_methods()
+        self._new_staff()
         self._new_reports()
         self._bg = _BgBridge(self)
         self._bg.done.connect(self._on_bg_done)
@@ -579,7 +584,15 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
                 self._emit(unsaved)
                 return
         else:
-            people = self.till.admins() if lock.kind == "admin" else [self.till.people[lock.name]]
+            if lock.kind == "admin":
+                people = self.till.admins()
+            else:
+                person = self.till.people.get(lock.name)
+                if person is None or not person.active:
+                    self._lock = None
+                    self._emit("That cashier is deactivated.")
+                    return
+                people = [person]
             result, unsaved = self.till.try_passcode(people, code, self.now())
         if result.person:
             self._lock = None
@@ -877,6 +890,9 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         sale = self.sale
         shown, pages = self._shown(), self._pages()
         page = min(self._page, pages - 1)  # products can be hidden or moved away
+        clerks = self.till.clerks()
+        clerk_pages = max((len(clerks) - 1) // CLERK_PAGE + 1, 1)
+        clerk_page = min(self._clerk_page, clerk_pages - 1)
         count = len(sale.lines)
         end = max(count - self._cart_back, min(ROWS, count))
         first = max(end - ROWS, 0)
@@ -888,7 +904,10 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             "banner": "TRIAL: saved on this computer" if self.till.saves else "DEMO: nothing is saved",
             "clerk": self._seller,
             "unfinished": self._unfinished_view(),
-            "clerks": self.till.clerks(),
+            "clerks": clerks,
+            "clerkRows": clerks[clerk_page * CLERK_PAGE : (clerk_page + 1) * CLERK_PAGE],
+            "clerkPage": clerk_page,
+            "clerkPages": clerk_pages,
             "lock": self._lock_view(),
             "naming": self._naming_view(),
             "drawer": self._drawer_view(),
@@ -951,6 +970,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             "reports": self._reports_view() if self._screen == "reports" else {},
             "invoices": self._invoices_view() if self._screen == "invoices" else {},
             "methods": self._methods_view() if self._screen == "methods" else {},
+            "staff": self._staff_view() if self._screen == "staff" else {},
             "hasHardware": self.hardware is not None,
             "devices": devices_view(self.till.devices, self.till.weigh.unit) if self._screen == "devices" else {},
         }
@@ -1517,12 +1537,20 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
 
     # ----- what the screens do -----
 
+    @Slot(int)
+    def clerkTurn(self, by: int) -> None:
+        if self._screen != "start":
+            return
+        pages = max((len(self.till.clerks()) - 1) // CLERK_PAGE + 1, 1)
+        self._clerk_page = max(0, min(self._clerk_page + by, pages - 1))
+        self._emit()
+
     @Slot(str)
     def start(self, clerk: str) -> None:
         if self.till.needs_setup:
             return
         person = self.till.people.get(clerk)
-        if person is None or person.admin:
+        if person is None or person.admin or not person.active:
             return
         pending = self.till.pending
         if pending and clerk != pending.clerk:
@@ -1616,7 +1644,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             screen = "start"  # admin was opened before anyone signed in
         marks = self._take_marks() if screen == "pay" and self._screen != "pay" else []
         if screen == "start":
-            self._clerk, self._settling = "", ""
+            self._clerk, self._settling, self._clerk_page = "", "", 0
         self._reset_weighing()
         self._custom, self._custom_label, self._custom_tax = False, "", ""
         self._ask, self._rate = None, None
@@ -1650,6 +1678,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             self._new_invoices()
         if screen == "methods" and self._screen != "methods":
             self._new_methods()
+        if screen == "staff" and self._screen != "staff":
+            self._new_staff()
         if screen == "import" and self._screen != "import" and not self._importer.busy:
             self._importer.reset()
         self._admin_notice = ""

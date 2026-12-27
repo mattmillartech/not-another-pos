@@ -458,7 +458,7 @@ def test_the_unfinished_checkout_by_touch(shop: Shop) -> None:
         QTest.qWait(30)
 
     assert "Unfinished checkout by Alex" in check(view)
-    tap(512, 374)  # the second clerk, who is off
+    tap(712, 268)  # the second clerk, who is off
     assert controller.view["screen"] == "start" and not controller.view["lock"]
     tap(792, 108)  # Admin settles it
     shop.enter("1234")
