@@ -570,6 +570,10 @@ MIGRATIONS = (
     ALTER TABLE product ADD COLUMN favourite INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE product ADD COLUMN favourite_order INTEGER NOT NULL DEFAULT 0;
     """,
+    # 23: soft deactivation of cashiers; existing people stay active
+    """
+    ALTER TABLE person ADD COLUMN active INTEGER NOT NULL DEFAULT 1;
+    """,
 )
 
 

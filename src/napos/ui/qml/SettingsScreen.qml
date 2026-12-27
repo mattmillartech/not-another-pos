@@ -7,7 +7,10 @@ Item {
         title: "ADMIN  \u00b7  Settings"
         admin: true
         adminNav: true
-        actions: Btn { width: 200; height: 48; size: 16; text: "Other payment methods"; onTapped: app.go("methods") }
+        actions: [
+            Btn { width: 80; height: 48; text: "Staff"; onTapped: app.go("staff") },
+            Btn { width: 200; height: 48; size: 16; text: "Other payment methods"; onTapped: app.go("methods") }
+        ]
     }
     Column {
         x: 16
@@ -63,12 +66,11 @@ Item {
         visible: !(t.enabled && t.editing !== "") && !v.newCode.title && !v.editingStaffLimit
         Label { text: "Passcodes" }
         Repeater {
-            model: v.people
+            model: (v.people || []).filter(function(p) { return p.admin })
             Row {
                 spacing: 8
                 Label { width: 100; height: 56; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; text: modelData.name }
                 Btn { width: 140; text: modelData.set ? "Change" : "Set"; onTapped: app.choosePasscode(modelData.name) }
-                Btn { width: 140; text: "Remove"; visible: !modelData.admin; enabled: modelData.set; onTapped: app.removePasscode(modelData.name) }
             }
         }
         Item { width: 1; height: 8 }

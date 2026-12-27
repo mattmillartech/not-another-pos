@@ -290,8 +290,13 @@ class Store:
             self.db.execute("DELETE FROM discount_code WHERE code = ?", (code,))
 
     def people(self) -> list[Person]:
-        rows = self.db.execute("SELECT name, admin, passcode, failures, locked_until FROM person ORDER BY rowid")
-        return [Person(name, bool(admin), passcode, failures, until) for name, admin, passcode, failures, until in rows]
+        rows = self.db.execute(
+            "SELECT name, admin, passcode, failures, locked_until, active FROM person ORDER BY rowid"
+        )
+        return [
+            Person(name, bool(admin), passcode, failures, until, bool(active))
+            for name, admin, passcode, failures, until, active in rows
+        ]
 
     def put_people(self, people: Iterable[Person]) -> None:
         with transaction(self.db):
@@ -300,10 +305,19 @@ class Store:
 
     def _put_person(self, person: Person) -> None:
         self.db.execute(
-            "INSERT INTO person VALUES (?, ?, ?, ?, ?) ON CONFLICT(name) DO UPDATE SET admin = excluded.admin,"
-            " passcode = excluded.passcode, failures = excluded.failures, locked_until = excluded.locked_until",
-            (person.name, person.admin, person.passcode, person.failures, person.locked_until),
+            "INSERT INTO person (name, admin, passcode, failures, locked_until, active)"
+            " VALUES (?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT(name) DO UPDATE SET admin = excluded.admin,"
+            " passcode = excluded.passcode, failures = excluded.failures,"
+            " locked_until = excluded.locked_until, active = excluded.active",
+            (person.name, person.admin, person.passcode, person.failures, person.locked_until, person.active),
         )
+
+    def rename_person(self, old_name: str, new_name: str) -> None:
+        with transaction(self.db):
+            changed = self.db.execute("UPDATE person SET name = ? WHERE name = ?", (new_name, old_name)).rowcount
+            if changed != 1:
+                raise ValueError(f"there is no person called {old_name!r}")
 
     def initialised(self) -> bool:
         return self.db.execute("SELECT 1 FROM setting WHERE name = 'setup.done'").fetchone() is not None

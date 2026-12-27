@@ -183,7 +183,9 @@ def pay_every_way(shop: Shop) -> list[str]:
     return [*names, "Cash", "Debit", "Credit", "Invoice"]
 
 
-@pytest.mark.parametrize("screen", ["payouts", "reports", "invoices", "methods", "settings", "close", "refund"])
+@pytest.mark.parametrize(
+    "screen", ["payouts", "reports", "invoices", "methods", "staff", "settings", "close", "refund"]
+)
 def test_each_admin_section_leads_back_to_admin_without_locking(shop: Shop, screen: str) -> None:
     shop.admin(screen)
     assert shop.app.view["screen"] == screen

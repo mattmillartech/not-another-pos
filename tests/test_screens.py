@@ -63,7 +63,7 @@ def screen(app):
 
 def test_a_cash_sale_by_touch(screen) -> None:
     controller, _, tap = screen
-    tap(512, 270)  # first clerk
+    tap(312, 268)  # first clerk
     assert controller.view["screen"] == "sell"
     tap(80, 250)  # first product tile
     tap(80, 250)
