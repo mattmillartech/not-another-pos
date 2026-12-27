@@ -551,6 +551,35 @@ MIGRATIONS = (
     """,
     # 19: optional small catalogue pictures, included automatically in database backups
     "ALTER TABLE product ADD COLUMN picture BLOB NOT NULL DEFAULT X'';",
+    # 20: speed up standing invoice payment lookups by invoice_id and reverses.
+    """
+    CREATE INDEX invoice_payment_by_invoice_reverses ON invoice_payment(invoice_id, reverses);
+    DROP INDEX invoice_payment_by_invoice;
+    """,
+    # 21: epoch-second expression indexes for offset-agnostic report and payout periods, and a stock receipt index
+    # for finding unpaid deliveries in newest-first order without scanning all movements.
+    """
+    CREATE INDEX sale_by_epoch ON sale(CAST(strftime('%s', at) AS INTEGER));
+    CREATE INDEX refund_by_epoch ON refund(CAST(strftime('%s', at) AS INTEGER));
+    CREATE INDEX payout_by_epoch ON payout(CAST(strftime('%s', at) AS INTEGER));
+    CREATE INDEX invoice_payment_by_epoch ON invoice_payment(CAST(strftime('%s', at) AS INTEGER));
+    CREATE INDEX payment_reversal_by_epoch ON payment_reversal(CAST(strftime('%s', at) AS INTEGER));
+    CREATE INDEX stock_by_kind_id ON stock_movement(kind, id);
+    """,
+    # 22: pinned favourites and their tile order on the Favourites tab.
+    """
+    ALTER TABLE product ADD COLUMN favourite INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE product ADD COLUMN favourite_order INTEGER NOT NULL DEFAULT 0;
+    """,
+    # 23: soft deactivation of cashiers; existing people stay active
+    """
+    ALTER TABLE person ADD COLUMN active INTEGER NOT NULL DEFAULT 1;
+    """,
+    # 24: optional parent group name and size label on each product row so multi-size items share one sell tile.
+    """
+    ALTER TABLE product ADD COLUMN group_name TEXT NOT NULL DEFAULT '';
+    ALTER TABLE product ADD COLUMN size_label TEXT NOT NULL DEFAULT '';
+    """,
 )
 
 
@@ -642,15 +671,21 @@ def _clear_partials(folder: Path, name: str) -> None:
         logging.getLogger(__name__).warning("a half copy could not be removed: %s", error)
 
 
-def backup(connection: Connection, destination: Path, key: bytes, replace: bool = False) -> None:
+def backup(connection: Connection | Path, destination: Path, key: bytes, replace: bool = False) -> None:
     """Write a consistent, encrypted copy and check that it reads back.
 
     The copy is made on a connection of its own, so a failure cannot leave the
-    till's connection with a half-written database attached to it.
+    till's connection with a half-written database attached to it. A path can
+    be used for a closed till without creating or migrating the source.
     """
     if destination.exists() and not replace:
         raise FileExistsError(destination)
-    source = next(row[2] for row in connection.execute("PRAGMA database_list").fetchall() if row[1] == "main")
+    if isinstance(connection, Path):
+        if connection.exists() and connection.stat().st_size == 0:
+            raise FileNotFoundError(f"{connection} is empty. Restore the database from a backup.")
+        source = str(connection)
+    else:
+        source = next(row[2] for row in connection.execute("PRAGMA database_list").fetchall() if row[1] == "main")
     # Written beside the destination and renamed, so a half copy never takes its name.
     _clear_partials(destination.parent, re.escape(destination.name))
     partial = destination.with_name(f"{destination.name}.partial-{secrets.token_hex(4)}")

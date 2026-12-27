@@ -1,11 +1,13 @@
 import QtQuick
 
 Item {
-    property var v: app.view
+    id: componentRoot
+    required property var app
+    property var v: componentRoot.app.view
     property var imp: v.importing
 
-    Header { title: "ADMIN  \u00b7  Import CSV"; admin: true }
-    Btn { x: 824; y: 4; width: 192; height: 48; text: "Back to products"; enabled: !imp.busy; onTapped: app.go("admin") }
+    Header { app: componentRoot.app; title: "ADMIN  \u00b7  Import CSV"; admin: true }
+    Btn { x: 824; y: 4; width: 192; height: 48; text: "Back to products"; enabled: !imp.busy; onTapped: componentRoot.app.go("admin") }
 
     // Step indicator bar
     Row {
@@ -51,10 +53,10 @@ Item {
             x: 8
             f: imp
             empty: "No CSV files or folders here. Tap Export starter template to create a sample file, or choose another folder."
-            onUp: app.importUp()
-            onPicked: function(path) { app.importSelectFile(path) }
-            onRoot: function(path) { app.importBrowse(path) }
-            onTurned: function(delta) { app.importTurn(delta) }
+            onUp: componentRoot.app.importUp()
+            onPicked: function(path) { componentRoot.app.importSelectFile(path) }
+            onRoot: function(path) { componentRoot.app.importBrowse(path) }
+            onTurned: function(delta) { componentRoot.app.importTurn(delta) }
         }
 
         Item {
@@ -65,14 +67,14 @@ Item {
                 selected: imp.mode === "upsert"
                 enabled: !imp.busy
                 text: "Update and add (upsert by key)"
-                onTapped: app.importSetMode("upsert")
+                onTapped: componentRoot.app.importSetMode("upsert")
             }
             Btn {
                 y: 104; width: 400; height: 64
                 selected: imp.mode === "add_only"
                 enabled: !imp.busy
                 text: "Add new only (reject existing keys)"
-                onTapped: app.importSetMode("add_only")
+                onTapped: componentRoot.app.importSetMode("add_only")
             }
 
             Label { y: 188; font.bold: true; text: "Templates & export" }
@@ -80,13 +82,13 @@ Item {
                 y: 220; width: 400; height: 64
                 enabled: !imp.busy
                 text: "Export starter template (.csv)"
-                onTapped: app.exportTemplate()
+                onTapped: componentRoot.app.exportTemplate()
             }
             Btn {
                 y: 292; width: 400; height: 64
                 enabled: !imp.busy
                 text: "Export current catalogue (.csv)"
-                onTapped: app.exportCatalog()
+                onTapped: componentRoot.app.exportCatalog()
             }
 
             Label {
@@ -102,7 +104,7 @@ Item {
                 y: 576; width: 400; height: 64
                 enabled: !imp.busy
                 text: "Back to products"
-                onTapped: app.go("admin")
+                onTapped: componentRoot.app.go("admin")
             }
         }
     }
@@ -121,15 +123,15 @@ Item {
                 font.bold: true
                 text: (imp.fileName || "") + " (" + (imp.rowCount || 0) + " rows) \u00b7 " + (imp.presetLabel || "")
             }
-            Btn { width: 112; height: 56; size: 16; selected: imp.preset === "native"; text: "Native"; enabled: !imp.busy; onTapped: app.importSetPreset("native") }
-            Btn { width: 112; height: 56; size: 16; selected: imp.preset === "square"; text: "Square"; enabled: !imp.busy; onTapped: app.importSetPreset("square") }
-            Btn { width: 112; height: 56; size: 16; selected: imp.preset === "shopify"; text: "Shopify"; enabled: !imp.busy; onTapped: app.importSetPreset("shopify") }
+            Btn { width: 112; height: 56; size: 16; selected: imp.preset === "native"; text: "Native"; enabled: !imp.busy; onTapped: componentRoot.app.importSetPreset("native") }
+            Btn { width: 112; height: 56; size: 16; selected: imp.preset === "square"; text: "Square"; enabled: !imp.busy; onTapped: componentRoot.app.importSetPreset("square") }
+            Btn { width: 112; height: 56; size: 16; selected: imp.preset === "shopify"; text: "Shopify"; enabled: !imp.busy; onTapped: componentRoot.app.importSetPreset("shopify") }
             Btn {
                 width: 260; height: 56; size: 16
                 selected: imp.mode === "add_only"
                 enabled: !imp.busy
                 text: imp.mode === "upsert" ? "Mode: Update & add" : "Mode: Add new only"
-                onTapped: app.importSetMode(imp.mode === "upsert" ? "add_only" : "upsert")
+                onTapped: componentRoot.app.importSetMode(imp.mode === "upsert" ? "add_only" : "upsert")
             }
         }
 
@@ -149,14 +151,14 @@ Item {
                         font.bold: true
                         text: modelData.label
                     }
-                    Btn { x: 260; width: 64; height: 64; size: 24; enabled: !imp.busy; text: "<"; onTapped: app.importCycleColumnBack(modelData.field) }
-                    Btn { x: 596; width: 64; height: 64; size: 24; enabled: !imp.busy; text: ">"; onTapped: app.importCycleColumn(modelData.field) }
+                    Btn { x: 260; width: 64; height: 64; size: 24; enabled: !imp.busy; text: "<"; onTapped: componentRoot.app.importCycleColumnBack(modelData.field) }
+                    Btn { x: 596; width: 64; height: 64; size: 24; enabled: !imp.busy; text: ">"; onTapped: componentRoot.app.importCycleColumn(modelData.field) }
                     Btn {
                         x: 332; width: 256; height: 64
                         selected: modelData.column !== "(unmapped)"
                         enabled: !imp.busy
                         text: modelData.column
-                        onTapped: app.importCycleColumn(modelData.field)
+                        onTapped: componentRoot.app.importCycleColumn(modelData.field)
                     }
                     Label {
                         x: 672; width: 336; height: 64
@@ -177,16 +179,16 @@ Item {
 
         Row {
             x: 8; y: 576; spacing: 8
-            Btn { width: 140; height: 64; text: "Back"; enabled: !imp.busy; onTapped: app.importBack() }
-            Btn { width: 140; height: 64; text: "Previous"; enabled: (imp.mapPage || 0) > 0 && !imp.busy; onTapped: app.importTurn(-1) }
+            Btn { width: 140; height: 64; text: "Back"; enabled: !imp.busy; onTapped: componentRoot.app.importBack() }
+            Btn { width: 140; height: 64; text: "Previous"; enabled: (imp.mapPage || 0) > 0 && !imp.busy; onTapped: componentRoot.app.importTurn(-1) }
             Label {
                 width: 160; height: 64
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
                 text: "Page " + ((imp.mapPage || 0) + 1) + " of " + (imp.mapPages || 1)
             }
-            Btn { width: 140; height: 64; text: "Next"; enabled: (imp.mapPage || 0) + 1 < (imp.mapPages || 1) && !imp.busy; onTapped: app.importTurn(1) }
-            Btn { width: 396; height: 64; primary: true; text: "Preview import"; enabled: !imp.busy; onTapped: app.importRunPreview() }
+            Btn { width: 140; height: 64; text: "Next"; enabled: (imp.mapPage || 0) + 1 < (imp.mapPages || 1) && !imp.busy; onTapped: componentRoot.app.importTurn(1) }
+            Btn { width: 396; height: 64; primary: true; text: "Preview import"; enabled: !imp.busy; onTapped: componentRoot.app.importRunPreview() }
         }
     }
 
@@ -203,15 +205,15 @@ Item {
                 font.bold: true
                 text: "New: " + (imp.newCount || 0) + "   Update: " + (imp.updateCount || 0) + "   Same: " + (imp.unchangedCount || 0) + "   Errors: " + (imp.errorCount || 0)
             }
-            Btn { width: 120; height: 56; size: 16; selected: imp.filterMode === "all"; text: "All"; enabled: !imp.busy; onTapped: app.importSetFilter("all") }
-            Btn { width: 160; height: 56; size: 16; selected: imp.filterMode === "changes"; text: "Changes"; enabled: !imp.busy; onTapped: app.importSetFilter("changes") }
+            Btn { width: 120; height: 56; size: 16; selected: imp.filterMode === "all"; text: "All"; enabled: !imp.busy; onTapped: componentRoot.app.importSetFilter("all") }
+            Btn { width: 160; height: 56; size: 16; selected: imp.filterMode === "changes"; text: "Changes"; enabled: !imp.busy; onTapped: componentRoot.app.importSetFilter("changes") }
             Btn {
                 width: 184; height: 56; size: 16
                 selected: imp.filterMode === "errors"
                 danger: (imp.errorCount || 0) > 0
                 text: "Errors (" + (imp.errorCount || 0) + ")"
                 enabled: !imp.busy
-                onTapped: app.importSetFilter("errors")
+                onTapped: componentRoot.app.importSetFilter("errors")
             }
         }
 
@@ -278,28 +280,28 @@ Item {
 
         Row {
             x: 8; y: 576; spacing: 8
-            Btn { width: 120; height: 64; text: "Back"; enabled: !imp.busy; onTapped: app.importBack() }
-            Btn { width: 120; height: 64; text: "Previous"; enabled: (imp.previewPage || 0) > 0 && !imp.busy; onTapped: app.importTurn(-1) }
+            Btn { width: 120; height: 64; text: "Back"; enabled: !imp.busy; onTapped: componentRoot.app.importBack() }
+            Btn { width: 120; height: 64; text: "Previous"; enabled: (imp.previewPage || 0) > 0 && !imp.busy; onTapped: componentRoot.app.importTurn(-1) }
             Label {
                 width: 116; height: 64
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
                 text: ((imp.previewPage || 0) + 1) + " / " + (imp.previewPages || 1)
             }
-            Btn { width: 120; height: 64; text: "Next"; enabled: (imp.previewPage || 0) + 1 < (imp.previewPages || 1) && !imp.busy; onTapped: app.importTurn(1) }
+            Btn { width: 120; height: 64; text: "Next"; enabled: (imp.previewPage || 0) + 1 < (imp.previewPages || 1) && !imp.busy; onTapped: componentRoot.app.importTurn(1) }
             Btn {
                 width: 196; height: 64
                 danger: (imp.errorCount || 0) > 0
                 enabled: (imp.errorCount || 0) > 0 && !imp.busy
                 text: "Export errors"
-                onTapped: app.importExportErrors()
+                onTapped: componentRoot.app.importExportErrors()
             }
             Btn {
                 width: 296; height: 64
                 primary: true
                 enabled: imp.canCommit
                 text: "Commit import"
-                onTapped: app.importCommit()
+                onTapped: componentRoot.app.importCommit()
             }
         }
     }
@@ -333,8 +335,8 @@ Item {
 
         Row {
             x: 162; y: 448; spacing: 16
-            Btn { width: 342; height: 64; text: "Import another file"; onTapped: app.importBack() }
-            Btn { width: 342; height: 64; primary: true; text: "Back to products"; onTapped: app.go("admin") }
+            Btn { width: 342; height: 64; text: "Import another file"; onTapped: componentRoot.app.importBack() }
+            Btn { width: 342; height: 64; primary: true; text: "Back to products"; onTapped: componentRoot.app.go("admin") }
         }
     }
 

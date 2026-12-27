@@ -7,7 +7,7 @@ Nothing here imports Qt.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from time import time
 from typing import Protocol
 
@@ -88,9 +88,10 @@ class Scale(Protocol):
 class ScaleSimulator:
     """In-memory serial scale simulator for tests and training."""
 
-    def __init__(self, connected: bool = True, clock: Callable[[], float] = time) -> None:
+    def __init__(self, connected: bool = True, clock: Callable[[], float] = time, live: bool = False) -> None:
         self._connected = connected
         self._clock = clock
+        self._live = live
         self._reading: ScaleReading | None = None
 
     @property
@@ -115,4 +116,6 @@ class ScaleSimulator:
         self._reading = None
 
     def read(self) -> ScaleReading | None:
-        return self._reading if self._connected else None
+        if not self._connected or self._reading is None:
+            return None
+        return replace(self._reading, at=self._clock()) if self._live else self._reading

@@ -31,9 +31,7 @@ def sync_folder(folder: Path) -> None:
         os.close(handle)
 
 
-def create_key(path: Path) -> bytes:
-    """Make a new key file. Fails if one is already there."""
-    key = secrets.token_bytes(LENGTH)
+def _write_key(path: Path, key: bytes) -> bytes:
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)  # Windows must not translate bytes
     handle = os.open(path, flags, 0o600)
     try:
@@ -47,6 +45,16 @@ def create_key(path: Path) -> bytes:
         raise
     sync_folder(path.parent)
     return key
+
+
+def create_key(path: Path) -> bytes:
+    """Make a new key file. Fails if one is already there."""
+    return _write_key(path, secrets.token_bytes(LENGTH))
+
+
+def restore_key(path: Path, text: str) -> bytes:
+    """Recreate a missing key file from recovery text. Fails if one is already there."""
+    return _write_key(path, key_from_recovery(text))
 
 
 def read_key(path: Path) -> bytes:

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 from uuid import uuid4
 
@@ -13,6 +13,7 @@ from ..domain.money import money
 from ..domain.payouts import tidy
 from ..domain.refunds import CASH
 from .access import Attempt
+from .refunds import DATE_PRESETS, date_preset_bounds
 from .till import Till, writing
 
 ROWS = 8  # invoices on one page
@@ -38,7 +39,16 @@ class InvoiceService:
         return to_take(invoice.owed, way, self.cash_step)
 
     def mark_paid(
-        self, request: str, invoice: Invoice, way: str, note: str, clerk: str, code: str, now: float
+        self,
+        request: str,
+        invoice: Invoice,
+        way: str,
+        note: str,
+        clerk: str,
+        code: str,
+        now: float,
+        *,
+        verified: tuple[Attempt, str] | None = None,
     ) -> tuple[bool, Attempt, str]:
         """Record that `invoice`, as it was shown, is paid in full. Cash opens the drawer once.
 
@@ -54,10 +64,18 @@ class InvoiceService:
             paid = self.to_take(invoice, way)
             return self.book.mark_paid(request, invoice.number, way, invoice.owed, paid, note, clerk, by)
 
-        return self._allowed(write, way == CASH, clerk, code, now)
+        return self._allowed(write, way == CASH, clerk, code, now, verified=verified)
 
     def undo_paid(
-        self, request: str, invoice: Invoice, reason: str, clerk: str, code: str, now: float
+        self,
+        request: str,
+        invoice: Invoice,
+        reason: str,
+        clerk: str,
+        code: str,
+        now: float,
+        *,
+        verified: tuple[Attempt, str] | None = None,
     ) -> tuple[bool, Attempt, str]:
         """Record that a payment was a mistake, so the invoice is owed again."""
         reason = short_note(reason)
@@ -69,14 +87,21 @@ class InvoiceService:
         def write(by: str) -> bool:
             return self.book.undo_paid(request, invoice.number, reason, clerk, by)
 
-        return self._allowed(write, invoice.payment.way == CASH, clerk, code, now)
+        return self._allowed(write, invoice.payment.way == CASH, clerk, code, now, verified=verified)
 
     def _allowed(
-        self, write: Callable[[str], bool], cash: bool, clerk: str, code: str, now: float
+        self,
+        write: Callable[[str], bool],
+        cash: bool,
+        clerk: str,
+        code: str,
+        now: float,
+        *,
+        verified: tuple[Attempt, str] | None = None,
     ) -> tuple[bool, Attempt, str]:
         if clerk not in self.till.people:
             raise ValueError("that is not a clerk on this till")
-        attempt, problem = self.till.try_passcode(self.till.admins(), code, now)
+        attempt, problem = verified if verified is not None else self.till.try_passcode(self.till.admins(), code, now)
         if attempt.person is None:
             return False, attempt, problem
         with writing():
@@ -87,10 +112,13 @@ class InvoiceService:
 class InvoiceDesk:
     """What the Invoices screen shows. It writes nothing but the payment that the admin confirms."""
 
-    def __init__(self, service: InvoiceService) -> None:
+    def __init__(self, service: InvoiceService, today: Callable[[], date] = date.today) -> None:
         self.service = service
+        self.today = today
         self.owed = True  # which list is shown
         self.page = 0
+        self.date_preset = "all"
+        self.query = ""
         self._leave()
 
     def _leave(self) -> None:
@@ -105,6 +133,21 @@ class InvoiceDesk:
     def show(self, owed: bool) -> None:
         if self.mode == "list":
             self.owed, self.page = owed, 0
+            self._leave()
+
+    def set_date_preset(self, preset: str) -> None:
+        if self.mode == "list" and preset in DATE_PRESETS:
+            self.date_preset, self.page = preset, 0
+            self._leave()
+
+    def set_query(self, query: str) -> None:
+        if self.mode == "list":
+            self.query, self.page = " ".join(query.split()), 0
+            self._leave()
+
+    def reset_filters(self) -> None:
+        if self.mode == "list":
+            self.date_preset, self.query, self.page = "all", "", 0
             self._leave()
 
     def turn(self, by: int) -> None:
@@ -152,20 +195,26 @@ class InvoiceDesk:
             return f"{money(self.service.to_take(self.one, self.way))} paid by {self.one.customer}"
         return f"{self.one.customer} has not paid" if self.mode == "undo" and self.reason else ""
 
-    def confirm(self, clerk: str, code: str, now: float) -> tuple[Attempt, str]:
+    def confirm(
+        self, clerk: str, code: str, now: float, *, verified: tuple[Attempt, str] | None = None
+    ) -> tuple[Attempt, str]:
         """Record what is on screen, with the passcode typed for it."""
         if not self.one or not self.question():
             raise ValueError("there is nothing to record")
         one, till = self.one, self.service.till
         if self.mode == "pay":
             taken, way = self.service.to_take(one, self.way), self.way
-            made, attempt, problem = self.service.mark_paid(self.request, one, way, self.note, clerk, code, now)
+            made, attempt, problem = self.service.mark_paid(
+                self.request, one, way, self.note, clerk, code, now, verified=verified
+            )
             title = f"Invoice {one.number} is paid"
             todo = f"Put {money(taken)} in the drawer." if way == CASH else f"{money(taken)}, {way.lower()}."
         else:
             assert one.payment
             way = one.payment.way
-            made, attempt, problem = self.service.undo_paid(self.request, one, self.reason, clerk, code, now)
+            made, attempt, problem = self.service.undo_paid(
+                self.request, one, self.reason, clerk, code, now, verified=verified
+            )
             title = f"Invoice {one.number} is owed again"
             todo = "It is back in the list of unpaid invoices."
             if way == CASH:
@@ -195,18 +244,31 @@ class InvoiceDesk:
 
     # ----- what the screen reads -----
 
+    def _bounds(self) -> tuple[int, int] | None:
+        return date_preset_bounds(self.date_preset, self.today())
+
     def _pages(self) -> int:
-        owed, _, others = self.service.book.counts()
+        owed, _, others = self.service.book.counts(query=self.query, bounds=self._bounds())
         return max(((owed if self.owed else others) - 1) // ROWS + 1, 1)
 
     def view(self) -> dict[str, Any]:
-        owed, total, others = self.service.book.counts()
-        found = self.service.book.invoices(self.owed, ROWS, self.page * ROWS) if self.mode == "list" else []
+        bounds = self._bounds()
+        owed, total, others = self.service.book.counts(query=self.query, bounds=bounds)
+        pages = max(((owed if self.owed else others) - 1) // ROWS + 1, 1)
+        self.page = max(0, min(self.page, pages - 1))
+        found = (
+            self.service.book.invoices(self.owed, ROWS, self.page * ROWS, query=self.query, bounds=bounds)
+            if self.mode == "list"
+            else []
+        )
         return {
             "mode": self.mode,
             "owed": self.owed,
             "tabs": [f"Unpaid ({owed})", f"Paid ({others})"],
             "totalOwed": money(total),
+            "datePreset": self.date_preset,
+            "query": self.query,
+            "filtered": self.date_preset != "all" or bool(self.query),
             "rows": [
                 {
                     "id": one.number,
@@ -219,7 +281,7 @@ class InvoiceDesk:
                 for one in found
             ],
             "page": self.page,
-            "pages": self._pages(),
+            "pages": pages,
             "one": self._one_view(self.one) if self.one else {},
             "ways": [{"name": way, "on": way == self.way} for way in WAYS],
             "way": self.way,

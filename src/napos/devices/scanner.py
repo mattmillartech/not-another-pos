@@ -69,10 +69,16 @@ class KeyboardScanner(_ScannerListeners):
     def status(self) -> DeviceStatus:
         return DeviceStatus(name="Keyboard barcode scanner", connected=True)
 
-    def key(self, text: str, at: int, repeated: bool = False) -> None:
+    def reset(self) -> None:
+        """Drop any half-typed keys when the window moves away from a scan-eligible screen."""
+        self._typed = ""
+        self._last = 0
+        self._spoilt = False
+
+    def key(self, text: str, at: int, repeated: bool = False) -> bool:
         """One key press: what it types, and when in milliseconds. `repeated` is a key held down."""
         if not text:
-            return  # Shift and the like
+            return False  # Shift and the like
         if not 0 <= at - self._last <= self.GAP:
             self._typed, self._spoilt = "", False
         self._last = at
@@ -81,10 +87,13 @@ class KeyboardScanner(_ScannerListeners):
             self._typed, self._spoilt = "", False
             if not spoilt and self.SHORTEST <= len(code) <= self.LONGEST:
                 self._notify(code)
-        elif repeated or not text.isprintable() or len(self._typed) >= self.LONGEST:
+                return True
+            return False
+        if repeated or not text.isprintable() or len(self._typed) >= self.LONGEST:
             self._spoilt = True
         else:
             self._typed += text
+        return False
 
 
 class BarcodeScannerSimulator(_SimulatedDevice, _ScannerListeners):

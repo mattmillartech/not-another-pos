@@ -15,17 +15,20 @@ from sqlcipher3 import dbapi2 as sqlcipher
 
 from napos.data import keys, permissions
 from napos.data.database import MIGRATIONS, WrongKey, backup, connect
-from napos.data.keys import create_key, key_from_recovery, read_key, recovery_text
+from napos.data.keys import create_key, key_from_recovery, read_key, recovery_text, restore_key
 from napos.data.permissions import restrict_dir, restrict_file, try_to_restrict
 from napos.data.store import (
     MAX_DRAWER_CASH,
     Back,
     CashDrawerEvent,
+    DrawerCount,
     Handover,
+    LedgerPosition,
     Quote,
     RefundChanged,
     Store,
 )
+from napos.devices import CashDrawer, DeviceStatus
 from napos.domain.access import Person
 from napos.domain.discount import Discount
 from napos.domain.refunds import Choice, Method
@@ -135,6 +138,29 @@ def test_returning_everything_gives_everything_back(store: Store) -> None:
     number = store.save_sale("c1", "Alex", paid_sale())
     back = refund(store, "r1", number, [2000, 1000], cash_step=5)
     assert (back.cash, back.vouchers, back.other) == (1400, 1, ())  # 18.99 less one 5.00 voucher, rounded
+
+
+def test_backup_from_missing_path_does_not_create_a_database(tmp_path: Path, key: bytes) -> None:
+    source = tmp_path / "till.db"
+    destination = tmp_path / "backup.db"
+    with pytest.raises(sqlcipher.OperationalError, match="unable to open database file"):
+        backup(source, destination, key)
+    assert not source.exists()
+    assert not destination.exists()
+
+
+def test_backup_leaves_the_wal_of_an_empty_source_alone(tmp_path: Path, key: bytes) -> None:
+    source = tmp_path / "till.db"
+    source.touch()
+    wal = tmp_path / "till.db-wal"
+    wal.write_bytes(b"unrecovered data")
+    destination = tmp_path / "backup.db"
+
+    with pytest.raises(FileNotFoundError, match="is empty"):
+        backup(source, destination, key)
+    assert source.stat().st_size == 0
+    assert wal.read_bytes() == b"unrecovered data"
+    assert not destination.exists()
 
 
 def test_backup_reads_back_with_its_schema_version(tmp_path: Path, store: Store, key: bytes) -> None:
@@ -254,6 +280,75 @@ def test_a_key_that_cannot_be_made_private_is_not_left_behind(tmp_path: Path, mo
     with pytest.raises(OSError):
         create_key(tmp_path / "till.key")
     assert not (tmp_path / "till.key").exists()
+
+
+def test_restore_key_restricts_before_writing_and_reopens_database(
+    tmp_path: Path, store: Store, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store.save_sale("c1", "Alex", paid_sale())
+    store.db.close()
+    key_path = tmp_path / "till.key"
+    recovery = recovery_text(key)
+    key_path.unlink()
+
+    sizes_at_restrict: list[int] = []
+    real_restrict = keys.restrict_file
+
+    def track_restrict(path: Path) -> None:
+        sizes_at_restrict.append(path.stat().st_size)
+        real_restrict(path)
+
+    monkeypatch.setattr(keys, "restrict_file", track_restrict)
+
+    restored = restore_key(key_path, recovery)
+
+    assert restored == key
+    assert sizes_at_restrict == [0]
+    assert read_key(key_path) == key
+    if os.name != "nt":
+        assert stat.S_IMODE(key_path.stat().st_mode) == 0o600
+
+    reopened = connect(tmp_path / "till.db", read_key(key_path))
+    try:
+        assert reopened.execute("SELECT count(*) FROM sale").fetchone()[0] == 1
+    finally:
+        reopened.close()
+
+
+def test_restore_key_applies_windows_acls_before_writing(tmp_path: Path, windows_tools: list[list[str]]) -> None:
+    key = bytes(range(32))
+    key_path = tmp_path / "till.key"
+
+    restored = restore_key(key_path, recovery_text(key))
+
+    assert restored == key
+    assert read_key(key_path) == key
+    who = ("*S-1-5-21-1-2-3-1001", "*S-1-5-18", "*S-1-5-32-544")
+    assert windows_tools == [[str(key_path), "/inheritance:r", "/grant:r", *(f"{account}:(F)" for account in who)]]
+
+
+def test_restore_key_refuses_to_overwrite_existing_file(tmp_path: Path, key: bytes) -> None:
+    key_path = tmp_path / "till.key"
+    other = bytes(range(32))
+    with pytest.raises(FileExistsError):
+        restore_key(key_path, recovery_text(other))
+    assert read_key(key_path) == key
+
+
+def test_restore_key_unlinks_file_when_restrict_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    key_path = tmp_path / "till.key"
+    monkeypatch.setattr(keys, "restrict_file", refuse)
+    with pytest.raises(OSError):
+        restore_key(key_path, recovery_text(bytes(range(32))))
+    assert not key_path.exists()
+
+
+@pytest.mark.parametrize("bad_text", ["", "not-hex", "AA BB CC", "00" * 31, "00" * 33])
+def test_restore_key_rejects_invalid_recovery_text(tmp_path: Path, bad_text: str) -> None:
+    key_path = tmp_path / "till.key"
+    with pytest.raises(ValueError):
+        restore_key(key_path, bad_text)
+    assert not key_path.exists()
 
 
 def test_a_backup_to_a_disk_without_permissions_is_still_made(
@@ -704,7 +799,7 @@ def test_the_day_shows_refunds_by_the_way_they_were_given_back(store: Store) -> 
     assert dict(day.refunds_by_method) == sold and day.cash_refunds == day.cash_sales
 
 
-def drawer_till(store: Store, drawer: Callable[[], None] | None = None) -> Till:
+def drawer_till(store: Store, drawer: CashDrawer | None = None) -> Till:
     store.put_people([Person("Admin", admin=True, passcode=hash_passcode("4321")), Person("Alex")])
     return Till(store, drawer=drawer)
 
@@ -719,8 +814,19 @@ def test_the_till_checks_the_passcode_for_each_drawer_event(store: Store, monkey
         recorded.append(store.day_totals().events)
         return saved
 
+    class RecordingDrawer:
+        @property
+        def connected(self) -> bool:
+            return True
+
+        def status(self) -> DeviceStatus:
+            return DeviceStatus("Cash drawer", connected=True, simulated=False)
+
+        def open(self) -> None:
+            pulses.append(len(recorded))
+
     monkeypatch.setattr(store, "save_drawer_event", saving)
-    till = drawer_till(store, lambda: pulses.append(len(recorded)))
+    till = drawer_till(store, RecordingDrawer())
     assert till.drawer_passcode  # until the owner switches it off
     for code in ("", "0000"):
         saved, attempt, _ = till.record_drawer_event("a", "cash_drop", 1000, "Alex", "Safe drop", code, 100.0)
@@ -747,13 +853,23 @@ def test_the_till_checks_the_passcode_for_each_drawer_event(store: Store, monkey
 def test_a_drawer_event_that_is_not_saved_opens_nothing_and_a_fault_keeps_the_record(store: Store) -> None:
     calls: list[str] = []
 
-    def stuck() -> None:
-        calls.append("pulse")
-        raise OSError("cable unplugged")
+    class StuckDrawer:
+        @property
+        def connected(self) -> bool:
+            return True
 
-    till = drawer_till(store, stuck)
-    store.db.execute("CREATE TRIGGER fail BEFORE INSERT ON cash_drawer_event BEGIN SELECT RAISE(ABORT, 'disk'); END")
-    with pytest.raises(SaveFailed, match="disk"):
+        def status(self) -> DeviceStatus:
+            return DeviceStatus("Cash drawer", connected=True, simulated=False)
+
+        def open(self) -> None:
+            calls.append("pulse")
+            raise OSError("cable unplugged")
+
+    till = drawer_till(store, StuckDrawer())
+    store.db.execute(
+        "CREATE TRIGGER fail BEFORE INSERT ON cash_drawer_event BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+    )
+    with pytest.raises(SaveFailed, match="The disk is full."):
         till.record_drawer_event("a", "no_sale", 0, "Alex", "Check drawer", "4321", 1.0)
     assert calls == []
     store.db.execute("DROP TRIGGER fail")
@@ -1165,6 +1281,72 @@ def test_copies_left_by_an_interrupted_upgrade_are_removed(
     assert (tmp_path / f"till.db.before-{len(MIGRATIONS)}-from-4").exists()
 
 
+def test_migration_20_adds_favourite_columns_and_round_trips(
+    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from napos.data import database
+
+    path = tmp_path / "till.db"
+    with monkeypatch.context() as old:
+        old.setattr(database, "MIGRATIONS", MIGRATIONS[:19])
+        db = connect(path, key)
+        db.execute("INSERT INTO product (key, name, price, category) VALUES ('bread', 'Bread', 650, 'Food')")
+        db.close()
+
+    upgraded = Store(connect(path, key))
+    try:
+        loaded = {p.key: p for p in upgraded.products()}
+        assert loaded["bread"].favourite is False and loaded["bread"].favourite_order == 0
+        upgraded.put_product(replace(loaded["bread"], favourite=True, favourite_order=3))
+        reloaded = {p.key: p for p in upgraded.products()}
+        assert reloaded["bread"].favourite is True and reloaded["bread"].favourite_order == 3
+    finally:
+        upgraded.db.close()
+
+
+def test_drawer_count_persists_with_ledger_position_and_clears_atomically_on_close(store: Store) -> None:
+    assert store.drawer_count() is None
+    with pytest.raises(ValueError, match="negative"):
+        store.put_drawer_count(DrawerCount(-1, LedgerPosition("", 0, 0, 0, 0, 0)))
+
+    totals = store.day_totals()
+    saved = DrawerCount(15000, totals.position)
+    store.put_drawer_count(saved)
+    assert store.drawer_count() == saved
+
+    updated = DrawerCount(17500, LedgerPosition("2026-01-01T00:00:00+00:00", 1, 2, 3, 4, 5))
+    store.put_drawer_count(updated)
+    assert store.drawer_count() == updated
+
+    # A failed close_day must not remove the persisted count.
+    store.save_sale("c1", "Alex", paid_sale())
+    with pytest.raises(ValueError, match="count again"):
+        store.close_day("Admin", totals, 0, 17500)
+    assert store.drawer_count() == updated
+
+    # A successful close_day deletes the persisted count in the same transaction.
+    current = store.day_totals()
+    store.put_drawer_count(DrawerCount(17500, current.position))
+    store.close_day("Admin", current, current.cash_sales, 17500)
+    assert store.drawer_count() is None
+
+
+def test_checkout_reversal_leaves_a_saved_drawer_count_stale(store: Store) -> None:
+    original = store.day_totals()
+    saved = DrawerCount(15000, original.position)
+    store.put_drawer_count(saved)
+    checkout = Sale()
+    checkout.add(BREAD, 2000)
+    checkout.pay_cash(500)
+    store.save_pending("cash-attempt", "Alex", checkout)
+    store.save_reversal("cash-reversal", "cash-attempt", "Alex", "Admin", checkout)
+
+    assert store.drawer_count() == saved
+    assert store.day_totals().position != saved.position
+    with pytest.raises(ValueError, match="count again"):
+        store.close_day("Admin", original, 0, saved.counted)
+
+
 def test_staff_discount_labels_and_partial_refunds_keep_the_allocated_cents(store: Store) -> None:
     till = Till(store)
     sale = Sale()
@@ -1222,3 +1404,27 @@ def test_pending_checkout_keeps_its_staff_discount_after_restart(tmp_path: Path,
     with pytest.raises(SaveFailed, match="Staff discounts exceed the current limit"):
         reopened.complete("different-checkout", "Alex", restored)
     reopened.close()
+
+
+def test_save_sale_records_non_secret_discount_code_label(store: Store) -> None:
+    code_sale = Sale(methods=METHODS)
+    code_sale.add(BREAD)
+    code_sale.set_discount(Discount("Code 555", points=1000))
+    code_sale.pay_exact("Debit", code_sale.due)
+    code_id = store.save_sale("code-label", "Alex", code_sale)
+
+    admin_sale = Sale(methods=METHODS)
+    admin_sale.add(BREAD)
+    admin_sale.set_discount(Discount("Admin", points=1000))
+    admin_sale.pay_exact("Debit", admin_sale.due)
+    admin_id = store.save_sale("admin-label", "Alex", admin_sale)
+
+    plain_sale = paid_sale()
+    plain_id = store.save_sale("plain-label", "Alex", plain_sale)
+
+    labels = dict(
+        store.db.execute(
+            "SELECT id, discount_label FROM sale WHERE id IN (?, ?, ?)", (code_id, admin_id, plain_id)
+        ).fetchall()
+    )
+    assert labels == {code_id: "Discount code", admin_id: "Admin", plain_id: ""}
