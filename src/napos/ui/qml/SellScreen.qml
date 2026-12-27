@@ -67,12 +67,7 @@ Item {
                 }
             }
         }
-        Row {
-            spacing: 8
-            Btn { width: 196; text: "Previous"; enabled: v.page > 0; onTapped: app.turnPage(-1) }
-            Label { width: 192; height: 56; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: "Page " + (v.page + 1) + " of " + v.pages }
-            Btn { width: 196; text: "Next"; enabled: v.page + 1 < v.pages; onTapped: app.turnPage(1) }
-        }
+        Pager { page: v.page; pages: v.pages; onTurned: function(delta) { app.turnPage(delta) } }
         Label { width: 600; height: 32; color: "#a3261b"; font.bold: true; text: v.message }
     }
 
@@ -372,13 +367,7 @@ Item {
                 }
             }
         }
-        Row {
-            y: 600
-            spacing: 8
-            Btn { width: 196; text: "Previous"; enabled: v.parkedPage > 0; onTapped: app.turnParked(-1) }
-            Label { width: 192; height: 56; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: "Page " + (v.parkedPage + 1) + " of " + v.parkedPages }
-            Btn { width: 196; text: "Next"; enabled: v.parkedPage + 1 < v.parkedPages; onTapped: app.turnParked(1) }
-        }
+        Pager { y: 600; page: v.parkedPage; pages: v.parkedPages; onTurned: function(delta) { app.turnParked(delta) } }
         Label { y: 664; width: 600; height: 32; color: "#a3261b"; font.bold: true; text: v.message }
     }
 
