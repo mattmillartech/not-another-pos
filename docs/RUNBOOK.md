@@ -10,7 +10,7 @@ Use invented fixtures only. Keep shop data, photographs, exports, credentials, d
 
 Under src/napos/ put pure integer pricing, tender, refunds and reporting in domain/. Put use cases and storage and device interfaces in services/. Implement them in data/ (SQLCipher, keys and migrations) and devices/ (scale, keyboard scanner, ESC/POS printer and drawer, each with a simulator). Wire them in __main__.py. Python controllers and list models in ui/ call services. QML in ui/qml/ renders state. Run database and device work off the UI thread. Route scanner input only to the active lookup field.
 
-Start with Python 3.12, one exact PySide6 release, sqlcipher3 and argon2-cffi. Commit uv.lock. From the repo root run:
+Start with Python 3.15, one exact PySide6 release, sqlcipher3 and argon2-cffi. Commit uv.lock. From the repo root run:
 
     uv sync --locked
     uv run --locked ruff check .
