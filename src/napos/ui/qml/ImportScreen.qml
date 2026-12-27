@@ -46,69 +46,14 @@ Item {
         visible: imp.step === "files"
         x: 0; y: 120; width: 1024; height: 648
 
-        Item {
-            x: 8; y: 0; width: 600; height: 640
-            Row {
-                spacing: 8
-                Btn { width: 88; height: 48; text: "Up"; enabled: imp.canUp && !imp.busy; onTapped: app.importUp() }
-                Repeater {
-                    model: imp.roots || []
-                    Btn {
-                        width: 162
-                        height: 48
-                        size: 16
-                        selected: imp.folder === modelData.path
-                        text: modelData.label
-                        enabled: !imp.busy
-                        onTapped: app.importBrowse(modelData.path)
-                    }
-                }
-            }
-            Label {
-                y: 56
-                width: 600
-                height: 32
-                verticalAlignment: Text.AlignVCenter
-                font.pixelSize: 16
-                color: "#374151"
-                elide: Text.ElideLeft
-                text: "Folder: " + (imp.folder || "")
-            }
-            Column {
-                y: 96
-                spacing: 8
-                Repeater {
-                    model: imp.entries || []
-                    Btn {
-                        width: 600
-                        height: 64
-                        size: 18
-                        text: modelData.isDir ? ("[Folder]  " + modelData.name) : modelData.name
-                        enabled: !imp.busy
-                        onTapped: app.importSelectFile(modelData.path)
-                    }
-                }
-            }
-            Label {
-                visible: (imp.entries || []).length === 0
-                y: 120
-                width: 600
-                wrapMode: Text.WordWrap
-                color: "#4a5568"
-                text: "No CSV files or folders here. Tap Export starter template to create a sample file, or choose another folder."
-            }
-            Row {
-                y: 576
-                spacing: 8
-                Btn { width: 160; height: 64; text: "Previous"; enabled: imp.filePage > 0 && !imp.busy; onTapped: app.importTurn(-1) }
-                Label {
-                    width: 264; height: 64
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                    text: "Page " + ((imp.filePage || 0) + 1) + " of " + (imp.filePages || 1)
-                }
-                Btn { width: 160; height: 64; text: "Next"; enabled: (imp.filePage || 0) + 1 < (imp.filePages || 1) && !imp.busy; onTapped: app.importTurn(1) }
-            }
+        FolderList {
+            x: 8
+            f: imp
+            empty: "No CSV files or folders here. Tap Export starter template to create a sample file, or choose another folder."
+            onUp: app.importUp()
+            onPicked: function(path) { app.importSelectFile(path) }
+            onRoot: function(path) { app.importBrowse(path) }
+            onTurned: function(delta) { app.importTurn(delta) }
         }
 
         Item {
