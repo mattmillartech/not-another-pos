@@ -4,7 +4,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from napos import demo
-from napos.devices import DrawerDevice
+from napos.devices import CashDrawer
 from napos.services.till import Till, open_trial
 
 
@@ -16,7 +16,7 @@ def add_demo_voucher(till: Till) -> None:
             till.put_product(replace(till.products[product.key], eligible=product.eligible))
 
 
-def open_past_setup(folder: Path, drawer: DrawerDevice | None = None) -> tuple[Till, list[str]]:
+def open_past_setup(folder: Path, drawer: CashDrawer | None = None) -> tuple[Till, list[str]]:
     """Open the trial in `folder` past its setup screen, but with no passcode chosen, which the screens never allow.
 
     A new one gets the demo's voucher. Also returns the recovery key, if the setup screen would have shown it.

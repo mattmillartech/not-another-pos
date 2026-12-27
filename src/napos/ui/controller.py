@@ -16,7 +16,7 @@ from PySide6.QtCore import Property, QCoreApplication, QObject, QTimer, Signal, 
 
 from .. import demo
 from ..data.store import MAX_DRAWER_CASH
-from ..devices import BarcodeScanner, DeviceError, DrawerDevice, Patience, ReceiptPrinter
+from ..devices import BarcodeScanner, CashDrawer, DeviceError, Patience, ReceiptPrinter
 from ..devices.hardware import Devices, Hardware
 from ..devices.printer import EscposPrinter
 from ..domain.access import usable
@@ -157,7 +157,7 @@ NAME_KEYS = "abcdefghijklmnopqrstuvwxyz0123456789 -'&().,/"
 CORRECTION_REASONS = ("Stock count", "Damaged", "Spoiled", "Missing")
 
 
-def demo_till(drawer: DrawerDevice | None = None) -> Till:
+def demo_till(drawer: CashDrawer | None = None) -> Till:
     people = demo.people()
     for person in people:
         if person.admin:

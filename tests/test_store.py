@@ -26,6 +26,7 @@ from napos.data.store import (
     RefundChanged,
     Store,
 )
+from napos.devices import CashDrawer, DeviceStatus
 from napos.domain.access import Person
 from napos.domain.discount import Discount
 from napos.domain.refunds import Choice, Method
@@ -704,7 +705,7 @@ def test_the_day_shows_refunds_by_the_way_they_were_given_back(store: Store) -> 
     assert dict(day.refunds_by_method) == sold and day.cash_refunds == day.cash_sales
 
 
-def drawer_till(store: Store, drawer: Callable[[], None] | None = None) -> Till:
+def drawer_till(store: Store, drawer: CashDrawer | None = None) -> Till:
     store.put_people([Person("Admin", admin=True, passcode=hash_passcode("4321")), Person("Alex")])
     return Till(store, drawer=drawer)
 
@@ -719,8 +720,19 @@ def test_the_till_checks_the_passcode_for_each_drawer_event(store: Store, monkey
         recorded.append(store.day_totals().events)
         return saved
 
+    class RecordingDrawer:
+        @property
+        def connected(self) -> bool:
+            return True
+
+        def status(self) -> DeviceStatus:
+            return DeviceStatus("Cash drawer", connected=True, simulated=False)
+
+        def open(self) -> None:
+            pulses.append(len(recorded))
+
     monkeypatch.setattr(store, "save_drawer_event", saving)
-    till = drawer_till(store, lambda: pulses.append(len(recorded)))
+    till = drawer_till(store, RecordingDrawer())
     assert till.drawer_passcode  # until the owner switches it off
     for code in ("", "0000"):
         saved, attempt, _ = till.record_drawer_event("a", "cash_drop", 1000, "Alex", "Safe drop", code, 100.0)
@@ -747,11 +759,19 @@ def test_the_till_checks_the_passcode_for_each_drawer_event(store: Store, monkey
 def test_a_drawer_event_that_is_not_saved_opens_nothing_and_a_fault_keeps_the_record(store: Store) -> None:
     calls: list[str] = []
 
-    def stuck() -> None:
-        calls.append("pulse")
-        raise OSError("cable unplugged")
+    class StuckDrawer:
+        @property
+        def connected(self) -> bool:
+            return True
 
-    till = drawer_till(store, stuck)
+        def status(self) -> DeviceStatus:
+            return DeviceStatus("Cash drawer", connected=True, simulated=False)
+
+        def open(self) -> None:
+            calls.append("pulse")
+            raise OSError("cable unplugged")
+
+    till = drawer_till(store, StuckDrawer())
     store.db.execute("CREATE TRIGGER fail BEFORE INSERT ON cash_drawer_event BEGIN SELECT RAISE(ABORT, 'disk'); END")
     with pytest.raises(SaveFailed, match="disk"):
         till.record_drawer_event("a", "no_sale", 0, "Alex", "Check drawer", "4321", 1.0)
