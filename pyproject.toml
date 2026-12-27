@@ -15,6 +15,9 @@ dependencies = [
 [project.scripts]
 napos = "napos.__main__:main"
 
+[project.gui-scripts]
+napos-gui = "napos.__main__:main"
+
 [dependency-groups]
 dev = [
     "pytest",

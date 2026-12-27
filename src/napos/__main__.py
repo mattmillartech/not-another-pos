@@ -56,7 +56,8 @@ def in_terminal(stream: TextIO | None) -> bool:
 
 def show_problem(message: str) -> None:
     """Say in a window why the till did not start: started from an icon, it has no terminal to say it in."""
-    print(message, file=sys.stderr, flush=True)
+    if sys.stderr is not None:
+        print(message, file=sys.stderr, flush=True)
     app = QApplication(sys.argv[:1])
     QMessageBox.critical(None, "Not Another POS", message)
     del app

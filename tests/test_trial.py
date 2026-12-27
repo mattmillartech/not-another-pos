@@ -1,11 +1,14 @@
 """The screens on a real encrypted database: what is sold stays sold."""
 
+import ctypes
 import os
 import stat
 import subprocess
 import sys
+import tomllib
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sqlcipher3 import dbapi2 as sqlcipher
@@ -661,6 +664,86 @@ def test_a_missing_key_is_reported_in_a_window_when_there_is_no_terminal(
 def test_the_null_device_is_not_a_terminal() -> None:
     with open(os.devnull, "w") as nowhere:
         assert not start.in_terminal(nowhere)
+
+
+def test_pyproject_defines_napos_gui_entry_point() -> None:
+    pyproject = tomllib.loads((Path(__file__).resolve().parent.parent / "pyproject.toml").read_text(encoding="utf-8"))
+    project = pyproject["project"]
+    assert project["scripts"]["napos"] == "napos.__main__:main"
+    assert project["gui-scripts"]["napos-gui"] == "napos.__main__:main"
+
+
+def _fake_tty_stream() -> SimpleNamespace:
+    return SimpleNamespace(isatty=lambda: True, fileno=lambda: 2)
+
+
+def _simulate_windows_console(monkeypatch: pytest.MonkeyPatch, console_mode_result: int) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setitem(sys.modules, "msvcrt", SimpleNamespace(get_osfhandle=lambda _fd: 42))
+    monkeypatch.setattr(
+        ctypes,
+        "windll",
+        SimpleNamespace(kernel32=SimpleNamespace(GetConsoleMode=lambda _handle, _mode: console_mode_result)),
+        raising=False,
+    )
+
+
+def test_windows_console_mode_controls_in_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    stream = _fake_tty_stream()
+    _simulate_windows_console(monkeypatch, 0)
+    assert not start.in_terminal(stream)  # type: ignore[arg-type]
+
+    _simulate_windows_console(monkeypatch, 1)
+    assert start.in_terminal(stream)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("consoleless_mode", ["stderr_none", "win32_no_console"])
+def test_consoleless_launch_shows_window_for_till_in_use_and_missing_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, consoleless_mode: str
+) -> None:
+    if consoleless_mode == "stderr_none":
+        monkeypatch.setattr(sys, "stderr", None)
+    else:
+        _simulate_windows_console(monkeypatch, 0)
+        monkeypatch.setattr(sys, "stderr", _fake_tty_stream())
+
+    said: list[str] = []
+    monkeypatch.setattr(start, "show_problem", said.append)
+
+    till, _ = open_past_setup(tmp_path)
+    try:
+        assert start.main(["--trial", str(tmp_path)]) == 1
+        assert len(said) == 1 and "already open" in said[0]
+    finally:
+        till.close()
+
+    (tmp_path / "till.key").unlink()
+    with pytest.raises(FileNotFoundError):
+        start.main(["--trial", str(tmp_path)])
+    assert len(said) == 2 and "Restore till.key" in said[1]
+
+
+def test_show_problem_handles_missing_stdio_streams(monkeypatch: pytest.MonkeyPatch) -> None:
+    created_apps: list[list[str]] = []
+    dialogs: list[tuple[object, str, str]] = []
+
+    class FakeApp:
+        def __init__(self, argv: list[str]) -> None:
+            created_apps.append(argv)
+
+    class FakeMessageBox:
+        @staticmethod
+        def critical(parent: object, title: str, text: str) -> None:
+            dialogs.append((parent, title, text))
+
+    monkeypatch.setattr(sys, "stderr", None)
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(start, "QApplication", FakeApp)
+    monkeypatch.setattr(start, "QMessageBox", FakeMessageBox)
+
+    start.show_problem("Restore till.key")
+    assert len(created_apps) == 1
+    assert dialogs == [(None, "Not Another POS", "Restore till.key")]
 
 
 def test_open_trial_restricts_existing_folder_key_and_database(tmp_path: Path) -> None:
