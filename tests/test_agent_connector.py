@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import subprocess
@@ -10,7 +11,7 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread
 
 import anyio
 import pytest
@@ -18,12 +19,15 @@ from mcp import Client, StdioServerParameters
 from sqlcipher3 import dbapi2 as sqlcipher
 
 from napos import demo
-from napos.agent.exchange import ACCESS, CATALOG, REQUEST, RESULTS
+from napos.agent import exchange as exchange_module
+from napos.agent.exchange import ACCESS, CATALOG, LOCK, REQUEST, RESULTS, Exchange, read_json
 from napos.agent.protocol import MAX_PENDING, MAX_PROPOSAL, Proposal
+from napos.agent.sdk import MAX_FRAME
 from napos.agent.server import Connector
 from napos.domain.sale import Product
+from napos.services import agent as agent_service
 from napos.services.agent import AgentDesk
-from napos.services.till import open_demo
+from napos.services.till import SaveFailed, open_demo
 
 PRODUCT = Product(
     "fixture",
@@ -272,8 +276,189 @@ def test_official_sdk_stdio_tools(desk: AgentDesk) -> None:
             assert invalid.is_error
             invalid = await client.call_tool("propose_change", {"product_key": PRODUCT.key, "hidden": None})
             assert invalid.is_error
-            valid = await client.call_tool("propose_change", {"product_key": PRODUCT.key, "price_cents": 850})
+            valid = await client.call_tool(
+                "propose_change", {"product_key": PRODUCT.key, "price_cents": 850, "name": None, "hidden": None}
+            )
             assert not valid.is_error
         assert desk.refresh() and len(desk.proposals) == 1
+        assert next(iter(desk.proposals.values())).fields == {"price_cents": 850}
 
     anyio.run(interact)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows does not open a directory this way")
+def test_a_directory_in_place_of_a_file_leaks_no_descriptor(desk: AgentDesk, monkeypatch: pytest.MonkeyPatch) -> None:
+    desk.enable()
+    slot = next(desk.exchange.slots())
+    slot.mkdir()
+    opened: list[int] = []
+    open_regular = exchange_module._open_regular
+
+    def remember(path: Path, writable: bool) -> int:
+        opened.append(open_regular(path, writable))
+        return opened[-1]
+
+    monkeypatch.setattr(exchange_module, "_open_regular", remember)
+    with pytest.raises(ValueError, match="regular files"):
+        read_json(slot, MAX_PROPOSAL)
+    assert len(opened) == 1
+    with pytest.raises(OSError) as closed:
+        os.fstat(opened[0])
+    assert closed.value.errno == errno.EBADF
+    desk.refresh()
+    assert slot.is_dir() and not desk.proposals and not desk.problem
+
+
+def test_an_unreadable_proposal_is_kept_and_reported(desk: AgentDesk, monkeypatch: pytest.MonkeyPatch) -> None:
+    desk.enable()
+    connector = Connector(desk.exchange.folder)
+    first = connector.propose("change", PRODUCT.key, "", {"price_cents": 800})["id"]
+    second = connector.propose("change", PRODUCT.key, "", {"price_cents": 900})["id"]
+    slot = next(desk.exchange.slots())
+    read = exchange_module._read_json
+
+    def denied(path: Path, limit: int) -> tuple[object, exchange_module.Stamp]:
+        if path == slot:
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return read(path, limit)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(exchange_module, "_read_json", denied)
+        desk.refresh()
+        assert slot.exists()
+        assert list(desk.proposals) == [second]
+        assert desk.problem == "A proposal could not be read: Permission denied."
+    desk.refresh()
+    assert set(desk.proposals) == {first, second} and not desk.problem
+
+
+def test_a_failed_first_publication_leaves_access_off(desk: AgentDesk, monkeypatch: pytest.MonkeyPatch) -> None:
+    def unavailable(*args: object) -> list[dict[str, str]]:
+        raise sqlcipher.OperationalError("busy")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(desk.till.store, "proposal_results", unavailable)
+        with pytest.raises(SaveFailed):
+            desk.enable()
+    assert not desk.epoch
+    assert not desk.refresh()
+    assert not any((desk.exchange.folder / name).exists() for name in (ACCESS, CATALOG, RESULTS))
+
+
+@pytest.fixture
+def held(desk: AgentDesk) -> Iterator[Event]:
+    """Another process holding the lock, until the event is set."""
+    desk.enable()
+    taken, release = Event(), Event()
+
+    def hold() -> None:
+        with Exchange(desk.exchange.folder).locked():
+            taken.set()
+            release.wait(5)  # an endless wait for the lock then ends, and the test fails
+
+    holder = Thread(target=hold)
+    holder.start()
+    assert taken.wait(10)
+    yield release
+    release.set()
+    holder.join()
+
+
+def test_cleanup_gives_up_on_a_lock_that_stays_held(
+    desk: AgentDesk, held: Event, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(agent_service, "LOCK_WAIT", 0.2)
+    with pytest.raises(ValueError, match="busy"):
+        desk.reset(wait=True)
+    assert not desk.epoch
+    assert not (desk.exchange.folder / ACCESS).exists()
+    assert (desk.exchange.folder / CATALOG).exists()
+
+
+def test_a_decision_waits_a_moment_for_the_lock(desk: AgentDesk, held: Event, monkeypatch: pytest.MonkeyPatch) -> None:
+    item = Proposal.create(
+        desk.epoch, "change", PRODUCT.key, desk.till.catalog_revisions[PRODUCT.key], "", "", {"price_cents": 800}
+    )
+    next(desk.exchange.slots()).write_text(json.dumps(item.json()))
+    try_lock = exchange_module._try_lock
+
+    def release_once_refused(fd: int) -> None:
+        try:
+            try_lock(fd)
+        except OSError:
+            held.set()
+            raise
+
+    monkeypatch.setattr(exchange_module, "_try_lock", release_once_refused)
+    assert desk.decide([item], True, "Example admin", bytes) == (1, [])
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="making links needs a privilege on Windows")
+def test_links_are_followed_above_the_exchange_only(desk: AgentDesk, tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "link").symlink_to(real)
+    linked = AgentDesk(desk.till, tmp_path / "link" / "exchange")
+    linked.enable()
+    assert Connector(tmp_path / "link" / "exchange").list_products(False)
+    assert (real / "exchange" / LOCK).exists()
+    linked.reset()
+
+    (tmp_path / "root").symlink_to(real / "exchange")
+    with pytest.raises((ValueError, OSError)):
+        AgentDesk(desk.till, tmp_path / "root").enable()
+    inbox = real / "exchange" / "inbox"
+    inbox.rmdir()
+    inbox.symlink_to(tmp_path)
+    with pytest.raises((ValueError, OSError)):
+        linked.enable()
+
+
+def _frame(request_id: int, note: str, *, id_last: bool = False, size: int = 0) -> bytes:
+    """A tools/call line, padded to `size` bytes with its newline when one is given."""
+    call = {"name": "list_products", "arguments": {"note": note} if note else {}}
+    message: dict[str, object] = {"jsonrpc": "2.0", "id": request_id, "method": "tools/call", "params": call}
+    if id_last:
+        message = {"method": "tools/call", "params": {**call, "id": 999}, "jsonrpc": "2.0", "id": request_id}
+    line = json.dumps(message).encode()
+    if size:
+        call["arguments"] = {"note": note + "x" * (size - len(line) - 1)}
+        line = json.dumps(message).encode()
+    return line + b"\n"
+
+
+def test_oversized_frames_are_answered_and_the_session_goes_on(desk: AgentDesk) -> None:
+    desk.enable()
+    script = "from napos.agent.server import main; main()"
+    command = [sys.executable, "-c", script, "--dir", str(desk.exchange.folder)]
+    hello = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}},
+    }
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+        assert process.stdin and process.stdout
+
+        def exchange(line: bytes) -> dict:
+            process.stdin.write(line)
+            process.stdin.flush()
+            return json.loads(process.stdout.readline())
+
+        assert exchange(json.dumps(hello).encode() + b"\n")["id"] == 1
+        process.stdin.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+        for number, frame in enumerate(
+            (
+                _frame(2, "x" * (MAX_FRAME + 200_000)),
+                _frame(3, "x" * (MAX_FRAME + 200_000), id_last=True),
+                _frame(4, "x", size=MAX_FRAME + 1),  # its newline is the last byte of the first read
+            ),
+            start=2,
+        ):
+            reply = exchange(frame)
+            assert reply["id"] == number and reply["error"]["message"] == "Request exceeds the size limit."
+        largest = exchange(_frame(5, "x", size=MAX_FRAME))  # parsed, then refused for its extra argument
+        assert largest["id"] == 5 and largest["result"]["isError"]
+        normal = exchange(_frame(6, ""))
+        assert normal["id"] == 6 and not normal["result"].get("isError")
+        process.stdin.close()

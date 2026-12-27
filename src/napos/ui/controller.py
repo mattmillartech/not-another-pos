@@ -2875,7 +2875,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._agent_poll.stop()
         if self._agent is not None:
             try:
-                self._agent.desk.reset(wait=True)
+                self._agent.desk.reset(wait=True)  # gives up after a while, so the till can still close
             except (OSError, ValueError) as error:
                 logging.getLogger(__name__).warning("Could not clear the agent exchange: %s", error)
         self._close_devices()
@@ -3157,7 +3157,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
                 self._agent.desk.reset()
                 self._agent_reset_needed = False
             changed = self._agent.desk.refresh()
-            self._agent_error = ""
+            self._agent_error = self._agent.desk.problem
         except (ValueError, OSError, SaveFailed) as error:
             self._agent_error = str(error)
         if changed or old_error != self._agent_error:
@@ -3177,7 +3177,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             if panel.desk.epoch:
                 self._agent_reset_needed = True
                 self.pollAgent()
-                if not self._agent_reset_needed:
+                if not panel.desk.epoch:  # off, though the next poll may still have files to clear
                     self._emit(Good("Agent access is off."))
             else:
                 panel.desk.enable()

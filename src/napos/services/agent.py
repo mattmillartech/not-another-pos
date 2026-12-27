@@ -7,11 +7,15 @@ from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
-from ..agent.exchange import ACCESS, CATALOG, REQUEST, RESULTS, CachedProposals, Exchange
+from ..agent.exchange import ACCESS, CATALOG, LOCK_WAIT, REQUEST, RESULTS, CachedProposals, Exchange
 from ..agent.protocol import MAX_CATALOG, MAX_RESULTS, CatalogItem, Proposal, decode_image
 from ..data.store import CatalogDecision
 from ..domain.sale import Product
 from .till import SaveFailed, Till, writing
+
+# A connector call holds the lock briefly, and an approval follows a passcode, so it is worth
+# a short wait. The screen is frozen meanwhile.
+DECIDE_WAIT = 2.0
 
 
 def catalogue(products: Iterable[Product]) -> list[CatalogItem]:
@@ -40,22 +44,26 @@ class AgentDesk:
         self.request = ""
         self.requested: frozenset[str] = frozenset()
         self.proposals: dict[str, Proposal] = {}
+        self.problem = ""  # why a proposal in the queue could not be read
         self._exported: dict[str, str] = {}
         self._cache: CachedProposals = {}
         self._results: list[dict[str, str]] | None = None
 
     def reset(self, *, wait: bool = False) -> None:
         """Revoke the exchange, including after an unclean previous exit."""
-        if self.exchange.initialised():
+        initialised = self.exchange.initialised()
+        if initialised:
             self.exchange.revoke()
-            with self.exchange.locked(inbox=False, wait=wait):
-                self.exchange.clear()
-        self.epoch = self.request = ""
+        # Access is off from here, even if another process keeps the files from being cleared.
+        self.epoch = self.request = self.problem = ""
         self.requested = frozenset()
         self.proposals.clear()
         self._cache.clear()
         self._exported.clear()
         self._results = None
+        if initialised:
+            with self.exchange.locked(inbox=False, wait=LOCK_WAIT if wait else 0):
+                self.exchange.clear()
 
     def enable(self) -> None:
         if self.epoch:
@@ -68,7 +76,7 @@ class AgentDesk:
             self.epoch = uuid4().hex
             try:
                 self._publish()
-            except (ValueError, OSError):
+            except (ValueError, OSError, SaveFailed):
                 self.epoch = ""
                 self.exchange.clear()
                 raise
@@ -110,11 +118,13 @@ class AgentDesk:
             return False
         with self.exchange.locked():
             self._publish()
+            problems: list[str] = []
             pending = {
                 item.id: item
-                for path, item in self.exchange.pending(self.epoch, cache=self._cache).items()
+                for path, item in self.exchange.pending(self.epoch, cache=self._cache, problems=problems).items()
                 if not self._discard_decided(path, item)
             }
+        self.problem = problems[0] if problems else ""
         changed = pending != self.proposals
         self.proposals = pending
         return changed
@@ -180,7 +190,7 @@ class AgentDesk:
         problems: list[str] = []
         if not self.epoch or not actor:
             raise ValueError("Agent access and administrator authorization are required.")
-        with self.exchange.locked():
+        with self.exchange.locked(wait=DECIDE_WAIT):
             pending = {item.id: (path, item) for path, item in self.exchange.pending(self.epoch).items()}
             for item in requested:
                 found = pending.get(item.id)

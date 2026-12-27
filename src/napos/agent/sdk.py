@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
+from contextlib import suppress
 from typing import Annotated
 
 import anyio
+from anyio.abc import ObjectSendStream
 from mcp import types
 from mcp.server import Server
 from mcp.server.context import ServerRequestContext
 from mcp.server.stdio import stdio_server
+from mcp.shared.message import SessionMessage
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic.json_schema import SkipJsonSchema
 
@@ -75,7 +79,7 @@ class ProposeChange(Arguments):
     note: Note = ""
 
     def run(self, connector: Connector) -> object:
-        fields = self.model_dump(exclude_unset=True, exclude={"product_key", "note"})
+        fields = self.model_dump(exclude_unset=True, exclude_none=True, exclude={"product_key", "note"})
         return connector.propose("change", self.product_key, self.note, fields)
 
 
@@ -110,13 +114,46 @@ TOOLS: dict[str, type[Arguments]] = {
 }
 
 
+# The id of a frame too large to parse. JSON-RPC clients put it before the parameters or after
+# them, so only those two ends are read, past other text members. An "id" inside the
+# parameters cannot match: more than one closing brace or other values separate it from the end.
+_TEXT_MEMBER = rb'"(?:jsonrpc|method)"\s*:\s*"[^"\\]*"'
+_ID = rb'"id"\s*:\s*(-?\d{1,18}|"[^"\\]{0,128}")'
+_ID_FIRST = re.compile(rb"\s*\{\s*(?:" + _TEXT_MEMBER + rb"\s*,\s*)*" + _ID + rb"\s*[,}]")
+_ID_LAST = re.compile(rb",\s*" + _ID + rb"\s*(?:,\s*" + _TEXT_MEMBER + rb"\s*)*\}\s*\Z")
+_CHUNK = 65536  # how much of an oversized frame is held while the rest of it is discarded
+_TAIL = 512  # enough for an id and the text members after it
+
+
 class BoundedInput(anyio.AsyncFile[str]):
+    replies: ObjectSendStream[SessionMessage]  # where the transport takes outgoing messages
+
     async def readline(self) -> str:
-        data = await anyio.to_thread.run_sync(sys.stdin.buffer.readline, MAX_FRAME + 1, abandon_on_cancel=True)
-        if len(data) > MAX_FRAME:
-            # Close this client connection before sending an unbounded frame to the JSON parser.
-            return ""
-        return data.decode("utf-8", errors="replace")
+        while True:
+            data = await self._read(MAX_FRAME + 1)
+            if len(data) <= MAX_FRAME:
+                return data.decode("utf-8", errors="replace")
+            # Never hand an unbounded frame to the JSON parser: discard it and say so.
+            tail, rest = data[-_TAIL:], data
+            while rest and not rest.endswith(b"\n"):
+                rest = await self._read(_CHUNK)
+                tail = (tail + rest)[-_TAIL:]
+            await self._refuse(data[:_TAIL], tail)
+
+    async def _read(self, limit: int) -> bytes:
+        return await anyio.to_thread.run_sync(sys.stdin.buffer.readline, limit, abandon_on_cancel=True)
+
+    async def _refuse(self, head: bytes, tail: bytes) -> None:
+        found = _ID_FIRST.match(head) or _ID_LAST.search(tail)
+        request_id: types.RequestId | None = None
+        if found:
+            try:
+                request_id = json.loads(found[1])
+            except ValueError:
+                pass
+        error = types.ErrorData(code=types.INVALID_REQUEST, message="Request exceeds the size limit.")
+        with suppress(anyio.ClosedResourceError, anyio.BrokenResourceError):  # keep reading
+            await self.replies.send(SessionMessage(types.JSONRPCError(jsonrpc="2.0", id=request_id, error=error)))
 
 
 def serve(connector: Connector) -> None:
@@ -151,7 +188,9 @@ def serve(connector: Connector) -> None:
     server: Server[object] = Server("Not Another POS", on_list_tools=list_tools, on_call_tool=call_tool)
 
     async def run() -> None:
-        async with stdio_server(stdin=BoundedInput(sys.stdin)) as (read, write):
+        stdin = BoundedInput(sys.stdin)
+        async with stdio_server(stdin=stdin) as (read, write):
+            stdin.replies = write
             await server.run(read, write, server.create_initialization_options())
 
     anyio.run(run)
