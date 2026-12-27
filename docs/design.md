@@ -1,6 +1,6 @@
 # Not Another POS: design
 
-Status: proposed. No code has been written against it yet.
+Status: early implementation, not ready for real selling yet. The screens can be tried in demo mode with made-up products, and a trial mode saves sales in an encrypted database (see [README.md](../README.md) and [docs/RUNBOOK.md](RUNBOOK.md)).
 
 ## Goals
 
@@ -19,7 +19,7 @@ Status: proposed. No code has been written against it yet.
 - Optional rounding of cash to the smallest coin in use.
 - Items sold by piece or by weight. Weight comes from a serial scale or is typed in. A product can have a preset tare for its container, and only the net weight is charged.
 - Quantities: tap to add, plus and minus buttons, or type a number, fractions included.
-- Barcodes and short lookup codes per product and size. A USB scanner that types like a keyboard works. An unknown code offers to add the product.
+- Barcodes and short lookup codes per product and size. A USB scanner that types like a keyboard works. An unknown code says so, and is to offer adding the product.
 - Payment methods, each tracked separately: cash, debit and credit on a standalone card terminal, invoice, and methods you define.
 - A defined method can have fixed voucher values, give no change, require refunds in the same form, apply only to some products, and produce a claim sheet. Government voucher programmes are one use.
 - Split payments, with a summary of what has been paid and what is left. Payments on an unfinished sale can be reversed with the admin passcode. Card charges must first be voided on the terminal, and every reversal is recorded.
@@ -102,4 +102,3 @@ Selling by weight may require an approved and inspected scale where you trade.
 ## Not decided
 
 - How it is packaged and updated.
-- Which Linux distribution goes on the till first. Ubuntu, Arch and Fedora are all supported.

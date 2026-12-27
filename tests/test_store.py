@@ -1,17 +1,22 @@
+import errno
 import os
 import sqlite3
 import stat
-from collections.abc import Callable
+import subprocess
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from threading import Thread
+from typing import Any
 
 import pytest
 from sqlcipher3 import dbapi2 as sqlcipher
 
+from napos.data import keys, permissions
 from napos.data.database import MIGRATIONS, WrongKey, backup, connect
 from napos.data.keys import create_key, key_from_recovery, read_key, recovery_text
+from napos.data.permissions import restrict_dir, restrict_file, try_to_restrict
 from napos.data.store import (
     MAX_DRAWER_CASH,
     Back,
@@ -134,12 +139,197 @@ def test_returning_everything_gives_everything_back(store: Store) -> None:
 
 def test_backup_reads_back_with_its_schema_version(tmp_path: Path, store: Store, key: bytes) -> None:
     store.save_sale("c1", "Alex", paid_sale())
-    backup(store.db, tmp_path / "copy.db", key)
-    copy = connect(tmp_path / "copy.db", key)
+    backup_path = tmp_path / "copy.db"
+    backup(store.db, backup_path, key)
+    if os.name != "nt":
+        assert stat.S_IMODE(backup_path.stat().st_mode) == 0o600
+    copy = connect(backup_path, key)
     assert copy.execute("SELECT count(*) FROM sale").fetchone()[0] == 1
     assert copy.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS)
     with pytest.raises(FileExistsError):
-        backup(store.db, tmp_path / "copy.db", key)
+        backup(store.db, backup_path, key)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits are not enforced on Windows")
+def test_restrict_helpers_set_posix_modes(tmp_path: Path) -> None:
+    folder = tmp_path / "trial"
+    folder.mkdir()
+    os.chmod(folder, 0o755)
+    file = folder / "secret.bin"
+    file.write_bytes(b"data")
+    os.chmod(file, 0o644)
+
+    restrict_dir(folder)
+    restrict_file(file)
+
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+    assert stat.S_IMODE(file.stat().st_mode) == 0o600
+
+
+@pytest.fixture
+def windows_tools(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[list[str]]]:
+    """Stands in for whoami and icacls, on every system. Lists the icacls calls."""
+    calls: list[list[str]] = []
+
+    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        assert kwargs.get("check") is True and kwargs.get("timeout") and "text" not in kwargs
+        assert "System32" in command[0]  # never whatever has that name in the current folder
+        if command[0].endswith("whoami.exe"):
+            return subprocess.CompletedProcess(command, 0, b'"shop\\zo\x89","S-1-5-21-1-2-3-1001"\r\n', b"")
+        calls.append(command[1:])
+        return subprocess.CompletedProcess(command, 0, b"processed file: Zo\x89", b"")
+
+    permissions._windows_account.cache_clear()
+    monkeypatch.setattr(permissions.os, "name", "nt")
+    monkeypatch.setattr(permissions.subprocess, "run", run)
+    yield calls
+    permissions._windows_account.cache_clear()
+
+
+def test_windows_permissions_go_by_account_number_and_keep_administrators(
+    tmp_path: Path, windows_tools: list[list[str]]
+) -> None:
+    folder = tmp_path / "trial"
+    file = folder / "till.key"
+    restrict_dir(folder)
+    restrict_file(file)
+    who = ("*S-1-5-21-1-2-3-1001", "*S-1-5-18", "*S-1-5-32-544")
+    assert windows_tools == [
+        [str(folder), "/inheritance:r", "/grant:r", *(f"{account}:(OI)(CI)(F)" for account in who)],
+        [str(file), "/inheritance:r", "/grant:r", *(f"{account}:(F)" for account in who)],
+    ]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        subprocess.CalledProcessError(1, "icacls", stderr=b"not supported on FAT32 \x89"),
+        subprocess.TimeoutExpired("icacls", 30),
+        FileNotFoundError("icacls"),
+    ],
+)
+def test_a_windows_permission_failure_is_one_kind_of_error(
+    tmp_path: Path, windows_tools: list[list[str]], monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    def fail(*args: object, **kwargs: object) -> None:
+        raise error
+
+    monkeypatch.setattr(permissions.subprocess, "run", fail)
+    with pytest.raises(OSError, match="could not restrict permissions"):
+        restrict_file(tmp_path / "till.key")
+    try_to_restrict(tmp_path / "till.db")  # only logged
+
+
+@pytest.mark.skipif(os.name != "nt", reason="needs the real icacls")
+def test_a_file_restricted_on_windows_can_still_be_used(tmp_path: Path) -> None:
+    folder = tmp_path / "Zo\u00eb's till"
+    folder.mkdir()
+    restrict_dir(folder)
+    file = folder / "secret.bin"
+    file.write_bytes(b"one")
+    restrict_file(file)
+    file.write_bytes(b"two")
+    assert file.read_bytes() == b"two"
+    file.unlink()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need extra rights on Windows")
+def test_a_link_is_not_followed(tmp_path: Path) -> None:
+    target = tmp_path / "somebody.txt"
+    target.write_text("x")
+    os.chmod(target, 0o644)
+    link = tmp_path / "till.key"
+    link.symlink_to(target)
+    with pytest.raises(OSError, match="is a link"):
+        restrict_file(link)
+    assert stat.S_IMODE(target.stat().st_mode) == 0o644
+
+
+def refuse(path: Path) -> None:
+    raise OSError("this disk cannot hold permissions")
+
+
+def test_a_key_that_cannot_be_made_private_is_not_left_behind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(keys, "restrict_file", refuse)
+    with pytest.raises(OSError):
+        create_key(tmp_path / "till.key")
+    assert not (tmp_path / "till.key").exists()
+
+
+def test_a_backup_to_a_disk_without_permissions_is_still_made(
+    tmp_path: Path, store: Store, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(permissions, "restrict_file", refuse)
+    backup(store.db, tmp_path / "copy.db", key)
+    connect(tmp_path / "copy.db", key).close()
+
+
+def test_backup_fsyncs_before_rename_and_syncs_parent_folder(
+    tmp_path: Path, store: Store, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from napos.data import database
+
+    destination = tmp_path / "copy.db"
+    events: list[tuple[str, object]] = []
+    real_fsync = os.fsync
+    real_replace = Path.replace
+    real_sync_folder = database.sync_folder
+
+    def track_fsync(fd: int) -> None:
+        events.append(("fsync", fd))
+        real_fsync(fd)
+
+    def track_replace(self: Path, target: Path) -> Path:
+        if target == destination:
+            events.append(("replace", target))
+        return real_replace(self, target)
+
+    def track_sync_folder(folder: Path) -> None:
+        events.append(("sync_folder", folder))
+        real_sync_folder(folder)
+
+    monkeypatch.setattr(os, "fsync", track_fsync)
+    monkeypatch.setattr(Path, "replace", track_replace)
+    monkeypatch.setattr(database, "sync_folder", track_sync_folder)
+
+    backup(store.db, destination, key)
+
+    replace_index = events.index(("replace", destination))
+    sync_folder_index = events.index(("sync_folder", destination.parent))
+    assert any(kind == "fsync" for kind, _ in events[:replace_index])
+    assert sync_folder_index > replace_index
+    if os.name != "nt":
+        assert any(kind == "fsync" for kind, _ in events[sync_folder_index + 1 :])
+
+
+@pytest.mark.skipif(os.name == "nt", reason="folders are not synced on Windows")
+def test_a_folder_that_cannot_be_synced_does_not_fail_a_finished_backup(
+    tmp_path: Path, store: Store, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = os.fsync
+
+    def fsync(handle: int) -> None:
+        if stat.S_ISDIR(os.fstat(handle).st_mode):
+            raise OSError(errno.EINVAL, "Invalid argument")
+        real(handle)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    backup(store.db, tmp_path / "copy.db", key)
+    connect(tmp_path / "copy.db", key).close()
+
+
+def test_backup_rejects_foreign_key_violations(tmp_path: Path, store: Store, key: bytes) -> None:
+    store.db.execute("PRAGMA foreign_keys = OFF")
+    store.db.execute(
+        "INSERT INTO stock_movement (product_key, at, kind, quantity)"
+        " VALUES ('no-such-product', '2026-01-01T00:00:00+00:00', 'received', 1000)"
+    )
+    store.db.execute("PRAGMA foreign_keys = ON")
+    destination = tmp_path / "broken.db"
+    with pytest.raises(RuntimeError, match="foreign key"):
+        backup(store.db, destination, key)
+    assert not destination.exists()
+    assert not list(tmp_path.glob("*.partial-*"))
 
 
 def test_tax_settings_are_kept_and_a_full_return_reverses_every_cent(store: Store) -> None:
@@ -467,9 +657,18 @@ def drawer_till(store: Store, drawer: Callable[[], None] | None = None) -> Till:
     return Till(store, METHODS, drawer=drawer)
 
 
-def test_the_till_checks_the_passcode_for_each_drawer_event(store: Store) -> None:
+def test_the_till_checks_the_passcode_for_each_drawer_event(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
     pulses: list[int] = []
-    till = drawer_till(store, lambda: pulses.append(till.store.drawer_day("").events))
+    recorded: list[int] = []
+    save = store.save_drawer_event
+
+    def saving(*event: Any) -> tuple[CashDrawerEvent, bool]:
+        saved = save(*event)
+        recorded.append(store.drawer_day("").events)
+        return saved
+
+    monkeypatch.setattr(store, "save_drawer_event", saving)
+    till = drawer_till(store, lambda: pulses.append(len(recorded)))
     assert till.drawer_passcode  # until the owner switches it off
     for code in ("", "0000"):
         saved, attempt, _ = till.record_drawer_event("a", "cash_drop", 1000, "Alex", "Safe drop", code, 100.0)
@@ -724,3 +923,96 @@ def test_a_parked_basket_keeps_barcodes_and_still_joins_the_same_product(store: 
     back = parked.sale
     back.add(replace(coded, barcode="502"))  # a new barcode is still the same thing at the same price
     assert [line.quantity for line in back.lines] == [2000]
+
+
+def test_refund_queries_use_the_refund_indexes(store: Store) -> None:
+    lines_plan = " ".join(
+        row[3]
+        for row in store.db.execute(
+            "EXPLAIN QUERY PLAN SELECT l.position, coalesce(sum(l.quantity), 0), coalesce(sum(l.amount), 0),"
+            " coalesce(sum(l.tax), 0) FROM refund r JOIN refund_line l ON l.refund_id = r.id"
+            " WHERE r.sale_id = ? GROUP BY l.position",
+            (1,),
+        ).fetchall()
+    )
+    methods_plan = " ".join(
+        row[3]
+        for row in store.db.execute(
+            "EXPLAIN QUERY PLAN SELECT r.id, r.money_paid, m.method, m.held, m.amount, m.vouchers, m.forfeited,"
+            " m.given_by, m.payment FROM refund r LEFT JOIN refund_method m ON m.refund_id = r.id"
+            " WHERE r.sale_id = ? ORDER BY r.id, m.rowid",
+            (1,),
+        ).fetchall()
+    )
+    assert "USING COVERING INDEX refund_by_sale" in lines_plan
+    assert "SEARCH l USING INDEX" in lines_plan and "(refund_id=?)" in lines_plan
+    assert "SCAN " not in lines_plan
+    assert "USING INDEX refund_by_sale" in methods_plan
+    assert "USING INDEX refund_method_by_refund" in methods_plan
+    assert "SCAN " not in methods_plan
+
+
+def test_refund_quoting_and_saving_use_constant_read_queries(store: Store) -> None:
+    settings = TaxSettings(True, False, (TaxRate("std", "Standard", 725),), "std")
+    store.put_tax_settings(settings)
+
+    small_number = store.save_sale("q-small", "Alex", paid_sale())
+
+    products = [Product(f"item-{i}", f"Item {i}", 333 + i * 11, "Goods", voucher_ok=(i % 2 == 0)) for i in range(10)]
+    for product in products:
+        store.put_product(product)
+    big = Sale(cash_step=5, methods=METHODS, tax=settings)
+    for product in products:
+        big.add(product, 2000)
+    big.pay_vouchers(500)
+    big.pay_cash(((big.due + 100 + 4) // 5) * 5)
+    big_number = store.save_sale("q-big", "Alex", big)
+    for idx in range(3):
+        refund(store, f"q-prior-{idx}", big_number, [1000 if i == idx else 0 for i in range(10)], cash_step=5)
+
+    def trace(fn: Callable[[], object]) -> list[str]:
+        statements: list[str] = []
+        store.db.set_trace_callback(statements.append)
+        try:
+            fn()
+        finally:
+            store.db.set_trace_callback(None)
+        return statements
+
+    small_quote_sql = trace(lambda: store.quotes(small_number, [1000, 0], cash_step=5))
+    big_quote_sql = trace(lambda: store.quotes(big_number, [1000 if i in (3, 4, 5, 6) else 0 for i in range(10)], 5))
+    assert len(small_quote_sql) == 5
+    assert len(big_quote_sql) == 5
+
+    one_line_quote = store.quotes(big_number, [1000 if i == 3 else 0 for i in range(10)], cash_step=5)[0]
+    save_one_sql = trace(
+        lambda: store.save_refund("q-save-1", big_number, "Alex", "returned", one_line_quote, cash_step=5)
+    )
+    four_line_quote = store.quotes(big_number, [1000 if i in (4, 5, 6, 7) else 0 for i in range(10)], cash_step=5)[0]
+    save_four_sql = trace(
+        lambda: store.save_refund("q-save-4", big_number, "Alex", "returned", four_line_quote, cash_step=5)
+    )
+    one_selects = [s for s in save_one_sql if s.lstrip().upper().startswith("SELECT")]
+    four_selects = [s for s in save_four_sql if s.lstrip().upper().startswith("SELECT")]
+    assert len(one_selects) == 6
+    assert len(four_selects) == 6
+
+
+def test_multi_method_prior_refund_does_not_double_count_paid_cash(store: Store) -> None:
+    sale = Sale(cash_step=5, methods=METHODS)
+    sale.add(replace(BREAD, price=333), 2000)  # 6.66 voucher-eligible
+    sale.add(replace(SOAP, price=333), 2000)  # 6.66 not voucher-eligible -> 13.32 total
+    sale.pay_vouchers(500)  # 8.32 remaining, rounded to 8.30 cash
+    sale.pay_cash(830)
+    number = store.save_sale("mm-1", "Alex", sale)
+
+    # First refund returns both loaves: must return 1 voucher + 1.66 cash (rounded to 1.65),
+    # writing two refund_method rows for the same refund_id.
+    first = refund(store, "mm-r1", number, [2000, 0], cash_step=5)
+    assert (first.vouchers, first.cash) == (1, 165)
+    assert store.db.execute("SELECT count(*) FROM refund_method").fetchone()[0] == 2
+
+    # Subsequent partial refunds of the two soaps must sum with the first to the exact 8.30 cash taken.
+    second = refund(store, "mm-r2", number, [0, 1000], cash_step=5)
+    third = refund(store, "mm-r3", number, [0, 1000], cash_step=5)
+    assert first.cash + second.cash + third.cash == 830

@@ -80,6 +80,18 @@ class PastSale:
         return self.gross_weights[position] > 0
 
 
+@dataclass(frozen=True)
+class _RefundContext:
+    """A saved sale with what its earlier refunds did, read in one go."""
+
+    past: PastSale
+    line_tax: tuple[int, ...]
+    tax_returned: tuple[int, ...]
+    cash_before: int  # given back as cash, before rounding
+    cards_before: int  # given back on a card
+    paid_before: int  # cash handed over, after rounding
+
+
 DRAWER_EVENT_KINDS = ("no_sale", "cash_drop", "float_top_up")
 MAX_DRAWER_CASH = 1_000_000  # cents: the most one cash drop or float top-up may be
 
@@ -489,6 +501,13 @@ class Store:
     def sale_count(self) -> int:
         return int(self.db.execute("SELECT count(*) FROM sale").fetchone()[0])
 
+    def took_cash(self, number: int) -> bool:
+        """Whether cash was handed over for this saved sale."""
+        found = self.db.execute(
+            "SELECT 1 FROM payment WHERE sale_id = ? AND method = 'Cash' AND received > 0", (number,)
+        ).fetchone()
+        return found is not None
+
     def recent_sales(self, limit: int, offset: int = 0) -> list[tuple[int, str, str, int, int]]:
         """Newest first: receipt number, time, clerk, total and how many refunds it has."""
         rows = self.db.execute(
@@ -498,13 +517,13 @@ class Store:
         ).fetchall()
         return [(int(n), at, clerk, int(total), int(refunds)) for n, at, clerk, total, refunds in rows]
 
-    def past_sale(self, number: int) -> PastSale:
+    def _load_past_sale(self, number: int) -> _RefundContext:
         sale = self.db.execute("SELECT rounding FROM sale WHERE id = ?", (number,)).fetchone()
         if not sale:
             raise KeyError(number)
         rows = self.db.execute(
             "SELECT position, product_key, name, net, quantity, voucher_ok, unit, gross_weight, tare_weight,"
-            " tare_source FROM sale_line WHERE sale_id = ? ORDER BY position",
+            " tare_source, tax FROM sale_line WHERE sale_id = ? ORDER BY position",
             (number,),
         ).fetchall()
         tender_rows = self.db.execute(
@@ -517,26 +536,42 @@ class Store:
             for key, applied, vouchers, denomination, restricted, same_form, position in tender_rows
         ]
         marked = frozenset(t.method.key for t in tenders if t.method.restricted)
+        returned_by_pos = {
+            int(position): (int(returned), int(amount), int(tax))
+            for position, returned, amount, tax in self.db.execute(
+                "SELECT l.position, coalesce(sum(l.quantity), 0), coalesce(sum(l.amount), 0), coalesce(sum(l.tax), 0)"
+                " FROM refund r JOIN refund_line l ON l.refund_id = r.id"
+                " WHERE r.sale_id = ? GROUP BY l.position",
+                (number,),
+            ).fetchall()
+        }
         lines = []
-        for position, _, _, net, quantity, voucher_ok, _, _, _, _ in rows:
-            returned, amount = self.db.execute(
-                "SELECT coalesce(sum(l.quantity), 0), coalesce(sum(l.amount), 0) FROM refund_line l"
-                " JOIN refund r ON r.id = l.refund_id WHERE r.sale_id = ? AND l.position = ?",
-                (number, position),
-            ).fetchone()
+        line_tax = []
+        tax_returned = []
+        for position, _, _, net, quantity, voucher_ok, _, _, _, _, tax in rows:
+            returned, amount, already_tax = returned_by_pos.get(position, (0, 0, 0))
             lines.append(SoldLine(net, quantity, marked if voucher_ok else frozenset(), returned, amount))
-        refunds = []
-        for (refund_id,) in self.db.execute(
-            "SELECT id FROM refund WHERE sale_id = ? ORDER BY id", (number,)
+            line_tax.append(int(tax))
+            tax_returned.append(already_tax)
+        by_refund: dict[int, dict[int, list[MethodReturn]]] = {}
+        cash_before = cards_before = paid_before = 0
+        for refund_id, money_paid, method, held, amount_back, vouchers, forfeited, given_by, payment in self.db.execute(
+            "SELECT r.id, r.money_paid, m.method, m.held, m.amount, m.vouchers, m.forfeited, m.given_by, m.payment"
+            " FROM refund r LEFT JOIN refund_method m ON m.refund_id = r.id"
+            " WHERE r.sale_id = ? ORDER BY r.id, m.rowid",
+            (number,),
         ).fetchall():
-            parts: dict[int, list[MethodReturn]] = {0: [], 1: []}
-            for method, held, amount_back, vouchers, forfeited, payment in self.db.execute(
-                "SELECT method, held, amount, vouchers, forfeited, payment FROM refund_method WHERE refund_id = ?",
-                (refund_id,),
-            ).fetchall():
-                parts[held].append(MethodReturn(method, amount_back, vouchers, forfeited, payment))
-            refunds.append(Refunded(tuple(parts[0]), tuple(parts[1])))
-        return PastSale(
+            if refund_id not in by_refund:
+                by_refund[refund_id] = {0: [], 1: []}
+                paid_before += int(money_paid)
+            if method is not None:
+                by_refund[refund_id][held].append(MethodReturn(method, amount_back, vouchers, forfeited, payment))
+                if held == 0 and given_by == CASH_KEY:
+                    cash_before += int(amount_back)
+                elif held == 0 and given_by != INVOICE:
+                    cards_before += int(amount_back)
+        refunds = [Refunded(tuple(parts[0]), tuple(parts[1])) for parts in by_refund.values()]
+        past = PastSale(
             lines,
             [r[2] for r in rows],
             [r[1] for r in rows],
@@ -548,6 +583,10 @@ class Store:
             tare_weights=[int(r[8]) for r in rows],
             tare_sources=[r[9] for r in rows],
         )
+        return _RefundContext(past, tuple(line_tax), tuple(tax_returned), cash_before, cards_before, paid_before)
+
+    def past_sale(self, number: int) -> PastSale:
+        return self._load_past_sale(number).past
 
     # ----- cash drawer -----
 
@@ -619,16 +658,9 @@ class Store:
 
     # ----- refunds -----
 
-    def _tax_back(self, number: int, position: int, line: SoldLine, quantity: int) -> int:
+    @staticmethod
+    def _tax_back(tax: int, already: int, line: SoldLine, quantity: int) -> int:
         """Tax reversed with this return, cumulatively so a full return reverses every cent."""
-        tax = self.db.execute(
-            "SELECT tax FROM sale_line WHERE sale_id = ? AND position = ?", (number, position)
-        ).fetchone()[0]
-        already = self.db.execute(
-            "SELECT coalesce(sum(l.tax), 0) FROM refund_line l JOIN refund r ON r.id = l.refund_id"
-            " WHERE r.sale_id = ? AND l.position = ?",
-            (number, position),
-        ).fetchone()[0]
         after = line.returned + quantity
         return int((tax * after * 2 + line.quantity) // (line.quantity * 2) - already)
 
@@ -640,9 +672,12 @@ class Store:
         self, number: int, quantities: list[int], cash_step: int = 1, cash_instead_of_card: bool = False
     ) -> list[Quote]:
         """What would be handed back, for the review screen. The usual way first."""
+        context = self._load_past_sale(number)
+        past = context.past
+        plan = plan_refund(past.lines, past.tenders, quantities, past.refunds, past.rounding)
         return [
-            Quote(tuple(quantities), choice, self._hand(number, choice, cash_step, cash_instead_of_card))
-            for choice in self.plan(number, quantities).choices
+            Quote(tuple(quantities), choice, self._hand(context, choice, cash_step, cash_instead_of_card))
+            for choice in plan.choices
         ]
 
     @staticmethod
@@ -651,36 +686,19 @@ class Store:
             return method
         return CASH_KEY
 
-    def _hand(self, number: int, choice: Choice, cash_step: int, cash_instead_of_card: bool) -> Handover:
-        cash_before, paid_before = self.db.execute(
-            "SELECT coalesce(sum(m.amount), 0),"
-            " (SELECT coalesce(sum(money_paid), 0) FROM refund WHERE sale_id = ?)"
-            " FROM refund_method m JOIN refund r ON r.id = m.refund_id"
-            " WHERE r.sale_id = ? AND m.held = 0 AND m.given_by = ?",
-            (number, number, CASH_KEY),
-        ).fetchone()
-        tenders = self.db.execute(
-            "SELECT position, method, applied FROM payment WHERE sale_id = ? ORDER BY position", (number,)
-        ).fetchall()
+    def _hand(self, context: _RefundContext, choice: Choice, cash_step: int, cash_instead_of_card: bool) -> Handover:
+        tenders = context.past.tenders
 
         def back(method: str, amount: int, payment: int) -> Back:
-            mine = [(position, applied) for position, key, applied in tenders if key == method]
+            mine = [(tender.payment, tender.applied) for tender in tenders if tender.method.key == method]
             position = payment if method in CARDS else mine[0][0]
             originally = sum(applied for p, applied in mine if method not in CARDS or p == position)
             return Back(method, amount, position, originally)
 
         # The most cash this sale may give back in all: the money taken for it that has not gone back on
         # a card, rounded down to a coin. An invoice, and a method given back in its own form, is not money taken.
-        taken = self.db.execute(
-            "SELECT coalesce(sum(applied), 0) FROM payment"
-            " WHERE sale_id = ? AND method <> ? AND NOT restricted AND NOT same_form",
-            (number, INVOICE),
-        ).fetchone()[0]
-        on_cards = self.db.execute(
-            "SELECT coalesce(sum(m.amount), 0) FROM refund_method m JOIN refund r ON r.id = m.refund_id"
-            " WHERE r.sale_id = ? AND m.held = 0 AND m.given_by NOT IN (?, ?)",
-            (number, CASH_KEY, INVOICE),
-        ).fetchone()[0]
+        taken = sum(t.applied for t in tenders if t.method.key != INVOICE and not t.method.held)
+        on_cards = context.cards_before
         cash_now = 0
         other: list[Back] = []
         for part in choice.money_parts:
@@ -695,7 +713,7 @@ class Store:
         # Rounded on the running total for the sale, less what has already been handed over.
         cash = 0
         if cash_now:
-            cash = max(0, min(round_cash(cash_before + cash_now, cash_step), most) - paid_before)
+            cash = max(0, min(round_cash(context.cash_before + cash_now, cash_step), most) - context.paid_before)
         return Handover(cash, tuple(other), choice.vouchers, choice.forfeited)
 
     def save_refund(
@@ -723,7 +741,8 @@ class Store:
                 return _handover_from(found[0])
             if not any(quantities):
                 raise ValueError("nothing is being returned")
-            past = self.past_sale(number)
+            context = self._load_past_sale(number)
+            past = context.past
             sold = [line.quantity for line in past.lines]
             if len(quantities) != len(sold) or any(not 0 <= q <= s for q, s in zip(quantities, sold)):
                 raise ValueError("those quantities are not on this sale")
@@ -733,7 +752,7 @@ class Store:
                 raise RefundChanged("this sale has changed; look at the refund again") from error
             if confirmed.choice not in plan.choices:
                 raise RefundChanged("this sale has changed; look at the refund again")
-            handover = self._hand(number, confirmed.choice, cash_step, cash_instead_of_card)
+            handover = self._hand(context, confirmed.choice, cash_step, cash_instead_of_card)
             if handover != confirmed.handover:
                 raise RefundChanged("the amounts have changed; look at the refund again")
 
@@ -746,7 +765,9 @@ class Store:
             for position, (quantity, amount) in enumerate(zip(quantities, plan.line_amounts)):
                 if not quantity:
                     continue
-                tax = self._tax_back(number, position, past.lines[position], quantity)
+                tax = self._tax_back(
+                    context.line_tax[position], context.tax_returned[position], past.lines[position], quantity
+                )
                 self.db.execute(
                     "INSERT INTO refund_line VALUES (?, ?, ?, ?, ?)", (refund_id, position, quantity, amount, tax)
                 )

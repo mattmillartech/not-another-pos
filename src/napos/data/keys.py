@@ -6,11 +6,29 @@ removed copy of the database are protected; a stolen whole computer is not.
 
 from __future__ import annotations
 
+import errno
 import os
 import secrets
 from pathlib import Path
 
+from .permissions import restrict_file
+
 LENGTH = 32
+
+
+def sync_folder(folder: Path) -> None:
+    """Flush directory entries to disk on POSIX so new or renamed files survive power loss."""
+    if os.name == "nt":  # Windows cannot open a folder to sync it
+        return
+    handle = os.open(folder, os.O_RDONLY)
+    try:
+        os.fsync(handle)
+    except OSError as error:
+        # Some network folders cannot do this. The file is written; do not call it failed.
+        if error.errno not in (errno.EINVAL, errno.ENOTSUP):
+            raise
+    finally:
+        os.close(handle)
 
 
 def create_key(path: Path) -> bytes:
@@ -18,16 +36,16 @@ def create_key(path: Path) -> bytes:
     key = secrets.token_bytes(LENGTH)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)  # Windows must not translate bytes
     handle = os.open(path, flags, 0o600)
-    with os.fdopen(handle, "wb") as file:
-        file.write(key)
-        file.flush()
-        os.fsync(file.fileno())
-    if os.name != "nt":  # Windows cannot open a folder to sync it
-        folder = os.open(path.parent, os.O_RDONLY)
-        try:
-            os.fsync(folder)
-        finally:
-            os.close(folder)
+    try:
+        with os.fdopen(handle, "wb") as file:
+            restrict_file(path)  # before the key is in it
+            file.write(key)
+            file.flush()
+            os.fsync(file.fileno())
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    sync_folder(path.parent)
     return key
 
 

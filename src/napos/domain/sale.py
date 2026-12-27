@@ -42,6 +42,27 @@ class Product:
         return self.weighed == weighed and (not weighed or self.unit == unit)
 
 
+def scanned(products: Iterable[Product], text: str) -> Product | None:
+    """The product with this barcode or short code, hidden ones included.
+
+    Scanners send a UPC-A code with or without a leading zero, so a retail barcode
+    also matches one that differs only in those, if just one product does.
+    """
+    found = list(products)
+    for product in found:
+        if text and text == product.barcode:
+            return product
+
+    def padded(code: str) -> str:
+        return code.zfill(14) if code.isascii() and code.isdigit() and 12 <= len(code) <= 14 else ""
+
+    if wanted := padded(text):
+        same = [product for product in found if padded(product.barcode) == wanted]
+        if same:
+            return same[0] if len(same) == 1 else None
+    return next((product for product in found if text and text == product.code), None)
+
+
 def _as_sold(product: Product) -> Product:
     """The product without what a sale line does not depend on."""
     return replace(product, stock=None, hidden=False, barcode="", code="")
@@ -238,8 +259,25 @@ class Sale:
 
     @property
     def mismatch(self) -> bool:
-        """A restored checkout no longer adds up to what it did when money was taken for it."""
-        return self.expected is not None and self.expected != self.total
+        """A restored checkout no longer adds up to what it did when money was taken for it.
+
+        Either its total has moved, or its vouchers now cover more than the marked goods. The second can
+        happen with the same total, when a discount is shared over the lines differently than it was then.
+        """
+        return self.expected is not None and (self.expected != self.total or self.overpaid_by_vouchers)
+
+    @property
+    def _eligible(self) -> int:
+        return sum(line.gross for line in self.priced() if line.product.voucher_ok)
+
+    @property
+    def _restricted_paid(self) -> int:
+        return sum(p.applied for p in self.payments if p.rules and p.rules.restricted)
+
+    @property
+    def overpaid_by_vouchers(self) -> bool:
+        """Payments for marked products only have paid for something else."""
+        return self._restricted_paid > self._eligible
 
     @property
     def frozen(self) -> bool:
@@ -263,9 +301,7 @@ class Sale:
     @property
     def voucher_due(self) -> int:
         """The most that vouchers may still cover: unpaid eligible goods only."""
-        eligible = sum(line.gross for line in self.priced() if line.product.voucher_ok)
-        used = sum(p.applied for p in self.payments if p.rules and p.rules.restricted)
-        return max(min(eligible - used, self.due), 0)
+        return max(min(self._eligible - self._restricted_paid, self.due), 0)
 
     def _editable(self) -> None:
         if self.frozen:
