@@ -1,6 +1,6 @@
 # Not Another POS runbook
 
-How the till is built, installed and run, following [the design](design.md). The screens are in [UI.md](UI.md). Commands and checks below are targets for the build, not all of which exist yet. Ubuntu 24.04 LTS and Arch Linux are both targets: the tests run on each, and packaging is to give a self-contained .deb for Ubuntu and a PKGBUILD for Arch. The first trial on the till will use Ubuntu. Keep Windows possible.
+How the till is built, installed and run, following [the design](design.md). The screens are in [UI.md](UI.md). Commands and checks below are targets for the build, not all of which exist yet. Ubuntu 24.04 LTS, Arch Linux, Fedora, Windows 10 and Windows 11 are all targets. The tests run on the three Linux systems and on Windows Server 2025, so Windows 10 and 11 still need a check on a real machine. Packaging is to give a self-contained .deb, a PKGBUILD, an .rpm and a Windows installer. The first Linux trial on the till will use Ubuntu.
 
 ## Ground rules
 
@@ -15,7 +15,7 @@ Start with Python 3.12, one exact PySide6 release, sqlcipher3 and argon2-cffi. C
     uv sync --locked
     uv run --locked ruff check .
     uv run --locked ruff format --check .
-    uv run --locked mypy src/napos/domain src/napos/data src/napos/services
+    uv run --locked mypy src/napos
     QT_QPA_PLATFORM=offscreen uv run --locked pytest
     uv run --locked napos --demo
 
