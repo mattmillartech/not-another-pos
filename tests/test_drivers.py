@@ -324,6 +324,7 @@ def test_serial_scale_open_errors_are_classified(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(serial_scale, "platform", "linux")
+
     def refused(name: str, baud: int) -> Port:
         raise make_error()  # type: ignore[operator]
 
