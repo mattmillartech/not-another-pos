@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from dataclasses import replace
 
 import pytest
 
@@ -12,6 +13,7 @@ from napos.domain.catalog_csv import (
     export_catalog_csv,
     export_errors_csv,
     parse_csv_bytes,
+    plain_csv_cell,
     sanitize_csv_cell,
     starter_template_csv,
     validate_import,
@@ -172,16 +174,21 @@ def test_file_size_limit_and_formula_injection_sanitization() -> None:
     with pytest.raises(ValueError, match="UTF-8"):
         parse_csv_bytes(b"\xff\xfe\x00\x00")
 
-    assert sanitize_csv_cell("=CMD|' /C calc'!A0") == "CMD|' /C calc'!A0"
-    assert sanitize_csv_cell("+1+1") == "1+1"
-    assert sanitize_csv_cell("-2+3") == "2+3"
-    assert sanitize_csv_cell("@SUM(A1:A2)") == "SUM(A1:A2)"
+    for text in ("=CMD|' /C calc'!A0", "+1+1", "-2+3", "@SUM(A1:A2)", "'quoted", "'=1"):
+        assert sanitize_csv_cell(text) == "'" + text
+        assert plain_csv_cell(sanitize_csv_cell(text)) == text
+    for text in ("", "Bread", "Jam 5'", "2-pack"):
+        assert sanitize_csv_cell(text) == plain_csv_cell(text) == text
 
     evil = Product("=k1", "+Formula Pie", 500, "@Food", barcode="-123", code="=C1")
     exported = export_catalog_csv([evil])
     for line in exported.splitlines()[1:]:
         for cell in line.split(","):
             assert not cell.startswith(("=", "+", "-", "@"))
+
+    back = parse_csv_bytes(exported.encode())
+    again = validate_import(back, auto_map_headers(back.headers)[1], {"=k1": evil}, TAX_KEYS)
+    assert again.unchanged_count == 1 and not again.errors
 
     parsed = parse_csv_bytes(b"key,name,price,tax\nk1,Item,5.00,=BADTAX\n")
     _, mapping = auto_map_headers(parsed.headers)
@@ -203,3 +210,139 @@ def test_500_row_catalog_import_parses_and_validates() -> None:
     assert result.can_commit
     assert len(result.new_products) == 500
     assert not result.errors
+
+
+def dry_run(text: str, existing: dict[str, Product] | None = None, **options):
+    parsed = parse_csv_bytes(text.encode("utf-8"))
+    mapping = auto_map_headers(parsed.headers)[1] | options.pop("mapping", {})
+    return validate_import(parsed, mapping, EXISTING if existing is None else existing, TAX_KEYS, **options)
+
+
+HAM = Product(
+    "ham", "Ham", 2000, "By weight", weighed=True, unit="kg", stock=5000, voucher_ok=True, tax="reduced",
+    hidden=True, tare=120, barcode="222", code="H1",
+)  # fmt: skip
+
+
+def test_a_partial_file_changes_only_its_own_columns() -> None:
+    result = dry_run("key,name,price\nham,Smoked ham,21.00\n", {"ham": HAM})
+    assert result.updated_products == (replace(HAM, name="Smoked ham", price=2100),)
+    assert result.stock_counts == {}
+    assert result.preview_rows[0].detail == "Update · price $20.00 -> $21.00, renamed from Ham"
+
+
+def test_an_ignored_column_changes_nothing() -> None:
+    text = "key,name,price,barcode,stock\nham,Ham,20.00,999,1\n"
+    assert dry_run(text, {"ham": HAM}, mapping={"barcode": "", "stock": ""}).unchanged_count == 1
+
+
+def test_blank_cells_keep_what_has_no_blank_value() -> None:
+    text = "key,name,price,category,weighed,unit,stock,voucher_ok,hidden,tare\nham,Ham,20.00,,,,,,,\n"
+    assert dry_run(text, {"ham": HAM}).unchanged_count == 1
+    cleared = dry_run("key,name,price,tax,barcode,code\nham,Ham,20.00,,,\n", {"ham": HAM})
+    assert cleared.updated_products == (replace(HAM, tax="", barcode="", code=""),)
+    assert cleared.preview_rows[0].detail == "Update · tax reduced -> default, barcode 222 -> none, code H1 -> none"
+
+
+def test_a_file_can_change_how_a_product_is_sold_unless_it_is_counted() -> None:
+    text = "key,name,price,weighed\nham,Ham,20.00,false\n"
+    assert "Count stock off" in dry_run(text, {"ham": HAM}).errors[0].fix
+    pieces = dry_run(text, {"ham": replace(HAM, stock=None)}).updated_products[0]
+    assert (pieces.weighed, pieces.unit, pieces.tare) == (False, "", 0)
+    assert dry_run("key,name,price,tare\nbread,Bread loaf,6.50,0.1\n").errors[0].column == "tare"
+
+
+def test_a_stock_column_corrects_a_counted_product() -> None:
+    text = "key,name,price,stock\nbread,Bread loaf,6.50,12\ncheese,Cheese,18.99,1.5\n"
+    result = dry_run(text)
+    assert result.stock_counts == {"bread": 12000}  # cheese was not counted, so its count is an opening one
+    assert result.preview_rows[0].detail == "Update · stock 8 -> 12"
+    assert dry_run("key,name,price,stock\nbread,Bread loaf,6.50,1.5\n").errors[0].column == "stock"
+
+
+def test_a_count_below_zero_goes_out_and_back_unchanged() -> None:
+    oversold = {"bread": replace(EXISTING["bread"], stock=-2000)}
+    text = export_catalog_csv(oversold.values())
+    assert dry_run(text, oversold).unchanged_count == 1
+    assert dry_run(text).errors[0].column == "stock"
+
+
+def test_a_row_with_too_many_cells_is_an_error() -> None:
+    result = dry_run("key,name,price\nboat,Boat,1,234.50\nbun,Bun,1.00\n")
+    assert [(e.row, e.column) for e in result.errors] == [(2, "row")]
+    assert "4 cells" in result.errors[0].message and not result.can_commit
+    assert dry_run("key,name,price\nboat,Boat,99999999999999999999\n").errors[0].column == "price"
+
+
+def test_blank_lines_do_not_shift_the_row_numbers() -> None:
+    result = dry_run("key,name,price\n\n,,\nbun,Bun,1.00\n\nbad,Bad,-1\n")
+    assert [row.row for row in result.preview_rows] == [4, 6]
+    assert result.errors[0].row == 6
+
+
+def test_a_quote_left_open_is_refused() -> None:
+    with pytest.raises(ValueError, match="cannot be read near line"):
+        parse_csv_bytes(b'key,name,price\na,"Apple,1.00\nb,Bun,2.00\n')
+
+
+def test_two_products_cannot_share_a_barcode_or_code() -> None:
+    result = dry_run("key,name,price,barcode,code\na,A,1,111,\nb,B,1,333,Z\nc,C,1,333,Z\nd,D,1,,\ne,E,1,,\n")
+    assert [(e.row, e.column) for e in result.errors] == [(2, "barcode"), (4, "barcode"), (4, "code")]
+    assert "Bread loaf" in result.errors[0].message and "row 3" in result.errors[1].message
+    # A barcode may move from one product to another in the same file.
+    assert dry_run("key,name,price,barcode\na,A,1,111\nbread,Bread loaf,6.50,444\n").can_commit
+
+
+@pytest.mark.parametrize("mangled", ["5.01235E+12", "5E+12", "5.01235e12"])
+def test_a_barcode_a_spreadsheet_has_spoiled_is_refused(mangled: str) -> None:
+    result = dry_run(f"key,name,price,barcode\na,A,1,{mangled}\n")
+    assert result.errors[0].column == "barcode" and "lost digits" in result.errors[0].message
+
+
+SHOPIFY = (
+    "Handle,Title,Type,Option1 Name,Option1 Value,Variant SKU,Variant Price,Variant Taxable,Variant Barcode,"
+    "Image Src,Status\n"
+)
+
+
+def test_shopify_variants_take_what_only_the_first_row_says() -> None:
+    result = dry_run(
+        SHOPIFY + "tee,Farm Tee,Gifts,Size,Small,,20.00,true,'0501,a.png,archived\n"
+        "tee,,,,Large,tee-l,22.00,true,,b.png,\n"
+        "tee,,,,,,,,,c.png,\n"
+        "mug,Mug,Gifts,Title,Default Title,,9.00,true,,,active\n",
+        {},
+    )
+    assert not result.errors and result.skipped == 1
+    assert [(p.key, p.name, p.category, p.hidden) for p in result.new_products] == [
+        ("tee-small", "Farm Tee - Small", "Gifts", True),
+        ("tee-l", "Farm Tee - Large", "Gifts", True),
+        ("mug", "Mug", "Gifts", False),
+    ]
+    assert result.new_products[0].barcode == "0501"
+    # A title with no price is a mistake, not a picture.
+    assert dry_run(SHOPIFY + "cup,Cup,,,,,,,,,active\n", {}).errors[0].column == "price"
+
+
+def test_shopify_taxable_does_not_replace_a_chosen_rate() -> None:
+    text = SHOPIFY + "x,Cheese,By weight,,,cheese,18.99,true,,,active\n"
+    assert dry_run(text).unchanged_count == 1
+
+
+def test_square_rows_get_their_variation_and_fall_back_to_the_token() -> None:
+    result = dry_run(
+        "Token,Item Name,Variation Name,SKU,Price\n"
+        "T1,Coffee,Regular,,2.50\nT2,Coffee,Large,cof-l,3.50\nT3,Scone,Regular,scone,3.00\n",
+        {},
+    )
+    assert [(p.key, p.name) for p in result.new_products] == [
+        ("T1", "Coffee - Regular"),
+        ("cof-l", "Coffee - Large"),
+        ("scone", "Scone"),
+    ]
+
+
+def test_mapping_a_column_by_hand_keeps_the_rules_of_the_file() -> None:
+    text = SHOPIFY + "tee,Farm Tee,Gifts,Size,Small,,20.00,true,,,active\ntee,,,,Large,,22.00,true,,,\n"
+    result = dry_run(text, {}, mapping={"category": ""}, source="shopify")
+    assert [p.key for p in result.new_products] == ["tee-small", "tee-large"]

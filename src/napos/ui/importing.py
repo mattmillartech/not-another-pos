@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,10 @@ def _usb_roots() -> list[tuple[str, Path]]:
     user = os.environ.get("USER", "")
     if user:
         candidates = [Path("/media") / user, Path("/run/media") / user, *candidates]
+    if sys.platform == "win32":  # a USB stick is a drive letter of its own there
+        for drive in os.listdrives():
+            if drive != Path.home().anchor and len(roots) < 2 and os.path.isdir(drive):
+                roots.append((f"Drive {drive[:2]}", Path(drive)))
     seen: set[Path] = set()
     for base in candidates:
         if not base.is_dir():
@@ -64,6 +69,7 @@ class CatalogImportDesk:
         self.file_path: Path | None = None
         self.parsed: ParsedCsv | None = None
         self.preset: PresetName = "native"
+        self.source: PresetName = "native"  # whose file it is, also once a column is mapped by hand
         self.mapping: dict[str, str] = {}
         self.dry_run: DryRunResult | None = None
         self.filter_mode: str = "all"  # "all" | "errors" | "changes"
@@ -86,7 +92,7 @@ class CatalogImportDesk:
         self.busy_text = ""
         self.file_path = None
         self.parsed = None
-        self.preset = "native"
+        self.preset = self.source = "native"
         self.mapping = {}
         self.dry_run = None
         self.filter_mode = "all"
@@ -104,13 +110,14 @@ class CatalogImportDesk:
         entries: list[dict[str, Any]] = []
         try:
             items = list(self.folder.iterdir())
+            kinds = {p: "dir" if os.path.isdir(p) else "file" if os.path.isfile(p) else "" for p in items}
         except OSError as err:
             self._entries_cache = []
             self.error = f"Cannot open folder: {err}"
             return
-        dirs = sorted((p for p in items if p.is_dir() and not p.name.startswith(".")), key=lambda p: p.name.casefold())
+        dirs = sorted((p for p in items if kinds[p] == "dir" and not p.name.startswith(".")), key=lambda p: p.name.casefold())
         csvs = sorted(
-            (p for p in items if p.is_file() and p.suffix.casefold() == ".csv" and not p.name.startswith(".")),
+            (p for p in items if kinds[p] == "file" and p.suffix.casefold() == ".csv" and not p.name.startswith(".")),
             key=lambda p: p.name.casefold(),
         )
         for d in dirs:
@@ -138,6 +145,7 @@ class CatalogImportDesk:
         self.file_path = path
         self.parsed = parsed
         self.preset, self.mapping = auto_map_headers(parsed.headers)
+        self.source = self.preset
         self.dry_run = None
         self.map_page = 0
         self.preview_page = 0
@@ -151,7 +159,7 @@ class CatalogImportDesk:
         if preset == "custom":
             self.preset = "custom"
             return
-        self.preset = preset
+        self.preset = self.source = preset
         self.mapping = build_mapping(self.parsed.headers, preset)
         self.dry_run = None
 
@@ -299,6 +307,8 @@ class CatalogImportDesk:
             "newCount": len(dry.new_products) if dry else 0,
             "updateCount": len(dry.updated_products) if dry else 0,
             "unchangedCount": dry.unchanged_count if dry else 0,
+            "stockCount": len(dry.stock_counts) if dry else 0,
+            "skippedCount": dry.skipped if dry else 0,
             "errorCount": len(dry.errors) if dry else 0,
             "canCommit": bool(dry and dry.can_commit and not self.busy),
             "filterMode": self.filter_mode,
