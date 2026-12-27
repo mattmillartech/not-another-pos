@@ -87,33 +87,15 @@ Item {
         visible: !!d.mode
         Label { width: 600; font.pixelSize: 28; font.bold: true; text: off.d.title || "" }
         Label { y: 40; width: 600; color: "#4a545e"; text: off.d.current ? "Now " + off.d.current : (off.d.hint || "") }
-        Row {
+        DiscountEntry {
             y: 80
-            spacing: 8
-            visible: off.d.mode === "admin" && !off.d.line
-            Btn { width: 160; selected: !off.d.byAmount; text: "Percent"; onTapped: app.discountByAmount(false) }
-            Btn { width: 160; selected: !!off.d.byAmount; text: "Amount"; onTapped: app.discountByAmount(true) }
+            enteringValue: off.d.mode === "admin"
+            byAmount: !!off.d.byAmount
+            line: !!off.d.line
+            kind: off.d.kind || ""
+            unit: off.d.unit || ""
+            entry: v.entry || ""
         }
-        Row {
-            y: 80
-            spacing: 8
-            visible: off.d.mode === "admin" && !!off.d.line
-            Btn { width: 192; selected: off.d.kind === "percent"; text: "Percent off"; onTapped: app.discountKind("percent") }
-            Btn { width: 192; selected: off.d.kind === "amount"; text: "Amount off"; onTapped: app.discountKind("amount") }
-            Btn { width: 192; selected: off.d.kind === "override"; text: "Set price"; onTapped: app.discountKind("override") }
-        }
-        Label {
-            y: 144
-            font.pixelSize: 48
-            text: off.d.mode !== "admin"
-                ? (v.entry || "-")
-                : off.d.kind === "override"
-                    ? "$" + (v.entry || "0") + (off.d.unit || "")
-                    : off.d.byAmount
-                        ? "$" + (v.entry || "0")
-                        : (v.entry || "0") + "%"
-        }
-        Keypad { y: 224 }
         Label { x: 340; y: 236; width: 250; wrapMode: Text.WordWrap; font.pixelSize: 24; text: off.d.preview || "" }
         Row {
             y: 560
