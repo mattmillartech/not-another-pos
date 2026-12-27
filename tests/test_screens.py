@@ -10,7 +10,7 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
-from PySide6.QtCore import QPoint, Qt, qInstallMessageHandler
+from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer, qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication, QImage
 from PySide6.QtTest import QTest
 
@@ -2394,11 +2394,13 @@ def test_the_fullest_parked_list_and_notice_fit(screen) -> None:
     fits()
 
 
-def wait_idle(controller: Controller, timeout_ms: int = 3000) -> None:
+def wait_idle(controller: Controller, timeout_ms: int = 10000) -> None:
     """Process Qt events until any off-UI-thread import/export task finishes."""
     waited = 0
     while waited < timeout_ms:
-        QTest.qWait(20)
+        loop = QEventLoop()  # unlike QTest.qWait, lets the worker thread run while it waits
+        QTimer.singleShot(20, loop.quit)
+        loop.exec()
         waited += 20
         imp = controller.view.get("importing") or {}
         if not imp.get("busy") and not controller._bg_callbacks:

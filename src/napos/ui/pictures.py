@@ -12,7 +12,7 @@ from itertools import islice
 from pathlib import Path
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QStandardPaths, Qt
-from PySide6.QtGui import QImage, QImageReader, QPainter
+from PySide6.QtGui import QImage, QImageReader, QImageWriter, QPainter
 
 from ..domain.sale import MAX_PICTURE_BYTES
 
@@ -88,7 +88,7 @@ def read_picture(path: Path) -> bytes:
     reader.setDecideFormatFromContent(True)
     reader.setAutoTransform(True)
     size = reader.size()
-    if bytes(reader.format()) not in FORMATS or not size.isValid():
+    if bytes(reader.format().data()) not in FORMATS or not size.isValid():
         raise ValueError("The picture is not a supported image.")
     if size.width() * size.height() > MAX_PIXELS:
         raise ValueError("The picture has too many pixels.")
@@ -112,9 +112,11 @@ def read_picture(path: Path) -> bytes:
     painter.end()
     output = QBuffer()
     output.open(QIODevice.OpenModeFlag.WriteOnly)
-    if not clean.save(output, b"JPEG", JPEG_QUALITY):
+    writer = QImageWriter(output, QByteArray(b"jpeg"))
+    writer.setQuality(JPEG_QUALITY)
+    if not writer.write(clean):
         raise ValueError("The picture could not be saved.")
-    encoded = bytes(output.data())
+    encoded = bytes(output.data().data())
     if len(encoded) > MAX_PICTURE_BYTES:
         raise ValueError("The resized picture is too large.")
     return encoded

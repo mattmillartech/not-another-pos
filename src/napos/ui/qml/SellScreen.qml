@@ -78,7 +78,6 @@ Item {
                             x: 6; y: 4; width: 132; height: 38
                             source: modelData.picture || ""
                             fillMode: Image.PreserveAspectFit
-                            asynchronous: true
                         }
                         Text {
                             textFormat: Text.PlainText

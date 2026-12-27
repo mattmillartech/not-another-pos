@@ -29,7 +29,6 @@ Item {
                     x: 8; y: 8; width: 226; height: 120
                     source: modelData.source
                     fillMode: Image.PreserveAspectFit
-                    asynchronous: true
                 }
                 Text {
                     x: 8; y: 134; width: 226

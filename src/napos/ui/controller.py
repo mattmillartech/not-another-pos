@@ -849,7 +849,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             return {}
         sale = self.sale
         if self._discounting == "staff":
-            candidate, hint = self._staff_discount() if not sale.frozen else (None, "")
+            with_staff, hint = self._staff_discount() if not sale.frozen else (None, "")
             label = self._discount_label()
             index = self._discount_line
             line = sale.lines[index] if index is not None and 0 <= index < len(sale.lines) else None
@@ -860,7 +860,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
                 "line": line is not None,
                 "current": self._line_discount_text(line) if line else self._discount_text(),
                 "removable": label is not None and not admin_discount_label(label),
-                "preview": f"{money(sale.total)} becomes {money(candidate.total)}" if candidate else "",
+                "preview": f"{money(sale.total)} becomes {money(with_staff.total)}" if with_staff else "",
             }
         if self._discount_line is not None and 0 <= self._discount_line < len(sale.lines):
             line = sale.lines[self._discount_line]
