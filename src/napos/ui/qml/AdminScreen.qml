@@ -6,7 +6,22 @@ Item {
     required property var app
     property var v: screen.app.view
     property var a: screen.v.admin
-    Header { app: screen.app; title: "ADMIN  \u00b7  Products"; admin: true }
+    Header { app: screen.app; title: "ADMIN  \u00b7  Products"; admin: true; bannerRight: 444 }
+    Image {
+        x: 452; y: 4; width: 48; height: 48; source: screen.a.picture || ""
+        fillMode: Image.PreserveAspectFit
+        visible: !detail.busy
+    }
+    Btn {
+        x: 508; y: 4; width: 162; height: 48; visible: !detail.busy
+        text: screen.a.picture ? "Change picture" : "Add picture"
+        onTapped: screen.app.openPictures()
+    }
+    Btn {
+        x: 678; y: 4; width: 162; height: 48; visible: !detail.busy && !!screen.a.picture
+        text: "Remove picture"
+        onTapped: screen.app.removePicture()
+    }
     Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: screen.app.go("sell") }
     Row {
         x: 8
@@ -223,5 +238,14 @@ Item {
             Btn { x: 336; y: 432; width: 128; height: 60; text: "Cancel"; onTapped: screen.app.pick(screen.a.key) }
             Label { y: 500; width: 464; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
         }
+    }
+    PicturePicker {
+        app: screen.app
+        anchors.fill: parent
+        z: 2
+        visible: !!screen.a.pictures.open
+        pictures: screen.a.pictures
+        productName: screen.a.name
+        message: screen.v.message
     }
 }

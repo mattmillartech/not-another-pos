@@ -13,8 +13,13 @@ Item {
     Column {
         x: 16
         y: 68
+        enabled: !screen.v.editingStaffLimit
         spacing: 8
-        Btn { width: 560; height: 56; selected: screen.t.enabled; text: screen.t.enabled ? "Charge sales tax: yes" : "Charge sales tax: no"; onTapped: screen.app.toggleTax() }
+        Row {
+            spacing: 8
+            Btn { width: 276; height: 56; selected: screen.t.enabled; text: screen.t.enabled ? "Charge sales tax: yes" : "Charge sales tax: no"; onTapped: screen.app.toggleTax() }
+            Btn { width: 276; height: 56; text: "Staff discount limit: " + screen.v.staffLimit; onTapped: screen.app.editStaffDiscountLimit() }
+        }
         Btn { width: 560; height: 56; visible: screen.t.enabled; text: screen.t.included ? "Shelf prices include tax" : "Tax is added to shelf prices"; onTapped: screen.app.toggleTaxIncluded() }
         Label { visible: screen.t.enabled; text: "Rates (tap a percentage to change it)" }
         Repeater {
@@ -58,7 +63,7 @@ Item {
         x: 600
         y: 80
         spacing: 8
-        visible: !(screen.t.enabled && screen.t.editing !== "") && !screen.v.newCode.title
+        visible: !(screen.t.enabled && screen.t.editing !== "") && !screen.v.newCode.title && !screen.v.editingStaffLimit
         Label { text: "Passcodes" }
         Repeater {
             model: screen.v.people
@@ -139,5 +144,20 @@ Item {
         }
         Label { y: 520; width: 380; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
     }
-    Label { visible: !(screen.t.enabled && screen.t.editing !== ""); x: 16; y: 730; width: 500; color: "#a3261b"; font.bold: true; text: screen.v.message }
+    Item {
+        x: 620
+        y: 100
+        visible: !!screen.v.editingStaffLimit
+        Label { text: "Staff discount limit (0 means admin only)" }
+        Label { y: 28; font.pixelSize: 48; text: (screen.v.entry || "0") + "%" }
+        Keypad { app: screen.app; y: 100 }
+        Row {
+            y: 436
+            spacing: 8
+            Btn { width: 160; height: 72; text: "Cancel"; onTapped: screen.app.cancelStaffDiscountLimit() }
+            Btn { width: 160; height: 72; primary: true; text: "Save limit"; enabled: screen.v.entry !== ""; onTapped: screen.app.saveStaffDiscountLimit() }
+        }
+        Label { y: 520; width: 380; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
+    }
+    Label { visible: !(screen.t.enabled && screen.t.editing !== "") && !screen.v.editingStaffLimit; x: 16; y: 730; width: 500; color: "#a3261b"; font.bold: true; text: screen.v.message }
 }
