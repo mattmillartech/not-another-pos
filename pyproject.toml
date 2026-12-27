@@ -5,7 +5,7 @@ description = "A free and open-source point of sale for small shops and market s
 readme = "README.md"
 license = "GPL-3.0-or-later"
 requires-python = ">=3.12"
-dependencies = ["PySide6==6.12.1"]
+dependencies = ["PySide6==6.12.1", "sqlcipher3==0.7.0"]
 
 [project.scripts]
 napos = "napos.__main__:main"

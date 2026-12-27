@@ -1,0 +1,201 @@
+"""What to give back when goods come back.
+
+The rules, in the order they bind:
+
+1. A method that pays only for marked products can never be left paying for
+   more than the marked products the customer keeps.
+2. The goods kept are never left underpaid.
+3. Money goes back first; vouchers go back whole.
+
+A method that is restricted, or must be refunded in its own form, is "held".
+One programme of fixed-value vouchers can be held on a sale.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Method:
+    key: str
+    denomination: int = 0  # face value of one voucher; 0 means any amount
+    restricted: bool = False  # pays only for marked products
+    same_form: bool = False  # refunded only in this method
+
+    @property
+    def held(self) -> bool:
+        return self.restricted or self.same_form
+
+
+@dataclass(frozen=True)
+class SoldLine:
+    net: int  # cents paid for the line, after discounts
+    quantity: int  # thousandths
+    eligible: frozenset[str] = frozenset()  # restricted methods that could pay for it
+    returned: int = 0
+    returned_amount: int = 0
+
+
+@dataclass(frozen=True)
+class Tender:
+    """What one method covered on the original sale."""
+
+    method: Method
+    applied: int
+    vouchers: int = 0
+
+
+@dataclass(frozen=True)
+class MethodReturn:
+    key: str
+    amount: int  # cents of the sale this settles
+    vouchers: int = 0
+    forfeited: int = 0  # cents the customer chose to give up
+
+
+@dataclass(frozen=True)
+class Refunded:
+    """A refund already made against the sale."""
+
+    money: int
+    methods: tuple[MethodReturn, ...] = ()
+
+
+@dataclass(frozen=True)
+class Choice:
+    money: int  # cents to give back as money, before cash rounding
+    methods: tuple[MethodReturn, ...] = ()
+
+    @property
+    def vouchers(self) -> int:
+        return sum(part.vouchers for part in self.methods)
+
+    @property
+    def forfeited(self) -> int:
+        return sum(part.forfeited for part in self.methods)
+
+
+@dataclass(frozen=True)
+class Plan:
+    amount: int  # value of the goods coming back
+    line_amounts: tuple[int, ...]
+    choices: tuple[Choice, ...]  # the usual one first; a second only if it gives more money
+
+
+class RefundBlocked(ValueError):
+    """The refund needs a person to sort it out."""
+
+
+def line_refund(line: SoldLine, quantity: int) -> int:
+    """Value of returning `quantity` more of a line, so that a full return is exact."""
+    if quantity < 0 or line.returned + quantity > line.quantity:
+        raise ValueError("cannot return more than was sold")
+    if not quantity:
+        return 0
+    after = line.returned + quantity
+    if after == line.quantity:
+        return line.net - line.returned_amount
+    value = (line.net * after * 2 + line.quantity) // (line.quantity * 2)  # halves up
+    return value - line.returned_amount
+
+
+def plan_refund(
+    lines: Sequence[SoldLine],
+    tenders: Sequence[Tender],
+    quantities: Sequence[int],
+    past: Sequence[Refunded] = (),
+    rounding: int = 0,
+) -> Plan:
+    """Work out what to give back for `quantities` of each line.
+
+    `rounding` is the cash rounding on the original sale: cash is counted at its
+    unrounded value here, and the money given back is rounded by the caller.
+    """
+    if len(quantities) != len(lines):
+        raise ValueError("one quantity per line")
+    amounts = tuple(line_refund(line, quantity) for line, quantity in zip(lines, quantities))
+    amount = sum(amounts)
+    kept_goods = sum(line.net - line.returned_amount - back for line, back in zip(lines, amounts))
+
+    # Money that can still be given back.
+    money_left = sum(t.applied for t in tenders if not t.method.held) - rounding
+    money_left = max(0, money_left - sum(refund.money for refund in past))
+
+    held: list[tuple[Method, int, int, int]] = []  # method, still applied, must return, vouchers left
+    for method in dict.fromkeys(t.method for t in tenders if t.method.held):
+        mine = [t for t in tenders if t.method == method]
+        returned = [part for refund in past for part in refund.methods if part.key == method.key]
+        left = max(0, sum(t.applied for t in mine) - sum(p.amount + p.forfeited for p in returned))
+        if method.restricted:
+            may_keep = sum(
+                line.net - line.returned_amount - back
+                for line, back in zip(lines, amounts)
+                if method.key in line.eligible
+            )
+        else:
+            may_keep = kept_goods
+        vouchers = sum(t.vouchers for t in mine) - sum(p.vouchers for p in returned)
+        held.append((method, left, max(0, left - may_keep), vouchers))
+
+    programmes = [entry for entry in held if entry[0].denomination]
+    if len(programmes) > 1 or sum(entry[0].restricted for entry in held) > 1:
+        raise RefundBlocked("more than one voucher or marked-products method on one sale")
+
+    others = [entry for entry in held if not entry[0].denomination]  # any amount, such as a gift card
+    others_left = sum(left for _, left, _, _ in others)
+    others_must = sum(must for _, _, must, _ in others)
+
+    def split(voucher_side: int) -> tuple[int, int]:
+        """Money and any-amount value to give back beside `voucher_side` cents."""
+        money = max(0, min(money_left, amount - voucher_side - others_must))
+        other = min(others_left, max(others_must, amount - voucher_side - money))
+        return money, other
+
+    def shares(total: int) -> list[MethodReturn]:
+        """Give each any-amount method what it must have, then the rest in order."""
+        spare = total - others_must
+        parts = []
+        for method, left, must, _ in others:
+            extra = max(0, min(spare, left - must))
+            spare -= extra
+            if must + extra:
+                parts.append(MethodReturn(method.key, must + extra))
+        return parts
+
+    if not programmes:
+        money, other = split(0)
+        if money + other != amount:
+            raise RefundBlocked("the payments on this sale cannot cover the refund")
+        return Plan(amount, amounts, (Choice(money, tuple(shares(other))),))
+
+    method, left, must, vouchers = programmes[0]
+    face = method.denomination
+    need = max(must, amount - others_left - money_left, 0)
+    up = min(-(-need // face), vouchers)
+    down = min(need // face, vouchers)
+
+    def make(count: int) -> tuple[Choice, bool]:
+        value = count * face
+        money, other = split(min(max(value, must), left))
+        side = amount - money - other  # what the vouchers settle, or the customer gives up
+        if side > left:
+            raise RefundBlocked("the payments on this sale cannot cover the refund")
+        settled = min(value, side)
+        parts = shares(other)
+        if count or side:
+            parts.append(MethodReturn(method.key, settled, count, side - settled))
+        still_paid = (vouchers - count) * face + (money_left - money) + (others_left - other)
+        return Choice(money, tuple(parts)), still_paid < kept_goods
+
+    more, underpays = make(up)
+    fewer, _ = make(down)
+    if underpays:
+        choices: tuple[Choice, ...] = (fewer,)
+    elif up != down and fewer.money > more.money:
+        # One voucher fewer is offered only when it puts more money in the customer's hand.
+        choices = (more, fewer)
+    else:
+        choices = (more,)
+    return Plan(amount, amounts, choices)
