@@ -1103,6 +1103,11 @@ class Controller(QObject):
             return ""
         if sale.mismatch:
             how = "Settle the card payment, then use" if sale.pending else "Use"
+            if sale.expected == sale.total:
+                return (
+                    f"The {demo.VOUCHER_NAME} payment covers more than the marked items on this sale come to now."
+                    f" It cannot be finished. {how} Reverse payment and ring it up again."
+                )
             return (
                 f"This sale adds up to {money(sale.total)} now, but it was {money(sale.expected or 0)} when money was"
                 f" taken. It cannot be finished. {how} Reverse payment and ring it up again."

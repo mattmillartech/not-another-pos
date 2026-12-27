@@ -56,7 +56,7 @@ After a restart:
 - A pending card payment waits for **Approved** or **Not approved**. Check the terminal's record first.
 - A part-paid sale can be finished, or cleared with **Reverse payment**.
 - A sale paid in full offers **Try saving again** and shows the change that was due. The clerk checks whether it was given.
-- If the total no longer adds up to what it was when money was taken, the till shows both and takes nothing more. The sale can only be reversed and rung up again.
+- If the total no longer adds up to what it was when money was taken, the till shows both and takes nothing more. The sale can only be reversed and rung up again. The same goes for vouchers that would now cover more than the marked items, which an update to how discounts are shared can cause.
 
 At zero due commit once, disable repeat taps and show **Saved** with receipt number. If saving is uncertain show **Check checkout** with its number. On restart resolve pending attempts before selling again. Printer failure offers **Reprint** or **New sale** without repeating payment or opening the drawer again.
 
