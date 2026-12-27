@@ -3,7 +3,7 @@ import QtQuick
 Item {
     property var v: app.view
     property var w: app.weighing  // follows the scale without redrawing the rest
-    Header { title: v.shop + "  \u00b7  " + v.clerk; bannerCenter: 452 }
+    Header { title: v.shop + "  \u00b7  " + v.clerk; bannerCenter: 452; bannerRight: 584 }
     Btn { x: 592; y: 4; width: 112; height: 48; size: 17; primary: v.parkedOpen; text: v.parkedCount > 0 ? "Parked (" + v.parkedCount + ")" : "Parked"; onTapped: app.toggleParked() }
     Btn { x: 712; y: 4; width: 84; height: 48; size: 17; text: "Drawer"; onTapped: app.openDrawer("no_sale") }
     Btn { x: 804; y: 4; width: 116; height: 48; size: 17; text: "Switch clerk"; onTapped: app.go("start") }

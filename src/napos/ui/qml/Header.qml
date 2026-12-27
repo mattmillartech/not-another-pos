@@ -4,6 +4,7 @@ Rectangle {
     property string title: ""
     property bool admin: false
     property real bannerCenter: width / 2
+    property real bannerRight: width - 16
     width: 1024
     height: 56
     color: admin ? "#6b2d0f" : "#1f3b57"
@@ -18,6 +19,7 @@ Rectangle {
     }
     Label {
         id: banner
+        width: Math.min(implicitWidth, Math.max(0, (parent.bannerRight - parent.bannerCenter) * 2))
         x: Math.round(parent.bannerCenter - width / 2)
         anchors.verticalCenter: parent.verticalCenter
         color: "#ffd76a"

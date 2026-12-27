@@ -12,7 +12,10 @@ Item {
             height: 416
             Label {
                 visible: v.count === 0
+                width: parent.width - 32
                 anchors.centerIn: parent
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.WordWrap
                 color: "#5b6670"
                 text: "Tap a product to start a sale"
             }
