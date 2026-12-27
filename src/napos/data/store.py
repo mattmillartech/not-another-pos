@@ -209,6 +209,18 @@ class Store:
             default=values.get("tax.default", ""),
         )
 
+    def custom_amount_passcode(self) -> bool:
+        row = self.db.execute("SELECT value FROM setting WHERE name = 'custom_amount.passcode'").fetchone()
+        return bool(row and row[0] == "1")
+
+    def put_custom_amount_passcode(self, required: bool) -> None:
+        with transaction(self.db):
+            self.db.execute(
+                "INSERT INTO setting VALUES ('custom_amount.passcode', ?)"
+                " ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+                ("1" if required else "0",),
+            )
+
     def stock(self, key: str) -> int:
         row = self.db.execute("SELECT coalesce(sum(quantity), 0) FROM stock_movement WHERE product_key = ?", (key,))
         return int(row.fetchone()[0])
@@ -267,7 +279,7 @@ class Store:
                     (number, position, p.key, p.name, p.price, p.unit, line.quantity, line.gross,
                      line.typed_weight, p.voucher_ok, line.tax_points, line.tax, line.tax_included, line.off),
                 )  # fmt: skip
-                if self._counted(p.key):
+                if p.key and self._counted(p.key):
                     self._movement(p.key, "sold", -line.quantity, number)
             for position, payment in enumerate(sale.payments):
                 method = payment.rules
@@ -450,7 +462,7 @@ class Store:
                 self.db.execute(
                     "INSERT INTO refund_line VALUES (?, ?, ?, ?, ?)", (refund_id, position, quantity, amount, tax)
                 )
-                if position in restock and self._counted(past.keys[position]):
+                if position in restock and past.keys[position] and self._counted(past.keys[position]):
                     self._movement(past.keys[position], "returned", quantity, number)
             rows = [(part, 1, part.key) for part in confirmed.choice.methods]
             rows += [(part, 0, self._given_by(part.key, cash_instead_of_card)) for part in confirmed.choice.money_parts]

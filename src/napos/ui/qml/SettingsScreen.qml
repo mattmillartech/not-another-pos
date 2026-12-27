@@ -54,6 +54,14 @@ Item {
             }
         }
         Btn { width: 396; text: "Add a code"; enabled: v.codes.length < 4; onTapped: app.startCode() }
+        Item { width: 1; height: 8 }
+        Label { text: "Custom amount" }
+        Btn {
+            width: 396
+            selected: !!v.customPasscode
+            text: v.customPasscode ? "Needs admin passcode: yes" : "Needs admin passcode: no"
+            onTapped: app.toggleCustomPasscode()
+        }
     }
     Item {
         x: 620

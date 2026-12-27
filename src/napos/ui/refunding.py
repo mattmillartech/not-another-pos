@@ -210,18 +210,21 @@ class RefundDesk:
         first = self.line_page * LINES
         for row in range(first, min(first + LINES, len(self.past.lines))):
             line = self.past.lines[row]
-            product = self.till.products.get(self.past.keys[row])
+            key = self.past.keys[row]
+            product = self.till.products.get(key) if key else None
+            custom = not key
             already = f", {quantity_text(line.returned)} already back" if line.returned else ""
             rows.append(
                 {
                     "row": row,
                     "name": self.past.names[row],
-                    "sold": f"{quantity_text(line.quantity)} sold{already}",
+                    "sold": f"{quantity_text(line.quantity)} sold{already}" + (" \u00b7 Custom" if custom else ""),
                     "back": quantity_text(self.back[row]),
                     "amount": money(amounts[row]) if amounts else money(0),
                     "left": line.quantity > line.returned,
                     "counted": product is not None and product.stock is not None and self.back[row] > 0,
                     "restock": row in self.restock,
+                    "custom": custom,
                 }
             )
         return rows

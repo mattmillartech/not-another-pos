@@ -13,8 +13,8 @@ from .. import demo
 from ..domain.access import usable
 from ..domain.discount import Discount
 from ..domain.money import ONE, line_total, money, parse_decimal, quantity_text
-from ..domain.sale import Product, Sale
-from ..domain.tax import NO_TAX, TaxRate, TaxSettings
+from ..domain.sale import CUSTOM_LABEL, Product, Sale
+from ..domain.tax import NO_TAX, TaxRate, TaxSettings, tax_on
 from ..services.access import check, hash_passcode
 from ..services.till import SaveFailed, Till, open_demo
 from .refunding import RefundDesk
@@ -93,6 +93,9 @@ class Controller(QObject):
         self._entry = ""
         self._weigh: str | None = None
         self._line: int | None = None  # cart line whose quantity is being typed
+        self._custom = False  # custom amount keypad is open
+        self._custom_label = ""
+        self._custom_tax = ""  # "", NO_TAX, or a rate key
         self._pricing = False
         self._ask: tuple[str, Callable[[], None]] | None = None  # waiting on "Sell anyway"
         self._allowed: set[str] = set()  # items already allowed past their count in this sale
@@ -141,7 +144,7 @@ class Controller(QObject):
     def _emit(self, message: str = "") -> None:
         self._message = message
         if QCoreApplication.instance() is not None:
-            if self._elevated or self._discounting == "admin":
+            if self._elevated or self._discounting == "admin" or (self._custom and self.till.custom_passcode):
                 self._idle.start()  # every action puts the lock off again
             else:
                 self._idle.stop()
@@ -244,6 +247,8 @@ class Controller(QObject):
             self._elevated = True
         if screen == "discount":  # the admin allows a discount without opening the admin screens
             self._discounting, self._entry, self._by_amount = "admin", "", False
+        elif screen == "custom":  # the admin allows one custom amount without opening the admin screens
+            self._start_custom()
         elif screen:
             self._screen = screen
         self._emit(message)
@@ -253,6 +258,11 @@ class Controller(QObject):
         """Lock an admin screen or panel nobody has touched for a while."""
         if self._discounting == "admin":
             self._discounting, self._entry = "", ""
+            self._emit()
+        if self._custom and self.till.custom_passcode:
+            self._custom, self._entry, self._custom_label, self._custom_tax = False, "", "", ""
+            if self._naming and self._naming.purpose == "custom":
+                self._naming = None
             self._emit()
         if not self._elevated:
             return
@@ -283,13 +293,52 @@ class Controller(QObject):
         naming = self._naming
         if naming is None:
             return {}
+        if naming.purpose == "custom":
+            title = "Label for custom amount"
+        elif naming.purpose == "new":
+            title = "Name of the new product"
+        else:
+            title = "New name"
         return {
-            "title": "Name of the new product" if naming.purpose == "new" else "New name",
+            "title": title,
+            "admin": naming.purpose != "custom",
             "text": naming.text,
             # A capital starts each name; Shift gives one anywhere else.
             "upper": naming.shift or not naming.text,
             "shift": naming.shift,
             "message": naming.message,
+        }
+
+    def _custom_view(self) -> dict:
+        if not self._custom:
+            return {}
+        typed = self._typed_cents()
+        amount = typed if typed is not None else 0
+        rate = self.tax.rate_for(self._custom_tax) if self.tax.enabled else None
+        points = rate.points if rate else 0
+        tax_cents = tax_on(amount, points, self.tax.included) if points else 0
+        gross = amount if self.tax.included else amount + tax_cents
+        tax_text = f"Tax: {rate.name} {_percent(rate.points)}" if rate else "Tax: none"
+        tax_note = (
+            ""
+            if not self.tax.enabled
+            else ("Tax included in amount" if self.tax.included else "Tax added to amount")
+            if rate
+            else "No tax on this line"
+        )
+        return {
+            "open": True,
+            "label": self._custom_label or CUSTOM_LABEL,
+            "hasLabel": bool(self._custom_label),
+            "amount": money(amount),
+            "total": money(gross),
+            "showTotal": bool(rate) and not self.tax.included and amount > 0,
+            "taxEnabled": self.tax.enabled,
+            "taxOn": rate is not None,
+            "taxText": tax_text,
+            "taxNote": tax_note,
+            "action": f"Add {money(amount)}" if amount > 0 else "Add",
+            "valid": amount > 0,
         }
 
     def _discount_text(self) -> str:
@@ -366,7 +415,10 @@ class Controller(QObject):
             "canUndo": self._undo is not None and self._can_edit(),
             "count": len(sale.lines),
             "lines": f"Lines {first + 1}-{end} of {count}" if count > ROWS else "",
-            "entering": bool(self._weigh) or self._line is not None,
+            "entering": bool(self._weigh) or self._line is not None or self._custom,
+            "custom": self._custom_view(),
+            "customPasscode": self.till.custom_passcode,
+            "scanActive": self._can_scan(),
             "total": money(sale.total),
             "taxText": self._tax_text(),
             "taxSettings": self._tax_view(),
@@ -412,13 +464,19 @@ class Controller(QObject):
     def _row(self, index: int) -> dict:
         line = self.sale.lines[index]
         unit = f" {line.product.unit}" if line.product.weighed else ""
+        if line.custom:
+            detail = f"{money(line.product.price)} each \u00b7 Custom"
+        else:
+            detail = f"{money(line.product.price)}{' / ' + line.product.unit if line.product.weighed else ' each'}" + (
+                " \u00b7 Typed" if line.typed_weight else ""
+            )
         return {
             "index": index,
             "name": line.product.name,
-            "detail": f"{money(line.product.price)}{' / ' + line.product.unit if line.product.weighed else ' each'}"
-            + (" · Typed" if line.typed_weight else ""),
+            "detail": detail,
             "quantity": quantity_text(line.quantity) + unit,
             "weighed": line.product.weighed,
+            "custom": line.custom,
             "total": money(line.shelf_total),
         }
 
@@ -599,6 +657,7 @@ class Controller(QObject):
         if screen == "start":
             self._clerk = ""
         self._entry, self._weigh, self._line = "", None, None
+        self._custom, self._custom_label, self._custom_tax = False, "", ""
         self._ask, self._rate = None, None
         self._discounting, self._new_code = "", None
         self._naming, self._new_name, self._correcting = None, "", False
@@ -636,6 +695,7 @@ class Controller(QObject):
     def openDiscount(self) -> None:
         if self._can_edit() and self.sale.lines:
             self._discounting, self._weigh, self._line, self._entry = "code", None, None, ""
+            self._custom, self._custom_label, self._custom_tax = False, "", ""
             self._emit()
 
     @Slot()
@@ -704,10 +764,96 @@ class Controller(QObject):
     def _show_last(self) -> None:
         self._cart_back = 0
 
+    def _can_scan(self) -> bool:
+        """Scanner input goes only to the selling screen's lookup, never a keypad, label or lock."""
+        return (
+            self._can_edit()
+            and self._lock is None
+            and self._naming is None
+            and not self._weigh
+            and self._line is None
+            and not self._discounting
+            and not self._custom
+        )
+
+    @Slot(str)
+    def scan(self, code: str) -> None:
+        if not self._can_scan():
+            return
+        cleaned = code.strip()
+        if not cleaned:
+            return
+        product = self.products.get(cleaned)
+        if product is not None and not product.hidden:
+            self.tap(product.key)
+            return
+        self._emit(f"Unknown code: {cleaned}")
+
+    def _start_custom(self) -> None:
+        self._custom = True
+        self._custom_label = ""
+        self._custom_tax = ""
+        self._entry, self._weigh, self._line, self._discounting = "", None, None, ""
+
+    @Slot()
+    def openCustomAmount(self) -> None:
+        if not self._can_edit():
+            return
+        if self.till.custom_passcode:
+            self._ask_admin("custom")
+            return
+        self._start_custom()
+        self._emit()
+
+    @Slot()
+    def cancelCustomAmount(self) -> None:
+        self._custom, self._entry, self._custom_label, self._custom_tax = False, "", "", ""
+        if self._naming and self._naming.purpose == "custom":
+            self._naming = None
+        self._emit()
+
+    @Slot()
+    def editCustomLabel(self) -> None:
+        if self._custom and self._can_edit():
+            self._naming = Naming("custom", self._custom_label)
+            self._emit()
+
+    @Slot()
+    def toggleCustomTax(self) -> None:
+        if not self._custom or not self.tax.enabled:
+            return
+        current = self.tax.rate_for(self._custom_tax)
+        if current is not None:
+            self._custom_tax = NO_TAX
+        elif self.tax.default:
+            self._custom_tax = ""
+        elif self.tax.rates:
+            self._custom_tax = self.tax.rates[0].key
+        self._emit()
+
+    @Slot()
+    def acceptCustomAmount(self) -> None:
+        typed = self._typed_cents()
+        if not self._custom or not self._can_edit() or not typed or typed <= 0:
+            return
+        self.sale.add_custom(typed, self._custom_label, self._custom_tax)
+        self._custom, self._entry, self._custom_label, self._custom_tax = False, "", "", ""
+        self._undo = None
+        self._show_last()
+        self._emit()
+
+    @Slot()
+    def toggleCustomPasscode(self) -> None:
+        if not self._elevated:
+            return
+        if self._save(lambda: self.till.set_custom_passcode(not self.till.custom_passcode)):
+            self._emit()
+
     @Slot(str)
     def tap(self, key: str) -> None:
         if not self._can_edit():
             return
+        self._custom, self._custom_label, self._custom_tax = False, "", ""
         product = self.products[key]
         if product.weighed:
             self._weigh, self._line, self._entry = key, None, ""
@@ -792,8 +938,9 @@ class Controller(QObject):
 
     @Slot(int)
     def typeQuantity(self, index: int) -> None:
-        if self._can_edit():
+        if self._can_edit() and not self.sale.lines[index].custom:
             self._line, self._weigh, self._entry, self._discounting = index, None, "", ""
+            self._custom, self._custom_label, self._custom_tax = False, "", ""
             self._emit()
 
     @Slot()
@@ -804,6 +951,8 @@ class Controller(QObject):
     @Slot(int, int)
     def step(self, index: int, by: int) -> None:
         line = self.sale.lines[index]
+        if line.custom:
+            return
         quantity = line.quantity + by * ONE
         if self._can_edit() and quantity > 0:
             key = line.product.key
@@ -945,6 +1094,7 @@ class Controller(QObject):
         self._allowed, self._ask = set(), None
         self._screen, self._entry, self._undo, self._cart_back = "sell", "", None, 0
         self._line, self._weigh, self._discounting = None, None, ""
+        self._custom, self._custom_label, self._custom_tax = False, "", ""
         self._emit()
 
     # ----- admin, refund, close -----
@@ -1036,9 +1186,16 @@ class Controller(QObject):
     @Slot()
     def nameOk(self) -> None:
         naming = self._naming
-        if naming is None or not self._elevated:
+        if naming is None:
             return
         name = " ".join(naming.text.split())
+        if naming.purpose == "custom":
+            self._custom_label = name
+            self._naming = None
+            self._emit()
+            return
+        if not self._elevated:
+            return
         if not name:
             naming.message = "Type a name."
         elif any(p.name.casefold() == name.casefold() and (naming.purpose == "new" or p.key != self._admin)

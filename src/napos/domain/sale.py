@@ -9,6 +9,8 @@ from .money import ONE, line_total, round_cash
 from .refunds import CARDS, CASH, INVOICE, Method
 from .tax import TaxSettings, tax_on
 
+CUSTOM_LABEL = "Custom amount"
+
 
 @dataclass(frozen=True)
 class Product:
@@ -32,6 +34,7 @@ class Line:
     tax_points: int = 0  # the rate when the line was added
     tax_included: bool = False
     off: int = 0  # its share of a discount on the sale
+    custom: bool = False  # a one-off amount, not a catalogue product
 
     @property
     def shelf_total(self) -> int:
@@ -169,12 +172,43 @@ class Sale:
         new = Line(product, quantity, typed_weight, rate.points if rate else 0, bool(rate) and self.tax.included)
         if not product.weighed:
             for line in self.lines:
+                if line.custom:
+                    continue
                 # A change to the product or its tax applies to new lines only.
                 same = replace(line.product, stock=None) == replace(product, stock=None)
                 if same and (line.tax_points, line.tax_included) == (new.tax_points, new.tax_included):
                     line.quantity += quantity
                     return
         self.lines.append(new)
+
+    def add_custom(self, amount: int, label: str = "", tax: str = "") -> Line:
+        """Add a one-off custom amount line with no catalogue product, stock or voucher eligibility."""
+        self._editable()
+        if amount <= 0:
+            raise ValueError("amount must be above zero")
+        clean = " ".join(label.split()) or CUSTOM_LABEL
+        rate = self.tax.rate_for(tax)
+        product = Product(
+            key="",
+            name=clean,
+            price=amount,
+            category="",
+            weighed=False,
+            unit="each",
+            stock=None,
+            voucher_ok=False,
+            tax=tax,
+        )
+        line = Line(
+            product,
+            ONE,
+            typed_weight=False,
+            tax_points=rate.points if rate else 0,
+            tax_included=bool(rate) and self.tax.included,
+            custom=True,
+        )
+        self.lines.append(line)
+        return line
 
     def set_quantity(self, index: int, quantity: int) -> None:
         self._editable()
@@ -187,7 +221,9 @@ class Sale:
         del self.lines[index]
 
     def in_basket(self, key: str) -> int:
-        return sum(line.quantity for line in self.lines if line.product.key == key)
+        if not key:
+            return 0
+        return sum(line.quantity for line in self.lines if not line.custom and line.product.key == key)
 
     def pay_cash(self, received: int) -> Payment:
         """Take cash. Less than the amount due pays part of the sale.

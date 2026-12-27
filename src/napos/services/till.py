@@ -52,6 +52,7 @@ class Till:
         self.products = {product.key: product for product in store.products()}
         self.codes = store.discount_codes()
         self._code_tries = store.code_tries()
+        self.custom_passcode = store.custom_amount_passcode()
 
     def try_code(self, code: str, now: float) -> tuple[Discount | None, int]:
         """The discount for a typed code, or how many seconds to wait first.
@@ -126,6 +127,11 @@ class Till:
         with _writing():
             self.store.put_tax_settings(settings)
         self.tax = settings
+
+    def set_custom_passcode(self, required: bool) -> None:
+        with _writing():
+            self.store.put_custom_amount_passcode(required)
+        self.custom_passcode = required
 
     # ----- people -----
 
