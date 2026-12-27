@@ -913,3 +913,96 @@ def test_a_parked_basket_keeps_barcodes_and_still_joins_the_same_product(store: 
     back = parked.sale
     back.add(replace(coded, barcode="502"))  # a new barcode is still the same thing at the same price
     assert [line.quantity for line in back.lines] == [2000]
+
+
+def test_refund_queries_use_the_refund_indexes(store: Store) -> None:
+    lines_plan = " ".join(
+        row[3]
+        for row in store.db.execute(
+            "EXPLAIN QUERY PLAN SELECT l.position, coalesce(sum(l.quantity), 0), coalesce(sum(l.amount), 0),"
+            " coalesce(sum(l.tax), 0) FROM refund r JOIN refund_line l ON l.refund_id = r.id"
+            " WHERE r.sale_id = ? GROUP BY l.position",
+            (1,),
+        ).fetchall()
+    )
+    methods_plan = " ".join(
+        row[3]
+        for row in store.db.execute(
+            "EXPLAIN QUERY PLAN SELECT r.id, r.money_paid, m.method, m.held, m.amount, m.vouchers, m.forfeited,"
+            " m.given_by, m.payment FROM refund r LEFT JOIN refund_method m ON m.refund_id = r.id"
+            " WHERE r.sale_id = ? ORDER BY r.id, m.rowid",
+            (1,),
+        ).fetchall()
+    )
+    assert "USING COVERING INDEX refund_by_sale" in lines_plan
+    assert "SEARCH l USING INDEX" in lines_plan and "(refund_id=?)" in lines_plan
+    assert "SCAN " not in lines_plan
+    assert "USING INDEX refund_by_sale" in methods_plan
+    assert "USING INDEX refund_method_by_refund" in methods_plan
+    assert "SCAN " not in methods_plan
+
+
+def test_refund_quoting_and_saving_use_constant_read_queries(store: Store) -> None:
+    settings = TaxSettings(True, False, (TaxRate("std", "Standard", 725),), "std")
+    store.put_tax_settings(settings)
+
+    small_number = store.save_sale("q-small", "Alex", paid_sale())
+
+    products = [Product(f"item-{i}", f"Item {i}", 333 + i * 11, "Goods", voucher_ok=(i % 2 == 0)) for i in range(10)]
+    for product in products:
+        store.put_product(product)
+    big = Sale(cash_step=5, methods=METHODS, tax=settings)
+    for product in products:
+        big.add(product, 2000)
+    big.pay_vouchers(500)
+    big.pay_cash(((big.due + 100 + 4) // 5) * 5)
+    big_number = store.save_sale("q-big", "Alex", big)
+    for idx in range(3):
+        refund(store, f"q-prior-{idx}", big_number, [1000 if i == idx else 0 for i in range(10)], cash_step=5)
+
+    def trace(fn: Callable[[], object]) -> list[str]:
+        statements: list[str] = []
+        store.db.set_trace_callback(statements.append)
+        try:
+            fn()
+        finally:
+            store.db.set_trace_callback(None)
+        return statements
+
+    small_quote_sql = trace(lambda: store.quotes(small_number, [1000, 0], cash_step=5))
+    big_quote_sql = trace(lambda: store.quotes(big_number, [1000 if i in (3, 4, 5, 6) else 0 for i in range(10)], 5))
+    assert len(small_quote_sql) == 5
+    assert len(big_quote_sql) == 5
+
+    one_line_quote = store.quotes(big_number, [1000 if i == 3 else 0 for i in range(10)], cash_step=5)[0]
+    save_one_sql = trace(
+        lambda: store.save_refund("q-save-1", big_number, "Alex", "returned", one_line_quote, cash_step=5)
+    )
+    four_line_quote = store.quotes(big_number, [1000 if i in (4, 5, 6, 7) else 0 for i in range(10)], cash_step=5)[0]
+    save_four_sql = trace(
+        lambda: store.save_refund("q-save-4", big_number, "Alex", "returned", four_line_quote, cash_step=5)
+    )
+    one_selects = [s for s in save_one_sql if s.lstrip().upper().startswith("SELECT")]
+    four_selects = [s for s in save_four_sql if s.lstrip().upper().startswith("SELECT")]
+    assert len(one_selects) == 6
+    assert len(four_selects) == 6
+
+
+def test_multi_method_prior_refund_does_not_double_count_paid_cash(store: Store) -> None:
+    sale = Sale(cash_step=5, methods=METHODS)
+    sale.add(replace(BREAD, price=333), 2000)  # 6.66 voucher-eligible
+    sale.add(replace(SOAP, price=333), 2000)  # 6.66 not voucher-eligible -> 13.32 total
+    sale.pay_vouchers(500)  # 8.32 remaining, rounded to 8.30 cash
+    sale.pay_cash(830)
+    number = store.save_sale("mm-1", "Alex", sale)
+
+    # First refund returns both loaves: must return 1 voucher + 1.66 cash (rounded to 1.65),
+    # writing two refund_method rows for the same refund_id.
+    first = refund(store, "mm-r1", number, [2000, 0], cash_step=5)
+    assert (first.vouchers, first.cash) == (1, 165)
+    assert store.db.execute("SELECT count(*) FROM refund_method").fetchone()[0] == 2
+
+    # Subsequent partial refunds of the two soaps must sum with the first to the exact 8.30 cash taken.
+    second = refund(store, "mm-r2", number, [0, 1000], cash_step=5)
+    third = refund(store, "mm-r3", number, [0, 1000], cash_step=5)
+    assert first.cash + second.cash + third.cash == 830

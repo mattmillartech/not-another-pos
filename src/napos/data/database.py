@@ -316,6 +316,11 @@ MIGRATIONS = (
         PRIMARY KEY (checkout, position)
     );
     """,
+    # 13: index refund lookups by sale and refund methods by refund
+    """
+    CREATE INDEX refund_by_sale ON refund(sale_id);
+    CREATE INDEX refund_method_by_refund ON refund_method(refund_id);
+    """,
 )
 
 
