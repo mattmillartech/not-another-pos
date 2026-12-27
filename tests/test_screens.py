@@ -115,7 +115,7 @@ def test_new_price_leaves_the_basket_line_alone(screen) -> None:
 def test_cart_shows_the_newest_four_lines(screen) -> None:
     controller, _, _ = screen
     controller.start("Alex")
-    for key in ("bread", "pie", "cookie", "sandwich", "coffee", "lemonade"):
+    for key in ("bread", "pie", "honey", "sandwich", "coffee", "lemonade"):
         controller.tap(key)
     assert [row["name"] for row in controller.view["cart"]][-1] == "Lemonade"
     assert len(controller.view["cart"]) == 4
