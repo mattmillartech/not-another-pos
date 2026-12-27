@@ -297,6 +297,11 @@ def test_the_owner_adds_a_voucher_marks_goods_and_takes_and_refunds_it(trial: Ca
     shop.tap((770, 226))  # only for marked products
     app.methodToggle("change")
     assert "Change would be cash" in app.view["message"]
+    app.methodToggle("active")  # blocked until at least one product is marked
+    assert "Mark products" in app.view["message"] and app.view["methods"]["one"]["active"] is False
+    app.methodOpenMarking()
+    app.methodToggleProduct("jam")
+    app.methodCloseMarking()
     app.methodToggle("active")
     method = next(iter(app.till.others.values()))
     assert (method.face, method.restricted, method.same_form, method.change, method.active) == (
@@ -478,3 +483,31 @@ def test_these_screens_need_the_admin(shop: Shop) -> None:
     app.methodAdd()
     app.idle()
     assert not app.view["naming"] and app.view["lock"]
+
+
+def test_bulk_marking_syncs_open_cart_and_voucher_can_less_guard(shop: Shop) -> None:
+    app = shop.app
+    # Add an unmarked Gifts item to an open unpaid sale cart.
+    app.tap("soap")
+    shop.admin("methods")
+    app.methodPick("Voucher")
+    app.methodOpenMarking()
+    assert app.view["methods"]["marking"] is True
+    app.methodToggleCategory("Gifts")
+    app.methodCloseMarking()
+    assert "Voucher" in app.products["soap"].eligible
+    assert "Voucher" in app.sale.lines[0].product.eligible  # synced immediately into open sale
+
+    # Checkout reflects the newly marked product right away, and voucher decrement is guarded at count 1.
+    app.go("pay")
+    app.payOther("Voucher")
+    other = shop.see()["other"]
+    assert (other["count"], other["canLess"], other["canMore"], other["eligible"]) == (1, False, True, "$5.99")
+    shop.tap((64, 328))  # minus button is disabled at count 1
+    assert shop.see()["other"]["count"] == 1 and shop.see()["other"]["canLess"] is False
+    shop.tap((250, 328))  # + increments to 2
+    other = shop.see()["other"]
+    assert (other["count"], other["canLess"]) == (2, True)
+    shop.tap((64, 328))  # minus is now enabled and decrements back to 1
+    other = shop.see()["other"]
+    assert (other["count"], other["canLess"]) == (1, False)

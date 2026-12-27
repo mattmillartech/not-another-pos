@@ -252,9 +252,56 @@ def test_the_owner_sets_the_rules_one_by_one(till: Till) -> None:
     for barred in ("same_form", "change"):
         with pytest.raises(ValueError):
             desk.toggle(barred)
+    assert desk.view()["one"]["marked"].startswith("0 products are marked")
+    with pytest.raises(ValueError, match="Mark products"):
+        desk.toggle("active")
+    assert desk.one and not desk.one.active
+    desk.open_marking()
+    desk.toggle_product("bread")
+    desk.close_marking()
     desk.toggle("active")
     assert till.methods[one.key] == Method(one.key, 250, True, True)
-    assert desk.view()["one"]["marked"].startswith("0 products are marked")
+    assert desk.view()["one"]["marked"].startswith("1 product is marked")
+
+
+def test_bulk_category_marking_and_restricted_guard(till: Till) -> None:
+    desk = MethodDesk(till)
+    desk.add("Food pass")
+    key = desk.picked
+    desk.toggle("active")  # unrestricted can be activated right away
+    assert desk.one and desk.one.active
+    desk.toggle("restricted")  # switching restricted ON with 0 marked products switches it off
+    assert desk.one and desk.one.restricted and not desk.one.active
+
+    desk.open_marking()
+    view = desk.view()
+    assert view["marking"] and view["markPages"] > 1
+    food_keys = [p.key for p in till.products.values() if p.category == "Food"]
+    assert food_keys
+
+    # Partial mark first, then category toggle marks all remaining products in the category.
+    desk.toggle_product(food_keys[0])
+    assert key in till.products[food_keys[0]].eligible
+    desk.toggle_category("Food")
+    assert all(key in till.products[k].eligible for k in food_keys)
+    food_row = next(c for c in desk.view()["markCategories"] if c["name"] == "Food")
+    assert food_row["all"] and food_row["marked"] == len(food_keys)
+
+    # Tapping the fully marked category clears all products in it.
+    desk.toggle_category("Food")
+    assert all(key not in till.products[k].eligible for k in food_keys)
+    with pytest.raises(ValueError, match="Mark products"):
+        desk.toggle("active")
+
+    # Mark across pages individually, then activate.
+    desk.turn_products(1)
+    assert desk.view()["markPage"] == 1
+    page_two_key = desk.view()["markProducts"][0]["key"]
+    desk.toggle_product(page_two_key)
+    assert key in till.products[page_two_key].eligible
+    desk.close_marking()
+    desk.toggle("active")
+    assert desk.one and desk.one.active
 
 
 # ----- marks in product files -----

@@ -393,3 +393,24 @@ def test_much_change_for_a_certificate_waits_for_the_admin(shop: Shop) -> None:
     assert not other["ready"] and other["problem"] == "It gives $10,000.00 in change at most."
     app.acceptOther()
     assert not app.view["lock"] and not app.sale.payments
+
+
+def test_calendar_picker_and_bulk_marking_fit_the_screen(shop: Shop) -> None:
+    app = shop.app
+    shop.admin("reports")
+    app.reportPeriod("dates")
+    shop.clear()
+    app.reportOpenCalendar("first")
+    shop.clear()
+    app.reportCalendarMonth(-1)
+    shop.clear()
+    app.reportCloseCalendar()
+
+    shop.admin("methods")
+    app.methodPick("Voucher")
+    shop.clear()
+    app.methodOpenMarking()
+    shop.clear()
+    app.methodTurnProducts(1)
+    shop.clear()
+    app.methodCloseMarking()

@@ -27,6 +27,7 @@ class SettingUpMethods:
         _naming: Naming | None
 
         def _emit(self, message: str = "") -> None: ...
+        def _take_marks(self) -> list[str]: ...
 
     def _new_methods(self) -> None:
         self._methods = MethodDesk(self.till)
@@ -45,6 +46,7 @@ class SettingUpMethods:
             return str(error)
         finally:
             self.sale.methods = self.till.methods  # what has been paid on it keeps the rules it had
+            self._take_marks()
         return ""
 
     def _method_does(self, act: Callable[[], None]) -> None:
@@ -98,3 +100,28 @@ class SettingUpMethods:
         self._method_does(lambda: self._methods.set_face(self._entry))
         if not self._methods.pricing:
             self._entry = ""
+
+    @Slot()
+    def methodOpenMarking(self) -> None:
+        self._entry = ""
+        self._method_does(self._methods.open_marking)
+
+    @Slot()
+    def methodCloseMarking(self) -> None:
+        self._method_does(self._methods.close_marking)
+
+    @Slot(str)
+    def methodToggleCategory(self, category: str) -> None:
+        self._method_does(lambda: self._methods.toggle_category(category))
+
+    @Slot(str)
+    def methodToggleProduct(self, key: str) -> None:
+        self._method_does(lambda: self._methods.toggle_product(key))
+
+    @Slot(int)
+    def methodTurnProducts(self, by: int) -> None:
+        self._method_does(lambda: self._methods.turn_products(by))
+
+    @Slot(int)
+    def methodTurnCategories(self, by: int) -> None:
+        self._method_does(lambda: self._methods.turn_categories(by))

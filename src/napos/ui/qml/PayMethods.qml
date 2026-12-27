@@ -48,7 +48,7 @@ Item {
         Label { width: 600; font.pixelSize: 24; font.bold: true; text: (screen.o.name || "") + ", " + (screen.o.value || "") + " each" }
         Row {
             y: 44; spacing: 8
-            Btn { width: 88; height: 72; size: 28; text: "\u2212"; onTapped: app.voucherStep(-1) }
+            Btn { width: 88; height: 72; size: 28; text: "\u2212"; enabled: !!screen.o.canLess; onTapped: app.voucherStep(-1) }
             Label { width: 120; height: 72; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; font.pixelSize: 36; font.bold: true; text: screen.o.count || "" }
             Btn { width: 88; height: 72; size: 28; text: "+"; enabled: !!screen.o.canMore; onTapped: app.voucherStep(1) }
         }

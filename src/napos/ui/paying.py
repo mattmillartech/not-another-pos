@@ -187,6 +187,7 @@ class Paying:
             "name": name,
             "value": money(rules.denomination),
             "count": self._vouchers,
+            "canLess": self._vouchers > 1,
             "canMore": self._vouchers < self._most_vouchers(),
             "typed": money(typed),
             "restricted": rules.restricted,
