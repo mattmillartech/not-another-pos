@@ -23,9 +23,37 @@ Item {
     // ----- the list of past sales -----
     Item {
         visible: screen.mode === "list"
-        Label { x: 16; y: 72; visible: screen.mode === "list" && screen.r.sales.length === 0; text: "No sales yet." }
-        Column {
+        Row {
             x: 8; y: 64; spacing: 8
+            Repeater {
+                model: [["all", "All", 64], ["today", "Today", 84], ["yesterday", "Yesterday", 116], ["week", "7 days", 84]]
+                Btn {
+                    width: modelData[2]; height: 48; size: 16
+                    selected: (screen.r.datePreset || "all") === modelData[0]
+                    text: modelData[1]
+                    onTapped: app.refundDatePreset(modelData[0])
+                }
+            }
+            Btn {
+                width: 140; height: 48; size: 16
+                selected: !!(screen.r.query)
+                text: screen.r.query ? screen.r.query : "Search"
+                onTapped: app.refundSearch()
+            }
+            Btn {
+                width: 72; height: 48; size: 16
+                enabled: !!(screen.r.filtered)
+                text: "Reset"
+                onTapped: app.refundResetFilters()
+            }
+        }
+        Label {
+            x: 16; y: 132
+            visible: screen.mode === "list" && (screen.r.sales || []).length === 0
+            text: screen.r.filtered ? "No matching sales." : "No sales yet."
+        }
+        Column {
+            x: 8; y: 120; spacing: 6
             Repeater {
                 model: screen.mode === "list" ? screen.r.sales : []
                 Btn {
@@ -76,8 +104,15 @@ Item {
         }
         Row {
             x: 8; y: 568; spacing: 8
-            Btn { width: 296; height: 64; text: "Everything"; onTapped: app.refundAll(true) }
-            Btn { width: 296; height: 64; text: "Clear"; onTapped: app.refundAll(false) }
+            Btn { width: screen.r.canReprint ? 194 : 296; height: 64; text: "Everything"; onTapped: app.refundAll(true) }
+            Btn { width: screen.r.canReprint ? 194 : 296; height: 64; text: "Clear"; onTapped: app.refundAll(false) }
+            Btn {
+                visible: !!(screen.r.canReprint)
+                width: 196; height: 64
+                enabled: !screen.r.printing
+                text: screen.r.printing ? "Printing" : "Reprint receipt"
+                onTapped: app.refundReprint()
+            }
         }
         Pager {
             x: 8; y: 640
@@ -86,7 +121,11 @@ Item {
             pages: screen.r.pages || 1
             onTurned: function(delta) { app.refundTurn(delta) }
         }
-        Label { x: 8; y: 704; width: 600; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
+        Label {
+            x: 8; y: 704; width: 600; wrapMode: Text.WordWrap; font.bold: true
+            color: (!screen.r.printerAlert && !screen.v.message && !!screen.r.reprintStatus) ? "#1f5c24" : "#a3261b"
+            text: screen.r.printerAlert || screen.r.reprintStatus || screen.v.message || ""
+        }
     }
 
     Item {

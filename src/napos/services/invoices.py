@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 from uuid import uuid4
 
@@ -13,6 +13,7 @@ from ..domain.money import money
 from ..domain.payouts import tidy
 from ..domain.refunds import CASH
 from .access import Attempt
+from .refunds import DATE_PRESETS, date_preset_bounds
 from .till import Till, writing
 
 ROWS = 8  # invoices on one page
@@ -87,10 +88,13 @@ class InvoiceService:
 class InvoiceDesk:
     """What the Invoices screen shows. It writes nothing but the payment that the admin confirms."""
 
-    def __init__(self, service: InvoiceService) -> None:
+    def __init__(self, service: InvoiceService, today: Callable[[], date] = date.today) -> None:
         self.service = service
+        self.today = today
         self.owed = True  # which list is shown
         self.page = 0
+        self.date_preset = "all"
+        self.query = ""
         self._leave()
 
     def _leave(self) -> None:
@@ -105,6 +109,21 @@ class InvoiceDesk:
     def show(self, owed: bool) -> None:
         if self.mode == "list":
             self.owed, self.page = owed, 0
+            self._leave()
+
+    def set_date_preset(self, preset: str) -> None:
+        if self.mode == "list" and preset in DATE_PRESETS:
+            self.date_preset, self.page = preset, 0
+            self._leave()
+
+    def set_query(self, query: str) -> None:
+        if self.mode == "list":
+            self.query, self.page = " ".join(query.split()), 0
+            self._leave()
+
+    def reset_filters(self) -> None:
+        if self.mode == "list":
+            self.date_preset, self.query, self.page = "all", "", 0
             self._leave()
 
     def turn(self, by: int) -> None:
@@ -195,18 +214,31 @@ class InvoiceDesk:
 
     # ----- what the screen reads -----
 
+    def _bounds(self) -> tuple[int, int] | None:
+        return date_preset_bounds(self.date_preset, self.today())
+
     def _pages(self) -> int:
-        owed, _, others = self.service.book.counts()
+        owed, _, others = self.service.book.counts(query=self.query, bounds=self._bounds())
         return max(((owed if self.owed else others) - 1) // ROWS + 1, 1)
 
     def view(self) -> dict[str, Any]:
-        owed, total, others = self.service.book.counts()
-        found = self.service.book.invoices(self.owed, ROWS, self.page * ROWS) if self.mode == "list" else []
+        bounds = self._bounds()
+        owed, total, others = self.service.book.counts(query=self.query, bounds=bounds)
+        pages = max(((owed if self.owed else others) - 1) // ROWS + 1, 1)
+        self.page = max(0, min(self.page, pages - 1))
+        found = (
+            self.service.book.invoices(self.owed, ROWS, self.page * ROWS, query=self.query, bounds=bounds)
+            if self.mode == "list"
+            else []
+        )
         return {
             "mode": self.mode,
             "owed": self.owed,
             "tabs": [f"Unpaid ({owed})", f"Paid ({others})"],
             "totalOwed": money(total),
+            "datePreset": self.date_preset,
+            "query": self.query,
+            "filtered": self.date_preset != "all" or bool(self.query),
             "rows": [
                 {
                     "id": one.number,
@@ -219,7 +251,7 @@ class InvoiceDesk:
                 for one in found
             ],
             "page": self.page,
-            "pages": self._pages(),
+            "pages": pages,
             "one": self._one_view(self.one) if self.one else {},
             "ways": [{"name": way, "on": way == self.way} for way in WAYS],
             "way": self.way,

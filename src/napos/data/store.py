@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 
@@ -12,6 +12,7 @@ from ..domain.devices import DeviceSettings
 from ..domain.discount import CODE, Discount
 from ..domain.methods import OtherMethod
 from ..domain.money import round_cash
+from ..domain.receipt import ReceiptLine
 from ..domain.refunds import CARDS, INVOICE, Choice, Method, MethodReturn, Plan, Refunded, SoldLine, Tender, plan_refund
 from ..domain.refunds import CASH as CASH_KEY
 from ..domain.sale import Line, ParkedCart, Payment, PendingCheckout, Product, Sale
@@ -75,6 +76,34 @@ class Quote:
 
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+@dataclass(frozen=True)
+class ReceiptPayment:
+    """One payment line reconstructed from a saved sale."""
+
+    method: str
+    applied: int
+    received: int
+    gives_change: bool
+    customer: str = ""
+    note: str = ""
+
+
+@dataclass(frozen=True)
+class SavedReceipt:
+    """All persisted fields needed to rebuild a receipt for a saved sale."""
+
+    number: int
+    at: str
+    clerk: str
+    total: int
+    rounding: int
+    discount: int
+    tax_total: int
+    lines: tuple[ReceiptLine, ...]
+    payments: tuple[ReceiptPayment, ...]
+    change: int
 
 
 @dataclass(frozen=True)
@@ -631,8 +660,53 @@ class Store:
                      authorised_by),
                 )  # fmt: skip
 
-    def sale_count(self) -> int:
-        return int(self.db.execute("SELECT count(*) FROM sale").fetchone()[0])
+    @staticmethod
+    def _like(text: str) -> str:
+        escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        return f"%{escaped}%"
+
+    def _sales_where(
+        self,
+        bounds: tuple[int, int] | None = None,
+        query: str = "",
+        method_keys: Sequence[str] = (),
+    ) -> tuple[str, list[object]]:
+        clauses: list[str] = []
+        params: list[object] = []
+        if bounds is not None:
+            clauses.append("CAST(strftime('%s', s.at) AS INTEGER) >= ? AND CAST(strftime('%s', s.at) AS INTEGER) < ?")
+            params.extend(bounds)
+        cleaned = query.strip()
+        if cleaned:
+            pattern = self._like(cleaned)
+            or_parts = [
+                "s.clerk LIKE ? ESCAPE '\\'",
+                "CAST(s.id AS TEXT) LIKE ? ESCAPE '\\'",
+                "EXISTS (SELECT 1 FROM sale_line l WHERE l.sale_id = s.id AND l.name LIKE ? ESCAPE '\\')",
+                "EXISTS (SELECT 1 FROM payment p WHERE p.sale_id = s.id AND p.method LIKE ? ESCAPE '\\')",
+            ]
+            params.extend([pattern, pattern, pattern, pattern])
+            if method_keys:
+                marks = ", ".join("?" for _ in method_keys)
+                or_parts.append(f"EXISTS (SELECT 1 FROM payment p WHERE p.sale_id = s.id AND p.method IN ({marks}))")
+                params.extend(method_keys)
+            amount_text = cleaned.replace("$", "").replace(",", "").strip()
+            if amount_text and any(ch.isdigit() for ch in amount_text):
+                or_parts.append("printf('%.2f', s.total / 100.0) LIKE ? ESCAPE '\\'")
+                params.append(self._like(amount_text))
+            clauses.append("(" + " OR ".join(or_parts) + ")")
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        return where, params
+
+    def sale_count(
+        self,
+        *,
+        bounds: tuple[int, int] | None = None,
+        query: str = "",
+        method_keys: Sequence[str] = (),
+    ) -> int:
+        where, params = self._sales_where(bounds, query, method_keys)
+        return int(self.db.execute(f"SELECT count(*) FROM sale s{where}", params).fetchone()[0])
 
     def took_cash(self, number: int) -> bool:
         """Whether cash was handed over for this saved sale, or given as change."""
@@ -642,14 +716,83 @@ class Store:
         ).fetchone()
         return found is not None
 
-    def recent_sales(self, limit: int, offset: int = 0) -> list[tuple[int, str, str, int, int]]:
+    def recent_sales(
+        self,
+        limit: int,
+        offset: int = 0,
+        *,
+        bounds: tuple[int, int] | None = None,
+        query: str = "",
+        method_keys: Sequence[str] = (),
+    ) -> list[tuple[int, str, str, int, int]]:
         """Newest first: receipt number, time, clerk, total and how many refunds it has."""
+        where, params = self._sales_where(bounds, query, method_keys)
         rows = self.db.execute(
             "SELECT s.id, s.at, s.clerk, s.total, (SELECT count(*) FROM refund r WHERE r.sale_id = s.id)"
-            " FROM sale s ORDER BY s.id DESC LIMIT ? OFFSET ?",
-            (limit, offset),
+            f" FROM sale s{where} ORDER BY s.id DESC LIMIT ? OFFSET ?",
+            (*params, limit, offset),
         ).fetchall()
         return [(int(n), at, clerk, int(total), int(refunds)) for n, at, clerk, total, refunds in rows]
+
+    def sale_receipt(self, number: int) -> SavedReceipt:
+        """Load all persisted fields needed to rebuild a receipt for `number`."""
+        sale = self.db.execute(
+            "SELECT id, at, clerk, total, rounding, discount FROM sale WHERE id = ?", (number,)
+        ).fetchone()
+        if not sale:
+            raise KeyError(number)
+        line_rows = self.db.execute(
+            "SELECT name, unit, quantity, net, typed_weight, tax, discount_cents,"
+            " gross_weight, tare_weight, tare_source"
+            " FROM sale_line WHERE sale_id = ? ORDER BY position",
+            (number,),
+        ).fetchall()
+        lines = tuple(
+            ReceiptLine(
+                name=name,
+                unit=unit if int(gross_weight) > 0 else "",
+                quantity=int(quantity),
+                gross_weight=int(gross_weight),
+                tare_weight=int(tare_weight),
+                tare_source=tare_source,
+                typed_weight=bool(typed_weight),
+                total_cents=int(net),
+            )
+            for name, unit, quantity, net, typed_weight, _tax, _disc, gross_weight, tare_weight, tare_source in line_rows
+        )
+        tax_total = sum(int(row[5]) for row in line_rows)
+        discount = int(sale[5]) + sum(int(row[6]) for row in line_rows)
+        invoice_row = self.db.execute("SELECT customer, note FROM invoice WHERE sale_id = ?", (number,)).fetchone()
+        inv_customer = invoice_row[0] if invoice_row else ""
+        inv_note = invoice_row[1] if invoice_row else ""
+        pay_rows = self.db.execute(
+            "SELECT method, applied, received, gives_change FROM payment WHERE sale_id = ? ORDER BY position",
+            (number,),
+        ).fetchall()
+        payments = tuple(
+            ReceiptPayment(
+                method=method,
+                applied=int(applied),
+                received=int(received),
+                gives_change=bool(gives_change),
+                customer=inv_customer if method == INVOICE else "",
+                note=inv_note if method == INVOICE else "",
+            )
+            for method, applied, received, gives_change in pay_rows
+        )
+        change = sum(max(p.received - p.applied, 0) for p in payments if p.gives_change or p.method == CASH_KEY)
+        return SavedReceipt(
+            number=int(sale[0]),
+            at=sale[1],
+            clerk=sale[2],
+            total=int(sale[3]),
+            rounding=int(sale[4]),
+            discount=discount,
+            tax_total=tax_total,
+            lines=lines,
+            payments=payments,
+            change=change,
+        )
 
     def _load_past_sale(self, number: int) -> _RefundContext:
         sale = self.db.execute("SELECT rounding FROM sale WHERE id = ?", (number,)).fetchone()

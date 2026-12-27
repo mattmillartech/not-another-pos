@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import secrets
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -24,6 +24,7 @@ from ..data.store import (
     Handover,
     PastSale,
     Quote,
+    SavedReceipt,
     Store,
     check_drawer_event,
 )
@@ -555,11 +556,28 @@ class Till:
 
     # ----- past sales and refunds -----
 
-    def sale_count(self) -> int:
-        return self.store.sale_count()
+    def sale_count(
+        self,
+        *,
+        bounds: tuple[int, int] | None = None,
+        query: str = "",
+        method_keys: Sequence[str] = (),
+    ) -> int:
+        return self.store.sale_count(bounds=bounds, query=query, method_keys=method_keys)
 
-    def recent_sales(self, limit: int, offset: int) -> list[tuple[int, str, str, int, int]]:
-        return self.store.recent_sales(limit, offset)
+    def recent_sales(
+        self,
+        limit: int,
+        offset: int,
+        *,
+        bounds: tuple[int, int] | None = None,
+        query: str = "",
+        method_keys: Sequence[str] = (),
+    ) -> list[tuple[int, str, str, int, int]]:
+        return self.store.recent_sales(limit, offset, bounds=bounds, query=query, method_keys=method_keys)
+
+    def sale_receipt(self, number: int) -> SavedReceipt:
+        return self.store.sale_receipt(number)
 
     def past_sale(self, number: int) -> PastSale:
         return self.store.past_sale(number)

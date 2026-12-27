@@ -32,6 +32,7 @@ class Billing:
     customer: str = ""
     note: str = ""
     page: int = 0
+    query: str = ""
 
 
 class Paying:
@@ -243,20 +244,23 @@ class Paying:
         self._staged_card, self._reversing, self._entry = "", False, ""
         self._emit()
 
-    def _customers(self) -> list[str]:
-        return InvoiceStore(self.till.store).customers()
+    def _customers(self, query: str = "") -> list[str]:
+        return InvoiceStore(self.till.store).customers(query)
 
     def _invoice_view(self) -> dict[str, Any]:
         bill = self._billing
         if bill is None or self._pay != "invoice":
             return {}
-        saved = self._customers()
+        all_saved = self._customers()
+        saved = self._customers(bill.query) if bill.query else all_saved
         pages = max((len(saved) - 1) // CUSTOMERS + 1, 1)
         page = min(bill.page, pages - 1)
         return {
             "amount": money(bill.amount),
             "customer": bill.customer,
             "note": bill.note,
+            "filter": bill.query,
+            "hasSaved": bool(all_saved),
             "saved": [
                 {"name": name, "on": name == bill.customer} for name in saved[page * CUSTOMERS : (page + 1) * CUSTOMERS]
             ],
@@ -274,8 +278,29 @@ class Paying:
     @Slot(int)
     def invoiceCustomersTurn(self, by: int) -> None:
         if self._billing:
-            last = max(len(self._customers()) - 1, 0) // CUSTOMERS
+            last = max(len(self._customers(self._billing.query)) - 1, 0) // CUSTOMERS
             self._billing.page = max(0, min(self._billing.page + by, last))
+            self._emit()
+
+    @Slot()
+    def invoiceFilterCustomers(self) -> None:
+        def take(query: str) -> str:
+            if self._billing:
+                self._billing.query = query.strip()
+                self._billing.page = 0
+            return ""
+
+        self._invoice_types(
+            "Filter saved customers",
+            take,
+            self._billing.query if self._billing else "",
+        )
+
+    @Slot()
+    def invoiceClearFilter(self) -> None:
+        if self._billing and self._pay == "invoice":
+            self._billing.query = ""
+            self._billing.page = 0
             self._emit()
 
     @Slot()

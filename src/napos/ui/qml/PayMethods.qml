@@ -90,12 +90,31 @@ Item {
             Btn { width: 392; height: 64; size: 20; selected: !!screen.bill.customer; text: screen.bill.customer ? "For " + screen.bill.customer : "Type the customer's name"; onTapped: app.invoiceTypeCustomer() }
             Btn { width: 200; height: 64; selected: !!screen.bill.note; text: screen.bill.note ? screen.bill.note : "Add a note"; onTapped: app.invoiceTypeNote() }
         }
-        Label { y: 144; text: (screen.bill.saved || []).length ? "Or pick one who had an invoice before" : "Customers who had an invoice are listed here the next time." }
+        Row {
+            y: 136; spacing: 8
+            Btn {
+                width: screen.bill.filter ? 480 : 600; height: 48; size: 16
+                selected: !!(screen.bill.filter)
+                text: screen.bill.filter ? "Filter: " + screen.bill.filter : "Filter saved customers"
+                onTapped: app.invoiceFilterCustomers()
+            }
+            Btn {
+                visible: !!(screen.bill.filter)
+                width: 112; height: 48; size: 16
+                text: "Reset"
+                onTapped: app.invoiceClearFilter()
+            }
+        }
+        Label {
+            y: 200; width: 600; wrapMode: Text.WordWrap
+            visible: (screen.bill.saved || []).length === 0
+            text: screen.bill.filter ? "No matching customers." : "Customers who had an invoice are listed here the next time."
+        }
         Grid {
-            y: 172; columns: 2; spacing: 8
+            y: 192; columns: 2; spacing: 8
             Repeater {
                 model: screen.bill.saved || []
-                Btn { width: 296; height: 56; selected: modelData.on; text: modelData.name; onTapped: app.invoiceCustomer(modelData.name) }
+                Btn { width: 296; height: 50; selected: modelData.on; text: modelData.name; onTapped: app.invoiceCustomer(modelData.name) }
             }
         }
         Pager {

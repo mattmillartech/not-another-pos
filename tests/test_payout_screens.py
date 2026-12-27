@@ -172,7 +172,7 @@ def test_a_payout_is_reversed_from_the_history(screen) -> None:
     tap(308, 92)  # History
     p = payouts(controller)
     assert [row["paid"] for row in p["rows"]] == ["$33.35"] and p["all"]["cash"] == "$33.35"
-    tap(300, 212)  # the payout
+    tap(300, 268)  # the payout
     assert payouts(controller)["looking"]["title"] == "Payout 1: Kit"
     tap(820, 648)  # Reverse this payout
     assert payouts(controller)["mode"] == "reverse"

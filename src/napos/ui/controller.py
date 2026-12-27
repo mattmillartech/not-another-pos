@@ -15,7 +15,7 @@ from uuid import uuid4
 from PySide6.QtCore import Property, QCoreApplication, QObject, QTimer, Signal, Slot
 
 from .. import demo
-from ..data.store import MAX_DRAWER_CASH
+from ..data.store import MAX_DRAWER_CASH, SavedReceipt
 from ..devices import BarcodeScanner, DeviceError, DrawerDevice, Patience, ReceiptPrinter
 from ..devices.hardware import Devices, Hardware
 from ..devices.printer import EscposPrinter
@@ -256,6 +256,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._reversal_page = 0
         self._reset_paying()
         self._saved: dict[str, Any] = {}
+        self._past_reprint: dict[str, Any] = {}
         self._message = ""
         self._admin = "jam" if "jam" in self.products else next(iter(self.products))
         self._admin_page = 0
@@ -312,7 +313,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         return Sale(cash_step=demo.CASH_STEP, tax=self.till.tax, methods=self.till.methods)
 
     def _new_desk(self) -> RefundDesk:
-        return RefundDesk(self.till, demo.CASH_STEP)
+        return RefundDesk(self.till, demo.CASH_STEP, lambda: datetime.fromtimestamp(self.now()).date())
 
     def _save(self, write: Callable[[], None]) -> bool:
         """Write a change, telling the clerk if it could not be saved."""
@@ -945,7 +946,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             "scannerProblem": self._scanner_problem(),
             "admin": self._admin_view(),
             "importing": self._importer.view() if self._screen == "import" else {},
-            "refund": self._desk.view() if self._screen == "refund" else {},
+            "refund": self._refund_view() if self._screen == "refund" else {},
             "close": self._close_view() if self._screen == "close" else {},
             "payouts": self._payouts_view() if self._screen == "payouts" else {},
             "reports": self._reports_view() if self._screen == "reports" else {},
@@ -1597,7 +1598,11 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
     def go(self, screen: str) -> None:
         if self.till.needs_setup:
             return
-        if (self._screen == "import" and self._importer.busy) or (self._screen == "reports" and self._report_busy):
+        if (
+            (self._screen == "import" and self._importer.busy)
+            or (self._screen == "reports" and self._report_busy)
+            or (self._screen == "payouts" and self._payout_busy)
+        ):
             return  # a file is being read or written; it takes a moment
         if screen == "pay" and not self.sale.lines:
             return
@@ -2829,6 +2834,88 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             receipt.append(f"Change  {money(change)}")
         return tuple(receipt)
 
+    def _receipt_for_saved(self, saved: SavedReceipt) -> tuple[str, ...]:
+        """Rebuild a receipt from persisted sale records, using current shop header and method names."""
+        when = datetime.fromisoformat(saved.at).astimezone().strftime("%Y-%m-%d %H:%M")
+        lines = [format_receipt_line(line) for line in saved.lines]
+        receipt = ["TRIAL: not a real sale"] if self.hardware is not None else []
+        receipt += [demo.SHOP, f"Receipt #{saved.number}  \u00b7  {saved.clerk}", when, *lines]
+        if saved.discount > 0:
+            receipt.append(f"Discounts, taken off above  {money(saved.discount)}")
+        receipt.append(f"Total  {money(saved.total)}")
+        if saved.tax_total:
+            receipt.append(f"Tax, included above  {money(saved.tax_total)}")
+        if saved.rounding:
+            receipt.append(f"Cash rounding  {money(saved.rounding)}")
+        for payment in saved.payments:
+            name = self._method_name(payment.method)
+            if payment.method == INVOICE:
+                name = f"Invoice to {payment.customer}, not paid yet"
+            receipt.append(f"{name}  {money(payment.received or payment.applied)}")
+            if payment.note:
+                receipt.append(payment.note)
+        if saved.change:
+            receipt.append(f"Change  {money(saved.change)}")
+        return tuple(receipt)
+
+    def _clear_past_reprint(self) -> None:
+        if not self._past_reprint.get("printing"):
+            self._past_reprint = {}
+
+    def _past_reprint_view(self, screen: str, number: int | None) -> dict[str, Any]:
+        same = (
+            number is not None
+            and self._past_reprint.get("screen") == screen
+            and self._past_reprint.get("number") == number
+        )
+        return {
+            "canReprint": self.printer is not None and number is not None,
+            "printing": bool(self._past_reprint.get("printing")) if same else False,
+            "printerAlert": str(self._past_reprint.get("printerAlert", "")) if same else "",
+            "reprintStatus": str(self._past_reprint.get("reprintStatus", "")) if same else "",
+        }
+
+    def _reprint_past(self, number: int, screen: str) -> None:
+        """Rebuild and reprint a saved sale receipt off-thread. Never opens the drawer or alters records."""
+        printer = self.printer
+        if printer is None or self._past_reprint.get("printing"):
+            return
+        try:
+            saved = self.till.sale_receipt(number)
+        except KeyError:
+            self._emit(f"There is no sale {number}.")
+            return
+        receipt = self._receipt_for_saved(saved)
+        token = object()
+        self._past_reprint = {
+            "token": token,
+            "screen": screen,
+            "number": number,
+            "printing": True,
+            "printerAlert": "",
+            "reprintStatus": "",
+        }
+
+        def done(_: Any, error: Exception | None) -> None:
+            problem = ""
+            if error is not None:
+                code = error.code if isinstance(error, DeviceError) else type(error).__name__
+                logging.getLogger(__name__).warning("the past receipt did not print: %s", code)
+                problem = f"{error} The sale record is unchanged." if isinstance(error, DeviceError) else PRINTER_FAILED
+            if self._past_reprint.get("token") is token:
+                self._past_reprint = {
+                    "token": token,
+                    "screen": screen,
+                    "number": number,
+                    "printing": False,
+                    "printerAlert": problem,
+                    "reprintStatus": "" if problem else "Receipt reprinted.",
+                }
+                self._emit(self._message)
+
+        self._emit()
+        self._run_off_thread(lambda: self._send_receipt(printer, receipt, reprint=True), done)
+
     def _send_receipt(self, printer: ReceiptPrinter, lines: tuple[str, ...], *, reprint: bool = False) -> None:
         if not isinstance(printer, EscposPrinter):
             self._printer_call.call(lambda: printer.print_receipt(lines, reprint=reprint))
@@ -3380,10 +3467,41 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
 
     # ----- past sales and refunds -----
 
+    def _refund_view(self) -> dict[str, Any]:
+        view = self._desk.view()
+        number = self._desk.number if view.get("mode") == "sale" else None
+        view.update(self._past_reprint_view("refund", number))
+        return view
+
     def _desk_does(self, act: Callable[[], str | None]) -> None:
         """Run one action on the Sales screen, which needs the admin passcode."""
         if self._elevated and self._screen == "refund":
             self._emit(act() or "")
+
+    @Slot(str)
+    def refundDatePreset(self, preset: str) -> None:
+        self._desk_does(lambda: self._desk.set_date_preset(preset))
+
+    @Slot()
+    def refundSearch(self) -> None:
+        if self._elevated and self._screen == "refund" and self._desk.number is None:
+
+            def take(query: str) -> str:
+                self._desk.set_query(query)
+                return ""
+
+            self._naming = Naming(
+                "refund_search",
+                self._desk.query,
+                title="Search sales",
+                hint="Clerk, payment method, product or amount",
+                done=take,
+            )
+            self._emit()
+
+    @Slot()
+    def refundResetFilters(self) -> None:
+        self._desk_does(self._desk.reset_filters)
 
     @Slot(int)
     def refundTurn(self, by: int) -> None:
@@ -3392,7 +3510,19 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
     @Slot(int)
     def refundOpen(self, number: int) -> None:
         self._entry = ""
+        self._clear_past_reprint()
         self._desk_does(lambda: self._desk.open(number))
+
+    @Slot()
+    def refundReprint(self) -> None:
+        if (
+            self._elevated
+            and self._screen == "refund"
+            and self._desk.number is not None
+            and not self._desk.reviewing
+            and self._desk.done is None
+        ):
+            self._reprint_past(self._desk.number, "refund")
 
     @Slot()
     def refundOpenTyped(self) -> None:
@@ -3404,6 +3534,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
     @Slot()
     def refundBack(self) -> None:
         self._entry = ""
+        self._clear_past_reprint()
         self._desk_does(self._desk.leave_sale)
 
     @Slot(int, int)

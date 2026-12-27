@@ -18,23 +18,51 @@ Item {
             x: 8; y: 64; spacing: 8
             Repeater {
                 model: screen.i.tabs || []
-                Btn { width: 296; selected: screen.i.owed === (index === 0); text: modelData; onTapped: app.invoicesShow(index === 0) }
+                Btn { width: 296; height: 48; selected: screen.i.owed === (index === 0); text: modelData; onTapped: app.invoicesShow(index === 0) }
             }
         }
-        Label { x: 624; y: 64; width: 392; height: 56; verticalAlignment: Text.AlignVCenter; horizontalAlignment: Text.AlignRight; font.pixelSize: 22; font.bold: true; text: "Owed in all   " + (screen.i.totalOwed || "") }
-        Label { x: 16; y: 144; visible: (screen.i.rows || []).length === 0; text: screen.i.owed ? "Nobody owes anything on an invoice." : "No invoice has been paid yet." }
+        Row {
+            x: 8; y: 120; spacing: 8
+            Repeater {
+                model: [["all", "All", 64], ["today", "Today", 84], ["yesterday", "Yesterday", 116], ["week", "7 days", 84]]
+                Btn {
+                    width: modelData[2]; height: 48; size: 16
+                    selected: (screen.i.datePreset || "all") === modelData[0]
+                    text: modelData[1]
+                    onTapped: app.invoicesDatePreset(modelData[0])
+                }
+            }
+            Btn {
+                width: 140; height: 48; size: 16
+                selected: !!(screen.i.query)
+                text: screen.i.query ? screen.i.query : "Search"
+                onTapped: app.invoicesSearch()
+            }
+            Btn {
+                width: 72; height: 48; size: 16
+                enabled: !!(screen.i.filtered)
+                text: "Reset"
+                onTapped: app.invoicesResetFilters()
+            }
+        }
+        Label { x: 624; y: 64; width: 392; height: 48; verticalAlignment: Text.AlignVCenter; horizontalAlignment: Text.AlignRight; font.pixelSize: 22; font.bold: true; text: "Owed in all   " + (screen.i.totalOwed || "") }
+        Label {
+            x: 16; y: 184
+            visible: (screen.i.rows || []).length === 0
+            text: screen.i.filtered ? "No matching invoices." : (screen.i.owed ? "Nobody owes anything on an invoice." : "No invoice has been paid yet.")
+        }
         Column {
-            x: 8; y: 132; spacing: 6
+            x: 8; y: 176; spacing: 5
             Repeater {
                 model: screen.i.rows || []
                 Rectangle {
-                    width: 600; height: 62; radius: 8
+                    width: 600; height: 60; radius: 8
                     color: modelData.on ? "#dce6ef" : "white"
                     border.color: modelData.on ? "#1f3b57" : "#8b949e"
-                    Label { id: who; x: 12; y: lineCount > 1 ? 2 : 8; width: 430; wrapMode: Text.Wrap; maximumLineCount: 2; lineHeight: 0.9; font.bold: true; text: modelData.customer }
-                    Label { x: 12; y: who.lineCount > 1 ? 41 : 35; width: 430; font.pixelSize: who.lineCount > 1 ? 14 : 16; color: "#4a545e"; text: modelData.detail }
-                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 8; font.pixelSize: 20; font.bold: true; text: modelData.amount }
-                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 36; font.pixelSize: 16; color: "#4a545e"; text: modelData.state }
+                    Label { id: who; x: 12; y: lineCount > 1 ? 2 : 7; width: 430; wrapMode: Text.Wrap; maximumLineCount: 2; lineHeight: 0.9; font.bold: true; text: modelData.customer }
+                    Label { x: 12; y: who.lineCount > 1 ? 40 : 34; width: 430; font.pixelSize: who.lineCount > 1 ? 14 : 16; color: "#4a545e"; text: modelData.detail }
+                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 7; font.pixelSize: 20; font.bold: true; text: modelData.amount }
+                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 34; font.pixelSize: 16; color: "#4a545e"; text: modelData.state }
                     MouseArea { anchors.fill: parent; onClicked: app.invoiceLook(modelData.on ? 0 : modelData.id) }
                 }
             }
@@ -69,9 +97,20 @@ Item {
         }
         Label { width: parent.width; visible: !!screen.one.stands; wrapMode: Text.WordWrap; color: "#4a545e"; text: screen.one.stands || "" }
     }
+    Btn {
+        x: 624; y: 552; width: 392; height: 56
+        visible: screen.mode === "list" && !!(screen.i.canReprint)
+        enabled: !screen.i.printing
+        text: screen.i.printing ? "Printing" : "Reprint receipt"
+        onTapped: app.invoiceReprint()
+    }
     Btn { x: 624; y: 616; width: 392; height: 64; visible: screen.mode === "list" && !!screen.one.canUndo; danger: true; text: "This was not paid"; onTapped: app.invoiceUndo() }
     Btn { x: 624; y: 616; width: 392; height: 64; visible: screen.mode === "list" && !!screen.one.canPay; primary: true; size: 22; text: "Mark as paid"; onTapped: app.invoicePay() }
-    Label { x: 624; y: 688; width: 392; visible: screen.mode === "list"; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
+    Label {
+        x: 624; y: 688; width: 392; visible: screen.mode === "list"; wrapMode: Text.WordWrap; font.bold: true
+        color: (!screen.i.printerAlert && !screen.v.message && !!screen.i.reprintStatus) ? "#1f5c24" : "#a3261b"
+        text: screen.i.printerAlert || screen.i.reprintStatus || screen.v.message || ""
+    }
 
     // ----- how it was paid -----
     Column {

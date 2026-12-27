@@ -27,12 +27,37 @@ class InvoiceStore:
         self.store = store
         self.db = store.db
 
-    def customers(self) -> list[str]:
+    @staticmethod
+    def _like(text: str) -> str:
+        escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        return f"%{escaped}%"
+
+    def _where(self, query: str = "", bounds: tuple[int, int] | None = None) -> tuple[str, list[object]]:
+        clauses: list[str] = []
+        params: list[object] = []
+        if bounds is not None:
+            clauses.append("CAST(strftime('%s', at) AS INTEGER) >= ? AND CAST(strftime('%s', at) AS INTEGER) < ?")
+            params.extend(bounds)
+        cleaned = query.strip()
+        if cleaned:
+            pattern = self._like(cleaned)
+            clauses.append(
+                "(customer LIKE ? ESCAPE '\\' OR CAST(number AS TEXT) LIKE ? ESCAPE '\\'"
+                " OR note LIKE ? ESCAPE '\\' OR coalesce(paid_note, '') LIKE ? ESCAPE '\\')"
+            )
+            params.extend([pattern, pattern, pattern, pattern])
+        return " AND ".join(clauses), params
+
+    def customers(self, query: str = "") -> list[str]:
         """Everyone who has had an invoice, the latest first, each as they were last written."""
         rows = self.db.execute(
             "SELECT customer, max(sale_id) FROM invoice GROUP BY customer COLLATE NOCASE ORDER BY max(sale_id) DESC"
         )
-        return [name for name, _ in rows]
+        names = [name for name, _ in rows]
+        cleaned = query.strip().casefold()
+        if not cleaned:
+            return names
+        return [name for name in names if cleaned in name.casefold()]
 
     def invoice(self, number: int) -> Invoice:
         row = self.db.execute(f"{ROWS} WHERE s.id = ?", (number,)).fetchone()
@@ -40,19 +65,33 @@ class InvoiceStore:
             raise ValueError("there is no such invoice")
         return _invoice(row)
 
-    def invoices(self, owed: bool, limit: int, offset: int = 0) -> list[Invoice]:
+    def invoices(
+        self,
+        owed: bool,
+        limit: int,
+        offset: int = 0,
+        *,
+        query: str = "",
+        bounds: tuple[int, int] | None = None,
+    ) -> list[Invoice]:
         """Those still owed, or the others, newest first."""
         where = OWED if owed else f"NOT ({OWED})"
+        extra, params = self._where(query, bounds)
+        if extra:
+            where = f"({where}) AND {extra}"
         rows = self.db.execute(
-            f"SELECT * FROM ({ROWS}) WHERE {where} ORDER BY number DESC LIMIT ? OFFSET ?", (limit, offset)
+            f"SELECT * FROM ({ROWS}) WHERE {where} ORDER BY number DESC LIMIT ? OFFSET ?", (*params, limit, offset)
         )
         return [_invoice(row) for row in rows]
 
-    def counts(self) -> tuple[int, int, int]:
+    def counts(self, *, query: str = "", bounds: tuple[int, int] | None = None) -> tuple[int, int, int]:
         """How many are owed, what they come to, and how many are not owed."""
+        extra, params = self._where(query, bounds)
+        suffix = f" WHERE {extra}" if extra else ""
         count, owed, others = self.db.execute(
             f"SELECT coalesce(sum({OWED}), 0), coalesce(sum(CASE WHEN {OWED} THEN amount - returned ELSE 0 END), 0),"
-            f" coalesce(sum(NOT ({OWED})), 0) FROM ({ROWS})"
+            f" coalesce(sum(NOT ({OWED})), 0) FROM ({ROWS}){suffix}",
+            params,
         ).fetchone()
         return int(count), int(owed), int(others)
 
