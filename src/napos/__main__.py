@@ -20,6 +20,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from . import demo
 from .data.lock import TillInUse
 from .devices import CashDrawerSimulator, KeyboardScanner, ReceiptPrinterSimulator
+from .devices.hardware import Hardware
 from .services.till import Till, open_trial
 from .ui.controller import Controller, demo_till
 from .ui.window import make_view
@@ -61,17 +62,17 @@ def show_problem(message: str) -> None:
     del app
 
 
-def controller_for(till: Till | None) -> Controller:
+def controller_for(till: Till | None, hardware: Hardware | None = None) -> Controller:
     """The screens with their devices. Only the demo has simulated ones.
 
-    A trial must never say that it printed or opened something when nothing did, so
-    until there are drivers it has no printer and no drawer. The scanner is real in both.
+    A trial uses this computer's printer, drawer and scale, as set up under Admin >
+    Settings, and none until then. The scanner is real in both.
     """
     if till is None:
         return Controller(
             demo_till(CashDrawerSimulator()), printer=ReceiptPrinterSimulator(), scanner=KeyboardScanner()
         )
-    return Controller(till, scanner=KeyboardScanner())
+    return Controller(till, scanner=KeyboardScanner(), hardware=hardware or Hardware())
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -89,8 +90,9 @@ def main(argv: list[str] | None = None) -> int:
         raise
     app = QGuiApplication(sys.argv[:1])
     controller = controller_for(till)
+    app.aboutToQuit.connect(controller.close)
     view = make_view(controller)
-    view.show()
+    view.showMaximized()  # a till's own screen is no bigger than 1024x768, and the pictures scale to fit
     code = app.exec()
     view.setSource(QUrl())  # take the screens down while what they read still exists
     return code

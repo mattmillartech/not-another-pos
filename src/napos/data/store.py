@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 
 from ..domain.access import Person
+from ..domain.devices import DeviceSettings
 from ..domain.discount import CODE, Discount
 from ..domain.methods import OtherMethod
 from ..domain.money import round_cash
@@ -416,6 +417,7 @@ class Store:
             for name, value in (
                 ("weigh.manual_weight_admin", str(int(settings.manual_weight_admin))),
                 ("weigh.manual_tare_admin", str(int(settings.manual_tare_admin))),
+                ("weigh.unit", settings.unit),
             ):
                 self.db.execute("INSERT OR REPLACE INTO setting VALUES (?, ?)", (name, value))
 
@@ -424,6 +426,26 @@ class Store:
         return WeighSettings(
             manual_weight_admin=values.get("weigh.manual_weight_admin") == "1",
             manual_tare_admin=values.get("weigh.manual_tare_admin") == "1",
+            unit=values.get("weigh.unit", "kg"),
+        )
+
+    # ----- devices -----
+
+    def put_device_settings(self, settings: DeviceSettings) -> None:
+        with transaction(self.db):
+            for name, value in asdict(settings).items():
+                stored = str(int(value) if isinstance(value, bool) else value)
+                self.db.execute("INSERT OR REPLACE INTO setting VALUES (?, ?)", (f"device.{name}", stored))
+
+    def device_settings(self) -> DeviceSettings:
+        values = dict(self.db.execute("SELECT name, value FROM setting WHERE name LIKE 'device.%'").fetchall())
+        plain = DeviceSettings()
+        return DeviceSettings(
+            printer=values.get("device.printer", plain.printer),
+            columns=int(values.get("device.columns", plain.columns)),
+            drawer=values.get("device.drawer") == "1",
+            scale_port=values.get("device.scale_port", plain.scale_port),
+            scale_baud=int(values.get("device.scale_baud", plain.scale_baud)),
         )
 
     # ----- tax -----

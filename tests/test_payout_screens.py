@@ -379,3 +379,10 @@ def test_a_payout_that_does_not_save_can_be_tried_again(screen, monkeypatch: pyt
     controller.payoutConfirm()
     enter(controller)
     assert rows(controller) == [("Kit", 2000, "cash", None)]
+
+
+@pytest.mark.parametrize("mode", ["demo", "trial"])
+def test_the_window_is_named_after_the_mode_it_runs_in(app, tmp_path: Path, mode: str) -> None:
+    controller = Controller(open_past_setup(tmp_path)[0]) if mode == "trial" else Controller()
+    view, _ = shown(controller)
+    assert view.title() == f"Not Another POS ({mode})"

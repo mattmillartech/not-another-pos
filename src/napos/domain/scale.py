@@ -38,6 +38,7 @@ class ScaleReading:
     unit: str
     stable: bool
     at: float  # timestamp in seconds from the same clock as `now`
+    overloaded: bool = False
 
 
 @dataclass(frozen=True)
@@ -46,6 +47,7 @@ class WeighSettings:
 
     manual_weight_admin: bool = False
     manual_tare_admin: bool = False
+    unit: str = "kg"  # what a newly weighed product is priced per
 
 
 def check_reading(
@@ -62,9 +64,11 @@ def check_reading(
         return None, "No reading from the scale."
     if now - reading.at > max_age:
         return None, "Scale reading is stale."
+    if reading.overloaded:
+        return None, "Too heavy for the scale."
     if not reading.stable:
         return None, "Wait for the scale to settle."
-    if expected_unit and reading.unit != expected_unit:
+    if expected_unit and reading.unit.lower() != expected_unit.lower():
         return None, f"Scale is in {reading.unit}, expected {expected_unit}."
     if reading.weight <= 0:
         return None, "Place item on the scale."
