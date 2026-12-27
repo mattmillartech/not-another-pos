@@ -41,6 +41,7 @@ from ..services.refunds import RefundDesk
 from ..services.till import Resumed, SaveFailed, Till, open_demo
 from .importing import CatalogImportDesk, write_catalog_file, write_errors_file, write_template_file
 from .paying_out import PayingOut, demo_payees
+from .reporting import Reporting
 
 PAGE = 16  # product tiles on one page
 ROWS = 4  # cart rows on one page
@@ -51,7 +52,7 @@ NOTICE_ROWS = 6  # things listed on one page about a resumed basket
 FAVOURITES = "Favourites"  # the tab that shows every product
 TABS = 5  # category buttons on the sale screen, Favourites and More included
 ADMIN_ROWS = 8  # products on one page of the admin list
-ADMIN_SCREENS = ("admin", "settings", "refund", "close", "import", "payouts")  # need the admin passcode
+ADMIN_SCREENS = ("admin", "settings", "refund", "close", "import", "payouts", "reports")  # need the admin passcode
 SCALE_POLL = 250  # milliseconds between looks at the scale while something is weighed
 PRINTER_FAILED = "The receipt did not print. The sale is saved."
 PRINTER_WAIT = 5.0  # seconds before the clerk is told that the printer does not answer
@@ -147,7 +148,7 @@ def demo_till(drawer: DrawerDevice | None = None) -> Till:
     return till
 
 
-class Controller(PayingOut, QObject):
+class Controller(PayingOut, Reporting, QObject):
     changed = Signal()
     weighingChanged = Signal()  # apart from `changed`, so a moving scale does not redraw the cart
 
@@ -232,6 +233,7 @@ class Controller(PayingOut, QObject):
         self._desk = self._new_desk()
         self._importer = CatalogImportDesk()
         self._start_paying_out(demo.CASH_STEP)
+        self._new_reports()
         self._bg = _BgBridge(self)
         self._bg.done.connect(self._on_bg_done)
         self._bg_seq = 0
@@ -910,6 +912,7 @@ class Controller(PayingOut, QObject):
             "refund": self._desk.view() if self._screen == "refund" else {},
             "close": self._close_view() if self._screen == "close" else {},
             "payouts": self._payouts_view() if self._screen == "payouts" else {},
+            "reports": self._reports_view() if self._screen == "reports" else {},
         }
 
     def _unfinished_view(self) -> dict[str, Any]:
@@ -1543,7 +1546,7 @@ class Controller(PayingOut, QObject):
     def go(self, screen: str) -> None:
         if self.till.needs_setup:
             return
-        if self._screen == "import" and self._importer.busy:
+        if (self._screen == "import" and self._importer.busy) or (self._screen == "reports" and self._report_busy):
             return  # a file is being read or written; it takes a moment
         if screen == "pay" and not self.sale.lines:
             return
@@ -1576,6 +1579,8 @@ class Controller(PayingOut, QObject):
         self._staged_card, self._reversing = "", False
         self._parked_open, self._confirm_discard, self._note_for = False, None, None
         self._notice, self._short = [], set()
+        if screen == "reports" and self._screen != "reports":
+            self._new_reports()  # before the passcode, so that an old report never comes back as today's
         if screen not in ADMIN_SCREENS:
             self._elevated = False  # leaving the admin screens locks them
         elif not self._elevated:

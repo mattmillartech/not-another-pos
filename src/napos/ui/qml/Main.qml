@@ -26,6 +26,7 @@ Rectangle {
                 case "refund": return "RefundScreen.qml"
                 case "close": return "CloseScreen.qml"
                 case "payouts": return "PayoutScreen.qml"
+                case "reports": return "ReportScreen.qml"
                 case "settings": return "SettingsScreen.qml"
                 default: return "SellScreen.qml"
                 }
