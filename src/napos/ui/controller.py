@@ -269,7 +269,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._reset_paying()
         self._saved: dict[str, Any] = {}
         self._message = ""
-        self._admin = "jam" if "jam" in self.products else next(iter(self.products))
+        self._admin = next(iter(self.products), "")
         self._admin_page = 0
         self._admin_query = ""
         self._admin_category = ""
@@ -1699,7 +1699,9 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         return max((count - 1) // ADMIN_ROWS + 1, 1)
 
     def _admin_view(self) -> dict[str, Any]:
-        p = self.products[self._admin]
+        p = self.products.get(self._admin)
+        if p is None:
+            p = next(iter(self.products.values()), None) or Product("", "", 0, "")
         every = self._admin_products()
         pages = self._admin_pages(len(every))
         page = min(self._admin_page, pages - 1)

@@ -852,8 +852,8 @@ def test_a_drawer_event_that_is_not_saved_opens_nothing_and_a_fault_keeps_the_re
             raise OSError("cable unplugged")
 
     till = drawer_till(store, StuckDrawer())
-    store.db.execute("CREATE TRIGGER fail BEFORE INSERT ON cash_drawer_event BEGIN SELECT RAISE(ABORT, 'disk'); END")
-    with pytest.raises(SaveFailed, match="disk"):
+    store.db.execute("CREATE TRIGGER fail BEFORE INSERT ON cash_drawer_event BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+    with pytest.raises(SaveFailed, match="The disk is full."):
         till.record_drawer_event("a", "no_sale", 0, "Alex", "Check drawer", "4321", 1.0)
     assert calls == []
     store.db.execute("DROP TRIGGER fail")

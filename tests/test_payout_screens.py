@@ -380,7 +380,10 @@ def test_a_payout_that_does_not_save_can_be_tried_again(screen, monkeypatch: pyt
         broken.setattr(controller._payout_service.book, "save", full)
         pay(controller, "Kit", "20")
         enter(controller)
-    assert controller.view["message"] == "Not saved: disk full" and payouts(controller)["mode"] == "review"
+    assert (
+        controller.view["message"] == "Not saved: The disk is full. Free some space and try again."
+        and payouts(controller)["mode"] == "review"
+    )
     controller.payoutConfirm()
     enter(controller)
     assert rows(controller) == [("Kit", 2000, "cash", None)]

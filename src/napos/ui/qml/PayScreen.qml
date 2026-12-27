@@ -26,20 +26,24 @@ Item {
         }
 
         Label {
+            objectName: "payMessageBanner"
             y: 138
             width: 600
+            height: 44
             wrapMode: Text.WordWrap
             maximumLineCount: 2
+            elide: Text.ElideRight
             color: "#a3261b"
             font.bold: true
             text: v.message || (p.mode === "cash" ? p.hint : "")
         }
 
         Item {
+            objectName: "payCashView"
             y: 184
             width: 600
             height: 512
-            visible: p.mode === "cash"
+            visible: !p.unsaved && p.mode === "cash"
             Grid {
                 columns: 2
                 spacing: 8
@@ -59,10 +63,11 @@ Item {
         }
 
         Item {
+            objectName: "payOthersView"
             y: 184
             width: 600
             height: 512
-            visible: p.mode === "others"
+            visible: !p.unsaved && p.mode === "others"
 
             Rectangle {
                 width: 264
@@ -160,8 +165,9 @@ Item {
         }
 
         Item {
+            objectName: "payCardView"
             y: 184
-            visible: p.mode === "card"
+            visible: !p.unsaved && p.mode === "card"
             Label { text: "Key this amount into the card terminal" }
             Label { y: 34; font.pixelSize: 72; font.bold: true; text: p.pending }
             Row {
@@ -173,7 +179,11 @@ Item {
             }
         }
 
-        PayMethods { y: 184 }
+        PayMethods {
+            objectName: "payMethodsView"
+            y: 184
+            visible: !p.unsaved
+        }
     }
 
     Item {
@@ -256,6 +266,7 @@ Item {
     PaymentSummary { x: 616; y: 64 }
 
     Btn {
+        objectName: "payRetryButton"
         x: 8
         y: 672
         width: 600

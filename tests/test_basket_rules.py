@@ -85,7 +85,7 @@ def test_a_basket_that_cannot_be_held_lets_nobody_else_in(till: Controller) -> N
     db = till.till.store.db
     db.execute("CREATE TRIGGER fail BEFORE INSERT ON parked_cart BEGIN SELECT RAISE(ABORT, 'disk full'); END")
     till.lockCancel()
-    assert till.view["screen"] == "start" and "disk full" in till.view["message"]
+    assert till.view["screen"] == "start" and "The disk is full." in till.view["message"]
     assert till.view["total"] == "$5.00"
     till.start("Alex")
     assert till.view["screen"] == "sell" and not till.view["lock"]
