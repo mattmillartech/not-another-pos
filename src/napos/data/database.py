@@ -574,6 +574,11 @@ MIGRATIONS = (
     """
     ALTER TABLE person ADD COLUMN active INTEGER NOT NULL DEFAULT 1;
     """,
+    # 24: optional parent group name and size label on each product row so multi-size items share one sell tile.
+    """
+    ALTER TABLE product ADD COLUMN group_name TEXT NOT NULL DEFAULT '';
+    ALTER TABLE product ADD COLUMN size_label TEXT NOT NULL DEFAULT '';
+    """,
 )
 
 

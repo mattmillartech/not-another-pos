@@ -35,6 +35,8 @@ class Product:
     picture: bytes = b""  # a downscaled JPEG, for the catalogue only
     favourite: bool = False  # pinned to the Favourites tab on the sale screen
     favourite_order: int = 0  # position among pinned favourites; lower comes first
+    group_name: str = ""  # optional parent group name for multi-size sell tiles
+    size_label: str = ""  # optional size or variant label shown in the size picker and cart
 
     def __post_init__(self) -> None:
         if len(self.picture) > MAX_PICTURE_BYTES:
@@ -43,6 +45,13 @@ class Product:
             raise ValueError("tare weight cannot be negative")
         if self.tare > 0 and not self.weighed:
             raise ValueError("only weighed products can have a default tare weight")
+
+    @property
+    def display_name(self) -> str:
+        """Product name with its size label when set and not already part of the name."""
+        if self.size_label and self.size_label.casefold() not in self.name.casefold():
+            return f"{self.name} ({self.size_label})"
+        return self.name
 
     def counted_like(self, weighed: bool, unit: str) -> bool:
         """Whether a quantity sold that way, by piece or by a unit of weight, can go against this product's count."""

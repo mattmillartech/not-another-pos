@@ -57,6 +57,8 @@ from .state import Good, Naming
 
 PAGE = 16  # product tiles on one page
 CLERK_PAGE = 6  # active clerks on one page of the start screen
+SIZE_ROWS = 8  # size choices on one page of the inline size picker
+GROUP_PREFIX = "__group__:"
 ROWS = 4  # cart rows on one page
 REVERSAL_ROWS = 5  # payments on one page of the reversal panel
 RECORDED_ROWS = 4  # payments shown one by one in the payment summary
@@ -239,6 +241,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._query = ""  # what the product tiles are narrowed to
         self._unknown_code = ""  # scanned just now and no product's
         self._page = 0
+        self._size_group: tuple[str, str] | None = None  # (group_name, category) open in the inline size picker
+        self._size_page = 0
         self._cart_back = 0  # how many lines before the newest the cart view ends
         self._entry = ""
         self._weigh: str | None = None
@@ -1086,7 +1090,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             "unknownCode": self._unknown_code,
             "page": page,
             "pages": pages,
-            "tiles": [self._tile(p) for p in shown[page * PAGE : (page + 1) * PAGE]],
+            "tiles": [self._tile(entry) for entry in shown[page * PAGE : (page + 1) * PAGE]],
+            "sizes": self._sizes_view(),
             "cart": [self._row(i) for i in range(first, end)],
             "cartBefore": first > 0,
             "cartAfter": end < count,
@@ -1123,7 +1128,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             "newCode": self._new_code_view(),
             "entry": self._entry,
             "weigh": self._entry_view(),
-            "ask": self.products[self._ask[0]].name if self._ask else "",
+            "ask": self.products[self._ask[0]].display_name if self._ask else "",
             "pay": self._pay_view(),
             "saved": self._saved,
             "scannerProblem": self._scanner_problem(),
@@ -1185,15 +1190,30 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         """The chosen tab, or Favourites once the category has no products on sale."""
         return self._category if self._category in self._categories() else FAVOURITES
 
-    def _shown(self) -> list[Product]:
-        """The products on the chosen tab or search query of the sale screen."""
+    def _shown(self) -> list[list[Product]]:
+        """The sell-grid tiles on the chosen tab or search query, collapsing same-group variants."""
         tab = self._tab
-        return filter_products(
+        filtered = filter_products(
             self.products.values(),
             self._query,
             "" if tab == FAVOURITES else tab,
             favourites_only=(tab == FAVOURITES),
         )
+        entries: list[list[Product]] = []
+        groups: dict[tuple[str, str], list[Product]] = {}
+        for product in filtered:
+            if product.group_name:
+                group_key = (product.group_name.casefold(), product.category)
+                bucket = groups.get(group_key)
+                if bucket is None:
+                    bucket = [product]
+                    groups[group_key] = bucket
+                    entries.append(bucket)
+                else:
+                    bucket.append(product)
+            else:
+                entries.append([product])
+        return entries
 
     def _pages(self) -> int:
         return max((len(self._shown()) - 1) // PAGE + 1, 1)
@@ -1203,14 +1223,73 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             return ""
         return quantity_text(max(product.stock - self.sale.in_basket(product.key, product), 0)) + " left"
 
-    def _tile(self, p: Product) -> dict[str, Any]:
+    def _tile(self, entry: list[Product]) -> dict[str, Any]:
+        if len(entry) > 1:
+            first = entry[0]
+            group_key = f"{GROUP_PREFIX}{first.group_name}\0{first.category}"
+            return {
+                "key": group_key,
+                "picture": picture_source(next((p.picture for p in entry if p.picture), b"")),
+                "name": first.group_name,
+                "price": "Choose size",
+                "left": "",
+                "grouped": True,
+                "group": first.group_name,
+                "category": first.category,
+            }
+        p = entry[0]
         price = money(p.price) + (f" / {p.unit}" if p.weighed else "")
         return {
             "key": p.key,
             "picture": picture_source(p.picture),
-            "name": p.name,
+            "name": p.display_name,
             "price": price,
             "left": self._left(p),
+            "grouped": False,
+            "group": p.group_name,
+            "category": p.category,
+        }
+
+    def _size_options(self) -> list[Product]:
+        """Visible non-hidden variants in the currently open size picker group."""
+        if self._size_group is None:
+            return []
+        group_name, category = self._size_group
+        wanted = group_name.casefold()
+        return [
+            p
+            for p in self.products.values()
+            if not p.hidden and p.group_name.casefold() == wanted and p.category == category
+        ]
+
+    def _size_pages(self, options: list[Product] | None = None) -> int:
+        items = self._size_options() if options is None else options
+        return max((len(items) - 1) // SIZE_ROWS + 1, 1)
+
+    def _sizes_view(self) -> dict[str, Any]:
+        if self._size_group is None:
+            return {"open": False}
+        options = self._size_options()
+        if not options:
+            return {"open": False}
+        pages = self._size_pages(options)
+        page = min(self._size_page, pages - 1)
+        shown = options[page * SIZE_ROWS : (page + 1) * SIZE_ROWS]
+        return {
+            "open": True,
+            "group": options[0].group_name,
+            "category": options[0].category,
+            "page": page,
+            "pages": pages,
+            "options": [
+                {
+                    "key": p.key,
+                    "label": p.size_label or p.name,
+                    "price": money(p.price) + (f" / {p.unit}" if p.weighed else ""),
+                    "left": self._left(p),
+                }
+                for p in shown
+            ],
         }
 
     def _product_removed(self, key: str) -> bool:
@@ -1294,7 +1373,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             parts.append("Removed from catalogue")
         return {
             "index": index,
-            "name": line.product.name,
+            "name": line.product.display_name,
             "detail": " \u00b7 ".join(parts),
             "quantity": quantity_text(line.quantity) + unit,
             "weights": weights,
@@ -1627,7 +1706,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             "list": [
                 {
                     "key": q.key,
-                    "name": q.name + (" (hidden)" if q.hidden else ""),
+                    "name": q.display_name + (" (hidden)" if q.hidden else ""),
                     "price": money(q.price),
                     "on": q.key == p.key and (self._attach_picked or not self._attaching),
                 }
@@ -1641,6 +1720,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             "attaching": self._attaching,
             "attachPicked": self._attach_picked,
             "barcode": p.barcode,
+            "groupName": p.group_name,
+            "sizeLabel": p.size_label,
             "receiving": self._receiving,
             "correcting": self._correcting,
             "correctionReason": self._correction_reason,
@@ -1981,6 +2062,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             self._close_done, self._last_z_report, self._close_done_method_page = {}, (), 0
             self._close_done_from_history = False
         self._search_for("")
+        self._size_group, self._size_page = None, 0
         self._pay, self._pricing, self._editing_tare = "card" if self.sale.pending else "cash", False, False
         self._staged_card, self._reversing = "", False
         self._parked_open, self._confirm_discard, self._note_for = False, None, None
@@ -2029,6 +2111,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     def _search_for(self, text: str) -> None:
         self._query, self._unknown_code, self._page = text, "", 0
+        self._size_group, self._size_page = None, 0
 
     @Slot()
     def clearSearch(self) -> None:
@@ -2119,6 +2202,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     def openDiscount(self) -> None:
         if self._can_edit() and self.sale.lines:
             self._reset_weighing()
+            self._size_group, self._size_page = None, 0
             self._start_discount(None)
             self._custom, self._custom_label, self._custom_tax = False, "", ""
             self._parked_open, self._confirm_discard = False, None
@@ -2273,6 +2357,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._custom_label = ""
         self._custom_tax = ""
         self._reset_weighing()
+        self._size_group, self._size_page = None, 0
         self._discounting, self._discount_line = "", None
 
     @Slot()
@@ -2339,19 +2424,45 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         if self._save(lambda: self.till.set_custom_passcode(not self.till.custom_passcode)):
             self._emit()
 
-    @Slot(str)
-    def tap(self, key: str) -> None:
+    def _open_sizes(self, group: str, category: str) -> None:
         if not self._can_edit():
             return
+        self._custom, self._custom_label, self._custom_tax = False, "", ""
+        self._unknown_code = ""
+        self._size_group, self._size_page = (group, category), 0
+        self._emit()
+
+    @Slot()
+    def closeSizes(self) -> None:
+        self._size_group, self._size_page = None, 0
+        self._emit()
+
+    @Slot(int)
+    def turnSizes(self, by: int) -> None:
+        if self._size_group is None:
+            return
+        last = self._size_pages() - 1
+        self._size_page = max(0, min(self._size_page + by, last))
+        self._emit()
+
+    @Slot(str)
+    def chooseSize(self, key: str) -> None:
+        if not self._can_edit():
+            return
+        self._add_product(key, close_sizes=True)
+
+    def _add_product(self, key: str, *, close_sizes: bool = False) -> None:
         product = self.products.get(key)
         if product is None or product.hidden:
             self._unknown_code = ""
-            name = product.name if product else "This product"
+            name = product.display_name if product else "This product"
             self._emit(f"{name} is not on sale. Nothing was added.")
             return
         self._custom, self._custom_label, self._custom_tax = False, "", ""
-        self._search_for("")  # found, so the next item starts from all of them
+        if not close_sizes:
+            self._search_for("")  # found, so the next item starts from all of them
         if product.weighed:
+            self._search_for("")
             self._weigh, self._line, self._entry, self._discounting, self._discount_line = key, None, "", "", None
             self._tare_admin_ok, self._weight_admin_ok = False, False
             self._weigh_by("scale" if self._scale_connected() else "manual")
@@ -2362,9 +2473,20 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             self.sale.add(product)
             self._undo = None
             self._show_last()
+            self._search_for("")
             return self._clear_admin_discount()
 
         self._within_stock(key, self.sale.in_basket(key, product) + ONE, add)
+
+    @Slot(str)
+    def tap(self, key: str) -> None:
+        if not self._can_edit():
+            return
+        if key.startswith(GROUP_PREFIX):
+            group, _, category = key.removeprefix(GROUP_PREFIX).partition("\0")
+            self._open_sizes(group, category)
+            return
+        self._add_product(key)
 
     def _within_stock(self, key: str, wanted: int, change: Callable[[], str]) -> None:
         """Make the change, asking first if it takes a counted item past its count."""
@@ -2573,6 +2695,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             self._custom, self._custom_label, self._custom_tax = False, "", ""
             self._tare_admin_ok, self._weight_admin_ok = False, False
             self._weigh_by("scale" if line.product.weighed and self._scale_connected() else "manual")
+            self._size_group, self._size_page = None, 0
             self._parked_open, self._confirm_discard = False, None
             self._emit()
 
@@ -2722,6 +2845,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._confirm_discard = None
         if self._parked_open:
             self._reset_weighing()
+            self._size_group, self._size_page = None, 0
             self._discounting, self._discount_line = "", None
             self._custom, self._custom_label, self._custom_tax = False, "", ""
             self._parked_page = 0
@@ -3396,7 +3520,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         return [
             format_receipt_line(
                 ReceiptLine(
-                    name=line.product.name,
+                    name=line.product.display_name,
                     unit=line.product.unit if line.product.weighed else "",
                     quantity=line.quantity,
                     gross_weight=line.gross_weight,
@@ -3595,6 +3719,30 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             self._emit()
 
     @Slot()
+    def editGroup(self) -> None:
+        if self._elevated and self._screen == "admin":
+            p = self.products[self._admin]
+            self._naming = Naming(
+                "group",
+                p.group_name,
+                title=f"Group for {p.display_name}",
+                hint="Products with the same group share one tile. Leave blank for none.",
+            )
+            self._emit()
+
+    @Slot()
+    def editSize(self) -> None:
+        if self._elevated and self._screen == "admin":
+            p = self.products[self._admin]
+            self._naming = Naming(
+                "size",
+                p.size_label,
+                title=f"Size for {p.name}",
+                hint="e.g. Small, Medium, Large. Leave blank for none.",
+            )
+            self._emit()
+
+    @Slot()
     def editTare(self) -> None:
         if self._elevated and self.products[self._admin].weighed:
             self._editing_tare, self._pricing, self._receiving, self._correcting = True, False, False, False
@@ -3772,6 +3920,22 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
                 self._emit()
                 return
             changed = replace(self.products[self._admin], barcode=barcode)
+            if self._save(lambda: self.till.put_product(changed)):
+                self._naming = None
+            else:
+                naming.message = self._message
+            self._emit()
+            return
+        if naming.purpose == "group":
+            changed = replace(self.products[self._admin], group_name=name)
+            if self._save(lambda: self.till.put_product(changed)):
+                self._naming = None
+            else:
+                naming.message = self._message
+            self._emit()
+            return
+        if naming.purpose == "size":
+            changed = replace(self.products[self._admin], size_label=name)
             if self._save(lambda: self.till.put_product(changed)):
                 self._naming = None
             else:

@@ -362,13 +362,14 @@ class Store:
             raise ValueError(f"there is no tax rate called {product.tax!r}")
         self.db.execute(
             "INSERT INTO product (key, name, price, category, weighed, unit, counted, eligible, tax, hidden, tare,"
-            " barcode, code, picture, favourite, favourite_order)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET name = excluded.name,"
+            " barcode, code, picture, favourite, favourite_order, group_name, size_label)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET name = excluded.name,"
             " price = excluded.price, category = excluded.category, weighed = excluded.weighed,"
             " unit = excluded.unit, counted = excluded.counted, eligible = excluded.eligible,"
             " tax = excluded.tax, hidden = excluded.hidden, tare = excluded.tare,"
             " barcode = excluded.barcode, code = excluded.code, picture = excluded.picture,"
-            " favourite = excluded.favourite, favourite_order = excluded.favourite_order",
+            " favourite = excluded.favourite, favourite_order = excluded.favourite_order,"
+            " group_name = excluded.group_name, size_label = excluded.size_label",
             (
                 product.key,
                 product.name,
@@ -386,6 +387,8 @@ class Store:
                 product.picture,
                 product.favourite,
                 product.favourite_order,
+                product.group_name,
+                product.size_label,
             ),
         )
         # Counting starts, or starts again, from the count given now: sales made
@@ -406,7 +409,7 @@ class Store:
             params = wanted
         rows = self.db.execute(
             "SELECT p.key, p.name, p.price, p.category, p.weighed, p.unit, p.counted, p.eligible, p.tax, p.hidden,"
-            " p.tare, p.barcode, p.code, p.picture, p.favourite, p.favourite_order,"
+            " p.tare, p.barcode, p.code, p.picture, p.favourite, p.favourite_order, p.group_name, p.size_label,"
             " CASE WHEN p.counted"
             " THEN (SELECT coalesce(sum(quantity), 0) FROM stock_movement m WHERE m.product_key = p.key)"
             " ELSE NULL END"
@@ -431,6 +434,8 @@ class Store:
                 picture,
                 bool(favourite),
                 int(favourite_order),
+                group_name,
+                size_label,
             )
             for (
                 key,
@@ -449,6 +454,8 @@ class Store:
                 picture,
                 favourite,
                 favourite_order,
+                group_name,
+                size_label,
                 count,
             ) in rows
         ]
@@ -713,7 +720,7 @@ class Store:
                     " discount_kind, discount_value, discount_cents, discount_label,"
                     " gross_weight, tare_weight, tare_source, category)"
                     " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (number, position, p.key, p.name, p.price, p.unit, line.quantity, line.gross,
+                    (number, position, p.key, p.display_name, p.price, p.unit, line.quantity, line.gross,
                      line.typed_weight, _marks(p.eligible), line.tax_points, line.tax, line.tax_included, line.off,
                      line.discount_kind, line.discount_value, line.discount_cents, line.discount_label,
                      line.gross_weight, line.tare_weight, line.tare_source, "" if line.custom else p.category),
@@ -1211,7 +1218,7 @@ class Store:
         for position, line in enumerate(lines):
             p = line.product
             values = (
-                p.key, p.name, p.price, p.category, p.weighed, p.unit,
+                p.key, p.display_name, p.price, p.category, p.weighed, p.unit,
                 _marks(p.eligible), p.tax, line.custom, line.quantity, line.typed_weight, line.tax_points,
                 line.tax_included, line.discount_kind, line.discount_value, line.discount_label,
                 line.tare_weight, line.tare_source, p.barcode, p.code,

@@ -135,7 +135,7 @@ Item {
         Btn { x: 360; width: 120; height: 52; visible: !detail.busy; text: "Rename"; onTapped: app.renameProduct() }
 
         Column {
-            y: 64
+            y: 60
             spacing: 8
             visible: !detail.busy
             Row {
@@ -165,7 +165,12 @@ Item {
                 Btn { width: 116; height: 48; enabled: a.canMoveFavouriteUp; text: "Earlier"; onTapped: app.moveFavourite(-1) }
                 Btn { width: 116; height: 48; enabled: a.canMoveFavouriteDown; text: "Later"; onTapped: app.moveFavourite(1) }
             }
-            Btn { width: 480; height: 48; visible: !!a.weighed; text: "Default tare: " + (a.tareText || "none"); onTapped: app.editTare() }
+            Row {
+                spacing: 8
+                Btn { width: a.weighed ? 156 : 232; height: 48; size: 16; text: "Group: " + (a.groupName || "none"); onTapped: app.editGroup() }
+                Btn { width: a.weighed ? 156 : 240; height: 48; size: 16; text: "Size: " + (a.sizeLabel || "none"); onTapped: app.editSize() }
+                Btn { width: 152; height: 48; size: 16; visible: !!a.weighed; text: "Default tare: " + (a.tareText || "none"); onTapped: app.editTare() }
+            }
             Label { visible: a.counted; font.pixelSize: 22; text: "In stock: " + a.stock }
             Row {
                 spacing: 8
