@@ -1134,3 +1134,182 @@ def test_a_part_paid_sale_goes_back_to_the_pay_screen_from_admin(screen) -> None
     admin(controller)
     controller.go("sell")
     assert controller.view["screen"] == "pay" and not controller._elevated
+
+
+def test_custom_amount_keypad_label_fallback_and_pay_disabled(screen) -> None:
+    controller, _, tap = screen
+    controller.start("Alex")
+    controller.tap("bread")  # keep a catalog item in cart to confirm cart stays visible
+    tap(516, 92)  # Custom amount button beside Search or scan
+    assert controller.view["custom"]["open"]
+    assert controller.view["entering"]  # Pay is disabled while entering custom amount
+    assert controller.view["count"] == 1  # cart remains visible
+    assert controller.view["custom"]["label"] == "Custom amount"
+    assert not controller.view["custom"]["valid"]
+
+    # Zero and excess decimal places are rejected
+    controller.key("0")
+    assert not controller.view["custom"]["valid"]
+    controller.key("back")
+    for pressed in "12.345":
+        controller.key(pressed)
+    assert controller.view["entry"] == "12.34"
+    assert controller.view["custom"]["valid"]
+    assert controller.view["custom"]["action"] == "Add $12.34"
+
+    controller.acceptCustomAmount()
+    assert not controller.view["custom"]
+    assert not controller.view["entering"]
+    assert controller.view["count"] == 2
+    row = controller.view["cart"][1]
+    assert row["name"] == "Custom amount"
+    assert row["custom"]
+    assert "Custom" in row["detail"]
+    assert row["total"] == "$12.34"
+
+    # Custom lines are immutable (stepping or typing quantity does nothing)
+    controller.step(1, 1)
+    controller.typeQuantity(1)
+    assert controller.view["cart"][1]["quantity"] == "1"
+    assert not controller.view["entering"]
+
+
+def test_custom_amount_custom_label_and_tax_toggle(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "settings")
+    controller.toggleTax()  # Standard 10% default, tax added
+    controller.go("sell")
+
+    controller.openCustomAmount()
+    assert controller.view["custom"]["taxEnabled"]
+    assert controller.view["custom"]["taxOn"]
+    assert "Standard 10%" in controller.view["custom"]["taxText"]
+
+    # Edit custom label via on-screen keyboard
+    controller.editCustomLabel()
+    assert controller.view["naming"]["title"] == "Label for custom amount"
+    assert not controller.view["naming"]["admin"]
+    type_name(controller, "delivery")
+    assert controller.view["custom"]["label"] == "Delivery"
+
+    for pressed in "10.00":
+        controller.key(pressed)
+    assert controller.view["custom"]["total"] == "$11.00"
+    controller.acceptCustomAmount()
+    assert controller.view["total"] == "$11.00"
+    assert "$1.00 tax in total" in controller.view["taxText"]
+
+    # Add a second custom amount with tax toggled off and label cleared back to default
+    controller.openCustomAmount()
+    controller.editCustomLabel()
+    controller.nameOk()  # empty label falls back to Custom amount
+    assert controller.view["custom"]["label"] == "Custom amount"
+    controller.toggleCustomTax()
+    assert not controller.view["custom"]["taxOn"]
+    assert controller.view["custom"]["taxText"] == "Tax: none"
+    for pressed in "5.00":
+        controller.key(pressed)
+    controller.acceptCustomAmount()
+    assert controller.view["total"] == "$16.00"
+    assert "$1.00 tax in total" in controller.view["taxText"]
+
+
+def test_custom_amount_admin_passcode_guard(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    assert not controller.view["customPasscode"]
+
+    # Allowed by default without a passcode
+    controller.openCustomAmount()
+    assert controller.view["custom"]["open"] and not controller.view["lock"]
+    controller.cancelCustomAmount()
+
+    # Turn on the passcode guard in Settings
+    admin(controller, "settings")
+    controller.toggleCustomPasscode()
+    assert controller.view["customPasscode"]
+    controller.go("sell")
+
+    # Now opening Custom amount asks for the admin passcode
+    controller.openCustomAmount()
+    assert controller.view["lock"] and not controller.view["custom"]
+    enter(controller)
+    assert controller.view["custom"]["open"] and not controller.view["lock"]
+    for pressed in "4.50":
+        controller.key(pressed)
+    controller.acceptCustomAmount()
+    assert controller.view["total"] == "$4.50"
+
+    # A second custom amount asks for the admin passcode again
+    controller.openCustomAmount()
+    assert controller.view["lock"] and not controller.view["custom"]
+    controller.lockCancel()
+    assert not controller.view["lock"] and not controller.view["custom"]
+
+
+def test_scanner_focus_isolation_during_custom_amount_flow(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    assert controller.view["scanActive"]
+    controller.scan("bread")
+    assert controller.view["count"] == 1
+
+    # Scanner input is ignored while custom amount keypad is open
+    controller.openCustomAmount()
+    assert not controller.view["scanActive"]
+    controller.key("7")
+    controller.scan("soap")
+    assert controller.view["count"] == 1
+    assert controller.view["entry"] == "7"
+
+    # Scanner input is ignored while custom label keyboard is open
+    controller.editCustomLabel()
+    assert not controller.view["scanActive"]
+    controller.scan("soap")
+    assert controller.view["count"] == 1
+    assert controller.view["naming"]["text"] == ""
+    controller.nameCancel()
+
+    # Scanner input is ignored while admin passcode prompt is open
+    controller.cancelCustomAmount()
+    admin(controller, "settings")
+    controller.toggleCustomPasscode()
+    controller.go("sell")
+    controller.openCustomAmount()
+    assert controller.view["lock"] and not controller.view["scanActive"]
+    controller.scan("soap")
+    assert controller.view["count"] == 1
+    controller.lockCancel()
+
+    # Scanner input works again once back on the Sell screen
+    assert controller.view["scanActive"]
+    controller.scan("soap")
+    assert controller.view["count"] == 2
+
+
+def test_refunding_custom_amount_never_prompts_restock(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.openCustomAmount()
+    for pressed in "9.00":
+        controller.key(pressed)
+    controller.acceptCustomAmount()
+    controller.go("pay")
+    controller.quickCash(0)
+    controller.acceptCash()
+    receipt = int(controller.view["saved"]["receipt"])
+    controller.newSale()
+
+    admin(controller, "refund")
+    controller.refundOpen(receipt)
+    controller.refundLineAll(0)
+    row = controller.view["refund"]["rows"][0]
+    assert row["custom"]
+    assert not row["counted"]  # never asks "Put back in stock?"
+    assert "Custom" in row["sold"]
+    controller.refundReason("Rang up wrong")
+    controller.refundReview()
+    controller.refundConfirm()
+    assert controller.view["refund"]["mode"] == "done"
+    assert controller.view["refund"]["gives"] == [{"label": "Cash", "amount": "$9.00"}]
