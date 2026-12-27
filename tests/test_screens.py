@@ -402,3 +402,36 @@ def test_a_clerk_with_a_passcode_needs_it(screen) -> None:
     assert {p["name"]: p["set"] for p in controller.view["people"]} == {
         "Alex": False, "Sam": False, "Riley": False, "Admin": True
     }
+
+
+def test_setting_a_passcode_signs_nobody_in(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "settings")
+    controller.choosePasscode("Sam")
+    enter(controller, "7788")
+    enter(controller, "7788")
+    controller.go("sell")
+    assert controller.view["clerk"] == "Alex"
+
+
+def test_admin_can_be_reached_before_anyone_signs_in(screen) -> None:
+    controller, _, tap = screen
+    tap(956, 28)  # Admin on the start screen
+    assert controller.view["lock"]["title"] == "Admin passcode"
+    enter(controller)
+    assert controller.view["screen"] == "admin"
+    controller.go("sell")  # "Back to sales" with nobody signed in
+    assert controller.view["screen"] == "start"
+
+
+def test_the_demo_passcode_hint_goes_once_it_is_changed(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "settings")
+    controller.choosePasscode("Admin")
+    enter(controller, "5555")
+    enter(controller, "5555")
+    controller.go("sell")
+    controller.go("admin")
+    assert controller.view["lock"]["hint"] == ""

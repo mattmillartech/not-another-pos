@@ -4,7 +4,7 @@ The screens for [the design](design.md), laid out for 1024×768 at the till's co
 
 ## Start
 
-The till opens on a list of clerks. Tap your name (and enter your passcode if one is set) to reach Sell. **Switch clerk** is in the header. On opening a new day enter the float once. Resume an open day without adding another float. The first set-up creates the admin.
+The till opens on a list of clerks. Tap your name (and enter your passcode if one is set) to reach Sell. **Switch clerk** is in the header of Sell. **Admin** is also on the start screen, so the admin can get in when no clerk can. On opening a new day enter the float once. Resume an open day without adding another float. The first set-up creates the admin.
 
 ## Sell
 

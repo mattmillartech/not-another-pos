@@ -3,6 +3,7 @@ import QtQuick
 Item {
     property var v: app.view
     Header { title: v.shop }
+    Btn { x: 896; y: 4; width: 120; height: 48; text: "Admin"; onTapped: app.go("admin") }
     Column {
         anchors.horizontalCenter: parent.horizontalCenter
         y: 160

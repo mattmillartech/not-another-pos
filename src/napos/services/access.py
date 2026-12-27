@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from argon2 import PasswordHasher
 from argon2.exceptions import Argon2Error, InvalidHashError
 
-from ..domain.access import Person, wait_after
+from ..domain.access import MAX_WAIT, Person, wait_after
 
 _HASHER = PasswordHasher()  # Argon2id
 
@@ -39,6 +39,10 @@ def check(people: Sequence[Person], code: str, now: float) -> Attempt:
     """
     until = max((person.locked_until for person in people), default=0.0)
     if now < until:
+        if until - now > MAX_WAIT:  # the clock has been set back: never wait longer than the longest wait
+            until = now + MAX_WAIT
+            for person in people:
+                person.locked_until = until
         return Attempt(wait=int(until - now) + 1)
     for person in people:
         if _matches(person.passcode, code):

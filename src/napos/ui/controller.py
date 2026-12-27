@@ -10,7 +10,7 @@ from uuid import uuid4
 from PySide6.QtCore import Property, QCoreApplication, QObject, QTimer, Signal, Slot
 
 from .. import demo
-from ..domain.access import Person, usable
+from ..domain.access import usable
 from ..domain.money import ONE, line_total, money, parse_decimal, quantity_text, round_cash
 from ..domain.sale import Product, Sale
 from ..domain.tax import NO_TAX, TaxRate, TaxSettings
@@ -58,6 +58,7 @@ class Controller(QObject):
         self.now: Callable[[], float] = time
         self._lock: Lock | None = None
         self._elevated = False  # the admin passcode has been given
+        self._demo_hint = not self.till.saves  # until the demo's admin passcode is changed
         self._idle = QTimer(self)
         self._idle.setSingleShot(True)
         self._idle.setInterval(IDLE_SECONDS * 1000)
@@ -129,7 +130,7 @@ class Controller(QObject):
             hint = "4 to 8 digits."
         else:
             title = f"{lock.name}'s passcode" if lock.kind == "clerk" else "Admin passcode"
-            demo_hint = lock.kind == "admin" and not self.till.saves
+            demo_hint = lock.kind == "admin" and self._demo_hint
             hint = f"Demo passcode: {demo.ADMIN_PASSCODE}" if demo_hint else ""
         # Only the number of digits typed ever reaches the screen.
         return {"title": title, "hint": hint, "dots": "\u25cf " * len(lock.entry), "message": lock.message}
@@ -153,7 +154,7 @@ class Controller(QObject):
             return
         self._lock = None
         if self._screen in ADMIN_SCREENS and not self._elevated:
-            self._screen = "sell"  # the screen had locked itself
+            self._screen = "sell" if self._clerk else "start"  # the screen had locked itself
         self._emit()
 
     @Slot()
@@ -180,7 +181,9 @@ class Controller(QObject):
                 lock.first, lock.message = "", "Not saved. Try again."
             else:
                 self._lock = None
-                self._open(lock.then, person)
+                if person.admin:
+                    self._demo_hint = False
+                self._open(lock.then)
                 return
         self._emit()
 
@@ -188,29 +191,31 @@ class Controller(QObject):
         people = self.till.admins() if lock.kind == "admin" else [self.till.people[lock.name]]
         result = check(people, code, self.now())
         # The count of wrong tries must survive a restart.
+        unsaved = ""
         try:
             self.till.keep(people)
         except SaveFailed as error:
-            self._message = f"Not saved: {error}"
+            unsaved = f"Not saved: {error}"
         if result.person:
             self._lock = None
-            self._open(lock.then, result.person)
+            if lock.kind == "clerk":
+                self._clerk = result.person.name
+            self._open(lock.then, unsaved)
             return
         if result.wait:
             lock.message = f"Too many wrong tries. Wait {result.wait} seconds."
         else:
             lock.message = "Wrong passcode."
-        self._emit(self._message)
+        lock.message = f"{lock.message} {unsaved}".strip()
+        self._emit()
 
-    def _open(self, screen: str, person: Person) -> None:
-        """Go where the passcode was asked for."""
+    def _open(self, screen: str, message: str = "") -> None:
+        """Go where the passcode was asked for. An empty screen stays where it is."""
         if screen in ADMIN_SCREENS:
             self._elevated = True
-        elif not person.admin:
-            self._clerk = person.name
         if screen:
             self._screen = screen
-        self._emit()
+        self._emit(message)
 
     @Slot()
     def idle(self) -> None:
@@ -481,6 +486,10 @@ class Controller(QObject):
         if self.sale.pending and screen != "pay":
             self._emit("Settle the card payment first.")
             return
+        if screen == "sell" and not self._clerk:
+            screen = "start"  # admin was opened before anyone signed in
+        if screen == "start":
+            self._clerk = ""
         self._entry, self._weigh, self._line = "", None, None
         self._ask, self._rate = None, None
         self._pay, self._pricing = "card" if self.sale.pending else "cash", False
