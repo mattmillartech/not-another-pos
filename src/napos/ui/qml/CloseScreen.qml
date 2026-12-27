@@ -7,9 +7,7 @@ Item {
     property int ways: (c.byMethod || []).length + (c.invoicesPaid ? 2 : 0)  // the rows get closer as they get more
     property int rowHeight: ways <= 4 ? 28 : ways <= 8 ? 20 : 15
     property int rowSize: ways <= 4 ? 18 : ways <= 8 ? 16 : 13
-    Header { title: "ADMIN  \u00b7  Close day"; admin: true; bannerRight: 688 }
-    Btn { x: 696; y: 4; width: 144; height: 48; text: "Admin"; onTapped: app.go("admin") }
-    Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: app.go("sell") }
+    Header { title: "ADMIN  \u00b7  Close day"; admin: true; adminNav: true }
 
     Column {
         x: 24

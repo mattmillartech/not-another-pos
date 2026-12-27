@@ -9,15 +9,23 @@ Item {
     property bool brief: given.length > 3  // on one line each, so that all of them fit
     property int fits: mode === "sale" ? 7 : 20
     property bool typing: !!(r.typing && r.typing.name)
-    Header { title: screen.r.title || "Sales"; admin: true; bannerRight: screen.mode !== "list" ? 688 : 592 }
-    // Not where Sales list is, so that a double tap on that one stays in the list.
-    Btn { x: 600; y: 4; width: 88; height: 48; visible: screen.mode === "list"; text: "Admin"; onTapped: app.go("admin") }
-    Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: app.go("sell") }
-    Btn {
-        x: 696; y: 4; width: 144; height: 48
-        visible: screen.mode !== "list"
-        text: screen.mode === "review" ? "Change" : "Sales list"
-        onTapped: app.refundBack()
+    Header {
+        title: screen.r.title || "Sales"
+        admin: true
+        adminNav: true
+        showAdmin: screen.mode === "list"
+        // Keep the 144px slot in list mode so Admin is not where Sales list is,
+        // so that a double tap on Sales list stays in the list.
+        actions: Item {
+            width: 144
+            height: 48
+            Btn {
+                anchors.fill: parent
+                visible: screen.mode !== "list"
+                text: screen.mode === "review" ? "Change" : "Sales list"
+                onTapped: app.refundBack()
+            }
+        }
     }
 
     // ----- the list of past sales -----

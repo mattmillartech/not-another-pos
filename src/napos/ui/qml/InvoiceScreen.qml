@@ -7,9 +7,7 @@ Item {
     property var i: v.invoices
     property string mode: i.mode || ""
     property var one: i.one || ({})
-    Header { title: "ADMIN  \u00b7  Invoices"; admin: true; bannerRight: 688 }
-    Btn { x: 696; y: 4; width: 144; height: 48; text: "Admin"; onTapped: app.go("admin") }
-    Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: app.go("sell") }
+    Header { title: "ADMIN  \u00b7  Invoices"; admin: true; adminNav: true }
 
     // ----- the lists -----
     Item {

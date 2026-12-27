@@ -1,10 +1,15 @@
 import QtQuick
 
 Rectangle {
+    id: header
     property string title: ""
     property bool admin: false
+    property bool adminNav: false
+    property bool showAdmin: true
+    property bool navEnabled: true
+    property alias actions: extraActions.data
     property real bannerCenter: width / 2
-    property real bannerRight: width - 16
+    property real bannerRight: navRow.visible && navRow.width > 0 ? navRow.x - 8 : width - 16
     width: 1024
     height: 56
     color: admin ? "#6b2d0f" : "#1f3b57"
@@ -29,5 +34,33 @@ Rectangle {
         minimumPixelSize: 12
         color: "#ffd76a"
         text: app.view.banner
+    }
+    Row {
+        id: navRow
+        visible: header.adminNav
+        anchors.right: parent.right
+        anchors.rightMargin: 8
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: 8
+        Btn {
+            width: extraActions.children.length > 0 ? 88 : 144
+            height: 48
+            visible: header.showAdmin
+            enabled: header.navEnabled
+            text: "Admin"
+            onTapped: app.go("admin")
+        }
+        Row {
+            id: extraActions
+            visible: children.length > 0
+            spacing: 8
+        }
+        Btn {
+            width: 168
+            height: 48
+            enabled: header.navEnabled
+            text: "Back to sales"
+            onTapped: app.go("sell")
+        }
     }
 }

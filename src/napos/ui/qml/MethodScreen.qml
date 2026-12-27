@@ -7,10 +7,12 @@ Item {
     property var m: v.methods
     property var one: m.one || ({})
     property bool picked: !!one.name && !m.pricing
-    Header { title: "ADMIN  \u00b7  Other payment methods"; admin: true; bannerRight: 632 }
-    Btn { x: 640; y: 4; width: 88; height: 48; text: "Admin"; onTapped: app.go("admin") }
-    Btn { x: 736; y: 4; width: 104; height: 48; text: "Settings"; onTapped: app.go("settings") }
-    Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: app.go("sell") }
+    Header {
+        title: "ADMIN  \u00b7  Other payment methods"
+        admin: true
+        adminNav: true
+        actions: Btn { width: 104; height: 48; text: "Settings"; onTapped: app.go("settings") }
+    }
     Label { x: 16; y: 72; width: 480; wrapMode: Text.WordWrap; color: "#4a545e"; text: "Vouchers, certificates and any other payment method. Each is kept apart in the reports." }
     Column {
         x: 8; y: 128; spacing: 8
