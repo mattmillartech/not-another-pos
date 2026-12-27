@@ -3491,3 +3491,17 @@ def test_catalogue_picture_symlink_cannot_escape_the_csv_folder(screen, tmp_path
         pytest.skip("This account cannot create symlinks.")
     with pytest.raises(ValueError, match="outside the CSV folder"):
         read_csv_picture(folder, "inside.png")
+
+
+def test_closing_the_view_stops_timers_and_unloads_qml(app) -> None:
+    controller = Controller()
+    view = make_view(controller)
+    view.show()
+    QTest.qWait(50)
+    admin(controller)
+    assert controller._idle.isActive()
+    assert not view.source().isEmpty()
+    view.close()
+    assert not controller._idle.isActive()
+    assert not controller._poll.isActive()
+    assert view.source().isEmpty()

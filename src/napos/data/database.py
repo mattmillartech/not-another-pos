@@ -555,6 +555,16 @@ MIGRATIONS = (
     """
     CREATE INDEX invoice_payment_by_invoice_reverses ON invoice_payment(invoice_id, reverses);
     """,
+    # 21: epoch-second expression indexes for offset-agnostic report and payout periods, and a stock receipt index
+    # for finding unpaid deliveries in newest-first order without scanning all movements.
+    """
+    CREATE INDEX sale_by_epoch ON sale(CAST(strftime('%s', at) AS INTEGER));
+    CREATE INDEX refund_by_epoch ON refund(CAST(strftime('%s', at) AS INTEGER));
+    CREATE INDEX payout_by_epoch ON payout(CAST(strftime('%s', at) AS INTEGER));
+    CREATE INDEX invoice_payment_by_epoch ON invoice_payment(CAST(strftime('%s', at) AS INTEGER));
+    CREATE INDEX payment_reversal_by_epoch ON payment_reversal(CAST(strftime('%s', at) AS INTEGER));
+    CREATE INDEX stock_by_kind_id ON stock_movement(kind, id);
+    """,
 )
 
 

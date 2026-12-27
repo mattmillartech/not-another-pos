@@ -7,7 +7,7 @@ from time import monotonic
 from typing import Literal
 
 from PySide6.QtCore import QUrl
-from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication, QKeyEvent
+from PySide6.QtGui import QCloseEvent, QFont, QFontDatabase, QGuiApplication, QKeyEvent
 from PySide6.QtQuick import QQuickView
 
 from ..devices import KeyboardScanner
@@ -41,6 +41,19 @@ class TillView(QQuickView):
     def __init__(self, controller: Controller) -> None:
         super().__init__()
         self.controller = controller  # must outlive the screens
+
+    def _teardown(self) -> None:
+        self.controller.stop_timers()
+        if not self.source().isEmpty():
+            self.setSource(QUrl())
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        self._teardown()
+        super().closeEvent(event)
+
+    def close(self) -> bool:
+        self._teardown()
+        return super().close()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         scanner = self.controller.scanner
