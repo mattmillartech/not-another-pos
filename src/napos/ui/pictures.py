@@ -1,0 +1,176 @@
+"""Discover catalogue pictures and decode small, portable copies off the UI thread."""
+
+from __future__ import annotations
+
+import base64
+import os
+import re
+import stat
+import sys
+from collections.abc import Iterable
+from itertools import islice
+from pathlib import Path
+
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QStandardPaths, Qt
+from PySide6.QtGui import QImage, QImageReader, QPainter
+
+from ..domain.sale import MAX_PICTURE_BYTES
+
+SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".webp"})
+FORMATS = (b"jpeg", b"png", b"webp")
+MAX_FILE_BYTES = 12 * 1024 * 1024  # input encoded bytes, including metadata
+MAX_PIXELS = 16_000_000  # cap decoded memory before asking the codec to read
+PICTURE_EDGE = 320  # longest stored side in pixels
+JPEG_QUALITY = 78  # keeps tile details within the catalogue byte budget
+SCAN_DEPTH = 3  # levels below each Pictures folder or removable volume
+SCAN_ENTRIES = 512  # directory entries visited per root, including non-images
+MAX_ROOTS = 8  # Pictures plus a bounded number of volumes
+MAX_CANDIDATES = 48  # newest candidates to decode per search
+PICTURES_PER_PAGE = 12  # four columns by three rows in the picker
+
+
+def picture_source(picture: bytes) -> str:
+    return "data:image/jpeg;base64," + base64.b64encode(picture).decode("ascii") if picture else ""
+
+
+def _removable_roots() -> Iterable[Path]:
+    if sys.platform == "win32":
+        from ctypes import windll
+
+        drive_removable = 2  # Win32 DRIVE_REMOVABLE from GetDriveTypeW
+        for drive in os.listdrives():
+            if windll.kernel32.GetDriveTypeW(drive) == drive_removable:
+                yield Path(drive)
+        return
+
+    # Linux desktop automounters use /media or /run/media. Consult the mount list
+    # rather than walking those directories or probing every device.
+    try:
+        with Path("/proc/self/mountinfo").open(encoding="utf-8", errors="surrogateescape") as mounts:
+            for line in mounts:
+                mount_info, filesystem = line.split(" - ", 1)
+                if not filesystem.split()[1].startswith("/dev/"):
+                    continue
+                mount = mount_info.split()[4]
+                target = Path(re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), mount))
+                automounted = target.is_relative_to("/media") or target.is_relative_to("/run/media")
+                if automounted or target.parent == Path("/mnt"):
+                    yield target
+    except OSError:
+        return
+
+
+def picture_roots() -> Iterable[Path]:
+    pictures = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.PicturesLocation)
+    if pictures:
+        yield Path(pictures)
+    yield from _removable_roots()
+
+
+def read_picture(path: Path) -> bytes:
+    """Decode one bounded regular image file and return a metadata-free JPEG."""
+    try:
+        info = path.stat()
+        if path.suffix.casefold() not in SUFFIXES or not stat.S_ISREG(info.st_mode):
+            raise ValueError("Choose a JPEG, PNG or WebP file.")
+        if not 0 < info.st_size <= MAX_FILE_BYTES:
+            raise ValueError("The picture file is empty or too large.")
+        with path.open("rb") as file:
+            data = file.read(MAX_FILE_BYTES + 1)
+    except OSError as error:
+        raise ValueError("Cannot read the picture file.") from error
+    if not data or len(data) > MAX_FILE_BYTES:
+        raise ValueError("The picture file is empty or too large.")
+    buffer = QBuffer()
+    buffer.setData(QByteArray(data))
+    buffer.open(QIODevice.OpenModeFlag.ReadOnly)
+    reader = QImageReader(buffer)
+    reader.setDecideFormatFromContent(True)
+    reader.setAutoTransform(True)
+    size = reader.size()
+    if bytes(reader.format()) not in FORMATS or not size.isValid():
+        raise ValueError("The picture is not a supported image.")
+    if size.width() * size.height() > MAX_PIXELS:
+        raise ValueError("The picture has too many pixels.")
+    image = reader.read()
+    if image.isNull():
+        raise ValueError("The picture could not be decoded.")
+    if max(image.width(), image.height()) > PICTURE_EDGE:
+        image = image.scaled(
+            PICTURE_EDGE,
+            PICTURE_EDGE,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+    # A fresh pixel surface drops file-supplied EXIF and text metadata.
+    clean = QImage(image.size(), QImage.Format.Format_RGB32)
+    clean.fill(Qt.GlobalColor.white)
+    if clean.isNull():
+        raise ValueError("The resized picture could not be allocated.")
+    painter = QPainter(clean)
+    painter.drawImage(0, 0, image)
+    painter.end()
+    output = QBuffer()
+    output.open(QIODevice.OpenModeFlag.WriteOnly)
+    if not clean.save(output, b"JPEG", JPEG_QUALITY):
+        raise ValueError("The picture could not be saved.")
+    encoded = bytes(output.data())
+    if len(encoded) > MAX_PICTURE_BYTES:
+        raise ValueError("The resized picture is too large.")
+    return encoded
+
+
+def read_csv_picture(folder: Path, raw: str) -> bytes:
+    """Read a picture beside its CSV or in a descendant folder."""
+    path = Path(raw)
+    if path.anchor or ".." in path.parts:
+        raise ValueError("Use a relative picture file inside the CSV folder.")
+    try:
+        root = folder.resolve(strict=True)
+        resolved = (root / path).resolve(strict=True)
+    except (OSError, RuntimeError) as error:
+        raise ValueError("Cannot find the picture file.") from error
+    if not resolved.is_relative_to(root):
+        raise ValueError("The picture file is outside the CSV folder.")
+    return read_picture(resolved)
+
+
+def _candidates(root: Path) -> Iterable[tuple[int, Path]]:
+    remaining = SCAN_ENTRIES
+    folders = [(root, 0)]
+    while folders and remaining:
+        folder, depth = folders.pop()
+        try:
+            with os.scandir(folder) as entries:
+                for entry in islice(entries, remaining):
+                    remaining -= 1
+                    if entry.name.startswith("."):
+                        continue
+                    try:
+                        if (
+                            depth < SCAN_DEPTH
+                            and entry.is_dir(follow_symlinks=False)
+                            and not os.path.isjunction(entry.path)
+                        ):
+                            folders.append((Path(entry.path), depth + 1))
+                        elif Path(entry.name).suffix.casefold() in SUFFIXES and entry.is_file(follow_symlinks=False):
+                            info = entry.stat(follow_symlinks=False)
+                            if 0 < info.st_size <= MAX_FILE_BYTES:
+                                yield info.st_mtime_ns, Path(entry.path)
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+
+
+def find_pictures(roots: Iterable[Path]) -> list[tuple[str, bytes]]:
+    chosen = dict.fromkeys(islice(roots, MAX_ROOTS))
+    dated = [item for root in chosen for item in _candidates(root)]
+    dated.sort(key=lambda item: (-item[0], str(item[1])))
+    pictures: list[tuple[str, bytes]] = []
+    for _, path in dated[:MAX_CANDIDATES]:
+        try:
+            pictures.append((path.name, read_picture(path)))
+        except ValueError:
+            continue
+    return pictures

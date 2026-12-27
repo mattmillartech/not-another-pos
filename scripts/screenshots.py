@@ -267,6 +267,7 @@ def selling(folder: Path) -> None:
         shop.picture("09-line-discount")
         app.applyDiscount()
         app.openDiscount()
+        app.discountCode()
         shop.type(demo.DISCOUNT_CODE)
         shop.picture("10-sale-discount")
         app.applyCode()

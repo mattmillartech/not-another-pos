@@ -74,11 +74,20 @@ Item {
                         width: 144; height: 110; radius: 8
                         color: area.pressed ? "#d5dbe1" : "white"
                         border.color: "#8b949e"
+                        Image {
+                            x: 6; y: 4; width: 132; height: 38
+                            source: modelData.picture || ""
+                            fillMode: Image.PreserveAspectFit
+                            asynchronous: true
+                        }
                         Text {
                             textFormat: Text.PlainText
-                            x: 6; y: 6; width: 132; height: 54
+                            x: 6; y: modelData.picture ? 42 : 6
+                            width: 132; height: modelData.picture ? 36 : 54
+                            fontSizeMode: modelData.picture ? Text.Fit : Text.FixedSize
+                            minimumPixelSize: 14
                             text: modelData.name
-                            font.pixelSize: 18
+                            font.pixelSize: modelData.picture ? 16 : 18
                             font.bold: true
                             color: "#16202a"
                             wrapMode: Text.WordWrap
@@ -86,8 +95,14 @@ Item {
                             elide: Text.ElideRight
                             horizontalAlignment: Text.AlignHCenter
                         }
-                        Label { y: 62; width: 144; horizontalAlignment: Text.AlignHCenter; text: modelData.price }
-                        Label { y: 86; width: 144; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 16; color: modelData.left === "0 left" ? "#a3261b" : "#4a545e"; text: modelData.left }
+                        Label {
+                            y: modelData.picture ? 78 : 62
+                            width: 144
+                            font.pixelSize: modelData.picture ? 15 : 18
+                            horizontalAlignment: Text.AlignHCenter
+                            text: modelData.price
+                        }
+                        Label { y: modelData.picture ? 96 : 86; width: 144; horizontalAlignment: Text.AlignHCenter; font.pixelSize: modelData.picture ? 12 : 16; color: modelData.left === "0 left" ? "#a3261b" : "#4a545e"; text: modelData.left }
                         MouseArea { id: area; anchors.fill: parent; onClicked: app.tap(modelData.key) }
                     }
                 }
@@ -129,10 +144,11 @@ Item {
         height: 696
         visible: !!d.mode
         Label { width: 600; font.pixelSize: 28; font.bold: true; text: off.d.title || "" }
-        Label { y: 40; width: 600; color: "#4a545e"; text: off.d.current ? "Now " + off.d.current : (off.d.hint || "") }
+        Label { y: 40; width: 600; color: "#4a545e"; text: off.d.mode === "staff" ? (off.d.hint || "") : off.d.current ? "Now " + off.d.current : (off.d.hint || "") }
         DiscountEntry {
             y: 80
-            enteringValue: off.d.mode === "admin"
+            enteringValue: off.d.mode === "admin" || off.d.mode === "staff"
+            chooseKind: off.d.mode === "admin"
             byAmount: !!off.d.byAmount
             line: !!off.d.line
             kind: off.d.kind || ""
@@ -143,11 +159,16 @@ Item {
         Row {
             y: 560
             spacing: 8
-            Btn { width: 160; height: 72; text: "Cancel"; onTapped: app.closeDiscount() }
-            Btn { width: 160; height: 72; primary: true; text: "Apply"; enabled: off.d.mode === "admin" ? !!off.d.preview : v.entry !== ""; onTapped: off.d.mode === "admin" ? app.applyDiscount() : app.applyCode() }
-            Btn { width: 160; height: 72; visible: off.d.mode === "code"; text: "Admin"; onTapped: app.adminDiscount() }
+            Btn { width: 136; height: 72; text: "Cancel"; onTapped: app.closeDiscount() }
+            Btn {
+                width: 136; height: 72; primary: true; text: "Apply"
+                enabled: off.d.mode === "code" ? v.entry !== "" : !!off.d.preview
+                onTapped: off.d.mode === "code" ? app.applyCode() : app.applyDiscount()
+            }
+            Btn { width: 144; height: 72; visible: off.d.mode !== "admin"; text: "Ask admin"; onTapped: app.adminDiscount() }
+            Btn { width: 160; height: 72; visible: off.d.mode === "staff"; text: "Use code"; onTapped: app.discountCode() }
         }
-        Btn { y: 640; width: 328; height: 48; visible: !!off.d.current; danger: true; text: "Remove the discount"; onTapped: app.removeDiscount() }
+        Btn { y: 640; width: 328; height: 48; visible: off.d.mode === "staff" ? !!off.d.removable : !!off.d.current; danger: true; text: "Remove the discount"; onTapped: app.removeDiscount() }
         Label { x: 340; y: 640; width: 260; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
     }
 
