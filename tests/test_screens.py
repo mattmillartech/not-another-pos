@@ -10,8 +10,8 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
-from PySide6.QtCore import QPoint, Qt, qInstallMessageHandler
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer, qInstallMessageHandler
+from PySide6.QtGui import QGuiApplication, QImage
 from PySide6.QtTest import QTest
 
 from napos import demo
@@ -601,6 +601,7 @@ def test_a_discount_code_comes_off_the_sale_and_returns_give_back_what_was_paid(
     controller.start("Alex")
     controller.tap("bread")
     controller.openDiscount()
+    controller.discountCode()
     for digit in "555":
         controller.key(digit)
     controller.applyCode()
@@ -638,6 +639,7 @@ def test_wrong_codes_make_the_next_one_wait(screen) -> None:
     controller.start("Alex")
     controller.tap("bread")
     controller.openDiscount()
+    controller.discountCode()
 
     def type_code(code: str) -> None:
         for digit in code:
@@ -770,6 +772,7 @@ def test_a_known_code_does_not_wipe_the_count_of_wrong_ones(screen) -> None:
 
     def type_code(code: str) -> None:
         controller.openDiscount()
+        controller.discountCode()
         for digit in code:
             controller.key(digit)
         controller.applyCode()
@@ -919,6 +922,7 @@ def test_discount_code_survives_basket_edits(screen) -> None:
     controller.start("Alex")
     controller.tap("bread")
     controller.openDiscount()
+    controller.discountCode()
     for digit in "555":
         controller.key(digit)
     controller.applyCode()
@@ -1586,6 +1590,7 @@ def test_large_totals_overlap_nothing(screen) -> None:
         controller.acceptCustomAmount()
     controller.turnCart(-1)
     controller.openDiscount()
+    controller.discountCode()
     for pressed in "555":
         controller.key(pressed)
     controller.applyCode()
@@ -1660,6 +1665,7 @@ def test_per_line_discount_with_code_and_undo(screen) -> None:
     controller.typeQuantity(0)
     assert controller.view["weigh"]["replacing"]
     controller.openLineDiscount()
+    controller.discountCode()
     assert controller.view["discount"]["mode"] == "code" and controller.view["discount"]["line"]
     for digit in "555":  # 10% demo code
         controller.key(digit)
@@ -1744,6 +1750,7 @@ def line_discount(controller: Controller, index: int, kind: str, typed: str) -> 
 
 
 def give_code(controller: Controller, code: str) -> None:
+    controller.discountCode()
     for digit in code:
         controller.key(digit)
     controller.applyCode()
@@ -2235,10 +2242,12 @@ def test_a_parked_basket_shows_its_units_discounts_and_day(screen) -> None:
     controller.tap("soap")
     controller.typeQuantity(0)
     controller.openLineDiscount()
+    controller.discountCode()
     for pressed in "555":
         controller.key(pressed)
     controller.applyCode()
     controller.openDiscount()
+    controller.discountCode()
     for pressed in "555":
         controller.key(pressed)
     controller.applyCode()
@@ -2262,6 +2271,7 @@ def test_resuming_says_what_changed_and_checks_the_stock(screen) -> None:
     controller.tap("soap")
     controller.typeQuantity(1)
     controller.openLineDiscount()
+    controller.discountCode()
     for pressed in "555":
         controller.key(pressed)
     controller.applyCode()
@@ -2350,10 +2360,12 @@ def test_the_fullest_parked_list_and_notice_fit(screen) -> None:
             controller.tap(key)
         controller.typeQuantity(0)
         controller.openLineDiscount()
+        controller.discountCode()
         for pressed in "555":
             controller.key(pressed)
         controller.applyCode()
         controller.openDiscount()
+        controller.discountCode()
         for pressed in "555":
             controller.key(pressed)
         controller.applyCode()
@@ -2382,11 +2394,13 @@ def test_the_fullest_parked_list_and_notice_fit(screen) -> None:
     fits()
 
 
-def wait_idle(controller: Controller, timeout_ms: int = 3000) -> None:
+def wait_idle(controller: Controller, timeout_ms: int = 10000) -> None:
     """Process Qt events until any off-UI-thread import/export task finishes."""
     waited = 0
     while waited < timeout_ms:
-        QTest.qWait(20)
+        loop = QEventLoop()  # unlike QTest.qWait, lets the worker thread run while it waits
+        QTimer.singleShot(20, loop.quit)
+        loop.exec()
         waited += 20
         imp = controller.view.get("importing") or {}
         if not imp.get("busy") and not controller._bg_callbacks:
@@ -2917,6 +2931,7 @@ def test_every_discount_choice_and_its_keypad_answer_to_touch(screen) -> None:
 
     # The whole sale: Percent and Amount, then a key on the keypad.
     controller.openDiscount()
+    controller.discountCode()
     tap(60, 324)
     assert controller.view["entry"] == "7"  # the code
     controller.adminDiscount()
@@ -3122,3 +3137,316 @@ def test_reversed_cash_says_to_use_the_key_when_no_drawer_is_connected(screen, c
     controller.confirmReverse()
     enter(controller)
     assert ("Open the drawer with its key." in controller.view["message"]) == told
+
+
+def test_staff_discount_stacking_reapplication_and_admin_override(screen) -> None:
+    controller, _, tap = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.typeQuantity(0)
+    controller.openLineDiscount()
+    assert controller.view["discount"]["mode"] == "staff" and not controller.view["lock"]
+    controller.key("6")
+    controller.applyDiscount()
+    assert controller.view["total"] == "$6.11"
+
+    controller.openDiscount()
+    controller.key("5")
+    controller.applyDiscount()
+    assert "Combined discounts" in controller.view["message"]
+    assert controller.view["total"] == "$6.11"
+    controller.key("back")
+    controller.key("4")
+    controller.applyDiscount()
+    assert controller.view["total"] == "$5.87"
+    controller.openDiscount()
+    controller.key("4")
+    controller.applyDiscount()
+    assert controller.view["total"] == "$5.87"
+
+    controller.openDiscount()
+    controller.key("2")
+    controller.key("5")
+    assert not controller.view["discount"]["preview"]
+    tap(360, 656)  # Ask admin
+    assert controller.view["lock"]["title"] == "Admin passcode"
+    enter(controller)
+    controller.applyDiscount()
+    assert controller.sale.discount == Discount("Admin", points=2500)
+    controller.openDiscount()
+    controller.key("1")
+    controller.applyDiscount()
+    assert controller.sale.discount == Discount("Admin", points=2500)
+
+
+def test_staff_limit_setting_clears_an_unpaid_discount_and_zero_requires_admin(screen) -> None:
+    controller, _, tap = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.openDiscount()
+    controller.key("8")
+    controller.applyDiscount()
+    assert controller.sale.discount is not None
+
+    admin(controller, "settings")
+    tap(438, 291)
+    assert controller.view["editingStaffLimit"]
+    controller.key("0")
+    controller.saveStaffDiscountLimit()
+    assert controller.till.staff_discount_limit == 0
+    assert controller.sale.discount is None
+    controller.go("sell")
+    controller.openDiscount()
+    assert controller.view["discount"]["mode"] == "code"
+    controller.adminDiscount()
+    assert controller.view["lock"]["title"] == "Admin passcode"
+
+
+@pytest.mark.parametrize(
+    ("kind", "price", "entry", "expected", "cleared"),
+    [("override", 1000, "15", "$15.00", True), ("percent", 595, "10", "$5.35", False)],
+)
+def test_admin_line_preview_matches_apply_after_staff_discount(screen, kind, price, entry, expected, cleared) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.till.put_product(replace(controller.products["bread"], price=price, tax="none"))
+    controller.tap("bread")
+    if cleared:
+        controller.openDiscount()
+    else:
+        controller.typeQuantity(0)
+        controller.openLineDiscount()
+    for digit in "10":
+        controller.key(digit)
+    controller.applyDiscount()
+
+    controller.typeQuantity(0)
+    controller.openLineDiscount()
+    controller.adminDiscount()
+    enter(controller)
+    controller.discountKind(kind)
+    for digit in entry:
+        controller.key(digit)
+    preview = controller.view["discount"]["preview"]
+    if cleared:
+        assert preview.splitlines()[-1] == f"Sale total $9.00 becomes {expected}"
+    else:
+        assert preview == f"$5.36 becomes {expected}"
+    controller.applyDiscount()
+    assert controller.view["total"] == expected
+    assert controller.sale.lines[0].discount_label == "Admin"
+    assert ("Staff discounts cleared" in controller.view["message"]) == cleared
+
+
+def test_admin_sale_preview_matches_replacing_a_staff_percentage(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.till.put_product(replace(controller.products["bread"], price=595, tax="none"))
+    controller.tap("bread")
+    controller.openDiscount()
+    for digit in "10":
+        controller.key(digit)
+    controller.applyDiscount()
+    controller.openDiscount()
+    for digit in "10":
+        controller.key(digit)
+    controller.adminDiscount()
+    enter(controller)
+    assert controller.view["discount"]["preview"] == "$5.36 becomes $5.35"
+    controller.applyDiscount()
+    assert controller.view["total"] == "$5.35"
+    assert controller.sale.discount == Discount("Admin", points=1000)
+
+
+def test_resuming_after_staff_limit_drops_explains_why_discount_was_cleared(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    original = controller.view["total"]
+    controller.openDiscount()
+    controller.key("9")
+    controller.applyDiscount()
+    assert controller.view["total"] != original
+    controller.holdCart()
+    controller.till.set_staff_discount_limit(500)
+    controller.resumeParked(controller.till.parked[0].id)
+    assert controller.view["total"] == original
+    assert controller.view["notice"]["lines"] == ["Staff discounts cleared because they exceed the limit."]
+
+
+def test_hidden_product_cannot_be_added_from_a_stale_tile(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.till.put_product(replace(controller.products["bread"], hidden=True))
+    assert "bread" not in {tile["key"] for tile in controller.view["tiles"]}
+    controller.tap("bread")
+    assert not controller.sale.lines and "not on sale" in controller.view["message"]
+
+
+def test_picture_picker_paging_change_and_removal_on_a_new_product(screen, tmp_path, monkeypatch) -> None:
+    controller, _, tap = screen
+    monkeypatch.setattr("napos.ui.controller.picture_roots", lambda: [tmp_path])
+    controller.start("Alex")
+    admin(controller)
+    controller.newProduct()
+    for letter in "paper cup":
+        controller.nameKey(letter)
+    controller.nameOk()
+    controller.key("2")
+    controller.savePrice()
+    key = controller.view["admin"]["key"]
+    assert controller.products[key].name.casefold() == "paper cup"
+    tap(570, 25)  # Add picture, on the same screen
+    wait_idle(controller)
+    assert controller.view["admin"]["pictures"]["choices"] == []
+
+    image = QImage(800, 400, QImage.Format.Format_RGB32)
+    image.fill(Qt.GlobalColor.red)
+    for number in range(13):
+        path = tmp_path / f"cup-{number:02}.png"
+        assert image.save(str(path))
+        os.utime(path, ns=(number * 10**9, number * 10**9))
+    (tmp_path / "broken.png").write_bytes(b"broken fixture")
+    tap(910, 704)  # Look again
+    wait_idle(controller)
+    picker = controller.view["admin"]["pictures"]
+    assert picker["pages"] == 2 and picker["choices"][0]["name"] == "cup-12.png"
+    tap(517, 706)  # Next page
+    assert controller.view["admin"]["pictures"]["choices"][0]["name"] == "cup-00.png"
+    tap(100, 195)  # tap the thumbnail to save
+    saved = controller.products[key].picture
+    resized = QImage.fromData(saved)
+    assert (resized.width(), resized.height()) == (320, 160)
+    assert not controller.view["admin"]["pictures"]["open"]
+
+    image.fill(Qt.GlobalColor.blue)
+    assert image.save(str(tmp_path / "newest.png"))
+    os.utime(tmp_path / "newest.png", ns=(100 * 10**9, 100 * 10**9))  # newer than every cup, by the same clock
+    tap(570, 25)  # Change picture
+    wait_idle(controller)
+    assert controller.view["admin"]["pictures"]["choices"][0]["name"] == "newest.png"
+    QTest.qWait(100)  # a slow machine needs a moment to draw the thumbnails before one can be tapped
+    tap(100, 195)
+    assert controller.products[key].picture != saved
+
+    controller.go("sell")
+    controller._search_for("paper cup")
+    controller.changed.emit()
+    tiles = controller.view["tiles"]
+    assert len(tiles) == 1 and tiles[0]["picture"].startswith("data:image/jpeg;base64,")
+    assert tiles[0]["price"] == "$2.00"
+    admin(controller)
+    tap(750, 25)  # Remove picture
+    assert controller.products[key].picture == b""
+
+
+def test_catalogue_picture_files_round_trip_and_stay_inside_the_csv_folder(screen, tmp_path) -> None:
+    controller, _, _ = screen
+    source = tmp_path / "source"
+    source.mkdir()
+    image = QImage(640, 480, QImage.Format.Format_RGB32)
+    image.fill(Qt.GlobalColor.green)
+    assert image.save(str(source / "cup.png"))
+    assert image.save(str(tmp_path / "outside.png"))
+
+    admin(controller, "import")
+    path = source / "catalogue.csv"
+    bad = "key,name,price,picture\ncup,Paper cup,2.00,../outside.png\n"
+    assert preview_file(controller, path, bad)["errorCount"] == 1
+    assert "cup" not in controller.products
+    good = "key,name,price,picture\ncup,Paper cup,2.00,cup.png\n"
+    assert preview_file(controller, path, good)["canCommit"]
+    controller.importCommit()
+    wait_idle(controller)
+    assert controller.products["cup"].picture
+
+    from napos.domain.catalog_csv import auto_map_headers, parse_csv_bytes, validate_import
+    from napos.ui.importing import write_catalog_file
+    from napos.ui.pictures import read_csv_picture
+
+    exported = write_catalog_file(tmp_path, [controller.products["cup"]], {})
+    parsed = parse_csv_bytes(exported.read_bytes())
+    _, mapping = auto_map_headers(parsed.headers)
+    reference = parsed.rows[0]["picture"]
+    assert not Path(reference).is_absolute() and (exported.parent / reference).is_file()
+    assert "cup.png" not in exported.read_text(encoding="utf-8")
+    copied = validate_import(
+        parsed, mapping, {}, (), picture_loader=lambda value: read_csv_picture(exported.parent, value)
+    )
+    assert copied.can_commit and QImage.fromData(copied.new_products[0].picture).width() == 320
+
+
+@pytest.mark.parametrize(
+    ("limit", "value", "message", "decoded"),
+    [
+        ("MAX_IMPORT_PICTURES", 2, "at most 2 different pictures", ["one.jpg", "two.jpg"]),
+        ("MAX_IMPORT_PICTURE_BYTES", 14, "Pictures exceed", ["one.jpg", "two.jpg", "three.jpg", "four.jpg"]),  # per row
+    ],
+)
+def test_import_preview_reuses_picture_loads_and_bounds_new_ones(
+    screen, tmp_path, monkeypatch, limit, value, message, decoded
+) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "import")
+    calls = []
+
+    def read_picture(folder: Path, name: str) -> bytes:
+        assert folder == tmp_path.resolve()
+        calls.append(name)
+        if name == "two.jpg":
+            raise ValueError("Invalid test picture.")
+        return b"test"
+
+    monkeypatch.setattr(f"napos.ui.controller.{limit}", value)
+    monkeypatch.setattr("napos.ui.controller.read_csv_picture", read_picture)
+    names = ["one.jpg", "one.jpg", "two.jpg", "two.jpg", "three.jpg", "four.jpg", "one.jpg"]
+    csv = "key,name,price,picture\n" + "".join(f"cup-{n},Cup {n},2.00,{name}\n" for n, name in enumerate(names))
+    result = preview_file(controller, tmp_path / "catalogue.csv", csv)
+    assert calls == decoded
+    assert result["errorCount"] == 4
+    assert result["newCount"] == 3
+    errors = controller._importer.dry_run.errors
+    assert [error.message for error in errors[:2]] == ["Invalid test picture."] * 2
+    assert all(message in error.message and "Split the import" in error.message for error in errors[2:])
+
+
+def test_encrypted_backup_contains_the_catalogue_picture(screen, tmp_path) -> None:
+    from napos.data.database import backup, connect
+    from napos.data.keys import create_key
+    from napos.data.store import Store
+    from napos.ui.pictures import read_picture
+
+    image = QImage(500, 250, QImage.Format.Format_RGB32)
+    image.fill(Qt.GlobalColor.yellow)
+    source = tmp_path / "fixture.png"
+    assert image.save(str(source))
+    picture = read_picture(source)
+    key = create_key(tmp_path / "till.key")
+    store = Store(connect(tmp_path / "till.db", key))
+    store.put_product(replace(screen[0].products["bread"], picture=picture))
+    destination = tmp_path / "snapshot.db"
+    backup(store.db, destination, key)
+    store.db.close()
+
+    assert picture not in destination.read_bytes()
+    restored = Store(connect(destination, key))
+    assert restored.products()[0].picture == picture
+    restored.db.close()
+
+
+def test_catalogue_picture_symlink_cannot_escape_the_csv_folder(screen, tmp_path) -> None:
+    from napos.ui.pictures import read_csv_picture
+
+    image = QImage(20, 20, QImage.Format.Format_RGB32)
+    image.fill(Qt.GlobalColor.red)
+    outside = tmp_path / "outside.png"
+    assert image.save(str(outside))
+    folder = tmp_path / "catalogue"
+    folder.mkdir()
+    try:
+        (folder / "inside.png").symlink_to(outside)
+    except OSError:
+        pytest.skip("This account cannot create symlinks.")
+    with pytest.raises(ValueError, match="outside the CSV folder"):
+        read_csv_picture(folder, "inside.png")

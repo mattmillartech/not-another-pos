@@ -549,7 +549,9 @@ MIGRATIONS = (
     """
     UPDATE pending_payment SET customer = 'No name' WHERE method = 'Invoice' AND customer = '';
     """,
-    # 19: clerks can be switched off without losing their name on past sales
+    # 19: optional small catalogue pictures, included automatically in database backups
+    "ALTER TABLE product ADD COLUMN picture BLOB NOT NULL DEFAULT X'';",
+    # 20: clerks can be switched off without losing their name on past sales
     """
     ALTER TABLE person ADD COLUMN active INTEGER NOT NULL DEFAULT 1;
     """,
