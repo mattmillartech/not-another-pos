@@ -6,6 +6,8 @@ The screens for [the design](design.md), laid out for 1024×768 at the till's co
 
 The till opens on a list of clerks. Tap your name (and enter your passcode if one is set) to reach Sell. **Switch clerk** is in the header of Sell. **Admin** is also on the start screen, so the admin can get in when no clerk can. On opening a new day enter the float once. Resume an open day without adding another float. The first set-up creates the admin.
 
+If the till stopped while a sale was being paid, a panel shows **Unfinished checkout**, its clerk, what was taken and any card payment not settled. Only that clerk can sign in until it is settled, with their passcode if one is set. **Admin settles it** does the same with the admin passcode, and the sale is then recorded under the admin. Either way it opens on Pay exactly as it was. **Admin** stays available.
+
 ## Sell
 
 Use a 56 px header, 8 px gap, 696 px body and 8 px bottom margin. The header shows shop, clerk, overdue backup warning when needed, **Parked** with the held-basket count, **Drawer**, **Switch clerk** and **Admin** at right. Across the body use 8 + 600 + 8 + 400 + 8 px.
@@ -44,6 +46,15 @@ Cancel an unstarted entry freely. For funds already taken require a documented r
 - **Keep payments** takes the exact place of **Reverse payment**, so a double tap cancels.
 - All payments on the sale are reversed together. The record is saved first. If it cannot be saved the payments stay. The till then returns to Sell with the basket unlocked.
 - A sale paid in full that did not save cannot be reversed here. It says **Paid in full but not saved** and offers another try. A saved sale is refunded instead.
+
+Every payment is saved as it is taken. If it cannot be saved it is not recorded, and the till says to hand the money back or try again. A card payment that cannot be saved does not start. **Admin** is in the header while part of a sale is paid.
+
+After a restart:
+
+- A pending card payment waits for **Approved** or **Not approved**. Check the terminal's record first.
+- A part-paid sale can be finished, or cleared with **Reverse payment**.
+- A sale paid in full offers **Try saving again** and shows the change that was due. The clerk checks whether it was given.
+- If the total no longer adds up to what it was when money was taken, the till shows both and takes nothing more. The sale can only be reversed and rung up again.
 
 At zero due commit once, disable repeat taps and show **Saved** with receipt number. If saving is uncertain show **Check checkout** with its number. On restart resolve pending attempts before selling again. Printer failure offers **Reprint** or **New sale** without repeating payment or opening the drawer again.
 
