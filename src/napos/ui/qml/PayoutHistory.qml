@@ -126,6 +126,6 @@ Item {
         }
     }
     Label { x: 24; y: 600; width: 976; visible: screen.reversing; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
-    Btn { x: 8; y: 688; width: 440; height: 72; visible: screen.reversing; primary: true; size: 22; text: screen.p.reason ? "Reverse " + (screen.one.paid || "") : "Choose a reason"; enabled: !!screen.p.reason; onTapped: app.payoutConfirm() }
+    Btn { x: 8; y: 688; width: 440; height: 72; visible: screen.reversing; danger: true; size: 22; text: screen.p.reason ? "Reverse " + (screen.one.paid || "") : "Choose a reason"; enabled: !!screen.p.reason; onTapped: app.payoutConfirm() }
     Btn { x: 456; y: 688; width: 160; height: 72; visible: screen.reversing; text: "Keep it"; onTapped: app.payoutKeep() }
 }

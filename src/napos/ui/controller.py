@@ -463,7 +463,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             if self._setup_first
             else "Choose an admin passcode (4 to 8 digits)",
             "dots": "\u25cf " * len(self._setup_entry),
-            "canSubmit": self._setup_confirmed and len(self._setup_entry) > 0,
+            "canSubmit": len(self._setup_entry) > 0,
             "message": self._setup_message,
         }
 
