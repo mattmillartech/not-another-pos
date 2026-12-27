@@ -44,7 +44,9 @@ def test_cannot_return_more_than_was_sold() -> None:
 
 def _random_sale(rng: random.Random) -> tuple[list[SoldLine], list[Tender]]:
     lines = [
-        SoldLine(rng.randrange(50, 2500), rng.choice((1000, 2000, 3000)), ELIGIBLE if rng.random() < 0.6 else frozenset())
+        SoldLine(
+            rng.randrange(50, 2500), rng.choice((1000, 2000, 3000)), ELIGIBLE if rng.random() < 0.6 else frozenset()
+        )
         for _ in range(rng.randrange(1, 5))
     ]
     total = sum(line.net for line in lines)

@@ -393,7 +393,9 @@ def test_line_discounts_snapshot_in_sqlcipher_and_reverse_discounted_net_and_tax
     assert store.db.execute("SELECT sum(amount), sum(tax) FROM refund_line").fetchone() == (1650, 150)
 
 
-def event(store: Store, request: str, kind: str, cents: int, reason: str = "Safe drop", by: str = "") -> CashDrawerEvent:
+def event(
+    store: Store, request: str, kind: str, cents: int, reason: str = "Safe drop", by: str = ""
+) -> CashDrawerEvent:
     return store.save_drawer_event(request, kind, cents, "Alex", reason, by)[0]
 
 
@@ -640,3 +642,85 @@ def test_another_clerk_needs_the_admin_for_what_an_admin_allowed(store: Store) -
     assert resumed and resumed.gone == ("Code 555 on Bread", "Code 777 on the sale")
     assert [line.discount_kind for line in resumed.cart.lines] == ["", "override", "amount"]
     assert resumed.cart.discount is None and till.parked == []
+
+
+def test_import_products_commits_atomically_with_opening_stock_and_codes(store: Store) -> None:
+    number = store.save_sale("c1", "Alex", paid_sale())
+    before_lines = store.db.execute(
+        "SELECT name, price FROM sale_line WHERE sale_id = ? ORDER BY position", (number,)
+    ).fetchall()
+    batch = [
+        Product("muffin", "Muffin", 350, "Food", stock=15000, barcode="5001", code="M1"),
+        replace(BREAD, price=700, barcode="5002", code="B1"),
+        replace(SOAP, stock=4000, barcode="5003"),
+    ]
+    added, updated = store.import_products(batch, add_only=False)
+    assert (added, updated) == (1, 2)
+    by_key = {p.key: p for p in store.products()}
+    assert by_key["muffin"].stock == 15000 and by_key["muffin"].barcode == "5001" and by_key["muffin"].code == "M1"
+    assert by_key["bread"].price == 700 and by_key["bread"].barcode == "5002"
+    assert by_key["soap"].stock == 4000
+    # Past sale_line snapshots are never modified by catalog imports.
+    after_lines = store.db.execute(
+        "SELECT name, price FROM sale_line WHERE sale_id = ? ORDER BY position", (number,)
+    ).fetchall()
+    assert after_lines == before_lines
+
+
+def test_failed_import_rolls_back_all_products_and_stock_movements(store: Store) -> None:
+    before_products = store.products()
+    before_moves = store.db.execute("SELECT count(*) FROM stock_movement").fetchone()[0]
+
+    # Unknown tax rate on second row rolls back first row too.
+    with pytest.raises(ValueError, match="no tax rate"):
+        store.import_products(
+            [
+                Product("good", "Good item", 200, "Food", stock=10000),
+                Product("bad", "Bad item", 300, "Food", tax="unknown-rate"),
+            ]
+        )
+    assert store.products() == before_products
+    assert store.db.execute("SELECT count(*) FROM stock_movement").fetchone()[0] == before_moves
+
+    # add_only conflict on second row rolls back first row too.
+    with pytest.raises(ValueError, match="already exists"):
+        store.import_products(
+            [
+                Product("new-item", "New item", 250, "Food", stock=5000),
+                replace(SOAP, price=999),
+            ],
+            add_only=True,
+        )
+    assert store.products() == before_products
+    assert store.db.execute("SELECT count(*) FROM stock_movement").fetchone()[0] == before_moves
+
+
+def test_an_import_corrects_stock_only_where_the_file_counts_it(store: Store) -> None:
+    store.save_sale("c1", "Alex", paid_sale())
+    left = store.stock("bread")
+    store.import_products([replace(BREAD, price=700)])  # its stock here is from before the sale
+    assert store.stock("bread") == left
+    store.import_products([replace(BREAD, stock=20000)], {"bread": 20000})
+    assert store.stock("bread") == 20000
+    last = store.db.execute("SELECT kind, quantity, note FROM stock_movement ORDER BY id DESC LIMIT 1").fetchone()
+    assert last == ("corrected", 20000 - left, "CSV import")
+
+
+def test_barcodes_are_unique_and_can_be_swapped_in_one_import(store: Store) -> None:
+    store.import_products([replace(BREAD, barcode="1", code="A"), replace(SOAP, barcode="2", code="B")])
+    store.import_products([replace(BREAD, barcode="2", code="B"), replace(SOAP, barcode="1", code="A")])
+    assert {p.key: p.barcode for p in store.products(["bread", "soap"])} == {"bread": "2", "soap": "1"}
+    with pytest.raises(sqlcipher.IntegrityError):
+        store.put_product(replace(SOAP, barcode="2"))
+
+
+def test_a_parked_basket_keeps_barcodes_and_still_joins_the_same_product(store: Store) -> None:
+    coded = replace(SOAP, barcode="501", code="S1")
+    store.put_product(coded)
+    sale = Sale()
+    sale.add(coded)
+    parked = store.park_cart("Alex", sale, "c1")
+    assert (parked.lines[0].product.barcode, parked.lines[0].product.code) == ("501", "S1")
+    back = parked.sale
+    back.add(replace(coded, barcode="502"))  # a new barcode is still the same thing at the same price
+    assert [line.quantity for line in back.lines] == [2000]

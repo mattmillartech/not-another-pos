@@ -493,7 +493,10 @@ def test_a_clerk_with_a_passcode_needs_it(screen) -> None:
     controller.removePasscode("Sam")
     controller.removePasscode("Admin")
     assert {p["name"]: p["set"] for p in controller.view["people"]} == {
-        "Alex": False, "Sam": False, "Riley": False, "Admin": True
+        "Alex": False,
+        "Sam": False,
+        "Riley": False,
+        "Admin": True,
     }
 
 
@@ -1960,7 +1963,7 @@ def test_every_action_can_be_reached_from_a_screen() -> None:
     folder = Path(module.__file__).parent
     qml = "".join(path.read_text(encoding="utf-8") for path in (folder / "qml").glob("*.qml"))
     slots = re.findall(r"@Slot\([^)]*\)\n    def (\w+)", Path(module.__file__).read_text(encoding="utf-8"))
-    by_timer = {"idle", "refreshScale"}
+    by_timer = {"idle", "refreshScale", "_on_bg_done"}
     assert slots and [name for name in slots if name not in by_timer and not re.search(rf"app\.{name}\b", qml)] == []
 
 
@@ -2115,3 +2118,232 @@ def test_the_fullest_parked_list_and_notice_fit(screen) -> None:
     controller.resumeParked(till.parked[0].id)
     assert len(controller.view["notice"]["lines"]) == 6 and controller.view["notice"]["lines"][-1].startswith("and ")
     fits()
+
+
+def wait_idle(controller: Controller, timeout_ms: int = 3000) -> None:
+    """Process Qt events until any off-UI-thread import/export task finishes."""
+    waited = 0
+    while waited < timeout_ms:
+        QTest.qWait(20)
+        waited += 20
+        imp = controller.view.get("importing") or {}
+        if not imp.get("busy") and not controller._bg_callbacks:
+            return
+    raise AssertionError("background import/export task did not finish in time")
+
+
+def test_import_screen_requires_admin_passcode_and_locks_on_idle(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.go("import")
+    assert controller.view["lock"]["title"] == "Admin passcode"
+    assert controller.view["screen"] == "sell"
+    enter(controller)
+    assert controller.view["screen"] == "import"
+    controller.idle()
+    assert controller.view["lock"]["title"] == "Admin passcode"
+
+
+def test_export_template_and_reimport_unchanged_end_to_end(screen, tmp_path) -> None:
+    controller, _, _ = screen
+    controller.set_import_folder(tmp_path)
+    admin(controller)
+    controller.exportTemplate()
+    wait_idle(controller)
+    template = tmp_path / "napos-catalog-template.csv"
+    assert template.exists()
+    assert "napos-catalog-template.csv" in controller.view["adminNotice"]
+
+    controller.go("import")
+    assert controller.view["screen"] == "import"
+    assert controller.view["importing"]["step"] == "files"
+    controller.importSelectFile(str(template))
+    wait_idle(controller)
+    assert controller.view["importing"]["step"] == "mapping"
+    assert controller.view["importing"]["preset"] == "native"
+
+    controller.importRunPreview()
+    wait_idle(controller)
+    imp = controller.view["importing"]
+    assert imp["step"] == "preview"
+    assert imp["errorCount"] == 0 and imp["newCount"] == 4 and imp["canCommit"]
+
+    controller.importCommit()
+    wait_idle(controller)
+    imp = controller.view["importing"]
+    assert imp["step"] == "done" and imp["doneAdded"] == 4
+    assert "apple-pie" in controller.products and controller.products["apple-pie"].stock == 10000
+    assert controller.products["apple-pie"].barcode == "0123456789012"
+
+
+def test_square_and_shopify_csv_auto_map_and_import(screen, tmp_path) -> None:
+    controller, _, _ = screen
+    controller.set_import_folder(tmp_path)
+    admin(controller, "import")
+
+    square_file = tmp_path / "square-export.csv"
+    square_file.write_text(
+        "Token,Item Name,SKU,Category,GTIN,Price,Unit,Current Quantity Main,Archived\n"
+        "T1,Cold Brew,cold-brew,Drinks,5550001112223,4.25,Each,9,N\n"
+        "T2,Bread loaf,bread,Food,,7.00,Each,8,N\n",
+        encoding="utf-8",
+    )
+    controller.importSelectFile(str(square_file))
+    wait_idle(controller)
+    assert controller.view["importing"]["preset"] == "square"
+    controller.importRunPreview()
+    wait_idle(controller)
+    imp = controller.view["importing"]
+    assert imp["newCount"] == 1 and imp["updateCount"] == 1 and imp["canCommit"]
+    controller.importCommit()
+    wait_idle(controller)
+    assert controller.products["cold-brew"].price == 425
+    assert controller.products["bread"].price == 700
+
+    shopify_file = tmp_path / "shopify-export.csv"
+    shopify_file.write_text(
+        "Handle,Title,Type,Variant SKU,Variant Inventory Qty,Variant Price,Variant Taxable,Variant Barcode,Status\n"
+        "matcha,Matcha Tin,Drinks,matcha-tin,5,14.00,FALSE,7778889990001,active\n",
+        encoding="utf-8",
+    )
+    controller.importBack()  # back to files from done
+    controller.importSelectFile(str(shopify_file))
+    wait_idle(controller)
+    assert controller.view["importing"]["preset"] == "shopify"
+    controller.importRunPreview()
+    wait_idle(controller)
+    assert controller.view["importing"]["canCommit"]
+    controller.importCommit()
+    wait_idle(controller)
+    assert controller.products["matcha-tin"].tax == "none"
+    assert controller.products["matcha-tin"].stock == 5000
+
+
+def test_invalid_csv_blocks_commit_exports_error_report_and_leaves_db_unchanged(screen, tmp_path) -> None:
+    controller, _, _ = screen
+    controller.set_import_folder(tmp_path)
+    before = dict(controller.products)
+    admin(controller, "import")
+
+    bad_file = tmp_path / "bad-catalog.csv"
+    bad_file.write_text(
+        "key,name,price,tax\n"
+        "good-one,Good One,3.50,\n"
+        "neg-one,Neg Price,-1.00,\n"
+        "bad-tax,Unknown Tax,4.00,missing_rate\n",
+        encoding="utf-8",
+    )
+    controller.importSelectFile(str(bad_file))
+    wait_idle(controller)
+    controller.importRunPreview()
+    wait_idle(controller)
+    imp = controller.view["importing"]
+    assert imp["step"] == "preview"
+    assert imp["errorCount"] == 2
+    assert not imp["canCommit"]
+
+    controller.importCommit()  # blocked; must do nothing
+    wait_idle(controller)
+    assert controller.view["importing"]["step"] == "preview"
+
+    controller.importExportErrors()
+    wait_idle(controller)
+    report = tmp_path / "napos-import-errors.csv"
+    assert report.exists()
+    content = report.read_text(encoding="utf-8")
+    assert "neg-one" not in content or "price" in content
+    assert "missing_rate" in content
+
+    controller.go("admin")
+    assert dict(controller.products) == before
+
+
+def test_export_catalog_csv_from_admin_products(screen, tmp_path) -> None:
+    controller, _, _ = screen
+    controller.set_import_folder(tmp_path)
+    admin(controller)
+    controller.exportCatalog()
+    wait_idle(controller)
+    dest = tmp_path / "napos-catalog-export.csv"
+    assert dest.exists()
+    assert "bread,Bread loaf,6.50" in dest.read_text(encoding="utf-8")
+
+
+def preview_file(controller: Controller, path: Path, text: str) -> dict:
+    path.write_text(text, encoding="utf-8")
+    controller.importSelectFile(str(path))
+    wait_idle(controller)
+    controller.importRunPreview()
+    wait_idle(controller)
+    return controller.view["importing"]
+
+
+def test_a_partial_import_and_later_edits_keep_everything_else(screen, tmp_path) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    before = replace(controller.products["cheese"], tare=50, tax="reduced", barcode="501", code="C1")
+    controller.till.put_product(before)
+    admin(controller, "import")
+    imp = preview_file(
+        controller, tmp_path / "prices.csv", "key,name,price\ncheese,Cheese,20.00\nbread,Bread loaf,6.50\n"
+    )
+    assert (imp["updateCount"], imp["unchangedCount"], imp["stockCount"]) == (1, 1, 0)
+    controller.importCommit()
+    after = replace(before, price=2000)
+    assert controller.products["cheese"] == after
+    controller.go("admin")
+    controller.pick("cheese")
+    controller.renameProduct()
+    controller.nameKey("s")
+    controller.nameOk()
+    controller.toggleHidden()
+    assert controller.products["cheese"] == replace(after, name="Cheeses", hidden=True)
+    assert controller.till.store.products(["cheese"])[0] == controller.products["cheese"]
+
+
+def test_an_import_says_which_stock_it_corrects(screen, tmp_path) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "import")
+    imp = preview_file(controller, tmp_path / "count.csv", "key,name,price,stock\nbread,Bread loaf,6.50,3\n")
+    assert imp["stockCount"] == 1 and "stock 8 -> 3" in imp["previewRows"][0]["detail"]
+    controller.importCommit()
+    assert controller.view["importing"]["step"] == "done" and controller.products["bread"].stock == 3000
+
+
+def test_an_import_that_cannot_be_saved_says_so(screen, tmp_path) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "import")
+    preview_file(controller, tmp_path / "new.csv", "key,name,price\nbun,Bun,1.00\n")
+    controller.till.store.db.execute(
+        "CREATE TRIGGER fail BEFORE INSERT ON product BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+    )
+    controller.importCommit()
+    imp = controller.view["importing"]
+    assert imp["step"] == "preview" and "disk full" in imp["error"] and not imp["busy"]
+    assert "bun" not in controller.products
+
+
+def test_a_lock_while_a_file_is_read_does_not_lose_it(screen, tmp_path) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "import")
+    path = tmp_path / "new.csv"
+    path.write_text("key,name,price\nbun,Bun,1.00\n", encoding="utf-8")
+    controller.importSelectFile(str(path))
+    controller.go("admin")  # not while it is busy
+    assert controller.view["screen"] == "import"
+    controller.idle()
+    wait_idle(controller)
+    enter(controller)
+    assert controller.view["importing"]["step"] == "mapping"
+
+
+def test_names_are_never_read_as_markup() -> None:
+    """Qt guesses by default, and an <img> in a product's name made it fetch the picture."""
+    from napos.ui.window import QML
+
+    for path in QML.parent.glob("*.qml"):
+        source = path.read_text(encoding="utf-8")
+        assert len(re.findall(r"\bText \{", source)) == source.count("textFormat: Text.PlainText"), path.name
