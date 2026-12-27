@@ -362,11 +362,14 @@ def test_tax_is_switched_on_for_the_till_and_set_per_item(screen) -> None:
     controller.tap("coffee")
     assert controller.view["total"] == "$2.75"
     controller.clear()
+    controller.clear()
     admin(controller, "settings")
     controller.toggleTax()
     controller.go("sell")
     controller.tap("coffee")
-    assert controller.view["total"] == "$3.03" and controller.view["taxText"] == "$0.28 tax in total"
+    assert controller.view["subtotal"] == "$2.75"
+    assert controller.view["total"] == "$3.03" and controller.view["taxText"] == "+$0.28 tax added"
+    controller.clear()
     controller.clear()
     admin(controller)
     controller.pick("coffee")
@@ -683,6 +686,7 @@ def test_a_discount_does_not_pass_to_the_next_customer_and_undo_brings_it_back(s
     controller.start("Alex")
     controller.tap("soap")
     discounted(controller, "5", "0")
+    controller.clear()
     controller.clear()
     controller.undo()
     assert controller.view["total"] == "$2.99"
@@ -1281,6 +1285,7 @@ def test_reversing_cash_needs_the_passcode_and_leaves_a_record(screen) -> None:
     assert "unlocked" in controller.view["message"]
     assert not controller._elevated  # the passcode allowed this one step only
     controller.clear()
+    controller.clear()
     controller.newSale()
     assert reversals(controller) == [(checkout, "Alex", "Cash", 500, 500, "Admin")]
     assert controller._checkout != checkout
@@ -1471,7 +1476,7 @@ def test_custom_amount_custom_label_and_tax_toggle(screen) -> None:
     assert controller.view["custom"]["total"] == "$11.00"
     controller.acceptCustomAmount()
     assert controller.view["total"] == "$11.00"
-    assert "$1.00 tax in total" in controller.view["taxText"]
+    assert "+$1.00 tax added" in controller.view["taxText"]
 
     # Add a second custom amount with tax toggled off and label cleared back to default
     open_custom(controller)
@@ -1485,7 +1490,7 @@ def test_custom_amount_custom_label_and_tax_toggle(screen) -> None:
         controller.key(pressed)
     controller.acceptCustomAmount()
     assert controller.view["total"] == "$16.00"
-    assert "$1.00 tax in total" in controller.view["taxText"]
+    assert "+$1.00 tax added" in controller.view["taxText"]
 
 
 def test_custom_amounts_need_the_passcode_until_the_owner_switches_it_off(screen) -> None:
@@ -2196,14 +2201,26 @@ def test_parked_controls_fit_1024x768_without_overlap(screen) -> None:
     rects: dict[str, tuple[float, float, float, float]] = {}
     buttons_by_text(root, rects)
 
-    expected = ("Parked (1)", "Switch clerk", "Admin", "Back", "Resume", "Note", "Discard", "Clear", "Hold", "Discount")
+    expected = (
+        "Parked (1)",
+        "Switch clerk",
+        "Admin",
+        "Back",
+        "Resume",
+        "Note",
+        "Discard",
+        "Clear",
+        "Hold",
+        "Discount",
+        "Pay $2.75",
+    )
     for label in expected:
         assert label in rects, f"missing visible button {label!r}: {sorted(rects)}"
         x1, y1, x2, y2 = rects[label]
         assert 0 <= x1 < x2 <= 1024 and 0 <= y1 < y2 <= 768, f"{label} out of 1024x768 bounds: {rects[label]}"
         assert (x2 - x1) >= 48 and (y2 - y1) >= 48, f"{label} below 48x48 touch target: {rects[label]}"
 
-    for primary in ("Resume", "Clear", "Hold", "Discount"):
+    for primary in ("Resume", "Pay $2.75"):
         x1, y1, x2, y2 = rects[primary]
         assert (y2 - y1) >= 64, f"{primary} below 64px height: {rects[primary]}"
 
@@ -2314,7 +2331,7 @@ def test_an_admin_price_needs_the_admin_when_another_clerk_resumes(screen) -> No
 def test_a_cleared_basket_is_not_kept_and_one_that_cannot_be_dropped_stays(screen) -> None:
     controller, _, _ = screen
     controller.start("Alex")
-    for clear in (controller.clear, lambda: controller.remove(0)):
+    for clear in (lambda: (controller.clear(), controller.clear()), lambda: controller.remove(0)):
         controller.tap("bread")
         controller.holdCart()
         controller.resumeParked(controller.till.parked[0].id)
@@ -3118,3 +3135,104 @@ def test_reversed_cash_says_to_use_the_key_when_no_drawer_is_connected(screen, c
     controller.confirmReverse()
     enter(controller)
     assert ("Open the drawer with its key." in controller.view["message"]) == told
+
+
+def test_cart_tax_breakdown_shows_subtotal_and_accurate_tax_modes(screen) -> None:
+    controller, view, _ = screen
+    controller.start("Alex")
+    admin(controller, "settings")
+    controller.toggleTax()  # Standard 10%, tax added
+    controller.go("sell")
+
+    # Tax-added basket: $6.50 + $2.75 + $13.99 = $23.24 subtotal, +$2.33 tax -> $25.57 total
+    for key in ("bread", "coffee", "candle"):
+        controller.tap(key)
+    v = controller.view
+    assert v["subtotal"] == "$23.24"
+    assert v["taxAdded"] == "$2.33"
+    assert v["taxIncluded"] == "$0.00"
+    assert v["taxText"] == "+$2.33 tax added"
+    assert v["total"] == "$25.57"
+    QTest.qWait(50)
+    assert shown(view, "Subtotal") and shown(view, "+$2.33 tax added")
+
+    # Switch to tax-included mode and add another item -> mixed basket
+    admin(controller, "settings")
+    controller.toggleTaxIncluded()
+    controller.go("sell")
+    controller.tap("tea")  # $9.99 with 10% included ($0.91 tax)
+    v = controller.view
+    assert v["subtotal"] == "$33.23"
+    assert v["taxAdded"] == "$2.33"
+    assert v["taxIncluded"] == "$0.91"
+    assert v["taxText"] == "+$2.33 added \u00b7 $0.91 included"
+    assert v["total"] == "$35.56"
+
+    # Tax-included-only basket
+    controller.clear()
+    controller.clear()
+    controller.tap("tea")
+    v = controller.view
+    assert v["subtotal"] == "$9.99"
+    assert v["taxAdded"] == "$0.00"
+    assert v["taxIncluded"] == "$0.91"
+    assert v["taxText"] == "Includes $0.91 tax"
+    assert v["total"] == "$9.99"
+
+
+def test_clear_requires_two_taps_and_disarms_on_other_actions(screen) -> None:
+    controller, view, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.tap("coffee")
+    assert not controller.view["confirmClear"]
+
+    # First tap arms Clear without emptying the basket
+    controller.clear()
+    assert controller.view["confirmClear"] and controller.view["count"] == 2
+    QTest.qWait(50)
+    assert shown(view, "Tap again to clear")
+
+    # Tapping a product tile cancels armed state without clearing
+    controller.tap("tea")
+    assert not controller.view["confirmClear"] and controller.view["count"] == 3
+
+    # Editing a line via step cancels armed state
+    controller.clear()
+    assert controller.view["confirmClear"]
+    controller.step(0, 1)
+    assert not controller.view["confirmClear"] and controller.view["count"] == 3
+
+    # Opening quantity entry cancels armed state
+    controller.clear()
+    assert controller.view["confirmClear"]
+    controller.typeQuantity(0)
+    assert not controller.view["confirmClear"]
+    controller.cancelEntry()
+
+    # Removing a line cancels armed state and enables Undo
+    controller.clear()
+    assert controller.view["confirmClear"]
+    controller.remove(2)
+    assert not controller.view["confirmClear"] and controller.view["count"] == 2 and controller.view["canUndo"]
+
+    # Tapping Undo cancels armed state and restores the removed line
+    controller.clear()
+    assert controller.view["confirmClear"]
+    controller.undo()
+    assert not controller.view["confirmClear"] and controller.view["count"] == 3
+
+    # Tapping Pay cancels armed state and keeps the basket intact
+    controller.clear()
+    assert controller.view["confirmClear"]
+    controller.go("pay")
+    assert not controller.view["confirmClear"] and controller.view["screen"] == "pay" and controller.view["count"] == 3
+    controller.go("sell")
+
+    # Two consecutive taps on Clear empties the basket and enables Undo
+    controller.clear()
+    assert controller.view["confirmClear"] and controller.view["count"] == 3
+    controller.clear()
+    assert not controller.view["confirmClear"] and controller.view["count"] == 0 and controller.view["canUndo"]
+    controller.undo()
+    assert not controller.view["confirmClear"] and controller.view["count"] == 3

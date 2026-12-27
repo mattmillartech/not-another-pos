@@ -96,6 +96,7 @@ def test_a_clerk_takes_back_their_own_basket_and_an_ordinary_one_passes_on(till:
     switch(till, "Alex")
     assert till.view["screen"] == "sell" and till.view["total"] == "$5.00"
     till.clear()
+    till.clear()
     till.tap("coffee")
     switch(till, "Sam")
     assert not till.view["lock"] and till.view["count"] == 1
@@ -115,6 +116,7 @@ def test_a_passcode_of_the_clerks_own_does_not_skip_the_admin(till: Controller) 
 
 def test_undo_does_not_pass_to_another_clerk(till: Controller) -> None:
     price_by_admin(till)
+    till.clear()
     till.clear()
     switch(till, "Sam")
     till.undo()
@@ -192,7 +194,7 @@ def test_a_mark_changed_with_the_basket_open_counts_before_any_payment(till: Con
 # ----- permission to sell past the count -----
 
 
-@pytest.mark.parametrize("empty", [lambda c: c.clear(), lambda c: c.remove(0)])
+@pytest.mark.parametrize("empty", [lambda c: (c.clear(), c.clear()), lambda c: c.remove(0)])
 def test_sell_anyway_is_asked_again_for_the_next_customer(
     till: Controller, empty: Callable[[Controller], None]
 ) -> None:

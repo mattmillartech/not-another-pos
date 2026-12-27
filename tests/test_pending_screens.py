@@ -145,6 +145,7 @@ def test_the_admin_can_clear_an_abandoned_part_payment(shop: Shop) -> None:
     controller.start("Sam")
     assert controller.view["screen"] == "sell" and controller.view["count"] == 1
     controller.clear()
+    controller.clear()
     assert shop.crash().view["unfinished"] == {}
 
 
