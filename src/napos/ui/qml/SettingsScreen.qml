@@ -29,6 +29,7 @@ Item {
         }
     }
     Column {
+        id: codes
         x: 600
         y: 80
         spacing: 8
@@ -44,7 +45,7 @@ Item {
             }
         }
         Item { width: 1; height: 8 }
-        Label { text: "Discount codes" }
+        Label { text: "Discount codes, 4 at most" }
         Repeater {
             model: v.codes
             Row {
@@ -53,15 +54,17 @@ Item {
                 Btn { width: 140; text: "Remove"; onTapped: app.removeCode(modelData.code) }
             }
         }
-        Btn { width: 396; text: "Add a code"; enabled: v.codes.length < 4; onTapped: app.startCode() }
-        Item { width: 1; height: 8 }
-        Label { text: "Custom amount" }
-        Btn {
-            width: 396
-            selected: !!v.customPasscode
-            text: v.customPasscode ? "Needs admin passcode: yes" : "Needs admin passcode: no"
-            onTapped: app.toggleCustomPasscode()
-        }
+        Btn { width: 396; text: "Add a code"; visible: v.codes.length < 4; onTapped: app.startCode() }
+    }
+    // Below the longest list: four codes, which is the most, leave this row free.
+    Btn {
+        x: 600
+        y: 672
+        width: 396
+        visible: codes.visible
+        selected: !!v.customPasscode
+        text: v.customPasscode ? "Custom amounts need the passcode: yes" : "Custom amounts need the passcode: no"
+        onTapped: app.toggleCustomPasscode()
     }
     Item {
         x: 620

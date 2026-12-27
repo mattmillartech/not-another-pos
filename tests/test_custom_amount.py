@@ -12,7 +12,7 @@ from napos.data.store import Store
 from napos.domain.discount import Discount
 from napos.domain.money import ONE, parse_decimal
 from napos.domain.refunds import Method, SoldLine, Tender, plan_refund
-from napos.domain.sale import CUSTOM_LABEL, Product, Sale
+from napos.domain.sale import CUSTOM_LABEL, MAX_CUSTOM, Product, Sale
 from napos.domain.tax import NO_TAX, TaxRate, TaxSettings
 
 VOUCHER = Method("Voucher", denomination=500, restricted=True, same_form=True)
@@ -27,6 +27,9 @@ def test_custom_amount_requires_positive_whole_cents() -> None:
     for bad in (0, -1, -500):
         with pytest.raises(ValueError):
             sale.add_custom(bad)
+    with pytest.raises(ValueError, match="more than"):
+        sale.add_custom(MAX_CUSTOM + 1)
+    assert sale.lines == [] and sale.add_custom(MAX_CUSTOM).gross == 100_000
     for bad_text in ("", "0.001", "1.234", "-2.00"):
         with pytest.raises(ValueError):
             parse_decimal(bad_text, 2)
@@ -148,13 +151,13 @@ def test_store_persists_custom_amount_passcode_setting(tmp_path: Path) -> None:
     key = create_key(tmp_path / "till.key")
     db_path = tmp_path / "till.db"
     store = Store(connect(db_path, key))
+    assert store.custom_amount_passcode()  # on until the owner switches it off
+    store.put_custom_amount_passcode(False)
     assert not store.custom_amount_passcode()
-    store.put_custom_amount_passcode(True)
-    assert store.custom_amount_passcode()
     store.db.close()
 
     reopened = Store(connect(db_path, key))
-    assert reopened.custom_amount_passcode()
-    reopened.put_custom_amount_passcode(False)
     assert not reopened.custom_amount_passcode()
+    reopened.put_custom_amount_passcode(True)
+    assert reopened.custom_amount_passcode()
     reopened.db.close()

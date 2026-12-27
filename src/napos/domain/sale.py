@@ -10,6 +10,7 @@ from .refunds import CARDS, CASH, INVOICE, Method
 from .tax import TaxSettings, tax_on
 
 CUSTOM_LABEL = "Custom amount"
+MAX_CUSTOM = 100_000  # cents: the most one custom amount may be
 
 
 @dataclass(frozen=True)
@@ -191,6 +192,8 @@ class Sale:
         self._editable()
         if amount <= 0:
             raise ValueError("amount must be above zero")
+        if amount > MAX_CUSTOM:
+            raise ValueError("that is more than one custom amount may be")
         clean = " ".join(label.split()) or CUSTOM_LABEL
         rate = self.tax.rate_for(tax)
         product = Product(

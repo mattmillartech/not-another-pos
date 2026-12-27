@@ -26,8 +26,8 @@ Item {
                         radius: 8
                         color: "white"
                         border.color: "#c3cad1"
-                        Label { x: 8; y: 4; width: 290; text: modelData.name; font.bold: true }
-                        Label { anchors.right: parent.right; anchors.rightMargin: 8; y: 4; text: modelData.total; font.bold: true }
+                        Label { x: 8; y: 4; width: 376 - lineTotal.width; text: modelData.name; font.bold: true }
+                        Label { id: lineTotal; anchors.right: parent.right; anchors.rightMargin: 8; y: 4; text: modelData.total; font.bold: true }
                         Label { x: 8; y: 26; width: 384; font.pixelSize: 15; color: "#4a545e"; text: modelData.detail }
                         Row {
                             x: 8
@@ -55,9 +55,9 @@ Item {
             Item {
                 width: 400
                 height: 64
-                Label { x: 8; y: v.discountText || v.lines || v.taxText ? 8 : 18; font.pixelSize: 24; text: "Total" }
-                Label { x: 8; y: 40; font.pixelSize: 15; color: "#4a545e"; text: [v.discountText, v.lines, v.taxText].filter(function(part) { return part }).join("  \u00b7  ") }
-                Label { anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 36; font.bold: true; text: v.total }
+                Label { x: 8; y: v.discountText || v.lines || v.taxText ? 0 : 18; font.pixelSize: 24; text: "Total" }
+                Label { x: 8; y: 30; width: 376 - saleTotal.width; wrapMode: Text.WordWrap; maximumLineCount: 2; font.pixelSize: 14; color: "#4a545e"; text: [v.discountText, v.lines, v.taxText].filter(function(part) { return part }).join("  \u00b7  ") }
+                Label { id: saleTotal; anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: text.length > 9 ? 30 : 36; font.bold: true; text: v.total }
             }
             Row {
                 spacing: 8

@@ -221,8 +221,9 @@ class Store:
         )
 
     def custom_amount_passcode(self) -> bool:
+        """Whether custom amounts need the admin passcode. They do until the owner switches it off."""
         row = self.db.execute("SELECT value FROM setting WHERE name = 'custom_amount.passcode'").fetchone()
-        return bool(row and row[0] == "1")
+        return row is None or row[0] != "0"
 
     def put_custom_amount_passcode(self, required: bool) -> None:
         with transaction(self.db):

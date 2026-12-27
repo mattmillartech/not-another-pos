@@ -141,8 +141,9 @@ Item {
             }
             Btn { width: 168; height: 48; text: "Label"; onTapped: app.editCustomLabel() }
         }
-        Label { y: 108; font.pixelSize: 48; text: "$" + (v.entry || "0") }
-        Label { x: 344; y: 120; font.pixelSize: 36; visible: !!customPanel.c.showTotal; text: customPanel.c.total || "" }
+        Label { y: 108; width: 336; font.pixelSize: 48; text: "$" + (v.entry || "0") }
+        Label { x: 344; y: 120; width: 256; font.pixelSize: 36; visible: !!customPanel.c.showTotal; text: customPanel.c.total || "" }
+        Label { x: 344; y: 112; width: 256; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: customPanel.c.problem || "" }
         Keypad { x: 0; y: 184 }
         Btn {
             x: 344; y: 184; width: 256; height: 72

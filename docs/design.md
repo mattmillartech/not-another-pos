@@ -12,7 +12,7 @@ Status: proposed. No code has been written against it yet.
 ## Features
 
 - Products with sizes or other variations, each with its own price.
-- Custom amounts: ring up a one-off amount on the sales screen as an immutable checkout line with an optional label and tax choice, without adding or editing a catalogue product. Clerks can add custom amounts by default, or settings can require an admin passcode for each custom amount.
+- Custom amounts: ring up a one-off amount on the sales screen as an immutable checkout line with an optional label and tax choice, without adding or editing a catalogue product. Each one needs the admin passcode unless the owner switches that off in the settings, and is at most $1,000.00.
 - Optional stock counts per product or size: they fall with each sale, and are received and corrected in admin.
 - Sales tax set for the whole till (on or off, rates, default, included in prices or added) and per item.
 - Optional rounding of cash to the smallest coin in use.

@@ -15,7 +15,7 @@ from ..domain.access import usable
 from ..domain.discount import Discount
 from ..domain.money import ONE, line_total, money, parse_decimal, quantity_text
 from ..domain.refunds import CARDS
-from ..domain.sale import CUSTOM_LABEL, Line, Payment, Product, Sale
+from ..domain.sale import CUSTOM_LABEL, MAX_CUSTOM, Line, Payment, Product, Sale
 from ..domain.tax import NO_TAX, TaxRate, TaxSettings, tax_on
 from ..services.access import hash_passcode
 from ..services.till import SaveFailed, Till, open_demo
@@ -335,6 +335,9 @@ class Controller(QObject):
             return {}
         typed = self._typed_cents()
         amount = typed if typed is not None else 0
+        over = amount > MAX_CUSTOM
+        if over:
+            amount = 0
         rate = self.tax.rate_for(self._custom_tax) if self.tax.enabled else None
         points = rate.points if rate else 0
         tax_cents = tax_on(amount, points, self.tax.included) if points else 0
@@ -360,6 +363,7 @@ class Controller(QObject):
             "taxNote": tax_note,
             "action": f"Add {money(amount)}" if amount > 0 else "Add",
             "valid": amount > 0,
+            "problem": f"The most for one custom amount is {money(MAX_CUSTOM)}." if over else "",
         }
 
     def _discount_text(self) -> str:
@@ -439,7 +443,6 @@ class Controller(QObject):
             "entering": bool(self._weigh) or self._line is not None or self._custom,
             "custom": self._custom_view(),
             "customPasscode": self.till.custom_passcode,
-            "scanActive": self._can_scan(),
             "total": money(sale.total),
             "taxText": self._tax_text(),
             "taxSettings": self._tax_view(),
@@ -852,31 +855,6 @@ class Controller(QObject):
     def _show_last(self) -> None:
         self._cart_back = 0
 
-    def _can_scan(self) -> bool:
-        """Scanner input goes only to the selling screen's lookup, never a keypad, label or lock."""
-        return (
-            self._can_edit()
-            and self._lock is None
-            and self._naming is None
-            and not self._weigh
-            and self._line is None
-            and not self._discounting
-            and not self._custom
-        )
-
-    @Slot(str)
-    def scan(self, code: str) -> None:
-        if not self._can_scan():
-            return
-        cleaned = code.strip()
-        if not cleaned:
-            return
-        product = self.products.get(cleaned)
-        if product is not None and not product.hidden:
-            self.tap(product.key)
-            return
-        self._emit(f"Unknown code: {cleaned}")
-
     def _start_custom(self) -> None:
         self._custom = True
         self._custom_label = ""
@@ -922,7 +900,7 @@ class Controller(QObject):
     @Slot()
     def acceptCustomAmount(self) -> None:
         typed = self._typed_cents()
-        if not self._custom or not self._can_edit() or not typed or typed <= 0:
+        if not self._custom or not self._can_edit() or not typed or typed > MAX_CUSTOM:
             return
         self.sale.add_custom(typed, self._custom_label, self._custom_tax)
         self._custom, self._entry, self._custom_label, self._custom_tax = False, "", "", ""

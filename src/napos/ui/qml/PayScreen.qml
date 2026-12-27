@@ -13,8 +13,8 @@ Item {
         visible: !p.reversing
 
         Label { font.pixelSize: 24; text: p.headline }
-        Label { y: 30; font.pixelSize: 48; font.bold: true; text: p.due }
-        Label { x: 260; y: 52; color: "#4a545e"; text: p.rounded }
+        Label { id: dueFigure; y: 30; font.pixelSize: 48; font.bold: true; text: p.due }
+        Label { x: Math.max(260, dueFigure.width + 16); y: 52; color: "#4a545e"; text: p.rounded }
         Label {
             y: 96
             width: 600
