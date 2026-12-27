@@ -33,6 +33,28 @@ class Close:
 
 
 @dataclass(frozen=True)
+class CloseRecord:
+    """One recorded day close from the append-only day_close table."""
+
+    id: int
+    at: str
+    closed_by: str
+    opening_float: int
+    cash_sales: int
+    cash_refunds: int
+    top_ups: int
+    drops: int
+    payouts: int
+    invoice_cash: int
+    expected: int
+    counted: int
+
+    @property
+    def difference(self) -> int:
+        return self.counted - self.expected
+
+
+@dataclass(frozen=True)
 class Reach:
     """Which records a report takes in: those of some seconds, or those between two closes.
 
@@ -75,6 +97,30 @@ class ReportStore:
 
     def closes(self) -> int:
         return int(self.db.execute("SELECT count(*) FROM day_close").fetchone()[0])
+
+    def close_history(self) -> list[CloseRecord]:
+        """All recorded day closes, newest first."""
+        rows = self.db.execute(
+            "SELECT id, at, closed_by, opening_float, cash_sales, cash_refunds, top_ups, drops,"
+            " payouts, invoice_cash, expected, counted FROM day_close ORDER BY id DESC"
+        ).fetchall()
+        return [CloseRecord(*row) for row in rows]
+
+    def close_record(self, close_id: int) -> CloseRecord | None:
+        """One recorded day close by id, or None if not found."""
+        row = self.db.execute(
+            "SELECT id, at, closed_by, opening_float, cash_sales, cash_refunds, top_ups, drops,"
+            " payouts, invoice_cash, expected, counted FROM day_close WHERE id = ?",
+            (close_id,),
+        ).fetchone()
+        return CloseRecord(*row) if row else None
+
+    def close_reach(self, close_id: int) -> Reach:
+        """The ledger reach for a specific recorded day close, derived via between_closes()."""
+        back = int(self.db.execute("SELECT count(*) FROM day_close WHERE id >= ?", (close_id,)).fetchone()[0])
+        if back < 1:
+            raise ValueError("there is no such closed day")
+        return self.between_closes(back)
 
     def between_closes(self, back: int) -> Reach:
         """What came after the last close (0), or in the closed day that many before it."""

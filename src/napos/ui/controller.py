@@ -15,6 +15,7 @@ from uuid import uuid4
 from PySide6.QtCore import Property, QCoreApplication, QObject, QTimer, Signal, Slot
 
 from .. import demo
+from ..data.reports import local as local_time
 from ..data.store import MAX_DRAWER_CASH
 from ..devices import BarcodeScanner, DeviceError, DrawerDevice, Patience, ReceiptPrinter
 from ..devices.hardware import Devices, Hardware
@@ -39,7 +40,7 @@ from ..domain.scale import (
 from ..domain.tax import NO_TAX, TaxRate, TaxSettings, tax_on
 from ..services.access import Attempt, hash_passcode
 from ..services.catalog import filter_products
-from ..services.day_close import DayCloseService, DaySummary
+from ..services.day_close import DayCloseService, DaySummary, format_z_report
 from ..services.refunds import RefundDesk
 from ..services.till import Resumed, SaveFailed, Till, open_demo
 from .devices import TEST_SLIP, after, devices_view, scale_line
@@ -68,10 +69,13 @@ ADMIN_SCREENS = (
     "refund",
     "invoices",
     "close",
+    "close_done",
     "import",
     "payouts",
     "reports",
 )
+CLOSE_METHOD_ROWS = 4  # payment methods on one page of CloseScreen
+CLOSE_DONE_METHOD_ROWS = 5  # payment methods on one page of CloseDoneScreen
 SCALE_POLL = 250  # milliseconds between looks at the scale while something is weighed
 PRINTER_FAILED = "The receipt did not print. The sale is saved."
 PRINTER_WAIT = 5.0  # seconds before the clerk is told that the printer does not answer
@@ -289,6 +293,12 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._drawer_activity = 0  # goes up with every change to the drawer, so a count can go stale
         self._drawer_action: DrawerAction | None = None
         self._day_close = DayCloseService(self.till)
+        self._close_method_page = 0
+        self._confirming_close = False
+        self._close_done: dict[str, Any] = {}
+        self._last_z_report: tuple[str, ...] = ()
+        self._close_done_method_page = 0
+        self._close_done_from_history = False
         self._undo: tuple[list[Line], Discount | None] | None = None  # the lines and discount before the last removal
         self._parked_open = False
         self._parked_page = 0
@@ -947,6 +957,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             "importing": self._importer.view() if self._screen == "import" else {},
             "refund": self._desk.view() if self._screen == "refund" else {},
             "close": self._close_view() if self._screen == "close" else {},
+            "closeDone": self._close_done_view() if self._screen == "close_done" else {},
             "payouts": self._payouts_view() if self._screen == "payouts" else {},
             "reports": self._reports_view() if self._screen == "reports" else {},
             "invoices": self._invoices_view() if self._screen == "invoices" else {},
@@ -1482,6 +1493,18 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         blocked = close.blocked(self._drawer_activity, self._unfinished())
         refunds = dict(day.totals.refunds_by_method)
         methods = dict.fromkeys([*dict(day.sales_by_method), *refunds])
+        by_method = [
+            {
+                "method": self._method_name(method),
+                "sales": money(dict(day.sales_by_method).get(method, 0)),
+                "refunds": money(refunds.get(method, 0)),
+            }
+            for method in methods
+        ]
+        method_pages = max((len(by_method) - 1) // CLOSE_METHOD_ROWS + 1, 1)
+        method_page = min(self._close_method_page, method_pages - 1)
+        paged_methods = by_method[method_page * CLOSE_METHOD_ROWS : (method_page + 1) * CLOSE_METHOD_ROWS]
+        diff = 0 if counted is None or stale else counted - day.expected
         since = day.totals.since and datetime.fromisoformat(day.totals.since).astimezone()
         return {
             "since": f"Since the last close, {since:%b} {since.day}, {since:%H:%M}" if since else "Not closed before",
@@ -1494,25 +1517,36 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             "invoiceCash": money(day.totals.invoice_cash) if day.totals.invoice_cash else "",
             "invoicesPaid": ", ".join(f"{way} {money(paid)}" for way, paid in day.totals.invoices_by_way),
             "expected": money(day.expected),
-            "byMethod": [
-                {
-                    "method": self._method_name(method),
-                    "sales": money(dict(day.sales_by_method).get(method, 0)),
-                    "refunds": money(refunds.get(method, 0)),
-                }
-                for method in methods
-            ],
+            "byMethod": by_method,
+            "pagedMethods": paged_methods,
+            "methodPage": method_page,
+            "methodPages": method_pages,
             "totalSales": money(day.total_sales),
             "totalRefunds": money(day.total_refunds),
             "drawerEvents": day.totals.events,
             "counted": "" if counted is None else money(counted),
             "countedLabel": "Previous count" if stale else "Counted",
-            "difference": "" if counted is None or stale else _over_short(counted - day.expected),
+            "difference": "" if counted is None or stale else _over_short(diff),
+            "hasVariance": diff != 0,
             "stale": stale,
             "canSave": self._typed_cents() is not None,
             "canFinish": not blocked,
             "finishReason": blocked,
+            "confirming": self._confirming_close and not blocked,
             "parkedCount": len(self.till.parked),
+        }
+
+    def _close_done_view(self) -> dict[str, Any]:
+        if not self._close_done:
+            return {}
+        by_method = self._close_done.get("byMethod", [])
+        pages = max((len(by_method) - 1) // CLOSE_DONE_METHOD_ROWS + 1, 1)
+        page = min(self._close_done_method_page, pages - 1)
+        return {
+            **self._close_done,
+            "pagedMethods": by_method[page * CLOSE_DONE_METHOD_ROWS : (page + 1) * CLOSE_DONE_METHOD_ROWS],
+            "methodPage": page,
+            "methodPages": pages,
         }
 
     # ----- what the screens do -----
@@ -1625,6 +1659,12 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._attaching, self._attach_picked = "", False
         self._receiving, self._correcting, self._correction_reason = False, False, ""
         self._drawer_action = None
+        self._confirming_close = False
+        if screen == "close" and self._screen != "close":
+            self._close_method_page = 0
+        if screen != "close_done":
+            self._close_done, self._last_z_report, self._close_done_method_page = {}, (), 0
+            self._close_done_from_history = False
         self._search_for("")
         self._pay, self._pricing, self._editing_tare = "card" if self.sale.pending else "cash", False, False
         self._staged_card, self._reversing = "", False
@@ -3492,6 +3532,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._reset_weighing()  # the panel uses the same keypad
         self._discounting, self._discount_line = "", None
         self._custom, self._custom_label, self._custom_tax = False, "", ""
+        self._confirming_close = False
         self._drawer_action = DrawerAction(kind)
         self._emit()
 
@@ -3588,21 +3629,273 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         if typed is None or not self._elevated or self._screen != "close":
             return
         self._day_close.save_count(typed, self._drawer_activity)
+        self._confirming_close = False
         self._entry = ""
+        self._emit()
+
+    @Slot(int)
+    def closeTurnMethods(self, by: int) -> None:
+        if not self._elevated or self._screen != "close":
+            return
+        day = self._day()
+        count = len(dict.fromkeys([*dict(day.sales_by_method), *dict(day.totals.refunds_by_method)]))
+        pages = max((count - 1) // CLOSE_METHOD_ROWS + 1, 1)
+        self._close_method_page = max(0, min(self._close_method_page + by, pages - 1))
         self._emit()
 
     @Slot()
     def finishDay(self) -> None:
         if not self._elevated or self._screen != "close":
             return
+        problem = self._day_close.blocked(self._drawer_activity, self._unfinished())
+        if problem or self._day_close.counted is None:
+            self._emit(f"Not closed: {problem}")
+            return
+        day = self._day()
+        difference = self._day_close.counted - day.expected
+        if difference != 0 or self.till.parked:
+            self._confirming_close = True
+            self._emit()
+            return
+        self._commit_close()
+
+    @Slot()
+    def cancelClose(self) -> None:
+        if self._screen == "close" and self._confirming_close:
+            self._confirming_close = False
+            self._emit()
+
+    @Slot()
+    def confirmClose(self) -> None:
+        if not self._elevated or self._screen != "close" or not self._confirming_close:
+            return
+        self._confirming_close = False
+        self._commit_close()
+
+    def _commit_close(self) -> None:
+        day = self._day()
+        parked = len(self.till.parked)
         try:
             closed = self._day_close.finish(self._approver, self._drawer_activity, self._unfinished())
         except (SaveFailed, ValueError) as error:
             self._emit(f"Not closed: {error}")
             return
-        self.go("start")  # an unpaid basket stays with its clerk, as when clerks switch
-        off = f", {_over_short(closed.difference)}" if closed.difference else ", as expected"
-        self._emit(Good(f"Day closed with {money(closed.counted)} in the drawer{off}."))
+        sales_map = dict(day.sales_by_method)
+        refunds_map = dict(day.totals.refunds_by_method)
+        methods = dict.fromkeys([*sales_map, *refunds_map])
+        by_method = [(self._method_name(m), sales_map.get(m, 0), refunds_map.get(m, 0)) for m in methods]
+        invoices_paid = ", ".join(f"{way} {money(paid)}" for way, paid in day.totals.invoices_by_way)
+        self._set_close_done(
+            at=closed.at,
+            closed_by=closed.closed_by,
+            by_method=by_method,
+            total_sales=day.total_sales,
+            total_refunds=day.total_refunds,
+            opening_float=day.opening_float,
+            cash_sales=day.cash_sales,
+            invoice_cash=day.totals.invoice_cash,
+            top_ups=day.totals.top_ups,
+            cash_refunds=day.totals.cash_refunds,
+            payouts=day.payouts,
+            drops=day.totals.drops,
+            expected=closed.expected,
+            counted=closed.counted,
+            invoices_paid=invoices_paid,
+            parked_count=parked,
+            from_history=False,
+            reprint=False,
+        )
+        self._screen = "close_done"
+        self._emit()
+
+    def _open_close_history(self, close_id: int) -> str:
+        """Open a historical day_close row on CloseDoneScreen using ReportStore.between_closes()."""
+        record = self._reports.book.close_record(close_id)
+        if record is None:
+            return "That day close could not be found."
+        reach = self._reports.book.close_reach(close_id)
+        payments = self._reports.book.payments(reach)
+        by_method = [
+            (self._method_name(way.method), way.taken, way.back) for way in payments.ways if way.taken or way.back
+        ]
+        total_sales = sum(sales for _, sales, _ in by_method)
+        total_refunds = sum(refunds for _, _, refunds in by_method)
+        invoices_paid = ", ".join(f"{way} {money(paid)}" for way, paid in payments.invoices)
+        self._set_close_done(
+            at=record.at,
+            closed_by=record.closed_by,
+            by_method=by_method,
+            total_sales=total_sales,
+            total_refunds=total_refunds,
+            opening_float=record.opening_float,
+            cash_sales=record.cash_sales,
+            invoice_cash=record.invoice_cash,
+            top_ups=record.top_ups,
+            cash_refunds=record.cash_refunds,
+            payouts=record.payouts,
+            drops=record.drops,
+            expected=record.expected,
+            counted=record.counted,
+            invoices_paid=invoices_paid,
+            parked_count=0,
+            from_history=True,
+            reprint=True,
+        )
+        self._screen = "close_done"
+        return ""
+
+    def _set_close_done(
+        self,
+        *,
+        at: str,
+        closed_by: str,
+        by_method: list[tuple[str, int, int]],
+        total_sales: int,
+        total_refunds: int,
+        opening_float: int,
+        cash_sales: int,
+        invoice_cash: int,
+        top_ups: int,
+        cash_refunds: int,
+        payouts: int,
+        drops: int,
+        expected: int,
+        counted: int,
+        invoices_paid: str,
+        parked_count: int,
+        from_history: bool,
+        reprint: bool,
+    ) -> None:
+        moment = local_time(at)
+        when = f"{moment:%b} {moment.day}, {moment.year}  \u00b7  {moment:%H:%M}"
+        diff = counted - expected
+        diff_words = _over_short(diff)
+        diff_text = f"Difference {diff_words}" if diff else "No difference"
+        self._last_z_report = format_z_report(
+            shop=demo.SHOP,
+            when=when,
+            closed_by=closed_by,
+            by_method=by_method,
+            total_sales=total_sales,
+            total_refunds=total_refunds,
+            opening_float=opening_float,
+            cash_sales=cash_sales,
+            invoice_cash=invoice_cash,
+            top_ups=top_ups,
+            cash_refunds=cash_refunds,
+            payouts=payouts,
+            drops=drops,
+            expected=expected,
+            counted=counted,
+            invoices_paid=invoices_paid,
+            parked_count=parked_count,
+            trial=self.hardware is not None,
+        )
+        self._close_done_method_page = 0
+        self._close_done_from_history = from_history
+        self._close_done = {
+            "token": uuid4().hex,
+            "when": when,
+            "closedBy": closed_by,
+            "counted": money(counted),
+            "expected": money(expected),
+            "difference": diff_words,
+            "differenceText": diff_text,
+            "hasVariance": diff != 0,
+            "nextFloat": money(counted),
+            "byMethod": [
+                {"method": name, "sales": money(sales), "refunds": money(refunds)} for name, sales, refunds in by_method
+            ],
+            "totalSales": money(total_sales),
+            "totalRefunds": money(total_refunds),
+            "invoicesPaid": invoices_paid,
+            "float": money(opening_float),
+            "sales": money(cash_sales),
+            "invoiceCash": money(invoice_cash) if invoice_cash else "",
+            "topUps": money(top_ups),
+            "refunds": money(cash_refunds),
+            "payouts": money(payouts),
+            "drops": money(drops),
+            "parkedCount": parked_count,
+            "fromHistory": from_history,
+            "canPrint": self.printer is not None,
+            "reprint": reprint,
+            "printing": False,
+            "printerAlert": "",
+            "printStatus": "",
+            "simulated": "Demo: the printer is simulated, so nothing prints." if self._simulated else "",
+        }
+
+    @Slot()
+    def printZReport(self) -> None:
+        """Print or reprint the Z-report slip via ReceiptPrinter.print_receipt()."""
+        if self._screen != "close_done" or self.printer is None or self._close_done.get("printing"):
+            return
+        printer = self.printer
+        lines = self._last_z_report
+        reprint = bool(self._close_done.get("reprint"))
+        token = self._close_done.get("token")
+        self._close_done = {**self._close_done, "printing": True, "printerAlert": "", "printStatus": ""}
+        self._emit()
+
+        def done(_: Any, error: Exception | None) -> None:
+            problem = ""
+            if error is not None:
+                code = error.code if isinstance(error, DeviceError) else type(error).__name__
+                logging.getLogger(__name__).warning("the Z-report did not print: %s", code)
+                problem = f"{error}" if isinstance(error, DeviceError) else "The Z-report did not print."
+            if self._close_done.get("token") == token:
+                if problem:
+                    self._close_done = {
+                        **self._close_done,
+                        "printing": False,
+                        "printerAlert": problem,
+                        "printStatus": "",
+                    }
+                else:
+                    status = (
+                        "Simulated Z-report sent to printer (demo mode)."
+                        if self._simulated
+                        else ("Z-report reprinted." if reprint else "Z-report printed.")
+                    )
+                    self._close_done = {
+                        **self._close_done,
+                        "printing": False,
+                        "reprint": True,
+                        "printerAlert": "",
+                        "printStatus": status,
+                    }
+                self._emit(self._message)
+
+        self._run_off_thread(lambda: self._send_receipt(printer, lines, reprint=reprint), done)
+
+    @Slot(int)
+    def closeDoneTurnMethods(self, by: int) -> None:
+        if self._screen != "close_done" or not self._close_done:
+            return
+        count = len(self._close_done.get("byMethod", []))
+        pages = max((count - 1) // CLOSE_DONE_METHOD_ROWS + 1, 1)
+        self._close_done_method_page = max(0, min(self._close_done_method_page + by, pages - 1))
+        self._emit()
+
+    @Slot()
+    def closeDone(self) -> None:
+        """Leave CloseDoneScreen: return to StartScreen (or Reports when opened from history)."""
+        if self._screen != "close_done":
+            return
+        if self._close_done_from_history:
+            self._close_done, self._last_z_report, self._close_done_method_page = {}, (), 0
+            self._close_done_from_history = False
+            self._reports.refresh_closes()
+            self._screen = "reports"
+            self._emit()
+            return
+        counted = self._close_done.get("counted", "")
+        has_var = self._close_done.get("hasVariance", False)
+        diff = self._close_done.get("difference", "")
+        self.go("start")  # clears transient close state and signs out clerk
+        off = f", {diff}" if has_var else ", as expected"
+        self._emit(Good(f"Day closed with {counted} in the drawer{off}."))
 
     # ----- CSV catalog import and export -----
 

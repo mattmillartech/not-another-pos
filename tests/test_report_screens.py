@@ -165,6 +165,8 @@ def test_a_report_agrees_with_the_day_close_before_and_after_it(screen) -> None:
         controller.key(pressed)
     controller.saveCount()
     controller.finishDay()
+    controller.confirmClose()
+    controller.closeDone()
     controller.start("Alex")
     sell(controller, "tea")
     controller.go("reports")
@@ -197,7 +199,7 @@ def test_claim_sheet_and_payouts_have_their_own_tabs_and_pages(screen) -> None:
     tap(410, 728)  # Next
     assert [row["cells"][0] for row in reports(controller)["rows"]] == ["10", "11"]
     tap(550, 728)
-    tap(638, 92)  # Payouts
+    tap(511, 92)  # Payouts
     tap(185, 510)  # Every payout
     tap(300, 728)
     assert reports(controller)["title"] == "Every payout" and reports(controller)["rows"] == []

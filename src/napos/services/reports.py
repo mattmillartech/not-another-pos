@@ -10,11 +10,12 @@ from typing import Any
 
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
-from ..data.reports import Reach, ReportStore, local
+from ..data.reports import CloseRecord, Reach, ReportStore, local
 from ..domain.money import money
 from ..domain.payouts import NAME_LENGTH, tidy
 from ..domain.reports import (
     BY_METHOD,
+    CLOSES,
     COLUMNS,
     DATES,
     GROUPS,
@@ -27,6 +28,7 @@ from ..domain.reports import (
     Layout,
     Table,
     calendar_period,
+    closes_table,
     columns_for,
     dates,
     export_csv,
@@ -40,6 +42,7 @@ from .day_close import DEMO_PAYOUTS, DEMO_SALES
 from .till import Till, writing
 
 ROWS = 9  # report rows on one page
+CLOSES_ROWS = 8  # day-close history rows on one page
 LINES = 8  # amounts under the total at once
 LAYOUTS = 5  # saved layouts on one page
 EARLIEST = date(2000, 1, 1)
@@ -70,14 +73,45 @@ class ReportDesk:
         self.line_page = 0
         self.layout_page = 0
         self.table: Table | None = None  # the report on screen, once it is made
+        self.close_records: list[CloseRecord] = []  # recorded closes when report == CLOSES
         self.label = ""
         self.file_name = ""  # for the report on screen, before a number is added to keep apart from another
 
     # ----- choosing -----
 
     def choose_report(self, report: str) -> None:
-        if report in GROUPS:
+        if report == CLOSES:
+            self.report = CLOSES
+            self.picked, self.removing = 0, False
+            self.page, self.line_page = 0, 0
+            self.refresh_closes()
+        elif report in GROUPS:
             self._new(report)
+
+    def refresh_closes(self) -> None:
+        """Load the day_close history newest first into the closes table."""
+        self.close_records = self.book.close_history()
+        raw = [
+            (
+                r.id,
+                r.at,
+                r.closed_by,
+                r.opening_float,
+                r.cash_sales,
+                r.cash_refunds,
+                r.top_ups,
+                r.drops,
+                r.payouts,
+                r.invoice_cash,
+                r.expected,
+                r.counted,
+            )
+            for r in self.close_records
+        ]
+        self.table = closes_table(raw, local)
+        self.label = "All recorded day closes, newest first"
+        self.file_name = f"day-closes-{self.now():%Y-%m-%d}.csv"
+        self.page = min(self.page, _pages(len(self.close_records), CLOSES_ROWS) - 1)
 
     def choose_period(self, name: str) -> None:
         if name in PERIODS and self.table is None:
@@ -227,7 +261,9 @@ class ReportDesk:
         self.table = None
 
     def turn(self, by: int) -> None:
-        if self.table is None:
+        if self.report == CLOSES:
+            self.page = max(0, min(self.page + by, _pages(len(self.close_records), CLOSES_ROWS) - 1))
+        elif self.table is None:
             self.layout_page = max(0, min(self.layout_page + by, _pages(len(self._mine()), LAYOUTS) - 1))
         else:
             self.page = max(0, min(self.page + by, _pages(len(self.table.rows), ROWS) - 1))
@@ -262,8 +298,36 @@ class ReportDesk:
     # ----- what the screen reads -----
 
     def view(self) -> dict[str, Any]:
+        if self.report == CLOSES:
+            return {"report": CLOSES, "mode": "closes"} | self._closes_view()
         view: dict[str, Any] = {"report": self.report, "mode": "setup" if self.table is None else "table"}
         return view | (self._setup_view() if self.table is None else self._table_view(self.table))
+
+    def _closes_view(self) -> dict[str, Any]:
+        start = self.page * CLOSES_ROWS
+        visible = self.close_records[start : start + CLOSES_ROWS]
+        net_variance = sum(r.difference for r in self.close_records)
+        count = len(self.close_records)
+        return {
+            "rows": [
+                {
+                    "id": r.id,
+                    "when": _moment(r.at),
+                    "admin": r.closed_by,
+                    "expected": money(r.expected),
+                    "counted": money(r.counted),
+                    "difference": shown(r.difference, "variance"),
+                    "hasVariance": r.difference != 0,
+                }
+                for r in visible
+            ],
+            "totalCount": count,
+            "totalLabel": f"{count} close" if count == 1 else f"{count} closes",
+            "totalDifference": shown(net_variance, "variance"),
+            "hasTotalVariance": net_variance != 0,
+            "page": self.page,
+            "pages": _pages(count, CLOSES_ROWS),
+        }
 
     def _setup_view(self) -> dict[str, Any]:
         mine = self._mine()

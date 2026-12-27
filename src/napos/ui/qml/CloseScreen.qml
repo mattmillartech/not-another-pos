@@ -4,9 +4,8 @@ Item {
     id: screen
     property var v: app.view
     property var c: v.close
-    property int ways: (c.byMethod || []).length + (c.invoicesPaid ? 2 : 0)  // the rows get closer as they get more
-    property int rowHeight: ways <= 4 ? 28 : ways <= 8 ? 20 : 15
-    property int rowSize: ways <= 4 ? 18 : ways <= 8 ? 16 : 13
+    readonly property int rowHeight: 24
+    readonly property int rowSize: 18
     Header { title: "ADMIN  \u00b7  Close day"; admin: true; bannerRight: 688 }
     Btn { x: 696; y: 4; width: 144; height: 48; text: "Admin"; onTapped: app.go("admin") }
     Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: app.go("sell") }
@@ -15,24 +14,33 @@ Item {
         x: 24
         y: 64
         width: 560
-        spacing: 6
+        spacing: 4
 
         Label { font.pixelSize: 16; color: "#4a545e"; text: c.since || "" }
         Column {
             spacing: 0
             Repeater {
-                model: [{ "method": "", "sales": "Sales", "refunds": "Refunds" }].concat(c.byMethod || [], [{ "method": "Total", "sales": c.totalSales, "refunds": c.totalRefunds }])
+                model: [{ "method": "", "sales": "Sales", "refunds": "Refunds" }].concat(c.pagedMethods || [], [{ "method": "Total", "sales": c.totalSales, "refunds": c.totalRefunds }])
                 Item {
                     property bool strong: modelData.method === "" || modelData.method === "Total"
                     width: 560
                     height: screen.rowHeight
-                    Label { width: 250; font.pixelSize: screen.rowSize; font.bold: parent.strong; text: modelData.method }
+                    Label { width: 250; elide: Text.ElideRight; font.pixelSize: screen.rowSize; font.bold: parent.strong; text: modelData.method }
                     Label { x: 260; width: 140; horizontalAlignment: Text.AlignRight; font.pixelSize: screen.rowSize; font.bold: parent.strong; text: modelData.sales || "" }
                     Label { x: 420; width: 140; horizontalAlignment: Text.AlignRight; font.pixelSize: screen.rowSize; font.bold: parent.strong; text: modelData.refunds || "" }
                 }
             }
         }
-        Label { visible: !!c.invoicesPaid; width: 560; wrapMode: Text.WordWrap; font.pixelSize: 16; color: "#4a545e"; text: "Besides that, invoices paid: " + (c.invoicesPaid || "") }
+        Pager {
+            visible: (c.methodPages || 1) > 1
+            barHeight: 48
+            buttonWidth: 176
+            labelWidth: 192
+            page: c.methodPage || 0
+            pages: c.methodPages || 1
+            onTurned: function(delta) { app.closeTurnMethods(delta) }
+        }
+        Label { visible: !!c.invoicesPaid; width: 560; wrapMode: Text.WordWrap; font.pixelSize: 15; color: "#4a545e"; text: "Besides that, invoices paid: " + (c.invoicesPaid || "") }
 
         Rectangle { width: 560; height: 1; color: "#c3cad1" }
 
@@ -49,9 +57,9 @@ Item {
                 }
             }
         }
-        Label { font.pixelSize: 26; font.bold: true; text: "Expected in drawer   " + (c.expected || "") }
-        Label { visible: !!c.counted; font.pixelSize: 20; text: c.countedLabel + "   " + c.counted }
-        Label { visible: !!c.difference; font.pixelSize: 20; text: "Difference   " + c.difference }
+        Label { font.pixelSize: 24; font.bold: true; text: "Expected in drawer   " + (c.expected || "") }
+        Label { visible: !!c.counted; font.pixelSize: 18; text: c.countedLabel + "   " + c.counted }
+        Label { visible: !!c.difference; font.pixelSize: 18; color: c.hasVariance ? "#a3261b" : "#16202a"; font.bold: !!c.hasVariance; text: "Difference   " + c.difference }
         Label {
             id: staleWarning
             visible: !!c.stale
@@ -79,33 +87,94 @@ Item {
         Label { width: 560; wrapMode: Text.WordWrap; font.pixelSize: 16; color: "#1f3b57"; font.bold: true; visible: !(c.stale && v.message.endsWith(staleWarning.text)); text: v.message }
     }
 
-    Label { x: 620; y: 68; text: "Type the counted cash" }
-    Label { x: 620; y: 96; font.pixelSize: 44; text: "$" + (v.entry || "0") }
-    Keypad { x: 620; y: 156; keyHeight: 64 }
-    Btn { x: 620; y: 452; width: 328; height: 64; primary: !c.canFinish; text: "Save count"; enabled: !!c.canSave; onTapped: app.saveCount() }
-    Btn { x: 620; y: 528; width: 328; height: 64; primary: !!c.canFinish; text: "Finish day"; enabled: !!c.canFinish; onTapped: app.finishDay() }
-    Column {
-        x: 620
-        y: 604
-        width: 392
-        spacing: 8
-        Label {
+    // Keypad column (default when not confirming)
+    Item {
+        visible: !c.confirming
+        Label { x: 620; y: 68; text: "Type the counted cash" }
+        Label { x: 620; y: 96; font.pixelSize: 44; text: "$" + (v.entry || "0") }
+        Keypad { x: 620; y: 156; keyHeight: 64 }
+        Btn { x: 620; y: 452; width: 328; height: 64; primary: !c.canFinish; text: "Save count"; enabled: !!c.canSave; onTapped: app.saveCount() }
+        Btn { x: 620; y: 528; width: 328; height: 64; primary: !!c.canFinish; text: "Finish day"; enabled: !!c.canFinish; onTapped: app.finishDay() }
+        Column {
+            x: 620
+            y: 604
             width: 392
-            wrapMode: Text.WordWrap
-            font.pixelSize: 18
-            font.bold: true
-            color: "#a3261b"
-            visible: !c.canFinish && !!c.finishReason && c.finishReason !== staleWarning.text
-            text: c.finishReason || ""
+            spacing: 8
+            Label {
+                width: 392
+                wrapMode: Text.WordWrap
+                font.pixelSize: 18
+                font.bold: true
+                color: "#a3261b"
+                visible: !c.canFinish && !!c.finishReason && c.finishReason !== staleWarning.text
+                text: c.finishReason || ""
+            }
+            Label {
+                visible: c.parkedCount > 0
+                width: 392
+                wrapMode: Text.WordWrap
+                font.pixelSize: 16
+                font.bold: true
+                color: "#a3261b"
+                text: (c.parkedCount === 1 ? "1 parked basket is still open." : c.parkedCount + " parked baskets are still open.") + " Resume or discard first, or finish the day and leave " + (c.parkedCount === 1 ? "it" : "them") + " held."
+            }
         }
-        Label {
-            visible: c.parkedCount > 0
-            width: 392
-            wrapMode: Text.WordWrap
-            font.pixelSize: 16
-            font.bold: true
-            color: "#a3261b"
-            text: (c.parkedCount === 1 ? "1 parked basket is still open." : c.parkedCount + " parked baskets are still open.") + " Resume or discard first, or finish the day and leave " + (c.parkedCount === 1 ? "it" : "them") + " held."
+    }
+
+    // Inline confirmation panel when closing with a cash variance or open parked baskets.
+    // Keep editing occupies the exact slot of Finish day (x: 620, y: 528) so a double tap cancels.
+    Item {
+        visible: !!c.confirming
+        Rectangle {
+            x: 620
+            y: 68
+            width: 380
+            height: 360
+            radius: 8
+            color: "white"
+            border.color: "#c3cad1"
+            Column {
+                x: 20
+                y: 20
+                width: 340
+                spacing: 14
+                Label { width: 340; font.pixelSize: 24; font.bold: true; text: "Check before closing" }
+                Label {
+                    width: 340
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: 18
+                    text: "Counted " + (c.counted || "") + " (expected " + (c.expected || "") + ")."
+                }
+                Label {
+                    visible: !!c.hasVariance
+                    width: 340
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: 18
+                    font.bold: true
+                    color: "#a3261b"
+                    text: "Cash drawer difference: " + (c.difference || "") + "."
+                }
+                Label {
+                    visible: c.parkedCount > 0
+                    width: 340
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: 18
+                    font.bold: true
+                    color: "#a3261b"
+                    text: c.parkedCount === 1
+                        ? "1 parked basket is still open and will remain held."
+                        : c.parkedCount + " parked baskets are still open and will remain held."
+                }
+                Label {
+                    width: 340
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: 16
+                    color: "#4a545e"
+                    text: "Closing the day is final and cannot be undone. Next day opens with " + (c.counted || "") + "."
+                }
+            }
         }
+        Btn { x: 620; y: 452; width: 328; height: 64; primary: true; text: "Confirm close"; onTapped: app.confirmClose() }
+        Btn { x: 620; y: 528; width: 328; height: 64; text: "Keep editing"; onTapped: app.cancelClose() }
     }
 }

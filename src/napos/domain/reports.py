@@ -21,7 +21,7 @@ from .refunds import CARDS, CASH, INVOICE
 from .sale import CUSTOM_LABEL
 from .tax import tax_on
 
-SALES, VOUCHERS, PAYOUTS = "sales", "vouchers", "payouts"
+SALES, VOUCHERS, PAYOUTS, CLOSES = "sales", "vouchers", "payouts", "closes"
 REPORTS = (SALES, VOUCHERS, PAYOUTS)
 
 SINCE_CLOSE, DATES = "close", "dates"
@@ -533,6 +533,78 @@ def payout_table(group: str, payouts: Sequence[Payout], at: Callable[[str], date
     return Table("Every payout", heads, entries, total, lines)
 
 
+def closes_table(
+    records: Sequence[tuple[int, str, str, int, int, int, int, int, int, int, int, int]],
+    at: Callable[[str], datetime],
+) -> Table:
+    """Historical day closes, newest first, for the Day closes tab and CSV export.
+
+    Each tuple is:
+    (id, at, closed_by, opening_float, cash_sales, cash_refunds, top_ups, drops, payouts, invoice_cash, expected, counted).
+    """
+    heads = (
+        Column("Date", "time"),
+        Column("Admin"),
+        Column("Expected", "money"),
+        Column("Counted", "money"),
+        Column("Over / short", "variance"),
+        Column("Opening float", "money", "file"),
+        Column("Cash sales", "money", "file"),
+        Column("Invoices paid in cash", "money", "file"),
+        Column("Float top-ups", "money", "file"),
+        Column("Cash refunds", "money", "file"),
+        Column("Cash payouts", "money", "file"),
+        Column("Cash drops", "money", "file"),
+    )
+    entries = tuple(
+        (
+            at(when),
+            admin,
+            expected,
+            counted,
+            counted - expected,
+            opening_float,
+            cash_sales,
+            invoice_cash,
+            top_ups,
+            cash_refunds,
+            payouts,
+            drops,
+        )
+        for (
+            _id,
+            when,
+            admin,
+            opening_float,
+            cash_sales,
+            cash_refunds,
+            top_ups,
+            drops,
+            payouts,
+            invoice_cash,
+            expected,
+            counted,
+        ) in records
+    )
+    net_variance = sum(counted - expected for *_, expected, counted in records)
+    count_label = f"{len(records)} close" if len(records) == 1 else f"{len(records)} closes"
+    total = (
+        f"Total ({count_label})",
+        None,
+        None,
+        None,
+        net_variance,
+        None,
+        sum(row[4] for row in records),
+        sum(row[9] for row in records),
+        sum(row[6] for row in records),
+        sum(row[5] for row in records),
+        sum(row[8] for row in records),
+        sum(row[7] for row in records),
+    )
+    return Table("Day closes", heads, entries, total)
+
+
 # ----- on the screen, and in a file -----
 
 
@@ -557,6 +629,8 @@ def shown(value: Any, kind: str) -> str:
         return f"{value:%a}, {value:%b} {value.day}, {value.year}"
     if kind == "money":
         return money(value)
+    if kind == "variance":
+        return money(abs(value)) + (" over" if value > 0 else " short" if value < 0 else "")
     if kind == "quantity" and not isinstance(value, str):
         return quantities_text(value)
     return quantity_text(value) if kind == "number" else str(value)
@@ -572,7 +646,7 @@ def _written(value: Any, kind: str) -> str:
         return value.isoformat()
     if isinstance(value, str):
         return sanitize_csv_cell(value)
-    if kind == "money":
+    if kind in ("money", "variance"):
         return _amount(value)
     return quantity_text(value) if kind == "number" else str(value)
 

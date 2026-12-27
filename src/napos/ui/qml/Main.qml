@@ -25,6 +25,7 @@ Rectangle {
                 case "import": return "ImportScreen.qml"
                 case "refund": return "RefundScreen.qml"
                 case "close": return "CloseScreen.qml"
+                case "close_done": return "CloseDoneScreen.qml"
                 case "payouts": return "PayoutScreen.qml"
                 case "reports": return "ReportScreen.qml"
                 case "invoices": return "InvoiceScreen.qml"

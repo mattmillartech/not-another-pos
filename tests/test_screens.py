@@ -3083,6 +3083,8 @@ def test_what_went_well_is_not_shown_as_an_error(screen) -> None:
         controller.key(pressed)
     controller.saveCount()
     controller.finishDay()
+    assert controller.view["screen"] == "close_done"
+    controller.closeDone()
     assert controller.view["screen"] == "start" and color("Day closed") != RED
 
 
@@ -3102,6 +3104,10 @@ def test_a_difference_says_over_or_short(screen) -> None:
         controller.key(pressed)
     controller.saveCount()
     controller.finishDay()
+    assert controller.view["screen"] == "close" and controller.view["close"]["confirming"]
+    controller.confirmClose()
+    assert controller.view["screen"] == "close_done" and controller.view["closeDone"]["difference"] == "$0.05 short"
+    controller.closeDone()
     assert "$0.05 short" in controller.view["message"]
 
 
