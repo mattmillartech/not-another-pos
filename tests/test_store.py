@@ -1165,14 +1165,14 @@ def test_copies_left_by_an_interrupted_upgrade_are_removed(
     assert (tmp_path / f"till.db.before-{len(MIGRATIONS)}-from-4").exists()
 
 
-def test_migration_19_adds_favourite_columns_and_round_trips(
+def test_migration_20_adds_favourite_columns_and_round_trips(
     tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from napos.data import database
 
     path = tmp_path / "till.db"
     with monkeypatch.context() as old:
-        old.setattr(database, "MIGRATIONS", MIGRATIONS[:18])
+        old.setattr(database, "MIGRATIONS", MIGRATIONS[:19])
         db = connect(path, key)
         db.execute("INSERT INTO product (key, name, price, category) VALUES ('bread', 'Bread', 650, 'Food')")
         db.close()
@@ -1186,3 +1186,62 @@ def test_migration_19_adds_favourite_columns_and_round_trips(
         assert reloaded["bread"].favourite is True and reloaded["bread"].favourite_order == 3
     finally:
         upgraded.db.close()
+
+
+def test_staff_discount_labels_and_partial_refunds_keep_the_allocated_cents(store: Store) -> None:
+    till = Till(store)
+    sale = Sale()
+    sale.add(BREAD, 2000)
+    sale.set_line_discount(0, "percent", 700, "Staff: Alex")
+    sale.set_discount(Discount("Staff: Alex", points=300))
+    assert sale.total == 1173
+    sale.pay_cash(sale.total)
+    number = till.complete("staff", "Alex", sale)
+    assert store.db.execute("SELECT discount, discount_label FROM sale").fetchone() == (36, "Staff: Alex")
+    assert store.db.execute("SELECT discount_cents, discount_label FROM sale_line").fetchone() == (91, "Staff: Alex")
+    first = refund(store, "staff-refund-1", number, [1000])
+    second = refund(store, "staff-refund-2", number, [1000])
+    assert first.cash + second.cash == 1173
+
+
+def test_staff_limit_and_parked_discounts_survive_restart(tmp_path: Path, key: bytes, store: Store) -> None:
+    till = Till(store)
+    assert till.staff_discount_limit == 1000
+    sale = Sale()
+    sale.add(BREAD)
+    sale.set_line_discount(0, "percent", 900, "Staff: Alex")
+    cart = till.park("Alex", sale, "held-staff")
+    till.set_staff_discount_limit(500)
+    till.close()
+
+    reopened = Till(Store(connect(tmp_path / "till.db", key)))
+    assert reopened.staff_discount_limit == 500
+    assert not reopened.resume_needs_admin(cart.id, "Sam")
+    resumed, _, _ = reopened.resume(cart.id, "Sam")
+    assert resumed is not None and resumed.staff_discounts_cleared and not resumed.gone
+    assert resumed.cart.total == BREAD.price
+    reopened.close()
+
+
+def test_pending_checkout_keeps_its_staff_discount_after_restart(tmp_path: Path, key: bytes, store: Store) -> None:
+    till = Till(store)
+    sale = Sale()
+    sale.add(BREAD)
+    sale.set_discount(Discount("Staff: Alex", points=1000))
+    sale.pay_cash(200)
+    till.save_pending("staff-pending", "Alex", sale)
+    with pytest.raises(SaveFailed, match="unfinished checkout"):
+        till.set_staff_discount_limit(0)
+    till.close()
+
+    reopened = Till(Store(connect(tmp_path / "till.db", key)))
+    restored = reopened.restore_pending().sale
+    assert not restored.mismatch and restored.discount == sale.discount
+    assert restored.due == 385
+    restored.pay_cash(restored.due)
+    assert reopened.complete("staff-pending", "Alex", restored) == 1
+    reopened.set_staff_discount_limit(0)
+    assert reopened.complete("staff-pending", "Alex", restored) == 1
+    with pytest.raises(SaveFailed, match="Staff discounts exceed the current limit"):
+        reopened.complete("different-checkout", "Alex", restored)
+    reopened.close()
