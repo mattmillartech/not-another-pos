@@ -294,6 +294,73 @@ def paying(folder: Path) -> None:
         shop.picture("34-close-stale")
 
 
+def paying_out(folder: Path) -> None:
+    with demo_shop(folder) as shop:
+        app = shop.app
+
+        def pay(kind: int, row: int, rate: int, typed: str, source: str = "cash") -> None:
+            app.payoutKind(app.view["payouts"]["kinds"][kind]["id"])
+            app.payoutPayee(app.view["payouts"]["payees"][row]["id"])
+            app.payoutRate(app.view["payouts"]["rates"][rate]["id"] if rate >= 0 else 0)
+            shop.type(typed)
+            app.payoutFrom(source)
+
+        def confirm() -> None:
+            app.payoutReview()
+            app.payoutConfirm()
+            shop.passcode()
+
+        app.start("Alex")
+        shop.admin("payouts")
+        shop.picture("40-payout-payee")
+        pay(1, 2, 0, "7.5")
+        shop.picture("41-payout-amount")
+        app.payoutReview()
+        shop.picture("42-payout-review")
+        app.payoutConfirm()
+        shop.passcode()
+        shop.picture("43-payout-done")
+        app.payoutDone()
+        for kind, row, rate, typed, source in (
+            (0, 0, 1, "23", "cash"),
+            (0, 1, 1, "18.5", "cash"),
+            (2, 0, 1, "2", "cash"),
+            (1, 1, 0, "6.25", "other"),
+        ):
+            pay(kind, row, rate, typed, source)
+            confirm()
+            app.payoutDone()
+        pay(3, 0, -1, "96", "other")
+        app.payoutNote()
+        shop.write("cheque 104")
+        app.nameOk()
+        app.payoutStock()
+        app.payoutStockPick("honey")
+        shop.type("12")
+        app.payoutStockSet()
+        shop.picture("44-payout-stock")
+        app.payoutStockDone()
+        confirm()
+        app.payoutDone()
+        app.payoutTab("history")
+        app.payoutLook(3)
+        app.payoutReverse()
+        app.payoutReason("Wrong amount")
+        shop.picture("46-payout-reverse")
+        app.payoutConfirm()
+        shop.passcode()
+        app.payoutDone()
+        shop.picture("45-payout-history")
+        app.payoutTab("payees")
+        app.payoutPick(1)
+        shop.picture("47-payees")
+        app.payoutTab("rates")
+        app.payoutPick(1)
+        app.payoutPrice()
+        shop.type("18")
+        shop.picture("48-payout-rate")
+
+
 def administration(folder: Path) -> None:
     with demo_shop(folder) as shop, tempfile.TemporaryDirectory() as files:
         app = shop.app
@@ -363,7 +430,7 @@ def make(folder: Path) -> list[str]:
     drives, importing._usb_roots = importing._usb_roots, list  # not the disks of whoever makes them
     try:
         with tempfile.TemporaryDirectory() as new:
-            for scenes in (setting_up_and_unfinished, selling, paying, administration):
+            for scenes in (setting_up_and_unfinished, selling, paying, administration, paying_out):
                 scenes(Path(new))
             pictures = sorted(Path(new).glob("*.png"))
             for old in folder.glob("*.png"):

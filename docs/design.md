@@ -29,7 +29,7 @@ Status: early implementation, not ready for real selling yet. The screens can be
 - Refunds and payment corrections, made against the original sale. Returned items are picked with plus and minus buttons.
 - A refund gives money back first, with one limit that comes before it: a method that pays only for marked products can never be left paying for more than the marked products the customer keeps. Its vouchers go back whole, and never so many that the goods kept would be underpaid. The clerk can give one voucher fewer and the money instead, where that leaves the limit intact.
 - A method limited to marked products is always refunded in its own form. Each sale line keeps which methods could pay for it at the time of sale.
-- Payouts to workers and suppliers.
+- Payouts to workers and suppliers: a saved rate times a quantity, fractions included, or a typed amount, from the cash drawer or paid another way. The kinds of payee, the payees and the rates are set up in the app. A supplier's payout can receive its stock, or go with stock received before. The history has totals per payee.
 - A day is closed by counting the drawer. What was counted is the float of the next one.
 - The drawer can be opened without a sale, cash taken out of it and float put in. Each one needs a reason and the admin passcode, unless the owner switches the passcode off in the settings, and is at most $10,000.00.
 - Reports you can lay out yourself and export. There is no accounting integration.
@@ -69,6 +69,7 @@ Rules for the data:
 - Each payment is saved as it is taken, and a card payment before its amount goes into the terminal. What is saved goes in the step that saves the sale or records the reversal, so it is never lost and never counted twice.
 - A sale is committed under a unique checkout number before the receipt prints. A reprint never opens the drawer or records another sale.
 - A no-sale, cash drop or float top-up is recorded before the drawer opens: clerk, time, amount, reason and who allowed it. The database refuses to change, delete or replace the record.
+- A payout is recorded before the drawer opens, with the names and rate it was made with, the clerk and the admin who allowed it. A wrong one is reversed by a linked entry. The database refuses to change, delete or replace either.
 - Passcodes are stored only as salted Argon2id hashes, with limits on retries.
 - The database uses WAL with `synchronous=FULL`. Schema changes are numbered migrations, with a backup taken first.
 

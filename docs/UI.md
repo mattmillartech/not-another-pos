@@ -82,7 +82,15 @@ Use the left panel for a searchable list and the right for details. Tabs cover P
 
 ## Payouts
 
-**Payouts → New**: pick the kind (picker, staff, labourer, supplier), the name (saved names, or add one), then either a saved rate × quantity (fractions, e.g. 7.5 hours) or a typed amount, then paid from **Cash drawer** or **Other**. Review, then **Pay out** once; a cash payout opens the drawer and is listed in the day's cash. For supplier stock choose **Link receipt** or **Receive now** to avoid counting a delivery twice. A wrong payout is reversed by a linked entry, never edited.
+**Admin → Payouts** has five tabs: **Pay out**, **History**, **Payees**, **Kinds** and **Rates**.
+
+- **Pay out**: pick the kind (such as pickers, staff, labourers or suppliers) and the name, or **Add a payee**. Then tap a saved rate and type the quantity (fractions, e.g. 7.5 hours), or **Type an amount**. The right side keeps who, how much, **Cash drawer** or **Other**, and an optional note. Cash is rounded to the smallest coin in use, with the amount before rounding beside it.
+- For a kind that brings stock, **Stock that came with it** offers **Receive now**, which adds counted products to stock as the payout is saved, and **Link receipt** for stock already received, so a delivery is counted once. A receipt can go with only one payout that stands.
+- **Review** shows it all, and warns when it is more cash than the drawer should hold. **Pay out** asks for the admin passcode, which allows that one payout and no other. The payout is saved before the drawer opens, or the till says to use the key. **Pay out**, the passcode's **OK** and **Done** lie apart, so a double tap neither pays twice nor hides the result.
+- **History** lists a day, a week from Monday or a month, newest first, with cash and other totals per payee to copy into the books. Tap a payout for all of it and **Reverse this payout**: that needs a reason and the passcode, and adds a linked entry with the opposite amount on the day it is made. Stock stays as it is. A payout is never edited, and is reversed once.
+- **Payees**, **Kinds** and **Rates** are the owner's to set up. A rate is an amount per unit, for everyone or for one kind. Switch one off to stop offering it. Payouts already made keep the names and rates they were made with. A new till has none of them.
+
+One payout is at most $10,000.00 from the drawer and $100,000.00 any other way.
 
 ## Cash drawer actions
 
