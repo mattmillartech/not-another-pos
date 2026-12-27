@@ -396,6 +396,7 @@ class Till:
             cash = any(payment.cash for payment in sale.payments)
             with writing():
                 self.store.save_reversal(request, checkout, clerk, attempt.person.name, sale)
+            self._day_stale = True
             sale.reverse_payments()
             if problem:
                 problem = f"Passcode attempt count not saved. {problem.removeprefix('Not saved: ')}"

@@ -5087,7 +5087,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         diff_words = _over_short(diff)
         diff_text = f"Difference {diff_words}" if diff else "No difference"
         self._last_z_report = format_z_report(
-            shop=demo.SHOP,
+            shop=self.till.shop_profile.name or demo.SHOP,
             when=when,
             closed_by=closed_by,
             by_method=by_method,
