@@ -2789,3 +2789,109 @@ def test_screens_use_the_font_that_ships_with_the_app() -> None:
     view = make_view(controller)
     assert QGuiApplication.font().family().startswith("Inter")
     view.close()
+
+
+def test_sell_and_admin_pagers_turn_pages_by_touch(screen) -> None:
+    controller, _, tap = screen
+    base = controller.products["coffee"]
+    for i in range(1, 6):
+        controller.till.put_product(replace(base, key=f"extra{i}", name=f"Extra {i}"))
+    controller.start("Alex")
+    QTest.qWait(50)
+
+    # SellScreen catalog pager (x=8, y=664, height=56, buttonWidth=196, labelWidth=192)
+    assert controller.view["page"] == 0 and controller.view["pages"] >= 2
+    tap(106, 692)  # Previous disabled on first page
+    assert controller.view["page"] == 0
+    tap(510, 692)  # Next
+    assert controller.view["page"] == 1
+    tap(106, 692)  # Previous
+    assert controller.view["page"] == 0
+
+    # SellScreen parked baskets pager (x=8, y=664, height=56)
+    for _ in range(5):
+        controller.tap("coffee")
+        controller.holdCart()
+    controller.toggleParked()
+    QTest.qWait(50)
+    assert controller.view["parkedPage"] == 0 and controller.view["parkedPages"] == 2
+    tap(106, 692)  # Previous disabled on first page
+    assert controller.view["parkedPage"] == 0
+    tap(510, 692)  # Next
+    assert controller.view["parkedPage"] == 1
+    tap(510, 692)  # Next disabled on last page
+    assert controller.view["parkedPage"] == 1
+    tap(106, 692)  # Previous
+    assert controller.view["parkedPage"] == 0
+    controller.closeParked()
+
+    # AdminScreen product list pager (x=8, y=696, height=64, buttonWidth=160, labelWidth=164)
+    admin(controller)
+    QTest.qWait(50)
+    assert controller.view["admin"]["page"] == 0 and controller.view["admin"]["pages"] >= 2
+    tap(88, 728)  # Previous disabled on first page
+    assert controller.view["admin"]["page"] == 0
+    tap(428, 728)  # Next
+    assert controller.view["admin"]["page"] == 1
+    tap(88, 728)  # Previous
+    assert controller.view["admin"]["page"] == 0
+
+
+def test_refund_pagers_turn_pages_by_touch(screen) -> None:
+    controller, _, tap = screen
+    controller.start("Alex")
+    for _ in range(8):
+        sale(controller, "coffee")
+    keys = [k for k, p in controller.products.items() if not p.weighed][:13]
+    for key in keys:
+        controller.tap(key)
+        controller.answer(True)
+    sale(controller)
+
+    admin(controller, "refund")
+    QTest.qWait(50)
+
+    # Past sales list pager: Newer / Older (x=8, y=696, height=64)
+    assert controller.view["refund"]["mode"] == "list"
+    assert controller.view["refund"]["page"] == 0 and controller.view["refund"]["pages"] == 2
+    tap(106, 728)  # Newer disabled on first page
+    assert controller.view["refund"]["page"] == 0
+    tap(510, 728)  # Older
+    assert controller.view["refund"]["page"] == 1
+    tap(510, 728)  # Older disabled on last page
+    assert controller.view["refund"]["page"] == 1
+    tap(106, 728)  # Newer
+    assert controller.view["refund"]["page"] == 0
+
+    # Sale lines pager: Previous / Next (x=8, y=640, height=56)
+    controller.refundOpen(9)
+    QTest.qWait(50)
+    assert controller.view["refund"]["mode"] == "sale"
+    assert controller.view["refund"]["page"] == 0 and controller.view["refund"]["pages"] > 1
+    tap(106, 668)  # Previous disabled on first page
+    assert controller.view["refund"]["page"] == 0
+    tap(510, 668)  # Next
+    assert controller.view["refund"]["page"] == 1
+    tap(106, 668)  # Previous
+    assert controller.view["refund"]["page"] == 0
+
+    # Review lines pager: Previous / Next (x=8, y=520, height=56)
+    controller.refundAll(True)
+    controller.refundReason("Something else")
+    controller.refundReview()
+    QTest.qWait(50)
+    assert controller.view["refund"]["mode"] == "review"
+    assert controller.view["refund"]["reviewPage"] == 0 and controller.view["refund"]["reviewPages"] == 2
+    tap(106, 548)  # Previous disabled on first page
+    assert controller.view["refund"]["reviewPage"] == 0
+    tap(510, 548)  # Next
+    assert controller.view["refund"]["reviewPage"] == 1
+    tap(510, 548)  # Next disabled on last page
+    assert controller.view["refund"]["reviewPage"] == 1
+    tap(106, 548)  # Previous
+    assert controller.view["refund"]["reviewPage"] == 0
+
+    # Transition to done mode (omits page/pages/reviewPage/reviewPages) to verify zero QML warnings
+    controller.refundConfirm()
+    QTest.qWait(50)
+    assert controller.view["refund"]["mode"] == "done"

@@ -30,11 +30,14 @@ Item {
                 }
             }
         }
-        Row {
-            x: 8; y: 696; spacing: 8
-            Btn { width: 196; height: 64; text: "Newer"; enabled: screen.mode === "list" && screen.r.page > 0; onTapped: app.refundTurn(-1) }
-            Label { width: 192; height: 64; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: screen.mode === "list" ? "Page " + (screen.r.page + 1) + " of " + screen.r.pages : "" }
-            Btn { width: 196; height: 64; text: "Older"; enabled: screen.mode === "list" && screen.r.page + 1 < screen.r.pages; onTapped: app.refundTurn(1) }
+        Pager {
+            x: 8; y: 696
+            barHeight: 64
+            prevText: "Newer"
+            nextText: "Older"
+            page: screen.r.page || 0
+            pages: screen.r.pages || 1
+            onTurned: function(delta) { app.refundTurn(delta) }
         }
         Label { x: 652; y: 80; text: "Or type the receipt number" }
         Label { x: 652; y: 112; font.pixelSize: 40; text: screen.v.entry || "-" }
@@ -71,12 +74,12 @@ Item {
             Btn { width: 296; height: 64; text: "Everything"; onTapped: app.refundAll(true) }
             Btn { width: 296; height: 64; text: "Clear"; onTapped: app.refundAll(false) }
         }
-        Row {
-            x: 8; y: 640; spacing: 8
+        Pager {
+            x: 8; y: 640
             visible: screen.mode === "sale" && screen.r.pages > 1
-            Btn { width: 196; text: "Previous"; enabled: screen.r.page > 0; onTapped: app.refundTurn(-1) }
-            Label { width: 192; height: 56; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: screen.mode === "sale" ? "Page " + (screen.r.page + 1) + " of " + screen.r.pages : "" }
-            Btn { width: 196; text: "Next"; enabled: screen.r.page + 1 < screen.r.pages; onTapped: app.refundTurn(1) }
+            page: screen.r.page || 0
+            pages: screen.r.pages || 1
+            onTurned: function(delta) { app.refundTurn(delta) }
         }
         Label { x: 8; y: 704; width: 600; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
     }
@@ -103,12 +106,12 @@ Item {
                 Label { width: 580; elide: Text.ElideRight; text: modelData.quantity + " \u00d7 " + modelData.name + (modelData.restock ? "  (back into stock)" : "") }
             }
         }
-        Row {
-            x: 8; y: 520; spacing: 8
+        Pager {
+            x: 8; y: 520
             visible: screen.mode === "review" && screen.r.reviewPages > 1
-            Btn { width: 196; text: "Previous"; enabled: screen.r.reviewPage > 0; onTapped: app.refundTurn(-1) }
-            Label { width: 192; height: 56; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: screen.mode === "review" ? "Page " + (screen.r.reviewPage + 1) + " of " + screen.r.reviewPages : "" }
-            Btn { width: 196; text: "Next"; enabled: screen.r.reviewPage + 1 < screen.r.reviewPages; onTapped: app.refundTurn(1) }
+            page: screen.r.reviewPage || 0
+            pages: screen.r.reviewPages || 1
+            onTurned: function(delta) { app.refundTurn(delta) }
         }
         Label { x: 16; y: 592; width: 580; text: screen.mode === "review" ? "Reason: " + screen.r.reason : "" }
         Label { x: 16; y: 626; width: 580; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
