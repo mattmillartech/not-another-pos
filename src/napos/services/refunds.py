@@ -1,4 +1,4 @@
-"""The Sales screen: find a sale, choose what came back, and give the money back."""
+"""The refund workflow service: find a past sale, quote returns, and persist refunds. Plain Python, no Qt."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from ..data.store import Handover, PastSale, Quote
 from ..domain.money import ONE, money, parse_decimal, quantity_text
 from ..domain.receipt import format_weight_breakdown
 from ..domain.refunds import CARDS, INVOICE
-from ..services.till import SaveFailed, Till
+from .till import SaveFailed, Till
 
 SALES = 8  # past sales on one page
 LINES = 4  # sale lines on one page
@@ -19,7 +19,7 @@ REASONS = ("Changed their mind", "Damaged or spoiled", "Rang up wrong", "Somethi
 
 
 class RefundDesk:
-    """One visit to the Sales screen. Nothing is written until `confirm`."""
+    """One visit to the Sales / Refund screen. Nothing is written until `confirm`."""
 
     def __init__(self, till: Till, cash_step: int, names: dict[str, tuple[str, int]]) -> None:
         self.till = till
@@ -165,7 +165,7 @@ class RefundDesk:
             self._made = quote
         except SaveFailed as error:
             return f"Not saved: {error}"
-        return ""
+        return self.till.open_for_refund(self.request) if self.done.cash else ""
 
     # ----- what the screen reads -----
 
@@ -270,12 +270,16 @@ class RefundDesk:
                 "title": title,
                 "gives": self._gives(self.done, self._made),
                 "forfeited": money(self.done.forfeited) if self.done.forfeited else "",
+                "openByKey": bool(self.done.cash) and not self.till.has_drawer,
             }
         quotes, problem = self._quotes()
         quote = quotes[min(self.choice, len(quotes) - 1)] if quotes else None
         amounts = self.till.line_amounts(self.number, self.back) if quote else ()
         total = sum(line.net - line.returned_amount for line in self.past.lines)
-        paid = ", ".join(f"{self._name(t.method.key)} {money(t.applied)}" for t in self.past.tenders)
+        by_method: dict[str, int] = {}
+        for tender in self.past.tenders:
+            by_method[tender.method.key] = by_method.get(tender.method.key, 0) + tender.applied
+        paid = ", ".join(f"{self._name(method)} {money(applied)}" for method, applied in by_method.items())
         typing = {}
         if self.typing is not None:
             left = self._amount(self.typing, self._left(self.typing))

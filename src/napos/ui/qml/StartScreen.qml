@@ -29,5 +29,5 @@ Item {
             Btn { width: 400; height: 88; size: 28; text: modelData; enabled: !u.clerk || u.clerk === modelData; onTapped: app.start(modelData) }
         }
     }
-    Label { x: 112; y: 712; width: 800; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; maximumLineCount: 2; color: "#a3261b"; font.bold: true; text: app.message }
+    Message { x: 112; y: 712; width: 800; horizontalAlignment: Text.AlignHCenter; maximumLineCount: 2 }
 }

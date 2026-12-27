@@ -138,7 +138,7 @@ def test_till_accepts_cash_drawer_protocol_and_preserves_events_when_unplugged()
     assert not till.opens_drawer
     event2, _, problem2 = till.record_drawer_event("req-2", "no_sale", 0, "Alex", "Make change", "4321", 20.0)
     assert event2 is not None and "unplugged" in problem2.lower() and drawer.pulses == 1
-    assert store.drawer_day("").events == 2
+    assert store.day_totals().events == 2
 
 
 def wait_for_thread(patience: Patience) -> None:
@@ -194,7 +194,7 @@ def test_a_drawer_that_hangs_costs_a_moment_and_keeps_the_record(monkeypatch: py
     stuck = threading.Event()
     till = Till(store, METHODS, saves=False, drawer=lambda: stuck.wait(5) and None)
     event, _, problem = till.record_drawer_event("a", "no_sale", 0, "Alex", "Check drawer", "4321", 1.0)
-    assert event and "did not answer" in problem and store.drawer_day("").events == 1
+    assert event and "did not answer" in problem and store.day_totals().events == 1
     stuck.set()
 
 

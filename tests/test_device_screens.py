@@ -13,9 +13,11 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
-from PySide6.QtCore import QCoreApplication, QEvent, Qt, qInstallMessageHandler
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt, qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication, QKeyEvent
+from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
+from trial import open_past_setup
 
 from napos import demo
 from napos.__main__ import controller_for
@@ -28,6 +30,8 @@ from napos.devices import (
     ReceiptPrinterSimulator,
 )
 from napos.domain.discount import Discount
+from napos.domain.scale import ScaleSimulator
+from napos.services.access import hash_passcode
 from napos.services.till import open_trial
 from napos.ui.controller import Controller, demo_till
 from napos.ui.window import make_view
@@ -326,11 +330,242 @@ def test_only_the_demo_simulates_devices_and_it_says_so(app: QGuiApplication, tm
 
     shown = sell(controller_for(None))
     assert "simulated" in shown["simulated"] and shown["canReprint"]
-    till = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.METHODS, lambda _: None, demo.people())
+    till, _ = open_past_setup(tmp_path)
     try:
         trial = controller_for(till)
         shown = sell(trial)
         assert trial.printer is None and not till.opens_drawer
         assert not (shown["simulated"] or shown["canReprint"] or shown["printerAlert"] or shown["drawerAlert"])
     finally:
-        till.store.db.close()
+        till.close()
+
+
+def test_a_new_till_is_set_up_and_a_day_closed_by_touch(app: QGuiApplication, tmp_path: Path) -> None:
+    till = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.METHODS, demo.people())
+    scanner = BarcodeScannerSimulator()
+    controller = Controller(till, scanner=scanner)
+    view = _mount(controller)
+
+    def tap(x: int, y: int) -> None:
+        QTest.mouseClick(view, Qt.MouseButton.LeftButton, pos=QPoint(x, y))
+        QTest.qWait(30)
+
+    try:
+        assert controller.view["screen"] == "setup"
+        tap(300, 435)  # the key is written down
+        for _ in range(2):
+            for _ in range(4):
+                tap(690, 405)  # 1
+            tap(920, 485)  # OK
+        assert controller.view["screen"] == "start" and not till.needs_setup
+        tap(512, 270)  # first clerk
+        scanner.scan("777888999")
+        for _ in range(3):
+            tap(300, 695)  # Dismiss, and again by mistake
+        assert controller.view["unknownCode"] == "" and controller.view["count"] == 0
+        controller.go("close")
+        for _ in range(4):
+            controller.lockKey("1")
+        controller.lockOk()
+        assert controller.view["screen"] == "close"
+        tap(780, 410)  # 0
+        tap(780, 484)  # Save count
+        assert controller.view["close"]["canFinish"]
+        tap(780, 560)  # Finish day
+        assert controller.view["screen"] == "start" and till.day_totals().since
+    finally:
+        _unmount(view)
+
+
+def test_a_drawer_that_stays_shut_is_said_on_the_saved_refund(app: QGuiApplication) -> None:
+    drawer = CashDrawerSimulator()
+    controller = Controller(demo_till(drawer))
+    view = _mount(controller)
+    try:
+        controller.start("Alex")
+        controller.tap("coffee")
+        controller.go("pay")
+        controller.quickCash(0)
+        controller.acceptCash()
+        controller.newSale()
+        controller.go("refund")
+        for digit in demo.ADMIN_PASSCODE:
+            controller.lockKey(digit)
+        controller.lockOk()
+        controller.refundOpen(1)
+        controller.refundAll(True)
+        controller.refundReason("Damaged or spoiled")
+        controller.refundReview()
+        drawer.connected = False
+        controller.refundConfirm()
+        QTest.qWait(30)
+
+        def shown(item: QQuickItem) -> list[str]:
+            texts = [str(item.property("text"))] if item.isVisible() and item.property("text") else []
+            return texts + [text for child in item.childItems() for text in shown(child)]
+
+        assert "Refund saved. Give back:" in shown(view.rootObject())
+        assert any("did not open" in text for text in shown(view.rootObject()))
+    finally:
+        _unmount(view)
+
+
+def texts(view) -> list[str]:
+    QTest.qWait(40)
+    found, items = [], [view.rootObject()]
+    while items:
+        item = items.pop()
+        if item.isVisible():
+            items += item.childItems()
+            if isinstance(item.property("text"), str):
+                found.append(item.property("text"))
+    return found
+
+
+def unlock(controller: Controller) -> None:
+    for digit in demo.ADMIN_PASSCODE:
+        controller.lockKey(digit)
+    controller.lockOk()
+
+
+def test_a_scan_that_adds_nothing_is_said_on_every_selling_screen(app: QGuiApplication) -> None:
+    scanner = BarcodeScannerSimulator()
+    scale = ScaleSimulator()
+    controller = Controller(scale=scale, scanner=scanner)
+    view = _mount(controller)
+
+    def said() -> bool:
+        scanner.scan("0001005")
+        return any(text.startswith("Not added") for text in texts(view))
+
+    try:
+        controller.start("Alex")
+        controller.tap("cheese")  # nothing on the scale yet, which is also said there
+        assert controller.view["weigh"]["mode"] == "scale" and controller.view["weigh"]["blocked"] and said()
+        controller.useManualWeight()
+        assert controller.view["weigh"]["blocked"] and said()
+        controller.cancelEntry()
+        controller.tap("bread")
+        controller.go("pay")
+        assert said()
+        for mode in ("others", "voucher", "cash"):
+            controller.payMode(mode)
+            assert said(), mode
+        controller.quickCash(500)
+        controller.acceptCash()
+        assert said() and "finish" in controller.view["message"].lower()
+        controller.startReverse()
+        assert said()
+        controller.cancelReverse()
+        controller.quickCash(500)
+        controller.acceptCash()
+        assert controller.view["screen"] == "saved" and said()
+        assert controller.view["saved"]["change"] == "$3.50"
+        controller.newSale()
+        assert basket(controller) == [] and controller.view["message"] == ""
+    finally:
+        _unmount(view)
+
+
+def test_a_barcode_is_scanned_into_its_field(app: QGuiApplication) -> None:
+    controller = Controller(scanner=KeyboardScanner())
+    view = _mount(controller)
+    try:
+        controller.start("Alex")
+        controller.go("admin")
+        unlock(controller)
+        controller.pick("coffee")
+        controller.editBarcode()
+        keys(view, "0001001\r")  # the bread's
+        assert controller.view["naming"]["text"] == "0001001"
+        assert "Bread loaf already has that code" in controller.view["naming"]["message"]
+        keys(view, "5901234\r")
+        assert controller.view["naming"]["text"] == "5901234" and not controller.view["naming"]["message"]
+        assert controller.products["coffee"].barcode == "0001005"  # not before OK
+        controller.nameOk()
+        assert controller.products["coffee"].barcode == "5901234"
+        controller.renameProduct()  # no other field takes a scan
+        keys(view, "0001001\r")
+        assert controller.view["naming"]["text"] == "Coffee"
+    finally:
+        _unmount(view)
+
+
+def test_an_unknown_code_is_given_to_a_product_already_there(app: QGuiApplication) -> None:
+    scanner = BarcodeScannerSimulator()
+    controller = Controller(scanner=scanner)
+    view = _mount(controller)
+
+    def tap(x: int, y: int) -> None:
+        QTest.mouseClick(view, Qt.MouseButton.LeftButton, pos=QPoint(x, y))
+        QTest.qWait(30)
+
+    try:
+        controller.start("Alex")
+        controller.tap("bread")
+        scanner.scan("5901234")
+        QTest.qWait(40)
+        tap(500, 684)  # Existing product
+        assert controller.view["lock"]
+        unlock(controller)
+        assert controller.view["screen"] == "admin" and controller.view["admin"]["attaching"] == "5901234"
+        controller.saveAttached()  # none is picked yet
+        assert all(product.barcode != "5901234" for product in controller.products.values())
+        controller.pick("coffee")
+        assert any("0001005" in text and "replace" in text for text in texts(view))
+        controller.saveAttached()
+        assert controller.products["coffee"].barcode == "5901234" and not controller.view["admin"]["attaching"]
+        controller.go("sell")
+        scanner.scan("5901234")
+        assert basket(controller) == [("bread", 1000), ("coffee", 1000)]
+
+        scanner.scan("777888")
+        controller.attachUnknownCode()
+        unlock(controller)
+        controller.pick("bread")
+        controller.cancelAttach()
+        controller.saveAttached()
+        assert controller.products["bread"].barcode == "0001001"
+        controller.go("sell")
+        scanner.scan("777888")
+        controller.attachUnknownCode()
+        unlock(controller)
+        controller.pick("bread")
+        controller.idle()  # an unattended screen forgets it
+        unlock(controller)
+        assert not controller.view["admin"]["attaching"]
+    finally:
+        _unmount(view)
+
+
+def test_a_cash_refund_without_a_drawer_says_to_open_it_with_the_key(app: QGuiApplication, tmp_path: Path) -> None:
+    till, _ = open_past_setup(tmp_path)
+    till.keep([replace(till.admins()[0], passcode=hash_passcode(demo.ADMIN_PASSCODE))])
+    controller = Controller(till)
+    view = _mount(controller)
+    try:
+        controller.start("Alex")
+        for debit in (False, True):
+            controller.tap("coffee")
+            controller.go("pay")
+            if debit:
+                controller.startCard()
+                controller.cardResult("approved")
+            else:
+                controller.quickCash(0)
+                controller.acceptCash()
+            controller.newSale()
+        controller.go("refund")
+        unlock(controller)
+        for number, key in ((1, True), (2, False)):
+            controller.refundOpen(number)
+            controller.refundAll(True)
+            controller.refundReason("Damaged or spoiled")
+            controller.refundReview()
+            controller.refundConfirm()
+            assert controller.view["refund"]["mode"] == "done"
+            assert ("Open the drawer with its key." in texts(view)) == key
+            controller.refundBack()
+    finally:
+        _unmount(view)
+        till.close()

@@ -30,7 +30,7 @@ Status: early implementation, not ready for real selling yet. The screens can be
 - A refund gives money back first, with one limit that comes before it: a method that pays only for marked products can never be left paying for more than the marked products the customer keeps. Its vouchers go back whole, and never so many that the goods kept would be underpaid. The clerk can give one voucher fewer and the money instead, where that leaves the limit intact.
 - A method limited to marked products is always refunded in its own form. Each sale line keeps which methods could pay for it at the time of sale.
 - Payouts to workers and suppliers.
-- A day is opened with a float and closed by counting the drawer.
+- A day is closed by counting the drawer. What was counted is the float of the next one.
 - The drawer can be opened without a sale, cash taken out of it and float put in. Each one needs a reason and the admin passcode, unless the owner switches the passcode off in the settings, and is at most $10,000.00.
 - Reports you can lay out yourself and export. There is no accounting integration.
 - Control of the cash drawer.
@@ -78,7 +78,7 @@ The till has to start without anyone typing a long key.
 
 - Where the computer has a working TPM 2.0, the database key is sealed to it.
 - Where it does not, the key sits in a file that only the till's account can read. That protects backups and a removed copy of the database, but not a stolen computer. On Windows the file is only as private as the folder it is in, so keep it in the till account's own folder.
-- A printed recovery key is made at setup and kept somewhere else.
+- A recovery key is shown once, at setup, to be written down and kept somewhere else.
 
 The documentation will say plainly what each choice protects against.
 
