@@ -549,7 +549,9 @@ MIGRATIONS = (
     """
     UPDATE pending_payment SET customer = 'No name' WHERE method = 'Invoice' AND customer = '';
     """,
-    # 19: epoch-second expression indexes for offset-agnostic report and payout periods, and a stock receipt index
+    # 19: optional small catalogue pictures, included automatically in database backups
+    "ALTER TABLE product ADD COLUMN picture BLOB NOT NULL DEFAULT X'';",
+    # 20: epoch-second expression indexes for offset-agnostic report and payout periods, and a stock receipt index
     # for finding unpaid deliveries in newest-first order without scanning all movements.
     """
     CREATE INDEX sale_by_epoch ON sale(CAST(strftime('%s', at) AS INTEGER));
