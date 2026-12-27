@@ -270,12 +270,16 @@ class RefundDesk:
                 "title": title,
                 "gives": self._gives(self.done, self._made),
                 "forfeited": money(self.done.forfeited) if self.done.forfeited else "",
+                "openByKey": bool(self.done.cash) and not self.till.has_drawer,
             }
         quotes, problem = self._quotes()
         quote = quotes[min(self.choice, len(quotes) - 1)] if quotes else None
         amounts = self.till.line_amounts(self.number, self.back) if quote else ()
         total = sum(line.net - line.returned_amount for line in self.past.lines)
-        paid = ", ".join(f"{self._name(t.method.key)} {money(t.applied)}" for t in self.past.tenders)
+        by_method: dict[str, int] = {}
+        for tender in self.past.tenders:
+            by_method[tender.method.key] = by_method.get(tender.method.key, 0) + tender.applied
+        paid = ", ".join(f"{self._name(method)} {money(applied)}" for method, applied in by_method.items())
         typing = {}
         if self.typing is not None:
             left = self._amount(self.typing, self._left(self.typing))

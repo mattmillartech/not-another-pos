@@ -2941,3 +2941,160 @@ def test_every_discount_choice_and_its_keypad_answer_to_touch(screen) -> None:
     assert controller.view["newCode"]["byAmount"] and controller.view["entry"] == "7"
     tap(700, 140)
     assert not controller.view["newCode"]["byAmount"] and controller.view["entry"] == ""
+
+
+def shown(view, text: str) -> list:
+    """The visible items with this in their text."""
+    found, items = [], [view.rootObject()]
+    while items:
+        item = items.pop()
+        if item.isVisible():
+            items += item.childItems()
+            if isinstance(item.property("text"), str) and text in item.property("text"):
+                found.append(item)
+    return found
+
+
+def check_nothing_covered(view) -> None:
+    """No button lies over another or over a text, and all of them are on the screen."""
+    QTest.qWait(60)
+    buttons, texts, items = [], [], [view.rootObject()]
+    while items:
+        item = items.pop()
+        if not item.isVisible():
+            continue
+        text = item.property("text")
+        box = item.mapRectToScene(item.boundingRect())
+        if item.property("primary") is not None:
+            buttons.append((text, box))
+            continue
+        if text and item.property("truncated") is not None:
+            assert not item.property("truncated"), text
+            texts.append((text, box))
+        items += item.childItems()
+    for number, (text, box) in enumerate(buttons):
+        assert box.bottom() <= 768.5 and box.right() <= 1024.5, text
+        for other, theirs in [*buttons[number + 1 :], *texts]:
+            over = box.intersected(theirs)
+            assert over.width() <= 1 or over.height() <= 1, (text, other)
+
+
+def pay_by(controller: Controller, vouchers: int, debits: list[int]) -> None:
+    """Vouchers, then card amounts, then the rest in cash."""
+    controller.go("pay")
+    controller.payMode("voucher")
+    controller.voucherStep(vouchers - 1)
+    controller.acceptVouchers()
+    for cents in debits:
+        controller.payMode("others")
+        for pressed in f"{cents / 100:.2f}":
+            controller.key(pressed)
+        controller.stageCard("Debit")
+        controller.startCard()
+        controller.cardResult("approved")
+    controller.quickCash(0)
+    controller.acceptCash()
+    controller.newSale()
+
+
+@pytest.mark.parametrize("debits", [[700], [700, 300], [200, 300, 400, 100, 150]])
+def test_a_refund_to_every_way_of_paying_covers_nothing(screen, debits: list[int]) -> None:
+    controller, view, _ = screen
+    controller.start("Alex")
+    for key in ("jam", "jam", "jam", "pie"):
+        controller.tap(key)
+    pay_by(controller, 4, debits)
+    admin(controller, "refund")
+    controller.refundOpen(1)
+    controller.refundLineAll(1)
+    controller.refundStep(0, 2)
+    refund = controller.view["refund"]
+    assert refund["choices"] and refund["cardPaid"] and len(refund["gives"]) >= 2 + len(debits)
+    check_nothing_covered(view)
+    assert shown(view, "Customer keeps") and shown(view, "Card money as cash")
+    controller.refundReason("Damaged or spoiled")
+    controller.refundReview()
+    check_nothing_covered(view)
+    controller.refundConfirm()
+    assert controller.view["refund"]["mode"] == "done"
+    check_nothing_covered(view)
+
+
+def test_an_admin_error_is_shown_once(screen) -> None:
+    controller, view, _ = screen
+    controller.start("Alex")
+    admin(controller)
+    controller.pick("bread")
+    controller.startReceive()
+    controller.key("0")
+    controller.saveReceive()
+    QTest.qWait(50)
+    assert len(shown(view, "above zero")) == 1
+    controller.startCorrection()
+    controller.key("5")
+    controller.saveCorrection()
+    QTest.qWait(50)
+    assert len(shown(view, "Choose or type a reason.")) == 1
+    controller.pick("bread")
+    controller.toggleWeighed()  # refused while it is counted
+    QTest.qWait(50)
+    assert len(shown(view, "Turn Count stock off first")) == 1
+
+
+RED = "#a3261b"
+
+
+def test_what_went_well_is_not_shown_as_an_error(screen) -> None:
+    controller, view, _ = screen
+
+    def color(text: str) -> str:
+        QTest.qWait(50)
+        found = shown(view, text)
+        assert len(found) == 1, text
+        return found[0].property("color").name()
+
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.holdCart()
+    assert color("Basket held as Hold #1") != RED
+    controller.tap("coffee")
+    controller.resumeParked(1)
+    assert color("is now Hold #2") != RED
+    controller.go("pay")
+    controller.quickCash(500)
+    controller.acceptCash()
+    controller.go("sell")
+    assert color("Part of this sale is paid") == RED
+    controller.startReverse()
+    controller.confirmReverse()
+    enter(controller)
+    assert controller.view["screen"] == "sell" and color("Payments reversed") != RED
+    admin(controller, "close")
+    for pressed in "501.35":
+        controller.key(pressed)
+    controller.saveCount()
+    controller.finishDay()
+    assert controller.view["screen"] == "start" and color("Day closed") != RED
+
+
+def test_a_difference_says_over_or_short(screen) -> None:
+    controller, view, _ = screen
+    controller.start("Alex")
+    admin(controller, "close")
+    expected = parse(controller.view["close"]["expected"])
+    for counted, said in ((expected + 3095, "$30.95 over"), (expected - 5, "$0.05 short"), (expected, "$0.00")):
+        for pressed in f"{counted / 100:.2f}":
+            controller.key(pressed)
+        controller.saveCount()
+        assert controller.view["close"]["difference"] == said
+        QTest.qWait(50)
+        assert [item.property("text") for item in shown(view, "Difference")] == [f"Difference   {said}"]
+    for pressed in f"{(expected - 5) / 100:.2f}":
+        controller.key(pressed)
+    controller.saveCount()
+    controller.finishDay()
+    assert "$0.05 short" in controller.view["message"]
+
+
+def parse(shown_money: str) -> int:
+    return round(float(shown_money.strip("$").replace(",", "")) * 100)

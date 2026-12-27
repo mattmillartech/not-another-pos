@@ -3,6 +3,7 @@ import QtQuick
 Item {
     property var v: app.view
     Header { title: v.shop + "  \u00b7  " + v.clerk }
+    Message { x: 32; y: 736; width: 960; horizontalAlignment: Text.AlignHCenter; maximumLineCount: 1 }
     Column {
         anchors.horizontalCenter: parent.horizontalCenter
         y: 72

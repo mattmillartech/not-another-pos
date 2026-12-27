@@ -364,6 +364,11 @@ class Till:
     # ----- cash drawer -----
 
     @property
+    def has_drawer(self) -> bool:
+        """Whether the till has a drawer to open, unplugged or not. One that fails to open says so itself."""
+        return self._drawer is not None
+
+    @property
     def opens_drawer(self) -> bool:
         return drawer_connected(self._drawer)
 

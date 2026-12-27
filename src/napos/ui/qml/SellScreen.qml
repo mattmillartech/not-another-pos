@@ -110,13 +110,14 @@ Item {
                 visible: !!v.unknownCode
                 MouseArea { anchors.fill: parent }
                 Label { x: 16; y: 16; width: 568; font.pixelSize: 24; font.bold: true; text: "Unknown code: " + (v.unknownCode || "") }
-                Label { x: 16; y: 60; width: 568; wrapMode: Text.WordWrap; color: "#4a545e"; text: "No product has this code. Add it with the admin passcode, or dismiss this to go on selling." }
+                Label { x: 16; y: 60; width: 568; wrapMode: Text.WordWrap; color: "#4a545e"; text: "No product has this code. With the admin passcode, add a product or give the code to one that is there. Or dismiss this to go on selling." }
                 Btn { x: 8; y: 164; width: 184; height: 56; primary: true; text: "Add product"; onTapped: app.addUnknownProduct() }
                 Btn { x: 204; y: 164; width: 184; height: 56; text: "Dismiss"; onTapped: app.dismissUnknownCode() }
+                Btn { x: 400; y: 164; width: 184; height: 56; text: "Existing product"; onTapped: app.attachUnknownCode() }
             }
         }
         Pager { page: v.page; pages: v.pages; onTurned: function(delta) { app.turnPage(delta) } }
-        Label { width: 600; height: 32; color: "#a3261b"; font.bold: true; text: v.message }
+        Message { width: 600; height: 32; wrapMode: Text.NoWrap }
     }
 
     Item {
@@ -259,7 +260,7 @@ Item {
                 }
                 Btn { y: 172; width: 148; height: 72; text: "Cancel"; onTapped: app.cancelEntry() }
                 Btn { x: 156; y: 172; width: 220; height: 72; primary: true; text: w.action || "Add"; enabled: !!w.valid; onTapped: app.acceptEntry() }
-                Label { x: 388; y: 172; width: 212; height: 72; verticalAlignment: Text.AlignVCenter; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: w.blocked || v.message }
+                Label { x: 388; y: 172; width: 212; height: 72; verticalAlignment: Text.AlignVCenter; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message || w.blocked || "" }
             }
 
             // Manual weight or manual tare keypad
@@ -287,7 +288,7 @@ Item {
                     wrapMode: Text.WordWrap
                     color: "#a3261b"
                     font.bold: true
-                    text: w.enteringTare ? v.message : (w.blocked || v.message)
+                    text: v.message || (!w.enteringTare && w.blocked) || ""
                 }
             }
         }
@@ -400,7 +401,7 @@ Item {
             }
         }
         Pager { y: 600; page: v.parkedPage; pages: v.parkedPages; onTurned: function(delta) { app.turnParked(delta) } }
-        Label { y: 664; width: 600; height: 32; color: "#a3261b"; font.bold: true; text: v.message }
+        Message { y: 664; width: 600; height: 32; wrapMode: Text.NoWrap }
     }
 
     Cart { x: 616; y: 64 }
