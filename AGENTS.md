@@ -2,7 +2,7 @@
 
 ## Local CI checks
 
-Run these commands from the repository root before opening or updating a pull request (they match `.github/workflows/ci.yml`):
+Run these commands from the repository root using the locked `uv` environment before opening or updating a pull request (they match `.github/workflows/ci.yml`, including bundled `PySide6` `.pyi` stubs and `sqlcipher3`):
 
 ```bash
 uv sync --locked
