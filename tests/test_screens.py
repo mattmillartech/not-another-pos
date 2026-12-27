@@ -2914,7 +2914,7 @@ def test_every_discount_choice_and_its_keypad_answer_to_touch(screen) -> None:
     # The whole sale: Percent and Amount, then a key on the keypad.
     controller.openDiscount()
     tap(60, 324)
-    assert controller.view["entry"] == "7"  # the code
+    assert controller.view["discount"]["dots"] == "\u25cf " and controller.view["entry"] == ""  # the code
     controller.adminDiscount()
     enter(controller)
     tap(256, 172)
@@ -3118,3 +3118,54 @@ def test_reversed_cash_says_to_use_the_key_when_no_drawer_is_connected(screen, c
     controller.confirmReverse()
     enter(controller)
     assert ("Open the drawer with its key." in controller.view["message"]) == told
+
+
+def test_codes_are_hidden_outside_elevated_settings(screen) -> None:
+    controller, _, _ = screen
+    assert controller.view["codes"] == []
+    controller.start("Alex")
+    assert controller.view["codes"] == []
+    admin(controller, "admin")
+    assert controller.view["codes"] == []
+    controller.go("settings")
+    assert controller.view["codes"] == [{"code": "555", "off": "10%"}]
+    controller.go("sell")
+    assert controller.view["codes"] == []
+
+
+def test_discount_code_entry_is_masked_with_dots_on_sell_screen(screen) -> None:
+    controller, view, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.openDiscount()
+    QTest.qWait(50)
+    assert controller.view["entry"] == ""
+    assert controller.view["discount"]["dots"] == ""
+    assert shown(view, "Apply") and not any(item.isEnabled() for item in shown(view, "Apply"))
+
+    controller.key("5")
+    controller.key("5")
+    QTest.qWait(50)
+    assert controller.view["entry"] == ""
+    assert controller.view["discount"]["dots"] == "\u25cf \u25cf "
+    assert shown(view, "Apply") and all(item.isEnabled() for item in shown(view, "Apply"))
+    assert shown(view, "\u25cf \u25cf ")
+    assert all(item.property("text") != "55" for item in shown(view, "55"))
+
+    controller.key("5")
+    controller.applyCode()
+    assert controller.view["total"] == "$5.85"
+
+    # Per-line code entry is also masked, while admin discount entry keeps view["entry"]
+    controller.typeQuantity(0)
+    controller.openLineDiscount()
+    controller.key("5")
+    controller.key("5")
+    assert controller.view["entry"] == ""
+    assert controller.view["discount"]["dots"] == "\u25cf \u25cf "
+    controller.adminDiscount()
+    enter(controller)
+    controller.key("1")
+    controller.key("0")
+    assert controller.view["entry"] == "10"
+    assert controller.view["discount"]["dots"] == ""

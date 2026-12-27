@@ -763,6 +763,7 @@ class Controller(QObject):
                 "kind": self._discount_kind,
                 "byAmount": self._discount_kind != "percent",
                 "unit": f" / {line.product.unit}" if line.product.weighed else " each",
+                "dots": "\u25cf " * len(self._entry) if self._discounting == "code" else "",
                 "preview": "",
             }
             typed_line = self._typed_line_discount() if self._discounting == "admin" else None
@@ -794,6 +795,7 @@ class Controller(QObject):
             "kind": "amount" if self._by_amount else "percent",
             "byAmount": self._by_amount,
             "unit": "",
+            "dots": "\u25cf " * len(self._entry) if self._discounting == "code" else "",
             "preview": "",
         }
         discount = self._typed_discount() if self._discounting == "admin" else None
@@ -877,9 +879,11 @@ class Controller(QObject):
             "codes": [
                 {"code": code, "off": money(d.amount) if d.amount else _percent(d.points)}
                 for code, d in self.till.codes.items()
-            ],
+            ]
+            if self._elevated and self._screen == "settings"
+            else [],
             "newCode": self._new_code_view(),
-            "entry": self._entry,
+            "entry": "" if self._discounting == "code" else self._entry,
             "weigh": self._entry_view(),
             "ask": self.products[self._ask[0]].name if self._ask else "",
             "pay": self._pay_view(),

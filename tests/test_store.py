@@ -1162,3 +1162,27 @@ def test_copies_left_by_an_interrupted_upgrade_are_removed(
     connect(tmp_path / "till.db", key).close()
     assert not left.exists() and kept.exists()
     assert (tmp_path / f"till.db.before-{len(MIGRATIONS)}-from-4").exists()
+
+
+def test_save_sale_records_non_secret_discount_code_label(store: Store) -> None:
+    code_sale = Sale(methods=METHODS)
+    code_sale.add(BREAD)
+    code_sale.set_discount(Discount("Code 555", points=1000))
+    code_sale.pay_exact("Debit", code_sale.due)
+    code_id = store.save_sale("code-label", "Alex", code_sale)
+
+    admin_sale = Sale(methods=METHODS)
+    admin_sale.add(BREAD)
+    admin_sale.set_discount(Discount("Admin", points=1000))
+    admin_sale.pay_exact("Debit", admin_sale.due)
+    admin_id = store.save_sale("admin-label", "Alex", admin_sale)
+
+    plain_sale = paid_sale()
+    plain_id = store.save_sale("plain-label", "Alex", plain_sale)
+
+    labels = dict(
+        store.db.execute(
+            "SELECT id, discount_label FROM sale WHERE id IN (?, ?, ?)", (code_id, admin_id, plain_id)
+        ).fetchall()
+    )
+    assert labels == {code_id: "Discount code", admin_id: "Admin", plain_id: ""}

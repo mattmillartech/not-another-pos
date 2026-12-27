@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from ..domain.access import Person
-from ..domain.discount import CODE, Discount
+from ..domain.discount import CODE, Discount, code_in
 from ..domain.money import round_cash
 from ..domain.refunds import CARDS, INVOICE, Choice, Method, MethodReturn, Plan, Refunded, SoldLine, Tender, plan_refund
 from ..domain.refunds import CASH as CASH_KEY
@@ -488,11 +488,15 @@ class Store:
             found = self.db.execute("SELECT id FROM sale WHERE checkout = ?", (checkout,)).fetchone()
             if found:
                 return int(found[0])
+            discount_label = (
+                ("Discount code" if code_in(sale.discount.label) else sale.discount.label)
+                if sale.discount and sale.discount_total
+                else ""
+            )
             number = self.db.execute(
                 "INSERT INTO sale (checkout, at, clerk, total, rounding, discount, discount_label)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (checkout, self.clock(), clerk, sale.total, sale.rounding, sale.discount_total,
-                 sale.discount.label if sale.discount and sale.discount_total else ""),
+                (checkout, self.clock(), clerk, sale.total, sale.rounding, sale.discount_total, discount_label),
             ).lastrowid  # fmt: skip
             for position, line in enumerate(sale.priced()):
                 p = line.product

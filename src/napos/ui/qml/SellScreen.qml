@@ -137,14 +137,14 @@ Item {
             line: !!off.d.line
             kind: off.d.kind || ""
             unit: off.d.unit || ""
-            entry: v.entry || ""
+            entry: off.d.mode === "admin" ? (v.entry || "") : (off.d.dots || "")
         }
         Label { x: 340; y: 236; width: 250; wrapMode: Text.WordWrap; font.pixelSize: 24; text: off.d.preview || "" }
         Row {
             y: 560
             spacing: 8
             Btn { width: 160; height: 72; text: "Cancel"; onTapped: app.closeDiscount() }
-            Btn { width: 160; height: 72; primary: true; text: "Apply"; enabled: off.d.mode === "admin" ? !!off.d.preview : v.entry !== ""; onTapped: off.d.mode === "admin" ? app.applyDiscount() : app.applyCode() }
+            Btn { width: 160; height: 72; primary: true; text: "Apply"; enabled: off.d.mode === "admin" ? !!off.d.preview : !!off.d.dots; onTapped: off.d.mode === "admin" ? app.applyDiscount() : app.applyCode() }
             Btn { width: 160; height: 72; visible: off.d.mode === "code"; text: "Admin"; onTapped: app.adminDiscount() }
         }
         Btn { y: 640; width: 328; height: 48; visible: !!off.d.current; danger: true; text: "Remove the discount"; onTapped: app.removeDiscount() }
