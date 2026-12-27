@@ -168,7 +168,7 @@ class Controller(QObject):
         self._weight_admin_ok = False
         self._pricing = False
         self._editing_tare = False
-        self._ask: tuple[str, Callable[[], None]] | None = None  # waiting on "Sell anyway"
+        self._ask: tuple[str, Callable[[], str]] | None = None  # waiting on "Sell anyway"
         self._allowed: set[str] = set()  # items already allowed past their count in this sale
         self._pay = "cash"
         self._staged_card = ""
@@ -1535,6 +1535,13 @@ class Controller(QObject):
             self._custom_tax = self.tax.rates[0].key
         self._emit()
 
+    def _clear_admin_discount(self) -> str:
+        """Clear an active admin discount when the basket changes."""
+        if self.sale.discount is not None and self.sale.discount.label == "Admin":
+            self.sale.set_discount(None)
+            return "Admin discount cleared. Ask an admin to approve again."
+        return ""
+
     @Slot()
     def acceptCustomAmount(self) -> None:
         typed = self._typed_cents()
@@ -1544,7 +1551,7 @@ class Controller(QObject):
         self._custom, self._entry, self._custom_label, self._custom_tax = False, "", "", ""
         self._undo = None
         self._show_last()
-        self._emit()
+        self._emit(self._clear_admin_discount())
 
     @Slot()
     def toggleCustomPasscode(self) -> None:
@@ -1566,22 +1573,23 @@ class Controller(QObject):
             self._emit()
             return
 
-        def add() -> None:
+        def add() -> str:
             self.sale.add(product)
             self._undo = None
             self._show_last()
+            return self._clear_admin_discount()
 
         self._within_stock(key, self.sale.in_basket(key) + ONE, add)
 
-    def _within_stock(self, key: str, wanted: int, change: Callable[[], None]) -> None:
+    def _within_stock(self, key: str, wanted: int, change: Callable[[], str]) -> None:
         """Make the change, asking first if it takes a counted item past its count."""
         product = self.products.get(key)
         stock = product.stock if product is not None else None
         if stock is not None and wanted > stock and key not in self._allowed:
             self._ask = (key, change)
+            self._emit()
         else:
-            change()
-        self._emit()
+            self._emit(change())
 
     @Slot(bool)
     def answer(self, sell: bool) -> None:
@@ -1589,10 +1597,11 @@ class Controller(QObject):
             return
         key, change = self._ask
         self._ask = None
+        message = ""
         if sell:
             self._allowed.add(key)
-            change()
-        self._emit()
+            message = change()
+        self._emit(message)
 
     @Slot(str)
     def key(self, pressed: str) -> None:
@@ -1719,9 +1728,10 @@ class Controller(QObject):
             self._reset_weighing()
             if index is not None:
 
-                def change() -> None:
+                def change() -> str:
                     self.sale.set_quantity(index, quantity)
                     self._undo = None
+                    return self._clear_admin_discount()
 
                 self._set_quantity(index, quantity, change)
             return
@@ -1739,7 +1749,7 @@ class Controller(QObject):
         self._reset_weighing()
         if index is not None:
 
-            def change_weighed() -> None:
+            def change_weighed() -> str:
                 self.sale.set_quantity(
                     index,
                     net,
@@ -1748,11 +1758,12 @@ class Controller(QObject):
                     typed_weight=typed,
                 )
                 self._undo = None
+                return self._clear_admin_discount()
 
             self._set_quantity(index, net, change_weighed)
         elif weighing:
 
-            def add_weighed() -> None:
+            def add_weighed() -> str:
                 self.sale.add(
                     self.products[weighing],
                     net,
@@ -1762,6 +1773,7 @@ class Controller(QObject):
                 )
                 self._undo = None
                 self._show_last()
+                return self._clear_admin_discount()
 
             self._within_stock(weighing, self.sale.in_basket(weighing) + net, add_weighed)
 
@@ -1789,17 +1801,17 @@ class Controller(QObject):
         quantity = line.quantity + by * ONE
         if self._can_edit() and quantity > 0:
 
-            def change() -> None:
+            def change() -> str:
                 self.sale.set_quantity(index, quantity)
                 self._undo = None
+                return self._clear_admin_discount()
 
             if by > 0:
                 self._set_quantity(index, quantity, change)
             else:
-                change()
-                self._emit()
+                self._emit(change())
 
-    def _set_quantity(self, index: int, quantity: int, change: Callable[[], None]) -> None:
+    def _set_quantity(self, index: int, quantity: int, change: Callable[[], str]) -> None:
         """Change a line's quantity. More at a price the admin set needs the admin again."""
         line = self.sale.lines[index]
         key = line.product.key
@@ -1809,9 +1821,10 @@ class Controller(QObject):
             return
 
         def approved(by: str) -> None:
-            def allowed() -> None:
-                change()
+            def allowed() -> str:
+                message = change()
                 line.discount_label = by
+                return message
 
             self._within_stock(key, wanted, allowed)
 
@@ -1829,10 +1842,13 @@ class Controller(QObject):
         if self._discount_line is not None:
             self._discounting, self._discount_line, self._entry = "", None, ""
         self.sale.remove(index)
+        message = ""
         if not self.sale.lines:  # a discount does not carry over to the next customer
             self.sale.discount, self._discounting = None, ""
             self._checkout = uuid4().hex
-        self._emit()
+        else:
+            message = self._clear_admin_discount()
+        self._emit(message)
 
     @Slot()
     def clear(self) -> None:
