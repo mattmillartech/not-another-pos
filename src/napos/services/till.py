@@ -86,12 +86,22 @@ class Till:
         else:
             self.codes.pop(code, None)
 
-    def _reload(self) -> None:
-        """Read the products again after a write.
+    def _reload(self, keys: Iterable[str] | None = None) -> None:
+        """Read products again after a write, refreshing only `keys` when given.
 
         A failure here is not a failed write: the change is saved, and saying
         otherwise would have the clerk enter it twice.
         """
+        if keys is not None:
+            wanted = tuple(dict.fromkeys(keys))
+            if not wanted:
+                return
+            try:
+                for product in self.store.products(wanted):
+                    self.products[product.key] = product
+            except sqlcipher.Error:
+                logging.getLogger(__name__).exception("saved, but the products could not be read again")
+            return
         try:
             self.products = {product.key: product for product in self.store.products()}
         except sqlcipher.Error:
@@ -101,26 +111,32 @@ class Till:
         """Record a paid sale and return its receipt number."""
         with _writing():
             number = self.store.save_sale(checkout, clerk, sale)
-        self._reload()
+        counted = [
+            line.product.key
+            for line in sale.lines
+            if line.product.stock is not None
+            or ((current := self.products.get(line.product.key)) is not None and current.stock is not None)
+        ]
+        self._reload(counted)
         return number
 
     def put_product(self, product: Product) -> None:
         with _writing():
             self.store.put_product(product)
         self.products[product.key] = product  # still right if the read below fails
-        self._reload()
+        self._reload((product.key,))
 
     def receive(self, key: str, units: int) -> None:
         if self.products[key].stock is not None:
             with _writing():
                 self.store.move_stock(key, "received", units * ONE)
-            self._reload()
+            self._reload((key,))
 
     def correct_stock(self, key: str, counted: int) -> None:
         """Set a counted product's stock to what was counted on the shelf."""
         with _writing():
             self.store.correct_stock(key, counted)
-        self._reload()
+        self._reload((key,))
 
     def set_tax(self, settings: TaxSettings) -> None:
         with _writing():
@@ -175,7 +191,21 @@ class Till:
             handover = self.store.save_refund(
                 request, number, clerk, reason, confirmed, restock, cash_step, cash_instead
             )
-        self._reload()
+        if restock:
+            try:
+                past = self.store.past_sale(number)
+            except sqlcipher.Error:
+                logging.getLogger(__name__).exception("saved, but the products could not be read again")
+            else:
+                restocked = [
+                    past.keys[pos]
+                    for pos in restock
+                    if pos < len(past.keys)
+                    and confirmed.quantities[pos]
+                    and (current := self.products.get(past.keys[pos])) is not None
+                    and current.stock is not None
+                ]
+                self._reload(restocked)
         return handover
 
 
