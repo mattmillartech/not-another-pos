@@ -75,6 +75,14 @@ class KeyboardScanner(_ScannerListeners):
         self._last = 0
         self._spoilt = False
 
+    def starts_burst(self, at: int) -> bool:
+        """Whether a key at this time would be the first of what may turn out to be a scan."""
+        return not self._typed or not 0 <= at - self._last <= self.GAP
+
+    def ends_burst(self, at: int) -> bool:
+        """Whether Enter or Tab at this time would end a scan, good or spoilt, rather than typing."""
+        return 0 <= at - self._last <= self.GAP and len(self._typed.strip()) >= self.SHORTEST
+
     def key(self, text: str, at: int, repeated: bool = False) -> bool:
         """One key press: what it types, and when in milliseconds. `repeated` is a key held down."""
         if not text:

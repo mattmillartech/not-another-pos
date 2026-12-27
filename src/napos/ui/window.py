@@ -36,11 +36,13 @@ def use_bundled_font() -> str:
 
 
 class TillView(QQuickView):
-    """The window. Routes physical keys by active input mode and gates KeyboardScanner."""
+    """The window. Routes physical keys by active input mode, and listens for the scanner in every one."""
 
     def __init__(self, controller: Controller) -> None:
         super().__init__()
         self.controller = controller  # must outlive the screens
+        self._before_burst = controller.field_snapshot()
+        self._scan_ended: int | None = None  # when the Enter or Tab that ended the last scan came
 
     def _teardown(self) -> None:
         self.controller.stop_timers()
@@ -68,56 +70,61 @@ class TillView(QQuickView):
         is_enter = key in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
         is_clear = key == Qt.Key.Key_Delete or (ctrl and key in (Qt.Key.Key_Backspace, Qt.Key.Key_U, Qt.Key.Key_K))
 
-        if mode == "scan":
-            if kb_scanner is not None:
-                # The time of the press, not of its arrival: a busy till hands over many at once.
-                kb_scanner.key(text, event.timestamp() or int(monotonic() * 1000), repeated)
-            super().keyPressEvent(event)
-            return
+        if kb_scanner is not None:
+            # The time of the press, not of its arrival: a busy till hands over many at once.
+            at = event.timestamp() or int(monotonic() * 1000)
+            editing = key in (Qt.Key.Key_Escape, Qt.Key.Key_Backspace) or is_clear
+            if is_enter or text in ("\t", "\n", "\r"):
+                # A scanner types wherever the keyboard does. Its code is taken back out of the field
+                # before the scan is delivered, and its Enter confirms nothing. Nor does the second of
+                # the two ends that some send.
+                if self._scan_ended is not None and 0 <= at - self._scan_ended <= kb_scanner.GAP:
+                    self._scan_ended = at
+                    event.accept()
+                    return
+                burst = kb_scanner.ends_burst(at)
+                if burst:
+                    controller.field_restore(self._before_burst)
+                kb_scanner.key(text or "\r", at, repeated)
+                if burst:
+                    self._scan_ended = at
+                    event.accept()
+                    return
+            elif editing and mode not in ("scan", "none"):
+                kb_scanner.reset()
+            elif text:
+                if kb_scanner.starts_burst(at):
+                    self._before_burst = controller.field_snapshot()
+                kb_scanner.key(text, at, repeated)
 
         if mode == "barcode":
             if key == Qt.Key.Key_Escape:
-                if kb_scanner is not None:
-                    kb_scanner.reset()
                 if not repeated:
                     controller.nameCancel()
                 event.accept()
                 return
             if is_clear:
-                if kb_scanner is not None:
-                    kb_scanner.reset()
                 controller.nameClear()
                 event.accept()
                 return
             if key == Qt.Key.Key_Backspace:
-                if kb_scanner is not None:
-                    kb_scanner.reset()
                 controller.nameBack()
                 event.accept()
                 return
             if is_enter:
-                at = event.timestamp() or int(monotonic() * 1000)
-                scanned_code = kb_scanner is not None and kb_scanner.key(text or "\r", at, repeated)
-                if not scanned_code and not repeated:
+                if not repeated:
                     controller.nameOk()
                 event.accept()
                 return
             if text == "\t":
-                if kb_scanner is not None:
-                    kb_scanner.key(text, event.timestamp() or int(monotonic() * 1000), repeated)
                 event.accept()
                 return
             if not ctrl and len(text) == 1 and text.isprintable():
-                if kb_scanner is not None:
-                    kb_scanner.key(text, event.timestamp() or int(monotonic() * 1000), repeated)
                 controller.nameKey(text)
                 event.accept()
                 return
             super().keyPressEvent(event)
             return
-
-        if kb_scanner is not None:
-            kb_scanner.reset()
 
         if mode == "name":
             if key == Qt.Key.Key_Escape:

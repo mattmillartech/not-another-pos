@@ -247,6 +247,7 @@ def test_lock_screen_physical_keyboard(mounted: tuple[Controller, QQuickView]) -
     _type_text(view, demo.ADMIN_PASSCODE + "9", gap=100)
     _send_key(view, Qt.Key.Key_Backspace)
     _send_key(view, Qt.Key.Key_Return, "\r")
+    wait_for_passcode(controller)
     assert not controller.view["lock"]
     assert controller.view["screen"] == "admin"
 
@@ -268,6 +269,7 @@ def test_setup_screen_physical_keyboard(app: QGuiApplication, tmp_path: Path) ->
 
         _type_text(view, "2468", gap=100)
         _send_key(view, Qt.Key.Key_Enter, "\r")
+        wait_for_passcode(controller)
         assert controller.view["screen"] == "start"
     finally:
         _unmount(view)
@@ -359,7 +361,7 @@ def test_keypad_physical_keyboard_across_screens(mounted: tuple[Controller, QQui
     controller.drawerCancel()
 
 
-def test_fast_typing_on_non_selling_screens_emits_no_false_scan_warning(
+def test_fast_typing_on_non_selling_screens_types_nothing_and_says_so_where_it_should(
     mounted: tuple[Controller, QQuickView],
 ) -> None:
     controller, view = mounted
@@ -370,19 +372,20 @@ def test_fast_typing_on_non_selling_screens_emits_no_false_scan_warning(
     controller.toggleParked()
     assert controller.input_mode == "none"
     _type_text(view, "0001005\r", gap=10)
-    assert "Not added" not in controller.view["message"]
+    assert "Not added" in controller.view["message"]
     controller.closeParked()
 
     # Sell sub-panel: quantity keypad (input_mode == "keypad")
     controller.typeQuantity(0)
     _type_text(view, "0001005\r", gap=10)
-    assert "Not added" not in controller.view["message"]
+    assert controller.view["entry"] == "" and controller.sale.lines[0].quantity == 1000
+    assert "Not added" in controller.view["message"]
     controller.cancelEntry()
 
     # Pay screen: card pending (input_mode == "none") and cash (input_mode == "keypad")
     controller.go("pay")
     _type_text(view, "0001005\r", gap=10)
-    assert "Not added" not in controller.view["message"]
+    assert "Not added" in controller.view["message"]
 
     # Saved screen (input_mode == "none")
     controller.quickCash(0)
@@ -390,7 +393,7 @@ def test_fast_typing_on_non_selling_screens_emits_no_false_scan_warning(
     assert controller.view["screen"] == "saved"
     assert controller.input_mode == "none"
     _type_text(view, "0001005\r", gap=10)
-    assert "Not added" not in controller.view["message"]
+    assert "Not added" in controller.view["message"]
 
     # Back to bare sell screen: scanning still adds the product
     controller.newSale()
