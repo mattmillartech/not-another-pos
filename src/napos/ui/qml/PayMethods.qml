@@ -77,7 +77,7 @@ Item {
         y: 440; spacing: 8
         visible: screen.p.mode === "voucher" || screen.p.mode === "amount"
         Btn { width: 156; height: 72; text: "Back"; onTapped: app.payMode("others") }
-        Btn { width: 316; height: 72; primary: true; size: 22; text: screen.o.action || ""; enabled: !!screen.o.ready; onTapped: app.acceptOther() }
+        Btn { width: 436; height: 72; primary: true; size: 22; text: screen.o.action || ""; enabled: !!screen.o.ready; onTapped: app.acceptOther() }
     }
 
     // ----- an invoice -----

@@ -11,13 +11,13 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
 from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer, qInstallMessageHandler
-from PySide6.QtGui import QGuiApplication, QImage
+from PySide6.QtGui import QFont, QFontDatabase, QFontMetrics, QGuiApplication, QImage
 from PySide6.QtTest import QTest
 
 from napos import demo
 from napos.domain.discount import Discount
 from napos.ui.controller import Controller
-from napos.ui.window import make_view
+from napos.ui.window import make_view, use_bundled_font
 
 MESSAGES: list[str] = []
 
@@ -38,7 +38,9 @@ def admin(controller: Controller, screen: str = "admin") -> None:
 @pytest.fixture(scope="module")
 def app() -> QGuiApplication:
     qInstallMessageHandler(lambda kind, context, text: MESSAGES.append(text))
-    return QGuiApplication.instance() or QGuiApplication([])
+    instance = QGuiApplication.instance() or QGuiApplication([])
+    use_bundled_font()
+    return instance
 
 
 @pytest.fixture
@@ -2816,6 +2818,45 @@ def test_screens_use_the_font_that_ships_with_the_app() -> None:
     view = make_view(controller)
     assert QGuiApplication.font().family().startswith("Inter")
     view.close()
+
+
+def test_primary_button_labels_fit_in_bundled_font(screen) -> None:
+    family = QGuiApplication.font().family()
+    assert family.startswith("Inter")
+    assert family in QFontDatabase.families()
+
+    # Primary button labels in PayScreen.qml and PayMethods.qml must fit within their inner widths (width - 8px margins).
+    primary_buttons = [
+        ("Accept cash", 24, 328),
+        ("Finish: nothing to pay", 24, 328),
+        ("Start Credit $100.00", 22, 316),
+        ("Approved", 24, 192),
+        ("Accept $10.00 in vouchers", 22, 436),
+        ("Accept $100.00 in vouchers", 22, 436),
+        ("Record invoice $100.00", 22, 436),
+    ]
+    for label, pixel_size, button_width in primary_buttons:
+        font = QFont(family)
+        font.setPixelSize(pixel_size)
+        font.setBold(True)
+        inner_width = button_width - 8
+        assert QFontMetrics(font).horizontalAdvance(label) <= inner_width, (label, inner_width)
+
+    controller, view, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.tap("bread")
+    controller.go("pay")
+    controller.payMode("others")
+    controller.payOther("")
+    controller.voucherStep(1)
+    check_nothing_covered(view)
+    voucher_labels = [
+        item for item in shown(view, "Accept $10.00 in vouchers") if item.property("lineCount") is not None
+    ]
+    assert len(voucher_labels) == 1
+    assert voucher_labels[0].property("lineCount") == 1
+    assert not voucher_labels[0].property("truncated")
 
 
 def test_sell_and_admin_pagers_turn_pages_by_touch(screen) -> None:
