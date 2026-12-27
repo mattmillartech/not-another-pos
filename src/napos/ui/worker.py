@@ -12,11 +12,12 @@ from typing import Any, TypeVar
 
 from PySide6.QtCore import QObject, Qt, QThread, Signal, Slot
 
-from ..data.store import Handover, PastSale, PendingCheckout, Quote
+from ..data.store import DrawerDay, Handover, PastSale, PendingCheckout, Quote
 from ..domain.access import Person
 from ..domain.discount import Discount
 from ..domain.refunds import Method
-from ..domain.sale import Product
+from ..domain.sale import ParkedCart, Product
+from ..domain.scale import WeighSettings
 from ..domain.tax import TaxSettings
 from ..services.till import Till
 
@@ -30,12 +31,18 @@ class TillSnapshot:
     saves: bool
     products: dict[str, Product]
     tax: TaxSettings
+    weigh: WeighSettings
     people: dict[str, Person]
     codes: dict[str, Discount]
     methods: dict[str, Method]
     stock_stale: bool
     reload_error: str
     pending: tuple[PendingCheckout, ...]
+    custom_passcode: bool
+    drawer_passcode: bool
+    opens_drawer: bool
+    parked: tuple[ParkedCart, ...]
+    day: DrawerDay
 
 
 def snapshot_till(till: Till) -> TillSnapshot:
@@ -43,12 +50,18 @@ def snapshot_till(till: Till) -> TillSnapshot:
         saves=till.saves,
         products=dict(till.products),
         tax=till.tax,
+        weigh=till.weigh,
         people=dict(till.people),
         codes=dict(till.codes),
         methods=dict(till.methods),
         stock_stale=till.stock_stale,
         reload_error=till.reload_error,
         pending=tuple(till.pending),
+        custom_passcode=till.custom_passcode,
+        drawer_passcode=till.drawer_passcode,
+        opens_drawer=till.opens_drawer,
+        parked=tuple(till.parked),
+        day=till.drawer_day(),
     )
 
 

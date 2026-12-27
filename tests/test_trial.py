@@ -9,6 +9,7 @@ from sqlcipher3 import dbapi2 as sqlcipher
 from napos import demo
 from napos.data import database
 from napos.data.keys import create_key
+from napos.domain.sale import Sale
 from napos.services.till import Till, open_trial
 from napos.ui.controller import Controller
 
@@ -231,6 +232,34 @@ def test_a_database_from_before_passcodes_is_upgraded(tmp_path: Path, monkeypatc
     assert "USING COVERING INDEX stock_by_product" in plan
 
 
+def test_a_version_4_database_with_sales_is_upgraded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with monkeypatch.context() as old:
+        old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:4])
+        db = database.connect(tmp_path / "till.db", create_key(tmp_path / "till.key"))
+        db.execute(
+            "INSERT INTO product (key, name, price, category, weighed, unit, counted)"
+            " VALUES ('ham', 'Ham', 2000, 'Food', 1, 'kg', 1)"
+        )
+        db.execute("INSERT INTO setting VALUES ('setup.done', '1')")
+        db.execute("INSERT INTO sale VALUES (1, 'c1', '2026-01-02T10:00:00+00:00', 'Alex', 1000, 0, 0, '')")
+        db.execute("INSERT INTO sale_line VALUES (1, 0, 'ham', 'Ham', 2000, 'kg', 500, 1000, 1, 0, 0, 0, 0, 0)")
+        db.execute("INSERT INTO payment VALUES (1, 0, 'Cash', 1000, 1000, 0, 0, 0, 0)")
+        db.execute("INSERT INTO stock_movement VALUES (1, 'ham', '2026-01-02', 'sold', -500, 1, '')")
+        db.close()
+    till, _ = open_in(tmp_path)
+    assert till.store.db.execute("PRAGMA user_version").fetchone()[0] == len(database.MIGRATIONS)
+    assert till.products["ham"].stock == -500
+    assert till.store.db.execute("SELECT discount_kind, discount_label FROM sale_line").fetchone() == ("", "")
+    quote = till.quotes(1, [500], 5, False)[0]
+    till.refund("r1", 1, "Alex", "Damaged", quote, frozenset({0}), 5, False)
+    assert quote.handover.cash == 1000 and till.products["ham"].stock == 0
+    # What later versions added works on it too.
+    assert (till.drawer_day().sales, till.drawer_day().refunds) == (0, 1000)
+    basket = Sale(tax=till.tax, methods=till.methods)
+    basket.add_weighed(till.products["ham"], 300, 50, "manual")
+    assert till.park("Alex", basket, "c2").lines[0].gross_weight == 300
+
+
 def test_a_count_that_cannot_be_saved_is_said_on_the_lock_screen(tmp_path: Path) -> None:
     till, _ = open_in(tmp_path)
     controller = Controller(till)
@@ -365,3 +394,180 @@ def test_post_write_refreshes_only_affected_products_and_preserves_order(tmp_pat
     till.refund("r2", 3, "Alex", "returned", quote, frozenset({0}), demo.CASH_STEP, False)
     assert calls == [("bread",)]
     assert till.products["bread"].stock == 9000
+
+
+def test_the_till_itself_refuses_a_reversal_without_the_passcode_or_the_void(tmp_path: Path) -> None:
+    till, _ = open_in(tmp_path)
+    controller = Controller(till)
+    controller.start("Alex")
+    admin(controller)  # chooses the passcode
+    controller.go("sell")
+    controller.tap("coffee")
+    sale = controller.sale
+    sale.pay_exact("Debit", 100)
+    with pytest.raises(ValueError, match="void"):
+        till.reverse_payments("v1", "c1", "Alex", sale, frozenset(), "1234", 1000.0)
+    attempt, _ = till.reverse_payments("v1", "c1", "Alex", sale, frozenset({0}), "0000", 1000.0)
+    assert attempt.person is None and sale.paid == 100 and till.people["Admin"].failures == 1
+    count = "SELECT count(*) FROM payment_reversal"
+    assert till.store.db.execute(count).fetchone()[0] == 0
+    attempt, _ = till.reverse_payments("v1", "c1", "Alex", sale, frozenset({0}), "1234", 1000.0)
+    assert attempt.person and sale.payments == []
+    till.store.db.close()
+    again, _ = open_in(tmp_path)
+    assert again.store.db.execute(count).fetchone()[0] == 1
+
+
+def test_the_drawers_cash_is_right_after_a_restart(tmp_path: Path) -> None:
+    till, _ = open_in(tmp_path)
+    controller = Controller(till)
+    controller.start("Alex")
+    sell(controller, "bread")  # $6.50 in cash
+    controller.newSale()
+    controller.openDrawer("float_top_up")
+    for pressed in "100":
+        controller.key(pressed)
+    controller.drawerReason("Add change")
+    controller.drawerConfirm()
+    while controller.view["lock"]:  # chosen, typed again, and that same typing allows the top-up
+        enter(controller)
+    assert "Float Top-Up of $100.00" in controller.view["drawer"]["done"]
+    till.store.db.close()
+
+    again, _ = open_in(tmp_path)
+    controller = Controller(again)
+    controller.start("Alex")
+    assert controller._drawer_cash()["expected"] == 10650
+    controller.openDrawer("cash_drop")
+    for pressed in "106.51":
+        controller.key(pressed)
+    controller.drawerReason("Safe drop")
+    controller.drawerConfirm()
+    asking = controller.view["drawer"]["asking"]
+    assert "$106.50" in asking and "opening float" in asking
+
+
+def test_parked_carts_survive_a_restart_as_they_were(tmp_path: Path) -> None:
+    till, _ = open_in(tmp_path)
+    controller = Controller(till)
+    controller.start("Alex")
+    admin(controller, "settings")
+    controller.toggleTax()
+    controller.go("sell")
+
+    # Basket 1: piece item + weighed typed item + note
+    controller.tap("bread")
+    controller.tap("cheese")
+    for ch in "0.35":
+        controller.key(ch)
+    controller.acceptEntry()
+    controller.holdCart()
+    controller.editParkedNote(1)
+    for letter in "wait":
+        controller.nameKey(letter)
+    controller.nameOk()
+
+    # Basket 2: coffee (we will later change its price and hide it)
+    controller.tap("coffee")
+    controller.holdCart()
+    assert controller.view["parkedCount"] == 2
+    assert till.products["bread"].stock == 8000
+    assert till.store.sale_count() == 0
+
+    # Change coffee price and hide it before restart
+    admin(controller)
+    controller.pick("coffee")
+    controller.editPrice()
+    for ch in "4.00":
+        controller.key(ch)
+    controller.savePrice()
+    controller.toggleHidden()
+    till.store.db.close()
+
+    # Restart from encrypted SQLCipher database
+    reopened, recovery = open_in(tmp_path)
+    assert recovery == []
+    c2 = Controller(reopened)
+    c2.start("Alex")
+    assert c2.view["parkedCount"] == 2
+
+    # Resume basket 1 (weighed + taxed + note survived)
+    c2.toggleParked()
+    labels = {row["id"]: row["label"] for row in c2.view["parked"]}
+    assert "Wait" in labels[1]
+    c2.resumeParked(1)
+    assert c2.view["parkedCount"] == 1
+    assert c2.view["cart"][0]["name"] == "Bread loaf"
+    assert "Typed" in c2.view["cart"][1]["detail"] and c2.view["cart"][1]["quantity"] == "0.35 kg"
+    assert c2.view["taxText"] != ""
+
+    # Complete basket 1 and check stock drops only on checkout
+    c2.go("pay")
+    c2.quickCash(0)
+    c2.acceptCash()
+    c2.newSale()
+    assert reopened.products["bread"].stock == 7000
+
+    # Resume basket 2: keeps original $2.75 snapshot and flags removed product
+    c2.resumeParked(2)
+    assert c2.view["parkedCount"] == 0
+    assert c2.view["cart"][0]["total"] == "$2.75"
+    assert "Removed from catalogue" in c2.view["cart"][0]["detail"]
+    told = " ".join(c2.view["notice"]["lines"])
+    assert "removed from the catalogue" in told and "Coffee is $4.00 now. This basket keeps $2.75." in told
+    reopened.store.db.close()
+
+
+def test_a_resumed_basket_comes_back_after_a_crash(tmp_path: Path) -> None:
+    till, _ = open_in(tmp_path)
+    controller = Controller(till)
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.holdCart()
+    controller.tap("coffee")
+    controller.resumeParked(1)  # the coffee is held as 2
+    assert [cart.id for cart in till.parked] == [2]
+    till.store.db.close()  # the till stops with the first basket on screen
+
+    again, _ = open_in(tmp_path)
+    controller = Controller(again)
+    controller.start("Alex")
+    assert controller.view["count"] == 0 and controller.view["parkedCount"] == 2
+    controller.toggleParked()
+    rows = {row["id"]: row for row in controller.view["parked"]}
+    assert "Not finished" in rows[1]["warnings"] and not rows[2]["warnings"]
+    controller.resumeParked(1)
+    assert "money was taken" in controller.view["notice"]["lines"][0]
+    controller.answerNotice(True)
+    controller.go("pay")
+    controller.quickCash(0)
+    controller.acceptCash()
+    again.store.db.close()
+
+    last, _ = open_in(tmp_path)
+    assert [cart.id for cart in last.parked] == [2] and last.sale_count() == 1
+
+
+def test_reversed_payments_still_belong_to_a_sale_that_was_parked(tmp_path: Path) -> None:
+    till, _ = open_in(tmp_path)
+    controller = Controller(till)
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.go("pay")
+    controller.quickCash(500)
+    controller.acceptCash()
+    controller.go("sell")
+    controller.holdCart()  # part paid: it cannot be parked
+    assert till.parked == [] and controller.sale.paid == 500
+    controller.startReverse()
+    controller.confirmReverse()
+    while controller.view["lock"]:
+        enter(controller)
+    controller.holdCart()
+    controller.resumeParked(1)
+    controller.go("pay")
+    controller.quickCash(0)
+    controller.acceptCash()
+    assert till.store.db.execute(
+        "SELECT count(*) FROM payment_reversal r JOIN sale s ON s.checkout = r.checkout"
+    ).fetchone() == (1,)

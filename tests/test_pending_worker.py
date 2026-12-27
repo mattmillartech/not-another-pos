@@ -291,9 +291,9 @@ def test_save_failed_displays_check_checkout_and_retry_is_idempotent(tmp_path: P
             real_complete = till.complete
             called = {"count": 0}
 
-            def uncertain_once(chk: str, clerk: str, sale: Sale) -> int:
+            def uncertain_once(chk: str, clerk: str, sale: Sale, active: int | None = None) -> int:
                 called["count"] += 1
-                receipt = real_complete(chk, clerk, sale)
+                receipt = real_complete(chk, clerk, sale, active)
                 if called["count"] == 1:
                     raise SaveFailed("connection interrupted after commit")
                 return receipt
@@ -338,11 +338,11 @@ def test_database_worker_runs_off_gui_thread_and_keeps_ui_responsive(tmp_path: P
         till = open_trial_till(tmp_path)
         real_complete = till.complete
 
-        def slow_complete(checkout: str, clerk: str, sale: Sale) -> int:
+        def slow_complete(checkout: str, clerk: str, sale: Sale, active: int | None = None) -> int:
             write_thread.append(threading.get_ident())
             write_started.set()
             allow_finish.wait(timeout=5.0)
-            return real_complete(checkout, clerk, sale)
+            return real_complete(checkout, clerk, sale, active)
 
         till.complete = slow_complete  # type: ignore[method-assign]
         return till
