@@ -21,18 +21,21 @@ Status: early implementation, not ready for real selling yet. The screens can be
 - Quantities: tap to add, plus and minus buttons, or type a number, fractions included.
 - Barcodes and short lookup codes per product and size. A USB scanner that types like a keyboard works. An unknown code says so, and is to offer adding the product.
 - Payment methods, each tracked separately: cash, debit and credit on a standalone card terminal, invoice, and methods you define.
-- A defined method can have fixed voucher values, give no change, require refunds in the same form, apply only to some products, and produce a claim sheet. Government voucher programmes are one use.
+- Credit is an exception: the till asks each time before it starts.
+- A sale, or part of one, can go on an invoice to a named customer. It is owed until the admin marks it as paid, and how. A sale is in the reports of the day it was made, and what comes in for its invoice is shown apart, so nothing is counted twice.
+- A method you define is vouchers of one value, or any amount. It can pay only for products marked for it, be refunded only in the same form, or give change in cash, and vouchers have a claim sheet. Government voucher programmes are one use. A new till has none. A method can be renamed, changed or switched off: past sales keep the rules they were made with, and reports use its present name.
+- Some rules cannot go together, because no refund could keep them. A method for marked products is always refunded as itself and never gives change, and vouchers that go back whole never give change. For the same reason one sale takes one voucher programme, and one method for marked products.
 - Split payments, with a summary of what has been paid and what is left. Payments on an unfinished sale can be reversed with the admin passcode. Card charges must first be voided on the terminal, and every reversal is recorded.
 - A sale that has taken money, or has a card payment waiting, survives a crash or a closed till with everything on it. Its own clerk, or the admin, settles it before the till sells again.
 - Discounts on one line or the whole sale, allowed by an admin passcode or a separate discount code. A code for a fixed amount works once per sale. Only the admin can set a one-off price for a line.
 - An unpaid basket can be held while someone else is served, and resumed later with the prices and discounts it had. It survives a restart, and stays saved after it is resumed until its sale is done.
 - Refunds and payment corrections, made against the original sale. Returned items are picked with plus and minus buttons.
 - A refund gives money back first, with one limit that comes before it: a method that pays only for marked products can never be left paying for more than the marked products the customer keeps. Its vouchers go back whole, and never so many that the goods kept would be underpaid. The clerk can give one voucher fewer and the money instead, where that leaves the limit intact.
-- A method limited to marked products is always refunded in its own form. Each sale line keeps which methods could pay for it at the time of sale.
-- Payouts to workers and suppliers.
+- A method limited to marked products is always refunded in its own form. Each product, and each sale line at the time of sale, has the methods that may pay for it.
+- Payouts to workers and suppliers: a saved rate times a quantity, fractions included, or a typed amount, from the cash drawer or paid another way. The kinds of payee, the payees and the rates are set up in the app. A supplier's payout can receive its stock, or go with stock received before. The history has totals per payee.
 - A day is closed by counting the drawer. What was counted is the float of the next one.
 - The drawer can be opened without a sale, cash taken out of it and float put in. Each one needs a reason and the admin passcode, unless the owner switches the passcode off in the settings, and is at most $10,000.00.
-- Reports you can lay out yourself and export. There is no accounting integration.
+- Reports of sales, vouchers to claim and payouts, for a period you choose. A sales report has one row per product, category, way of paying, day or clerk and the columns you pick. A layout can be saved under a name, looked at on screen and exported to CSV. Each report adds up to what Close day counted. There is no accounting integration: the figures are entered into the books by hand.
 - Control of the cash drawer.
 - Later: a local interface that lets software propose product and price changes. An admin approves them on the till with a passcode.
 
@@ -63,12 +66,14 @@ A catalogue without any sales data can be exported for sharing or for moving to 
 Rules for the data:
 
 - Money is stored as whole cents and weights as fixed-point numbers.
-- A sale line keeps the name, price, unit and discount as they were at the time. A payment keeps the rules of its method as they were at the time.
+- A sale line keeps the name, category, price, unit and discount as they were at the time. A payment keeps the rules of its method as they were at the time.
 - Sales are not edited. A refund or correction is a new record linked to the original.
 - A payment reversed before its sale is finished leaves a record: checkout number, clerk, time, method, amount and who allowed it. It is written before the payment leaves the basket, and the database refuses to change or delete it.
 - Each payment is saved as it is taken, and a card payment before its amount goes into the terminal. What is saved goes in the step that saves the sale or records the reversal, so it is never lost and never counted twice.
 - A sale is committed under a unique checkout number before the receipt prints. A reprint never opens the drawer or records another sale.
 - A no-sale, cash drop or float top-up is recorded before the drawer opens: clerk, time, amount, reason and who allowed it. The database refuses to change, delete or replace the record.
+- A payout is recorded before the drawer opens, with the names and rate it was made with, the clerk and the admin who allowed it. A wrong one is reversed by a linked entry. The database refuses to change, delete or replace either.
+- An invoice is saved with its sale. Marking it as paid adds an entry with the way, the time and the admin who allowed it, and a wrong one is undone by a linked entry. The database refuses to change, delete or replace any of them.
 - Passcodes are stored only as salted Argon2id hashes, with limits on retries.
 - The database uses WAL with `synchronous=FULL`. Schema changes are numbered migrations, with a backup taken first.
 
