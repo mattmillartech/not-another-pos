@@ -3350,8 +3350,7 @@ def test_admin_line_preview_matches_apply_after_staff_discount(screen, kind, pri
     else:
         controller.typeQuantity(0)
         controller.openLineDiscount()
-    for digit in "10":
-        controller.key(digit)
+    type_keys(controller, "10")
     controller.applyDiscount()
 
     controller.typeQuantity(0)
@@ -3359,8 +3358,7 @@ def test_admin_line_preview_matches_apply_after_staff_discount(screen, kind, pri
     controller.adminDiscount()
     enter(controller)
     controller.discountKind(kind)
-    for digit in entry:
-        controller.key(digit)
+    type_keys(controller, entry)
     preview = controller.view["discount"]["preview"]
     if cleared:
         assert preview.splitlines()[-1] == f"Sale total $9.00 becomes {expected}"
@@ -3378,12 +3376,10 @@ def test_admin_sale_preview_matches_replacing_a_staff_percentage(screen) -> None
     controller.till.put_product(replace(controller.products["bread"], price=595, tax="none"))
     controller.tap("bread")
     controller.openDiscount()
-    for digit in "10":
-        controller.key(digit)
+    type_keys(controller, "10")
     controller.applyDiscount()
     controller.openDiscount()
-    for digit in "10":
-        controller.key(digit)
+    type_keys(controller, "10")
     controller.adminDiscount()
     enter(controller)
     assert controller.view["discount"]["preview"] == "$5.36 becomes $5.35"
