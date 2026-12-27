@@ -23,15 +23,46 @@ Item {
     // ----- the list of past sales -----
     Item {
         visible: screen.mode === "list"
-        Label { x: 16; y: 72; visible: screen.mode === "list" && screen.r.sales.length === 0; text: "No sales yet." }
-        Column {
+        // Date preset bar
+        Row {
             x: 8; y: 64; spacing: 8
+            Btn { width: 100; height: 48; size: 16; selected: screen.r.datePreset === "today"; text: "Today"; onTapped: app.refundDatePreset("today") }
+            Btn { width: 120; height: 48; size: 16; selected: screen.r.datePreset === "yesterday"; text: "Yesterday"; onTapped: app.refundDatePreset("yesterday") }
+            Btn { width: 132; height: 48; size: 16; selected: screen.r.datePreset === "last7"; text: "Last 7 days"; onTapped: app.refundDatePreset("last7") }
+            Btn { width: 72; height: 48; size: 16; selected: screen.r.datePreset === "all"; text: "All"; onTapped: app.refundDatePreset("all") }
+        }
+        Btn {
+            x: 512; y: 64; width: 96; height: 48; size: 16
+            text: "Clear"
+            enabled: !!screen.r.hasFilters || screen.v.entry !== ""
+            onTapped: app.refundClearFilters()
+        }
+
+        Label {
+            x: 16; y: 128; width: 584; wrapMode: Text.WordWrap
+            visible: screen.mode === "list" && (!screen.r.sales || screen.r.sales.length === 0)
+            text: screen.r.hasFilters ? "No sales match these filters." : "No sales yet."
+        }
+        Column {
+            x: 8; y: 120; spacing: 8
             Repeater {
                 model: screen.mode === "list" ? screen.r.sales : []
-                Btn {
-                    width: 600; height: 64
-                    text: "Sale " + modelData.number + "   " + modelData.when + "   " + modelData.clerk + "   " + modelData.total + (modelData.refunded ? "   (has a refund)" : "")
-                    onTapped: app.refundOpen(modelData.number)
+                Row {
+                    spacing: 8
+                    Btn {
+                        width: screen.r.canReprint ? 496 : 600
+                        height: 64
+                        size: 16
+                        text: "Sale " + modelData.number + "   " + modelData.when + "   " + modelData.clerk + (modelData.payment ? "   " + modelData.payment : "") + "   " + modelData.total + (modelData.refunded ? "   (has a refund)" : "")
+                        onTapped: app.refundOpen(modelData.number)
+                    }
+                    Btn {
+                        visible: !!screen.r.canReprint
+                        width: 96; height: 64; size: 16
+                        text: screen.r.printing ? "..." : "Reprint"
+                        enabled: !screen.r.printing
+                        onTapped: app.refundReprintSale(modelData.number)
+                    }
                 }
             }
         }
@@ -44,11 +75,118 @@ Item {
             pages: screen.r.pages || 1
             onTurned: function(delta) { app.refundTurn(delta) }
         }
-        Label { x: 652; y: 80; text: "Or type the receipt number" }
-        Label { x: 652; y: 112; font.pixelSize: 40; text: screen.v.entry || "-" }
-        Keypad { x: 652; y: 176 }
-        Btn { x: 652; y: 512; width: 328; height: 72; primary: true; text: "Open that sale"; enabled: screen.v.entry !== ""; onTapped: app.refundOpenTyped() }
-        Label { x: 652; y: 600; width: 360; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
+
+        // Right column: inline filters + Receipt # / Amount keypad
+        Item {
+            x: 624; y: 64; width: 392; height: 48
+            Label { width: 68; height: 48; verticalAlignment: Text.AlignVCenter; font.pixelSize: 16; text: "Clerk" }
+            Row {
+                x: 72; spacing: 6
+                property int chipCount: 1 + (screen.r.clerks ? screen.r.clerks.length : 0) + (screen.r.moreClerks ? 1 : 0)
+                property int chipWidth: Math.floor((320 - 6 * (chipCount - 1)) / Math.max(chipCount, 1))
+                Btn {
+                    width: parent.chipWidth; height: 48; size: 15
+                    selected: !screen.r.clerkFilter
+                    text: "All"
+                    onTapped: app.refundClerkFilter("")
+                }
+                Repeater {
+                    model: screen.mode === "list" ? (screen.r.clerks || []) : []
+                    Btn {
+                        width: parent.chipWidth; height: 48; size: 15
+                        selected: screen.r.clerkFilter === modelData
+                        text: modelData
+                        onTapped: app.refundClerkFilter(modelData)
+                    }
+                }
+                Btn {
+                    visible: !!screen.r.moreClerks
+                    width: parent.chipWidth; height: 48; size: 14
+                    text: "More"
+                    onTapped: app.refundMoreClerks()
+                }
+            }
+        }
+        Item {
+            x: 624; y: 120; width: 392; height: 48
+            Label { width: 68; height: 48; verticalAlignment: Text.AlignVCenter; font.pixelSize: 16; text: "Payment" }
+            Row {
+                x: 72; spacing: 6
+                property int chipCount: 1 + (screen.r.methods ? screen.r.methods.length : 0) + (screen.r.moreMethods ? 1 : 0)
+                property int chipWidth: Math.floor((320 - 6 * (chipCount - 1)) / Math.max(chipCount, 1))
+                Btn {
+                    width: parent.chipWidth; height: 48; size: 15
+                    selected: !screen.r.methodFilter
+                    text: "All"
+                    onTapped: app.refundMethodFilter("")
+                }
+                Repeater {
+                    model: screen.mode === "list" ? (screen.r.methods || []) : []
+                    Btn {
+                        width: parent.chipWidth; height: 48; size: 15
+                        selected: screen.r.methodFilter === modelData.key
+                        text: modelData.label
+                        onTapped: app.refundMethodFilter(modelData.key)
+                    }
+                }
+                Btn {
+                    visible: !!screen.r.moreMethods
+                    width: parent.chipWidth; height: 48; size: 14
+                    text: "More"
+                    onTapped: app.refundMoreMethods()
+                }
+            }
+        }
+        Btn {
+            x: 624; y: 176; width: 392; height: 48; size: 16
+            selected: !!screen.r.itemFilter
+            text: screen.r.itemFilter ? "Item: " + screen.r.itemFilter : "Item: Any (tap to search)"
+            onTapped: app.refundSearchItem()
+        }
+        Row {
+            x: 624; y: 232; spacing: 8
+            Btn { width: 192; height: 48; size: 16; selected: screen.r.keypadMode !== "amount"; text: "Receipt #"; onTapped: app.refundKeypadMode("receipt") }
+            Btn { width: 192; height: 48; size: 16; selected: screen.r.keypadMode === "amount"; text: "Amount"; onTapped: app.refundKeypadMode("amount") }
+        }
+        Label {
+            x: 624; y: 286; width: 392; height: 34; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight
+            font.pixelSize: 26; font.bold: true
+            text: screen.r.keypadMode === "amount"
+                ? (screen.v.entry ? "$" + screen.v.entry : (screen.r.amountFilter ? "Amount: " + screen.r.amountFilter : "Amount: -"))
+                : (screen.v.entry ? "Receipt #" + screen.v.entry : "Receipt #: -")
+        }
+        Keypad { x: 624; y: 326; keyWidth: 125; keyHeight: 62 }
+        Btn {
+            x: 624; y: 606; width: 392; height: 64; primary: true; size: 20
+            text: screen.r.keypadMode === "amount"
+                ? (screen.v.entry !== "" ? "Filter by amount" : (screen.r.amountFilter ? "Clear amount" : "Filter by amount"))
+                : "Open that sale"
+            enabled: screen.r.keypadMode === "amount"
+                ? (screen.v.entry !== "" || !!screen.r.amountFilter)
+                : screen.v.entry !== ""
+            onTapped: screen.r.keypadMode === "amount" ? app.refundApplyAmount() : app.refundOpenTyped()
+        }
+        Rectangle {
+            x: 624; y: 678; width: 392; height: 82; radius: 8
+            visible: !!(screen.r.printerAlert || screen.r.reprintStatus)
+            color: screen.r.printerAlert ? "#fff8eb" : "#edf7ed"
+            border.color: screen.r.printerAlert ? "#d9822b" : "#2e7d32"
+            Label {
+                x: 10; y: 6; width: 372; height: 70
+                verticalAlignment: Text.AlignVCenter
+                wrapMode: Text.WordWrap; maximumLineCount: 3; elide: Text.ElideRight
+                font.pixelSize: 15; font.bold: true
+                color: screen.r.printerAlert ? "#8a4b08" : "#1f5c24"
+                text: screen.r.printerAlert || screen.r.reprintStatus || ""
+            }
+        }
+        Label {
+            x: 624; y: 678; width: 392; height: 82
+            visible: !(screen.r.printerAlert || screen.r.reprintStatus) && screen.v.message !== ""
+            wrapMode: Text.WordWrap; maximumLineCount: 3; elide: Text.ElideRight
+            color: "#a3261b"; font.bold: true; font.pixelSize: 16
+            text: screen.v.message
+        }
     }
 
     // ----- choosing what came back -----
@@ -75,18 +213,46 @@ Item {
             }
         }
         Row {
-            x: 8; y: 568; spacing: 8
-            Btn { width: 296; height: 64; text: "Everything"; onTapped: app.refundAll(true) }
-            Btn { width: 296; height: 64; text: "Clear"; onTapped: app.refundAll(false) }
+            x: 8; y: 560; spacing: 8
+            Btn { width: screen.r.canReprint ? 194 : 296; height: 56; text: "Everything"; onTapped: app.refundAll(true) }
+            Btn { width: screen.r.canReprint ? 160 : 296; height: 56; text: "Clear"; onTapped: app.refundAll(false) }
+            Btn {
+                visible: !!screen.r.canReprint
+                width: 230; height: 56; size: 18
+                text: screen.r.printing ? "Printing" : "Reprint receipt"
+                enabled: !screen.r.printing
+                onTapped: app.refundReprint()
+            }
         }
         Pager {
-            x: 8; y: 640
+            x: 8; y: 622
+            barHeight: 52
             visible: screen.mode === "sale" && screen.r.pages > 1
             page: screen.r.page || 0
             pages: screen.r.pages || 1
             onTurned: function(delta) { app.refundTurn(delta) }
         }
-        Label { x: 8; y: 704; width: 600; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
+        Rectangle {
+            x: 8; y: 682; width: 600; height: 76; radius: 8
+            visible: !!(screen.r.printerAlert || screen.r.reprintStatus)
+            color: screen.r.printerAlert ? "#fff8eb" : "#edf7ed"
+            border.color: screen.r.printerAlert ? "#d9822b" : "#2e7d32"
+            Label {
+                x: 12; y: 6; width: 576; height: 64
+                verticalAlignment: Text.AlignVCenter
+                wrapMode: Text.WordWrap; maximumLineCount: 3; elide: Text.ElideRight
+                font.pixelSize: 16; font.bold: true
+                color: screen.r.printerAlert ? "#8a4b08" : "#1f5c24"
+                text: screen.r.printerAlert || screen.r.reprintStatus || ""
+            }
+        }
+        Label {
+            x: 8; y: 688; width: 600; height: 70
+            visible: !(screen.r.printerAlert || screen.r.reprintStatus) && screen.v.message !== ""
+            wrapMode: Text.WordWrap; maximumLineCount: 3; elide: Text.ElideRight
+            color: "#a3261b"; font.bold: true
+            text: screen.v.message
+        }
     }
 
     Item {

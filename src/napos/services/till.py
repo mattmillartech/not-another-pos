@@ -24,6 +24,9 @@ from ..data.store import (
     Handover,
     PastSale,
     Quote,
+    SaleReceiptSnapshot,
+    SalesFilter,
+    SaleSummary,
     Store,
     check_drawer_event,
 )
@@ -560,6 +563,21 @@ class Till:
 
     def recent_sales(self, limit: int, offset: int) -> list[tuple[int, str, str, int, int]]:
         return self.store.recent_sales(limit, offset)
+
+    def search_sales_count(self, filters: SalesFilter | None = None) -> int:
+        return self.store.search_sales_count(filters)
+
+    def search_sales(self, limit: int, offset: int = 0, filters: SalesFilter | None = None) -> list[SaleSummary]:
+        return self.store.search_sales(limit, offset, filters)
+
+    def sale_clerks(self) -> list[str]:
+        return self.store.sale_clerks()
+
+    def sale_methods(self) -> list[str]:
+        return self.store.sale_methods()
+
+    def sale_receipt(self, number: int) -> SaleReceiptSnapshot:
+        return self.store.sale_receipt(number)
 
     def past_sale(self, number: int) -> PastSale:
         return self.store.past_sale(number)

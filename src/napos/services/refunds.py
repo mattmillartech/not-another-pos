@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from collections.abc import Callable
+from datetime import datetime, timedelta
+from datetime import time as dt_time
 from typing import Any
 from uuid import uuid4
 
-from ..data.store import Handover, PastSale, Quote
+from ..data.store import Handover, PastSale, Quote, SalesFilter
 from ..domain.invoices import WAYS
 from ..domain.money import ONE, money, parse_decimal, quantity_text
 from ..domain.receipt import format_weight_breakdown
@@ -17,15 +19,28 @@ SALES = 8  # past sales on one page
 LINES = 4  # sale lines on one page
 READ_BACK = 12  # returned lines on one page of the review
 REASONS = ("Changed their mind", "Damaged or spoiled", "Rang up wrong", "Something else")
+DATE_PRESETS = ("today", "yesterday", "last7", "all")
+KEYPAD_MODES = ("receipt", "amount")
+CLERK_PAGE_SIZE = 2
+METHOD_PAGE_SIZE = 2
 
 
 class RefundDesk:
     """One visit to the Sales / Refund screen. Nothing is written until `confirm`."""
 
-    def __init__(self, till: Till, cash_step: int) -> None:
+    def __init__(self, till: Till, cash_step: int, now: Callable[[], datetime] | None = None) -> None:
         self.till = till
         self.cash_step = cash_step
+        self.now: Callable[[], datetime] = now or (lambda: datetime.now().astimezone())
         self.page = 0
+        self.date_preset = "all"
+        self.clerk_filter = ""
+        self.method_filter = ""
+        self.item_filter = ""
+        self.amount_filter: int | None = None
+        self.keypad_mode = "receipt"
+        self.clerk_page = 0
+        self.method_page = 0
         self.number: int | None = None
         self.past: PastSale | None = None
         self.done: Handover | None = None
@@ -44,11 +59,115 @@ class RefundDesk:
         self.review_page = 0
         self.request = uuid4().hex  # one per refund, so a retry cannot pay twice
 
+    # ----- filters -----
+
+    @property
+    def has_filters(self) -> bool:
+        return (
+            self.date_preset != "all"
+            or bool(self.clerk_filter)
+            or bool(self.method_filter)
+            or bool(self.item_filter)
+            or self.amount_filter is not None
+        )
+
+    def _date_bounds(self) -> tuple[int | None, int | None]:
+        if self.date_preset == "all":
+            return None, None
+        today = self.now().astimezone().date()
+        today_start = datetime.combine(today, dt_time.min).astimezone()
+        tomorrow_start = datetime.combine(today + timedelta(days=1), dt_time.min).astimezone()
+        if self.date_preset == "today":
+            return int(today_start.timestamp()), int(tomorrow_start.timestamp())
+        if self.date_preset == "yesterday":
+            yesterday_start = datetime.combine(today - timedelta(days=1), dt_time.min).astimezone()
+            return int(yesterday_start.timestamp()), int(today_start.timestamp())
+        if self.date_preset == "last7":
+            week_start = datetime.combine(today - timedelta(days=6), dt_time.min).astimezone()
+            return int(week_start.timestamp()), int(tomorrow_start.timestamp())
+        return None, None
+
+    def _filters(self) -> SalesFilter:
+        start_epoch, end_epoch = self._date_bounds()
+        return SalesFilter(
+            start_epoch=start_epoch,
+            end_epoch=end_epoch,
+            clerk=self.clerk_filter,
+            method=self.method_filter,
+            item=self.item_filter,
+            amount_cents=self.amount_filter,
+        )
+
+    def set_date_preset(self, preset: str) -> None:
+        if preset in DATE_PRESETS and self.date_preset != preset:
+            self.date_preset = preset
+            self.page = 0
+
+    def set_clerk(self, clerk: str) -> None:
+        if self.clerk_filter != clerk:
+            self.clerk_filter = clerk
+            self.page = 0
+
+    def set_method(self, method: str) -> None:
+        if self.method_filter != method:
+            self.method_filter = method
+            self.page = 0
+
+    def set_item(self, item: str) -> None:
+        cleaned = " ".join(item.split())
+        if self.item_filter != cleaned:
+            self.item_filter = cleaned
+            self.page = 0
+
+    def set_amount(self, cents: int | None) -> None:
+        if self.amount_filter != cents:
+            self.amount_filter = cents
+            self.page = 0
+
+    def set_keypad_mode(self, mode: str) -> None:
+        if mode in KEYPAD_MODES:
+            self.keypad_mode = mode
+
+    def clear_filters(self) -> None:
+        self.date_preset = "all"
+        self.clerk_filter = ""
+        self.method_filter = ""
+        self.item_filter = ""
+        self.amount_filter = None
+        self.page = 0
+        self.clerk_page = 0
+        self.method_page = 0
+
+    def _clerk_options(self) -> list[str]:
+        options = list(dict.fromkeys([*self.till.clerks(), *self.till.sale_clerks()]))
+        if self.clerk_filter and self.clerk_filter not in options:
+            options.append(self.clerk_filter)
+        return options
+
+    def _method_options(self) -> list[str]:
+        active_others = [key for key, other in self.till.others.items() if other.active]
+        options = list(dict.fromkeys([CASH, *CARDS, *active_others, *self.till.sale_methods()]))
+        if self.method_filter and self.method_filter not in options:
+            options.append(self.method_filter)
+        return options
+
+    def next_clerks(self) -> None:
+        options = self._clerk_options()
+        if len(options) > CLERK_PAGE_SIZE:
+            pages = (len(options) - 1) // CLERK_PAGE_SIZE + 1
+            self.clerk_page = (self.clerk_page + 1) % pages
+
+    def next_methods(self) -> None:
+        options = self._method_options()
+        if len(options) > 3:
+            pages = (len(options) - 1) // METHOD_PAGE_SIZE + 1
+            self.method_page = (self.method_page + 1) % pages
+
     # ----- what the clerk does -----
 
     def turn(self, by: int) -> None:
         if self.number is None:
-            last = max((self.till.sale_count() - 1) // SALES, 0)
+            last = max((self.till.search_sales_count(self._filters()) - 1) // SALES, 0)
             self.page = max(0, min(self.page + by, last))
         elif self.reviewing:
             last = max((sum(map(bool, self.back)) - 1) // READ_BACK, 0)
@@ -253,18 +372,63 @@ class RefundDesk:
 
     def view(self) -> dict[str, Any]:
         if self.past is None or self.number is None:
+            filters = self._filters()
+            match_count = self.till.search_sales_count(filters)
+            pages = max((match_count - 1) // SALES + 1, 1)
+            self.page = min(self.page, pages - 1)
             sales = [
                 {
-                    "number": number,
-                    "when": datetime.fromisoformat(at).astimezone().strftime("%b %d, %H:%M"),
-                    "clerk": clerk,
-                    "total": money(total),
-                    "refunded": bool(refunds),
+                    "number": row.number,
+                    "when": datetime.fromisoformat(row.at).astimezone().strftime("%b %d, %H:%M"),
+                    "clerk": row.clerk,
+                    "payment": ", ".join(self.till.method_name(m) for m in row.methods),
+                    "total": money(row.total),
+                    "refunded": bool(row.refunds),
                 }
-                for number, at, clerk, total, refunds in self.till.recent_sales(SALES, self.page * SALES)
+                for row in self.till.search_sales(SALES, self.page * SALES, filters)
             ]
-            pages = max((self.till.sale_count() - 1) // SALES + 1, 1)
-            return {"mode": "list", "title": "Sales", "sales": sales, "page": self.page, "pages": pages}
+            all_clerks = self._clerk_options()
+            if len(all_clerks) > CLERK_PAGE_SIZE:
+                clerk_pages = (len(all_clerks) - 1) // CLERK_PAGE_SIZE + 1
+                self.clerk_page = min(self.clerk_page, clerk_pages - 1)
+                first_clerk = self.clerk_page * CLERK_PAGE_SIZE
+                shown_clerks = all_clerks[first_clerk : first_clerk + CLERK_PAGE_SIZE]
+                more_clerks = True
+            else:
+                shown_clerks = all_clerks
+                more_clerks = False
+            all_methods = self._method_options()
+            if len(all_methods) > 3:
+                method_pages = (len(all_methods) - 1) // METHOD_PAGE_SIZE + 1
+                self.method_page = min(self.method_page, method_pages - 1)
+                first_method = self.method_page * METHOD_PAGE_SIZE
+                shown_method_keys = all_methods[first_method : first_method + METHOD_PAGE_SIZE]
+                more_methods = True
+            else:
+                shown_method_keys = all_methods
+                more_methods = False
+            shown_methods = [{"key": key, "label": self.till.method_name(key)} for key in shown_method_keys]
+            return {
+                "mode": "list",
+                "title": "Sales",
+                "sales": sales,
+                "page": self.page,
+                "pages": pages,
+                "matchCount": match_count,
+                "datePreset": self.date_preset,
+                "clerkFilter": self.clerk_filter,
+                "methodFilter": self.method_filter,
+                "itemFilter": self.item_filter,
+                "amountFilter": money(self.amount_filter) if self.amount_filter is not None else "",
+                "keypadMode": self.keypad_mode,
+                "hasFilters": self.has_filters,
+                "clerks": shown_clerks,
+                "allClerks": all_clerks,
+                "moreClerks": more_clerks,
+                "methods": shown_methods,
+                "allMethods": [{"key": key, "label": self.till.method_name(key)} for key in all_methods],
+                "moreMethods": more_methods,
+            }
         title = f"Refund  \u00b7  sale {self.number}"
         if self.done is not None:
             return {
