@@ -5,15 +5,16 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from time import time
+from typing import Any
 from uuid import uuid4
 
-from PySide6.QtCore import Property, QCoreApplication, QObject, QTimer, Signal, Slot
+from PySide6.QtCore import Property, QCoreApplication, QObject, QTimer, Signal, SignalInstance, Slot
 
 from .. import demo
 from ..domain.access import usable
 from ..domain.discount import Discount
 from ..domain.money import ONE, line_total, money, parse_decimal, quantity_text
-from ..domain.sale import Product, Sale
+from ..domain.sale import Line, Product, Sale
 from ..domain.tax import NO_TAX, TaxRate, TaxSettings
 from ..services.access import check, hash_passcode
 from ..services.till import SaveFailed, Till, open_demo
@@ -127,7 +128,7 @@ class Controller(QObject):
         self._allowed: set[str] = set()  # items already allowed past their count in this sale
         self._pay = "cash"
         self._vouchers = 1
-        self._saved: dict = {}
+        self._saved: dict[str, str] = {}
         self._message = ""
         self._admin = "jam" if "jam" in self.products else next(iter(self.products))
         self._admin_page = 0
@@ -141,7 +142,7 @@ class Controller(QObject):
         self._cash_moves = 0
         self._counted: int | None = None
         self._count_at = 0
-        self._undo: tuple | None = None  # the lines and discount before the last removal
+        self._undo: tuple[list[Line], Discount | None] | None = None  # the lines and discount before the last removal
 
         # Cached catalog / basket lookups and per-slice view snapshots.
         self._catalog_version = 0
@@ -150,7 +151,7 @@ class Controller(QObject):
         self._shown_cache: dict[str, list[Product]] = {}
         self._basket_qty_cache: dict[str, int] | None = None
 
-        self._caches: dict[str, dict | None] = {
+        self._caches: dict[str, dict[str, Any] | None] = {
             "sell": None,
             "entry_view": None,
             "discount": None,
@@ -165,7 +166,7 @@ class Controller(QObject):
             "lock": None,
             "naming": None,
         }
-        self._slice_signals: dict[str, Signal] = {
+        self._slice_signals: dict[str, SignalInstance] = {
             "sell": self.sellChanged,
             "entry_view": self.entryViewChanged,
             "discount": self.discountChanged,
@@ -254,7 +255,7 @@ class Controller(QObject):
 
     # ----- passcodes -----
 
-    def _lock_view(self) -> dict:
+    def _lock_view(self) -> dict[str, Any]:
         lock = self._lock
         if lock is None:
             return {}
@@ -384,7 +385,7 @@ class Controller(QObject):
 
     # ----- what the screens read -----
 
-    def _naming_view(self) -> dict:
+    def _naming_view(self) -> dict[str, Any]:
         naming = self._naming
         if naming is None:
             return {}
@@ -415,7 +416,7 @@ class Controller(QObject):
         except ValueError:
             return None
 
-    def _discount_view(self) -> dict:
+    def _discount_view(self) -> dict[str, Any]:
         if not self._discounting:
             return {}
         sale = self.sale
@@ -432,7 +433,7 @@ class Controller(QObject):
             view["preview"] = f"{money(sale.total)} becomes {money(after)}"
         return view
 
-    def _new_code_view(self) -> dict:
+    def _new_code_view(self) -> dict[str, Any]:
         if self._new_code is None:
             return {}
         if not self._new_code:
@@ -453,11 +454,11 @@ class Controller(QObject):
     def banner(self) -> str:
         return "TRIAL: saved on this computer" if self.till.saves else "DEMO: nothing is saved"
 
-    @Property("QVariantList", constant=True)
+    @Property("QVariantList", constant=True)  # type: ignore[arg-type]  # PySide6 stubs omit str type names
     def clerks(self) -> list[str]:
         return self.till.clerks()
 
-    @Property("QVariantList", constant=True)
+    @Property("QVariantList", constant=True)  # type: ignore[arg-type]  # PySide6 stubs omit str type names
     def categories(self) -> list[str]:
         return list(demo.CATEGORIES)
 
@@ -485,69 +486,69 @@ class Controller(QObject):
 
     # ----- scoped cached snapshot properties -----
 
-    def _cached(self, name: str, builder: Callable[[], dict]) -> dict:
+    def _cached(self, name: str, builder: Callable[[], dict[str, Any]]) -> dict[str, Any]:
         snapshot = self._caches[name]
         if snapshot is None:
             snapshot = builder()
             self._caches[name] = snapshot
         return snapshot
 
-    @Property("QVariantMap", notify=lockChanged)
-    def lockView(self) -> dict:
+    @Property("QVariantMap", notify=lockChanged)  # type: ignore[arg-type]  # PySide6 stubs omit str type names
+    def lockView(self) -> dict[str, Any]:
         return self._cached("lock", self._lock_view)
 
-    @Property("QVariantMap", notify=namingChanged)
-    def namingView(self) -> dict:
+    @Property("QVariantMap", notify=namingChanged)  # type: ignore[arg-type]  # PySide6 stubs omit str type names
+    def namingView(self) -> dict[str, Any]:
         return self._cached("naming", self._naming_view)
 
-    @Property("QVariantMap", notify=sellChanged)
-    def sellView(self) -> dict:
+    @Property("QVariantMap", notify=sellChanged)  # type: ignore[arg-type]  # PySide6 stubs omit str type names
+    def sellView(self) -> dict[str, Any]:
         return self._cached("sell", self._sell_view)
 
-    @Property("QVariantMap", notify=entryViewChanged)
-    def entryView(self) -> dict:
+    @Property("QVariantMap", notify=entryViewChanged)  # type: ignore[arg-type]  # PySide6 stubs omit str type names
+    def entryView(self) -> dict[str, Any]:
         return self._cached("entry_view", self._entry_view)
 
-    @Property("QVariantMap", notify=discountChanged)
-    def discountView(self) -> dict:
+    @Property("QVariantMap", notify=discountChanged)  # type: ignore[arg-type]  # PySide6 stubs omit str type names
+    def discountView(self) -> dict[str, Any]:
         return self._cached("discount", self._discount_view)
 
-    @Property("QVariantMap", notify=cartChanged)
-    def cartView(self) -> dict:
+    @Property("QVariantMap", notify=cartChanged)  # type: ignore[arg-type]  # PySide6 stubs omit str type names
+    def cartView(self) -> dict[str, Any]:
         return self._cached("cart", self._cart_view)
 
-    @Property("QVariantMap", notify=payChanged)
-    def payView(self) -> dict:
+    @Property("QVariantMap", notify=payChanged)  # type: ignore[arg-type]  # PySide6 stubs omit str type names
+    def payView(self) -> dict[str, Any]:
         return self._cached("pay", self._pay_view)
 
-    @Property("QVariantMap", notify=savedChanged)
-    def savedView(self) -> dict:
+    @Property("QVariantMap", notify=savedChanged)  # type: ignore[arg-type]  # PySide6 stubs omit str type names
+    def savedView(self) -> dict[str, Any]:
         return self._cached("saved", self._saved_view)
 
-    @Property("QVariantMap", notify=adminChanged)
-    def adminView(self) -> dict:
+    @Property("QVariantMap", notify=adminChanged)  # type: ignore[arg-type]  # PySide6 stubs omit str type names
+    def adminView(self) -> dict[str, Any]:
         return self._cached("admin", self._admin_view)
 
-    @Property("QVariantMap", notify=refundChanged)
-    def refundView(self) -> dict:
+    @Property("QVariantMap", notify=refundChanged)  # type: ignore[arg-type]  # PySide6 stubs omit str type names
+    def refundView(self) -> dict[str, Any]:
         return self._cached("refund", self._refund_view)
 
-    @Property("QVariantMap", notify=closeChanged)
-    def closeView(self) -> dict:
+    @Property("QVariantMap", notify=closeChanged)  # type: ignore[arg-type]  # PySide6 stubs omit str type names
+    def closeView(self) -> dict[str, Any]:
         return self._cached("close", self._close_view)
 
-    @Property("QVariantMap", notify=taxChanged)
-    def taxView(self) -> dict:
+    @Property("QVariantMap", notify=taxChanged)  # type: ignore[arg-type]  # PySide6 stubs omit str type names
+    def taxView(self) -> dict[str, Any]:
         return self._cached("tax", self._tax_view)
 
-    @Property("QVariantMap", notify=settingsChanged)
-    def settingsView(self) -> dict:
+    @Property("QVariantMap", notify=settingsChanged)  # type: ignore[arg-type]  # PySide6 stubs omit str type names
+    def settingsView(self) -> dict[str, Any]:
         return self._cached("settings", self._settings_view)
 
     # ----- plain Python aggregate snapshot (for unit tests) -----
 
     @property
-    def view(self) -> dict:
+    def view(self) -> dict[str, Any]:
         sell = self._sell_view()
         cart = self._cart_view()
         settings = self._settings_view()
@@ -602,7 +603,7 @@ class Controller(QObject):
             self._basket_qty_cache = counts
         return self._basket_qty_cache
 
-    def _sell_view(self) -> dict:
+    def _sell_view(self) -> dict[str, Any]:
         shown = self._shown()
         pages = max((len(shown) - 1) // PAGE + 1, 1)
         page = min(self._page, pages - 1)  # products can be hidden or moved away
@@ -614,7 +615,7 @@ class Controller(QObject):
             "tiles": [self._tile(p, basket) for p in shown[page * PAGE : (page + 1) * PAGE]],
         }
 
-    def _cart_view(self) -> dict:
+    def _cart_view(self) -> dict[str, Any]:
         sale = self.sale
         count = len(sale.lines)
         end = max(count - self._cart_back, min(ROWS, count))
@@ -636,13 +637,13 @@ class Controller(QObject):
             "discountText": self._discount_text(),
         }
 
-    def _saved_view(self) -> dict:
+    def _saved_view(self) -> dict[str, Any]:
         return self._saved
 
-    def _refund_view(self) -> dict:
+    def _refund_view(self) -> dict[str, Any]:
         return self._desk.view() if self._screen == "refund" else {}
 
-    def _settings_view(self) -> dict:
+    def _settings_view(self) -> dict[str, Any]:
         return {
             "people": [
                 {"name": p.name, "set": bool(p.passcode), "admin": p.admin} for p in self.till.people.values()
@@ -680,11 +681,11 @@ class Controller(QObject):
         in_basket = basket.get(product.key, 0) if basket is not None else self.sale.in_basket(product.key)
         return quantity_text(max(product.stock - in_basket, 0)) + " left"
 
-    def _tile(self, p: Product, basket: dict[str, int] | None = None) -> dict:
+    def _tile(self, p: Product, basket: dict[str, int] | None = None) -> dict[str, Any]:
         price = money(p.price) + (f" / {p.unit}" if p.weighed else "")
         return {"key": p.key, "name": p.name, "price": price, "left": self._left(p, basket)}
 
-    def _row(self, index: int) -> dict:
+    def _row(self, index: int) -> dict[str, Any]:
         line = self.sale.lines[index]
         unit = f" {line.product.unit}" if line.product.weighed else ""
         return {
@@ -697,7 +698,7 @@ class Controller(QObject):
             "total": money(line.shelf_total),
         }
 
-    def _entry_view(self) -> dict:
+    def _entry_view(self) -> dict[str, Any]:
         """The keypad panel: a weight for a new line, or a new quantity for an old one."""
         if self._line is not None:
             product = self.sale.lines[self._line].product
@@ -726,7 +727,7 @@ class Controller(QObject):
         except ValueError:
             return None
 
-    def _pay_view(self) -> dict:
+    def _pay_view(self) -> dict[str, Any]:
         sale = self.sale
         typed = self._typed_cents()
         received = typed if typed is not None else 0
@@ -771,7 +772,7 @@ class Controller(QObject):
             "pending": money(sale.pending.applied if sale.pending else 0),
         }
 
-    def _admin_view(self) -> dict:
+    def _admin_view(self) -> dict[str, Any]:
         p = self.products[self._admin]
         every = list(self.products.values())
         pages = (len(every) - 1) // ADMIN_ROWS + 1
@@ -814,7 +815,7 @@ class Controller(QObject):
         name = next((r.name + " " + _percent(r.points) for r in self.tax.rates if r.key == key), "none")
         return name if choice else f"default ({name})"
 
-    def _tax_view(self) -> dict:
+    def _tax_view(self) -> dict[str, Any]:
         return {
             "enabled": self.tax.enabled,
             "included": self.tax.included,
@@ -826,7 +827,7 @@ class Controller(QObject):
             ],
         }
 
-    def _close_view(self) -> dict:
+    def _close_view(self) -> dict[str, Any]:
         float_cents, sales, payouts = 15000, 42635 + self._cash_moves, 6000
         expected = float_cents + sales - payouts
         counted = self._counted
@@ -1069,7 +1070,7 @@ class Controller(QObject):
 
     @Slot()
     def acceptEntry(self) -> None:
-        if not self.entryView.get("valid") or not self._can_edit():
+        if not self._cached("entry_view", self._entry_view).get("valid") or not self._can_edit():
             return
         quantity = parse_decimal(self._entry, 3)
         index, weighing = self._line, self._weigh
@@ -1159,7 +1160,7 @@ class Controller(QObject):
             dirty.add("sell")
         self._emit(dirty=dirty)
 
-    def _basket(self) -> tuple:
+    def _basket(self) -> tuple[list[Line], Discount | None]:
         return [replace(line) for line in self.sale.lines], self.sale.discount
 
     @Slot()
@@ -1200,7 +1201,7 @@ class Controller(QObject):
 
     @Slot()
     def acceptCash(self) -> None:
-        if not self.payView["canAccept"]:
+        if not self._cached("pay", self._pay_view)["canAccept"]:
             return
         if self.sale.total == 0:  # discounted to nothing: saved with no payment
             self._finish_or_stay(0)
@@ -1232,7 +1233,7 @@ class Controller(QObject):
 
     @Slot()
     def acceptVouchers(self) -> None:
-        if not self.payView["canVoucher"]:
+        if not self._cached("pay", self._pay_view)["canVoucher"]:
             return
         self.sale.pay_vouchers(self._vouchers * demo.VOUCHER_VALUE)
         self._pay, self._entry = "cash", ""

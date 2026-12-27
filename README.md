@@ -14,6 +14,12 @@ Early, and not ready for real selling yet. The screens can be tried with made-up
 
 ## Try the screens
 
+Ubuntu 24.04 LTS, Arch Linux and Fedora are the Linux targets, and Windows 10 and 11 are targets too. The tests run on each Linux and on Windows Server 2025, which stands in for Windows 10 and 11. The screens need a few system libraries:
+
+    sudo apt-get install libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3    # Ubuntu
+    sudo pacman -S --needed libglvnd libxkbcommon fontconfig dbus glib2             # Arch
+    sudo dnf install libglvnd-egl libglvnd-glx libxkbcommon fontconfig dbus-libs glib2    # Fedora
+
 With [uv](https://docs.astral.sh/uv/) installed:
 
     uv run napos --demo          # nothing is saved
