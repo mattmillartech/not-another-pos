@@ -7,6 +7,7 @@ import secrets
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
@@ -17,7 +18,9 @@ from ..domain.access import MAX_WAIT, Person, wait_after
 from ..domain.discount import Discount
 from ..domain.money import ONE
 from ..domain.refunds import CARDS, Method
+from ..domain.reports import WeighedReportRow
 from ..domain.sale import Product, Sale
+from ..domain.scale import WeighSettings
 from ..domain.tax import TaxSettings
 from .access import Attempt, check
 
@@ -34,7 +37,7 @@ class SaveFailed(Exception):
 def _writing() -> Iterator[None]:
     try:
         yield
-    except (sqlcipher.Error, OSError, ValueError) as error:
+    except (sqlcipher.Error, OSError, ValueError, TypeError) as error:
         raise SaveFailed(str(error)) from error
 
 
@@ -49,6 +52,7 @@ class Till:
         self.methods = methods
         self.saves = saves
         self.tax = store.tax_settings()
+        self.weigh = store.weigh_settings()
         self.people = {person.name: person for person in store.people()}
         self.products = {product.key: product for product in store.products()}
         self._stale: set[str] = set()  # products whose last read failed
@@ -173,6 +177,22 @@ class Till:
         with _writing():
             self.store.put_custom_amount_passcode(required)
         self.custom_passcode = required
+
+    def set_weigh(self, settings: WeighSettings) -> None:
+        with _writing():
+            self.store.put_weigh_settings(settings)
+        self.weigh = settings
+
+    def export_catalogue(self) -> dict[str, Any]:
+        return self.store.export_catalogue()
+
+    def import_catalogue(self, payload: dict[str, Any]) -> None:
+        with _writing():
+            self.store.import_catalogue(payload)
+        self._reload()
+
+    def weighed_sales_report(self) -> list[WeighedReportRow]:
+        return self.store.weighed_sales_report()
 
     # ----- people -----
 

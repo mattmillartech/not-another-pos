@@ -177,6 +177,14 @@ MIGRATIONS = (
     ALTER TABLE sale_line ADD COLUMN discount_cents INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE sale_line ADD COLUMN discount_label TEXT NOT NULL DEFAULT '';
     """,
+    # 8: product preset tare and immutable gross/tare/net weights on sale lines
+    """
+    ALTER TABLE product ADD COLUMN tare INTEGER NOT NULL DEFAULT 0 CHECK (tare >= 0);
+    ALTER TABLE sale_line ADD COLUMN gross_weight INTEGER NOT NULL DEFAULT 0 CHECK (gross_weight >= 0);
+    ALTER TABLE sale_line ADD COLUMN tare_weight INTEGER NOT NULL DEFAULT 0 CHECK (tare_weight >= 0);
+    ALTER TABLE sale_line ADD COLUMN tare_source TEXT NOT NULL DEFAULT '';
+    UPDATE sale_line SET gross_weight = quantity WHERE unit <> '' AND product_key <> '';
+    """,
 )
 
 

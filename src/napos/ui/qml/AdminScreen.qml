@@ -53,7 +53,7 @@ Item {
         y: 128
         width: 480
         height: 630
-        property bool busy: a.pricing || a.correcting
+        property bool busy: a.pricing || a.correcting || !!a.editingTare
         id: detail
         Label { width: 344; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight; font.pixelSize: 26; font.bold: true; text: a.newName ? "New: " + a.newName : a.name }
         Btn { x: 360; width: 120; height: 56; visible: !detail.busy; text: "Rename"; onTapped: app.renameProduct() }
@@ -77,7 +77,11 @@ Item {
                 Btn { width: 232; height: 64; selected: a.voucherOk; text: a.voucherName + (a.voucherOk ? ": yes" : ": no"); onTapped: app.toggleVoucherOk() }
                 Btn { width: 240; height: 64; selected: a.hidden; text: a.hidden ? "Hidden from sale screen" : "On the sale screen"; onTapped: app.toggleHidden() }
             }
-            Btn { width: 232; height: 64; selected: a.counted; text: a.counted ? "Count stock: on" : "Count stock: off"; onTapped: app.toggleCounted() }
+            Row {
+                spacing: 8
+                Btn { width: 232; height: 64; selected: a.counted; text: a.counted ? "Count stock: on" : "Count stock: off"; onTapped: app.toggleCounted() }
+                Btn { width: 240; height: 64; visible: !!a.weighed; text: "Default tare: " + (a.tareText || "none"); onTapped: app.editTare() }
+            }
             Label { visible: a.counted; font.pixelSize: 26; text: "In stock: " + a.stock }
             Row {
                 spacing: 8
@@ -93,9 +97,9 @@ Item {
         Item {
             y: 76
             visible: detail.busy
-            Label { font.pixelSize: 36; text: a.correcting ? "Counted " + (v.entry || "0") : "Price $" + (v.entry || "0") }
+            Label { font.pixelSize: 32; text: a.editingTare ? "Default tare (" + (a.unit || "") + "): " + (v.entry || "0") : a.correcting ? "Counted " + (v.entry || "0") : "Price $" + (v.entry || "0") }
             Keypad { y: 56; keyHeight: 64 }
-            Btn { y: 352; width: 328; height: 64; primary: true; text: a.correcting ? "Save count" : "Save price"; enabled: v.entry !== ""; onTapped: a.correcting ? app.saveCorrection() : app.savePrice() }
+            Btn { y: 352; width: 328; height: 64; primary: true; text: a.editingTare ? "Save tare" : a.correcting ? "Save count" : "Save price"; enabled: v.entry !== ""; onTapped: a.editingTare ? app.saveTare() : a.correcting ? app.saveCorrection() : app.savePrice() }
             Btn { x: 336; y: 352; width: 128; height: 64; text: "Cancel"; onTapped: app.pick(a.key) }
         }
     }

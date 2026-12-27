@@ -127,61 +127,139 @@ Item {
         width: 600
         height: 696
         visible: !!v.weigh.name
-        Label { width: 600; font.pixelSize: 28; font.bold: true; text: v.weigh.name || "" }
-        Label { y: 40; text: v.weigh.price || "" }
-        Label { y: 84; text: v.weigh.help || "" }
-        Label { y: 120; font.pixelSize: 48; text: (v.entry || "0") + " " + (v.weigh.unit || "") }
-        Label { x: 340; y: 132; font.pixelSize: 36; text: v.weigh.total || "" }
-        Keypad { x: 0; y: 200 }
-        Label { x: 340; y: 212; width: 252; wrapMode: Text.WordWrap; color: "#4a545e"; visible: !!v.weigh.discount; text: "Line discount: " + (v.weigh.discount || "") }
-        Btn { y: 536; width: 160; height: 72; text: "Cancel"; onTapped: app.cancelEntry() }
-        Btn { x: 168; y: 536; width: 160; height: 72; primary: true; text: v.weigh.action || "Add"; enabled: !!v.weigh.valid; onTapped: app.acceptEntry() }
-        Btn { x: 340; y: 536; width: 252; height: 72; visible: !!v.weigh.replacing; text: "Discount item"; onTapped: app.openLineDiscount() }
-    }
 
-    Item {
-        id: customPanel
-        property var c: v.custom
-        x: 8
-        y: 64
-        width: 600
-        height: 696
-        visible: !!c.open
-        Label { width: 600; font.pixelSize: 28; font.bold: true; text: "Custom amount" }
-        Row {
-            y: 44
-            spacing: 8
+        // Piece quantity replacement panel
+        Item {
+            anchors.fill: parent
+            visible: !v.weigh.weighed
+            Label { width: 600; font.pixelSize: 28; font.bold: true; text: v.weigh.name || "" }
+            Label { y: 40; text: v.weigh.price || "" }
+            Label { y: 84; text: v.weigh.help || "" }
+            Label { y: 120; font.pixelSize: 48; text: (v.entry || "0") + " " + (v.weigh.unit || "") }
+            Label { x: 340; y: 132; font.pixelSize: 36; text: v.weigh.total || "" }
+            Keypad { x: 0; y: 200 }
+            Btn { y: 536; width: 160; height: 72; text: "Cancel"; onTapped: app.cancelEntry() }
+            Btn { x: 168; y: 536; width: 160; height: 72; primary: true; text: v.weigh.action || "Add"; enabled: !!v.weigh.valid; onTapped: app.acceptEntry() }
+            Label { x: 340; y: 212; width: 252; wrapMode: Text.WordWrap; color: "#4a545e"; visible: !!v.weigh.discount; text: "Line discount: " + (v.weigh.discount || "") }
+            Btn { x: 340; y: 536; width: 252; height: 72; visible: !!v.weigh.replacing; text: "Discount item"; onTapped: app.openLineDiscount() }
+        }
+
+        // Weighed product panel (live scale + manual gross + preset/live/manual tare)
+        Item {
+            anchors.fill: parent
+            visible: !!v.weigh.weighed
+            Label { width: 420; elide: Text.ElideRight; font.pixelSize: 26; font.bold: true; text: v.weigh.name || "" }
+            Label { x: 428; y: 6; width: 172; horizontalAlignment: Text.AlignRight; color: "#4a545e"; text: v.weigh.price || "" }
+
             Rectangle {
-                width: 424; height: 48; radius: 8; color: "white"; border.color: "#8b949e"
-                Label {
-                    x: 16; width: 392; anchors.verticalCenter: parent.verticalCenter
-                    color: customPanel.c.hasLabel ? "#16202a" : "#5b6670"
-                    text: customPanel.c.label || "Custom amount"
+                y: 38
+                width: 600
+                height: 82
+                radius: 8
+                color: "white"
+                border.color: "#c3cad1"
+                Column {
+                    x: 12; y: 10; width: 140; spacing: 4
+                    Label { font.pixelSize: 15; color: "#4a545e"; text: "Gross" }
+                    Label { font.pixelSize: 22; font.bold: true; text: v.weigh.grossText || "" }
+                }
+                Column {
+                    x: 156; y: 10; width: 176; spacing: 4
+                    Label { font.pixelSize: 15; color: "#4a545e"; text: "Tare (" + (v.weigh.tareSource || "None") + ")" }
+                    Label { font.pixelSize: 22; font.bold: true; text: v.weigh.tareText || "" }
+                }
+                Column {
+                    x: 336; y: 10; width: 132; spacing: 4
+                    Label { font.pixelSize: 15; color: "#4a545e"; text: "Net" }
+                    Label { font.pixelSize: 24; font.bold: true; text: v.weigh.netText || "" }
+                }
+                Column {
+                    x: 472; y: 10; width: 116; spacing: 4
+                    Label { width: 116; horizontalAlignment: Text.AlignRight; font.pixelSize: 15; color: "#4a545e"; text: "Total" }
+                    Label { width: 116; horizontalAlignment: Text.AlignRight; font.pixelSize: 24; font.bold: true; text: v.weigh.total || "" }
                 }
             }
-            Btn { width: 168; height: 48; text: "Label"; onTapped: app.editCustomLabel() }
-        }
-        Label { y: 108; width: 336; font.pixelSize: 48; text: "$" + (v.entry || "0") }
-        Label { x: 344; y: 120; width: 256; font.pixelSize: 36; visible: !!customPanel.c.showTotal; text: customPanel.c.total || "" }
-        Label { x: 344; y: 112; width: 256; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: customPanel.c.problem || "" }
-        Keypad { x: 0; y: 184 }
-        Btn {
-            x: 344; y: 184; width: 256; height: 72
-            visible: !!customPanel.c.taxEnabled
-            selected: !!customPanel.c.taxOn
-            text: customPanel.c.taxText || "Tax"
-            onTapped: app.toggleCustomTax()
-        }
-        Label {
-            x: 344; y: 268; width: 256; wrapMode: Text.WordWrap; color: "#4a545e"
-            visible: !!customPanel.c.taxEnabled
-            text: customPanel.c.taxNote || ""
-        }
-        Row {
-            y: 520
-            spacing: 8
-            Btn { width: 160; height: 72; text: "Cancel"; onTapped: app.cancelCustomAmount() }
-            Btn { width: 240; height: 72; primary: true; text: customPanel.c.action || "Add"; enabled: !!customPanel.c.valid; onTapped: app.acceptCustomAmount() }
+
+            Row {
+                y: 128
+                spacing: 8
+                Btn {
+                    visible: !!v.weigh.scaleConnected
+                    width: 112; height: 52; size: 18
+                    text: "Tare"
+                    enabled: !!v.weigh.canTare
+                    onTapped: app.captureTare()
+                }
+                Btn {
+                    width: v.weigh.scaleConnected ? 136 : 192; height: 52; size: 18
+                    selected: !!v.weigh.enteringTare
+                    text: "Type tare"
+                    onTapped: app.startTypeTare()
+                }
+                Btn {
+                    width: v.weigh.scaleConnected ? 136 : 192; height: 52; size: 18
+                    text: "Clear tare"
+                    enabled: !!v.weigh.hasTare
+                    onTapped: app.clearTare()
+                }
+                Btn {
+                    visible: !!v.weigh.scaleConnected
+                    width: 192; height: 52; size: 18
+                    text: v.weigh.mode === "scale" ? "Type weight" : "Use scale"
+                    onTapped: v.weigh.mode === "scale" ? app.useManualWeight() : app.useScaleWeight()
+                }
+            }
+
+            Label { y: 188; width: 600; font.pixelSize: 16; color: "#4a545e"; text: v.weigh.help || "" }
+            Btn { y: 648; width: 328; height: 48; visible: !!v.weigh.replacing; text: "Discount item"; onTapped: app.openLineDiscount() }
+            Label { x: 340; y: 661; width: 260; color: "#4a545e"; visible: !!v.weigh.discount; text: "Line discount: " + (v.weigh.discount || "") }
+
+            // Live scale mode
+            Item {
+                y: 220
+                width: 600
+                height: 460
+                visible: v.weigh.mode === "scale" && !v.weigh.enteringTare
+                Rectangle {
+                    width: 600; height: 156; radius: 8; color: "white"; border.color: "#8b949e"
+                    Label { x: 16; y: 16; font.pixelSize: 16; color: "#4a545e"; text: "Net weight (live scale)" }
+                    Label { x: 16; y: 44; font.pixelSize: 48; font.bold: true; text: v.weigh.netText || "" }
+                    Label { x: 16; y: 112; width: 568; font.pixelSize: 16; color: "#4a545e"; text: "Gross " + (v.weigh.grossText || "") + "  \u2212  Tare " + (v.weigh.tareText || "") + " (" + (v.weigh.tareSource || "None") + ")" }
+                    Label { anchors.right: parent.right; anchors.rightMargin: 16; y: 48; font.pixelSize: 36; font.bold: true; text: v.weigh.total || "" }
+                }
+                Btn { y: 172; width: 148; height: 72; text: "Cancel"; onTapped: app.cancelEntry() }
+                Btn { x: 156; y: 172; width: 220; height: 72; primary: true; text: v.weigh.action || "Add"; enabled: !!v.weigh.valid; onTapped: app.acceptEntry() }
+                Label { x: 388; y: 172; width: 212; height: 72; verticalAlignment: Text.AlignVCenter; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.weigh.blocked || v.message }
+            }
+
+            // Manual weight or manual tare keypad
+            Item {
+                y: 220
+                width: 600
+                height: 460
+                visible: v.weigh.mode === "manual" || !!v.weigh.enteringTare
+                Label { font.pixelSize: 38; font.bold: true; text: (v.weigh.enteringTare ? "Tare: " : "Gross: ") + (v.entry || "0") + " " + (v.weigh.unit || "") }
+                Keypad { x: 0; y: 56; keyHeight: 64 }
+                Btn {
+                    y: 348; width: 160; height: 72
+                    text: "Cancel"
+                    onTapped: v.weigh.enteringTare ? app.cancelTare() : app.cancelEntry()
+                }
+                Btn {
+                    x: 168; y: 348; width: 196; height: 72; primary: true
+                    text: v.weigh.enteringTare ? "Set tare" : (v.weigh.action || "Add")
+                    enabled: v.weigh.enteringTare ? !!v.weigh.tareEntryValid : !!v.weigh.valid
+                    onTapped: v.weigh.enteringTare ? app.acceptTare() : app.acceptEntry()
+                }
+                Label {
+                    x: 376; y: 348; width: 224; height: 72
+                    verticalAlignment: Text.AlignVCenter
+                    wrapMode: Text.WordWrap
+                    color: "#a3261b"
+                    font.bold: true
+                    text: v.weigh.enteringTare ? v.message : (v.weigh.blocked || v.message)
+                }
+            }
         }
     }
 

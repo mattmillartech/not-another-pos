@@ -7,6 +7,7 @@ from dataclasses import dataclass, field, replace
 from .discount import Discount, shares
 from .money import ONE, line_total, round_cash
 from .refunds import CARDS, CASH, INVOICE, Method
+from .scale import TARE_SOURCES
 from .tax import TaxSettings, tax_on
 
 CUSTOM_LABEL = "Custom amount"
@@ -25,6 +26,13 @@ class Product:
     voucher_ok: bool = False
     tax: str = ""  # empty for the till's default, "none", or a rate key
     hidden: bool = False  # kept for past sales, but not offered on the sale screen
+    tare: int = 0  # default container tare in thousandths of `unit`
+
+    def __post_init__(self) -> None:
+        if self.tare < 0:
+            raise ValueError("tare weight cannot be negative")
+        if self.tare > 0 and not self.weighed:
+            raise ValueError("only weighed products can have a default tare weight")
 
 
 LINE_DISCOUNT_KINDS = ("", "amount", "percent", "override")
@@ -33,7 +41,7 @@ LINE_DISCOUNT_KINDS = ("", "amount", "percent", "override")
 @dataclass
 class Line:
     product: Product
-    quantity: int
+    quantity: int  # billed quantity; for weighed lines this is the net weight
     typed_weight: bool = False
     tax_points: int = 0  # the rate when the line was added
     tax_included: bool = False
@@ -44,8 +52,22 @@ class Line:
     discount_cents: int = 0  # computed line adjustment in cents (may be negative if override > shelf)
     discount_label: str = ""  # the code or the admin that allowed the line discount
 
+    tare_weight: int = 0  # thousandths, already taken off `quantity`
+    tare_source: str = ""  # "", "preset", "scale", or "manual"
+
     def __post_init__(self) -> None:
+        if self.tare_weight < 0:
+            raise ValueError("tare weight cannot be negative")
+        if self.tare_source not in TARE_SOURCES:
+            raise ValueError(f"unknown tare source: {self.tare_source!r}")
+        if not self.product.weighed and (self.tare_weight or self.tare_source):
+            raise ValueError("non-weighed lines cannot have a tare weight")
         self.recompute_discount()
+
+    @property
+    def gross_weight(self) -> int:
+        """Goods and container together; 0 for a line not sold by weight."""
+        return self.quantity + self.tare_weight if self.product.weighed else 0
 
     def recompute_discount(self) -> None:
         """Validate line discount settings and recompute `discount_cents` in integer cents."""
@@ -235,12 +257,34 @@ class Sale:
         if self.pending is not None:
             raise ValueError("settle the pending card payment first")
 
-    def add(self, product: Product, quantity: int = ONE, typed_weight: bool = False) -> None:
+    def add(
+        self,
+        product: Product,
+        quantity: int = ONE,
+        typed_weight: bool = False,
+        tare_weight: int = 0,
+        tare_source: str = "",
+    ) -> None:
         self._editable()
         if quantity <= 0:
             raise ValueError("quantity must be above zero")
+        if tare_weight < 0:
+            raise ValueError("tare weight cannot be negative")
+        if tare_weight > 0 and not product.weighed:
+            raise ValueError("only weighed products can have a tare weight")
+        if tare_weight > 0 and not tare_source:
+            raise ValueError("a non-zero tare weight needs a tare source")
+        source = tare_source if tare_weight > 0 else ""
         rate = self.tax.rate_for(product.tax)
-        new = Line(product, quantity, typed_weight, rate.points if rate else 0, bool(rate) and self.tax.included)
+        new = Line(
+            product,
+            quantity,
+            typed_weight,
+            rate.points if rate else 0,
+            bool(rate) and self.tax.included,
+            tare_weight=tare_weight,
+            tare_source=source,
+        )
         if not product.weighed:
             for line in self.lines:
                 if line.custom:
@@ -288,12 +332,55 @@ class Sale:
         self.lines.append(line)
         return line
 
-    def set_quantity(self, index: int, quantity: int) -> None:
+    def add_weighed(
+        self,
+        product: Product,
+        gross_weight: int,
+        tare_weight: int = 0,
+        tare_source: str = "",
+        typed_weight: bool = False,
+    ) -> None:
+        """Add a weighed item billed strictly on net weight (gross minus tare)."""
+        if not product.weighed:
+            raise ValueError("product is not sold by weight")
+        if gross_weight <= 0:
+            raise ValueError("gross weight must be above zero")
+        if tare_weight < 0:
+            raise ValueError("tare weight cannot be negative")
+        net = gross_weight - tare_weight
+        if net <= 0:
+            raise ValueError("net weight must be above zero")
+        self.add(product, net, typed_weight=typed_weight, tare_weight=tare_weight, tare_source=tare_source)
+
+    def set_quantity(
+        self,
+        index: int,
+        quantity: int,
+        *,
+        tare_weight: int | None = None,
+        tare_source: str | None = None,
+        typed_weight: bool | None = None,
+    ) -> None:
         self._editable()
         if quantity <= 0:
             raise ValueError("quantity must be above zero")
         line = self.lines[index]
-        line.quantity = quantity
+        if line.product.weighed:
+            new_tare = line.tare_weight if tare_weight is None else tare_weight
+            if new_tare < 0:
+                raise ValueError("tare weight cannot be negative")
+            new_source = line.tare_source if tare_source is None else tare_source
+            if new_tare > 0 and not new_source:
+                raise ValueError("a non-zero tare weight needs a tare source")
+            if new_source not in TARE_SOURCES:
+                raise ValueError(f"unknown tare source: {new_source!r}")
+            line.quantity = quantity
+            line.tare_weight = new_tare
+            line.tare_source = new_source if new_tare > 0 else ""
+            if typed_weight is not None:
+                line.typed_weight = typed_weight
+        else:
+            line.quantity = quantity
         line.recompute_discount()
 
     def remove(self, index: int) -> None:

@@ -9,6 +9,7 @@ from uuid import uuid4
 from ..data.store import Handover, PastSale, Quote
 from ..domain.money import ONE, money, parse_decimal, quantity_text
 from ..domain.refunds import CARDS, INVOICE
+from ..domain.reports import format_weight_breakdown
 from ..services.till import SaveFailed, Till
 
 SALES = 8  # past sales on one page
@@ -214,11 +215,20 @@ class RefundDesk:
             product = self.till.products.get(key) if key else None
             custom = not key
             already = f", {quantity_text(line.returned)} already back" if line.returned else ""
+            unit = self.past.units[row] if key and row < len(self.past.units) else ""
+            tare = self.past.tare_weights[row] if row < len(self.past.tare_weights) else 0
+            gross = self.past.gross_weights[row] if row < len(self.past.gross_weights) else line.quantity
+            source = self.past.tare_sources[row] if row < len(self.past.tare_sources) else ""
+            if unit and tare > 0:
+                sold_text = f"{format_weight_breakdown(line.quantity, gross, tare, source, unit)} sold{already}"
+            else:
+                suffix = f" {unit}" if unit else ""
+                sold_text = f"{quantity_text(line.quantity)}{suffix} sold{already}"
             rows.append(
                 {
                     "row": row,
                     "name": self.past.names[row],
-                    "sold": f"{quantity_text(line.quantity)} sold{already}" + (" \u00b7 Custom" if custom else ""),
+                    "sold": sold_text + (" \u00b7 Custom" if custom else ""),
                     "back": quantity_text(self.back[row]),
                     "amount": money(amounts[row]) if amounts else money(0),
                     "left": line.quantity > line.returned,

@@ -15,7 +15,17 @@ from ..domain.access import usable
 from ..domain.discount import Discount
 from ..domain.money import ONE, line_total, money, parse_decimal, quantity_text
 from ..domain.refunds import CARDS
+from ..domain.reports import ReceiptLine, format_receipt_line
 from ..domain.sale import CUSTOM_LABEL, MAX_CUSTOM, Line, Payment, Product, Sale
+from ..domain.scale import (
+    TARE_MANUAL,
+    TARE_NONE,
+    TARE_PRESET,
+    TARE_SCALE,
+    Scale,
+    check_reading,
+    tare_source_label,
+)
 from ..domain.tax import NO_TAX, TaxRate, TaxSettings, tax_on
 from ..services.access import hash_passcode
 from ..services.till import SaveFailed, Till, open_demo
@@ -75,9 +85,10 @@ def demo_till() -> Till:
 class Controller(QObject):
     changed = Signal()
 
-    def __init__(self, till: Till | None = None) -> None:
+    def __init__(self, till: Till | None = None, scale: Scale | None = None) -> None:
         super().__init__()
         self.till = till or demo_till()
+        self.scale = scale
         self.now: Callable[[], float] = time
         self._lock: Lock | None = None
         self._elevated = False  # the admin passcode has been given
@@ -101,7 +112,14 @@ class Controller(QObject):
         self._custom = False  # custom amount keypad is open
         self._custom_label = ""
         self._custom_tax = ""  # "", NO_TAX, or a rate key
+        self._weigh_mode = "manual"  # "scale" or "manual"
+        self._tare_weight = 0
+        self._tare_source = TARE_NONE
+        self._entering_tare = False
+        self._tare_admin_ok = False
+        self._weight_admin_ok = False
         self._pricing = False
+        self._editing_tare = False
         self._ask: tuple[str, Callable[[], None]] | None = None  # waiting on "Sell anyway"
         self._allowed: set[str] = set()  # items already allowed past their count in this sale
         self._pay = "cash"
@@ -111,7 +129,7 @@ class Controller(QObject):
         self._reversal = ""  # one id per reversal, so a retry cannot record it twice
         self._reversal_page = 0
         self._vouchers = 1
-        self._saved: dict[str, str] = {}
+        self._saved: dict[str, Any] = {}
         self._message = ""
         self._admin = "jam" if "jam" in self.products else next(iter(self.products))
         self._admin_page = 0
@@ -283,6 +301,14 @@ class Controller(QObject):
             self._discounting, self._entry, self._by_amount, self._discount_kind = "admin", "", False, "percent"
         elif screen == "custom":  # the admin allows one custom amount without opening the admin screens
             self._start_custom()
+        elif screen == "type_tare":
+            self._tare_admin_ok = True
+            self._entering_tare, self._entry = True, ""
+        elif screen == "type_weight":
+            self._weight_admin_ok = True
+            self._weigh_mode, self._entry, self._entering_tare = "manual", "", False
+            if self._tare_source in (TARE_SCALE, TARE_MANUAL):
+                self._tare_weight, self._tare_source = 0, TARE_NONE
         elif screen:
             self._screen = screen
         self._emit(message)
@@ -301,7 +327,7 @@ class Controller(QObject):
         if not self._elevated:
             return
         self._elevated = False
-        self._pricing, self._entry, self._rate, self._new_code = False, "", None, None
+        self._pricing, self._editing_tare, self._entry, self._rate, self._new_code = False, False, "", None, None
         self._naming, self._new_name, self._correcting = None, "", False
         self._lock = Lock("admin", then=self._screen)
         self._emit()
@@ -524,6 +550,10 @@ class Controller(QObject):
             "total": money(sale.total),
             "taxText": self._tax_text(),
             "taxSettings": self._tax_view(),
+            "weighSettings": {
+                "manualWeightAdmin": self.till.weigh.manual_weight_admin,
+                "manualTareAdmin": self.till.weigh.manual_tare_admin,
+            },
             "totalCents": sale.total,
             "frozen": not self._can_edit(),
             "discount": self._discount_view(),
@@ -567,6 +597,11 @@ class Controller(QObject):
         line = self.sale.lines[index]
         unit = f" {line.product.unit}" if line.product.weighed else ""
         parts = [f"{money(line.product.price)}{' / ' + line.product.unit if line.product.weighed else ' each'}"]
+        if line.product.weighed and line.tare_weight > 0:
+            parts.append(
+                f"Gross {quantity_text(line.gross_weight)} \u2212 Tare {quantity_text(line.tare_weight)}"
+                f" ({tare_source_label(line.tare_source)})"
+            )
         if line.typed_weight:
             parts.append("Typed")
         if line.custom:
@@ -585,36 +620,126 @@ class Controller(QObject):
             "discounted": bool(line.discount_kind),
         }
 
-    def _entry_view(self) -> dict[str, Any]:
-        """The keypad panel: a weight for a new line, or a new quantity for an old one."""
-        existing: Line | None = None
+    def _scale_connected(self) -> bool:
+        return self.scale is not None and self.scale.connected
+
+    def _weighing_product(self) -> Product | None:
         if self._line is not None:
-            existing = self.sale.lines[self._line]
-            product = existing.product
-        elif self._weigh:
-            product = self.products[self._weigh]
+            return self.sale.lines[self._line].product
+        if self._weigh:
+            return self.products[self._weigh]
+        return None
+
+    def _reset_weighing(self) -> None:
+        self._weigh, self._line, self._entry = None, None, ""
+        self._weigh_mode, self._tare_weight, self._tare_source = "manual", 0, TARE_NONE
+        self._entering_tare, self._tare_admin_ok, self._weight_admin_ok = False, False, False
+
+    def _evaluate_weigh(self, product: Product) -> tuple[int, int, str, str, bool, str]:
+        """Return (gross, net, mode, blocked_reason, can_tare, tare_fault) for a weighed item."""
+        scale_connected = self._scale_connected()
+        mode = "scale" if scale_connected and self._weigh_mode == "scale" else "manual"
+        scale_weight: int | None = None
+        scale_fault = ""
+        if scale_connected and self.scale is not None:
+            scale_weight, scale_fault = check_reading(self.scale.read(), product.unit, self.now())
+
+        gross = 0
+        blocked = ""
+        if mode == "scale":
+            if scale_weight is None:
+                blocked = scale_fault
+            else:
+                gross = scale_weight
         else:
+            if self._entering_tare:
+                gross = 0
+            else:
+                try:
+                    gross = parse_decimal(self._entry, 3)
+                except ValueError:
+                    gross = 0
+                if gross <= 0:
+                    blocked = "Type a gross weight above the tare." if self._tare_weight > 0 else "Type a weight above zero."
+
+        net = max(gross - self._tare_weight, 0)
+        if not blocked and not self._entering_tare and gross <= self._tare_weight:
+            blocked = "Gross weight must be more than the tare."
+        can_tare = scale_connected and scale_weight is not None
+        tare_fault = "" if not scale_connected or scale_weight is not None else scale_fault
+        return gross, net, mode, blocked, can_tare, tare_fault
+
+    def _entry_view(self) -> dict[str, Any]:
+        """The keypad/weighing panel: a weight for a new line, or a new quantity for an old one."""
+        product = self._weighing_product()
+        if product is None:
             return {}
-        try:
-            quantity = parse_decimal(self._entry, 3)
-        except ValueError:
-            quantity = 0
+        existing = self.sale.lines[self._line] if self._line is not None else None
         replacing = existing is not None
-        if existing is not None:
-            preview_cents = replace(existing, quantity=quantity).subtotal if quantity > 0 else 0
-            discount_text = self._line_discount_text(existing)
+        discount_text = self._line_discount_text(existing) if existing is not None else ""
+
+        def cents(quantity: int, tare: int = 0) -> int:
+            """What the line would cost, with any discount it already has."""
+            if existing is None or quantity <= 0:
+                return line_total(product.price, quantity)
+            return replace(existing, quantity=quantity, tare_weight=tare).subtotal
+
+        if not product.weighed:
+            try:
+                quantity = parse_decimal(self._entry, 3)
+            except ValueError:
+                quantity = 0
+            return {
+                "name": product.name,
+                "price": money(product.price) + " each",
+                "unit": product.unit,
+                "weighed": False,
+                "replacing": replacing,
+                "help": "Type the new quantity.",
+                "action": "Replace " + money(cents(quantity)),
+                "total": money(cents(quantity)),
+                "valid": quantity > 0,
+                "blocked": "" if quantity > 0 else "Type a quantity above zero.",
+                "discount": discount_text,
+            }
+
+        gross, net, mode, blocked, can_tare, tare_fault = self._evaluate_weigh(product)
+        valid = not blocked and not self._entering_tare and net > 0
+        total_cents = cents(net)
+        unit = product.unit
+        gross_text = f"{quantity_text(gross)} {unit}" if (mode == "manual" or gross > 0) else f"- {unit}"
+        if self._entering_tare:
+            help_text = f"Type container tare in {unit} (0 clears tare)."
+        elif mode == "scale":
+            help_text = "Live scale reading. Tap Tare with empty container, or Add when filled."
         else:
-            preview_cents = line_total(product.price, quantity)
-            discount_text = ""
+            help_text = "Type gross weight." if self._scale_connected() else "No scale is set up. Type the weight."
+        try:
+            tare_entry_valid = self._entry != "" and parse_decimal(self._entry, 3) >= 0
+        except ValueError:
+            tare_entry_valid = False
         return {
             "name": product.name,
-            "price": money(product.price) + (f" / {product.unit}" if product.weighed else " each"),
-            "unit": product.unit,
-            "help": "Type the new quantity." if replacing and not product.weighed else "No scale is set up. Type the weight.",
-            "action": ("Replace " if replacing else "Add ") + money(preview_cents),
-            "total": money(preview_cents),
-            "valid": quantity > 0,
+            "price": money(product.price) + f" / {unit}",
+            "unit": unit,
+            "weighed": True,
             "replacing": replacing,
+            "scaleConnected": self._scale_connected(),
+            "mode": mode,
+            "enteringTare": self._entering_tare,
+            "tareEntryValid": tare_entry_valid,
+            "grossText": gross_text,
+            "tareText": f"{quantity_text(self._tare_weight)} {unit}",
+            "tareSource": tare_source_label(self._tare_source),
+            "hasTare": self._tare_weight > 0,
+            "netText": f"{quantity_text(net)} {unit}",
+            "canTare": can_tare,
+            "tareFault": tare_fault,
+            "help": help_text,
+            "action": ("Replace " if replacing else "Add ") + money(total_cents),
+            "total": money(total_cents),
+            "valid": valid,
+            "blocked": "" if valid else blocked,
             "discount": discount_text,
         }
 
@@ -744,6 +869,9 @@ class Controller(QObject):
             "correcting": self._correcting,
             "category": p.category,
             "weighed": p.weighed,
+            "unit": p.unit,
+            "tareText": f"{quantity_text(p.tare)} {p.unit}" if p.tare else "none",
+            "editingTare": self._editing_tare,
             "voucherOk": p.voucher_ok,
             "voucherName": demo.VOUCHER_NAME,
             "hidden": p.hidden,
@@ -837,12 +965,12 @@ class Controller(QObject):
             screen = "start"  # admin was opened before anyone signed in
         if screen == "start":
             self._clerk = ""
-        self._entry, self._weigh, self._line = "", None, None
+        self._reset_weighing()
         self._custom, self._custom_label, self._custom_tax = False, "", ""
         self._ask, self._rate = None, None
         self._discounting, self._discount_line, self._new_code = "", None, None
         self._naming, self._new_name, self._correcting = None, "", False
-        self._pay, self._pricing = "card" if self.sale.pending else "cash", False
+        self._pay, self._pricing, self._editing_tare = "card" if self.sale.pending else "cash", False, False
         self._staged_card, self._reversing = "", False
         if screen not in ADMIN_SCREENS:
             self._elevated = False  # leaving the admin screens locks them
@@ -876,15 +1004,17 @@ class Controller(QObject):
     @Slot()
     def openDiscount(self) -> None:
         if self._can_edit() and self.sale.lines:
-            self._discounting, self._discount_line, self._weigh, self._line, self._entry = "code", None, None, None, ""
+            self._reset_weighing()
+            self._discounting, self._discount_line = "code", None
             self._custom, self._custom_label, self._custom_tax = False, "", ""
             self._emit()
 
     @Slot()
     def openLineDiscount(self) -> None:
         if self._can_edit() and self._line is not None and 0 <= self._line < len(self.sale.lines):
-            self._discount_line, self._line, self._weigh = self._line, None, None
-            self._discounting, self._entry = "code", ""
+            index = self._line
+            self._reset_weighing()
+            self._discounting, self._discount_line = "code", index
             self._emit()
 
     @Slot(int)
@@ -1066,6 +1196,10 @@ class Controller(QObject):
         product = self.products[key]
         if product.weighed:
             self._weigh, self._line, self._entry, self._discounting, self._discount_line = key, None, "", "", None
+            self._weigh_mode = "scale" if self._scale_connected() else "manual"
+            self._tare_weight = product.tare
+            self._tare_source = TARE_PRESET if product.tare > 0 else TARE_NONE
+            self._entering_tare, self._tare_admin_ok, self._weight_admin_ok = False, False, False
             self._emit()
             return
         def add() -> None:
@@ -1109,7 +1243,13 @@ class Controller(QObject):
                     self._entry = candidate
                     self._emit()
                 return
-            quantity = self._weigh or self._line is not None or self._screen == "refund" or self._correcting
+            quantity = (
+                self._weigh
+                or self._line is not None
+                or self._screen == "refund"
+                or self._correcting
+                or self._editing_tare
+            )
             places = 3 if quantity else 2
             try:
                 parse_decimal(candidate if candidate != "." else "0.", places)
@@ -1120,40 +1260,160 @@ class Controller(QObject):
         self._emit()
 
     @Slot()
-    def acceptEntry(self) -> None:
-        if not self._entry_view().get("valid") or not self._can_edit():
+    def captureTare(self) -> None:
+        product = self._weighing_product()
+        if product is None or not product.weighed or not self._can_edit() or not self._scale_connected():
             return
-        quantity = parse_decimal(self._entry, 3)
-        index, weighing = self._line, self._weigh
-        self._weigh, self._line, self._entry = None, None, ""
-        if index is not None:
-            line = self.sale.lines[index]
+        assert self.scale is not None
+        weight, fault = check_reading(self.scale.read(), product.unit, self.now())
+        if weight is None:
+            self._emit(fault)
+            return
+        self._tare_weight, self._tare_source = weight, TARE_SCALE
+        self._entering_tare, self._entry = False, ""
+        self._emit()
 
-            def change() -> None:
-                self.sale.set_quantity(index, quantity)
-                line.typed_weight = line.typed_weight or line.product.weighed
+    @Slot()
+    def startTypeTare(self) -> None:
+        product = self._weighing_product()
+        if product is None or not product.weighed or not self._can_edit():
+            return
+        if self._scale_connected() and self.till.weigh.manual_tare_admin and not self._tare_admin_ok:
+            self._ask_admin("type_tare")
+            return
+        self._entering_tare, self._entry = True, ""
+        self._emit()
+
+    @Slot()
+    def acceptTare(self) -> None:
+        if not self._entering_tare or not self._can_edit():
+            return
+        try:
+            value = parse_decimal(self._entry, 3)
+        except ValueError:
+            return
+        self._tare_weight = value
+        self._tare_source = TARE_MANUAL if value > 0 else TARE_NONE
+        self._entering_tare, self._entry = False, ""
+        self._emit()
+
+    @Slot()
+    def cancelTare(self) -> None:
+        if self._entering_tare:
+            self._entering_tare, self._entry = False, ""
+            self._emit()
+
+    @Slot()
+    def clearTare(self) -> None:
+        product = self._weighing_product()
+        if product is None or not product.weighed or not self._can_edit():
+            return
+        self._tare_weight, self._tare_source = 0, TARE_NONE
+        self._entering_tare = False
+        self._emit()
+
+    @Slot()
+    def useManualWeight(self) -> None:
+        product = self._weighing_product()
+        if product is None or not product.weighed or not self._can_edit():
+            return
+        if self._scale_connected() and self.till.weigh.manual_weight_admin and not self._weight_admin_ok:
+            self._ask_admin("type_weight")
+            return
+        self._weigh_mode, self._entry, self._entering_tare = "manual", "", False
+        if self._tare_source in (TARE_SCALE, TARE_MANUAL):
+            self._tare_weight, self._tare_source = 0, TARE_NONE
+        self._emit()
+
+    @Slot()
+    def useScaleWeight(self) -> None:
+        product = self._weighing_product()
+        if product is None or not product.weighed or not self._can_edit() or not self._scale_connected():
+            return
+        self._weigh_mode, self._entry, self._entering_tare = "scale", "", False
+        if self._tare_source in (TARE_SCALE, TARE_MANUAL):
+            self._tare_weight, self._tare_source = 0, TARE_NONE
+        self._emit()
+
+    @Slot()
+    def refreshScale(self) -> None:
+        self._emit()
+
+    @Slot()
+    def acceptEntry(self) -> None:
+        product = self._weighing_product()
+        if product is None or not self._can_edit():
+            return
+        index, weighing = self._line, self._weigh
+        if not product.weighed:
+            if not self._entry_view().get("valid"):
+                return
+            quantity = parse_decimal(self._entry, 3)
+            self._reset_weighing()
+            if index is not None:
+
+                def change() -> None:
+                    self.sale.set_quantity(index, quantity)
+                    self._undo = None
+
+                self._set_quantity(index, quantity, change)
+            return
+
+        # Re-check scale reading / manual gross and net weight on tap.
+        _, net, mode, blocked, _, _ = self._evaluate_weigh(product)
+        if blocked or self._entering_tare or net <= 0:
+            self._emit(blocked)
+            return
+        tare_weight, tare_source = self._tare_weight, self._tare_source
+        typed = mode == "manual"
+        self._reset_weighing()
+        if index is not None:
+
+            def change_weighed() -> None:
+                self.sale.set_quantity(
+                    index,
+                    net,
+                    tare_weight=tare_weight,
+                    tare_source=tare_source,
+                    typed_weight=typed,
+                )
                 self._undo = None
 
-            self._set_quantity(index, quantity, change)
+            self._set_quantity(index, net, change_weighed)
         elif weighing:
 
-            def add() -> None:
-                self.sale.add(self.products[weighing], quantity, typed_weight=True)
+            def add_weighed() -> None:
+                self.sale.add(
+                    self.products[weighing],
+                    net,
+                    typed_weight=typed,
+                    tare_weight=tare_weight,
+                    tare_source=tare_source,
+                )
                 self._undo = None
                 self._show_last()
 
-            self._within_stock(weighing, self.sale.in_basket(weighing) + quantity, add)
+            self._within_stock(weighing, self.sale.in_basket(weighing) + net, add_weighed)
 
     @Slot(int)
     def typeQuantity(self, index: int) -> None:
         if self._can_edit() and not self.sale.lines[index].custom:
+            line = self.sale.lines[index]
             self._line, self._weigh, self._entry, self._discounting, self._discount_line = index, None, "", "", None
             self._custom, self._custom_label, self._custom_tax = False, "", ""
+            if line.product.weighed:
+                self._weigh_mode = "scale" if self._scale_connected() else "manual"
+                self._tare_weight = line.tare_weight
+                self._tare_source = line.tare_source
+                self._entering_tare, self._tare_admin_ok, self._weight_admin_ok = False, False, False
+            else:
+                self._weigh_mode, self._tare_weight, self._tare_source = "manual", 0, TARE_NONE
+                self._entering_tare = False
             self._emit()
 
     @Slot()
     def cancelEntry(self) -> None:
-        self._weigh, self._line, self._entry = None, None, ""
+        self._reset_weighing()
         self._emit()
 
     @Slot(int, int)
@@ -1389,7 +1649,27 @@ class Controller(QObject):
             self._emit(f"Not saved: {error}")
             return
         self._unsaved = None
-        self._saved = {"receipt": str(number), "total": money(self.sale.total), "change": money(change)}
+        receipt_lines = [
+            format_receipt_line(
+                ReceiptLine(
+                    name=line.product.name,
+                    unit=line.product.unit,
+                    quantity=line.quantity,
+                    gross_weight=line.gross_weight,
+                    tare_weight=line.tare_weight,
+                    tare_source=line.tare_source,
+                    typed_weight=line.typed_weight,
+                    total_cents=line.gross,
+                )
+            )
+            for line in self.sale.priced()
+        ]
+        self._saved = {
+            "receipt": str(number),
+            "total": money(self.sale.total),
+            "change": money(change),
+            "lines": receipt_lines,
+        }
         self._screen = "saved"
         self._emit()
 
@@ -1403,8 +1683,9 @@ class Controller(QObject):
         self.sale = self._new_sale()
         self._checkout = uuid4().hex
         self._allowed, self._ask = set(), None
-        self._screen, self._entry, self._undo, self._cart_back = "sell", "", None, 0
-        self._line, self._weigh, self._discounting, self._discount_line = None, None, "", None
+        self._screen, self._undo, self._cart_back = "sell", None, 0
+        self._reset_weighing()
+        self._discounting, self._discount_line = "", None
         self._staged_card, self._reversing = "", False
         self._custom, self._custom_label, self._custom_tax = False, "", ""
         self._emit()
@@ -1413,7 +1694,7 @@ class Controller(QObject):
 
     @Slot(str)
     def pick(self, key: str) -> None:
-        self._admin, self._pricing, self._entry = key, False, ""
+        self._admin, self._pricing, self._editing_tare, self._entry = key, False, False, ""
         self._new_name, self._correcting = "", False
         self._emit()
 
@@ -1425,8 +1706,27 @@ class Controller(QObject):
 
     @Slot()
     def editPrice(self) -> None:
-        self._pricing, self._entry, self._correcting = True, "", False
+        self._pricing, self._editing_tare, self._entry, self._correcting = True, False, "", False
         self._emit()
+
+    @Slot()
+    def editTare(self) -> None:
+        if self._elevated and self.products[self._admin].weighed:
+            self._editing_tare, self._pricing, self._correcting, self._entry, self._new_name = True, False, False, "", ""
+            self._emit()
+
+    @Slot()
+    def saveTare(self) -> None:
+        if not self._elevated or not self._editing_tare:
+            return
+        try:
+            tare = parse_decimal(self._entry, 3)
+        except ValueError:
+            return
+        changed = replace(self.products[self._admin], tare=tare)
+        if self._save(lambda: self.till.put_product(changed)):
+            self._editing_tare, self._entry = False, ""
+            self._emit()
 
     @Slot()
     def savePrice(self) -> None:
@@ -1461,7 +1761,7 @@ class Controller(QObject):
     def newProduct(self) -> None:
         if self._elevated and self._screen == "admin":
             self._naming = Naming("new")
-            self._pricing, self._correcting, self._entry, self._new_name = False, False, "", ""
+            self._pricing, self._editing_tare, self._correcting, self._entry, self._new_name = False, False, False, "", ""
             self._emit()
 
     @Slot()
@@ -1543,7 +1843,11 @@ class Controller(QObject):
         if product.stock is not None:  # a count of pieces is not a count of kilograms
             self._emit("Turn Count stock off first, then count again in the new unit.")
             return
-        self._change_product(weighed=not product.weighed, unit="" if product.weighed else "kg")
+        self._change_product(
+            weighed=not product.weighed,
+            unit="" if product.weighed else "kg",
+            tare=0 if product.weighed else product.tare,
+        )
 
     @Slot()
     def toggleVoucherOk(self) -> None:
@@ -1556,7 +1860,7 @@ class Controller(QObject):
     @Slot()
     def startCorrection(self) -> None:
         if self._elevated and self.products[self._admin].stock is not None:
-            self._correcting, self._pricing, self._entry, self._new_name = True, False, "", ""
+            self._correcting, self._pricing, self._editing_tare, self._entry, self._new_name = True, False, False, "", ""
             self._emit()
 
     @Slot()
@@ -1633,6 +1937,22 @@ class Controller(QObject):
     @Slot()
     def toggleTaxIncluded(self) -> None:
         self._set_tax(included=not self.tax.included)
+
+    @Slot()
+    def toggleManualWeightAdmin(self) -> None:
+        if not self._elevated:
+            return
+        changed = replace(self.till.weigh, manual_weight_admin=not self.till.weigh.manual_weight_admin)
+        if self._save(lambda: self.till.set_weigh(changed)):
+            self._emit()
+
+    @Slot()
+    def toggleManualTareAdmin(self) -> None:
+        if not self._elevated:
+            return
+        changed = replace(self.till.weigh, manual_tare_admin=not self.till.weigh.manual_tare_admin)
+        if self._save(lambda: self.till.set_weigh(changed)):
+            self._emit()
 
     @Slot(str)
     def defaultRate(self, key: str) -> None:

@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Any
 
 from ..domain.access import Person
 from ..domain.discount import Discount
 from ..domain.money import round_cash
 from ..domain.refunds import CARDS, INVOICE, Choice, Method, MethodReturn, Plan, Refunded, SoldLine, Tender, plan_refund
 from ..domain.refunds import CASH as CASH_KEY
+from ..domain.reports import WeighedReportRow
 from ..domain.sale import Product, Sale
+from ..domain.scale import WeighSettings
 from ..domain.tax import TaxRate, TaxSettings
 from .database import Connection, transaction
 
@@ -62,6 +65,10 @@ class PastSale:
     tenders: list[Tender]
     refunds: list[Refunded]
     rounding: int
+    units: list[str] = field(default_factory=list)
+    gross_weights: list[int] = field(default_factory=list)
+    tare_weights: list[int] = field(default_factory=list)
+    tare_sources: list[str] = field(default_factory=list)
 
 
 class Store:
@@ -137,11 +144,11 @@ class Store:
         if product.tax not in ("", "none") and not self.db.execute(known, (product.tax,)).fetchone():
             raise ValueError(f"there is no tax rate called {product.tax!r}")
         self.db.execute(
-            "INSERT INTO product (key, name, price, category, weighed, unit, counted, voucher_ok, tax, hidden)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET name = excluded.name,"
+            "INSERT INTO product (key, name, price, category, weighed, unit, counted, voucher_ok, tax, hidden, tare)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET name = excluded.name,"
             " price = excluded.price, category = excluded.category, weighed = excluded.weighed,"
             " unit = excluded.unit, counted = excluded.counted, voucher_ok = excluded.voucher_ok,"
-            " tax = excluded.tax, hidden = excluded.hidden",
+            " tax = excluded.tax, hidden = excluded.hidden, tare = excluded.tare",
             (
                 product.key,
                 product.name,
@@ -153,6 +160,7 @@ class Store:
                 product.voucher_ok,
                 product.tax,
                 product.hidden,
+                product.tare,
             ),
         )
         # Counting starts, or starts again, from the count given now: sales made
@@ -173,6 +181,7 @@ class Store:
             params = wanted
         rows = self.db.execute(
             "SELECT p.key, p.name, p.price, p.category, p.weighed, p.unit, p.counted, p.voucher_ok, p.tax, p.hidden,"
+            " p.tare,"
             " CASE WHEN p.counted"
             " THEN (SELECT coalesce(sum(quantity), 0) FROM stock_movement m WHERE m.product_key = p.key)"
             " ELSE NULL END"
@@ -181,11 +190,85 @@ class Store:
         ).fetchall()
         return [
             Product(
-                key, name, price, category, bool(weighed), unit, count if counted else None, bool(voucher), tax,
+                key,
+                name,
+                price,
+                category,
+                bool(weighed),
+                unit,
+                count if counted else None,
+                bool(voucher),
+                tax,
                 bool(hidden),
+                int(tare),
             )
-            for key, name, price, category, weighed, unit, counted, voucher, tax, hidden, count in rows
+            for key, name, price, category, weighed, unit, counted, voucher, tax, hidden, tare, count in rows
         ]
+
+    def export_catalogue(self) -> dict[str, Any]:
+        """Export only the product catalogue (no sales, stock history or passcodes)."""
+        return {
+            "version": 1,
+            "products": [
+                {
+                    "key": p.key,
+                    "name": p.name,
+                    "price": p.price,
+                    "category": p.category,
+                    "weighed": p.weighed,
+                    "unit": p.unit,
+                    "tare": p.tare,
+                    "voucher_ok": p.voucher_ok,
+                    "tax": p.tax,
+                    "hidden": p.hidden,
+                }
+                for p in self.products()
+            ],
+        }
+
+    def import_catalogue(self, payload: dict[str, Any]) -> None:
+        """Import products from a catalogue-only export, preserving existing stock counts."""
+        items = payload.get("products")
+        if not isinstance(items, list):
+            raise TypeError("catalogue export must contain a products list")
+        existing = {p.key: p for p in self.products()}
+        with transaction(self.db):
+            for raw in items:
+                if not isinstance(raw, dict):
+                    raise TypeError("each catalogue entry must be an object")
+                key = str(raw["key"])
+                prior = existing.get(key)
+                product = Product(
+                    key=key,
+                    name=str(raw["name"]),
+                    price=int(raw["price"]),
+                    category=str(raw["category"]),
+                    weighed=bool(raw.get("weighed", False)),
+                    unit=str(raw.get("unit", "")),
+                    stock=prior.stock if prior is not None else None,
+                    voucher_ok=bool(raw.get("voucher_ok", False)),
+                    tax=str(raw.get("tax", "")),
+                    hidden=bool(raw.get("hidden", False)),
+                    tare=int(raw.get("tare", 0)),
+                )
+                self._put_product(product)
+
+    # ----- weighing settings -----
+
+    def put_weigh_settings(self, settings: WeighSettings) -> None:
+        with transaction(self.db):
+            for name, value in (
+                ("weigh.manual_weight_admin", str(int(settings.manual_weight_admin))),
+                ("weigh.manual_tare_admin", str(int(settings.manual_tare_admin))),
+            ):
+                self.db.execute("INSERT OR REPLACE INTO setting VALUES (?, ?)", (name, value))
+
+    def weigh_settings(self) -> WeighSettings:
+        values = dict(self.db.execute("SELECT name, value FROM setting WHERE name LIKE 'weigh.%'").fetchall())
+        return WeighSettings(
+            manual_weight_admin=values.get("weigh.manual_weight_admin") == "1",
+            manual_tare_admin=values.get("weigh.manual_tare_admin") == "1",
+        )
 
     # ----- tax -----
 
@@ -287,11 +370,13 @@ class Store:
                 self.db.execute(
                     "INSERT INTO sale_line (sale_id, position, product_key, name, price, unit, quantity, net,"
                     " typed_weight, voucher_ok, tax_points, tax, tax_included, discount,"
-                    " discount_kind, discount_value, discount_cents, discount_label)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " discount_kind, discount_value, discount_cents, discount_label,"
+                    " gross_weight, tare_weight, tare_source)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (number, position, p.key, p.name, p.price, p.unit, line.quantity, line.gross,
                      line.typed_weight, p.voucher_ok, line.tax_points, line.tax, line.tax_included, line.off,
-                     line.discount_kind, line.discount_value, line.discount_cents, line.discount_label),
+                     line.discount_kind, line.discount_value, line.discount_cents, line.discount_label,
+                     line.gross_weight, line.tare_weight, line.tare_source),
                 )  # fmt: skip
                 if p.key and self._counted(p.key):
                     self._movement(p.key, "sold", -line.quantity, number)
@@ -348,8 +433,8 @@ class Store:
         if not sale:
             raise KeyError(number)
         rows = self.db.execute(
-            "SELECT position, product_key, name, net, quantity, voucher_ok FROM sale_line"
-            " WHERE sale_id = ? ORDER BY position",
+            "SELECT position, product_key, name, net, quantity, voucher_ok, unit, gross_weight, tare_weight,"
+            " tare_source FROM sale_line WHERE sale_id = ? ORDER BY position",
             (number,),
         ).fetchall()
         tender_rows = self.db.execute(
@@ -363,7 +448,7 @@ class Store:
         ]
         marked = frozenset(t.method.key for t in tenders if t.method.restricted)
         lines = []
-        for position, _, _, net, quantity, voucher_ok in rows:
+        for position, _, _, net, quantity, voucher_ok, _, _, _, _ in rows:
             returned, amount = self.db.execute(
                 "SELECT coalesce(sum(l.quantity), 0), coalesce(sum(l.amount), 0) FROM refund_line l"
                 " JOIN refund r ON r.id = l.refund_id WHERE r.sale_id = ? AND l.position = ?",
@@ -381,7 +466,61 @@ class Store:
             ).fetchall():
                 parts[held].append(MethodReturn(method, amount_back, vouchers, forfeited, payment))
             refunds.append(Refunded(tuple(parts[0]), tuple(parts[1])))
-        return PastSale(lines, [r[2] for r in rows], [r[1] for r in rows], tenders, refunds, sale[0])
+        return PastSale(
+            lines,
+            [r[2] for r in rows],
+            [r[1] for r in rows],
+            tenders,
+            refunds,
+            sale[0],
+            units=[r[6] for r in rows],
+            gross_weights=[int(r[7]) for r in rows],
+            tare_weights=[int(r[8]) for r in rows],
+            tare_sources=[r[9] for r in rows],
+        )
+
+    def weighed_sales_report(self) -> list[WeighedReportRow]:
+        """All weighed sale lines with immutable gross, tare, net and source values."""
+        rows = self.db.execute(
+            "SELECT s.id, s.at, s.clerk, l.product_key, l.name, l.unit, l.gross_weight, l.tare_weight,"
+            " l.quantity, l.tare_source, l.typed_weight, l.net, l.discount, l.tax"
+            " FROM sale_line l JOIN sale s ON s.id = l.sale_id"
+            " WHERE l.unit != '' ORDER BY s.id, l.position"
+        ).fetchall()
+        return [
+            WeighedReportRow(
+                sale_id=int(sale_id),
+                at=at,
+                clerk=clerk,
+                product_key=product_key,
+                name=name,
+                unit=unit,
+                gross_weight=int(gross_weight),
+                tare_weight=int(tare_weight),
+                net_weight=int(quantity),
+                tare_source=tare_source,
+                typed_weight=bool(typed_weight),
+                line_total=int(net),
+                discount=int(discount),
+                tax=int(tax),
+            )
+            for (
+                sale_id,
+                at,
+                clerk,
+                product_key,
+                name,
+                unit,
+                gross_weight,
+                tare_weight,
+                quantity,
+                tare_source,
+                typed_weight,
+                net,
+                discount,
+                tax,
+            ) in rows
+        ]
 
     # ----- refunds -----
 
