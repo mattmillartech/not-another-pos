@@ -1,5 +1,7 @@
 """The screens on a real encrypted database: what is sold stays sold."""
 
+import io
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -7,6 +9,7 @@ import pytest
 from sqlcipher3 import dbapi2 as sqlcipher
 
 from napos import demo
+from napos.__main__ import show_recovery, till_for
 from napos.data import database
 from napos.data.keys import create_key
 from napos.domain.sale import Sale
@@ -578,3 +581,63 @@ def test_reversed_payments_still_belong_to_a_sale_that_was_parked(tmp_path: Path
     assert till.store.db.execute(
         "SELECT count(*) FROM payment_reversal r JOIN sale s ON s.checkout = r.checkout"
     ).fetchone() == (1,)
+
+
+class _TtyStringIO(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
+def test_show_recovery_refuses_non_tty_stderr(monkeypatch: pytest.MonkeyPatch) -> None:
+    stream = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", stream)
+    secret = "AAAA-BBBB-CCCC-DDDD"
+    with pytest.raises(RuntimeError, match="interactive terminal") as exc_info:
+        show_recovery(secret)
+    assert secret not in str(exc_info.value)
+    assert stream.getvalue() == ""
+
+
+def test_show_recovery_refuses_missing_stderr(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "stderr", None)
+    secret = "AAAA-BBBB-CCCC-DDDD"
+    with pytest.raises(RuntimeError, match="interactive terminal") as exc_info:
+        show_recovery(secret)
+    assert secret not in str(exc_info.value)
+
+
+def test_show_recovery_prints_key_to_interactive_tty(monkeypatch: pytest.MonkeyPatch) -> None:
+    stream = _TtyStringIO()
+    monkeypatch.setattr(sys, "stderr", stream)
+    secret = "AAAA-BBBB-CCCC-DDDD"
+    show_recovery(secret)
+    assert secret in stream.getvalue()
+
+
+def test_trial_first_start_requires_tty_then_allows_supervised_restarts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    redirected = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", redirected)
+    with pytest.raises(RuntimeError, match="interactive terminal"):
+        till_for(["--trial", str(tmp_path)])
+    assert redirected.getvalue() == ""
+
+    tty = _TtyStringIO()
+    monkeypatch.setattr(sys, "stderr", tty)
+    till = till_for(["--trial", str(tmp_path)])
+    assert till is not None
+    assert "Write this recovery key down" in tty.getvalue()
+    till.store.db.close()
+
+    supervised = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", supervised)
+    reopened = till_for(["--trial", str(tmp_path)])
+    assert reopened is not None
+    assert supervised.getvalue() == ""
+    reopened.store.db.close()
+
+    monkeypatch.setattr(sys, "stderr", None)
+    reopened_without_stderr = till_for(["--trial", str(tmp_path)])
+    assert reopened_without_stderr is not None
+    reopened_without_stderr.store.db.close()

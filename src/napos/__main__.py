@@ -33,6 +33,10 @@ def till_for(arguments: list[str]) -> Till | None:
 
 
 def show_recovery(recovery: str) -> None:
+    if sys.stderr is None or not sys.stderr.isatty():
+        raise RuntimeError(
+            "Cannot display the recovery key without an interactive terminal; run first-time setup in a terminal."
+        )
     print("Write this recovery key down and keep it away from this computer:", file=sys.stderr)
     print(f"  {recovery}", file=sys.stderr, flush=True)
 
