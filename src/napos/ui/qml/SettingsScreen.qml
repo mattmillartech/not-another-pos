@@ -10,8 +10,13 @@ Item {
     Column {
         x: 16
         y: 68
+        enabled: !v.editingStaffLimit
         spacing: 8
-        Btn { width: 560; height: 56; selected: t.enabled; text: t.enabled ? "Charge sales tax: yes" : "Charge sales tax: no"; onTapped: app.toggleTax() }
+        Row {
+            spacing: 8
+            Btn { width: 276; height: 56; selected: t.enabled; text: t.enabled ? "Charge sales tax: yes" : "Charge sales tax: no"; onTapped: app.toggleTax() }
+            Btn { width: 276; height: 56; text: "Staff discount limit: " + v.staffLimit; onTapped: app.editStaffDiscountLimit() }
+        }
         Btn { width: 560; height: 56; visible: t.enabled; text: t.included ? "Shelf prices include tax" : "Tax is added to shelf prices"; onTapped: app.toggleTaxIncluded() }
         Label { visible: t.enabled; text: "Rates (tap a percentage to change it)" }
         Repeater {
@@ -53,7 +58,7 @@ Item {
         x: 600
         y: 80
         spacing: 8
-        visible: !(t.enabled && t.editing !== "") && !v.newCode.title
+        visible: !(t.enabled && t.editing !== "") && !v.newCode.title && !v.editingStaffLimit
         Label { text: "Passcodes" }
         Repeater {
             model: v.people
@@ -135,5 +140,20 @@ Item {
         }
         Label { y: 520; width: 380; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
     }
-    Label { visible: !(t.enabled && t.editing !== ""); x: 16; y: 730; width: 500; color: "#a3261b"; font.bold: true; text: v.message }
+    Item {
+        x: 620
+        y: 100
+        visible: !!v.editingStaffLimit
+        Label { text: "Staff discount limit (0 means admin only)" }
+        Label { y: 28; font.pixelSize: 48; text: (v.entry || "0") + "%" }
+        Keypad { y: 100 }
+        Row {
+            y: 436
+            spacing: 8
+            Btn { width: 160; height: 72; text: "Cancel"; onTapped: app.cancelStaffDiscountLimit() }
+            Btn { width: 160; height: 72; primary: true; text: "Save limit"; enabled: v.entry !== ""; onTapped: app.saveStaffDiscountLimit() }
+        }
+        Label { y: 520; width: 380; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
+    }
+    Label { visible: !(t.enabled && t.editing !== "") && !v.editingStaffLimit; x: 16; y: 730; width: 500; color: "#a3261b"; font.bold: true; text: v.message }
 }
