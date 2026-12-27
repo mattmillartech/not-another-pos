@@ -137,7 +137,12 @@ MIGRATIONS = (
     """,
     # 4: products taken off the sale screen
     "ALTER TABLE product ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;",
-    # 5: per-line discounts and price overrides
+    # 5: cover stock sums in the movement index
+    """
+    DROP INDEX IF EXISTS stock_by_product;
+    CREATE INDEX stock_by_product ON stock_movement(product_key, quantity);
+    """,
+    # 6: per-line discounts and price overrides
     """
     ALTER TABLE sale_line ADD COLUMN discount_kind TEXT NOT NULL DEFAULT '';
     ALTER TABLE sale_line ADD COLUMN discount_value INTEGER NOT NULL DEFAULT 0;
