@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import getpass
 import os
 import sys
 from pathlib import Path
@@ -27,17 +28,32 @@ FILE_ROWS = 6  # folders and CSV files per page
 MAP_ROWS = 6  # product fields per page
 PREVIEW_ROWS = 6  # dry-run preview rows per page
 
+_MEDIA_ROOTS = (Path("/media"), Path("/run/media"))
+_MNT_ROOTS = (Path("/mnt"),)
+
 
 def _usb_roots() -> list[tuple[str, Path]]:
     roots: list[tuple[str, Path]] = []
-    candidates = [Path("/media"), Path("/run/media"), Path("/mnt")]
-    user = os.environ.get("USER", "")
-    if user:
-        candidates = [Path("/media") / user, Path("/run/media") / user, *candidates]
     if sys.platform == "win32":  # a USB stick is a drive letter of its own there
+        home_drive = Path.home().anchor.casefold()
         for drive in os.listdrives():
-            if drive != Path.home().anchor and len(roots) < 2 and os.path.isdir(drive):
+            if drive.casefold() != home_drive and len(roots) < 2 and os.path.isdir(drive):
                 roots.append((f"Drive {drive[:2]}", Path(drive)))
+        return roots
+    user = os.environ.get("USER", "")
+    if not user:
+        try:
+            user = getpass.getuser()
+        except (OSError, KeyError):
+            user = ""
+    user_dirs = [base / user for base in _MEDIA_ROOTS] if user else []
+    candidates = [*user_dirs, *_MEDIA_ROOTS, *_MNT_ROOTS]
+    skip: set[Path] = set()
+    for user_dir in user_dirs:
+        try:
+            skip.add(user_dir.resolve())
+        except OSError:
+            pass
     seen: set[Path] = set()
     for base in candidates:
         if not base.is_dir():
@@ -47,8 +63,11 @@ def _usb_roots() -> list[tuple[str, Path]]:
         except OSError:
             continue
         for child in children:
-            resolved = child.resolve()
-            if resolved not in seen:
+            try:
+                resolved = child.resolve()
+            except OSError:
+                continue
+            if resolved not in skip and resolved not in seen:
                 seen.add(resolved)
                 roots.append((f"USB: {child.name[:12]}", child))
                 if len(roots) >= 2:
