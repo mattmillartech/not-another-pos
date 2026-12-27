@@ -145,6 +145,9 @@ class Controller(QObject):
         self.sale = self._new_sale()
         self._checkout = uuid4().hex
         self._unsaved: int | None = None  # change owed on a paid sale that did not save
+        self._kept = True  # and whether at least its payments are saved, for a restart
+        self._restored = False  # the sale on screen was being paid when the till last stopped
+        self._settling = ""  # the admin finishing it in place of its clerk
         self._screen = "start"
         self._rate: str | None = None  # tax rate whose percentage is being typed
         self._clerk = ""
@@ -318,7 +321,8 @@ class Controller(QObject):
         self._lock = None
         self._new_code = None
         if self._screen in ADMIN_SCREENS and not self._elevated:
-            self._screen = "sell" if self._clerk else "start"  # the screen had locked itself
+            # the screen had locked itself
+            self._screen = "pay" if self.sale.frozen else "sell" if self._clerk else "start"
         self._emit()
 
     @Slot()
@@ -359,7 +363,7 @@ class Controller(QObject):
             taken = list(self.sale.payments)
             try:
                 result, unsaved = self.till.reverse_payments(
-                    self._reversal, self._checkout, self._clerk, self.sale, frozenset(self._voided), code, self.now()
+                    self._reversal, self._checkout, self._seller, self.sale, frozenset(self._voided), code, self.now()
                 )
             except (SaveFailed, ValueError) as error:  # the payments stay on the sale
                 self._lock = None
@@ -692,7 +696,8 @@ class Controller(QObject):
             "shop": demo.SHOP,
             "saves": self.till.saves,
             "banner": "TRIAL: saved on this computer" if self.till.saves else "DEMO: nothing is saved",
-            "clerk": self._clerk,
+            "clerk": self._seller,
+            "unfinished": self._unfinished_view(),
             "clerks": self.till.clerks(),
             "lock": self._lock_view(),
             "naming": self._naming_view(),
@@ -749,6 +754,22 @@ class Controller(QObject):
             "importing": self._importer.view() if self._screen == "import" else {},
             "refund": self._desk.view() if self._screen == "refund" else {},
             "close": self._close_view(),
+        }
+
+    def _unfinished_view(self) -> dict[str, Any]:
+        """The checkout that was being paid when the till stopped, for the start screen."""
+        pending = self.till.pending
+        if pending is None:
+            return {}
+        sale = pending.sale
+        parts = [f"{money(sale.paid)} taken of {money(sale.expected or 0)}"]
+        if sale.pending:
+            parts.append(f"{money(sale.pending.applied)} {sale.pending.method} not settled")
+        who = f"tap {pending.clerk}, or have the admin do it" if pending.clerk in self.till.clerks() else "ask the admin"
+        return {
+            "clerk": pending.clerk,
+            "text": ", ".join(parts),
+            "todo": f"Settle it before selling again: {who}.",
         }
 
     def _shown(self) -> list[Product]:
@@ -1043,11 +1064,31 @@ class Controller(QObject):
 
     def _lock_reason(self) -> str:
         """Why the basket cannot be changed while paying."""
+        sale = self.sale
+        if not sale.frozen and self._unsaved is None:
+            return ""
+        if sale.mismatch:
+            how = "Settle the card payment, then use" if sale.pending else "Use"
+            return (
+                f"This sale adds up to {money(sale.total)} now, but it was {money(sale.expected or 0)} when money was"
+                f" taken. It cannot be finished. {how} Reverse payment and ring it up again."
+            )
         if self._unsaved is not None:
-            return "Paid in full but not saved. Try saving again."
-        if self.sale.pending:
-            return "Basket locked while a card payment is pending."
-        return "Basket locked: part of this sale is paid." if self.sale.frozen else ""
+            reason = "Paid in full but not saved. Try saving again."
+            if not self._kept:
+                reason += " Do not close the till before it is saved, or it will be lost."
+            elif self._restored:
+                reason += " The till stopped before it was saved. Check whether the change was given."
+            return reason
+        if sale.pending:
+            reason = "Basket locked while a card payment is pending."
+            if self._restored:
+                reason += " The till stopped before it was settled. Check the terminal's record."
+            return reason
+        reason = "Basket locked: part of this sale is paid."
+        if self._restored:
+            reason += " The till stopped before it was finished. Finish it, or use Reverse payment."
+        return reason
 
     def _pay_view(self) -> dict[str, Any]:
         sale = self.sale
@@ -1076,10 +1117,11 @@ class Controller(QObject):
             "received": money(received),
             "change": money(change),
             "hint": f"Cash must be a multiple of {money(sale.cash_step)}" if received % sale.cash_step else "",
-            "nothingDue": bool(sale.lines) and sale.total == 0,
-            "canAccept": (bool(sale.lines) and sale.total == 0)
+            "nothingDue": bool(sale.lines) and sale.total == 0 and not sale.mismatch,
+            "canAccept": (bool(sale.lines) and sale.total == 0 and not sale.mismatch)
             or (
                 typed is not None
+                and not sale.mismatch
                 and sale.due > 0
                 and received % sale.cash_step == 0
                 and (received > 0 or sale.cash_due == 0)
@@ -1093,7 +1135,7 @@ class Controller(QObject):
             "cards": [{"name": name, "ready": name in demo.CARDS_TAKEN} for name in CARDS],
             "splitAmount": money(self._split()),
             "stagedCard": self._staged_card,
-            "canStageCard": sale.due > 0 and sale.pending is None and self._unsaved is None,
+            "canStageCard": sale.due > 0 and sale.pending is None and self._unsaved is None and not sale.mismatch,
             "locked": sale.frozen,
             "lockReason": self._lock_reason(),
             "canReverse": sale.reversible,
@@ -1108,7 +1150,8 @@ class Controller(QObject):
             "voucherApplied": money(applied),
             "voucherUnused": money(face - applied),
             "voucherRemaining": money(sale.due - applied),
-            "canVoucher": applied > 0,
+            "canVoucher": applied > 0 and not sale.mismatch,
+            "canAdmin": sale.frozen and sale.pending is None and self._unsaved is None,
             "pending": money(sale.pending.applied if sale.pending else 0),
         }
 
@@ -1216,11 +1259,45 @@ class Controller(QObject):
         person = self.till.people.get(clerk)
         if person is None or person.admin:
             return
+        pending = self.till.pending
+        if pending and clerk != pending.clerk:
+            self._emit("Settle the unfinished checkout first.")
+            return
         if person.passcode:
-            self._lock = Lock("clerk", clerk, then="sell")
+            self._lock = Lock("clerk", clerk, then="sell", act=self._restore_checkout if pending else None)
+        elif pending:
+            self._restore_checkout(clerk)
         else:
             self._clerk, self._screen = clerk, "sell"
         self._emit()
+
+    @Slot()
+    def settleUnfinished(self) -> None:
+        """The admin settles the unfinished checkout, when its clerk is not there to."""
+        if self._screen == "start" and self.till.pending:
+            self._ask_admin("", f"To settle {self.till.pending.clerk}'s unfinished checkout.", self._restore_checkout)
+
+    def _restore_checkout(self, by: str) -> None:
+        """Put the unfinished checkout back on the pay screen for its clerk, or for the admin."""
+        if self.till.pending is None:
+            return
+        pending = self.till.restore_pending()
+        sale = pending.sale
+        self._show_sale(sale, pending.checkout, pending.parked_id)
+        if self.till.people[by].admin:
+            self._clerk, self._settling = "", by
+        else:
+            self._clerk, self._settling = by, ""
+        self._restored = True
+        if sale.complete:  # paid in full, and only the save is missing
+            self._unsaved, self._kept = sale.payments[-1].change if sale.payments else 0, True
+        self._screen, self._pay = "pay", "card" if sale.pending else "cash"
+        self._staged_card, self._reversing = "", False
+
+    @property
+    def _seller(self) -> str:
+        """Who is answerable for the sale on screen."""
+        return self._clerk or self._settling
 
     @Slot(str)
     def go(self, screen: str) -> None:
@@ -1236,7 +1313,7 @@ class Controller(QObject):
         if self.sale.pending and screen != "pay":
             self._emit("Settle the card payment first.")
             return
-        if screen == "sell" and self.sale.frozen:
+        if screen in ("sell", "start") and self.sale.frozen:
             if self._screen == "pay":
                 self._emit("Part of this sale is paid. Finish it, or use Reverse payment.")
                 return
@@ -1244,7 +1321,7 @@ class Controller(QObject):
         if screen == "sell" and not self._clerk:
             screen = "start"  # admin was opened before anyone signed in
         if screen == "start":
-            self._clerk = ""
+            self._clerk, self._settling = "", ""
         self._reset_weighing()
         self._custom, self._custom_label, self._custom_tax = False, "", ""
         self._ask, self._rate = None, None
@@ -1816,6 +1893,7 @@ class Controller(QObject):
         self._custom, self._custom_label, self._custom_tax = False, "", ""
         self._parked_open, self._confirm_discard = False, None
         self._notice, self._short = [], set()
+        self._unsaved, self._kept, self._restored, self._settling = None, True, False, ""
 
     @Slot()
     def holdCart(self) -> None:
@@ -1973,6 +2051,27 @@ class Controller(QObject):
         typed = self._typed_cents()
         return min(typed, self.sale.due) if typed else self.sale.due
 
+    def _keep(self) -> str:
+        """Save the payments of the sale on screen for a restart. Returns what went wrong."""
+        try:
+            self.till.save_pending(self._checkout, self._seller, self.sale, self._active)
+        except SaveFailed as error:
+            return str(error)
+        return ""
+
+    def _pay_step(self, change: Callable[[], object]) -> str:
+        """Change the payments and save them, or do neither. Returns what went wrong.
+
+        The payment that completes the sale is left to the sale itself, which is saved next.
+        """
+        sale = self.sale
+        before = (list(sale.payments), sale.pending, sale.rounding, sale.expected)
+        change()
+        problem = "" if sale.complete else self._keep()
+        if problem:
+            sale.payments, sale.pending, sale.rounding, sale.expected = before
+        return problem
+
     @Slot(str)
     def payMode(self, mode: str) -> None:
         if self.sale.pending:
@@ -2011,10 +2110,13 @@ class Controller(QObject):
         if self.sale.pending:
             self._emit("Settle the card payment first.")
             return
-        if self._unsaved is not None or self.sale.due <= 0:
+        if self._unsaved is not None or self.sale.due <= 0 or self.sale.mismatch:
             return
-        method = self._staged_card or demo.CARDS_TAKEN[0]
-        self.sale.start_card(method, self._split())
+        method, amount = self._staged_card or demo.CARDS_TAKEN[0], self._split()
+        problem = self._pay_step(lambda: self.sale.start_card(method, amount))
+        if problem:  # nothing may go into the terminal that a restart would not know of
+            self._emit(f"Card payment not started, because it could not be saved: {problem}")
+            return
         self._pay = "card"
         self._staged_card, self._reversing, self._entry = "", False, ""
         self._vouchers = 1
@@ -2060,7 +2162,8 @@ class Controller(QObject):
         if any(p.applied for p in payments if p.method == "Cash"):
             self._drawer_activity += 1
         self._reversing, self._staged_card, self._entry = False, "", ""
-        self._pay, self._undo, self._screen = "cash", None, "sell"
+        self._pay, self._undo, self._screen = "cash", None, "sell" if self._clerk else "start"
+        self._restored, self._settling = False, ""
         self._emit(problem or "Payments reversed. The basket is unlocked.")
 
     @Slot(int)
@@ -2078,7 +2181,12 @@ class Controller(QObject):
         if self.sale.total == 0:  # discounted to nothing: saved with no payment
             self._finish_or_stay(0)
             return
-        payment = self.sale.pay_cash(self._typed_cents() or 0)
+        received = self._typed_cents() or 0
+        problem = self._pay_step(lambda: self.sale.pay_cash(received))
+        if problem:
+            self._emit(f"Cash not recorded. Hand it back or try again: {problem}")
+            return
+        payment = self.sale.payments[-1]
         if payment.applied:
             self._drawer_activity += 1
         self._entry = ""
@@ -2088,12 +2196,15 @@ class Controller(QObject):
     def cardResult(self, result: str) -> None:
         if self.sale.pending is None:
             return
+        if result in ("approved", "declined"):
+            problem = self._pay_step(lambda: self.sale.settle_card(result == "approved"))
+            if problem:
+                self._emit(f"Not recorded, so the payment stays pending. Try again: {problem}")
+                return
         if result == "approved":
-            self.sale.settle_card(True)
             self._pay, self._entry, self._staged_card, self._reversing = "cash", "", "", False
             self._finish_or_stay(0)
         elif result == "declined":
-            self.sale.settle_card(False)
             self._pay, self._entry, self._staged_card, self._reversing = "cash", "", "", False
             self._emit("Not approved. Nothing was taken.")
         else:
@@ -2109,7 +2220,11 @@ class Controller(QObject):
         if not self._pay_view()["canVoucher"]:
             return
         self._reversing, self._staged_card = False, ""
-        self.sale.pay_vouchers(self._vouchers * demo.VOUCHER_VALUE)
+        face_value = self._vouchers * demo.VOUCHER_VALUE
+        problem = self._pay_step(lambda: self.sale.pay_vouchers(face_value))
+        if problem:
+            self._emit(f"Vouchers not recorded. Hand them back or try again: {problem}")
+            return
         self._pay, self._entry = "cash", ""
         self._finish_or_stay(0)
 
@@ -2118,12 +2233,12 @@ class Controller(QObject):
             self._emit()
             return
         try:
-            number = self.till.complete(self._checkout, self._clerk, self.sale, self._active)
-        except SaveFailed as error:  # the paid sale stays on screen
-            self._unsaved = change
+            number = self.till.complete(self._checkout, self._seller, self.sale, self._active)
+        except SaveFailed as error:  # the paid sale stays on screen, and its payments are kept for a restart
+            self._unsaved, self._kept = change, self.sale.frozen and not self._keep()
             self._emit(f"Not saved: {error}")
             return
-        self._unsaved, self._recorded, self._active = None, True, None
+        self._unsaved, self._recorded, self._active, self._restored = None, True, None, False
         receipt_lines = [
             format_receipt_line(
                 ReceiptLine(
@@ -2157,8 +2272,11 @@ class Controller(QObject):
 
     @Slot()
     def newSale(self) -> None:
+        if self.sale.frozen and not self._recorded:
+            return  # money has been taken for the sale on screen
         self._show_sale(self._new_sale(), uuid4().hex, None)
-        self._screen, self._staged_card, self._reversing, self._note_for = "sell", "", False, None
+        self._screen = "sell" if self._clerk else "start"  # nobody is signed in after an admin settled a checkout
+        self._staged_card, self._reversing, self._note_for = "", False, None
         self._emit()
 
     # ----- admin, refund, close -----
