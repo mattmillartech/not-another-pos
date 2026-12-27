@@ -549,7 +549,9 @@ MIGRATIONS = (
     """
     UPDATE pending_payment SET customer = 'No name' WHERE method = 'Invoice' AND customer = '';
     """,
-    # 19: optional parent group name and size label on each product row so multi-size items share one sell tile.
+    # 19: optional small catalogue pictures, included automatically in database backups
+    "ALTER TABLE product ADD COLUMN picture BLOB NOT NULL DEFAULT X'';",
+    # 20: optional parent group name and size label on each product row so multi-size items share one sell tile.
     """
     ALTER TABLE product ADD COLUMN group_name TEXT NOT NULL DEFAULT '';
     ALTER TABLE product ADD COLUMN size_label TEXT NOT NULL DEFAULT '';
