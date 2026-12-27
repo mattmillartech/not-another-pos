@@ -73,7 +73,7 @@ class SettingUpMethods:
 
     @Slot()
     def methodAdd(self) -> None:
-        self._method_types("Name of the new way of paying", "", self._methods.add)
+        self._method_types("Name of the new payment method", "", self._methods.add)
 
     @Slot()
     def methodRename(self) -> None:

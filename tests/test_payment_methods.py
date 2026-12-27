@@ -20,7 +20,7 @@ from napos.data.store import Quote, Store
 from napos.devices import CashDrawerSimulator
 from napos.domain.catalog_csv import auto_map_headers, export_catalog_csv, parse_csv_bytes, validate_import
 from napos.domain.invoices import WAYS
-from napos.domain.methods import MAX_ACTIVE, OtherMethod
+from napos.domain.methods import FREE_CHANGE, MAX_ACTIVE, MAX_CHANGE, OtherMethod
 from napos.domain.refunds import CASH, INVOICE, Method, RefundBlocked, clash
 from napos.domain.reports import voucher_table
 from napos.domain.sale import Product, Sale
@@ -131,6 +131,36 @@ def test_change_comes_out_of_the_drawer_and_is_rounded_to_a_coin(till: Till) -> 
     exact = basket(till, "soap")
     with pytest.raises(ValueError, match="gives no change"):
         exact.pay_other("link", 600)
+
+
+def test_no_more_vouchers_are_taken_than_it_takes(till: Till) -> None:
+    sale = basket(till, "juice", "soap")  # $4.50 of it is marked
+    with pytest.raises(ValueError, match="more vouchers than it takes"):
+        sale.pay_other("Voucher", 1500)
+    assert not sale.payments and sale.vouchers_for("Voucher") == 1
+    assert (sale.pay_other("Voucher", 500).unused, sale.vouchers_for("Voucher")) == (50, 0)
+    gives_change = basket(till, "soap")  # $5.99
+    with pytest.raises(ValueError, match="more vouchers than it takes"):
+        gives_change.pay_other("coupon", 800)
+    assert gives_change.pay_other("coupon", 600).change == 0
+    whole = basket(till, "pie", "pie")
+    whole.pay_other("coupon", 3400)
+    assert whole.complete and whole.payments[0].change == 100
+
+
+def test_a_lot_of_change_needs_the_admin_and_is_never_more_than_a_payout(till: Till) -> None:
+    def pay(received: int, admin: bool = False) -> int:
+        return basket(till, "coffee").pay_other("gift", received, admin).change
+
+    assert pay(275 + FREE_CHANGE) == FREE_CHANGE
+    with pytest.raises(ValueError, match=r"change above \$100.00 needs the admin"):
+        pay(280 + FREE_CHANGE)
+    assert pay(280 + FREE_CHANGE, admin=True) == FREE_CHANGE + 5
+    assert pay(275 + MAX_CHANGE, admin=True) == MAX_CHANGE
+    with pytest.raises(ValueError, match=r"more than \$10,000.00 in change"):
+        pay(99_999_900, admin=True)
+    cash = basket(till, "coffee")
+    assert cash.pay_cash(100_275).change == 100_000  # as ever: it is change for cash that came in
 
 
 @pytest.mark.parametrize("step", [1, 5, 10])
@@ -398,14 +428,17 @@ def test_an_invoice_and_a_card_on_one_sale_are_each_given_back_their_own(till: T
 # ----- upgrading -----
 
 
-def old_till(path: Path, monkeypatch: pytest.MonkeyPatch, used: bool) -> Till:
-    """A till from before the owner set up methods, whose products are marked for the demo's voucher."""
+def old_till(path: Path, monkeypatch: pytest.MonkeyPatch, used: bool, products: dict[str, bool]) -> Till:
+    """A till from before the owner set up methods, with these products marked or not for the demo's voucher."""
     key = create_key(path / "till.key")
     with monkeypatch.context() as old:
         old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:16])
         db = database.connect(path / "till.db", key)
         db.execute("INSERT INTO setting VALUES ('setup.done', '1')")
-        db.execute("INSERT INTO product (key, name, price, category, voucher_ok) VALUES ('ham', 'Ham', 800, 'Food', 1)")
+        db.executemany(
+            "INSERT INTO product (key, name, price, category, voucher_ok) VALUES (?, ?, 800, 'Food', ?)",
+            [(key, key.title(), marked) for key, marked in products.items()],
+        )
         db.execute(
             "INSERT INTO sale (id, checkout, at, clerk, total, rounding) VALUES (1, 'a', '2026-01-02', 'Alex', 800, 0)"
         )
@@ -416,25 +449,69 @@ def old_till(path: Path, monkeypatch: pytest.MonkeyPatch, used: bool) -> Till:
         voucher = ("Voucher", 500, 500, 1, 500, 1, 1) if used else ("Debit", 500, 500, 0, 0, 0, 0)
         db.execute("INSERT INTO payment VALUES (1, 0, ?, ?, ?, ?, ?, ?, ?)", voucher)
         db.execute("INSERT INTO payment VALUES (1, 1, 'Invoice', 300, 300, 0, 0, 0, 0)")
+        # and another checkout, stopped while the rest of it was still to pay
+        db.execute(
+            "INSERT INTO pending_checkout (checkout, at, clerk, total, rounding, cash_step, discount_label,"
+            " discount_points, discount_amount) VALUES ('b', '2026-01-02', 'Alex', 800, 0, 5, '', 0, 0)"
+        )
+        db.execute(
+            "INSERT INTO pending_line (checkout, position, product_key, name, price, category, weighed, unit, voucher_ok,"
+            " tax, custom, quantity, typed_weight, tax_points, tax_included, discount_kind, discount_value,"
+            " discount_label, tare_weight, tare_source, barcode, code)"
+            " VALUES ('b', 0, 'ham', 'Ham', 800, 'Food', 0, '', 1, '', 0, 1000, 0, 0, 0, '', 0, '', 0, '', '', '')"
+        )
+        db.execute("INSERT INTO pending_payment VALUES ('b', 0, 'Invoice', 300, 300, 0, 0, 0, 1)")
         db.close()
     return open_trial(path, demo.PRODUCTS, demo.TAX, demo.people())
 
 
-def test_an_upgraded_till_keeps_the_voucher_only_if_it_took_any(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+SAMPLES = {"bread": True, "juice": True, "cheese": True, "jam": True, "ham": False}  # as a trial came
+
+
+def test_an_upgraded_till_keeps_a_voucher_it_took(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for used in (True, False):
         folder = tmp_path / str(used)
         folder.mkdir()
-        till = old_till(folder, monkeypatch, used)
+        till = old_till(folder, monkeypatch, used, SAMPLES)
         assert [m.key for m in till.others.values()] == (["Voucher"] if used else [])
-        assert till.products["ham"].eligible == (demo.VOUCHERS if used else frozenset())
+        assert till.products["jam"].eligible == (demo.VOUCHERS if used else frozenset())
+        assert till.products["ham"].eligible == frozenset()
         assert InvoiceStore(till.store).invoice(1).owed == 300
         if used:
             assert till.others["Voucher"].rules == demo.VOUCHER.rules
             quote = give_back(till, 1, [1000], "r")
             assert quote.handover.vouchers == 1 and quote.handover.other[0].amount == 300
         till.close()
+
+
+@pytest.mark.parametrize(
+    "marks", [{**SAMPLES, "ham": True}, {**SAMPLES, "bread": False}, {"ham": True}], ids=["added", "removed", "own"]
+)
+def test_marks_the_owner_set_are_kept_for_a_method_that_is_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, marks: dict[str, bool]
+) -> None:
+    till = old_till(tmp_path, monkeypatch, False, marks)
+    assert till.others == {"Voucher": replace(demo.VOUCHER, active=False)} and not till.methods
+    assert {key for key, product in till.products.items() if product.eligible} == {k for k, on in marks.items() if on}
+    till.close()
+
+
+def test_an_upgraded_till_with_no_marks_left_gets_no_method(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    till = old_till(tmp_path, monkeypatch, False, dict.fromkeys(SAMPLES, False))
+    assert not till.others
+    till.close()
+
+
+def test_a_checkout_with_an_invoice_from_before_the_upgrade_can_be_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    till = old_till(tmp_path, monkeypatch, False, SAMPLES)
+    pending = till.restore_pending()
+    pending.sale.pay_cash(500)
+    number = till.complete(pending.checkout, pending.clerk, pending.sale)
+    invoice = InvoiceStore(till.store).invoice(number)
+    assert (invoice.customer, invoice.owed) == ("No name", 300)
+    till.close()
 
 
 # ----- sales nobody would think of, returned bit by bit -----

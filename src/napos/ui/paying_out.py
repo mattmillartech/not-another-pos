@@ -86,7 +86,9 @@ class PayingOut:
         self._entry = self._payouts.typed
         self._emit(problem, dirty=("payouts",))
 
-    def _payout_types(self, title: str, text: str, done: Callable[[str], str | None], unit: bool = False) -> None:
+    def _payout_types(
+        self, title: str, text: str, done: Callable[[str], str | None], unit: bool = False, hint: str = ""
+    ) -> None:
         """Open the on-screen keyboard. `done` takes what was typed, and says what is wrong with it."""
         from .controller import Naming
 
@@ -102,7 +104,7 @@ class PayingOut:
             self._entry = self._payouts.typed
             return problem
 
-        self._naming = Naming("unit" if unit else "payout", text, title=title, done=take)
+        self._naming = Naming("unit" if unit else "payout", text, title=title, hint=hint, done=take)
         self._emit(dirty=("naming",))
 
     @Slot(str)
@@ -229,9 +231,10 @@ class PayingOut:
 
     @Slot()
     def payoutAdd(self) -> None:
-        titles = {"kinds": "Name of the new kind of payee", "rates": "What the new rate pays for, such as hour"}
+        titles = {"kinds": "Name of the new kind of payee", "rates": "New rate: paid per\u2026"}
         tab = self._payouts.tab
-        self._payout_types(titles.get(tab, "Name of the new payee"), "", self._payouts.add, tab == "rates")
+        hint = "Such as hour, crate or load. Its price comes next." if tab == "rates" else ""
+        self._payout_types(titles.get(tab, "Name of the new payee"), "", self._payouts.add, tab == "rates", hint)
 
     @Slot()
     def payoutRename(self) -> None:

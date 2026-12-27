@@ -14,6 +14,8 @@ Rectangle {
         anchors.verticalCenter: parent.verticalCenter
         color: "white"
         font.pixelSize: 22
+        fontSizeMode: Text.HorizontalFit
+        minimumPixelSize: 16
         font.bold: true
         text: parent.title
     }

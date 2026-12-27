@@ -109,6 +109,7 @@ class Naming:
     shift: bool = False
     message: str = ""
     title: str = ""
+    hint: str = ""  # an example, or what else helps, under what is typed
     done: Callable[[str], str] | None = None  # takes the text on OK, and says what is wrong with it, if anything
 
 
@@ -197,6 +198,7 @@ _ALL_SLICES: tuple[str, ...] = (
 
 class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObject):
     changed = Signal()
+    modeChanged = Signal()
     weighingChanged = Signal()  # apart from `changed`, so a moving scale does not redraw the cart
     screenChanged = Signal()
     clerkChanged = Signal()
@@ -390,6 +392,13 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._emitted_ask = ""
         self._emitted_entry = self._entry
         self._emitted_scanner_problem = self._scanner_problem()
+        self._emitted_saves = self.till.saves
+        self.changed.connect(self._sync_mode)
+
+    def _sync_mode(self) -> None:
+        if self.till.saves != self._emitted_saves:
+            self._emitted_saves = self.till.saves
+            self.modeChanged.emit()
 
     @property
     def products(self) -> dict[str, Product]:
@@ -847,7 +856,9 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             # A capital starts each name; Shift gives one anywhere else.
             "upper": naming.shift or (not naming.text and naming.purpose not in ("search", "barcode", "unit")),
             "shift": naming.shift,
-            "hint": "Scan it, or type it here." if naming.purpose == "barcode" and self.scanner is not None else "",
+            "hint": "Scan it, or type it here."
+            if naming.purpose == "barcode" and self.scanner is not None
+            else naming.hint,
             "message": naming.message,
             "admin": naming.purpose not in ("custom", "note", "search", "invoice")
             and (naming.purpose != "drawer_reason" or self._elevated),
@@ -1031,11 +1042,11 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
     def shop(self) -> str:
         return demo.SHOP
 
-    @Property(bool, constant=True)
+    @Property(bool, notify=modeChanged)
     def saves(self) -> bool:
         return self.till.saves
 
-    @Property(str, constant=True)
+    @Property(str, notify=modeChanged)
     def banner(self) -> str:
         return "TRIAL: saved on this computer" if self.till.saves else "DEMO: nothing is saved"
 

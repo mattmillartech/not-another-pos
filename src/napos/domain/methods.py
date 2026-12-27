@@ -13,6 +13,8 @@ from .refunds import CARDS, CASH, INVOICE, Method
 EXCEPTIONS = ("Credit",)  # cards that are asked about each time, because the shop does not usually take them
 NAME_LENGTH = 24  # so that it fits its button
 MAX_FACE = 100_000  # cents: the most one voucher may be worth
+FREE_CHANGE = 10_000  # cents: the most change a clerk may give for one of these without the admin, as for a large note
+MAX_CHANGE = 1_000_000  # and the most with the admin, the same as the most one payout may take from the drawer
 MAX_ACTIVE = 8  # methods in use at once, which is what the pay screen has room for
 RESERVED = (CASH, *CARDS, INVOICE, *WAYS, "Total")  # names the till uses itself
 

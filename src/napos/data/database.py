@@ -449,7 +449,8 @@ MIGRATIONS = (
     );
     """,
     # 17: ways of paying that the owner sets up, and invoices. Before this every till had the demo's made-up
-    # voucher; one that has taken it keeps it. Each product now has a list of the methods for marked products
+    # voucher; one that has taken it keeps it. So does one whose owner has marked other products for it than
+    # the four samples that came marked, but there it is switched off. Each product now has a list of the methods for marked products
     # that may pay for it, and so has each line sold. What an invoice was for and how it was paid are only
     # ever added to: a wrong payment is undone by a second row with the opposite amounts.
     """
@@ -469,6 +470,9 @@ MIGRATIONS = (
         WHERE EXISTS (SELECT 1 FROM payment WHERE method = 'Voucher')
         OR EXISTS (SELECT 1 FROM pending_payment WHERE method = 'Voucher')
         OR EXISTS (SELECT 1 FROM payment_reversal WHERE method = 'Voucher');
+    INSERT INTO payment_method SELECT 'Voucher', 'Town voucher', 500, 1, 1, 0, 0
+        WHERE NOT EXISTS (SELECT 1 FROM payment_method) AND EXISTS (SELECT 1 FROM product WHERE voucher_ok)
+        AND EXISTS (SELECT 1 FROM product WHERE voucher_ok <> (key IN ('bread', 'juice', 'cheese', 'jam')));
     ALTER TABLE product ADD COLUMN eligible TEXT NOT NULL DEFAULT '';
     ALTER TABLE sale_line ADD COLUMN eligible TEXT NOT NULL DEFAULT '';
     ALTER TABLE parked_line ADD COLUMN eligible TEXT NOT NULL DEFAULT '';
@@ -539,6 +543,11 @@ MIGRATIONS = (
     BEGIN SELECT RAISE(ABORT, 'that must undo one whole payment'); END;
     ALTER TABLE day_close ADD COLUMN invoice_cash INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE day_close ADD COLUMN last_invoice_payment INTEGER NOT NULL DEFAULT 0;
+    """,
+    # 18: an unfinished checkout with an invoice from before invoices had a customer gets the same one as the
+    # sales saved then, or it could never be saved.
+    """
+    UPDATE pending_payment SET customer = 'No name' WHERE method = 'Invoice' AND customer = '';
     """,
 )
 

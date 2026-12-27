@@ -6,7 +6,8 @@ Item {
     property var i: app.invoicesView
     property string mode: i.mode || ""
     property var one: i.one || ({})
-    Header { title: "ADMIN  \u00b7  Invoices"; admin: true }
+    Header { title: "ADMIN  \u00b7  Invoices"; admin: true; bannerRight: 688 }
+    Btn { x: 696; y: 4; width: 144; height: 48; text: "Admin"; onTapped: app.go("admin") }
     Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: app.go("sell") }
 
     // ----- the lists -----
@@ -29,8 +30,8 @@ Item {
                     width: 600; height: 62; radius: 8
                     color: modelData.on ? "#dce6ef" : "white"
                     border.color: modelData.on ? "#1f3b57" : "#8b949e"
-                    Label { x: 12; y: 8; width: 400; font.bold: true; text: modelData.customer }
-                    Label { x: 12; y: 35; width: 400; font.pixelSize: 16; color: "#4a545e"; text: modelData.detail }
+                    Label { id: who; x: 12; y: lineCount > 1 ? 2 : 8; width: 430; wrapMode: Text.Wrap; maximumLineCount: 2; lineHeight: 0.9; font.bold: true; text: modelData.customer }
+                    Label { x: 12; y: who.lineCount > 1 ? 41 : 35; width: 430; font.pixelSize: who.lineCount > 1 ? 14 : 16; color: "#4a545e"; text: modelData.detail }
                     Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 8; font.pixelSize: 20; font.bold: true; text: modelData.amount }
                     Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 36; font.pixelSize: 16; color: "#4a545e"; text: modelData.state }
                     MouseArea { anchors.fill: parent; onClicked: app.invoiceLook(modelData.on ? 0 : modelData.id) }
@@ -54,7 +55,7 @@ Item {
         width: screen.mode === "list" ? 392 : 560
         spacing: 8
         visible: !!screen.one.title && screen.mode !== "done"
-        Label { width: parent.width; font.pixelSize: 24; font.bold: true; text: screen.one.title || "" }
+        Label { width: parent.width; wrapMode: Text.Wrap; maximumLineCount: 2; font.pixelSize: 24; font.bold: true; text: screen.one.title || "" }
         Label { width: parent.width; font.pixelSize: 40; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 18; font.bold: true; text: (screen.one.amount || "") + "  " + (screen.one.label || "") }
         Repeater {
             model: screen.one.rows || []
@@ -116,7 +117,7 @@ Item {
         y: 160; spacing: 20
         visible: screen.mode === "done"
         Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: 36; font.bold: true; text: screen.i.done && screen.i.done.title || "" }
-        Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: 24; text: screen.i.done && screen.i.done.customer || "" }
+        Label { width: 800; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap; maximumLineCount: 2; font.pixelSize: 24; text: screen.i.done && screen.i.done.customer || "" }
         Label { width: 800; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: 28; font.bold: true; text: screen.i.done && screen.i.done["do"] || "" }
         Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: 20; text: screen.i.done && screen.i.done.drawer || "" }
         Label { width: 800; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: app.message }

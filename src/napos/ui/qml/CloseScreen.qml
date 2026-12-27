@@ -6,7 +6,8 @@ Item {
     property int ways: (c.byMethod || []).length + (c.invoicesPaid ? 2 : 0)  // the rows get closer as they get more
     property int rowHeight: ways <= 4 ? 28 : ways <= 8 ? 20 : 15
     property int rowSize: ways <= 4 ? 18 : ways <= 8 ? 16 : 13
-    Header { title: "ADMIN  \u00b7  Close day"; admin: true }
+    Header { title: "ADMIN  \u00b7  Close day"; admin: true; bannerRight: 688 }
+    Btn { x: 696; y: 4; width: 144; height: 48; text: "Admin"; onTapped: app.go("admin") }
     Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: app.go("sell") }
 
     Column {
@@ -60,15 +61,6 @@ Item {
             color: "#a3261b"
             text: "The drawer changed after this count. Count again."
         }
-        Label {
-            visible: c.parkedCount > 0
-            width: 560
-            wrapMode: Text.WordWrap
-            font.pixelSize: 18
-            font.bold: true
-            color: "#a3261b"
-            text: (c.parkedCount === 1 ? "1 parked basket is still open." : c.parkedCount + " parked baskets are still open.") + " Resume or discard first, or finish the day and leave " + (c.parkedCount === 1 ? "it" : "them") + " held."
-        }
     }
 
     Column {
@@ -91,15 +83,28 @@ Item {
     Keypad { x: 620; y: 156; keyHeight: 64 }
     Btn { x: 620; y: 452; width: 328; height: 64; primary: !c.canFinish; text: "Save count"; enabled: !!c.canSave; onTapped: app.saveCount() }
     Btn { x: 620; y: 528; width: 328; height: 64; primary: !!c.canFinish; text: "Finish day"; enabled: !!c.canFinish; onTapped: app.finishDay() }
-    Label {
+    Column {
         x: 620
         y: 604
-        width: 368
-        wrapMode: Text.WordWrap
-        font.pixelSize: 18
-        font.bold: true
-        color: "#a3261b"
-        visible: !c.canFinish && !!c.finishReason && c.finishReason !== staleWarning.text
-        text: c.finishReason || ""
+        width: 392
+        spacing: 8
+        Label {
+            width: 392
+            wrapMode: Text.WordWrap
+            font.pixelSize: 18
+            font.bold: true
+            color: "#a3261b"
+            visible: !c.canFinish && !!c.finishReason && c.finishReason !== staleWarning.text
+            text: c.finishReason || ""
+        }
+        Label {
+            visible: c.parkedCount > 0
+            width: 392
+            wrapMode: Text.WordWrap
+            font.pixelSize: 16
+            font.bold: true
+            color: "#a3261b"
+            text: (c.parkedCount === 1 ? "1 parked basket is still open." : c.parkedCount + " parked baskets are still open.") + " Resume or discard first, or finish the day and leave " + (c.parkedCount === 1 ? "it" : "them") + " held."
+        }
     }
 }

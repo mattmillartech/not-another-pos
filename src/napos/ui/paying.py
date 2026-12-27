@@ -10,7 +10,7 @@ from PySide6.QtCore import Slot
 
 from ..data.invoices import InvoiceStore
 from ..domain.invoices import CUSTOMER_LENGTH
-from ..domain.methods import EXCEPTIONS, OtherMethod
+from ..domain.methods import EXCEPTIONS, FREE_CHANGE, MAX_CHANGE, OtherMethod
 from ..domain.money import money
 from ..domain.refunds import CARDS
 from ..domain.sale import Payment, Sale
@@ -35,7 +35,7 @@ class Billing:
 
 
 class Paying:
-    """The part of the controller behind the panels of PayScreen.qml that open from Other methods."""
+    """The part of the controller behind the panels of PayScreen.qml that open from Other payment methods."""
 
     if TYPE_CHECKING:  # what the controller has
         till: Till
@@ -53,6 +53,7 @@ class Paying:
         def _typed_cents(self) -> int | None: ...
         def _pay_step(self, change: Callable[[], object]) -> str: ...
         def _finish_or_stay(self, change: int) -> None: ...
+        def _ask_admin(self, then: str, message: str = "", act: Callable[[str], None] | None = None) -> None: ...
 
     def _reset_paying(self) -> None:
         self._other = ""  # the method the owner set up that is open
@@ -143,8 +144,12 @@ class Paying:
 
     @Slot(int)
     def voucherStep(self, by: int) -> None:
-        self._vouchers = max(1, min(self._vouchers + by, MOST_VOUCHERS))
+        self._vouchers = max(1, min(self._vouchers + by, self._most_vouchers()))
         self._emit(dirty=("pay",))
+
+    def _most_vouchers(self) -> int:
+        """As many as one payment may have, and none that would pay for nothing."""
+        return min(self.sale.vouchers_for(self._other), MOST_VOUCHERS) if self._other else 1
 
     def _offered(self) -> tuple[Payment | None, str]:
         """What the panel would take now, or why it cannot."""
@@ -163,6 +168,8 @@ class Paying:
         try:
             return sale.offer(self._other, received), ""
         except ValueError:
+            if rules.change:
+                return None, f"It gives {money(MAX_CHANGE)} in change at most."
             return None, f"It gives no change, so take {money(sale.due_for(self._other))} at most."
 
     def _other_view(self) -> dict[str, Any]:
@@ -174,10 +181,13 @@ class Paying:
         name = self.till.method_name(self._other)
         typed = self._typed_cents() or sale.due_for(self._other)
         face = self._vouchers * rules.denomination if rules.denomination else typed
+        if offer and offer.change > FREE_CHANGE:
+            problem = f"Change above {money(FREE_CHANGE)} needs the admin passcode."
         return {
             "name": name,
             "value": money(rules.denomination),
             "count": self._vouchers,
+            "canMore": self._vouchers < self._most_vouchers(),
             "typed": money(typed),
             "restricted": rules.restricted,
             "eligible": money(sale.due_for(self._other)),
@@ -196,8 +206,15 @@ class Paying:
         offer, _ = self._offered()
         if offer is None:
             return
+        if offer.change > FREE_CHANGE:
+            question = f"Give {money(offer.change)} in change for {self.till.method_name(self._other)}"
+            self._ask_admin("", question, act=lambda admin: self._take_other(offer, admin=True))
+        else:
+            self._take_other(offer)
+
+    def _take_other(self, offer: Payment, admin: bool = False) -> None:
         self._reversing, self._staged_card = False, ""
-        problem = self._pay_step(lambda: self.sale.pay_other(self._other, offer.received))
+        problem = self._pay_step(lambda: self.sale.pay_other(offer.method, offer.received, admin))
         if problem:
             what = "Vouchers not recorded. Hand them back"
             if offer.rules and not offer.rules.denomination:
