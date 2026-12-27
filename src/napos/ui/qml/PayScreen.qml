@@ -1,10 +1,12 @@
 import QtQuick
 
 Item {
-    property var v: app.view
+    id: componentRoot
+    required property var app
+    property var v: componentRoot.app.view
     property var p: v.pay
-    Header { title: "Pay  \u00b7  " + v.clerk }
-    Btn { x: 896; y: 4; width: 120; height: 48; visible: p.canAdmin; text: "Admin"; onTapped: app.go("admin") }
+    Header { app: componentRoot.app; title: "Pay  \u00b7  " + v.clerk }
+    Btn { x: 896; y: 4; width: 120; height: 48; visible: p.canAdmin; text: "Admin"; onTapped: componentRoot.app.go("admin") }
 
     Item {
         x: 8
@@ -47,19 +49,19 @@ Item {
             Grid {
                 columns: 2
                 spacing: 8
-                Btn { width: 108; height: 72; text: "Exact"; onTapped: app.quickCash(0) }
+                Btn { width: 108; height: 72; text: "Exact"; onTapped: componentRoot.app.quickCash(0) }
                 Repeater {
                     model: [500, 1000, 2000, 5000, 10000]
-                    Btn { width: 108; height: 72; size: 22; text: "$" + (modelData / 100); onTapped: app.quickCash(modelData) }
+                    Btn { width: 108; height: 72; size: 22; text: "$" + (modelData / 100); onTapped: componentRoot.app.quickCash(modelData) }
                 }
             }
-            Keypad { x: 240 }
+            Keypad { app: componentRoot.app; x: 240 }
             Label { y: 336; text: "Received" }
             Label { y: 360; font.pixelSize: 36; text: p.received }
             Label { x: 240; y: 336; text: p.part ? "Part payment" : "Change" }
             Label { x: 240; y: 360; font.pixelSize: 36; font.bold: true; text: p.part ? p.received : p.change }
-            Btn { y: 440; width: 224; height: 72; size: 20; text: "Other payment methods"; onTapped: app.payMode("others") }
-            Btn { x: 240; y: 440; width: 328; height: 72; primary: true; size: 24; text: p.nothingDue ? "Finish: nothing to pay" : "Accept cash"; enabled: p.canAccept; reason: p.hint ? "Check cash amount" : "Enter cash amount"; onTapped: app.acceptCash() }
+            Btn { y: 440; width: 224; height: 72; size: 20; text: "Other payment methods"; onTapped: componentRoot.app.payMode("others") }
+            Btn { x: 240; y: 440; width: 328; height: 72; primary: true; size: 24; text: p.nothingDue ? "Finish: nothing to pay" : "Accept cash"; enabled: p.canAccept; reason: p.hint ? "Check cash amount" : "Enter cash amount"; onTapped: componentRoot.app.acceptCash() }
         }
 
         Item {
@@ -105,7 +107,7 @@ Item {
                     enabled: p.canStageCard
                     reason: "Nothing due"
                     text: p.cards[0]
-                    onTapped: app.stageCard(text)
+                    onTapped: componentRoot.app.stageCard(text)
                 }
                 Btn {
                     width: 128
@@ -113,7 +115,7 @@ Item {
                     size: 18
                     enabled: p.canStageCard && p.others.length > 0
                     text: p.othersText
-                    onTapped: app.payOther("")
+                    onTapped: componentRoot.app.payOther("")
                 }
                 Btn {
                     width: 128
@@ -123,12 +125,12 @@ Item {
                     enabled: p.canStageCard
                     reason: "Nothing due"
                     text: p.cards[1]
-                    onTapped: app.stageCard(text)
+                    onTapped: componentRoot.app.stageCard(text)
                 }
-                Btn { width: 128; height: 108; size: 20; text: "Invoice"; enabled: p.canStageCard && !p.hasInvoice; reason: p.hasInvoice ? "Already invoiced" : "Nothing due"; onTapped: app.payInvoice() }
+                Btn { width: 128; height: 108; size: 20; text: "Invoice"; enabled: p.canStageCard && !p.hasInvoice; reason: p.hasInvoice ? "Already invoiced" : "Nothing due"; onTapped: componentRoot.app.payInvoice() }
             }
 
-            Keypad { x: 272 }
+            Keypad { app: componentRoot.app; x: 272 }
 
             Label {
                 y: 328
@@ -144,7 +146,7 @@ Item {
             Row {
                 y: 440
                 spacing: 8
-                Btn { width: 156; height: 72; size: 18; text: "Back to cash"; onTapped: app.payMode("cash") }
+                Btn { width: 156; height: 72; size: 18; text: "Back to cash"; onTapped: componentRoot.app.payMode("cash") }
                 Btn {
                     visible: p.stagedCard !== ""
                     width: 316
@@ -153,7 +155,7 @@ Item {
                     size: 22
                     enabled: p.canStageCard
                     text: "Start " + p.stagedCard + " " + p.splitAmount
-                    onTapped: app.startCard()
+                    onTapped: componentRoot.app.startCard()
                 }
                 Btn {
                     visible: p.stagedCard !== ""
@@ -161,7 +163,7 @@ Item {
                     height: 72
                     size: 18
                     text: "Cancel"
-                    onTapped: app.cancelCard()
+                    onTapped: componentRoot.app.cancelCard()
                 }
             }
         }
@@ -175,13 +177,13 @@ Item {
             Row {
                 y: 150
                 spacing: 8
-                Btn { width: 192; height: 88; size: 24; primary: true; text: "Approved"; onTapped: app.cardResult("approved") }
-                Btn { width: 192; height: 88; size: 24; text: "Not approved"; onTapped: app.cardResult("declined") }
-                Btn { width: 192; height: 88; size: 24; text: "Not sure"; onTapped: app.cardResult("unsure") }
+                Btn { width: 192; height: 88; size: 24; primary: true; text: "Approved"; onTapped: componentRoot.app.cardResult("approved") }
+                Btn { width: 192; height: 88; size: 24; text: "Not approved"; onTapped: componentRoot.app.cardResult("declined") }
+                Btn { width: 192; height: 88; size: 24; text: "Not sure"; onTapped: componentRoot.app.cardResult("unsure") }
             }
         }
 
-        PayMethods {
+        PayMethods { app: componentRoot.app;
             objectName: "payMethodsView"
             y: 184
             visible: !p.unsaved
@@ -224,7 +226,7 @@ Item {
                         visible: modelData.card
                         selected: modelData.voided
                         text: modelData.voided ? "\u2713 Voided on the terminal" : "I voided it on the terminal"
-                        onTapped: app.toggleVoided(modelData.index)
+                        onTapped: componentRoot.app.toggleVoided(modelData.index)
                     }
                 }
             }
@@ -233,7 +235,7 @@ Item {
             y: 512
             spacing: 8
             visible: reversal.r.pages > 1
-            Btn { width: 196; text: "Previous"; enabled: reversal.r.page > 0; onTapped: app.turnReversal(-1) }
+            Btn { width: 196; text: "Previous"; enabled: reversal.r.page > 0; onTapped: componentRoot.app.turnReversal(-1) }
             Label {
                 width: 192
                 height: 56
@@ -241,7 +243,7 @@ Item {
                 verticalAlignment: Text.AlignVCenter
                 text: "Page " + (reversal.r.page + 1) + " of " + reversal.r.pages
             }
-            Btn { width: 196; text: "Next"; enabled: reversal.r.page + 1 < reversal.r.pages; onTapped: app.turnReversal(1) }
+            Btn { width: 196; text: "Next"; enabled: reversal.r.page + 1 < reversal.r.pages; onTapped: componentRoot.app.turnReversal(1) }
         }
         Label {
             y: 576
@@ -262,11 +264,11 @@ Item {
             enabled: !!reversal.r.ready
             reason: "Void cards first"
             text: "Confirm reversal"
-            onTapped: app.confirmReverse()
+            onTapped: componentRoot.app.confirmReverse()
         }
     }
 
-    PaymentSummary { x: 616; y: 64 }
+    PaymentSummary { app: componentRoot.app; x: 616; y: 64 }
 
     Btn {
         objectName: "payRetryButton"
@@ -278,6 +280,6 @@ Item {
         primary: true
         size: 24
         text: "Paid but not saved. Give " + p.change + " change. Try saving again"
-        onTapped: app.saveAgain()
+        onTapped: componentRoot.app.saveAgain()
     }
 }

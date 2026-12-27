@@ -1,9 +1,11 @@
 import QtQuick
 
 Item {
+    id: componentRoot
+    required property var app
     width: 400
     height: 696
-    property var v: app.view
+    property var v: componentRoot.app.view
     property var p: v.pay
 
     Rectangle {
@@ -163,7 +165,7 @@ Item {
         size: 20
         danger: !p.reversing
         text: p.reversing ? "Keep payments" : "Reverse payment"
-        onTapped: p.reversing ? app.cancelReverse() : app.startReverse()
+        onTapped: p.reversing ? componentRoot.app.cancelReverse() : componentRoot.app.startReverse()
     }
 
     Btn {
@@ -174,6 +176,6 @@ Item {
         text: "Back to the sale"
         enabled: v.count > 0 && !v.entering && !p.locked && !p.unsaved
         reason: p.unsaved ? "Save sale first" : p.locked ? "Reverse payments first" : v.entering ? "Finish entry first" : "Basket is empty"
-        onTapped: app.go("sell")
+        onTapped: componentRoot.app.go("sell")
     }
 }

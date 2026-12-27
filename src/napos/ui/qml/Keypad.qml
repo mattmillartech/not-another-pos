@@ -1,6 +1,7 @@
 import QtQuick
 
 Grid {
+    required property var app
     id: keypad
     columns: 3
     spacing: 8
@@ -20,7 +21,7 @@ Grid {
             primary: index === 11 && keypad.bottomRightPrimary
             enabled: index !== 11 || keypad.bottomRightEnabled
             text: modelData === "back" ? "\u232b" : modelData
-            onTapped: keypad.keyHandler ? keypad.keyHandler(modelData) : app.key(modelData)
+            onTapped: keypad.keyHandler ? keypad.keyHandler(modelData) : keypad.app.key(modelData)
         }
     }
 }

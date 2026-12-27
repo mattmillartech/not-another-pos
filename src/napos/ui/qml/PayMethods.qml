@@ -3,8 +3,9 @@ import QtQuick
 // What opens from Other payment methods: the ways of paying the owner set up, an invoice, and a card that is an exception.
 // Every button that takes something is where none was on the panel before it, so a double tap takes nothing.
 Item {
+    required property var app
     id: screen
-    property var p: app.view.pay
+    property var p: screen.app.view.pay
     property var o: p.other || ({})
     property var bill: p.invoice || ({})
     width: 600
@@ -24,8 +25,8 @@ Item {
             Label { x: 20; y: 156; font.pixelSize: 56; font.bold: true; text: screen.p.splitAmount }
             Label { x: 20; y: 232; font.pixelSize: 16; color: "#4a545e"; text: "It is kept apart from debit in the reports and at Close day." }
         }
-        Btn { y: 292; width: 600; height: 80; size: 22; danger: true; text: "Take " + screen.p.stagedCard.toLowerCase() + " this once"; onTapped: app.takeException() }
-        Btn { x: 164; y: 440; width: 316; height: 72; size: 20; text: "No, another way"; onTapped: app.cancelCard() }
+        Btn { y: 292; width: 600; height: 80; size: 22; danger: true; text: "Take " + screen.p.stagedCard.toLowerCase() + " this once"; onTapped: screen.app.takeException() }
+        Btn { x: 164; y: 440; width: 316; height: 72; size: 20; text: "No, another way"; onTapped: screen.app.cancelCard() }
     }
 
     // ----- which of the methods the owner set up -----
@@ -36,10 +37,10 @@ Item {
             y: 44; columns: 2; spacing: 8
             Repeater {
                 model: screen.p.mode === "pick" ? screen.p.others : []
-                Btn { width: 296; height: 80; size: 20; text: modelData.name; onTapped: app.payOther(modelData.key) }
+                Btn { width: 296; height: 80; size: 20; text: modelData.name; onTapped: screen.app.payOther(modelData.key) }
             }
         }
-        Btn { y: 440; width: 156; height: 72; text: "Back"; onTapped: app.payMode("others") }
+        Btn { y: 440; width: 156; height: 72; text: "Back"; onTapped: screen.app.payMode("others") }
     }
 
     // ----- vouchers of a fixed value -----
@@ -48,9 +49,9 @@ Item {
         Label { width: 600; font.pixelSize: 24; font.bold: true; text: (screen.o.name || "") + ", " + (screen.o.value || "") + " each" }
         Row {
             y: 44; spacing: 8
-            Btn { width: 88; height: 72; size: 28; text: "\u2212"; enabled: !!screen.o.canLess; onTapped: app.voucherStep(-1) }
+            Btn { width: 88; height: 72; size: 28; text: "\u2212"; enabled: !!screen.o.canLess; onTapped: screen.app.voucherStep(-1) }
             ValueBox { width: 120; height: 72; size: 28; bold: true; text: screen.o.count !== undefined ? String(screen.o.count) : "" }
-            Btn { width: 88; height: 72; size: 28; text: "+"; enabled: !!screen.o.canMore; onTapped: app.voucherStep(1) }
+            Btn { width: 88; height: 72; size: 28; text: "+"; enabled: !!screen.o.canMore; onTapped: screen.app.voucherStep(1) }
         }
     }
 
@@ -60,7 +61,7 @@ Item {
         Label { width: 600; font.pixelSize: 24; font.bold: true; text: screen.o.name || "" }
         Label { y: 44; text: "Amount taken" }
         Label { y: 68; width: 256; font.pixelSize: 44; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 18; font.bold: true; text: screen.o.typed || "" }
-        Keypad { x: 272; y: 44 }
+        Keypad { app: screen.app; x: 272; y: 44 }
     }
     Column {
         y: 140; spacing: 8
@@ -76,8 +77,8 @@ Item {
     Row {
         y: 440; spacing: 8
         visible: screen.p.mode === "voucher" || screen.p.mode === "amount"
-        Btn { width: 156; height: 72; text: "Back"; onTapped: app.payMode("others") }
-        Btn { width: 436; height: 72; primary: true; size: 22; text: screen.o.action || ""; enabled: !!screen.o.ready; reason: screen.o.problem ? "Check amount" : (screen.p.mode === "voucher" ? "Add a voucher" : "Enter an amount"); onTapped: app.acceptOther() }
+        Btn { width: 156; height: 72; text: "Back"; onTapped: screen.app.payMode("others") }
+        Btn { width: 436; height: 72; primary: true; size: 22; text: screen.o.action || ""; enabled: !!screen.o.ready; reason: screen.o.problem ? "Check amount" : (screen.p.mode === "voucher" ? "Add a voucher" : "Enter an amount"); onTapped: screen.app.acceptOther() }
     }
 
     // ----- an invoice -----
@@ -87,8 +88,8 @@ Item {
         Label { y: 32; width: 600; font.pixelSize: 16; color: "#4a545e"; text: "Owed until the admin marks it as paid." + (screen.bill.remaining ? " " + screen.bill.remaining + " is left to pay now." : "") }
         Row {
             y: 64; spacing: 8
-            Btn { width: 392; height: 64; size: 20; selected: !!screen.bill.customer; text: screen.bill.customer ? "For " + screen.bill.customer : "Type the customer's name"; onTapped: app.invoiceTypeCustomer() }
-            Btn { width: 200; height: 64; selected: !!screen.bill.note; text: screen.bill.note ? screen.bill.note : "Add a note"; onTapped: app.invoiceTypeNote() }
+            Btn { width: 392; height: 64; size: 20; selected: !!screen.bill.customer; text: screen.bill.customer ? "For " + screen.bill.customer : "Type the customer's name"; onTapped: screen.app.invoiceTypeCustomer() }
+            Btn { width: 200; height: 64; selected: !!screen.bill.note; text: screen.bill.note ? screen.bill.note : "Add a note"; onTapped: screen.app.invoiceTypeNote() }
         }
         Row {
             y: 136; spacing: 8
@@ -96,13 +97,13 @@ Item {
                 width: screen.bill.filter ? 480 : 600; height: 48; size: 16
                 selected: !!(screen.bill.filter)
                 text: screen.bill.filter ? "Filter: " + screen.bill.filter : "Filter saved customers"
-                onTapped: app.invoiceFilterCustomers()
+                onTapped: screen.app.invoiceFilterCustomers()
             }
             Btn {
                 visible: !!(screen.bill.filter)
                 width: 112; height: 48; size: 16
                 text: "Reset"
-                onTapped: app.invoiceClearFilter()
+                onTapped: screen.app.invoiceClearFilter()
             }
         }
         Label {
@@ -114,16 +115,16 @@ Item {
             y: 192; columns: 2; spacing: 8
             Repeater {
                 model: screen.bill.saved || []
-                Btn { width: 296; height: 50; selected: modelData.on; text: modelData.name; onTapped: app.invoiceCustomer(modelData.name) }
+                Btn { width: 296; height: 50; selected: modelData.on; text: modelData.name; onTapped: screen.app.invoiceCustomer(modelData.name) }
             }
         }
         Pager {
             y: 370; visible: screen.bill.pages > 1
             page: screen.bill.page || 0
             pages: screen.bill.pages || 1
-            onTurned: function(delta) { app.invoiceCustomersTurn(delta) }
+            onTurned: function(delta) { screen.app.invoiceCustomersTurn(delta) }
         }
-        Btn { y: 440; width: 156; height: 72; text: "Back"; onTapped: app.payMode("others") }
-        Btn { x: 164; y: 440; width: 436; height: 72; primary: true; size: 22; enabled: !!screen.bill.customer; text: screen.bill.customer ? "Record invoice " + screen.bill.amount : "Name the customer first"; onTapped: app.acceptInvoice() }
+        Btn { y: 440; width: 156; height: 72; text: "Back"; onTapped: screen.app.payMode("others") }
+        Btn { x: 164; y: 440; width: 436; height: 72; primary: true; size: 22; enabled: !!screen.bill.customer; text: screen.bill.customer ? "Record invoice " + screen.bill.amount : "Name the customer first"; onTapped: screen.app.acceptInvoice() }
     }
 }

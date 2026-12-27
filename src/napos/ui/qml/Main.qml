@@ -1,6 +1,30 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 Rectangle {
+    id: componentRoot
+    required property var app
+    Component { id: setupScreenComponent; SetupScreen { app: componentRoot.app } }
+    Component { id: startScreenComponent; StartScreen { app: componentRoot.app } }
+    Component { id: payScreenComponent; PayScreen { app: componentRoot.app } }
+    Component { id: savedScreenComponent; SavedScreen { app: componentRoot.app } }
+    Component { id: adminScreenComponent; AdminScreen { app: componentRoot.app } }
+    Component { id: importScreenComponent; ImportScreen { app: componentRoot.app } }
+    Component { id: refundScreenComponent; RefundScreen { app: componentRoot.app } }
+    Component { id: closeScreenComponent; CloseScreen { app: componentRoot.app } }
+    Component { id: closeDoneScreenComponent; CloseDoneScreen { app: componentRoot.app } }
+    Component { id: payoutScreenComponent; PayoutScreen { app: componentRoot.app } }
+    Component { id: reportScreenComponent; ReportScreen { app: componentRoot.app } }
+    Component { id: invoiceScreenComponent; InvoiceScreen { app: componentRoot.app } }
+    Component { id: methodScreenComponent; MethodScreen { app: componentRoot.app } }
+    Component { id: staffScreenComponent; StaffScreen { app: componentRoot.app } }
+    Component { id: settingsScreenComponent; SettingsScreen { app: componentRoot.app } }
+    Component { id: shopScreenComponent; ShopScreen { app: componentRoot.app } }
+    Component { id: devicesScreenComponent; DevicesScreen { app: componentRoot.app } }
+    Component { id: sellScreenComponent; SellScreen { app: componentRoot.app } }
+    Component { id: drawerScreenComponent; DrawerScreen { app: componentRoot.app } }
+    Component { id: lockScreenComponent; LockScreen { app: componentRoot.app } }
+    Component { id: nameScreenComponent; NameScreen { app: componentRoot.app } }
     width: 1024
     height: 768
     color: "#20262c"
@@ -15,36 +39,36 @@ Rectangle {
 
         Loader {
             anchors.fill: parent
-            source: {
-                switch (app.view.screen) {
-                case "setup": return "SetupScreen.qml"
-                case "start": return "StartScreen.qml"
-                case "pay": return "PayScreen.qml"
-                case "saved": return "SavedScreen.qml"
-                case "admin": return "AdminScreen.qml"
-                case "import": return "ImportScreen.qml"
-                case "refund": return "RefundScreen.qml"
-                case "close": return "CloseScreen.qml"
-                case "close_done": return "CloseDoneScreen.qml"
-                case "payouts": return "PayoutScreen.qml"
-                case "reports": return "ReportScreen.qml"
-                case "invoices": return "InvoiceScreen.qml"
-                case "methods": return "MethodScreen.qml"
-                case "staff": return "StaffScreen.qml"
-                case "settings": return "SettingsScreen.qml"
-                case "shop": return "ShopScreen.qml"
-                case "devices": return "DevicesScreen.qml"
-                default: return "SellScreen.qml"
+            sourceComponent: {
+                switch (componentRoot.app.view.screen) {
+                case "setup": return setupScreenComponent
+                case "start": return startScreenComponent
+                case "pay": return payScreenComponent
+                case "saved": return savedScreenComponent
+                case "admin": return adminScreenComponent
+                case "import": return importScreenComponent
+                case "refund": return refundScreenComponent
+                case "close": return closeScreenComponent
+                case "close_done": return closeDoneScreenComponent
+                case "payouts": return payoutScreenComponent
+                case "reports": return reportScreenComponent
+                case "invoices": return invoiceScreenComponent
+                case "methods": return methodScreenComponent
+                case "staff": return staffScreenComponent
+                case "settings": return settingsScreenComponent
+                case "shop": return shopScreenComponent
+                case "devices": return devicesScreenComponent
+                default: return sellScreenComponent
                 }
             }
         }
         Loader {
             anchors.fill: parent
-            source: app.view.drawer.kind ? "DrawerScreen.qml" : ""
+            sourceComponent: componentRoot.app.view.drawer.kind ? drawerScreenComponent : null
         }
         Loader {
             anchors.fill: parent
-            source: app.view.lock.title ? "LockScreen.qml" : app.view.naming.title ? "NameScreen.qml" : ""
+            sourceComponent: componentRoot.app.view.lock.title ? lockScreenComponent : componentRoot.app.view.naming.title ? nameScreenComponent : null
         }
     }
 }

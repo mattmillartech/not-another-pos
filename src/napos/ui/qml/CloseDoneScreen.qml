@@ -1,12 +1,13 @@
 import QtQuick
 
 Item {
+    required property var app
     id: screen
-    property var v: app.view
+    property var v: screen.app.view
     property var d: v.closeDone || ({})
-    Header { title: d.fromHistory ? "ADMIN  \u00b7  Day close Z-report" : "ADMIN  \u00b7  Close day"; admin: true; bannerRight: 688 }
-    Btn { x: 696; y: 4; width: 144; height: 48; text: "Admin"; onTapped: app.go("admin") }
-    Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: app.go("sell") }
+    Header { app: screen.app; title: d.fromHistory ? "ADMIN  \u00b7  Day close Z-report" : "ADMIN  \u00b7  Close day"; admin: true; bannerRight: 688 }
+    Btn { x: 696; y: 4; width: 144; height: 48; text: "Admin"; onTapped: screen.app.go("admin") }
+    Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: screen.app.go("sell") }
 
     // Centered headline block
     Column {
@@ -131,7 +132,7 @@ Item {
                 labelWidth: 144
                 page: d.methodPage || 0
                 pages: d.methodPages || 1
-                onTurned: function(delta) { app.closeDoneTurnMethods(delta) }
+                onTurned: function(delta) { screen.app.closeDoneTurnMethods(delta) }
             }
 
             Column {
@@ -206,14 +207,14 @@ Item {
             height: 64
             text: d.printing ? "Printing" : d.reprint ? "Reprint Z-report" : "Print Z-report"
             enabled: !d.printing
-            onTapped: app.printZReport()
+            onTapped: screen.app.printZReport()
         }
         Btn {
             width: 240
             height: 64
             primary: true
             text: d.fromHistory ? "Back to reports" : "Done"
-            onTapped: app.closeDone()
+            onTapped: screen.app.closeDone()
         }
     }
 }

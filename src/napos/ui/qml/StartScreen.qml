@@ -1,9 +1,11 @@
 import QtQuick
 
 Item {
-    property var v: app.view
-    Header { title: v.shop }
-    Btn { x: 896; y: 4; width: 120; height: 48; text: "Admin"; onTapped: app.go("admin") }
+    id: componentRoot
+    required property var app
+    property var v: componentRoot.app.view
+    Header { app: componentRoot.app; title: v.shop }
+    Btn { x: 896; y: 4; width: 120; height: 48; text: "Admin"; onTapped: componentRoot.app.go("admin") }
     Rectangle {
         x: 112
         y: 64
@@ -17,7 +19,7 @@ Item {
         Label { x: 16; y: 10; width: 540; elide: Text.ElideRight; font.bold: true; color: "#a3261b"; text: "Unfinished checkout by " + (v.unfinished.clerk || "") }
         Label { x: 16; y: 34; width: 540; elide: Text.ElideRight; font.pixelSize: 16; text: v.unfinished.text || "" }
         Label { x: 16; y: 58; width: 540; elide: Text.ElideRight; font.pixelSize: 16; text: v.unfinished.todo || "" }
-        Btn { x: 576; y: 12; width: 208; height: 64; text: "Admin settles it"; onTapped: app.settleUnfinished() }
+        Btn { x: 576; y: 12; width: 208; height: 64; text: "Admin settles it"; onTapped: componentRoot.app.settleUnfinished() }
     }
     Label {
         anchors.horizontalCenter: parent.horizontalCenter
@@ -37,7 +39,7 @@ Item {
                 width: 380; height: 88; size: 28
                 text: modelData
                 enabled: !v.unfinished.clerk || v.unfinished.clerk === modelData
-                onTapped: app.start(modelData)
+                onTapped: componentRoot.app.start(modelData)
             }
         }
     }
@@ -48,7 +50,7 @@ Item {
         buttonWidth: 160; labelWidth: 160; barHeight: 56
         page: v.clerkPage || 0
         pages: v.clerkPages || 1
-        onTurned: function(delta) { app.clerkTurn(delta) }
+        onTurned: function(delta) { componentRoot.app.clerkTurn(delta) }
     }
-    Message { x: 112; y: 712; width: 800; horizontalAlignment: Text.AlignHCenter; maximumLineCount: 2 }
+    Message { app: componentRoot.app; x: 112; y: 712; width: 800; horizontalAlignment: Text.AlignHCenter; maximumLineCount: 2 }
 }

@@ -1,11 +1,17 @@
 import QtQuick
 
 Item {
+    required property var app
+    Component { id: payoutEntryComponent; PayoutEntry { app: screen.app } }
+    Component { id: payoutReviewComponent; PayoutReview { app: screen.app } }
+    Component { id: payoutDoneComponent; PayoutDone { app: screen.app } }
+    Component { id: payoutHistoryComponent; PayoutHistory { app: screen.app } }
+    Component { id: payoutListsComponent; PayoutLists { app: screen.app } }
     id: screen
-    property var v: app.view
+    property var v: screen.app.view
     property var p: v.payouts
     property string mode: p.mode || ""
-    Header { title: "ADMIN  \u00b7  Payouts"; admin: true; adminNav: true; navEnabled: !(screen.p.files && screen.p.files.busy) }
+    Header { app: screen.app; title: "ADMIN  \u00b7  Payouts"; admin: true; adminNav: true; navEnabled: !(screen.p.files && screen.p.files.busy) }
     Row {
         x: 8
         y: 64
@@ -13,22 +19,22 @@ Item {
         visible: screen.mode !== "done" && screen.mode !== "reverse" && screen.mode !== "export"
         Repeater {
             model: [["pay", "Pay out"], ["history", "History"], ["payees", "Payees"], ["kinds", "Kinds"], ["rates", "Rates"]]
-            Btn { width: 195; selected: screen.p.tab === modelData[0]; text: modelData[1]; onTapped: app.payoutTab(modelData[0]) }
+            Btn { width: 195; selected: screen.p.tab === modelData[0]; text: modelData[1]; onTapped: screen.app.payoutTab(modelData[0]) }
         }
     }
     Loader {
         anchors.fill: parent
-        source: {
+        sourceComponent: {
             switch (screen.mode) {
             case "payee":
             case "amount":
-            case "stock": return "PayoutEntry.qml"
-            case "review": return "PayoutReview.qml"
-            case "done": return "PayoutDone.qml"
+            case "stock": return payoutEntryComponent
+            case "review": return payoutReviewComponent
+            case "done": return payoutDoneComponent
             case "history":
-            case "reverse": return "PayoutHistory.qml"
-            case "setup": return "PayoutLists.qml"
-            default: return ""
+            case "reverse": return payoutHistoryComponent
+            case "setup": return payoutListsComponent
+            default: return null
             }
         }
     }
@@ -42,10 +48,10 @@ Item {
             x: 8
             f: screen.p.files || ({})
             empty: "No folders in here. The payouts can still be saved here."
-            onUp: app.payoutUp()
-            onPicked: function(path) { app.payoutBrowse(path) }
-            onRoot: function(path) { app.payoutBrowse(path) }
-            onTurned: function(delta) { app.payoutFolderTurn(delta) }
+            onUp: screen.app.payoutUp()
+            onPicked: function(path) { screen.app.payoutBrowse(path) }
+            onRoot: function(path) { screen.app.payoutBrowse(path) }
+            onTurned: function(delta) { screen.app.payoutFolderTurn(delta) }
         }
         Column {
             x: 624
@@ -57,7 +63,7 @@ Item {
             Label { width: 392; wrapMode: Text.WordWrap; color: "#4a545e"; text: "The file is not encrypted: anyone who has it can read it." }
             Label { width: 392; wrapMode: Text.WordWrap; font.bold: true; color: "#a3261b"; text: screen.p.files ? screen.p.files.error : "" }
         }
-        Btn { x: 624; y: 392; width: 392; height: 64; text: "Cancel"; enabled: !(screen.p.files && screen.p.files.busy); onTapped: app.payoutCancelExport() }
-        Btn { x: 624; y: 480; width: 392; height: 64; primary: true; text: "Save here"; enabled: !(screen.p.files && screen.p.files.busy); onTapped: app.payoutSaveHere() }
+        Btn { x: 624; y: 392; width: 392; height: 64; text: "Cancel"; enabled: !(screen.p.files && screen.p.files.busy); onTapped: screen.app.payoutCancelExport() }
+        Btn { x: 624; y: 480; width: 392; height: 64; primary: true; text: "Save here"; enabled: !(screen.p.files && screen.p.files.busy); onTapped: screen.app.payoutSaveHere() }
     }
 }

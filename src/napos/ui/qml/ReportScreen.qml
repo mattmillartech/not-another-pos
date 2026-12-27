@@ -1,11 +1,15 @@
 import QtQuick
 
 Item {
+    required property var app
+    Component { id: reportSetupComponent; ReportSetup { app: screen.app } }
+    Component { id: reportTableComponent; ReportTable { app: screen.app } }
+    Component { id: reportClosesComponent; ReportCloses { app: screen.app } }
     id: screen
-    property var v: app.view
+    property var v: screen.app.view
     property var r: v.reports || ({})
     property string mode: r.mode || ""
-    Header { title: "ADMIN  \u00b7  Reports"; admin: true; adminNav: true; navEnabled: !(screen.r.files && screen.r.files.busy) }
+    Header { app: screen.app; title: "ADMIN  \u00b7  Reports"; admin: true; adminNav: true; navEnabled: !(screen.r.files && screen.r.files.busy) }
     Row {
         x: 8
         y: 64
@@ -17,13 +21,13 @@ Item {
                 width: 195
                 selected: screen.r.report === modelData[0]
                 text: modelData[1]
-                onTapped: modelData[0] === "close" ? app.go("close") : app.reportTab(modelData[0])
+                onTapped: modelData[0] === "close" ? screen.app.go("close") : screen.app.reportTab(modelData[0])
             }
         }
     }
     Loader {
         anchors.fill: parent
-        source: screen.mode === "setup" ? "ReportSetup.qml" : screen.mode === "table" ? "ReportTable.qml" : screen.mode === "closes" ? "ReportCloses.qml" : ""
+        sourceComponent: screen.mode === "setup" ? reportSetupComponent : screen.mode === "table" ? reportTableComponent : screen.mode === "closes" ? reportClosesComponent : null
     }
 
     // ----- where to save it -----
@@ -35,10 +39,10 @@ Item {
             x: 8
             f: screen.r.files || ({})
             empty: "No folders in here. The report can still be saved here."
-            onUp: app.reportUp()
-            onPicked: function(path) { app.reportBrowse(path) }
-            onRoot: function(path) { app.reportBrowse(path) }
-            onTurned: function(delta) { app.reportFolderTurn(delta) }
+            onUp: screen.app.reportUp()
+            onPicked: function(path) { screen.app.reportBrowse(path) }
+            onRoot: function(path) { screen.app.reportBrowse(path) }
+            onTurned: function(delta) { screen.app.reportFolderTurn(delta) }
         }
         Column {
             x: 624
@@ -51,8 +55,8 @@ Item {
             Label { width: 392; wrapMode: Text.WordWrap; font.bold: true; color: "#a3261b"; text: screen.r.files ? screen.r.files.error : "" }
         }
         // Nothing lies where Export CSV was or will be, so a double tap neither cancels nor starts again.
-        Btn { x: 624; y: 392; width: 392; height: 64; text: "Cancel"; enabled: !(screen.r.files && screen.r.files.busy); onTapped: app.reportCancelExport() }
-        Btn { x: 624; y: 480; width: 392; height: 64; primary: true; text: "Save here"; enabled: !(screen.r.files && screen.r.files.busy); onTapped: app.reportSaveHere() }
+        Btn { x: 624; y: 392; width: 392; height: 64; text: "Cancel"; enabled: !(screen.r.files && screen.r.files.busy); onTapped: screen.app.reportCancelExport() }
+        Btn { x: 624; y: 480; width: 392; height: 64; primary: true; text: "Save here"; enabled: !(screen.r.files && screen.r.files.busy); onTapped: screen.app.reportSaveHere() }
     }
 
     // Busy overlay while off-UI-thread work runs

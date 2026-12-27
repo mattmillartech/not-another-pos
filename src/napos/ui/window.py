@@ -205,7 +205,7 @@ def make_view(controller: Controller, mode: RunMode | None = None) -> QQuickView
     view = TillView(controller)
     view.setTitle(f"Not Another POS ({resolved_mode})")
     view.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
-    view.rootContext().setContextProperty("app", controller)
+    view.setInitialProperties({"app": controller})
     view.setSource(QUrl.fromLocalFile(str(QML)))
     if view.status() != QQuickView.Status.Ready:
         raise RuntimeError("; ".join(error.toString() for error in view.errors()))

@@ -2,8 +2,9 @@ import QtQuick
 
 // The payouts of a day, week or month, with what each payee got in it. A payout tapped shows in full.
 Item {
+    required property var app
     id: screen
-    property var v: app.view
+    property var v: screen.app.view
     property var p: v.payouts
     property bool reversing: p.mode === "reverse"
     property var one: p.looking || ({})
@@ -15,11 +16,11 @@ Item {
             x: 8; y: 128; spacing: 8
             Repeater {
                 model: [["day", "Day"], ["week", "Week"], ["month", "Month"]]
-                Btn { width: 80; height: 48; selected: screen.p.unit === modelData[0]; text: modelData[1]; onTapped: app.payoutsBy(modelData[0]) }
+                Btn { width: 80; height: 48; selected: screen.p.unit === modelData[0]; text: modelData[1]; onTapped: screen.app.payoutsBy(modelData[0]) }
             }
-            Btn { width: 56; height: 48; size: 24; text: "<"; onTapped: app.payoutsBack(1) }
+            Btn { width: 56; height: 48; size: 24; text: "<"; onTapped: screen.app.payoutsBack(1) }
             Label { width: 208; height: 48; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; wrapMode: Text.WordWrap; font.pixelSize: 16; text: screen.p.period || "" }
-            Btn { width: 56; height: 48; size: 24; text: ">"; enabled: !screen.p.atLatest; onTapped: app.payoutsBack(-1) }
+            Btn { width: 56; height: 48; size: 24; text: ">"; enabled: !screen.p.atLatest; onTapped: screen.app.payoutsBack(-1) }
         }
         Row {
             x: 8; y: 184; spacing: 8
@@ -27,25 +28,25 @@ Item {
                 width: 176; height: 48; size: 16
                 selected: !!(screen.p.payeeFilter)
                 text: screen.p.payeeFilter ? screen.p.payeeFilter : "All payees"
-                onTapped: app.payoutFilterPayee()
+                onTapped: screen.app.payoutFilterPayee()
             }
             Btn {
                 width: 156; height: 48; size: 16
                 selected: !!(screen.p.kindFilter)
                 text: screen.p.kindFilter ? screen.p.kindFilter : "All kinds"
-                onTapped: app.payoutFilterKind()
+                onTapped: screen.app.payoutFilterKind()
             }
             Btn {
                 width: 148; height: 48; size: 16
                 selected: !!(screen.p.sourceFilter)
                 text: screen.p.sourceFilterLabel || "All sources"
-                onTapped: app.payoutFilterSource()
+                onTapped: screen.app.payoutFilterSource()
             }
             Btn {
                 width: 96; height: 48; size: 16
                 enabled: !!(screen.p.filtered)
                 text: "Reset"
-                onTapped: app.payoutResetFilters()
+                onTapped: screen.app.payoutResetFilters()
             }
         }
         Label { x: 16; y: 248; visible: (screen.p.rows || []).length === 0; text: screen.p.filtered ? "No matching payouts." : "No payouts then." }
@@ -61,7 +62,7 @@ Item {
                     Label { x: 12; y: 31; width: 392; font.pixelSize: 16; color: "#4a545e"; text: modelData.when + "   " + modelData.what }
                     Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 6; font.pixelSize: 20; font.bold: true; text: modelData.paid }
                     Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 32; font.pixelSize: 16; color: "#4a545e"; text: modelData.source }
-                    MouseArea { anchors.fill: parent; onClicked: app.payoutLook(modelData.on ? 0 : modelData.id) }
+                    MouseArea { anchors.fill: parent; onClicked: screen.app.payoutLook(modelData.on ? 0 : modelData.id) }
                 }
             }
         }
@@ -71,7 +72,7 @@ Item {
             nextText: "Older"
             page: screen.p.page || 0
             pages: screen.p.pages || 1
-            onTurned: function(delta) { app.payoutTurn("history", delta) }
+            onTurned: function(delta) { screen.app.payoutTurn("history", delta) }
         }
     }
 
@@ -100,14 +101,14 @@ Item {
         Label { x: 160; y: 410; width: 112; horizontalAlignment: Text.AlignRight; font.bold: true; text: screen.p.all ? screen.p.all.cash : "" }
         Label { x: 280; y: 410; width: 112; horizontalAlignment: Text.AlignRight; font.bold: true; text: screen.p.all ? screen.p.all.other : "" }
         Label { y: 436; width: 392; horizontalAlignment: Text.AlignRight; font.pixelSize: 22; font.bold: true; text: "Paid in all   " + (screen.p.all ? screen.p.all.paid : "") }
-        Message { y: 468; width: 392; maximumLineCount: 2 }
+        Message { app: screen.app; y: 468; width: 392; maximumLineCount: 2 }
         Pager {
             y: 508; barHeight: 52; buttonWidth: 120; labelWidth: 136
             page: screen.p.totalPage || 0
             pages: screen.p.totalPages || 1
-            onTurned: function(delta) { app.payoutTurn("totals", delta) }
+            onTurned: function(delta) { screen.app.payoutTurn("totals", delta) }
         }
-        Btn { y: 568; width: 392; height: 64; primary: true; size: 20; text: "Export CSV"; onTapped: app.payoutExport() }
+        Btn { y: 568; width: 392; height: 64; primary: true; size: 20; text: "Export CSV"; onTapped: screen.app.payoutExport() }
     }
 
     // ----- one payout -----
@@ -129,8 +130,8 @@ Item {
             }
         }
     }
-    Btn { x: 624; y: 616; width: 392; height: 64; danger: true; visible: !screen.reversing && screen.looking && !!screen.one.canReverse; text: "Reverse this payout"; onTapped: app.payoutReverse() }
-    Btn { x: 624; y: 696; width: 392; height: 64; visible: !screen.reversing && screen.looking; text: "Back to the totals"; onTapped: app.payoutLook(0) }
+    Btn { x: 624; y: 616; width: 392; height: 64; danger: true; visible: !screen.reversing && screen.looking && !!screen.one.canReverse; text: "Reverse this payout"; onTapped: screen.app.payoutReverse() }
+    Btn { x: 624; y: 696; width: 392; height: 64; visible: !screen.reversing && screen.looking; text: "Back to the totals"; onTapped: screen.app.payoutLook(0) }
 
     // ----- undoing it -----
     Column {
@@ -139,13 +140,13 @@ Item {
         Label { font.pixelSize: 22; font.bold: true; text: "Why is it reversed?" }
         Repeater {
             model: screen.p.reasons || []
-            Btn { width: 392; selected: screen.p.reason === modelData; text: modelData; onTapped: app.payoutReason(modelData) }
+            Btn { width: 392; selected: screen.p.reason === modelData; text: modelData; onTapped: screen.app.payoutReason(modelData) }
         }
         Btn {
             property bool typed: !!screen.p.reason && screen.p.reasons.indexOf(screen.p.reason) < 0
             width: 392; selected: typed
             text: typed ? screen.p.reason : "Type another reason"
-            onTapped: app.payoutTypeReason()
+            onTapped: screen.app.payoutTypeReason()
         }
         Label {
             width: 392; wrapMode: Text.WordWrap
@@ -155,6 +156,6 @@ Item {
         }
     }
     Label { x: 24; y: 600; width: 976; visible: screen.reversing; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
-    Btn { x: 8; y: 688; width: 440; height: 72; visible: screen.reversing; danger: true; size: 22; text: screen.p.reason ? "Reverse " + (screen.one.paid || "") : "Choose a reason"; enabled: !!screen.p.reason; onTapped: app.payoutConfirm() }
-    Btn { x: 456; y: 688; width: 160; height: 72; visible: screen.reversing; text: "Keep it"; onTapped: app.payoutKeep() }
+    Btn { x: 8; y: 688; width: 440; height: 72; visible: screen.reversing; danger: true; size: 22; text: screen.p.reason ? "Reverse " + (screen.one.paid || "") : "Choose a reason"; enabled: !!screen.p.reason; onTapped: screen.app.payoutConfirm() }
+    Btn { x: 456; y: 688; width: 160; height: 72; visible: screen.reversing; text: "Keep it"; onTapped: screen.app.payoutKeep() }
 }

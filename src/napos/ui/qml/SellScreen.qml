@@ -1,13 +1,15 @@
 import QtQuick
 
 Item {
-    property var v: app.view
-    property var w: app.weighing  // follows the scale without redrawing the rest
-    Header { title: v.shop + "  \u00b7  " + v.clerk; bannerCenter: 452; bannerRight: 584 }
-    Btn { x: 592; y: 4; width: 112; height: 48; size: 17; primary: v.parkedOpen; text: v.parkedCount > 0 ? "Parked (" + v.parkedCount + ")" : "Parked"; onTapped: app.toggleParked() }
-    Btn { x: 712; y: 4; width: 84; height: 48; size: 17; text: "Drawer"; onTapped: app.openDrawer("no_sale") }
-    Btn { x: 804; y: 4; width: 116; height: 48; size: 17; text: "Switch clerk"; onTapped: app.go("start") }
-    Btn { x: 928; y: 4; width: 88; height: 48; size: 17; text: "Admin"; onTapped: app.go("admin") }
+    id: componentRoot
+    required property var app
+    property var v: componentRoot.app.view
+    property var w: componentRoot.app.weighing  // follows the scale without redrawing the rest
+    Header { app: componentRoot.app; title: v.shop + "  \u00b7  " + v.clerk; bannerCenter: 452; bannerRight: 584 }
+    Btn { x: 592; y: 4; width: 112; height: 48; size: 17; primary: v.parkedOpen; text: v.parkedCount > 0 ? "Parked (" + v.parkedCount + ")" : "Parked"; onTapped: componentRoot.app.toggleParked() }
+    Btn { x: 712; y: 4; width: 84; height: 48; size: 17; text: "Drawer"; onTapped: componentRoot.app.openDrawer("no_sale") }
+    Btn { x: 804; y: 4; width: 116; height: 48; size: 17; text: "Switch clerk"; onTapped: componentRoot.app.go("start") }
+    Btn { x: 928; y: 4; width: 88; height: 48; size: 17; text: "Admin"; onTapped: componentRoot.app.go("admin") }
 
     Column {
         x: 8
@@ -38,7 +40,7 @@ Item {
                 text: v.search ? "Show all" : "Search"
                 enabled: !v.frozen || v.search !== ""
                 reason: "Payment taken"
-                onTapped: v.search ? app.clearSearch() : app.openSearch()
+                onTapped: v.search ? componentRoot.app.clearSearch() : componentRoot.app.openSearch()
             }
             Btn {
                 width: 184
@@ -47,7 +49,7 @@ Item {
                 text: "Custom amount"
                 enabled: !v.frozen
                 reason: "Payment taken"
-                onTapped: app.openCustomAmount()
+                onTapped: componentRoot.app.openCustomAmount()
             }
         }
         Row {
@@ -57,10 +59,10 @@ Item {
                 Btn {
                     width: 113; height: 56; size: 17; text: modelData
                     selected: !v.search && v.category === modelData
-                    onTapped: app.category(modelData)
+                    onTapped: componentRoot.app.category(modelData)
                 }
             }
-            Btn { visible: v.moreCategories !== ""; width: 113; height: 56; size: 17; text: v.moreCategories; onTapped: app.turnCategories(1) }
+            Btn { visible: v.moreCategories !== ""; width: 113; height: 56; size: 17; text: v.moreCategories; onTapped: componentRoot.app.turnCategories(1) }
         }
         Item {
             z: 1
@@ -110,7 +112,7 @@ Item {
                             border.color: "#8b949e"
                             Label { id: corner; anchors.centerIn: parent; font.pixelSize: 13; color: modelData.left === "0 left" ? "#a3261b" : "#4a545e"; text: modelData.left || "" }
                         }
-                        MouseArea { id: area; anchors.fill: parent; onClicked: app.tap(modelData.key) }
+                        MouseArea { id: area; anchors.fill: parent; onClicked: componentRoot.app.tap(modelData.key) }
                     }
                 }
             }
@@ -133,13 +135,13 @@ Item {
                 MouseArea { anchors.fill: parent }
                 Label { x: 16; y: 16; width: 568; font.pixelSize: 24; font.bold: true; text: "Unknown code: " + (v.unknownCode || "") }
                 Label { x: 16; y: 60; width: 568; wrapMode: Text.WordWrap; color: "#4a545e"; text: "No product has this code. With the admin passcode, add a product or give the code to one that is there. Or dismiss this to go on selling." }
-                Btn { x: 8; y: 164; width: 184; height: 56; primary: true; text: "Add product"; onTapped: app.addUnknownProduct() }
-                Btn { x: 204; y: 164; width: 184; height: 56; text: "Dismiss"; onTapped: app.dismissUnknownCode() }
-                Btn { x: 400; y: 164; width: 184; height: 56; text: "Existing product"; onTapped: app.attachUnknownCode() }
+                Btn { x: 8; y: 164; width: 184; height: 56; primary: true; text: "Add product"; onTapped: componentRoot.app.addUnknownProduct() }
+                Btn { x: 204; y: 164; width: 184; height: 56; text: "Dismiss"; onTapped: componentRoot.app.dismissUnknownCode() }
+                Btn { x: 400; y: 164; width: 184; height: 56; text: "Existing product"; onTapped: componentRoot.app.attachUnknownCode() }
             }
         }
-        Pager { page: v.page; pages: v.pages; barHeight: 48; onTurned: function(delta) { app.turnPage(delta) } }
-        Message { width: 600; height: 60; font.pixelSize: 16; maximumLineCount: 3 }
+        Pager { page: v.page; pages: v.pages; barHeight: 48; onTurned: function(delta) { componentRoot.app.turnPage(delta) } }
+        Message { app: componentRoot.app; width: 600; height: 60; font.pixelSize: 16; maximumLineCount: 3 }
     }
 
     Item {
@@ -173,7 +175,7 @@ Item {
             width: 120
             height: 52
             text: "Back"
-            onTapped: app.closeSizes()
+            onTapped: componentRoot.app.closeSizes()
         }
         Grid {
             y: 68
@@ -220,7 +222,7 @@ Item {
                     MouseArea {
                         id: sizeArea
                         anchors.fill: parent
-                        onClicked: app.chooseSize(modelData.key)
+                        onClicked: componentRoot.app.chooseSize(modelData.key)
                     }
                 }
             }
@@ -231,7 +233,7 @@ Item {
             page: sizePicker.s.page || 0
             pages: sizePicker.s.pages || 1
             barHeight: 56
-            onTurned: function(delta) { app.turnSizes(delta) }
+            onTurned: function(delta) { componentRoot.app.turnSizes(delta) }
         }
         Label {
             y: 656
@@ -241,7 +243,7 @@ Item {
             color: "#5b6670"
             text: "Or scan a size barcode to add directly."
         }
-        Message {
+        Message { app: componentRoot.app;
             y: 648
             width: 600
             height: 48
@@ -261,7 +263,7 @@ Item {
         visible: !!d.mode
         Label { width: 600; font.pixelSize: 28; font.bold: true; text: off.d.title || "" }
         Label { y: 40; width: 600; color: "#4a545e"; text: off.d.mode === "staff" ? (off.d.hint || "") : off.d.current ? "Now " + off.d.current : (off.d.hint || "") }
-        DiscountEntry {
+        DiscountEntry { app: componentRoot.app;
             y: 80
             enteringValue: off.d.mode === "admin" || off.d.mode === "staff"
             chooseKind: off.d.mode === "admin"
@@ -275,17 +277,17 @@ Item {
         Row {
             y: 560
             spacing: 8
-            Btn { width: 136; height: 72; text: "Cancel"; onTapped: app.closeDiscount() }
+            Btn { width: 136; height: 72; text: "Cancel"; onTapped: componentRoot.app.closeDiscount() }
             Btn {
                 width: 136; height: 72; primary: true; text: "Apply"
                 enabled: off.d.mode === "code" ? !!off.d.dots : !!off.d.preview
                 reason: off.d.mode === "code" ? "Enter a code" : "Enter a value"
-                onTapped: off.d.mode === "code" ? app.applyCode() : app.applyDiscount()
+                onTapped: off.d.mode === "code" ? componentRoot.app.applyCode() : componentRoot.app.applyDiscount()
             }
-            Btn { width: 144; height: 72; visible: off.d.mode !== "admin"; text: "Ask admin"; onTapped: app.adminDiscount() }
-            Btn { width: 160; height: 72; visible: off.d.mode === "staff"; text: "Use code"; onTapped: app.discountCode() }
+            Btn { width: 144; height: 72; visible: off.d.mode !== "admin"; text: "Ask admin"; onTapped: componentRoot.app.adminDiscount() }
+            Btn { width: 160; height: 72; visible: off.d.mode === "staff"; text: "Use code"; onTapped: componentRoot.app.discountCode() }
         }
-        Btn { y: 640; width: 328; height: 48; visible: off.d.mode === "staff" ? !!off.d.removable : !!off.d.current; danger: true; text: "Remove the discount"; onTapped: app.removeDiscount() }
+        Btn { y: 640; width: 328; height: 48; visible: off.d.mode === "staff" ? !!off.d.removable : !!off.d.current; danger: true; text: "Remove the discount"; onTapped: componentRoot.app.removeDiscount() }
         Label { x: 340; y: 640; width: 260; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
     }
 
@@ -305,12 +307,12 @@ Item {
             Label { y: 84; text: w.help || "" }
             Label { y: 120; font.pixelSize: 48; text: (v.entry || "0") + " " + (w.unit || "") }
             Label { x: 340; y: 132; font.pixelSize: 36; text: w.total || "" }
-            Keypad { x: 0; y: 200 }
-            Btn { y: 536; width: 160; height: 72; text: "Cancel"; onTapped: app.cancelEntry() }
-            Btn { x: 168; y: 536; width: 160; height: 72; primary: true; text: w.action || "Add"; enabled: !!w.valid; reason: "Enter a quantity"; onTapped: app.acceptEntry() }
+            Keypad { app: componentRoot.app; x: 0; y: 200 }
+            Btn { y: 536; width: 160; height: 72; text: "Cancel"; onTapped: componentRoot.app.cancelEntry() }
+            Btn { x: 168; y: 536; width: 160; height: 72; primary: true; text: w.action || "Add"; enabled: !!w.valid; reason: "Enter a quantity"; onTapped: componentRoot.app.acceptEntry() }
             Label { y: 624; width: 592; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
             Label { x: 340; y: 212; width: 252; wrapMode: Text.WordWrap; color: "#4a545e"; visible: !!w.discount; text: "Line discount: " + (w.discount || "") }
-            Btn { x: 340; y: 536; width: 252; height: 72; visible: !!w.replacing; text: "Discount item"; onTapped: app.openLineDiscount() }
+            Btn { x: 340; y: 536; width: 252; height: 72; visible: !!w.replacing; text: "Discount item"; onTapped: componentRoot.app.openLineDiscount() }
         }
 
         // Weighed product panel (live scale + manual gross + preset/live/manual tare)
@@ -358,31 +360,31 @@ Item {
                     text: "Tare"
                     enabled: !!w.canTare
                     reason: "Wait for scale"
-                    onTapped: app.captureTare()
+                    onTapped: componentRoot.app.captureTare()
                 }
                 Btn {
                     width: w.scaleConnected ? 136 : 192; height: 52; size: 18
                     selected: !!w.enteringTare
                     text: "Type tare"
-                    onTapped: app.startTypeTare()
+                    onTapped: componentRoot.app.startTypeTare()
                 }
                 Btn {
                     width: w.scaleConnected ? 136 : 192; height: 52; size: 18
                     text: "Clear tare"
                     enabled: !!w.hasTare
                     reason: "No tare set"
-                    onTapped: app.clearTare()
+                    onTapped: componentRoot.app.clearTare()
                 }
                 Btn {
                     visible: !!w.scaleConnected
                     width: 192; height: 52; size: 18
                     text: w.mode === "scale" ? "Type weight" : "Use scale"
-                    onTapped: w.mode === "scale" ? app.useManualWeight() : app.useScaleWeight()
+                    onTapped: w.mode === "scale" ? componentRoot.app.useManualWeight() : componentRoot.app.useScaleWeight()
                 }
             }
 
             Label { y: 188; width: 600; font.pixelSize: 16; color: "#4a545e"; text: w.help || "" }
-            Btn { y: 648; width: 328; height: 48; visible: !!w.replacing; text: "Discount item"; onTapped: app.openLineDiscount() }
+            Btn { y: 648; width: 328; height: 48; visible: !!w.replacing; text: "Discount item"; onTapped: componentRoot.app.openLineDiscount() }
             Label { x: 340; y: 661; width: 260; color: "#4a545e"; visible: !!w.discount; text: "Line discount: " + (w.discount || "") }
 
             // Live scale mode
@@ -398,8 +400,8 @@ Item {
                     Label { x: 16; y: 112; width: 568; font.pixelSize: 16; color: "#4a545e"; text: "Gross " + (w.grossText || "") + "  \u2212  Tare " + (w.tareText || "") + " (" + (w.tareSource || "None") + ")" }
                     Label { anchors.right: parent.right; anchors.rightMargin: 16; y: 48; font.pixelSize: 36; font.bold: true; text: w.total || "" }
                 }
-                Btn { y: 172; width: 148; height: 72; text: "Cancel"; onTapped: app.cancelEntry() }
-                Btn { x: 156; y: 172; width: 220; height: 72; primary: true; text: w.action || "Add"; enabled: !!w.valid; onTapped: app.acceptEntry() }
+                Btn { y: 172; width: 148; height: 72; text: "Cancel"; onTapped: componentRoot.app.cancelEntry() }
+                Btn { x: 156; y: 172; width: 220; height: 72; primary: true; text: w.action || "Add"; enabled: !!w.valid; onTapped: componentRoot.app.acceptEntry() }
                 Label { x: 388; y: 172; width: 212; height: 72; verticalAlignment: Text.AlignVCenter; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message || w.blocked || "" }
             }
 
@@ -410,7 +412,7 @@ Item {
                 height: 460
                 visible: w.mode === "manual" || !!w.enteringTare
                 Label { font.pixelSize: 38; font.bold: true; text: (w.enteringTare ? "Tare: " : "Gross: ") + (v.entry || "0") + " " + (w.unit || "") }
-                Keypad { x: 0; y: 56; keyHeight: 64 }
+                Keypad { app: componentRoot.app; x: 0; y: 56; keyHeight: 64 }
                 Rectangle {
                     visible: !!w.scaleOffline
                     x: 344
@@ -446,13 +448,13 @@ Item {
                 Btn {
                     y: 348; width: 160; height: 72
                     text: "Cancel"
-                    onTapped: w.enteringTare ? app.cancelTare() : app.cancelEntry()
+                    onTapped: w.enteringTare ? componentRoot.app.cancelTare() : componentRoot.app.cancelEntry()
                 }
                 Btn {
                     x: 168; y: 348; width: 196; height: 72; primary: true
                     text: w.enteringTare ? "Set tare" : (w.action || "Add")
                     enabled: w.enteringTare ? !!w.tareEntryValid : !!w.valid
-                    onTapped: w.enteringTare ? app.acceptTare() : app.acceptEntry()
+                    onTapped: w.enteringTare ? componentRoot.app.acceptTare() : componentRoot.app.acceptEntry()
                 }
                 Label {
                     x: 376; y: 348; width: 224; height: 72
@@ -486,18 +488,18 @@ Item {
                     text: customPanel.c.label || "Custom amount"
                 }
             }
-            Btn { width: 168; height: 48; text: "Label"; onTapped: app.editCustomLabel() }
+            Btn { width: 168; height: 48; text: "Label"; onTapped: componentRoot.app.editCustomLabel() }
         }
         Label { y: 108; width: 336; font.pixelSize: 48; text: "$" + (v.entry || "0") }
         Label { x: 344; y: 120; width: 256; font.pixelSize: 36; visible: !!customPanel.c.showTotal; text: customPanel.c.total || "" }
         Label { x: 344; y: 112; width: 256; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: customPanel.c.problem || "" }
-        Keypad { x: 0; y: 184 }
+        Keypad { app: componentRoot.app; x: 0; y: 184 }
         Btn {
             x: 344; y: 184; width: 256; height: 72
             visible: !!customPanel.c.taxEnabled
             selected: !!customPanel.c.taxOn
             text: customPanel.c.taxText || "Tax"
-            onTapped: app.toggleCustomTax()
+            onTapped: componentRoot.app.toggleCustomTax()
         }
         Label {
             x: 344; y: 268; width: 256; wrapMode: Text.WordWrap; color: "#4a545e"
@@ -507,8 +509,8 @@ Item {
         Row {
             y: 520
             spacing: 8
-            Btn { width: 160; height: 72; text: "Cancel"; onTapped: app.cancelCustomAmount() }
-            Btn { width: 240; height: 72; primary: true; text: customPanel.c.action || "Add"; enabled: !!customPanel.c.valid; reason: customPanel.c.problem ? "Check amount" : "Enter an amount"; onTapped: app.acceptCustomAmount() }
+            Btn { width: 160; height: 72; text: "Cancel"; onTapped: componentRoot.app.cancelCustomAmount() }
+            Btn { width: 240; height: 72; primary: true; text: customPanel.c.action || "Add"; enabled: !!customPanel.c.valid; reason: customPanel.c.problem ? "Check amount" : "Enter an amount"; onTapped: componentRoot.app.acceptCustomAmount() }
         }
         Label { y: 608; width: 592; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
     }
@@ -520,7 +522,7 @@ Item {
         height: 696
         visible: v.parkedOpen
         Label { y: 10; width: 460; font.pixelSize: 28; font.bold: true; text: "Parked baskets" }
-        Btn { x: 472; y: 0; width: 128; height: 56; text: "Back"; onTapped: app.closeParked() }
+        Btn { x: 472; y: 0; width: 128; height: 56; text: "Back"; onTapped: componentRoot.app.closeParked() }
         Item {
             y: 64
             width: 600
@@ -554,9 +556,9 @@ Item {
                             x: 12
                             y: 59
                             spacing: 8
-                            Btn { width: 240; height: 64; primary: true; text: "Resume"; enabled: !v.frozen; reason: "Payment taken"; onTapped: app.resumeParked(modelData.id) }
-                            Btn { width: 152; height: 64; text: "Note"; onTapped: app.editParkedNote(modelData.id) }
-                            Btn { width: 168; height: 64; danger: true; text: "Discard"; onTapped: app.askDiscardParked(modelData.id) }
+                            Btn { width: 240; height: 64; primary: true; text: "Resume"; enabled: !v.frozen; reason: "Payment taken"; onTapped: componentRoot.app.resumeParked(modelData.id) }
+                            Btn { width: 152; height: 64; text: "Note"; onTapped: componentRoot.app.editParkedNote(modelData.id) }
+                            Btn { width: 168; height: 64; danger: true; text: "Discard"; onTapped: componentRoot.app.askDiscardParked(modelData.id) }
                         }
                         // Keep it takes the place of Discard, so a double tap discards nothing.
                         Row {
@@ -565,18 +567,18 @@ Item {
                             y: 59
                             spacing: 8
                             Label { width: 240; height: 64; verticalAlignment: Text.AlignVCenter; font.bold: true; text: "Discard this basket?" }
-                            Btn { width: 152; height: 64; danger: true; text: "Discard it"; onTapped: app.confirmDiscardParked(modelData.id) }
-                            Btn { width: 168; height: 64; text: "Keep it"; onTapped: app.cancelDiscardParked() }
+                            Btn { width: 152; height: 64; danger: true; text: "Discard it"; onTapped: componentRoot.app.confirmDiscardParked(modelData.id) }
+                            Btn { width: 168; height: 64; text: "Keep it"; onTapped: componentRoot.app.cancelDiscardParked() }
                         }
                     }
                 }
             }
         }
-        Pager { y: 600; page: v.parkedPage; pages: v.parkedPages; onTurned: function(delta) { app.turnParked(delta) } }
-        Message { y: 664; width: 600; height: 32; wrapMode: Text.NoWrap }
+        Pager { y: 600; page: v.parkedPage; pages: v.parkedPages; onTurned: function(delta) { componentRoot.app.turnParked(delta) } }
+        Message { app: componentRoot.app; y: 664; width: 600; height: 32; wrapMode: Text.NoWrap }
     }
 
-    Cart { x: 616; y: 64 }
+    Cart { app: componentRoot.app; x: 616; y: 64 }
 
     Rectangle {
         anchors.fill: parent
@@ -607,12 +609,12 @@ Item {
                 anchors.bottomMargin: 104
                 spacing: 8
                 visible: v.notice.pages > 1
-                Btn { width: 216; text: "Previous"; enabled: v.notice.page > 0; onTapped: app.turnNotice(-1) }
+                Btn { width: 216; text: "Previous"; enabled: v.notice.page > 0; onTapped: componentRoot.app.turnNotice(-1) }
                 Label { width: 224; height: 56; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: "Page " + (v.notice.page + 1) + " of " + v.notice.pages }
-                Btn { width: 216; text: "Next"; enabled: v.notice.page + 1 < v.notice.pages; onTapped: app.turnNotice(1) }
+                Btn { width: 216; text: "Next"; enabled: v.notice.page + 1 < v.notice.pages; onTapped: componentRoot.app.turnNotice(1) }
             }
-            Btn { x: 24; anchors.bottom: parent.bottom; anchors.bottomMargin: 16; width: 328; height: 72; text: "Hold it again"; onTapped: app.answerNotice(false) }
-            Btn { x: 368; anchors.bottom: parent.bottom; anchors.bottomMargin: 16; width: 328; height: 72; primary: true; text: v.notice.action || ""; onTapped: app.answerNotice(true) }
+            Btn { x: 24; anchors.bottom: parent.bottom; anchors.bottomMargin: 16; width: 328; height: 72; text: "Hold it again"; onTapped: componentRoot.app.answerNotice(false) }
+            Btn { x: 368; anchors.bottom: parent.bottom; anchors.bottomMargin: 16; width: 328; height: 72; primary: true; text: v.notice.action || ""; onTapped: componentRoot.app.answerNotice(true) }
         }
     }
 
@@ -636,8 +638,8 @@ Item {
                 font.pixelSize: 24
                 text: "The count says there is not enough " + v.ask + "."
             }
-            Btn { x: 24; y: 144; width: 228; height: 72; text: "Don't add it"; onTapped: app.answer(false) }
-            Btn { x: 268; y: 144; width: 228; height: 72; primary: true; text: "Sell anyway"; onTapped: app.answer(true) }
+            Btn { x: 24; y: 144; width: 228; height: 72; text: "Don't add it"; onTapped: componentRoot.app.answer(false) }
+            Btn { x: 268; y: 144; width: 228; height: 72; primary: true; text: "Sell anyway"; onTapped: componentRoot.app.answer(true) }
         }
     }
 }

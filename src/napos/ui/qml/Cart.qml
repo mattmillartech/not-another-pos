@@ -1,9 +1,11 @@
 import QtQuick
 
 Item {
+    id: componentRoot
+    required property var app
     width: 400
     height: 696
-    property var v: app.view
+    property var v: componentRoot.app.view
 
     Column {
         spacing: 8
@@ -37,12 +39,12 @@ Item {
                             y: 46
                             spacing: 8
                             enabled: !v.frozen
-                            Btn { visible: !modelData.weighed && !modelData.custom; width: 56; height: 48; size: 24; text: "\u2212"; onTapped: app.step(modelData.index, -1) }
-                            Btn { visible: !modelData.custom; width: modelData.weighed ? 272 : 96; height: 48; size: modelData.weights ? 14 : 18; text: modelData.weights ? modelData.quantity + " net\n" + modelData.weights : modelData.quantity; onTapped: app.typeQuantity(modelData.index) }
-                            Btn { visible: !modelData.weighed && !modelData.custom; width: 56; height: 48; size: 24; text: "+"; onTapped: app.step(modelData.index, 1) }
-                            Btn { visible: modelData.custom; width: 168; height: 48; text: "Discount item"; onTapped: app.discountCustom(modelData.index) }
+                            Btn { visible: !modelData.weighed && !modelData.custom; width: 56; height: 48; size: 24; text: "\u2212"; onTapped: componentRoot.app.step(modelData.index, -1) }
+                            Btn { visible: !modelData.custom; width: modelData.weighed ? 272 : 96; height: 48; size: modelData.weights ? 14 : 18; text: modelData.weights ? modelData.quantity + " net\n" + modelData.weights : modelData.quantity; onTapped: componentRoot.app.typeQuantity(modelData.index) }
+                            Btn { visible: !modelData.weighed && !modelData.custom; width: 56; height: 48; size: 24; text: "+"; onTapped: componentRoot.app.step(modelData.index, 1) }
+                            Btn { visible: modelData.custom; width: 168; height: 48; text: "Discount item"; onTapped: componentRoot.app.discountCustom(modelData.index) }
                             Item { width: modelData.custom ? 96 : 40; height: 1; visible: !modelData.weighed }
-                            Btn { width: 104; height: 48; danger: true; text: "Remove"; onTapped: app.remove(modelData.index) }
+                            Btn { width: 104; height: 48; danger: true; text: "Remove"; onTapped: componentRoot.app.remove(modelData.index) }
                         }
                     }
                 }
@@ -50,9 +52,9 @@ Item {
         }
         Row {
             spacing: 8
-            Btn { width: 128; height: 48; text: "Previous"; enabled: v.cartBefore; onTapped: app.turnCart(-1) }
-            Btn { width: 128; height: 48; text: "Undo"; enabled: v.canUndo; onTapped: app.undo() }
-            Btn { width: 128; height: 48; text: "Next"; enabled: v.cartAfter; onTapped: app.turnCart(1) }
+            Btn { width: 128; height: 48; text: "Previous"; enabled: v.cartBefore; onTapped: componentRoot.app.turnCart(-1) }
+            Btn { width: 128; height: 48; text: "Undo"; enabled: v.canUndo; onTapped: componentRoot.app.undo() }
+            Btn { width: 128; height: 48; text: "Next"; enabled: v.cartAfter; onTapped: componentRoot.app.turnCart(1) }
         }
         Column {
             spacing: 8
@@ -144,10 +146,10 @@ Item {
                     text: v.confirmClear ? "Tap again to clear" : "Clear"
                     enabled: v.count > 0 && !v.frozen
                     reason: v.frozen ? "Payment taken" : "Basket is empty"
-                    onTapped: app.clear()
+                    onTapped: componentRoot.app.clear()
                 }
-                Btn { width: 128; height: 48; text: "Hold"; enabled: v.canHold; reason: v.entering ? "Finish entry first" : v.frozen ? "Payment taken" : "Basket is empty"; onTapped: app.holdCart() }
-                Btn { width: 128; height: 48; text: "Discount"; selected: v.discountText !== ""; enabled: v.screen === "sell" && v.count > 0 && !v.frozen && !v.entering; reason: v.entering ? "Finish entry first" : v.frozen ? "Payment taken" : v.count === 0 ? "Basket is empty" : "Return to Sell"; onTapped: app.openDiscount() }
+                Btn { width: 128; height: 48; text: "Hold"; enabled: v.canHold; reason: v.entering ? "Finish entry first" : v.frozen ? "Payment taken" : "Basket is empty"; onTapped: componentRoot.app.holdCart() }
+                Btn { width: 128; height: 48; text: "Discount"; selected: v.discountText !== ""; enabled: v.screen === "sell" && v.count > 0 && !v.frozen && !v.entering; reason: v.entering ? "Finish entry first" : v.frozen ? "Payment taken" : v.count === 0 ? "Basket is empty" : "Return to Sell"; onTapped: componentRoot.app.openDiscount() }
             }
             Btn {
                 width: 400
@@ -157,7 +159,7 @@ Item {
                 text: v.screen === "pay" ? "Back to the sale" : "Pay " + v.total
                 enabled: v.count > 0 && !v.entering
                 reason: v.entering ? "Finish entry first" : "Basket is empty"
-                onTapped: app.go(v.screen === "pay" ? "sell" : "pay")
+                onTapped: componentRoot.app.go(v.screen === "pay" ? "sell" : "pay")
             }
         }
     }

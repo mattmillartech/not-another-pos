@@ -2,8 +2,9 @@ import QtQuick
 
 // Everything about one payout, to read back before it is paid.
 Item {
+    required property var app
     id: screen
-    property var v: app.view
+    property var v: screen.app.view
     property var p: v.payouts
     property var lines: p.lines || []
     property int pageSize: 5
@@ -38,6 +39,6 @@ Item {
     }
     Label { x: 24; y: 600; width: 976; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message || screen.p.warning || "" }
     // Not where Review was, so a double tap cannot pay unread.
-    Btn { x: 8; y: 688; width: 440; height: 72; primary: true; size: 24; text: "Pay out " + (screen.p.paid || ""); enabled: !!screen.p.ready; onTapped: app.payoutConfirm() }
-    Btn { x: 456; y: 688; width: 160; height: 72; text: "Change"; onTapped: app.payoutChange() }
+    Btn { x: 8; y: 688; width: 440; height: 72; primary: true; size: 24; text: "Pay out " + (screen.p.paid || ""); enabled: !!screen.p.ready; onTapped: screen.app.payoutConfirm() }
+    Btn { x: 456; y: 688; width: 160; height: 72; text: "Change"; onTapped: screen.app.payoutChange() }
 }

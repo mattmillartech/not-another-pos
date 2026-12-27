@@ -2,16 +2,17 @@ import QtQuick
 
 // The ways of paying the owner sets up beside cash, cards and invoices, and the rules of each.
 Item {
+    required property var app
     id: screen
-    property var v: app.view
+    property var v: screen.app.view
     property var m: v.methods
     property var one: m.one || ({})
     property bool picked: !!one.name && !m.pricing && !m.marking
-    Header {
+    Header { app: screen.app;
         title: "ADMIN  \u00b7  Other payment methods"
         admin: true
         adminNav: true
-        actions: Btn { width: 104; height: 48; text: "Settings"; onTapped: app.go("settings") }
+        actions: Btn { width: 104; height: 48; text: "Settings"; onTapped: screen.app.go("settings") }
     }
     Label { x: 16; y: 72; width: 480; wrapMode: Text.WordWrap; color: "#4a545e"; text: "Vouchers, certificates and any other payment method. Each is kept apart in the reports." }
     Column {
@@ -24,7 +25,7 @@ Item {
                 border.color: modelData.on ? color : "#8b949e"
                 Label { x: 12; y: 8; width: 476; font.pixelSize: 20; font.bold: true; color: modelData.on ? "white" : "#16202a"; text: modelData.name }
                 Label { x: 12; y: 36; width: 476; font.pixelSize: 16; color: modelData.on ? "white" : "#4a545e"; text: modelData.detail }
-                MouseArea { anchors.fill: parent; onClicked: app.methodPick(modelData.key) }
+                MouseArea { anchors.fill: parent; onClicked: screen.app.methodPick(modelData.key) }
             }
         }
     }
@@ -33,7 +34,7 @@ Item {
         x: 8; y: 696; buttonWidth: 160; labelWidth: 164; barHeight: 64
         page: screen.m.page || 0
         pages: screen.m.pages || 1
-        onTurned: function(delta) { app.methodTurn(delta) }
+        onTurned: function(delta) { screen.app.methodTurn(delta) }
     }
 
     Column {
@@ -42,25 +43,25 @@ Item {
         Row {
             spacing: 8
             Label { width: 344; height: 48; verticalAlignment: Text.AlignVCenter; font.pixelSize: 24; font.bold: true; text: screen.one.name || "" }
-            Btn { width: 128; height: 48; text: "Rename"; onTapped: app.methodRename() }
+            Btn { width: 128; height: 48; text: "Rename"; onTapped: screen.app.methodRename() }
         }
         Row {
             spacing: 8
-            Btn { width: 236; height: 56; selected: !!screen.one.face; text: screen.one.face ? "Vouchers of " + screen.one.face : "Vouchers of one value"; onTapped: app.methodTypeFace() }
-            Btn { width: 236; height: 56; selected: !screen.one.face; text: "Any amount"; onTapped: app.methodAnyAmount() }
+            Btn { width: 236; height: 56; selected: !!screen.one.face; text: screen.one.face ? "Vouchers of " + screen.one.face : "Vouchers of one value"; onTapped: screen.app.methodTypeFace() }
+            Btn { width: 236; height: 56; selected: !screen.one.face; text: "Any amount"; onTapped: screen.app.methodAnyAmount() }
         }
-        Btn { width: 480; height: 56; selected: !!screen.one.restricted; text: screen.one.restricted ? "Pays only for marked products: yes" : "Pays only for marked products: no"; onTapped: app.methodToggle("restricted") }
+        Btn { width: 480; height: 56; selected: !!screen.one.restricted; text: screen.one.restricted ? "Pays only for marked products: yes" : "Pays only for marked products: no"; onTapped: screen.app.methodToggle("restricted") }
         Row {
             spacing: 8
             visible: !!screen.one.restricted
             Label { width: 296; height: 48; verticalAlignment: Text.AlignVCenter; font.pixelSize: 16; wrapMode: Text.WordWrap; color: "#4a545e"; text: screen.one.marked || "" }
-            Btn { width: 176; height: 48; size: 17; text: "Mark products"; onTapped: app.methodOpenMarking() }
+            Btn { width: 176; height: 48; size: 17; text: "Mark products"; onTapped: screen.app.methodOpenMarking() }
         }
-        Btn { width: 480; height: 56; enabled: !screen.one.formFixed; selected: !!screen.one.sameForm; text: screen.one.sameForm ? "Refunded only in this method: yes" : "Refunded only in this method: no, as cash"; onTapped: app.methodToggle("same_form") }
+        Btn { width: 480; height: 56; enabled: !screen.one.formFixed; selected: !!screen.one.sameForm; text: screen.one.sameForm ? "Refunded only in this method: yes" : "Refunded only in this method: no, as cash"; onTapped: screen.app.methodToggle("same_form") }
         Label { width: 480; visible: !!screen.one.formFixed; font.pixelSize: 16; wrapMode: Text.WordWrap; color: "#4a545e"; text: screen.one.formFixed || "" }
-        Btn { width: 480; height: 56; enabled: !screen.one.changeBarred; selected: !!screen.one.change; text: screen.one.change ? "Gives change in cash: yes" : "Gives change in cash: no"; onTapped: app.methodToggle("change") }
+        Btn { width: 480; height: 56; enabled: !screen.one.changeBarred; selected: !!screen.one.change; text: screen.one.change ? "Gives change in cash: yes" : "Gives change in cash: no"; onTapped: screen.app.methodToggle("change") }
         Label { width: 480; visible: !!screen.one.changeBarred; font.pixelSize: 16; wrapMode: Text.WordWrap; color: "#4a545e"; text: screen.one.changeBarred || "" }
-        Btn { width: 480; height: 56; primary: !screen.one.active; text: screen.one.active ? "In use. Tap to switch it off" : "Off. Tap to use it"; onTapped: app.methodToggle("active") }
+        Btn { width: 480; height: 56; primary: !screen.one.active; text: screen.one.active ? "In use. Tap to switch it off" : "Off. Tap to use it"; onTapped: screen.app.methodToggle("active") }
         Label { width: 480; font.pixelSize: 16; wrapMode: Text.WordWrap; color: "#4a545e"; text: "Sales already made keep the rules they were made with." }
     }
     Item {
@@ -68,9 +69,9 @@ Item {
         visible: !!screen.m.pricing
         Label { width: 480; font.pixelSize: 24; font.bold: true; text: "What one " + (screen.one.name || "") + " is worth" }
         Label { y: 40; font.pixelSize: 40; text: "$" + (screen.v.entry || "0") }
-        Keypad { y: 100; keyHeight: 64 }
-        Btn { y: 396; width: 328; height: 64; primary: true; text: "Save the value"; enabled: screen.v.entry !== ""; onTapped: app.methodSaveFace() }
-        Btn { x: 336; y: 396; width: 128; height: 64; text: "Cancel"; onTapped: app.methodPick(screen.v.methods.key) }
+        Keypad { app: screen.app; y: 100; keyHeight: 64 }
+        Btn { y: 396; width: 328; height: 64; primary: true; text: "Save the value"; enabled: screen.v.entry !== ""; onTapped: screen.app.methodSaveFace() }
+        Btn { x: 336; y: 396; width: 128; height: 64; text: "Cancel"; onTapped: screen.app.methodPick(screen.v.methods.key) }
     }
     Item {
         x: 532; y: 72; width: 480; height: 688
@@ -78,14 +79,14 @@ Item {
         Row {
             spacing: 8
             Label { width: 344; height: 48; verticalAlignment: Text.AlignVCenter; font.pixelSize: 22; font.bold: true; elide: Text.ElideRight; text: "Mark products: " + (screen.one.name || "") }
-            Btn { width: 128; height: 48; primary: true; text: "Done"; onTapped: app.methodCloseMarking() }
+            Btn { width: 128; height: 48; primary: true; text: "Done"; onTapped: screen.app.methodCloseMarking() }
         }
         Label { y: 52; width: 480; height: 22; font.pixelSize: 16; color: "#4a545e"; text: screen.one.marked || "" }
         Row {
             y: 80; spacing: 8
             Label { width: (screen.m.catPages || 1) > 1 ? 304 : 480; height: 32; verticalAlignment: Text.AlignVCenter; font.bold: true; font.pixelSize: 16; text: "By category (mark or clear all)" }
-            Btn { width: 80; height: 32; size: 15; visible: (screen.m.catPages || 1) > 1; enabled: (screen.m.catPage || 0) > 0; text: "<"; onTapped: app.methodTurnCategories(-1) }
-            Btn { width: 80; height: 32; size: 15; visible: (screen.m.catPages || 1) > 1; enabled: (screen.m.catPage || 0) + 1 < (screen.m.catPages || 1); text: ">"; onTapped: app.methodTurnCategories(1) }
+            Btn { width: 80; height: 32; size: 15; visible: (screen.m.catPages || 1) > 1; enabled: (screen.m.catPage || 0) > 0; text: "<"; onTapped: screen.app.methodTurnCategories(-1) }
+            Btn { width: 80; height: 32; size: 15; visible: (screen.m.catPages || 1) > 1; enabled: (screen.m.catPage || 0) + 1 < (screen.m.catPages || 1); text: ">"; onTapped: screen.app.methodTurnCategories(1) }
         }
         Grid {
             y: 116; columns: 2; spacing: 8
@@ -95,7 +96,7 @@ Item {
                     width: 236; height: 52; size: 16
                     selected: !!modelData.all
                     text: modelData.name + " (" + modelData.marked + "/" + modelData.total + ")"
-                    onTapped: app.methodToggleCategory(modelData.name)
+                    onTapped: screen.app.methodToggleCategory(modelData.name)
                 }
             }
         }
@@ -108,7 +109,7 @@ Item {
                     width: 480; height: 48; size: 16
                     selected: !!modelData.on
                     text: modelData.name + (modelData.on ? "  \u2014  Yes" : "  \u2014  No")
-                    onTapped: app.methodToggleProduct(modelData.key)
+                    onTapped: screen.app.methodToggleProduct(modelData.key)
                 }
             }
         }
@@ -116,9 +117,9 @@ Item {
             y: 624; buttonWidth: 152; labelWidth: 160; barHeight: 64
             page: screen.m.markPage || 0
             pages: screen.m.markPages || 1
-            onTurned: function(delta) { app.methodTurnProducts(delta) }
+            onTurned: function(delta) { screen.app.methodTurnProducts(delta) }
         }
     }
     Label { x: 532; y: 632; width: 480; height: 56; verticalAlignment: Text.AlignBottom; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
-    Btn { x: 532; y: 696; width: 480; height: 64; primary: !screen.picked; visible: !screen.m.pricing && !screen.m.marking; text: "New payment method"; onTapped: app.methodAdd() }
+    Btn { x: 532; y: 696; width: 480; height: 64; primary: !screen.picked; visible: !screen.m.pricing && !screen.m.marking; text: "New payment method"; onTapped: screen.app.methodAdd() }
 }

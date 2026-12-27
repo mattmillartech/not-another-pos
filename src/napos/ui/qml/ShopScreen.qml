@@ -2,14 +2,15 @@ import QtQuick
 
 // Shop identity, receipt header/footer text, cash rounding, and live receipt preview.
 Item {
+    required property var app
     id: screen
-    property var v: app.view
+    property var v: screen.app.view
     property var s: v.shopSettings || ({})
 
-    Header { title: "ADMIN  \u00b7  Shop & receipts"; admin: true; bannerRight: 632 }
-    Btn { x: 640; y: 4; width: 88; height: 48; text: "Admin"; onTapped: app.go("admin") }
-    Btn { x: 736; y: 4; width: 104; height: 48; text: "Settings"; onTapped: app.go("settings") }
-    Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: app.go("sell") }
+    Header { app: screen.app; title: "ADMIN  \u00b7  Shop & receipts"; admin: true; bannerRight: 632 }
+    Btn { x: 640; y: 4; width: 88; height: 48; text: "Admin"; onTapped: screen.app.go("admin") }
+    Btn { x: 736; y: 4; width: 104; height: 48; text: "Settings"; onTapped: screen.app.go("settings") }
+    Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: screen.app.go("sell") }
 
     // Left pane: shop identity, receipt text, and cash rounding.
     Column {
@@ -37,7 +38,7 @@ Item {
                 color: screen.s.name ? "#16202a" : "#606060"
                 text: screen.s.name || "Not set"
             }
-            MouseArea { id: shopNameArea; anchors.fill: parent; onClicked: app.editShopName() }
+            MouseArea { id: shopNameArea; anchors.fill: parent; onClicked: screen.app.editShopName() }
         }
 
         Rectangle {
@@ -56,7 +57,7 @@ Item {
                 color: screen.s.headerLine1 ? "#16202a" : "#606060"
                 text: screen.s.headerLine1 || "Not set"
             }
-            MouseArea { id: header1Area; anchors.fill: parent; onClicked: app.editReceiptHeader(0) }
+            MouseArea { id: header1Area; anchors.fill: parent; onClicked: screen.app.editReceiptHeader(0) }
         }
 
         Rectangle {
@@ -75,7 +76,7 @@ Item {
                 color: screen.s.headerLine2 ? "#16202a" : "#606060"
                 text: screen.s.headerLine2 || "Optional"
             }
-            MouseArea { id: header2Area; anchors.fill: parent; onClicked: app.editReceiptHeader(1) }
+            MouseArea { id: header2Area; anchors.fill: parent; onClicked: screen.app.editReceiptHeader(1) }
         }
 
         Rectangle {
@@ -94,7 +95,7 @@ Item {
                 color: screen.s.footer ? "#16202a" : "#606060"
                 text: screen.s.footer || "Not set"
             }
-            MouseArea { id: footerArea; anchors.fill: parent; onClicked: app.editReceiptFooter() }
+            MouseArea { id: footerArea; anchors.fill: parent; onClicked: screen.app.editReceiptFooter() }
         }
 
         Item { width: 1; height: 14 }
@@ -103,9 +104,9 @@ Item {
 
         Row {
             spacing: 11
-            Btn { width: 178; height: 60; selected: screen.s.cashStep === 1; text: "Off (1\u00a2)"; onTapped: app.setCashStep(1) }
-            Btn { width: 178; height: 60; selected: screen.s.cashStep === 5; text: "5\u00a2"; onTapped: app.setCashStep(5) }
-            Btn { width: 178; height: 60; selected: screen.s.cashStep === 10; text: "10\u00a2"; onTapped: app.setCashStep(10) }
+            Btn { width: 178; height: 60; selected: screen.s.cashStep === 1; text: "Off (1\u00a2)"; onTapped: screen.app.setCashStep(1) }
+            Btn { width: 178; height: 60; selected: screen.s.cashStep === 5; text: "5\u00a2"; onTapped: screen.app.setCashStep(5) }
+            Btn { width: 178; height: 60; selected: screen.s.cashStep === 10; text: "10\u00a2"; onTapped: screen.app.setCashStep(10) }
         }
 
         Label {
@@ -153,7 +154,7 @@ Item {
             size: 18
             enabled: !!screen.s.hasPrinter && !screen.s.printing
             text: screen.s.printing ? "Printing..." : "Print test receipt"
-            onTapped: app.printTestReceipt()
+            onTapped: screen.app.printTestReceipt()
         }
 
         Label {

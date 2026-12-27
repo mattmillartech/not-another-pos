@@ -1,6 +1,7 @@
 import QtQuick
 
 Rectangle {
+    required property var app
     id: header
     property string title: ""
     property bool admin: false
@@ -33,7 +34,7 @@ Rectangle {
         fontSizeMode: Text.HorizontalFit
         minimumPixelSize: 12
         color: "#ffd76a"
-        text: app.view.banner
+        text: header.app.view.banner
     }
     Row {
         id: navRow
@@ -48,7 +49,7 @@ Rectangle {
             visible: header.showAdmin
             enabled: header.navEnabled
             text: "Admin"
-            onTapped: app.go("admin")
+            onTapped: header.app.go("admin")
         }
         Row {
             id: extraActions
@@ -60,7 +61,7 @@ Rectangle {
             height: 48
             enabled: header.navEnabled
             text: "Back to sales"
-            onTapped: app.go("sell")
+            onTapped: header.app.go("sell")
         }
     }
 }
