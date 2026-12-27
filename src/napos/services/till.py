@@ -28,7 +28,7 @@ from ..data.store import (
     check_drawer_event,
 )
 from ..devices.base import DeviceError, Patience
-from ..devices.drawer import DrawerDevice, PrinterDrawer, drawer_connected, drawer_simulated, open_cash_drawer
+from ..devices.drawer import CashDrawer, PrinterDrawer
 from ..domain.access import MAX_WAIT, Person, usable, wait_after
 from ..domain.devices import DeviceSettings
 from ..domain.discount import Discount
@@ -78,7 +78,7 @@ class Till:
         self,
         store: Store,
         saves: bool = True,
-        drawer: DrawerDevice | None = None,
+        drawer: CashDrawer | None = None,
         recovery_key: str = "",
         lock: FolderLock | None = None,
     ) -> None:
@@ -87,7 +87,7 @@ class Till:
         self.others = {method.key: method for method in store.methods()}  # those switched off too
         self.saves = saves
         self._drawer = drawer  # opens the cash drawer; None when the till cannot
-        self.drawer_simulated = drawer_simulated(drawer)
+        self.drawer_simulated = drawer is not None and drawer.status().simulated
         self._drawer_call = Patience("drawer", DRAWER_WAIT)
         self._opened_for = 0  # the last sale the drawer was opened for
         self._opened_refund = ""  # and the last refund
@@ -416,10 +416,10 @@ class Till:
 
     # ----- cash drawer -----
 
-    def use_drawer(self, drawer: DrawerDevice | None) -> None:
+    def use_drawer(self, drawer: CashDrawer | None) -> None:
         """The drawer from now on, after the hardware was set up again."""
         self._drawer = drawer
-        self.drawer_simulated = drawer_simulated(drawer)
+        self.drawer_simulated = drawer is not None and drawer.status().simulated
         self._drawer_call = Patience("drawer", DRAWER_WAIT)
 
     @property
@@ -429,7 +429,7 @@ class Till:
 
     @property
     def opens_drawer(self) -> bool:
-        return drawer_connected(self._drawer)
+        return self._drawer is not None and self._drawer.connected
 
     def _pulse(self, *, include_details: bool = True) -> str:
         """Open the drawer once and say what went wrong. The caller has saved the reason first."""
@@ -438,7 +438,10 @@ class Till:
             return ""
         deadline = monotonic() + DRAWER_WAIT
         try:
-            self._drawer_call.call(lambda: open_cash_drawer(drawer, deadline=deadline), deadline=deadline)
+            if isinstance(drawer, PrinterDrawer):
+                self._drawer_call.call(lambda: drawer.open(deadline=deadline), deadline=deadline)
+            else:
+                self._drawer_call.call(drawer.open, deadline=deadline)
         except Exception as error:  # noqa: BLE001 - the record stands, whatever the hardware does
             code = error.code if isinstance(error, DeviceError) else type(error).__name__
             logging.getLogger(__name__).warning("drawer pulse error: %s", code)
@@ -620,7 +623,7 @@ def open_demo(
     tax: TaxSettings,
     methods: Iterable[OtherMethod],
     people: Iterable[Person],
-    drawer: DrawerDevice | None = None,
+    drawer: CashDrawer | None = None,
 ) -> Till:
     """A till whose database is in memory and is gone when it closes."""
     store = Store(connect(Path(":memory:"), secrets.token_bytes(32)))
@@ -636,7 +639,7 @@ def open_trial(
     products: Iterable[Product],
     tax: TaxSettings,
     people: Iterable[Person] = (),
-    drawer: DrawerDevice | None = None,
+    drawer: CashDrawer | None = None,
 ) -> Till:
     """Open the trial database in `folder`, filling a new one with sample products.
 
@@ -662,7 +665,7 @@ def _open_locked(
     products: Iterable[Product],
     tax: TaxSettings,
     people: Iterable[Person],
-    drawer: DrawerDevice | None,
+    drawer: CashDrawer | None,
 ) -> Till:
     key_file, database = folder / KEY, folder / DATABASE
     if database.exists() and not database.stat().st_size and database.with_name(f"{DATABASE}-wal").exists():

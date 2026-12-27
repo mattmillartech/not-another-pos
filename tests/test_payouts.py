@@ -14,6 +14,7 @@ from trial import open_past_setup
 from napos import demo
 from napos.data import database
 from napos.data.keys import create_key
+from napos.devices import DeviceStatus
 from napos.domain.payouts import CASH, MAX_CASH, OTHER, Order, Payee, PayeeKind, Payout, Rate, check_order, period
 from napos.services.access import hash_passcode
 from napos.services.day_close import DayCloseService
@@ -27,7 +28,14 @@ class Drawer:
     def __init__(self) -> None:
         self.opened = 0
 
-    def __call__(self) -> None:
+    @property
+    def connected(self) -> bool:
+        return True
+
+    def status(self) -> DeviceStatus:
+        return DeviceStatus("Cash drawer", connected=True, simulated=False)
+
+    def open(self) -> None:
         self.opened += 1
 
 
