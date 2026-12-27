@@ -2795,7 +2795,7 @@ def test_sell_and_admin_pagers_turn_pages_by_touch(screen) -> None:
     controller, _, tap = screen
     base = controller.products["coffee"]
     for i in range(1, 6):
-        controller.till.put_product(replace(base, key=f"extra{i}", name=f"Extra {i}"))
+        controller.till.put_product(replace(base, key=f"extra{i}", name=f"Extra {i}", barcode=""))
     controller.start("Alex")
     QTest.qWait(50)
 

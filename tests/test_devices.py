@@ -5,6 +5,7 @@ from __future__ import annotations
 import secrets
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -20,12 +21,15 @@ from napos.devices import (
     CashDrawer,
     CashDrawerSimulator,
     DeviceError,
+    KeyboardScanner,
+    Patience,
     ReceiptPrinter,
     ReceiptPrinterSimulator,
     drawer_connected,
     open_cash_drawer,
 )
 from napos.domain.access import Person
+from napos.domain.sale import Product, Sale, scanned
 from napos.domain.scale import ScaleSimulator
 from napos.services.access import hash_passcode
 from napos.services.till import Till
@@ -135,6 +139,113 @@ def test_till_accepts_cash_drawer_protocol_and_preserves_events_when_unplugged()
     event2, _, problem2 = till.record_drawer_event("req-2", "no_sale", 0, "Alex", "Make change", "4321", 20.0)
     assert event2 is not None and "unplugged" in problem2.lower() and drawer.pulses == 1
     assert store.drawer_day("").events == 2
+
+
+def wait_for_thread(patience: Patience) -> None:
+    assert patience._running
+    patience._running.join(5)
+
+
+def test_a_device_that_hangs_is_given_up_on_and_nothing_piles_up_behind_it() -> None:
+    patience, stuck, calls = Patience("drawer", 0.05), threading.Event(), []
+
+    def hang() -> None:
+        calls.append("first")
+        stuck.wait(5)
+
+    with pytest.raises(DeviceError, match="did not answer"):
+        patience.call(hang)
+    with pytest.raises(DeviceError, match="still not answering"):
+        patience.call(lambda: calls.append("late"))
+    stuck.set()
+    wait_for_thread(patience)
+    assert calls == ["first"]
+    patience.call(lambda: calls.append("next"))
+    assert calls == ["first", "next"]
+
+
+def sold(store: Store, checkout: str, card: bool = False) -> int:
+    sale = Sale()
+    sale.add(PRODUCTS[0])
+    if card:
+        sale.pay_exact("Debit", sale.due)
+    else:
+        sale.pay_cash(1000)
+    return store.save_sale(checkout, "Alex", sale)
+
+
+def test_the_drawer_opens_once_for_a_saved_cash_sale_and_for_nothing_else() -> None:
+    store = Store(connect(Path(":memory:"), secrets.token_bytes(32)))
+    store.initialise(PRODUCTS, TAX)
+    drawer = CashDrawerSimulator()
+    till = Till(store, METHODS, saves=False, drawer=drawer)
+    assert till.open_for_sale(1) == "" and drawer.pulses == 0  # there is no such sale
+    assert till.open_for_sale(sold(store, "card", card=True)) == "" and drawer.pulses == 0
+    cash = sold(store, "cash")
+    assert till.open_for_sale(cash) == "" and drawer.pulses == 1
+    assert till.open_for_sale(cash) == "" and drawer.pulses == 1
+
+
+def test_a_drawer_that_hangs_costs_a_moment_and_keeps_the_record(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("napos.services.till.DRAWER_WAIT", 0.05)
+    store = Store(connect(Path(":memory:"), secrets.token_bytes(32)))
+    store.initialise(PRODUCTS, TAX)
+    store.put_people([Person("Admin", admin=True, passcode=hash_passcode("4321")), Person("Alex")])
+    stuck = threading.Event()
+    till = Till(store, METHODS, saves=False, drawer=lambda: stuck.wait(5) and None)
+    event, _, problem = till.record_drawer_event("a", "no_sale", 0, "Alex", "Check drawer", "4321", 1.0)
+    assert event and "did not answer" in problem and store.drawer_day("").events == 1
+    stuck.set()
+
+
+def typed(scanner: KeyboardScanner, text: str, at: int, gap: int) -> int:
+    for letter in text:
+        scanner.key(letter, at)
+        at += gap
+    return at
+
+
+def test_a_keyboard_scan_is_told_from_typing_by_its_speed() -> None:
+    scanner, got = KeyboardScanner(), []
+    scanner.subscribe(got.append)
+    at = typed(scanner, "0001005\r", 1000, 10)
+    assert got == ["0001005"]
+    at = typed(scanner, "\n", at, 10)  # a scanner that sends both
+    at = typed(scanner, "0001001\t", at, 10)  # and the next scan straight after
+    assert got == ["0001005", "0001001"]
+    got.clear()
+    at = typed(scanner, "0001005\r", at + 500, 90)  # a quick typist
+    at = typed(scanner, "12\r", at + 500, 5)
+    at = typed(scanner, "7", at + 500, 0)
+    at = typed(scanner, "0001005\r", at + 300, 10)  # a stray key does not join a scan
+    assert got == ["0001005"]
+
+
+def test_part_of_a_code_is_never_taken_for_a_whole_one() -> None:
+    scanner, got = KeyboardScanner(), []
+    scanner.subscribe(got.append)
+    at = typed(scanner, "0109\x1d0001005\r", 1000, 10)
+    at = typed(scanner, "9" * 65 + "\r", at + 500, 10)
+    at = typed(scanner, "000", at + 500, 10)
+    at = typed(scanner, "1005", at + 200, 10)  # broken in two, with no end
+    for _ in range(9):  # a key held down
+        scanner.key("5", at, repeated=True)
+        at += 30
+    scanner.key("\r", at)
+    assert got == []
+
+
+def test_a_scan_finds_the_barcode_first_then_the_short_code() -> None:
+    def item(key: str, barcode: str = "", code: str = "") -> Product:
+        return Product(key, key, 100, "Food", barcode=barcode, code=code)
+
+    upc, clash = item("upc", "0123456789012", "101"), item("clash", "101")
+    assert scanned([upc, clash], "101") is clash
+    assert scanned([upc], "101") is upc
+    assert scanned([upc], "123456789012") is upc  # the same code without its leading zero
+    assert scanned([upc], "23456789012") is None
+    assert scanned([upc, item("twin", "00123456789012")], "123456789012") is None  # it could be either
+    assert scanned([upc, item("none")], "") is None and scanned([upc], "upc") is None
 
 
 def test_scale_simulator_coexists_with_devices_package() -> None:

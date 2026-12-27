@@ -501,6 +501,13 @@ class Store:
     def sale_count(self) -> int:
         return int(self.db.execute("SELECT count(*) FROM sale").fetchone()[0])
 
+    def took_cash(self, number: int) -> bool:
+        """Whether cash was handed over for this saved sale."""
+        found = self.db.execute(
+            "SELECT 1 FROM payment WHERE sale_id = ? AND method = 'Cash' AND received > 0", (number,)
+        ).fetchone()
+        return found is not None
+
     def recent_sales(self, limit: int, offset: int = 0) -> list[tuple[int, str, str, int, int]]:
         """Newest first: receipt number, time, clerk, total and how many refunds it has."""
         rows = self.db.execute(

@@ -57,8 +57,8 @@ class ReceiptPrinterSimulator:
 
     def status(self) -> DeviceStatus:
         if self._connected:
-            return DeviceStatus(name=self._name, connected=True)
-        return DeviceStatus(name=self._name, connected=False, message="Receipt printer is unplugged.")
+            return DeviceStatus(name=self._name, connected=True, simulated=True)
+        return DeviceStatus(self._name, connected=False, message="Receipt printer is unplugged.", simulated=True)
 
     def print_receipt(self, lines: Sequence[str], *, reprint: bool = False) -> None:
         if not self._connected:

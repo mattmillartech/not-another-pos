@@ -16,7 +16,8 @@ from ..data.database import connect
 from ..data.keys import create_key, read_key, recovery_text, sync_folder
 from ..data.permissions import try_to_restrict
 from ..data.store import CashDrawerEvent, DrawerDay, Handover, PastSale, Quote, Store, check_drawer_event
-from ..devices.drawer import DrawerDevice, drawer_connected, open_cash_drawer
+from ..devices.base import Patience
+from ..devices.drawer import DrawerDevice, drawer_connected, drawer_simulated, open_cash_drawer
 from ..domain.access import MAX_WAIT, Person, wait_after
 from ..domain.discount import Discount
 from ..domain.money import ONE
@@ -28,6 +29,7 @@ from .access import Attempt, check
 
 DATABASE = "till.db"
 KEY = "till.key"
+DRAWER_WAIT = 1.0  # seconds the screen may stand still for a drawer that does not answer
 CODE_QUIET = 8 * 3600  # seconds with no wrong discount code before the count starts again
 
 
@@ -69,6 +71,9 @@ class Till:
         self.methods = methods
         self.saves = saves
         self._drawer = drawer  # opens the cash drawer; None when the till cannot
+        self.drawer_simulated = drawer_simulated(drawer)
+        self._drawer_call = Patience("drawer", DRAWER_WAIT)
+        self._opened_for = 0  # the last sale the drawer was opened for
         self.tax = store.tax_settings()
         self.weigh = store.weigh_settings()
         self.people = {person.name: person for person in store.people()}
@@ -313,12 +318,33 @@ class Till:
     # ----- cash drawer -----
 
     @property
-    def drawer(self) -> DrawerDevice | None:
-        return self._drawer
-
-    @property
     def opens_drawer(self) -> bool:
         return drawer_connected(self._drawer)
+
+    def _pulse(self) -> str:
+        """Open the drawer once and say what went wrong. The caller has saved the reason first."""
+        drawer = self._drawer
+        if drawer is None:
+            return ""
+        try:
+            self._drawer_call.call(lambda: open_cash_drawer(drawer))
+        except Exception as error:  # noqa: BLE001 - the record stands, whatever the hardware does
+            logging.getLogger(__name__).warning("the drawer did not open: %s", type(error).__name__)
+            return f"The drawer did not open, so use its key. ({error})"
+        return ""
+
+    def open_for_sale(self, number: int) -> str:
+        """Open the drawer once for a saved sale that took cash. Says what went wrong, if anything."""
+        if self._drawer is None or number <= self._opened_for:
+            return ""
+        try:
+            if not self.store.took_cash(number):
+                return ""
+        except sqlcipher.Error:
+            logging.getLogger(__name__).exception("the sale could not be read again")
+            return "The drawer did not open: the sale could not be read again."
+        self._opened_for = number
+        return self._pulse()
 
     def set_drawer_passcode(self, required: bool, code: str, now: float) -> tuple[Attempt, str]:
         """Switch the passcode for drawer events on or off, which itself needs the admin passcode."""
@@ -351,12 +377,8 @@ class Till:
         with _writing():
             event, new = self.store.save_drawer_event(request, kind, cents, clerk, reason, by)
         self._day_stale = True
-        if new and self._drawer is not None:
-            try:
-                open_cash_drawer(self._drawer)
-            except Exception as error:  # noqa: BLE001 — the record stands, whatever the hardware does
-                logging.getLogger(__name__).warning("drawer pulse failed: %s", type(error).__name__)
-                problem = f"{problem} The drawer did not open: {error}".strip()
+        if new:
+            problem = f"{problem} {self._pulse()}".strip()
         return event, attempt, problem
 
     def drawer_day(self) -> DrawerDay:

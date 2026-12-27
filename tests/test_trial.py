@@ -430,7 +430,7 @@ def test_post_write_refreshes_only_affected_products_and_preserves_order(tmp_pat
 
     # Adding a new product refreshes only that key and appends it at the end.
     calls.clear()
-    plum = replace(till.products["coffee"], key="plum", name="Plum", price=200)
+    plum = replace(till.products["coffee"], key="plum", name="Plum", price=200, barcode="")
     till.put_product(plum)
     assert calls == [("plum",)]
     assert list(till.products) == [*original_order, "plum"]

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -16,21 +16,14 @@ from PySide6.QtCore import Property, QCoreApplication, QObject, QTimer, Signal, 
 
 from .. import demo
 from ..data.store import MAX_DRAWER_CASH
-from ..devices import (
-    UNPLUGGED_SCANNER_HINT,
-    BarcodeScanner,
-    DeviceError,
-    DrawerDevice,
-    ReceiptPrinter,
-    open_cash_drawer,
-)
+from ..devices import BarcodeScanner, DeviceError, DrawerDevice, Patience, ReceiptPrinter
 from ..domain.access import usable
 from ..domain.catalog_csv import ImportMode, PresetName, parse_csv_bytes, validate_import
 from ..domain.discount import CODE, Discount, code_in
 from ..domain.money import ONE, line_total, money, parse_decimal, quantity_text
 from ..domain.receipt import ReceiptLine, format_receipt_line
 from ..domain.refunds import CARDS
-from ..domain.sale import CUSTOM_LABEL, MAX_CUSTOM, Line, Payment, Product, Sale, item_count
+from ..domain.sale import CUSTOM_LABEL, MAX_CUSTOM, Line, Payment, Product, Sale, item_count, scanned
 from ..domain.scale import (
     TARE_MANUAL,
     TARE_NONE,
@@ -57,6 +50,8 @@ TABS = 5  # category buttons on the sale screen, Favourites and More included
 ADMIN_ROWS = 8  # products on one page of the admin list
 ADMIN_SCREENS = ("admin", "settings", "refund", "close", "import")  # need the admin passcode
 SCALE_POLL = 250  # milliseconds between looks at the scale while something is weighed
+PRINTER_FAILED = "The receipt did not print. The sale is saved."
+PRINTER_WAIT = 5.0  # seconds before the clerk is told that the printer does not answer
 RECEIPT_ROWS = 6  # lines listed on the saved screen
 IDLE_SECONDS = 120  # an unattended admin screen locks after this
 
@@ -144,18 +139,16 @@ class Controller(QObject):
         till: Till | None = None,
         scale: Scale | None = None,
         printer: ReceiptPrinter | None = None,
-        drawer: DrawerDevice | None = None,
         scanner: BarcodeScanner | None = None,
-        barcodes: Mapping[str, str] | None = None,
     ) -> None:
         super().__init__()
-        self.till = till or demo_till(drawer=drawer)
+        self.till = till or demo_till()
         self.scale = scale
         self.printer = printer
-        self.drawer: DrawerDevice | None = drawer if drawer is not None else self.till.drawer
+        self._simulated = self.till.drawer_simulated or (printer is not None and printer.status().simulated)
+        self._printer_call = Patience("printer", PRINTER_WAIT)
         self.scanner = scanner
-        self._barcodes: dict[str, str] = dict(demo.BARCODES if barcodes is None else barcodes)
-        self._last_receipt_lines: tuple[str, ...] = ()
+        self._last_receipt: tuple[str, ...] = ()
         if self.scanner is not None:
             self.scanner.subscribe(self._on_scan)
         self.now: Callable[[], float] = time
@@ -779,8 +772,7 @@ class Controller(QObject):
             "ask": self.products[self._ask[0]].name if self._ask else "",
             "pay": self._pay_view(),
             "saved": self._saved,
-            "scanActive": self._scan_active(),
-            "scanner": self._scanner_view(),
+            "scannerProblem": self._scanner_problem(),
             "admin": self._admin_view(),
             "importing": self._importer.view() if self._screen == "import" else {},
             "refund": self._desk.view() if self._screen == "refund" else {},
@@ -2395,124 +2387,46 @@ class Controller(QObject):
         self._pay, self._entry = "cash", ""
         self._finish_or_stay(0)
 
+    # ----- scanner, receipt printer -----
+
     def _scan_active(self) -> bool:
-        """Scanner input is only routed to product lookup when the sell screen's scan bar is active."""
+        """Whether a scan adds to the basket. No other screen, panel or field ever gets one."""
         return (
-            self._screen == "sell"
+            self._can_edit()
             and self._lock is None
             and self._naming is None
             and self._drawer_action is None
-            and not self._weigh
+            and self._weigh is None
             and self._line is None
             and not self._discounting
             and not self._custom
             and not self._parked_open
-            and not self._notice
-            and self._ask is None
-            and self._can_edit()
         )
 
-    def _scanner_view(self) -> dict[str, Any]:
+    def _scanner_problem(self) -> str:
+        """Empty for a till with no scanner, which is a normal way to sell."""
         if self.scanner is None:
-            return {"connected": False, "status": UNPLUGGED_SCANNER_HINT}
+            return ""
         status = self.scanner.status()
-        return {
-            "connected": status.connected,
-            "status": "" if status.connected else (status.message or UNPLUGGED_SCANNER_HINT),
-        }
+        return "" if status.connected else status.message or "Barcode scanner is unplugged. Tap items to sell."
 
-    def _on_scan(self, barcode: str) -> None:
-        """Handle a scanned barcode when the sell screen lookup field is active."""
+    def _on_scan(self, code: str) -> None:
+        """Add what was scanned, or say why it was not."""
         if not self._scan_active():
+            if self._screen == "sell" and not (self._lock or self._naming or self._drawer_action):
+                self._emit("Not added: finish this first, then scan again.")
             return
-        code = barcode.strip()
-        if not code:
-            return
-        key = self._barcodes.get(code)
-        if key is None and code in self.products:
-            key = code
-        product = self.products.get(key) if key is not None else None
-        if product is None or product.hidden:
-            self._emit("Unknown barcode. Tap items to sell.")
-            return
-        self.tap(product.key)
+        product = scanned(self.products.values(), code)
+        if product is None:
+            self._emit(f"No product has the barcode {code[:20]}. Nothing was added.")
+        elif product.hidden:
+            self._emit(f"{product.name} is not on sale. Nothing was added.")
+        else:
+            self.tap(product.key)
 
-    def scan_barcode(self, barcode: str) -> None:
-        """Accept a barcode from a scanner or test harness when the scan field is active."""
-        self._on_scan(barcode)
-
-    def refresh_devices(self) -> None:
-        """Refresh peripheral status displayed on screen."""
-        self._emit()
-
-    def _receipt_lines(self, number: int, change: int) -> tuple[str, ...]:
-        """Build the full plain-text receipt lines for printing or reprinting."""
-        lines = [demo.SHOP, f"Receipt #{number}  \u00b7  {self._seller}"]
-        for line in self.sale.priced():
-            lines.append(
-                format_receipt_line(
-                    ReceiptLine(
-                        name=line.product.name,
-                        unit=line.product.unit if line.product.weighed else "",
-                        quantity=line.quantity,
-                        gross_weight=line.gross_weight,
-                        tare_weight=line.tare_weight,
-                        tare_source=line.tare_source,
-                        typed_weight=line.typed_weight,
-                        total_cents=line.gross,
-                    )
-                )
-            )
-        lines.append(f"Total  {money(self.sale.total)}")
-        if change > 0:
-            lines.append(f"Change  {money(change)}")
-        return tuple(lines)
-
-    def _print_receipt(self, lines: tuple[str, ...], *, reprint: bool) -> str:
-        """Print a receipt after commit without ever blocking or rolling back the sale."""
-        if self.printer is None:
-            return "Receipt printer is unplugged. Sale is saved."
-        try:
-            self.printer.print_receipt(lines, reprint=reprint)
-        except DeviceError as error:
-            logging.getLogger(__name__).warning("receipt printer error: %s", error.code)
-            return f"{error} Sale is saved."
-        except Exception as error:  # noqa: BLE001 — printer fault must never fail a committed sale
-            logging.getLogger(__name__).warning("receipt printer error: %s", type(error).__name__)
-            return "Receipt printer is unavailable. Sale is saved."
-        return ""
-
-    def _pulse_sale_drawer(self) -> str:
-        """Request one cash drawer pulse after commit for a cash tender."""
-        if self.drawer is None:
-            return "Cash drawer is unplugged. Open the drawer with its key."
-        try:
-            open_cash_drawer(self.drawer)
-        except DeviceError as error:
-            logging.getLogger(__name__).warning("cash drawer error: %s", error.code)
-            return f"{error} Open the drawer with its key."
-        except Exception as error:  # noqa: BLE001 — drawer fault must never fail a committed sale
-            logging.getLogger(__name__).warning("cash drawer error: %s", type(error).__name__)
-            return "Cash drawer is unavailable. Open the drawer with its key."
-        return ""
-
-    def _finish_or_stay(self, change: int) -> None:
-        if not self.sale.complete:
-            self._emit()
-            return
-        try:
-            number = self.till.complete(self._checkout, self._seller, self.sale, self._active)
-        except SaveFailed as error:  # the paid sale stays on screen, and its payments are kept for a restart
-            self._unsaved, self._kept = change, self.sale.frozen and not self._keep()
-            self._emit(f"Not saved: {error}")
-            return
-        self._unsaved, self._recorded, self._active, self._restored = None, True, None, False
-        full_lines = self._receipt_lines(number, change)
-        self._last_receipt_lines = full_lines
-        printer_alert = self._print_receipt(full_lines, reprint=False)
-        cash_taken = any(p.method == "Cash" and p.received > 0 for p in self.sale.payments)
-        drawer_alert = self._pulse_sale_drawer() if cash_taken else ""
-        receipt_lines = [
+    def _receipt_lines(self) -> list[str]:
+        """Each line of the sale on screen as the customer pays it."""
+        return [
             format_receipt_line(
                 ReceiptLine(
                     name=line.product.name,
@@ -2525,35 +2439,89 @@ class Controller(QObject):
                     total_cents=line.gross,
                 )
             )
-            for line in self.sale.priced()[:RECEIPT_ROWS]
+            for line in self.sale.priced()
         ]
-        more = len(self.sale.lines) - RECEIPT_ROWS
+
+    def _receipt(self, number: int, lines: list[str], change: int) -> tuple[str, ...]:
+        """The whole receipt for the sale on screen, for the printer."""
+        sale = self.sale
+        when = datetime.fromtimestamp(self.now()).strftime("%Y-%m-%d %H:%M")
+        receipt = [demo.SHOP, f"Receipt #{number}  \u00b7  {self._seller}", when, *lines]
+        if (saved := sale.shelf_total - sale.subtotal + sale.discount_total) > 0:
+            receipt.append(f"Discounts, taken off above  {money(saved)}")
+        receipt.append(f"Total  {money(sale.total)}")
+        if sale.tax_total:
+            receipt.append(f"Tax, included above  {money(sale.tax_total)}")
+        if sale.rounding:
+            receipt.append(f"Cash rounding  {money(sale.rounding)}")
+        receipt += [f"{self._method_name(p.method)}  {money(p.received or p.applied)}" for p in sale.payments]
+        if change:
+            receipt.append(f"Change  {money(change)}")
+        return tuple(receipt)
+
+    def _print(self, reprint: bool) -> None:
+        """Print the last receipt away from the screen thread. The sale is saved whatever happens."""
+        printer, receipt, number = self.printer, self._last_receipt, self._saved["receipt"]
+        if printer is None:
+            return
+        self._saved = {**self._saved, "printing": True, "printerAlert": "", "reprintStatus": ""}
+
+        def done(_: Any, error: Exception | None) -> None:
+            problem = ""
+            if error is not None:
+                code = error.code if isinstance(error, DeviceError) else type(error).__name__
+                logging.getLogger(__name__).warning("the receipt did not print: %s", code)
+                problem = f"{error} The sale is saved." if isinstance(error, DeviceError) else PRINTER_FAILED
+            if self._saved.get("receipt") == number:
+                printed = "" if problem or not reprint else "Receipt reprinted."
+                self._saved = {**self._saved, "printing": False, "printerAlert": problem, "reprintStatus": printed}
+                self._emit(self._message)
+            elif problem and self._scan_active() and not self._message:
+                self._emit(f"The receipt for sale {number} did not print. The sale is saved.")
+
+        self._run_off_thread(
+            lambda: self._printer_call.call(lambda: printer.print_receipt(receipt, reprint=reprint)), done
+        )
+
+    def _finish_or_stay(self, change: int) -> None:
+        if not self.sale.complete:
+            self._emit()
+            return
+        try:
+            number = self.till.complete(self._checkout, self._seller, self.sale, self._active)
+        except SaveFailed as error:  # the paid sale stays on screen, and its payments are kept for a restart
+            self._unsaved, self._kept = change, self.sale.frozen and not self._keep()
+            self._emit(f"Not saved: {error}")
+            return
+        self._unsaved, self._recorded, self._active, self._restored = None, True, None, False
+        lines = self._receipt_lines()
+        self._last_receipt = self._receipt(number, lines, change)
+        more = len(lines) - RECEIPT_ROWS
         self._saved = {
             "receipt": str(number),
             "total": money(self.sale.total),
             "change": money(change),
-            "lines": receipt_lines,
+            "lines": lines[:RECEIPT_ROWS],
             "more": f"and {more} more {'line' if more == 1 else 'lines'}" if more > 0 else "",
-            "printerAlert": printer_alert,
-            "drawerAlert": drawer_alert,
+            "drawerAlert": self.till.open_for_sale(number),  # before the receipt: the clerk owes change
+            "printerAlert": "",
             "reprintStatus": "",
-            "canReprint": bool(full_lines),
+            "printing": False,
+            "canReprint": self.printer is not None,
+            "simulated": "Demo: the printer and drawer are simulated, so nothing prints or opens."
+            if self._simulated
+            else "",
         }
+        self._print(reprint=False)
         self._screen = "saved"
         self._emit()
 
     @Slot()
     def reprintReceipt(self) -> None:
-        """Reprint the last saved receipt without pulsing the cash drawer or recording a duplicate sale."""
-        if self._screen != "saved" or not self._last_receipt_lines:
-            return
-        printer_alert = self._print_receipt(self._last_receipt_lines, reprint=True)
-        self._saved = {
-            **self._saved,
-            "printerAlert": printer_alert,
-            "reprintStatus": "" if printer_alert else "Receipt reprinted.",
-        }
-        self._emit()
+        """Print another copy, marked as one. The drawer stays shut and nothing is recorded."""
+        if self._screen == "saved" and self.printer is not None and not self._saved["printing"]:
+            self._print(reprint=True)
+            self._emit()
 
     @Slot()
     def saveAgain(self) -> None:
@@ -2564,8 +2532,7 @@ class Controller(QObject):
     def newSale(self) -> None:
         if self.sale.frozen and not self._recorded:
             return  # money has been taken for the sale on screen
-        self._last_receipt_lines = ()
-        self._saved = {}
+        self._last_receipt, self._saved = (), {}
         self._show_sale(self._new_sale(), uuid4().hex, None, self._clerk)
         self._screen = "sell" if self._clerk else "start"  # nobody is signed in after an admin settled a checkout
         self._staged_card, self._reversing, self._note_for = "", False, None
@@ -3141,6 +3108,8 @@ class Controller(QObject):
         label = DRAWER_TITLES[event.kind]
         action.done = f"{label} of {money(abs(event.amount))} recorded." if event.amount else f"{label} recorded."
         action.message = problem or ("" if self.till.opens_drawer else "Open the drawer with its key.")
+        if self.till.drawer_simulated and not problem:
+            action.message = "The demo has a simulated drawer, so nothing opened."
         return attempt, ""
 
     @Slot()

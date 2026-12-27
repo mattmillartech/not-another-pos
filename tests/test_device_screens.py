@@ -3,26 +3,33 @@
 from __future__ import annotations
 
 import os
+import threading
+from dataclasses import replace
 from pathlib import Path
+from time import monotonic
 
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
-from PySide6.QtCore import qInstallMessageHandler
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import QCoreApplication, QEvent, Qt, qInstallMessageHandler
+from PySide6.QtGui import QGuiApplication, QKeyEvent
 from PySide6.QtTest import QTest
 
-from napos.__main__ import till_for
+from napos import demo
+from napos.__main__ import controller_for
 from napos.devices import (
     REPRINT_MARKER,
     UNPLUGGED_SCANNER_HINT,
     BarcodeScannerSimulator,
     CashDrawerSimulator,
+    KeyboardScanner,
     ReceiptPrinterSimulator,
 )
-from napos.ui.controller import Controller
+from napos.domain.discount import Discount
+from napos.services.till import open_trial
+from napos.ui.controller import Controller, demo_till
 from napos.ui.window import make_view
 
 MESSAGES: list[str] = []
@@ -42,6 +49,15 @@ def _mount(controller: Controller):
     return view
 
 
+def printed(controller: Controller) -> None:
+    """Let the printer's thread report back."""
+    for _ in range(300):
+        QTest.qWait(10)
+        if not controller.view["saved"].get("printing"):
+            return
+    raise AssertionError("the printer never reported back")
+
+
 def _unmount(view) -> None:
     view.close()
     errors = [m for m in MESSAGES if ".qml" in m]
@@ -52,7 +68,7 @@ def test_cash_sale_prints_receipt_and_pulses_drawer_once_after_commit(app: QGuiA
     printer = ReceiptPrinterSimulator(connected=True)
     drawer = CashDrawerSimulator(connected=True)
     scanner = BarcodeScannerSimulator(connected=True)
-    controller = Controller(printer=printer, drawer=drawer, scanner=scanner)
+    controller = Controller(demo_till(drawer), printer=printer, scanner=scanner)
     view = _mount(controller)
     try:
         controller.start("Alex")
@@ -60,6 +76,7 @@ def test_cash_sale_prints_receipt_and_pulses_drawer_once_after_commit(app: QGuiA
         controller.go("pay")
         controller.quickCash(1000)
         controller.acceptCash()
+        printed(controller)
 
         assert controller.view["screen"] == "saved"
         assert controller.till.sale_count() == 1
@@ -78,7 +95,7 @@ def test_cash_sale_prints_receipt_and_pulses_drawer_once_after_commit(app: QGuiA
 def test_non_cash_sale_prints_receipt_without_pulsing_drawer(app: QGuiApplication) -> None:
     printer = ReceiptPrinterSimulator(connected=True)
     drawer = CashDrawerSimulator(connected=True)
-    controller = Controller(printer=printer, drawer=drawer)
+    controller = Controller(demo_till(drawer), printer=printer)
     view = _mount(controller)
     try:
         controller.start("Alex")
@@ -88,6 +105,7 @@ def test_non_cash_sale_prints_receipt_without_pulsing_drawer(app: QGuiApplicatio
         controller.stageCard("Debit")
         controller.startCard()
         controller.cardResult("approved")
+        printed(controller)
 
         assert controller.view["screen"] == "saved"
         assert len(printer.printed) == 1
@@ -102,7 +120,7 @@ def test_unplugged_printer_and_drawer_commit_sale_show_alerts_and_reprint_withou
 ) -> None:
     printer = ReceiptPrinterSimulator(connected=False)
     drawer = CashDrawerSimulator(connected=False)
-    controller = Controller(printer=printer, drawer=drawer)
+    controller = Controller(demo_till(drawer), printer=printer)
     view = _mount(controller)
     try:
         controller.start("Alex")
@@ -110,6 +128,7 @@ def test_unplugged_printer_and_drawer_commit_sale_show_alerts_and_reprint_withou
         controller.go("pay")
         controller.quickCash(1000)
         controller.acceptCash()
+        printed(controller)
 
         assert controller.view["screen"] == "saved"
         assert controller.till.sale_count() == 1
@@ -118,11 +137,12 @@ def test_unplugged_printer_and_drawer_commit_sale_show_alerts_and_reprint_withou
         saved = controller.view["saved"]
         assert saved["receipt"] == "1"
         assert "Receipt printer is unplugged" in saved["printerAlert"]
-        assert "Sale is saved" in saved["printerAlert"]
+        assert "sale is saved" in saved["printerAlert"]
         assert "Cash drawer is unplugged" in saved["drawerAlert"]
 
         # Reprinting while still unplugged keeps the alert and never pulses the drawer.
         controller.reprintReceipt()
+        printed(controller)
         assert len(printer.printed) == 0
         assert drawer.pulses == 0
         assert controller.till.sale_count() == 1
@@ -131,6 +151,7 @@ def test_unplugged_printer_and_drawer_commit_sale_show_alerts_and_reprint_withou
         printer.connected = True
         drawer.connected = True
         controller.reprintReceipt()
+        printed(controller)
         assert len(printer.printed) == 1
         assert printer.printed[0].reprint
         assert printer.printed[0].lines[0] == REPRINT_MARKER
@@ -143,51 +164,173 @@ def test_unplugged_printer_and_drawer_commit_sale_show_alerts_and_reprint_withou
         _unmount(view)
 
 
-def test_sell_screen_scanner_unplugged_hint_and_focus_isolation(app: QGuiApplication) -> None:
+def keys(view, text: str, gap: int = 10, at: list[int] = [1000]) -> None:  # noqa: B006 - one clock for all
+    """Type into the window as a scanner does, or slower."""
+    at[0] += 1000
+    for letter in text:
+        code = Qt.Key.Key_Return if letter == "\r" else Qt.Key(ord(letter.upper()))
+        event = QKeyEvent(QEvent.Type.KeyPress, code, Qt.KeyboardModifier.NoModifier, letter)
+        event.setTimestamp(at[0])
+        QCoreApplication.sendEvent(view, event)
+        at[0] += gap
+
+
+def basket(controller: Controller) -> list[tuple[str, int]]:
+    return [(line.product.key, line.quantity) for line in controller.sale.lines]
+
+
+def test_a_scan_sells_and_typing_does_not(app: QGuiApplication) -> None:
+    controller = Controller(scanner=KeyboardScanner())
+    view = _mount(controller)
+    try:
+        controller.start("Alex")
+        keys(view, "0001005\r")
+        keys(view, "0001005\r")
+        assert basket(controller) == [("coffee", 2000)]
+        keys(view, "0001001\r", gap=90)
+        assert basket(controller) == [("coffee", 2000)]
+        keys(view, "5901234\r")
+        assert "5901234" in controller.view["message"] and basket(controller) == [("coffee", 2000)]
+        controller.till.put_product(replace(controller.products["bread"], hidden=True))
+        keys(view, "0001001\r")
+        assert "not on sale" in controller.view["message"] and basket(controller) == [("coffee", 2000)]
+        keys(view, "0001003\r")  # none left: asks as a tap does
+        assert controller.view["ask"] == "Cookie"
+        keys(view, "0001005\r")
+        assert controller.view["ask"] == "Cookie" and basket(controller) == [("coffee", 2000)]
+    finally:
+        _unmount(view)
+
+
+def test_a_scan_reaches_no_field_panel_or_locked_screen(app: QGuiApplication) -> None:
+    controller = Controller(scanner=KeyboardScanner())
+    view = _mount(controller)
+
+    def nothing_from_a_scan() -> None:
+        before = basket(controller), controller._entry, controller.view["lock"], controller.view["naming"]
+        keys(view, "0001005\r")
+        assert (basket(controller), controller._entry, controller.view["lock"], controller.view["naming"]) == before
+
+    try:
+        nothing_from_a_scan()  # nobody is signed in
+        controller.start("Alex")
+        controller.tap("bread")
+        controller.typeQuantity(0)
+        nothing_from_a_scan()
+        assert "Not added" in controller.view["message"]
+        controller.cancelEntry()
+        controller.tap("cheese")
+        nothing_from_a_scan()
+        controller.cancelEntry()
+        controller.openDiscount()
+        nothing_from_a_scan()
+        controller.closeDiscount()
+        controller.openCustomAmount()  # asks for the passcode
+        assert controller.view["lock"]
+        nothing_from_a_scan()
+        for digit in demo.ADMIN_PASSCODE:
+            controller.lockKey(digit)
+        controller.lockOk()
+        assert controller.view["custom"]["open"]
+        nothing_from_a_scan()
+        controller.editCustomLabel()
+        nothing_from_a_scan()
+        controller.nameCancel()
+        controller.cancelCustomAmount()
+        controller.openDrawer("cash_drop")
+        nothing_from_a_scan()
+        controller.drawerCancel()
+        controller.toggleParked()
+        nothing_from_a_scan()
+        controller.toggleParked()
+        controller.go("pay")
+        nothing_from_a_scan()
+        controller.quickCash(500)
+        controller.acceptCash()  # part paid, so the basket is frozen
+        controller.go("sell")
+        nothing_from_a_scan()
+    finally:
+        _unmount(view)
+
+
+def test_a_till_without_a_scanner_is_not_told_that_one_is_unplugged(app: QGuiApplication) -> None:
+    assert Controller().view["scannerProblem"] == ""
+    assert Controller(scanner=KeyboardScanner()).view["scannerProblem"] == ""
     scanner = BarcodeScannerSimulator(connected=False)
     controller = Controller(scanner=scanner)
     view = _mount(controller)
     try:
         controller.start("Alex")
-        assert controller.view["screen"] == "sell"
-        assert not controller.view["scanner"]["connected"]
-        assert controller.view["scanner"]["status"] == UNPLUGGED_SCANNER_HINT
-
-        # Tapping product tiles still works when scanner is unplugged.
+        assert controller.view["scannerProblem"] == UNPLUGGED_SCANNER_HINT
         controller.tap("bread")
         assert controller.view["count"] == 1
-
-        # Reconnect scanner and refresh: invented test barcode adds item.
-        scanner.connected = True
-        controller.refresh_devices()
-        assert controller.view["scanner"]["connected"]
-        assert controller.view["scanActive"]
-        scanner.scan("0001005")  # invented test barcode for Coffee
-        assert controller.view["count"] == 2
-
-        # Unknown barcode shows plain-English message without leaking raw input.
-        scanner.scan("9999999")
-        assert "Unknown barcode" in controller.view["message"]
-        assert "9999999" not in controller.view["message"]
-
-        # Focus isolation: while a panel/modal is open, scanActive is False and scans are ignored.
-        controller.openDiscount()
-        assert not controller.view["scanActive"]
-        scanner.scan("0001001")
-        assert controller.view["count"] == 2
-        controller.closeDiscount()
-        assert controller.view["scanActive"]
     finally:
         _unmount(view)
 
 
-def test_trial_wiring_accepts_cash_drawer_simulator(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("napos.__main__.in_terminal", lambda _stream: True)
-    drawer = CashDrawerSimulator(connected=True)
-    till = till_for(["--trial", str(tmp_path)], drawer=drawer)
-    assert till is not None
+def test_a_printer_that_hangs_leaves_the_till_selling(app: QGuiApplication, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("napos.ui.controller.PRINTER_WAIT", 0.2)
+    stuck = threading.Event()
+    printer = ReceiptPrinterSimulator()
+    monkeypatch.setattr(printer, "print_receipt", lambda lines, reprint=False: stuck.wait(10))
+    controller = Controller(printer=printer)
+    view = _mount(controller)
     try:
-        assert till.drawer is drawer
-        assert till.opens_drawer
+        controller.start("Alex")
+        controller.tap("bread")
+        controller.go("pay")
+        controller.quickCash(1000)
+        began = monotonic()
+        controller.acceptCash()
+        assert monotonic() - began < 0.2
+        assert controller.view["screen"] == "saved" and controller.view["saved"]["printing"]
+        controller.newSale()
+        controller.tap("coffee")  # and the clerk still hears of it
+        for _ in range(300):
+            QTest.qWait(10)
+            if controller.view["message"]:
+                break
+        assert "sale 1 did not print" in controller.view["message"] and controller.till.sale_count() == 1
+        assert basket(controller) == [("coffee", 1000)]
+    finally:
+        stuck.set()
+        _unmount(view)
+
+
+def test_the_receipt_adds_up_with_discounts_and_two_payments(app: QGuiApplication) -> None:
+    printer = ReceiptPrinterSimulator()
+    controller = Controller(printer=printer)
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.sale.set_discount(Discount("code 555", points=1000))
+    controller.go("pay")
+    controller.quickCash(300)
+    controller.acceptCash()
+    controller.quickCash(1000)
+    controller.acceptCash()
+    printed(controller)
+    lines = printer.printed[0].lines
+    assert "Discounts, taken off above  $0.65" in lines and "Total  $5.85" in lines
+    assert "Cash  $3.00" in lines and "Cash  $10.00" in lines and lines[-1] == "Change  $7.15"
+
+
+def test_only_the_demo_simulates_devices_and_it_says_so(app: QGuiApplication, tmp_path: Path) -> None:
+    def sell(controller: Controller) -> dict:
+        controller.start("Alex")
+        controller.tap("bread")
+        controller.go("pay")
+        controller.quickCash(1000)
+        controller.acceptCash()
+        printed(controller)
+        return controller.view["saved"]
+
+    shown = sell(controller_for(None))
+    assert "simulated" in shown["simulated"] and shown["canReprint"]
+    till = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.METHODS, lambda _: None, demo.people())
+    try:
+        trial = controller_for(till)
+        shown = sell(trial)
+        assert trial.printer is None and not till.opens_drawer
+        assert not (shown["simulated"] or shown["canReprint"] or shown["printerAlert"] or shown["drawerAlert"])
     finally:
         till.store.db.close()

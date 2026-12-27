@@ -18,13 +18,13 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from . import demo
-from .devices import BarcodeScannerSimulator, CashDrawerSimulator, DrawerDevice, ReceiptPrinterSimulator
+from .devices import CashDrawerSimulator, KeyboardScanner, ReceiptPrinterSimulator
 from .services.till import Till, open_trial
 from .ui.controller import Controller, demo_till
 from .ui.window import make_view
 
 
-def till_for(arguments: list[str], drawer: DrawerDevice | None = None) -> Till | None:
+def till_for(arguments: list[str]) -> Till | None:
     parser = argparse.ArgumentParser(prog="napos", description="Not Another POS")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--demo", action="store_true", help="made-up products, nothing saved")
@@ -32,7 +32,7 @@ def till_for(arguments: list[str], drawer: DrawerDevice | None = None) -> Till |
     chosen = parser.parse_args(arguments)
     if chosen.demo:
         return None
-    return open_trial(chosen.trial, demo.PRODUCTS, demo.TAX, demo.METHODS, show_recovery, demo.people(), drawer=drawer)
+    return open_trial(chosen.trial, demo.PRODUCTS, demo.TAX, demo.METHODS, show_recovery, demo.people())
 
 
 class NeedsTerminal(RuntimeError):
@@ -74,20 +74,28 @@ def show_problem(message: str) -> None:
     del app
 
 
+def controller_for(till: Till | None) -> Controller:
+    """The screens with their devices. Only the demo has simulated ones.
+
+    A trial must never say that it printed or opened something when nothing did, so
+    until there are drivers it has no printer and no drawer. The scanner is real in both.
+    """
+    if till is None:
+        return Controller(
+            demo_till(CashDrawerSimulator()), printer=ReceiptPrinterSimulator(), scanner=KeyboardScanner()
+        )
+    return Controller(till, scanner=KeyboardScanner())
+
+
 def main(argv: list[str] | None = None) -> int:
-    printer = ReceiptPrinterSimulator()
-    drawer = CashDrawerSimulator()
-    scanner = BarcodeScannerSimulator()
     try:
-        till = till_for(sys.argv[1:] if argv is None else argv, drawer=drawer)
+        till = till_for(sys.argv[1:] if argv is None else argv)
     except Exception as error:
         if not in_terminal(sys.stderr):
             show_problem(str(error))
         raise
-    if till is None:
-        till = demo_till(drawer=drawer)
     app = QGuiApplication(sys.argv[:1])
-    controller = Controller(till, printer=printer, drawer=drawer, scanner=scanner)
+    controller = controller_for(till)
     view = make_view(controller)
     view.show()
     code = app.exec()

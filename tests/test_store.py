@@ -8,6 +8,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from threading import Thread
+from typing import Any
 
 import pytest
 from sqlcipher3 import dbapi2 as sqlcipher
@@ -656,9 +657,18 @@ def drawer_till(store: Store, drawer: Callable[[], None] | None = None) -> Till:
     return Till(store, METHODS, drawer=drawer)
 
 
-def test_the_till_checks_the_passcode_for_each_drawer_event(store: Store) -> None:
+def test_the_till_checks_the_passcode_for_each_drawer_event(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
     pulses: list[int] = []
-    till = drawer_till(store, lambda: pulses.append(till.store.drawer_day("").events))
+    recorded: list[int] = []
+    save = store.save_drawer_event
+
+    def saving(*event: Any) -> tuple[CashDrawerEvent, bool]:
+        saved = save(*event)
+        recorded.append(store.drawer_day("").events)
+        return saved
+
+    monkeypatch.setattr(store, "save_drawer_event", saving)
+    till = drawer_till(store, lambda: pulses.append(len(recorded)))
     assert till.drawer_passcode  # until the owner switches it off
     for code in ("", "0000"):
         saved, attempt, _ = till.record_drawer_event("a", "cash_drop", 1000, "Alex", "Safe drop", code, 100.0)

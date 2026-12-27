@@ -32,6 +32,11 @@ def open_cash_drawer(drawer: DrawerDevice) -> None:
         drawer.open()
 
 
+def drawer_simulated(drawer: DrawerDevice | None) -> bool:
+    """Whether opening this drawer only counts it, with no real drawer behind it."""
+    return drawer is not None and not callable(drawer) and drawer.status().simulated
+
+
 def drawer_connected(drawer: DrawerDevice | None) -> bool:
     """Return whether a configured drawer protocol or callable is available."""
     if drawer is None:
@@ -62,8 +67,8 @@ class CashDrawerSimulator:
 
     def status(self) -> DeviceStatus:
         if self._connected:
-            return DeviceStatus(name=self._name, connected=True)
-        return DeviceStatus(name=self._name, connected=False, message="Cash drawer is unplugged.")
+            return DeviceStatus(name=self._name, connected=True, simulated=True)
+        return DeviceStatus(self._name, connected=False, message="Cash drawer is unplugged.", simulated=True)
 
     def open(self) -> None:
         if not self._connected:

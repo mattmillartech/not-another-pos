@@ -17,39 +17,16 @@ Item {
         Row {
             spacing: 8
             Rectangle {
-                width: 408
-                height: 56
-                radius: 8
-                color: (v.scanner && v.scanner.connected) ? "white" : "#fff8eb"
-                border.color: (v.scanner && v.scanner.connected) ? "#8b949e" : "#d9822b"
+                width: 408; height: 56; radius: 8
+                color: v.scannerProblem ? "#fff8eb" : "white"
+                border.color: v.scannerProblem ? "#d9822b" : "#8b949e"
                 Label {
-                    x: 12
-                    y: (v.scanner && v.scanner.connected) ? 16 : 6
-                    width: (v.scanner && v.scanner.connected) ? 240 : 384
-                    font.pixelSize: (v.scanner && v.scanner.connected) ? 18 : 15
-                    color: "#5b6670"
-                    text: "Search or scan"
-                }
-                Label {
-                    visible: !!(v.scanner && v.scanner.connected)
-                    anchors.right: parent.right
-                    anchors.rightMargin: 12
+                    x: 16; width: 376
                     anchors.verticalCenter: parent.verticalCenter
-                    font.pixelSize: 15
-                    font.bold: true
-                    color: "#1f6f3b"
-                    text: "Scanner ready"
-                }
-                Label {
-                    visible: !(v.scanner && v.scanner.connected)
-                    x: 12
-                    y: 28
-                    width: 384
-                    elide: Text.ElideRight
-                    font.pixelSize: 14
-                    font.bold: true
-                    color: "#8a4b08"
-                    text: (v.scanner && v.scanner.status) || "Barcode scanner is unplugged. Tap items to sell."
+                    font.pixelSize: v.scannerProblem ? 15 : 18
+                    font.bold: !!v.scannerProblem
+                    color: v.scannerProblem ? "#8a4b08" : "#5b6670"
+                    text: v.scannerProblem || "Scan a barcode or tap an item"
                 }
             }
             Btn {

@@ -6,6 +6,8 @@ Item {
     Column {
         anchors.horizontalCenter: parent.horizontalCenter
         y: 72
+        // In the demo the devices only pretend, and the screen has to say so.
+        Label { visible: !!v.saved.simulated; anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: 16; color: "#4a545e"; text: v.saved.simulated || "" }
         spacing: 12
         Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: 36; text: "Sale " + (v.saved.receipt || "") + " done" }
         Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: 24; text: "Total " + (v.saved.total || "") }
@@ -72,11 +74,12 @@ Item {
             anchors.horizontalCenter: parent.horizontalCenter
             spacing: 16
             Btn {
+                visible: !!v.saved.canReprint
                 width: 240
                 height: 80
                 size: 22
-                text: "Reprint receipt"
-                enabled: !!v.saved.canReprint
+                text: v.saved.printing ? "Printing" : "Reprint receipt"
+                enabled: !v.saved.printing
                 onTapped: app.reprintReceipt()
             }
             Btn {

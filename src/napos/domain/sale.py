@@ -42,6 +42,27 @@ class Product:
         return self.weighed == weighed and (not weighed or self.unit == unit)
 
 
+def scanned(products: Iterable[Product], text: str) -> Product | None:
+    """The product with this barcode or short code, hidden ones included.
+
+    Scanners send a UPC-A code with or without a leading zero, so a retail barcode
+    also matches one that differs only in those, if just one product does.
+    """
+    found = list(products)
+    for product in found:
+        if text and text == product.barcode:
+            return product
+
+    def padded(code: str) -> str:
+        return code.zfill(14) if code.isascii() and code.isdigit() and 12 <= len(code) <= 14 else ""
+
+    if wanted := padded(text):
+        same = [product for product in found if padded(product.barcode) == wanted]
+        if same:
+            return same[0] if len(same) == 1 else None
+    return next((product for product in found if text and text == product.code), None)
+
+
 def _as_sold(product: Product) -> Product:
     """The product without what a sale line does not depend on."""
     return replace(product, stock=None, hidden=False, barcode="", code="")

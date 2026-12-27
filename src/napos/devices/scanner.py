@@ -1,4 +1,4 @@
-"""Barcode scanner protocol and in-memory simulator."""
+"""Barcode scanner protocol, the USB scanner that types like a keyboard, and an in-memory simulator."""
 
 from __future__ import annotations
 
@@ -22,6 +22,59 @@ class BarcodeScanner(Protocol):
     def subscribe(self, listener: Callable[[str], None]) -> None: ...
 
     def unsubscribe(self, listener: Callable[[str], None]) -> None: ...
+
+
+class KeyboardScanner:
+    """Finds scans among key presses: a USB scanner types the code, then Enter or Tab.
+
+    A scan is told from typing by its speed alone. Every key has to follow the one
+    before it within `GAP`, which nobody types for a whole code. Anything slower is
+    ignored, and so is a code with a control character in it: half a code could be
+    another product's.
+    """
+
+    GAP = 50  # milliseconds
+    SHORTEST = 3
+    LONGEST = 64
+
+    def __init__(self) -> None:
+        self._listeners: list[Callable[[str], None]] = []
+        self._typed = ""
+        self._last = 0
+        self._spoilt = False
+
+    @property
+    def connected(self) -> bool:
+        return True  # the computer sees one more keyboard, so an unplugged one cannot be noticed
+
+    def status(self) -> DeviceStatus:
+        return DeviceStatus(name="Keyboard barcode scanner", connected=True)
+
+    def subscribe(self, listener: Callable[[str], None]) -> None:
+        if listener not in self._listeners:
+            self._listeners.append(listener)
+
+    def unsubscribe(self, listener: Callable[[str], None]) -> None:
+        if listener in self._listeners:
+            self._listeners.remove(listener)
+
+    def key(self, text: str, at: int, repeated: bool = False) -> None:
+        """One key press: what it types, and when in milliseconds. `repeated` is a key held down."""
+        if not text:
+            return  # Shift and the like
+        if not 0 <= at - self._last <= self.GAP:
+            self._typed, self._spoilt = "", False
+        self._last = at
+        if text in ("\r", "\n", "\t", "\r\n"):
+            code, spoilt = self._typed.strip(), self._spoilt
+            self._typed, self._spoilt = "", False
+            if not spoilt and self.SHORTEST <= len(code) <= self.LONGEST:
+                for listener in list(self._listeners):
+                    listener(code)
+        elif repeated or not text.isprintable() or len(self._typed) >= self.LONGEST:
+            self._spoilt = True
+        else:
+            self._typed += text
 
 
 class BarcodeScannerSimulator:
