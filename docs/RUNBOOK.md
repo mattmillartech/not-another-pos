@@ -18,7 +18,9 @@ Start with Python 3.12, one exact PySide6 release, sqlcipher3 and argon2-cffi. C
     QT_QPA_PLATFORM=offscreen uv run --locked pytest
     uv run --locked napos --demo
 
-The demo keeps everything in memory. `napos --trial DIR` saves sales, products and tax in an encrypted database in DIR, with made-up products; device simulators are not built yet. The demo's admin passcode is 1234. A new trial asks you to choose one. Admin screens lock after two minutes without a touch, and five wrong passcodes in a row make the next try wait. On every PR run the first four steps on Ubuntu 24.04 in GitHub Actions and build the package from packaging/. Test pure rules with pytest, services with fakes, migrations and recovery with real temporary encrypted files, controllers and loaded QML with pytest-qt. Verify the packaged driver reports a cipher version, opens the fixture with the right key and rejects schema reads with a wrong key or plain SQLite. Test the packaged text keyboard and real touch separately.
+In Windows PowerShell, run the tests with `$env:QT_QPA_PLATFORM="offscreen"; uv run --locked pytest`.
+
+The demo keeps everything in memory. `napos --trial DIR` saves sales, products and tax in an encrypted database in DIR, with made-up products; device simulators are not built yet. The demo's admin passcode is 1234. A new trial asks you to choose one. Admin screens lock after two minutes without a touch, and five wrong passcodes in a row make the next try wait. On every PR, GitHub Actions runs the first four steps on Ubuntu 24.04 and Windows Server 2025, and runs `uv sync --locked` and `pytest` on Arch Linux and Fedora (package builds from `packaging/` are planned). Test pure rules with pytest, services with fakes, migrations and recovery with real temporary encrypted files, and controllers and loaded QML with pytest. Verify the packaged driver reports a cipher version, opens the fixture with the right key and rejects schema reads with a wrong key or plain SQLite. Test the packaged text keyboard and real touch separately.
 
 ## Ledger and recovery
 
