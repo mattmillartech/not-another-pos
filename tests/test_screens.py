@@ -191,12 +191,99 @@ def test_undo_never_reverts_a_later_change(screen) -> None:
     assert [row["quantity"] for row in controller.view["cart"]] == ["2"]
 
 
+def sale(controller: Controller, *keys: str) -> None:
+    for key in keys:
+        controller.tap(key)
+    controller.go("pay")
+    controller.quickCash(0)
+    controller.acceptCash()
+    controller.newSale()
+
+
 def test_refunding_everything_leaves_nothing_kept(screen) -> None:
     controller, _, _ = screen
     controller.start("Alex")
+    sale(controller, "coffee", "bread")
     admin(controller, "refund")
+    controller.refundOpen(1)
     controller.refundAll(True)
-    assert controller.view["refund"]["keep"] == "$0.00"
+    view = controller.view["refund"]
+    assert view["keep"] == "$0.00" and view["gives"] == [{"label": "Cash", "amount": "$9.25"}]
+
+
+def test_a_refund_is_reviewed_confirmed_once_and_restocked(screen) -> None:
+    controller, _, tap = screen
+    controller.start("Alex")
+    sale(controller, "bread", "bread", "coffee")
+    assert controller.products["bread"].stock == 6000
+    admin(controller, "refund")
+    QTest.qWait(50)
+    assert controller.view["refund"]["sales"][0]["total"] == "$15.75"
+    tap(308, 96)  # the sale in the list
+    tap(564, 148)  # All on the first line
+    tap(130, 148)  # back into stock
+    assert controller.view["refund"]["gives"] == [{"label": "Cash", "amount": "$13.00"}]
+    tap(820, 724)  # Review is off until there is a reason
+    assert controller.view["refund"]["mode"] == "sale"
+    tap(720, 590)  # first reason
+    tap(820, 724)  # Review
+    assert controller.view["refund"]["mode"] == "review"
+    tap(820, 724)  # Confirm
+    assert controller.view["refund"]["mode"] == "done"
+    controller.refundConfirm()  # a second press does nothing
+    assert controller.till.store.db.execute("SELECT count(*), sum(money_paid) FROM refund").fetchone() == (1, 1300)
+    assert controller.products["bread"].stock == 8000
+    controller.refundBack()
+    assert controller.view["refund"]["sales"][0]["refunded"]
+    controller.refundOpen(1)
+    assert controller.view["refund"]["rows"][0]["sold"] == "2 sold, 2 already back"
+
+
+def test_a_quantity_can_be_typed_and_not_more_than_was_sold(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("cheese")
+    for pressed in "0.35":
+        controller.key(pressed)
+    controller.acceptEntry()
+    sale(controller)
+    admin(controller, "refund")
+    for pressed in "1":
+        controller.key(pressed)
+    controller.refundOpenTyped()
+    controller.refundType(0)
+    for pressed in "0.5":
+        controller.key(pressed)
+    controller.refundTyped()
+    assert "Only 0.35" in controller.view["message"] and controller.view["refund"]["typing"]
+    controller.key("back")
+    controller.key("back")
+    controller.key("back")
+    for pressed in "0.1":
+        controller.key(pressed)
+    controller.refundTyped()
+    assert controller.view["refund"]["rows"][0]["back"] == "0.1"
+
+
+def test_a_voucher_sale_offers_one_voucher_fewer(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    for key in ("bread", "bread", "jam"):
+        controller.tap(key)
+    controller.go("pay")
+    controller.payMode("voucher")
+    controller.voucherStep(1)
+    controller.acceptVouchers()
+    controller.quickCash(0)
+    controller.acceptCash()
+    controller.newSale()
+    admin(controller, "refund")
+    controller.refundOpen(1)
+    controller.refundStep(0, 1)
+    controller.refundStep(1, 1)
+    view = controller.view["refund"]
+    assert view["gives"], view
+    assert all("voucher" in c.lower() or c == "The usual way" for c in view["choices"])
 
 
 def test_every_product_can_be_reached_in_admin(screen) -> None:

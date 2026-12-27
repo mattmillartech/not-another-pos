@@ -1,22 +1,18 @@
-"""What the screens act on: the catalogue, tax settings and finished sales.
-
-`Till` keeps everything in memory, for the demo. `SavedTill` keeps it in the
-encrypted database.
-"""
+"""What the screens act on: the catalogue, tax settings, sales and refunds."""
 
 from __future__ import annotations
 
 import logging
+import secrets
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
-from dataclasses import replace
 from pathlib import Path
 
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
 from ..data.database import connect
 from ..data.keys import create_key, read_key, recovery_text
-from ..data.store import Store
+from ..data.store import Handover, PastSale, Quote, Store
 from ..domain.access import Person
 from ..domain.money import ONE
 from ..domain.refunds import Method
@@ -40,59 +36,18 @@ def _writing() -> Iterator[None]:
 
 
 class Till:
-    saves = False
+    """What the screens act on, kept in an encrypted database.
 
-    def __init__(
-        self,
-        products: Iterable[Product],
-        tax: TaxSettings,
-        methods: dict[str, Method],
-        people: Iterable[Person] = (),
-    ) -> None:
-        self.people = {person.name: person for person in people}
-        self.products = {product.key: product for product in products}
-        self.tax = tax
-        self.methods = methods
-        self._receipt = 1000
+    `saves` is False for the demo, whose database lives only in memory.
+    """
 
-    def complete(self, checkout: str, clerk: str, sale: Sale) -> int:
-        """Record a paid sale and return its receipt number."""
-        for line in sale.lines:
-            product = self.products[line.product.key]
-            if product.stock is not None:
-                self.products[product.key] = replace(product, stock=product.stock - line.quantity)
-        self._receipt += 1
-        return self._receipt
-
-    def put_product(self, product: Product) -> None:
-        self.products[product.key] = product
-
-    def receive(self, key: str, units: int) -> None:
-        product = self.products[key]
-        if product.stock is not None:
-            self.products[key] = replace(product, stock=product.stock + units * ONE)
-
-    def set_tax(self, settings: TaxSettings) -> None:
-        self.tax = settings
-
-    def admins(self) -> list[Person]:
-        return [person for person in self.people.values() if person.admin]
-
-    def clerks(self) -> list[str]:
-        return [person.name for person in self.people.values() if not person.admin]
-
-    def keep(self, people: Iterable[Person]) -> None:
-        """Save changes to these people."""
-        for person in people:
-            self.people[person.name] = person
-
-
-class SavedTill(Till):
-    saves = True
-
-    def __init__(self, store: Store, methods: dict[str, Method]) -> None:
-        super().__init__(store.products(), store.tax_settings(), methods, store.people())
+    def __init__(self, store: Store, methods: dict[str, Method], saves: bool = True) -> None:
         self.store = store
+        self.methods = methods
+        self.saves = saves
+        self.tax = store.tax_settings()
+        self.people = {person.name: person for person in store.people()}
+        self.products = {product.key: product for product in store.products()}
 
     def _reload(self) -> None:
         """Read the products again after a write.
@@ -106,6 +61,7 @@ class SavedTill(Till):
             logging.getLogger(__name__).exception("saved, but the products could not be read again")
 
     def complete(self, checkout: str, clerk: str, sale: Sale) -> int:
+        """Record a paid sale and return its receipt number."""
         with _writing():
             number = self.store.save_sale(checkout, clerk, sale)
         self._reload()
@@ -127,11 +83,66 @@ class SavedTill(Till):
             self.store.put_tax_settings(settings)
         self.tax = settings
 
+    # ----- people -----
+
+    def admins(self) -> list[Person]:
+        return [person for person in self.people.values() if person.admin]
+
+    def clerks(self) -> list[str]:
+        return [person.name for person in self.people.values() if not person.admin]
+
     def keep(self, people: Iterable[Person]) -> None:
+        """Save changes to these people."""
         changed = list(people)
         with _writing():
             self.store.put_people(changed)
-        super().keep(changed)
+        for person in changed:
+            self.people[person.name] = person
+
+    # ----- past sales and refunds -----
+
+    def sale_count(self) -> int:
+        return self.store.sale_count()
+
+    def recent_sales(self, limit: int, offset: int) -> list[tuple[int, str, str, int, int]]:
+        return self.store.recent_sales(limit, offset)
+
+    def past_sale(self, number: int) -> PastSale:
+        return self.store.past_sale(number)
+
+    def quotes(self, number: int, quantities: list[int], cash_step: int, cash_instead: bool) -> list[Quote]:
+        return self.store.quotes(number, quantities, cash_step, cash_instead)
+
+    def line_amounts(self, number: int, quantities: list[int]) -> tuple[int, ...]:
+        return tuple(self.store.plan(number, quantities).line_amounts)
+
+    def refund(
+        self,
+        request: str,
+        number: int,
+        clerk: str,
+        reason: str,
+        confirmed: Quote,
+        restock: frozenset[int],
+        cash_step: int,
+        cash_instead: bool,
+    ) -> Handover:
+        with _writing():
+            handover = self.store.save_refund(
+                request, number, clerk, reason, confirmed, restock, cash_step, cash_instead
+            )
+        self._reload()
+        return handover
+
+
+def open_demo(
+    products: Iterable[Product], tax: TaxSettings, methods: dict[str, Method], people: Iterable[Person]
+) -> Till:
+    """A till whose database is in memory and is gone when it closes."""
+    store = Store(connect(Path(":memory:"), secrets.token_bytes(32)))
+    store.initialise(products, tax)
+    store.put_people(people)
+    return Till(store, methods, saves=False)
 
 
 def open_trial(
@@ -141,7 +152,7 @@ def open_trial(
     methods: dict[str, Method],
     show_recovery: Callable[[str], None],
     people: Iterable[Person] = (),
-) -> SavedTill:
+) -> Till:
     """Open the trial database in `folder`, filling a new one with sample products.
 
     `show_recovery` is given the recovery key before anything is filled, and
@@ -165,4 +176,4 @@ def open_trial(
         store.initialise(products, tax)
     if not store.people():  # also a database from before there were passcodes
         store.put_people(people)
-    return SavedTill(store, methods)
+    return Till(store, methods)

@@ -10,11 +10,11 @@ from napos import demo
 from napos.data import database
 from napos.data.keys import create_key
 from napos.data.store import Store
-from napos.services.till import SavedTill, open_trial
+from napos.services.till import Till, open_trial
 from napos.ui.controller import Controller
 
 
-def open_in(folder: Path) -> tuple[SavedTill, list[str]]:
+def open_in(folder: Path) -> tuple[Till, list[str]]:
     shown: list[str] = []
     till = open_trial(folder, demo.PRODUCTS, demo.TAX, demo.METHODS, shown.append, demo.people())
     return till, shown
@@ -87,7 +87,7 @@ def test_screens_with_made_up_figures_are_closed_in_a_trial(tmp_path: Path) -> N
     till, _ = open_in(tmp_path)
     controller = Controller(till)
     controller.start("Alex")
-    for screen in ("refund", "close"):
+    for screen in ("close",):
         controller.go(screen)
         assert controller.view["screen"] == "sell"
 

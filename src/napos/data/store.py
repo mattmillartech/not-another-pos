@@ -234,6 +234,18 @@ class Store:
                 )  # fmt: skip
         return int(number)
 
+    def sale_count(self) -> int:
+        return int(self.db.execute("SELECT count(*) FROM sale").fetchone()[0])
+
+    def recent_sales(self, limit: int, offset: int = 0) -> list[tuple[int, str, str, int, int]]:
+        """Newest first: receipt number, time, clerk, total and how many refunds it has."""
+        rows = self.db.execute(
+            "SELECT s.id, s.at, s.clerk, s.total, (SELECT count(*) FROM refund r WHERE r.sale_id = s.id)"
+            " FROM sale s ORDER BY s.id DESC LIMIT ? OFFSET ?",
+            (limit, offset),
+        ).fetchall()
+        return [(int(n), at, clerk, int(total), int(refunds)) for n, at, clerk, total, refunds in rows]
+
     def past_sale(self, number: int) -> PastSale:
         sale = self.db.execute("SELECT rounding FROM sale WHERE id = ?", (number,)).fetchone()
         if not sale:

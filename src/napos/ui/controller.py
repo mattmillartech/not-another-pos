@@ -11,11 +11,12 @@ from PySide6.QtCore import Property, QCoreApplication, QObject, QTimer, Signal, 
 
 from .. import demo
 from ..domain.access import usable
-from ..domain.money import ONE, line_total, money, parse_decimal, quantity_text, round_cash
+from ..domain.money import ONE, line_total, money, parse_decimal, quantity_text
 from ..domain.sale import Product, Sale
 from ..domain.tax import NO_TAX, TaxRate, TaxSettings
 from ..services.access import check, hash_passcode
-from ..services.till import SaveFailed, Till
+from ..services.till import SaveFailed, Till, open_demo
+from .refunding import RefundDesk
 
 PAGE = 16  # product tiles on one page
 ROWS = 4  # cart rows on one page
@@ -46,7 +47,7 @@ def demo_till() -> Till:
     for person in people:
         if person.admin:
             person.passcode = hash_passcode(demo.ADMIN_PASSCODE)
-    return Till(demo.PRODUCTS, demo.TAX, demo.METHODS, people)
+    return open_demo(demo.PRODUCTS, demo.TAX, demo.METHODS, people)
 
 
 class Controller(QObject):
@@ -84,7 +85,7 @@ class Controller(QObject):
         self._message = ""
         self._admin = "jam" if "jam" in self.products else next(iter(self.products))
         self._admin_page = 0
-        self._refund = [0, 0, 0]
+        self._desk = self._new_desk()
         self._cash_moves = 0
         self._counted: int | None = None
         self._count_at = 0
@@ -100,6 +101,10 @@ class Controller(QObject):
 
     def _new_sale(self) -> Sale:
         return Sale(cash_step=demo.CASH_STEP, tax=self.till.tax, methods=self.till.methods)
+
+    def _new_desk(self) -> RefundDesk:
+        names = {"Voucher": (demo.VOUCHER_NAME, demo.VOUCHER_VALUE)}
+        return RefundDesk(self.till, demo.CASH_STEP, names)
 
     def _save(self, write: Callable[[], None]) -> bool:
         """Write a change, telling the clerk if it could not be saved."""
@@ -291,7 +296,7 @@ class Controller(QObject):
             "pay": self._pay_view(),
             "saved": self._saved,
             "admin": self._admin_view(),
-            "refund": self._refund_view(),
+            "refund": self._desk.view() if self._screen == "refund" else {},
             "close": self._close_view(),
         }
 
@@ -432,17 +437,6 @@ class Controller(QObject):
             ],
         }
 
-    def _refund_view(self) -> dict:
-        sold = [("Sandwich", 825, 2), ("Coffee", 275, 3), ("Candle", 1399, 1)]
-        rows = [
-            {"name": name, "sold": count, "back": back, "amount": money(price * back)}
-            for (name, price, count), back in zip(sold, self._refund)
-        ]
-        returned = sum(price * back for (_, price, _), back in zip(sold, self._refund))
-        give = round_cash(returned, demo.CASH_STEP)
-        total = sum(price * count for _, price, count in sold)
-        return {"rows": rows, "give": money(give), "keep": money(total - returned), "any": give > 0}
-
     def _close_view(self) -> dict:
         float_cents, sales, payouts = 15000, 42635 + self._cash_moves, 6000
         expected = float_cents + sales - payouts
@@ -478,8 +472,8 @@ class Controller(QObject):
     def go(self, screen: str) -> None:
         if screen == "pay" and not self.sale.lines:
             return
-        if self.till.saves and screen in ("refund", "close"):
-            return  # these screens still show made-up figures
+        if self.till.saves and screen == "close":
+            return  # this screen still shows made-up figures
         if self._unsaved is not None and screen != "pay":
             self._emit("Save this sale first.")
             return
@@ -503,6 +497,8 @@ class Controller(QObject):
                 self._lock = Lock("set", admins[0].name, then=screen)
             self._emit()
             return
+        if screen == "refund" and self._screen != "refund":
+            self._desk = self._new_desk()
         self._screen = screen
         self._emit()
 
@@ -572,7 +568,7 @@ class Controller(QObject):
             self._entry = self._entry[:-1]
         else:
             candidate = self._entry + pressed
-            places = 3 if self._weigh or self._line is not None else 2
+            places = 3 if self._weigh or self._line is not None or self._screen == "refund" else 2
             try:
                 parse_decimal(candidate if candidate != "." else "0.", places)
             except ValueError:
@@ -854,16 +850,90 @@ class Controller(QObject):
         if self._elevated and self._save(lambda: self.till.receive(self._admin, units)):
             self._emit()
 
+    # ----- past sales and refunds -----
+
+    def _desk_does(self, act: Callable[[], str | None]) -> None:
+        """Run one action on the Sales screen, which needs the admin passcode."""
+        if self._elevated and self._screen == "refund":
+            self._emit(act() or "")
+
+    @Slot(int)
+    def refundTurn(self, by: int) -> None:
+        self._desk_does(lambda: self._desk.turn(by))
+
+    @Slot(int)
+    def refundOpen(self, number: int) -> None:
+        self._entry = ""
+        self._desk_does(lambda: self._desk.open(number))
+
+    @Slot()
+    def refundOpenTyped(self) -> None:
+        if self._entry.isdigit():
+            self.refundOpen(int(self._entry))
+
+    @Slot()
+    def refundBack(self) -> None:
+        self._entry = ""
+        self._desk_does(self._desk.leave_sale)
+
     @Slot(int, int)
     def refundStep(self, row: int, by: int) -> None:
-        sold = [2, 3, 1]
-        self._refund[row] = max(0, min(self._refund[row] + by, sold[row]))
-        self._emit()
+        self._desk_does(lambda: self._desk.step(row, by))
+
+    @Slot(int)
+    def refundLineAll(self, row: int) -> None:
+        self._desk_does(lambda: self._desk.all(row))
 
     @Slot(bool)
     def refundAll(self, everything: bool) -> None:
-        self._refund = [2, 3, 1] if everything else [0, 0, 0]
-        self._emit()
+        self._desk_does(lambda: self._desk.everything(everything))
+
+    @Slot(int)
+    def refundType(self, row: int) -> None:
+        self._entry = ""
+        self._desk_does(lambda: self._desk.type_for(row))
+
+    @Slot()
+    def refundTyped(self) -> None:
+        def act() -> str:
+            problem = self._desk.typed(self._entry)
+            if not problem:
+                self._entry = ""
+            return problem
+
+        self._desk_does(act)
+
+    @Slot()
+    def refundTypeCancel(self) -> None:
+        self._entry = ""
+        self._desk_does(lambda: self._desk.type_for(-1))
+
+    @Slot(int)
+    def refundRestock(self, row: int) -> None:
+        self._desk_does(lambda: self._desk.toggle_restock(row))
+
+    @Slot()
+    def refundCashInstead(self) -> None:
+        self._desk_does(self._desk.toggle_cash)
+
+    @Slot(int)
+    def refundChoose(self, index: int) -> None:
+        self._desk_does(lambda: self._desk.choose(index))
+
+    @Slot(str)
+    def refundReason(self, reason: str) -> None:
+        def act() -> None:
+            self._desk.reason = reason
+
+        self._desk_does(act)
+
+    @Slot()
+    def refundReview(self) -> None:
+        self._desk_does(self._desk.review)
+
+    @Slot()
+    def refundConfirm(self) -> None:
+        self._desk_does(lambda: self._desk.confirm(self._clerk or demo.ADMIN))
 
     @Slot()
     def saveCount(self) -> None:

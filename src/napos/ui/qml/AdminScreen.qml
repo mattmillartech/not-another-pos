@@ -15,7 +15,7 @@ Item {
                 width: 195
                 text: modelData === "Reports" ? "Close day" : modelData
                 selected: modelData === "Products"
-                enabled: modelData !== "Payouts" && !(v.saves && (modelData === "Sales" || modelData === "Reports"))
+                enabled: modelData !== "Payouts" && !(v.saves && modelData === "Reports")
                 onTapped: {
                     if (modelData === "Reports") app.go("close")
                     if (modelData === "Sales") app.go("refund")

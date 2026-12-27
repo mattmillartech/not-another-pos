@@ -1,0 +1,275 @@
+"""The Sales screen: find a sale, choose what came back, and give the money back."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+from uuid import uuid4
+
+from ..data.store import Handover, PastSale, Quote
+from ..domain.money import ONE, money, parse_decimal, quantity_text
+from ..domain.refunds import CARDS, INVOICE
+from ..services.till import SaveFailed, Till
+
+SALES = 8  # past sales on one page
+LINES = 4  # sale lines on one page
+REASONS = ("Changed their mind", "Damaged or spoiled", "Rang up wrong", "Something else")
+
+
+class RefundDesk:
+    """One visit to the Sales screen. Nothing is written until `confirm`."""
+
+    def __init__(self, till: Till, cash_step: int, names: dict[str, tuple[str, int]]) -> None:
+        self.till = till
+        self.cash_step = cash_step
+        self.names = names  # method key -> (name shown, value of one voucher)
+        self.page = 0
+        self.number: int | None = None
+        self.past: PastSale | None = None
+        self.done: Handover | None = None
+        self._made: Quote | None = None  # the quote the saved refund was made from
+        self._reset()
+
+    def _reset(self) -> None:
+        self.back: list[int] = []
+        self.restock: set[int] = set()
+        self.choice = 0
+        self.cash_instead = False
+        self.reason = ""
+        self.reviewing = False
+        self.typing: int | None = None
+        self.line_page = 0
+        self.request = uuid4().hex  # one per refund, so a retry cannot pay twice
+
+    # ----- what the clerk does -----
+
+    def turn(self, by: int) -> None:
+        if self.number is None:
+            last = max((self.till.sale_count() - 1) // SALES, 0)
+            self.page = max(0, min(self.page + by, last))
+        elif self.past:
+            last = (len(self.past.lines) - 1) // LINES
+            self.line_page = max(0, min(self.line_page + by, last))
+
+    def open(self, number: int) -> str:
+        try:
+            past = self.till.past_sale(number)
+        except KeyError:
+            return f"There is no sale {number}."
+        self._reset()
+        self.number, self.past, self.done = number, past, None
+        self.back = [0] * len(past.lines)
+        return ""
+
+    def leave_sale(self) -> None:
+        """Back one step: from the review to the sale, or from the sale to the list."""
+        if self.reviewing and self.done is None:
+            self.reviewing = False
+            return
+        self.number, self.past, self.done = None, None, None
+        self._reset()
+
+    def _left(self, row: int) -> int:
+        assert self.past
+        line = self.past.lines[row]
+        return line.quantity - line.returned
+
+    def _editable(self, row: int) -> bool:
+        return self.past is not None and not self.reviewing and self.done is None and 0 <= row < len(self.back)
+
+    def set(self, row: int, quantity: int) -> None:
+        if self._editable(row):
+            self.back[row] = max(0, min(quantity, self._left(row)))
+            self.choice = 0
+            if not self.back[row]:
+                self.restock.discard(row)
+
+    def step(self, row: int, by: int) -> None:
+        if self._editable(row):
+            self.set(row, self.back[row] + by * ONE)
+
+    def all(self, row: int) -> None:
+        if self._editable(row):
+            self.set(row, self._left(row))
+
+    def everything(self, yes: bool) -> None:
+        for row in range(len(self.back)):
+            self.set(row, self._left(row) if yes else 0)
+
+    def type_for(self, row: int) -> None:
+        self.typing = row if self._editable(row) else None
+
+    def typed(self, entry: str) -> str:
+        """Take the keypad's quantity for the line being typed."""
+        row = self.typing
+        if row is None:
+            return ""
+        try:
+            quantity = parse_decimal(entry, 3)
+        except ValueError:
+            return "Type a quantity."
+        if quantity > self._left(row):
+            return f"Only {quantity_text(self._left(row))} can come back."
+        self.typing = None
+        self.set(row, quantity)
+        return ""
+
+    def toggle_restock(self, row: int) -> None:
+        if self._editable(row) and self.back[row]:
+            self.restock ^= {row}
+
+    def toggle_cash(self) -> None:
+        self.cash_instead = not self.cash_instead
+
+    def choose(self, index: int) -> None:
+        self.choice = index
+
+    def review(self) -> None:
+        if self.reason and self._quote()[0]:
+            self.reviewing = True
+
+    def confirm(self, clerk: str) -> str:
+        quote, problem = self._quote()
+        if not self.reviewing or quote is None or self.number is None or self.done is not None:
+            return problem
+        try:
+            self.done = self.till.refund(
+                self.request,
+                self.number,
+                clerk,
+                self.reason,
+                quote,
+                frozenset(self.restock),
+                self.cash_step,
+                self.cash_instead,
+            )
+            self._made = quote
+        except SaveFailed as error:
+            return f"Not saved: {error}"
+        return ""
+
+    # ----- what the screen reads -----
+
+    def _quotes(self) -> tuple[list[Quote], str]:
+        if self.number is None or not any(self.back):
+            return [], ""
+        try:
+            return self.till.quotes(self.number, self.back, self.cash_step, self.cash_instead), ""
+        except ValueError as error:  # includes RefundBlocked: the rules allow no way to do it
+            return [], str(error)
+
+    def _quote(self) -> tuple[Quote | None, str]:
+        quotes, problem = self._quotes()
+        if not quotes:
+            return None, problem
+        return quotes[min(self.choice, len(quotes) - 1)], ""
+
+    def _name(self, method: str) -> str:
+        return self.names.get(method, (method, 0))[0]
+
+    def _gives(self, handover: Handover, quote: Quote | None) -> list[dict[str, str]]:
+        gives = []
+        if handover.cash:
+            gives.append({"label": "Cash", "amount": money(handover.cash)})
+        for back in handover.other:
+            if back.method == INVOICE:
+                label = "Take off the invoice"
+            elif back.method in CARDS:
+                label = f"Back on {back.method} (it paid {money(back.originally)})"
+            else:
+                label = f"Back on {self._name(back.method)}"
+            gives.append({"label": label, "amount": money(back.amount)})
+        if handover.vouchers:
+            key = next((p.key for p in quote.choice.methods if p.vouchers), "") if quote else ""
+            name, value = self.names.get(key, ("voucher", 0))
+            amount = money(handover.vouchers * value) if value else ""
+            gives.append({"label": f"{handover.vouchers} \u00d7 {name}", "amount": amount})
+        return gives
+
+    def _choices(self, quotes: list[Quote]) -> list[str]:
+        if len(quotes) < 2:
+            return []
+
+        def paid_back(quote: Quote) -> int:
+            return quote.handover.cash + sum(back.amount for back in quote.handover.other)
+
+        extra = paid_back(quotes[1]) - paid_back(quotes[0])
+        return ["The usual way", f"One voucher fewer, {money(extra)} more money"]
+
+    def _rows(self, amounts: tuple[int, ...]) -> list[dict[str, Any]]:
+        assert self.past
+        rows = []
+        first = self.line_page * LINES
+        for row in range(first, min(first + LINES, len(self.past.lines))):
+            line = self.past.lines[row]
+            product = self.till.products.get(self.past.keys[row])
+            already = f", {quantity_text(line.returned)} already back" if line.returned else ""
+            rows.append(
+                {
+                    "row": row,
+                    "name": self.past.names[row],
+                    "sold": f"{quantity_text(line.quantity)} sold{already}",
+                    "back": quantity_text(self.back[row]),
+                    "amount": money(amounts[row]) if amounts else money(0),
+                    "left": line.quantity > line.returned,
+                    "counted": product is not None and product.stock is not None and self.back[row] > 0,
+                    "restock": row in self.restock,
+                }
+            )
+        return rows
+
+    def view(self) -> dict[str, Any]:
+        if self.past is None or self.number is None:
+            sales = [
+                {
+                    "number": number,
+                    "when": datetime.fromisoformat(at).astimezone().strftime("%b %d, %H:%M"),
+                    "clerk": clerk,
+                    "total": money(total),
+                    "refunded": bool(refunds),
+                }
+                for number, at, clerk, total, refunds in self.till.recent_sales(SALES, self.page * SALES)
+            ]
+            pages = max((self.till.sale_count() - 1) // SALES + 1, 1)
+            return {"mode": "list", "title": "Sales", "sales": sales, "page": self.page, "pages": pages}
+        title = f"Refund  \u00b7  sale {self.number}"
+        if self.done is not None:
+            return {
+                "mode": "done",
+                "title": title,
+                "gives": self._gives(self.done, self._made),
+                "forfeited": money(self.done.forfeited) if self.done.forfeited else "",
+            }
+        quotes, problem = self._quotes()
+        quote = quotes[min(self.choice, len(quotes) - 1)] if quotes else None
+        amounts = self.till.line_amounts(self.number, self.back) if quote else ()
+        total = sum(line.net - line.returned_amount for line in self.past.lines)
+        paid = ", ".join(f"{self._name(t.method.key)} {money(t.applied)}" for t in self.past.tenders)
+        typing = {}
+        if self.typing is not None:
+            typing = {"name": self.past.names[self.typing], "left": quantity_text(self._left(self.typing))}
+        return {
+            "mode": "review" if self.reviewing else "sale",
+            "title": title,
+            "paid": "Paid with " + paid if paid else "Nothing was paid",
+            "rows": self._rows(amounts),
+            "returned": [
+                {"name": self.past.names[row], "quantity": quantity_text(q), "restock": row in self.restock}
+                for row, q in enumerate(self.back)
+                if q
+            ],
+            "page": self.line_page,
+            "pages": (len(self.past.lines) - 1) // LINES + 1,
+            "gives": self._gives(quote.handover, quote) if quote else [],
+            "forfeited": money(quote.handover.forfeited) if quote and quote.handover.forfeited else "",
+            "choices": self._choices(quotes),
+            "choice": min(self.choice, max(len(quotes) - 1, 0)),
+            "cardPaid": any(t.method.key in CARDS for t in self.past.tenders),
+            "cashInstead": self.cash_instead,
+            "keep": money(total - sum(amounts)),
+            "reasons": list(REASONS),
+            "reason": self.reason,
+            "ready": quote is not None and bool(self.reason),
+            "problem": problem,
+            "typing": typing,
+        }
