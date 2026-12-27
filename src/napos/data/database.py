@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import secrets
+import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -142,11 +143,112 @@ MIGRATIONS = (
     DROP INDEX IF EXISTS stock_by_product;
     CREATE INDEX stock_by_product ON stock_movement(product_key, quantity);
     """,
-    # 6: per-line discounts and price overrides
+    # 6: payments taken and then reversed before their sale was finished; rows are only ever added
+    """
+    CREATE TABLE payment_reversal (
+        id INTEGER PRIMARY KEY,
+        request TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        checkout TEXT NOT NULL,
+        at TEXT NOT NULL,
+        clerk TEXT NOT NULL,
+        method TEXT NOT NULL,
+        amount INTEGER NOT NULL,
+        received INTEGER NOT NULL,
+        authorised_by TEXT NOT NULL CHECK (authorised_by <> ''),
+        UNIQUE (request, position)
+    );
+    CREATE INDEX reversal_by_checkout ON payment_reversal(checkout);
+    CREATE TRIGGER payment_reversal_no_update BEFORE UPDATE ON payment_reversal
+    BEGIN SELECT RAISE(ABORT, 'payment reversals are never changed'); END;
+    CREATE TRIGGER payment_reversal_no_delete BEFORE DELETE ON payment_reversal
+    BEGIN SELECT RAISE(ABORT, 'payment reversals are never deleted'); END;
+    CREATE TRIGGER payment_reversal_no_replace BEFORE INSERT ON payment_reversal
+    WHEN EXISTS (
+        SELECT 1 FROM payment_reversal
+        WHERE id = NEW.id OR (request = NEW.request AND position = NEW.position)
+    )
+    BEGIN SELECT RAISE(ABORT, 'payment reversals are never replaced'); END;
+    """,
+    # 7: per-line discounts and price overrides
     """
     ALTER TABLE sale_line ADD COLUMN discount_kind TEXT NOT NULL DEFAULT '';
     ALTER TABLE sale_line ADD COLUMN discount_value INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE sale_line ADD COLUMN discount_cents INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE sale_line ADD COLUMN discount_label TEXT NOT NULL DEFAULT '';
+    """,
+    # 8: product preset tare and immutable gross/tare/net weights on sale lines
+    """
+    ALTER TABLE product ADD COLUMN tare INTEGER NOT NULL DEFAULT 0 CHECK (tare >= 0);
+    ALTER TABLE sale_line ADD COLUMN gross_weight INTEGER NOT NULL DEFAULT 0 CHECK (gross_weight >= 0);
+    ALTER TABLE sale_line ADD COLUMN tare_weight INTEGER NOT NULL DEFAULT 0 CHECK (tare_weight >= 0);
+    ALTER TABLE sale_line ADD COLUMN tare_source TEXT NOT NULL DEFAULT '';
+    UPDATE sale_line SET gross_weight = quantity WHERE unit <> '' AND product_key <> '';
+    """,
+    # 9: opens of the cash drawer without a sale, cash taken out and float put in; rows are only ever added
+    """
+    CREATE TABLE cash_drawer_event (
+        id INTEGER PRIMARY KEY,
+        request TEXT NOT NULL UNIQUE,
+        at TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('no_sale', 'cash_drop', 'float_top_up')),
+        amount INTEGER NOT NULL CHECK (typeof(amount) = 'integer'),
+        clerk TEXT NOT NULL CHECK (clerk <> ''),
+        reason TEXT NOT NULL CHECK (length(trim(reason)) > 0),
+        authorised_by TEXT NOT NULL,
+        CHECK (
+            (kind = 'no_sale' AND amount = 0)
+            OR (kind = 'cash_drop' AND amount < 0)
+            OR (kind = 'float_top_up' AND amount > 0)
+        )
+    );
+    CREATE TRIGGER cash_drawer_event_no_update BEFORE UPDATE ON cash_drawer_event
+    BEGIN SELECT RAISE(ABORT, 'drawer events are never changed'); END;
+    CREATE TRIGGER cash_drawer_event_no_delete BEFORE DELETE ON cash_drawer_event
+    BEGIN SELECT RAISE(ABORT, 'drawer events are never deleted'); END;
+    CREATE TRIGGER cash_drawer_event_no_replace BEFORE INSERT ON cash_drawer_event
+    WHEN EXISTS (SELECT 1 FROM cash_drawer_event WHERE id = NEW.id OR request = NEW.request)
+    BEGIN SELECT RAISE(ABORT, 'drawer events are never replaced'); END;
+    CREATE INDEX drawer_event_by_time ON cash_drawer_event(at);
+    CREATE INDEX sale_by_time ON sale(at);
+    CREATE INDEX refund_by_time ON refund(at);
+    """,
+    # 10: baskets set aside unpaid. A resumed one keeps its row until its sale is saved or cleared.
+    """
+    CREATE TABLE parked_cart (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        checkout TEXT NOT NULL UNIQUE,
+        at TEXT NOT NULL,
+        clerk TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        resumed INTEGER NOT NULL DEFAULT 0,
+        discount_label TEXT NOT NULL DEFAULT '',
+        discount_points INTEGER NOT NULL DEFAULT 0,
+        discount_amount INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE parked_line (
+        parked_id INTEGER NOT NULL REFERENCES parked_cart(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        product_key TEXT NOT NULL,
+        name TEXT NOT NULL,
+        price INTEGER NOT NULL CHECK (price >= 0),
+        category TEXT NOT NULL,
+        weighed INTEGER NOT NULL,
+        unit TEXT NOT NULL,
+        voucher_ok INTEGER NOT NULL,
+        tax TEXT NOT NULL,
+        custom INTEGER NOT NULL,
+        quantity INTEGER NOT NULL CHECK (quantity > 0),
+        typed_weight INTEGER NOT NULL,
+        tax_points INTEGER NOT NULL,
+        tax_included INTEGER NOT NULL,
+        discount_kind TEXT NOT NULL,
+        discount_value INTEGER NOT NULL,
+        discount_label TEXT NOT NULL,
+        tare_weight INTEGER NOT NULL,
+        tare_source TEXT NOT NULL,
+        PRIMARY KEY (parked_id, position)
+    );
     """,
 )
 
@@ -189,10 +291,22 @@ def _migrate(connection: Connection, path: Path, key: bytes) -> None:
         backup(connection, path.with_name(f"{path.name}.before-{len(MIGRATIONS)}-from-{version}"), key, replace=True)
     for number in range(version, len(MIGRATIONS)):
         with transaction(connection):
-            for statement in MIGRATIONS[number].split(";"):
-                if statement.strip():
-                    connection.execute(statement)
+            for statement in _statements(MIGRATIONS[number]):
+                connection.execute(statement)
             connection.execute(f"PRAGMA user_version = {number + 1}")
+
+
+def _statements(script: str) -> Iterator[str]:
+    """Split a migration into statements, keeping a trigger's body in one piece."""
+    statement = ""
+    for part in script.split(";"):
+        statement += part + ";"
+        if sqlite3.complete_statement(statement):
+            if statement.strip(" \n;"):
+                yield statement
+            statement = ""
+    if statement.strip(" \n;"):
+        raise ValueError("a migration ends in the middle of a statement")
 
 
 @contextmanager
