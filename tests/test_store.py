@@ -138,6 +138,15 @@ def test_returning_everything_gives_everything_back(store: Store) -> None:
     assert (back.cash, back.vouchers, back.other) == (1400, 1, ())  # 18.99 less one 5.00 voucher, rounded
 
 
+def test_backup_from_missing_path_does_not_create_a_database(tmp_path: Path, key: bytes) -> None:
+    source = tmp_path / "till.db"
+    destination = tmp_path / "backup.db"
+    with pytest.raises(sqlcipher.OperationalError, match="unable to open database file"):
+        backup(source, destination, key)
+    assert not source.exists()
+    assert not destination.exists()
+
+
 def test_backup_reads_back_with_its_schema_version(tmp_path: Path, store: Store, key: bytes) -> None:
     store.save_sale("c1", "Alex", paid_sale())
     backup_path = tmp_path / "copy.db"

@@ -3,9 +3,10 @@
 export PYBUILD_NAME=not-another-pos
 
 %:
-	dh $@ --buildsystem=pybuild
+	dh $@ --with python3 --buildsystem=pybuild
 
 override_dh_auto_install:
 	dh_auto_install
+	sh packaging/linux/install-runtime.sh /usr/bin/python3 debian/not-another-pos packaging/wheelhouse
 	install -Dm644 packaging/debian/napos-kiosk.service \
 		debian/not-another-pos/usr/lib/systemd/user/napos-kiosk.service
