@@ -76,25 +76,24 @@ class TillView(QQuickView):
             editing = key in (Qt.Key.Key_Escape, Qt.Key.Key_Backspace) or is_clear
             if is_enter or text in ("\t", "\n", "\r"):
                 # A scanner types wherever the keyboard does. Its code is taken back out of the field
-                # before the scan is delivered, and its Enter confirms nothing. Nor does the second of
+                # before the scan is delivered, and its Enter confirms nothing: a field
+                # that wants scans is given the code instead. Nor does the second of
                 # the two ends that some send.
                 if self._scan_ended is not None and 0 <= at - self._scan_ended <= kb_scanner.GAP:
                     self._scan_ended = at
                     event.accept()
                     return
                 burst = kb_scanner.ends_burst(at)
+                if burst:
+                    controller.field_restore(self._before_burst)
                 if burst and controller.field_takes_scan:
-                    # The code stays in the field, and its Enter goes on to submit it.
-                    kb_scanner.reset()
-                    self._scan_ended = at
+                    controller.scan_field(kb_scanner.take())
                 else:
-                    if burst:
-                        controller.field_restore(self._before_burst)
                     kb_scanner.key(text or "\r", at, repeated)
-                    if burst:
-                        self._scan_ended = at
-                        event.accept()
-                        return
+                if burst:
+                    self._scan_ended = at
+                    event.accept()
+                    return
             elif editing and mode not in ("scan", "none"):
                 kb_scanner.reset()
             elif text:

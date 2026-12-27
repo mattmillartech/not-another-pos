@@ -3748,6 +3748,25 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             return self._naming.purpose in ("search", "admin_search")
         return self._drawer_action is None and self._typing_code()
 
+    def scan_field(self, code: str | None) -> None:
+        """A scan for the open field (see `field_takes_scan`), in place of what was typed.
+
+        `code` is None when the scan could not be read in full.
+        """
+        naming = self._naming
+        if naming is not None:
+            if code is None:
+                naming.message = "Not read. Scan again."
+                self._emit()
+            else:
+                naming.text = code[:NAME_LENGTH]
+                self.nameOk()
+        elif code and code.isascii() and code.isdigit() and len(code) <= 8:
+            self._entry = code
+            self._emit()
+        else:
+            self._emit("Scan not used: a discount code is up to 8 digits.")
+
     def _typing_code(self) -> bool:
         return (self._discounting == "code" and self._screen == "sell") or (
             self._new_code == "" and self._screen == "settings"
@@ -4568,7 +4587,9 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     def markProduct(self, method: str) -> None:
         if method not in self.till.markable:
             return
-        self._change_product(eligible=self.products[self._admin].eligible ^ {method})
+        eligible = self.products[self._admin].eligible
+        if not self._change_product(eligible=eligible ^ {method}) or method in eligible:
+            return  # not saved, or the mark was taken off: neither undoes a switch-off
         try:
             name = self.till.switch_back_on(method)
         except (ValueError, SaveFailed) as error:

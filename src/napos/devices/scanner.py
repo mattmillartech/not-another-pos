@@ -83,6 +83,12 @@ class KeyboardScanner(_ScannerListeners):
         """Whether Enter or Tab at this time would end a scan, good or spoilt, rather than typing."""
         return 0 <= at - self._last <= self.GAP and len(self._typed.strip()) >= self.SHORTEST
 
+    def take(self) -> str | None:
+        """Drop what is typed and give it to the caller, or None if it cannot be trusted as a scan."""
+        code, spoilt = self._typed.strip(), self._spoilt
+        self.reset()
+        return code if not spoilt and self.SHORTEST <= len(code) <= self.LONGEST else None
+
     def key(self, text: str, at: int, repeated: bool = False) -> bool:
         """One key press: what it types, and when in milliseconds. `repeated` is a key held down."""
         if not text:

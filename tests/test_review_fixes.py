@@ -31,6 +31,7 @@ from napos.domain.money import round_cash
 from napos.domain.sale import Product, Sale
 from napos.services.agent import AgentDesk
 from napos.services.methods import MethodDesk
+from napos.services.till import SaveFailed
 from napos.ui.controller import Controller
 from napos.ui.window import make_view
 
@@ -693,3 +694,71 @@ def test_a_failed_reprint_adds_to_the_message_on_screen(app: QGuiApplication) ->
     until(lambda: not controller._past_reprint["printing"])
     message = controller.view["message"]
     assert message.startswith("Something else went wrong.") and "sale 1" in message
+
+
+# ----- a scan replaces what a field holds -----
+
+
+@pytest.mark.parametrize("end", ["\r", "\t", "\t\r"])
+@pytest.mark.parametrize("opened", ["openSearch", "openAdminSearch"])
+def test_a_scan_replaces_a_search_whatever_ends_it(
+    scanning: tuple[Controller, QQuickView], opened: str, end: str
+) -> None:
+    controller, view = scanning
+    controller.start("Alex")
+    if opened == "openAdminSearch":
+        admin(controller, "admin")
+    controller._query = controller._admin_query = "old"
+    getattr(controller, opened)()
+    assert controller.view["naming"]["text"] == "old"
+    _AT[0] += 1000
+    press(view, "0001005" + end, 10)
+    assert not controller.view["naming"]
+    assert (controller._admin_query if opened == "openAdminSearch" else controller._query) == "0001005"
+    assert not controller.sale.lines
+
+
+@pytest.mark.parametrize("field", ["discount", "settings"])
+def test_a_code_field_takes_only_a_scan_that_fits(scanning: tuple[Controller, QQuickView], field: str) -> None:
+    controller, view = scanning
+    controller.start("Alex")
+    if field == "discount":
+        controller.tap("bread")
+        controller.openDiscount()
+        controller.discountCode()
+    else:
+        admin(controller, "settings")
+        controller.startCode()
+    assert controller.field_takes_scan
+    press(view, "7", 200)
+    for wrong in ("9300000000017", "AB12345"):
+        _AT[0] += 1000
+        press(view, wrong + "\r", 10)
+        assert controller._entry == "7"
+        assert any("Scan not used" in text for text in shown(view))
+    _AT[0] += 1000
+    press(view, "12345\r", 10)
+    assert controller._entry == "12345"
+
+
+def test_only_a_saved_new_mark_switches_a_method_back_on(app: QGuiApplication, monkeypatch: pytest.MonkeyPatch) -> None:
+    controller = Controller()
+    controller.start("Alex")
+    admin(controller, "admin")
+    *others, last = [p.key for p in controller.products.values() if "Voucher" in p.eligible]
+    controller.till.set_eligible(others, "Voucher", False)
+    controller.pick(last)
+    controller.markProduct("Voucher")
+    assert not controller.till.others["Voucher"].active
+    controller.till.set_eligible(others[:1], "Voucher", True)  # marked elsewhere, so it has a product
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise SaveFailed("disk full")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(controller.till, "put_product", fail)
+        controller.markProduct("Voucher")
+    assert not controller.till.others["Voucher"].active
+    controller.pick(others[0])
+    controller.markProduct("Voucher")  # takes a mark off
+    assert not controller.till.others["Voucher"].active
