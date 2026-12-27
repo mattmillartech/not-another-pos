@@ -16,6 +16,7 @@ Rectangle {
     border.width: danger ? 2 : 1
     Text {
         id: label
+        textFormat: Text.PlainText
         anchors.fill: parent
         anchors.margins: 4
         horizontalAlignment: Text.AlignHCenter

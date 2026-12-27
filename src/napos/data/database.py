@@ -250,6 +250,68 @@ MIGRATIONS = (
         PRIMARY KEY (parked_id, position)
     );
     """,
+    # 11: optional barcode and short lookup code
+    """
+    ALTER TABLE product ADD COLUMN barcode TEXT NOT NULL DEFAULT '';
+    ALTER TABLE product ADD COLUMN code TEXT NOT NULL DEFAULT '';
+    CREATE UNIQUE INDEX product_by_barcode ON product(barcode) WHERE barcode <> '';
+    CREATE UNIQUE INDEX product_by_code ON product(code) WHERE code <> '';
+    ALTER TABLE parked_line ADD COLUMN barcode TEXT NOT NULL DEFAULT '';
+    ALTER TABLE parked_line ADD COLUMN code TEXT NOT NULL DEFAULT '';
+    """,
+    # 12: a checkout that has taken money, or may have, until its sale is saved or the money is given
+    # back. Its lines have the columns of parked_line.
+    """
+    CREATE TABLE pending_checkout (
+        checkout TEXT PRIMARY KEY,
+        at TEXT NOT NULL,
+        clerk TEXT NOT NULL,
+        parked_id INTEGER REFERENCES parked_cart(id) ON DELETE SET NULL,
+        total INTEGER NOT NULL CHECK (total >= 0),
+        rounding INTEGER NOT NULL,
+        cash_step INTEGER NOT NULL CHECK (cash_step > 0),
+        discount_label TEXT NOT NULL,
+        discount_points INTEGER NOT NULL,
+        discount_amount INTEGER NOT NULL
+    );
+    CREATE TABLE pending_line (
+        checkout TEXT NOT NULL REFERENCES pending_checkout(checkout) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        product_key TEXT NOT NULL,
+        name TEXT NOT NULL,
+        price INTEGER NOT NULL CHECK (price >= 0),
+        category TEXT NOT NULL,
+        weighed INTEGER NOT NULL,
+        unit TEXT NOT NULL,
+        voucher_ok INTEGER NOT NULL,
+        tax TEXT NOT NULL,
+        custom INTEGER NOT NULL,
+        quantity INTEGER NOT NULL CHECK (quantity > 0),
+        typed_weight INTEGER NOT NULL,
+        tax_points INTEGER NOT NULL,
+        tax_included INTEGER NOT NULL,
+        discount_kind TEXT NOT NULL,
+        discount_value INTEGER NOT NULL,
+        discount_label TEXT NOT NULL,
+        tare_weight INTEGER NOT NULL,
+        tare_source TEXT NOT NULL,
+        barcode TEXT NOT NULL,
+        code TEXT NOT NULL,
+        PRIMARY KEY (checkout, position)
+    );
+    CREATE TABLE pending_payment (
+        checkout TEXT NOT NULL REFERENCES pending_checkout(checkout) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        method TEXT NOT NULL,
+        applied INTEGER NOT NULL CHECK (applied >= 0),
+        received INTEGER NOT NULL CHECK (received >= 0),
+        denomination INTEGER NOT NULL,
+        restricted INTEGER NOT NULL,
+        same_form INTEGER NOT NULL,
+        settled INTEGER NOT NULL CHECK (settled IN (0, 1)),
+        PRIMARY KEY (checkout, position)
+    );
+    """,
 )
 
 

@@ -4,6 +4,7 @@ Item {
     property var v: app.view
     property var p: v.pay
     Header { title: "Pay  \u00b7  " + v.clerk }
+    Btn { x: 896; y: 4; width: 120; height: 48; visible: p.canAdmin; text: "Admin"; onTapped: app.go("admin") }
 
     Item {
         x: 8

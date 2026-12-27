@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any, TypeVar
 
@@ -13,7 +13,7 @@ from ..data.store import DrawerDay, Handover, PastSale, Quote
 from ..domain.access import Person
 from ..domain.discount import Discount
 from ..domain.refunds import Method
-from ..domain.sale import ParkedCart, Product, Sale
+from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale
 from ..domain.scale import WeighSettings
 from ..domain.tax import TaxSettings
 from ..services.till import SaveFailed, Till
@@ -36,12 +36,14 @@ class TillSnapshot:
     drawer_passcode: bool
     opens_drawer: bool
     parked: tuple[ParkedCart, ...]
+    pending: PendingCheckout | None
     drawer_day: DrawerDay
     result: Any = None
 
 
 def snapshot_till(till: Till, result: Any = None) -> TillSnapshot:
     """Copy the till's state so the UI thread never shares mutable objects with the worker."""
+    pending = replace(till.pending, sale=snapshot_sale(till.pending.sale)) if till.pending is not None else None
     return TillSnapshot(
         products=dict(till.products),
         tax=till.tax,
@@ -54,6 +56,7 @@ def snapshot_till(till: Till, result: Any = None) -> TillSnapshot:
         drawer_passcode=till.drawer_passcode,
         opens_drawer=till.opens_drawer,
         parked=tuple(till.parked),
+        pending=pending,
         drawer_day=till.drawer_day(),
         result=result,
     )
@@ -70,6 +73,7 @@ def snapshot_sale(sale: Sale) -> Sale:
         pending=sale.pending,
         methods=dict(sale.methods),
         discount=sale.discount,
+        expected=sale.expected,
     )
 
 
@@ -77,6 +81,7 @@ class TillWorker(QObject):
     """Runs all Till and SQLCipher operations on a single dedicated QThread."""
 
     saleSaved = Signal(int, object)
+    saleFailed = Signal(str, bool)
     writeSucceeded = Signal(object)
     writeFailed = Signal(str)
 
@@ -105,9 +110,39 @@ class TillWorker(QObject):
         try:
             number = self._till.complete(checkout, clerk, sale, active)
         except SaveFailed as error:
-            self.writeFailed.emit(str(error))
+            kept = False
+            if sale.frozen:
+                try:
+                    self._till.save_pending(checkout, clerk, sale, active)
+                except SaveFailed:
+                    kept = False
+                else:
+                    kept = True
+            self.saleFailed.emit(str(error), kept)
             return
         self.saleSaved.emit(number, snapshot_till(self._till))
+
+    @Slot(str, str, object, object)
+    def save_pending(self, checkout: str, clerk: str, sale: Sale, active: int | None) -> None:
+        assert self._till is not None
+        try:
+            self._till.save_pending(checkout, clerk, sale, active)
+        except SaveFailed as error:
+            self.writeFailed.emit(str(error))
+            return
+        self.writeSucceeded.emit(snapshot_till(self._till))
+
+    @Slot(object, object, bool)
+    def import_products(
+        self, products: list[Product], counts: Mapping[str, int] | None, add_only: bool
+    ) -> None:
+        assert self._till is not None
+        try:
+            result = self._till.import_products(products, counts, add_only=add_only)
+        except SaveFailed as error:
+            self.writeFailed.emit(str(error))
+            return
+        self.writeSucceeded.emit(snapshot_till(self._till, result=result))
 
     @Slot(object)
     def put_product(self, product: Product) -> None:

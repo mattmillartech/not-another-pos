@@ -412,6 +412,7 @@ def test_new_till_operations_execute_off_gui_thread(qt_app: QCoreApplication, tm
             "discard_parked",
             "record_drawer_event",
             "reverse_payments",
+            "save_pending",
             "set_custom_passcode",
             "set_weigh",
             "set_drawer_passcode",
@@ -466,6 +467,7 @@ def test_new_till_operations_execute_off_gui_thread(qt_app: QCoreApplication, tm
         controller.go("pay")
         controller.quickCash(100)
         controller.acceptCash()
+        wait_saved(controller)
         assert controller.sale.frozen
         controller.startReverse()
         controller.confirmReverse()
@@ -509,6 +511,7 @@ def test_new_till_operations_execute_off_gui_thread(qt_app: QCoreApplication, tm
             "discard_parked",
             "record_drawer_event",
             "reverse_payments",
+            "save_pending",
             "set_custom_passcode",
             "set_weigh",
             "set_drawer_passcode",
@@ -520,3 +523,69 @@ def test_new_till_operations_execute_off_gui_thread(qt_app: QCoreApplication, tm
         assert callback_threads and set(callback_threads) == {gui_tid}, "UI updates must run on the Qt GUI thread"
     finally:
         controller.close()
+
+
+def test_pending_restore_and_csv_import_execute_off_gui_thread(qt_app: QCoreApplication, tmp_path: Path) -> None:
+    gui_tid = threading.get_ident()
+    seen_threads: dict[str, int] = {}
+
+    def instrument(till: Till) -> None:
+        seen_threads["open"] = threading.get_ident()
+        for name in ("save_pending", "restore_pending", "complete", "import_products"):
+            real = getattr(till, name)
+
+            def make_wrapper(method_name: str, fn: Any) -> Any:
+                def wrapped(*args: Any, **kwargs: Any) -> Any:
+                    seen_threads[method_name] = threading.get_ident()
+                    return fn(*args, **kwargs)
+
+                return wrapped
+
+            setattr(till, name, make_wrapper(name, real))
+
+    # 1. Start a partial cash payment and simulate restart
+    first = make_trial_controller(tmp_path, on_open=instrument)
+    try:
+        first.start("Alex")
+        first.tap("bread")
+        first.tap("bread")
+        first.go("pay")
+        first.quickCash(100)
+        first.acceptCash()
+        wait_saved(first)
+        assert first.sale.frozen
+        assert not first.sale.complete
+    finally:
+        first.close()
+
+    # 2. Restart: unfinished checkout is shown on Start, restored off GUI thread, and completed
+    second = make_trial_controller(tmp_path, on_open=instrument)
+    try:
+        assert second.view["unfinished"]["clerk"] == "Alex"
+        second.start("Alex")
+        assert second.view["screen"] == "pay"
+        assert second.sale.paid == 100
+        second.quickCash(0)
+        second.acceptCash()
+        wait_saved(second)
+        assert second.view["screen"] == "saved"
+        second.newSale()
+
+        # 3. CSV import commits on the writer thread
+        csv_file = tmp_path / "catalog.csv"
+        csv_file.write_text("key,name,price,category\ntest_tea,Green Tea,3.50,Drinks\n", encoding="utf-8")
+        open_admin(second, "import")
+        second.importSelectFile(str(csv_file))
+        wait_until(lambda: not second.view["importing"]["busy"] and second.view["importing"]["step"] == "mapping")
+        second.importRunPreview()
+        wait_until(lambda: not second.view["importing"]["busy"] and second.view["importing"]["step"] == "preview")
+        second.importCommit()
+        wait_until(lambda: not second.view["saving"] and not second.view["importing"]["busy"])
+        assert second.view["importing"]["step"] == "done"
+        assert "test_tea" in second.products
+
+        for method_name in ("save_pending", "restore_pending", "complete", "import_products"):
+            assert method_name in seen_threads, f"{method_name} was not invoked"
+            assert seen_threads[method_name] != gui_tid, f"{method_name} ran on the Qt GUI thread"
+    finally:
+        second.close()
