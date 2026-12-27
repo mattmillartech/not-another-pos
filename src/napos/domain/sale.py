@@ -31,6 +31,8 @@ class Product:
     tare: int = 0  # default container tare in thousandths of `unit`
     barcode: str = ""  # optional EAN/UPC/GTIN barcode
     code: str = ""  # optional short lookup code
+    favourite: bool = False  # pinned to the Favourites tab on the sale screen
+    favourite_order: int = 0  # position among pinned favourites; lower comes first
 
     def __post_init__(self) -> None:
         if self.tare < 0:
@@ -66,7 +68,7 @@ def scanned(products: Iterable[Product], text: str) -> Product | None:
 
 def _as_sold(product: Product) -> Product:
     """The product without what a sale line does not depend on."""
-    return replace(product, stock=None, hidden=False, barcode="", code="")
+    return replace(product, stock=None, hidden=False, barcode="", code="", favourite=False, favourite_order=0)
 
 
 LINE_DISCOUNT_KINDS = ("", "amount", "percent", "override")

@@ -3122,3 +3122,53 @@ def test_reversed_cash_says_to_use_the_key_when_no_drawer_is_connected(screen, c
     controller.confirmReverse()
     enter(controller)
     assert ("Open the drawer with its key." in controller.view["message"]) == told
+
+
+def test_pinned_favourites_order_and_fallback_on_sell_screen(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    # Before anything is pinned, Favourites shows all visible products.
+    all_keys = [t["key"] for t in controller.view["tiles"]]
+    assert len(all_keys) == 16
+
+    admin(controller)
+    controller.pick("coffee")
+    assert not controller.view["admin"]["favourite"]
+    assert not controller.view["admin"]["canMoveFavouriteUp"]
+    assert not controller.view["admin"]["canMoveFavouriteDown"]
+    controller.toggleFavourite()
+    assert controller.view["admin"]["favourite"]
+    assert not controller.view["admin"]["canMoveFavouriteUp"]
+    assert not controller.view["admin"]["canMoveFavouriteDown"]
+
+    controller.pick("jam")
+    controller.toggleFavourite()
+    assert controller.view["admin"]["favourite"]
+    assert controller.view["admin"]["canMoveFavouriteUp"]
+    assert not controller.view["admin"]["canMoveFavouriteDown"]
+
+    controller.pick("bread")
+    controller.toggleFavourite()
+    # Current order: coffee, jam, bread. Move bread earlier twice -> bread, coffee, jam.
+    controller.moveFavourite(-1)
+    assert controller.view["admin"]["canMoveFavouriteUp"] and controller.view["admin"]["canMoveFavouriteDown"]
+    controller.moveFavourite(-1)
+    assert not controller.view["admin"]["canMoveFavouriteUp"] and controller.view["admin"]["canMoveFavouriteDown"]
+
+    controller.go("sell")
+    assert [t["key"] for t in controller.view["tiles"]] == ["bread", "coffee", "jam"]
+
+    # Text search while on Favourites still finds unpinned visible products.
+    controller.openSearch()
+    type_name(controller, "soap")
+    assert [t["key"] for t in controller.view["tiles"]] == ["soap"]
+    controller.clearSearch()
+    assert [t["key"] for t in controller.view["tiles"]] == ["bread", "coffee", "jam"]
+
+    # Unpinning everything restores the fallback to all visible products.
+    admin(controller)
+    for key in ("bread", "coffee", "jam"):
+        controller.pick(key)
+        controller.toggleFavourite()
+    controller.go("sell")
+    assert [t["key"] for t in controller.view["tiles"]] == all_keys

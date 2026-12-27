@@ -306,12 +306,13 @@ class Store:
             raise ValueError(f"there is no tax rate called {product.tax!r}")
         self.db.execute(
             "INSERT INTO product (key, name, price, category, weighed, unit, counted, eligible, tax, hidden, tare,"
-            " barcode, code)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET name = excluded.name,"
+            " barcode, code, favourite, favourite_order)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET name = excluded.name,"
             " price = excluded.price, category = excluded.category, weighed = excluded.weighed,"
             " unit = excluded.unit, counted = excluded.counted, eligible = excluded.eligible,"
             " tax = excluded.tax, hidden = excluded.hidden, tare = excluded.tare,"
-            " barcode = excluded.barcode, code = excluded.code",
+            " barcode = excluded.barcode, code = excluded.code,"
+            " favourite = excluded.favourite, favourite_order = excluded.favourite_order",
             (
                 product.key,
                 product.name,
@@ -326,6 +327,8 @@ class Store:
                 product.tare,
                 product.barcode,
                 product.code,
+                product.favourite,
+                product.favourite_order,
             ),
         )
         # Counting starts, or starts again, from the count given now: sales made
@@ -346,7 +349,7 @@ class Store:
             params = wanted
         rows = self.db.execute(
             "SELECT p.key, p.name, p.price, p.category, p.weighed, p.unit, p.counted, p.eligible, p.tax, p.hidden,"
-            " p.tare, p.barcode, p.code,"
+            " p.tare, p.barcode, p.code, p.favourite, p.favourite_order,"
             " CASE WHEN p.counted"
             " THEN (SELECT coalesce(sum(quantity), 0) FROM stock_movement m WHERE m.product_key = p.key)"
             " ELSE NULL END"
@@ -368,6 +371,8 @@ class Store:
                 int(tare),
                 barcode,
                 code,
+                bool(favourite),
+                int(favourite_order),
             )
             for (
                 key,
@@ -383,6 +388,8 @@ class Store:
                 tare,
                 barcode,
                 code,
+                favourite,
+                favourite_order,
                 count,
             ) in rows
         ]

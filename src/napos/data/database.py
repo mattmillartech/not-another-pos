@@ -549,6 +549,11 @@ MIGRATIONS = (
     """
     UPDATE pending_payment SET customer = 'No name' WHERE method = 'Invoice' AND customer = '';
     """,
+    # 19: pinned favourites and their tile order on the Favourites tab.
+    """
+    ALTER TABLE product ADD COLUMN favourite INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE product ADD COLUMN favourite_order INTEGER NOT NULL DEFAULT 0;
+    """,
 )
 
 

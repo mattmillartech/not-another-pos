@@ -75,43 +75,49 @@ Item {
             visible: !detail.busy
             Row {
                 spacing: 8
-                Btn { width: 232; height: 54; size: 22; text: a.price; onTapped: app.editPrice() }
-                Btn { width: 240; height: 54; enabled: a.taxOn; text: a.taxOn ? a.taxChoice : "Tax is off"; onTapped: app.cycleTax() }
+                Btn { width: 232; height: 48; size: 22; text: a.price; onTapped: app.editPrice() }
+                Btn { width: 240; height: 48; enabled: a.taxOn; text: a.taxOn ? a.taxChoice : "Tax is off"; onTapped: app.cycleTax() }
             }
             Row {
                 spacing: 8
-                Btn { width: 232; height: 54; text: "Category: " + a.category; onTapped: app.cycleCategory() }
-                Btn { width: 240; height: 54; selected: a.weighed; text: a.weighed ? "Sold by weight: yes" : "Sold by weight: no"; onTapped: app.toggleWeighed() }
+                Btn { width: 232; height: 48; text: "Category: " + a.category; onTapped: app.cycleCategory() }
+                Btn { width: 240; height: 48; selected: a.weighed; text: a.weighed ? "Sold by weight: yes" : "Sold by weight: no"; onTapped: app.toggleWeighed() }
             }
             Row {
                 spacing: 8
-                Btn { width: 232; height: 54; enabled: a.marks.length > 0; selected: a.marks.some(function(mark) { return mark.on }); text: a.marksText; onTapped: app.openMarks() }
-                Btn { width: 240; height: 54; selected: a.hidden; text: a.hidden ? "Hidden from sale screen" : "On the sale screen"; onTapped: app.toggleHidden() }
+                Btn { width: 232; height: 48; enabled: a.marks.length > 0; selected: a.marks.some(function(mark) { return mark.on }); text: a.marksText; onTapped: app.openMarks() }
+                Btn { width: 240; height: 48; selected: a.hidden; text: a.hidden ? "Hidden from sale screen" : "On the sale screen"; onTapped: app.toggleHidden() }
             }
             Row {
                 spacing: 8
-                Btn { width: 232; height: 54; selected: a.counted; text: a.counted ? "Count stock: on" : "Count stock: off"; onTapped: app.toggleCounted() }
-                Btn { width: 240; height: 54; size: 16; text: "Barcode: " + (a.barcode || "none"); onTapped: app.editBarcode() }
+                Btn { width: 232; height: 48; selected: a.counted; text: a.counted ? "Count stock: on" : "Count stock: off"; onTapped: app.toggleCounted() }
+                Btn { width: 240; height: 48; size: 16; text: "Barcode: " + (a.barcode || "none"); onTapped: app.editBarcode() }
+            }
+            Row {
+                spacing: 8
+                Btn { width: 232; height: 48; selected: a.favourite; text: a.favourite ? "Pinned to Favourites" : "Pin to Favourites"; onTapped: app.toggleFavourite() }
+                Btn { width: 116; height: 48; enabled: a.canMoveFavouriteUp; text: "Earlier"; onTapped: app.moveFavourite(-1) }
+                Btn { width: 116; height: 48; enabled: a.canMoveFavouriteDown; text: "Later"; onTapped: app.moveFavourite(1) }
             }
             Btn { width: 480; height: 48; visible: !!a.weighed; text: "Default tare: " + (a.tareText || "none"); onTapped: app.editTare() }
-            Label { visible: a.counted; font.pixelSize: 24; text: "In stock: " + a.stock }
+            Label { visible: a.counted; font.pixelSize: 22; text: "In stock: " + a.stock }
             Row {
                 spacing: 8
                 visible: a.counted
-                Btn { width: 232; height: 56; text: "Receive stock"; onTapped: app.startReceive() }
-                Btn { width: 240; height: 56; text: "Correct count"; onTapped: app.startCorrection() }
+                Btn { width: 232; height: 48; text: "Receive stock"; onTapped: app.startReceive() }
+                Btn { width: 240; height: 48; text: "Correct count"; onTapped: app.startCorrection() }
             }
         }
         Row {
-            y: 488
+            y: 496
             spacing: 8
             visible: !detail.busy
-            Btn { width: 156; height: 60; text: "Import CSV"; onTapped: app.go("import") }
-            Btn { width: 156; height: 60; text: "Export template"; onTapped: app.exportTemplate() }
-            Btn { width: 152; height: 60; text: "Export CSV"; onTapped: app.exportCatalog() }
+            Btn { width: 156; height: 56; text: "Import CSV"; onTapped: app.go("import") }
+            Btn { width: 156; height: 56; text: "Export template"; onTapped: app.exportTemplate() }
+            Btn { width: 152; height: 56; text: "Export CSV"; onTapped: app.exportCatalog() }
         }
-        Btn { y: 556; width: 232; height: 64; primary: true; visible: !detail.busy; text: "New product"; onTapped: app.newProduct() }
-        Label { x: 244; y: 556; width: 236; visible: !detail.busy; wrapMode: Text.WordWrap; color: v.message ? "#a3261b" : "#14633f"; font.bold: true; text: v.message || v.adminNotice }
+        Btn { y: 560; width: 232; height: 64; primary: true; visible: !detail.busy; text: "New product"; onTapped: app.newProduct() }
+        Label { x: 244; y: 560; width: 236; visible: !detail.busy; wrapMode: Text.WordWrap; color: v.message ? "#a3261b" : "#14633f"; font.bold: true; text: v.message || v.adminNotice }
 
         Column {
             y: 72

@@ -56,7 +56,7 @@ REVERSAL_ROWS = 5  # payments on one page of the reversal panel
 RECORDED_ROWS = 4  # payments shown one by one in the payment summary
 PARKED_ROWS = 4  # parked baskets on one page
 NOTICE_ROWS = 6  # things listed on one page about a resumed basket
-FAVOURITES = "Favourites"  # the tab that shows every product
+FAVOURITES = "Favourites"  # pinned favourites in tile order, or every product when none are pinned
 TABS = 5  # category buttons on the sale screen, Favourites and More included
 ADMIN_ROWS = 8  # products on one page of the admin list
 # Those that need the admin passcode.
@@ -1001,7 +1001,12 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
     def _shown(self) -> list[Product]:
         """The products on the chosen tab or search query of the sale screen."""
         tab = self._tab
-        return filter_products(self.products.values(), self._query, "" if tab == FAVOURITES else tab)
+        return filter_products(
+            self.products.values(),
+            self._query,
+            "" if tab == FAVOURITES else tab,
+            favourites_only=(tab == FAVOURITES),
+        )
 
     def _pages(self) -> int:
         return max((len(self._shown()) - 1) // PAGE + 1, 1)
@@ -1389,11 +1394,20 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             "pending": money(sale.pending.applied if sale.pending else 0),
         }
 
+    def _pinned_products(self) -> list[Product]:
+        """Pinned products in tile order, then catalogue order."""
+        return sorted(
+            (product for product in self.products.values() if product.favourite),
+            key=lambda product: product.favourite_order,
+        )
+
     def _admin_view(self) -> dict[str, Any]:
         p = self.products[self._admin]
         every = list(self.products.values())
         pages = (len(every) - 1) // ADMIN_ROWS + 1
         shown = every[self._admin_page * ADMIN_ROWS : (self._admin_page + 1) * ADMIN_ROWS]
+        pinned = self._pinned_products()
+        pinned_at = next((i for i, q in enumerate(pinned) if q.key == p.key), None)
         return {
             "list": [
                 {
@@ -1422,6 +1436,9 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             "marks": [{"key": k, "name": name, "on": k in p.eligible} for k, name in self.till.for_marked.items()],
             "marksText": self._marks_text(p),
             "hidden": p.hidden,
+            "favourite": p.favourite,
+            "canMoveFavouriteUp": pinned_at is not None and pinned_at > 0,
+            "canMoveFavouriteDown": pinned_at is not None and pinned_at + 1 < len(pinned),
             "page": self._admin_page,
             "pages": pages,
             "key": p.key,
@@ -3188,6 +3205,49 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
     @Slot()
     def toggleHidden(self) -> None:
         self._change_product(hidden=not self.products[self._admin].hidden)
+
+    @Slot()
+    def toggleFavourite(self) -> None:
+        product = self.products[self._admin]
+        if product.favourite:
+            self._change_product(favourite=False, favourite_order=0)
+        else:
+            next_order = max((q.favourite_order for q in self.products.values() if q.favourite), default=0) + 1
+            self._change_product(favourite=True, favourite_order=next_order)
+
+    @Slot(int)
+    def moveFavourite(self, delta: int) -> None:
+        if not self._elevated or self._screen != "admin" or delta not in (-1, 1):
+            return
+        product = self.products[self._admin]
+        if not product.favourite:
+            return
+        pinned = self._pinned_products()
+        index = next((i for i, q in enumerate(pinned) if q.key == product.key), None)
+        if index is None:
+            return
+        target = index + delta
+        if not (0 <= target < len(pinned)):
+            return
+        neighbour = pinned[target]
+        if product.favourite_order != neighbour.favourite_order:
+            updates = [
+                replace(product, favourite_order=neighbour.favourite_order),
+                replace(neighbour, favourite_order=product.favourite_order),
+            ]
+        else:
+            pinned[index], pinned[target] = pinned[target], pinned[index]
+            updates = [
+                replace(q, favourite_order=order)
+                for order, q in enumerate(pinned, start=1)
+                if q.favourite_order != order
+            ]
+
+        def save_order() -> None:
+            self.till.import_products(updates)
+
+        if updates and self._save(save_order):
+            self._emit()
 
     @Slot()
     def startReceive(self) -> None:

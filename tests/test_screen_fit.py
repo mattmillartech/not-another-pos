@@ -393,3 +393,20 @@ def test_much_change_for_a_certificate_waits_for_the_admin(shop: Shop) -> None:
     assert not other["ready"] and other["problem"] == "It gives $10,000.00 in change at most."
     app.acceptOther()
     assert not app.view["lock"] and not app.sale.payments
+
+
+def test_admin_product_details_with_favourites_tare_and_stock_fit(shop: Shop) -> None:
+    app = shop.app
+    # Pick a product with a two-line name and turn on weighed, counted, tare, and favourite together.
+    pie = app.products["pie"]
+    app.till.put_product(
+        replace(pie, weighed=True, unit="kg", stock=12000, tare=150, favourite=True, favourite_order=1)
+    )
+    shop.admin("admin")
+    app.pick("pie")
+    shop.read("Pinned to Favourites")
+    shop.read("Earlier")
+    shop.read("Later")
+    shop.read("Import CSV")
+    shop.read("New product")
+    shop.clear()
