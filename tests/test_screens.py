@@ -194,3 +194,43 @@ def test_every_product_can_be_reached_in_admin(screen) -> None:
     controller.turnAdmin(1)
     names += [row["name"] for row in controller.view["admin"]["list"]]
     assert len(set(names)) == len(controller.products)
+
+
+def test_undo_is_off_on_the_pay_screen_and_keeps_a_typed_weight(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.tap("soap")
+    controller.remove(1)
+    controller.go("pay")
+    assert not controller.view["canUndo"]
+    controller.go("sell")
+    controller.tap("cheese")
+    for pressed in "0.35":
+        controller.key(pressed)
+    controller.undo()
+    assert controller.view["entry"] == "0.35" and controller.view["weigh"]["name"] == "Cheese"
+    assert controller.view["count"] == 2
+
+
+def test_declining_sell_anyway_keeps_undo(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("soap")
+    controller.tap("cookie")
+    controller.answer(True)
+    controller.remove(0)
+    controller._allowed.clear()
+    controller.step(0, 1)
+    controller.answer(False)
+    assert controller.view["canUndo"]
+
+
+def test_the_clerk_is_told_why_cash_is_refused(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("soap")
+    controller.go("pay")
+    for pressed in "5.99":
+        controller.key(pressed)
+    assert controller.view["pay"]["hint"] == "Cash must be a multiple of $0.05"

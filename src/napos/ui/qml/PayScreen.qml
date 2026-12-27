@@ -24,6 +24,14 @@ Item {
             }
         }
 
+        Label {
+            y: 148
+            width: 600
+            color: "#a3261b"
+            font.bold: true
+            text: v.message || (p.mode === "cash" ? p.hint : "")
+        }
+
         Item {
             y: 176
             width: 600
@@ -75,7 +83,6 @@ Item {
                 Btn { width: 192; height: 88; size: 24; text: "Not approved"; onTapped: app.cardResult("declined") }
                 Btn { width: 192; height: 88; size: 24; text: "Not sure"; onTapped: app.cardResult("unsure") }
             }
-            Label { y: 260; width: 600; wrapMode: Text.WordWrap; color: "#a3261b"; text: v.message }
         }
 
         Item {

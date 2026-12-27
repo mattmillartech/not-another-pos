@@ -79,7 +79,7 @@ class Controller(QObject):
             "cart": [self._row(i) for i in range(first, end)],
             "cartBefore": first > 0,
             "cartAfter": end < count,
-            "canUndo": self._undo is not None,
+            "canUndo": self._undo is not None and self._can_edit(),
             "count": len(sale.lines),
             "total": money(sale.total),
             "totalCents": sale.total,
@@ -161,6 +161,7 @@ class Controller(QObject):
             "rounded": f"rounded from {money(sale.due)}" if rounded else "",
             "received": money(received),
             "change": money(change),
+            "hint": f"Cash must be a multiple of {money(sale.cash_step)}" if received % sale.cash_step else "",
             "canAccept": typed is not None
             and sale.due > 0
             and received % sale.cash_step == 0
@@ -325,7 +326,7 @@ class Controller(QObject):
             return
         quantity = parse_decimal(self._entry, 3)
         index, weighing = self._line, self._weigh
-        self._weigh, self._line, self._entry, self._undo = None, None, "", None
+        self._weigh, self._line, self._entry = None, None, ""
         if index is not None:
             line = self.sale.lines[index]
             key = line.product.key
@@ -333,12 +334,14 @@ class Controller(QObject):
             def change() -> None:
                 self.sale.set_quantity(index, quantity)
                 line.typed_weight = line.typed_weight or line.product.weighed
+                self._undo = None
 
             self._within_stock(key, self.sale.in_basket(key) - line.quantity + quantity, change)
         elif weighing:
 
             def add() -> None:
                 self.sale.add(self.products[weighing], quantity, typed_weight=True)
+                self._undo = None
                 self._show_last()
 
             self._within_stock(weighing, self.sale.in_basket(weighing) + quantity, add)
@@ -359,13 +362,17 @@ class Controller(QObject):
         line = self.sale.lines[index]
         quantity = line.quantity + by * ONE
         if self._can_edit() and quantity > 0:
-            self._undo = None
             key = line.product.key
             wanted = self.sale.in_basket(key) - line.quantity + quantity
-            if by > 0:
-                self._within_stock(key, wanted, lambda: self.sale.set_quantity(index, quantity))
-            else:
+
+            def change() -> None:
                 self.sale.set_quantity(index, quantity)
+                self._undo = None
+
+            if by > 0:
+                self._within_stock(key, wanted, change)
+            else:
+                change()
                 self._emit()
 
     @Slot(int)
@@ -390,7 +397,8 @@ class Controller(QObject):
     def undo(self) -> None:
         if self._undo is not None and self._can_edit():
             self.sale.lines, self._undo = self._undo, None
-            self._line, self._weigh, self._entry = None, None, ""
+            if self._line is not None:  # its position in the old list means nothing now
+                self._line, self._entry = None, ""
             self._emit()
 
     # ----- paying -----
