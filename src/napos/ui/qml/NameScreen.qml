@@ -2,6 +2,7 @@ import QtQuick
 
 Rectangle {
     id: screen
+    objectName: "nameScreen"
     property var n: app.view.naming
     color: "#eef1f4"
     MouseArea { anchors.fill: parent }  // nothing underneath can be touched
