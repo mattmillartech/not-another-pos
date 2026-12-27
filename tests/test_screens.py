@@ -2707,3 +2707,10 @@ def test_screens_say_catalogue() -> None:
     for path in (*root.glob("ui/*.py"), *root.glob("ui/qml/*.qml"), *root.glob("domain/*.py")):
         for text in re.findall(r'"([^"\n]*)"', path.read_text(encoding="utf-8")):
             assert text.endswith(".csv") or not re.search(r"\bcatalogs?\b", text, re.IGNORECASE), f"{path.name}: {text}"
+
+
+def test_screens_use_the_font_that_ships_with_the_app() -> None:
+    controller = Controller()
+    view = make_view(controller)
+    assert QGuiApplication.font().family().startswith("Inter")
+    view.close()
