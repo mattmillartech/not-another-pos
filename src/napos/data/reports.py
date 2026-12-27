@@ -12,7 +12,7 @@ from ..domain.refunds import CASH
 from ..domain.reports import Entry, Layout, Payments, VoucherEntry, Way, returned, sold
 from .database import transaction
 from .payouts import COLUMNS as PAYOUT_COLUMNS
-from .store import Store
+from .store import CHANGE, Store
 
 
 @lru_cache(maxsize=4096)
@@ -29,6 +29,7 @@ class Close:
     sale: int = 0
     refund: int = 0
     payout: int = 0
+    invoice_payment: int = 0
 
 
 @dataclass(frozen=True)
@@ -78,7 +79,8 @@ class ReportStore:
     def between_closes(self, back: int) -> Reach:
         """What came after the last close (0), or in the closed day that many before it."""
         rows = self.db.execute(
-            "SELECT at, last_sale, last_refund, last_payout FROM day_close ORDER BY id DESC LIMIT 2 OFFSET ?",
+            "SELECT at, last_sale, last_refund, last_payout, last_invoice_payment FROM day_close"
+            " ORDER BY id DESC LIMIT 2 OFFSET ?",
             (max(back - 1, 0),),
         ).fetchall()
         closes = [Close(*row) for row in rows]
@@ -125,14 +127,18 @@ class ReportStore:
         sales, sale_rounding = self.db.execute(
             f"SELECT coalesce(sum(s.total), 0), coalesce(sum(s.rounding), 0) FROM sale s WHERE {where}", values
         ).fetchone()
-        took = {
-            method: (count, amount)
-            for method, count, amount in self.db.execute(
-                "SELECT p.method, count(*), sum(p.applied) FROM sale s JOIN payment p ON p.sale_id = s.id"
-                f" WHERE {where} GROUP BY p.method",
-                values,
-            )
-        }
+        took = {}
+        change_given = 0  # in cash, for another method: that one took it, and the drawer gave it
+        for method, count, amount, change in self.db.execute(
+            f"SELECT p.method, count(*), sum(p.applied), sum({CHANGE}) FROM sale s JOIN payment p ON p.sale_id = s.id"
+            f" WHERE {where} GROUP BY p.method",
+            values,
+        ):
+            took[method] = (count, amount + change)
+            change_given += change
+        if change_given:
+            count, amount = took.get(CASH, (0, 0))
+            took[CASH] = (count, amount - change_given)
         where, values = reach.rows("refund", "r")
         cash, money = self.db.execute(
             f"SELECT coalesce(sum(r.money_paid), 0), coalesce(sum(r.money), 0) FROM refund r WHERE {where}", values
@@ -159,10 +165,19 @@ class ReportStore:
         reversals, undone = self.db.execute(
             f"SELECT count(*), coalesce(sum(v.amount), 0) FROM payment_reversal v WHERE {where}", values
         ).fetchone()
+        where, values = reach.rows("invoice_payment", "i")
+        invoices = self.db.execute(
+            f"SELECT i.way, sum(i.paid) FROM invoice_payment i WHERE {where} GROUP BY i.way HAVING sum(i.paid) <> 0"
+            " ORDER BY min(i.id)",
+            values,
+        ).fetchall()
         ways = tuple(
             Way(method, *took.get(method, (0, 0)), gave.get(method, 0)) for method in dict.fromkeys([*took, *gave])
         )
-        return Payments(ways, sales, sale_rounding, goods_back, money + held + forfeited, forfeited, reversals, undone)
+        settled = money + held + forfeited
+        return Payments(
+            ways, sales, sale_rounding, goods_back, settled, forfeited, reversals, undone, tuple(map(tuple, invoices))
+        )
 
     # ----- vouchers -----
 
@@ -172,7 +187,8 @@ class ReportStore:
         found = [
             VoucherEntry(local(at), receipt, method, clerk, count, each, received, applied)
             for at, receipt, method, clerk, count, each, received, applied in self.db.execute(
-                "SELECT s.at, s.id, p.method, s.clerk, p.vouchers, p.denomination, p.received, p.applied"
+                "SELECT s.at, s.id, p.method, s.clerk, p.vouchers, p.denomination, p.received,"
+                f" p.applied + {CHANGE}"
                 f" FROM sale s JOIN payment p ON p.sale_id = s.id WHERE {where}"
                 " AND (p.denomination > 0 OR p.restricted) ORDER BY s.id, p.position",
                 values,

@@ -12,7 +12,7 @@ import pytest
 
 from napos.data.database import connect
 from napos.data.store import Store
-from napos.demo import METHODS, PRODUCTS, TAX
+from napos.demo import PRODUCTS, TAX
 from napos.devices import (
     REPRINT_MARKER,
     UNPLUGGED_SCANNER_HINT,
@@ -128,7 +128,7 @@ def test_till_accepts_cash_drawer_protocol_and_preserves_events_when_unplugged()
     store.put_people([Person("Admin", admin=True, passcode=hash_passcode("4321")), Person("Alex")])
 
     drawer = CashDrawerSimulator(connected=True)
-    till = Till(store, METHODS, saves=False, drawer=drawer)
+    till = Till(store, saves=False, drawer=drawer)
     assert till.opens_drawer
 
     event, _, problem = till.record_drawer_event("req-1", "no_sale", 0, "Alex", "Check drawer", "4321", 10.0)
@@ -178,7 +178,7 @@ def test_the_drawer_opens_once_for_a_saved_cash_sale_and_for_nothing_else() -> N
     store = Store(connect(Path(":memory:"), secrets.token_bytes(32)))
     store.initialise(PRODUCTS, TAX)
     drawer = CashDrawerSimulator()
-    till = Till(store, METHODS, saves=False, drawer=drawer)
+    till = Till(store, saves=False, drawer=drawer)
     assert till.open_for_sale(1) == "" and drawer.pulses == 0  # there is no such sale
     assert till.open_for_sale(sold(store, "card", card=True)) == "" and drawer.pulses == 0
     cash = sold(store, "cash")
@@ -192,7 +192,7 @@ def test_a_drawer_that_hangs_costs_a_moment_and_keeps_the_record(monkeypatch: py
     store.initialise(PRODUCTS, TAX)
     store.put_people([Person("Admin", admin=True, passcode=hash_passcode("4321")), Person("Alex")])
     stuck = threading.Event()
-    till = Till(store, METHODS, saves=False, drawer=lambda: stuck.wait(5) and None)
+    till = Till(store, saves=False, drawer=lambda: stuck.wait(5) and None)
     event, _, problem = till.record_drawer_event("a", "no_sale", 0, "Alex", "Check drawer", "4321", 1.0)
     assert event and "did not answer" in problem and store.day_totals().events == 1
     stuck.set()

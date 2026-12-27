@@ -30,7 +30,8 @@ from ..devices.base import Patience
 from ..devices.drawer import DrawerDevice, drawer_connected, drawer_simulated, open_cash_drawer
 from ..domain.access import MAX_WAIT, Person, usable, wait_after
 from ..domain.discount import Discount
-from ..domain.refunds import CARDS, CASH, Method
+from ..domain.methods import MAX_ACTIVE, OtherMethod
+from ..domain.refunds import CARDS, Method
 from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale
 from ..domain.scale import WeighSettings
 from ..domain.tax import TaxSettings
@@ -73,7 +74,6 @@ class Till:
     def __init__(
         self,
         store: Store,
-        methods: dict[str, Method],
         saves: bool = True,
         drawer: DrawerDevice | None = None,
         recovery_key: str = "",
@@ -81,7 +81,7 @@ class Till:
     ) -> None:
         self.store = store
         self._lock = lock  # held for as long as the till is open
-        self.methods = methods
+        self.others = {method.key: method for method in store.methods()}  # those switched off too
         self.saves = saves
         self._drawer = drawer  # opens the cash drawer; None when the till cannot
         self.drawer_simulated = drawer_simulated(drawer)
@@ -132,6 +132,36 @@ class Till:
             self.store.finish_setup(admin)
         self.people[admin.name] = admin
         self.recovery_key = ""
+
+    # ----- ways of paying the owner sets up -----
+
+    @property
+    def methods(self) -> dict[str, Method]:
+        """The rules of those in use, for a sale to take payments with."""
+        return {key: method.rules for key, method in self.others.items() if method.active}
+
+    @property
+    def for_marked(self) -> dict[str, str]:
+        """The names of those that pay only for the products marked for them."""
+        return {key: method.name for key, method in self.others.items() if method.restricted and method.active}
+
+    def method_name(self, method: str) -> str:
+        """What a way of paying is called now. Records keep its key, so a new name covers the old ones too."""
+        other = self.others.get(method)
+        return other.name if other else method
+
+    def put_method(self, method: OtherMethod) -> None:
+        """Add a way of paying (with a key of its own) or change one. Past payments keep their rules."""
+        same = [o for o in self.others.values() if o.name.casefold() == method.name.casefold() and o.key != method.key]
+        if same:
+            raise ValueError(f"There is already a method called {same[0].name}.")
+        others = {**self.others, method.key: method}
+        if method.active and sum(other.active for other in others.values()) > MAX_ACTIVE:
+            raise ValueError(f"At most {MAX_ACTIVE} can be in use. Switch another one off first.")
+        method.check()
+        with writing():
+            self.store.put_method(method)
+        self.others = others
 
     # ----- checkouts that have taken money -----
 
@@ -306,7 +336,7 @@ class Till:
             raise ValueError("void each card charge on the terminal first")
         attempt, problem = self.try_passcode(self.admins(), code, now)
         if attempt.person:
-            cash = sum(payment.applied for payment in sale.payments if payment.method == CASH)
+            cash = any(payment.cash for payment in sale.payments)
             with writing():
                 self.store.save_reversal(request, checkout, clerk, attempt.person.name, sale)
             sale.reverse_payments()
@@ -549,7 +579,7 @@ class Till:
 def open_demo(
     products: Iterable[Product],
     tax: TaxSettings,
-    methods: dict[str, Method],
+    methods: Iterable[OtherMethod],
     people: Iterable[Person],
     drawer: DrawerDevice | None = None,
 ) -> Till:
@@ -557,19 +587,21 @@ def open_demo(
     store = Store(connect(Path(":memory:"), secrets.token_bytes(32)))
     store.initialise(products, tax)
     store.put_people(people)
-    return Till(store, methods, saves=False, drawer=drawer)
+    for method in methods:
+        store.put_method(method)
+    return Till(store, saves=False, drawer=drawer)
 
 
 def open_trial(
     folder: Path,
     products: Iterable[Product],
     tax: TaxSettings,
-    methods: dict[str, Method],
     people: Iterable[Person] = (),
     drawer: DrawerDevice | None = None,
 ) -> Till:
     """Open the trial database in `folder`, filling a new one with sample products.
 
+    It starts with no way of paying beside cash, cards and invoices, so the samples are marked for none.
     Until its first setup is finished the till holds the recovery key for the setup
     screen, so one that was closed too early shows it again. It is written nowhere.
     Only one copy of the till can have a folder open: another raises TillInUse.
@@ -579,7 +611,7 @@ def open_trial(
         try_to_restrict(folder)
     lock = FolderLock(folder)
     try:
-        return _open_locked(folder, lock, products, tax, methods, people, drawer)
+        return _open_locked(folder, lock, products, tax, people, drawer)
     except BaseException:
         lock.release()
         raise
@@ -590,7 +622,6 @@ def _open_locked(
     lock: FolderLock,
     products: Iterable[Product],
     tax: TaxSettings,
-    methods: dict[str, Method],
     people: Iterable[Person],
     drawer: DrawerDevice | None,
 ) -> Till:
@@ -625,11 +656,11 @@ def _open_locked(
     store = Store(connect(database, key))
     try:
         if not store.initialised():
-            store.initialise(products, tax)
+            store.initialise((replace(product, eligible=frozenset()) for product in products), tax)
         if not store.people():  # also a database from before there were passcodes
             store.put_people(people)
         recovery = "" if store.recovery_confirmed() else recovery_text(key)
-        return Till(store, methods, drawer=drawer, recovery_key=recovery, lock=lock)
+        return Till(store, drawer=drawer, recovery_key=recovery, lock=lock)
     except BaseException:
         store.db.close()
         raise

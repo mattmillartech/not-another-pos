@@ -100,7 +100,7 @@ def test_a_count_holds_until_the_drawer_moves_and_the_next_day_starts_with_it(tm
     sale.pay_cash(500)
     number = till.complete("chk-1", "Alex", sale)
 
-    desk = RefundDesk(till, demo.CASH_STEP, {"Voucher": (demo.VOUCHER_NAME, demo.VOUCHER_VALUE)})
+    desk = RefundDesk(till, demo.CASH_STEP)
     desk.open(number)
     desk.all(1)
     desk.reason, desk.cash_instead = "Changed their mind", True
@@ -337,7 +337,7 @@ def test_trial_close_day_full_flow_with_stale_warning_and_finish(tmp_path: Path)
 
     controller.tap("bread")
     controller.go("pay")
-    controller.payMode("other")
+    controller.payMode("others")
     controller.stageCard("Debit")
     controller.startCard()
     controller.cardResult("approved")
@@ -515,7 +515,8 @@ def test_a_voucher_refund_leaves_the_drawer_shut(shop) -> None:
     controller, drawer, _ = shop
     controller.tap("bread")
     controller.go("pay")
-    controller.acceptVouchers()
+    controller.payOther("")
+    controller.acceptOther()
     controller.payMode("others")
     controller.startCard()
     controller.cardResult("approved")
