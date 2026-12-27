@@ -326,13 +326,13 @@ class CatalogImportDesk:
 
 
 def write_template_file(folder: Path) -> Path:
-    dest = folder / "napos-catalog-template.csv"
+    dest = folder / "napos-catalogue-template.csv"
     dest.write_text(starter_template_csv(), encoding="utf-8")
     return dest
 
 
 def write_catalog_file(folder: Path, products: list[Product]) -> Path:
-    dest = folder / "napos-catalog-export.csv"
+    dest = folder / "napos-catalogue-export.csv"
     dest.write_text(export_catalog_csv(products), encoding="utf-8")
     return dest
 

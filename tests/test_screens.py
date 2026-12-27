@@ -2152,9 +2152,9 @@ def test_export_template_and_reimport_unchanged_end_to_end(screen, tmp_path) -> 
     admin(controller)
     controller.exportTemplate()
     wait_idle(controller)
-    template = tmp_path / "napos-catalog-template.csv"
+    template = tmp_path / "napos-catalogue-template.csv"
     assert template.exists()
-    assert "napos-catalog-template.csv" in controller.view["adminNotice"]
+    assert "napos-catalogue-template.csv" in controller.view["adminNotice"]
 
     controller.go("import")
     assert controller.view["screen"] == "import"
@@ -2266,7 +2266,7 @@ def test_export_catalog_csv_from_admin_products(screen, tmp_path) -> None:
     admin(controller)
     controller.exportCatalog()
     wait_idle(controller)
-    dest = tmp_path / "napos-catalog-export.csv"
+    dest = tmp_path / "napos-catalogue-export.csv"
     assert dest.exists()
     assert "bread,Bread loaf,6.50" in dest.read_text(encoding="utf-8")
 
