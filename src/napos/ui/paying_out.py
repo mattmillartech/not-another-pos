@@ -17,6 +17,7 @@ from ..services.day_close import DaySummary
 from ..services.payouts import PayoutDesk, PayoutService
 from ..services.till import SaveFailed, Till
 from .importing import CatalogImportDesk, FolderPicker, write_report_file
+from .state import Good
 
 
 def demo_payees(till: Till) -> None:
@@ -314,8 +315,6 @@ class PayingOut:
             picker.busy, picker.busy_text, picker.error = True, "Saving the payouts...", ""
 
             def done(result: Any, error: Exception | None) -> None:
-                from .controller import Good
-
                 picker.busy = False
                 if error is not None:
                     picker.error = f"Not saved: {error}"

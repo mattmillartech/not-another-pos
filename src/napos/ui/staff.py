@@ -10,9 +10,7 @@ from PySide6.QtCore import Slot
 from ..domain.sale import Sale
 from ..services.staff import StaffDesk
 from ..services.till import SaveFailed, Till
-
-if TYPE_CHECKING:
-    from .controller import Naming
+from .state import Naming
 
 
 class ManagingStaff:
@@ -54,8 +52,6 @@ class ManagingStaff:
             self._emit(self._change_staff(act))
 
     def _staff_types(self, title: str, text: str, done: Callable[[str], None]) -> None:
-        from .controller import Naming
-
         if self._elevated and self._screen == "staff":
 
             def take(name: str) -> str:
