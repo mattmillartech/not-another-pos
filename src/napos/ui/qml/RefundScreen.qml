@@ -9,7 +9,9 @@ Item {
     property bool brief: given.length > 3  // on one line each, so that all of them fit
     property int fits: mode === "sale" ? 7 : 20
     property bool typing: !!(r.typing && r.typing.name)
-    Header { title: screen.r.title || "Sales"; admin: true; bannerRight: screen.mode !== "list" ? 688 : 840 }
+    Header { title: screen.r.title || "Sales"; admin: true; bannerRight: screen.mode !== "list" ? 688 : 592 }
+    // Not where Sales list is, so that a double tap on that one stays in the list.
+    Btn { x: 600; y: 4; width: 88; height: 48; visible: screen.mode === "list"; text: "Admin"; onTapped: app.go("admin") }
     Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: app.go("sell") }
     Btn {
         x: 696; y: 4; width: 144; height: 48
@@ -167,7 +169,7 @@ Item {
                 Btn { width: 192; height: 48; size: 16; selected: screen.r.choice === index; text: modelData; onTapped: app.refundChoose(index) }
             }
         }
-        Btn { width: 392; height: 48; visible: !!screen.r.cardPaid; selected: !!screen.r.cashInstead; text: screen.r.cashInstead ? "Card money as cash: yes" : "Card money as cash: no"; onTapped: app.refundCashInstead() }
+        Btn { width: 392; height: 48; visible: !!screen.r.cardPaid; selected: !!screen.r.cashInstead; text: screen.r.cashInsteadText || ""; onTapped: app.refundCashInstead() }
         Label { color: "#4a545e"; text: "Customer keeps " + (screen.r.keep || "") + " of goods" }
     }
     Grid {

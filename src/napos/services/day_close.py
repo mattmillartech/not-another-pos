@@ -33,7 +33,8 @@ class DaySummary:
     @property
     def expected(self) -> int:
         day = self.totals
-        return self.opening_float + self.cash_sales + day.top_ups - day.cash_refunds - self.payouts - day.drops
+        came = self.cash_sales + day.invoice_cash + day.top_ups
+        return self.opening_float + came - day.cash_refunds - self.payouts - day.drops
 
 
 class DayCloseService:
@@ -54,7 +55,7 @@ class DayCloseService:
         opening, sales, payouts = (DEMO_FLOAT, DEMO_SALES, DEMO_PAYOUTS) if made_up else (day.opening_float, 0, 0)
         cash = sales + day.cash_sales + unsaved_cash
         others = tuple((method, amount) for method, amount in day.sales_by_method if method != CASH)
-        return DaySummary(day, opening, ((CASH, cash), *others) if cash else others, cash, payouts)
+        return DaySummary(day, opening, ((CASH, cash), *others) if cash else others, cash, payouts + day.payouts)
 
     def _now(self, activity: int) -> tuple[int, str]:
         return activity, self.till.day_totals().since

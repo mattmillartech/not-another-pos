@@ -1,0 +1,59 @@
+import QtQuick
+
+Item {
+    id: screen
+    property var v: app.view
+    property var r: v.reports || ({})
+    property string mode: r.mode || ""
+    Header { title: "ADMIN  \u00b7  Reports"; admin: true; bannerRight: 688 }
+    Btn { x: 696; y: 4; width: 144; height: 48; text: "Admin"; enabled: !(screen.r.files && screen.r.files.busy); onTapped: app.go("admin") }
+    Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; enabled: !(screen.r.files && screen.r.files.busy); onTapped: app.go("sell") }
+    Row {
+        x: 8
+        y: 64
+        spacing: 8
+        visible: screen.mode === "setup"
+        Repeater {
+            model: [["sales", "Sales"], ["vouchers", "Voucher claim"], ["payouts", "Payouts"], ["close", "Close day"]]
+            Btn {
+                width: 246
+                selected: screen.r.report === modelData[0]
+                text: modelData[1]
+                onTapped: modelData[0] === "close" ? app.go("close") : app.reportTab(modelData[0])
+            }
+        }
+    }
+    Loader {
+        anchors.fill: parent
+        source: screen.mode === "setup" ? "ReportSetup.qml" : screen.mode === "table" ? "ReportTable.qml" : ""
+    }
+
+    // ----- where to save it -----
+    Item {
+        y: 120
+        visible: screen.mode === "files"
+        Label { x: 16; y: -48; width: 992; font.pixelSize: 22; font.bold: true; text: "Where should the report be saved?" }
+        FolderList {
+            x: 8
+            f: screen.r.files || ({})
+            empty: "No folders in here. The report can still be saved here."
+            onUp: app.reportUp()
+            onPicked: function(path) { app.reportBrowse(path) }
+            onRoot: function(path) { app.reportBrowse(path) }
+            onTurned: function(delta) { app.reportFolderTurn(delta) }
+        }
+        Column {
+            x: 624
+            width: 392
+            spacing: 16
+            Label { width: 392; font.bold: true; text: "File" }
+            Label { width: 392; wrapMode: Text.WrapAnywhere; text: screen.r.fileName || "" }
+            Label { width: 392; wrapMode: Text.WordWrap; color: "#4a545e"; text: "If there is one of that name already, this one gets a number and nothing is replaced." }
+            Label { width: 392; wrapMode: Text.WordWrap; color: "#4a545e"; text: "The file is not encrypted: anyone who has it can read it." }
+            Label { width: 392; wrapMode: Text.WordWrap; font.bold: true; color: "#a3261b"; text: screen.r.files ? screen.r.files.error : "" }
+        }
+        // Nothing lies where Export CSV was or will be, so a double tap neither cancels nor starts again.
+        Btn { x: 624; y: 392; width: 392; height: 64; text: "Cancel"; enabled: !(screen.r.files && screen.r.files.busy); onTapped: app.reportCancelExport() }
+        Btn { x: 624; y: 480; width: 392; height: 64; primary: true; text: "Save here"; enabled: !(screen.r.files && screen.r.files.busy); onTapped: app.reportSaveHere() }
+    }
+}

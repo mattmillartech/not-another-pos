@@ -4,7 +4,7 @@ from napos.domain.money import line_total, parse_decimal, quantity_text, round_c
 from napos.domain.refunds import Method
 from napos.domain.sale import Product, Sale
 
-BREAD = Product("bread", "Bread", 650, "Food", voucher_ok=True)
+BREAD = Product("bread", "Bread", 650, "Food", eligible=frozenset({"Voucher", "Card"}))
 SOAP = Product("soap", "Soap", 599, "Gifts")
 CHEESE = Product("cheese", "Cheese", 1899, "By weight", weighed=True, unit="kg")
 
@@ -52,11 +52,11 @@ def test_vouchers_pay_only_eligible_goods_and_give_no_change() -> None:
     sale = Sale(cash_step=5, methods={"Voucher": voucher})
     sale.add(BREAD)
     sale.add(SOAP)
-    payment = sale.pay_vouchers(1000)
+    payment = sale.pay_other("Voucher", 1000)
     assert (payment.applied, payment.unused, payment.change) == (650, 350, 0)
     assert sale.due == 599
     with pytest.raises(ValueError):
-        sale.pay_vouchers(500)
+        sale.pay_other("Voucher", 500)
 
 
 def test_basket_is_frozen_after_a_payment() -> None:
@@ -125,7 +125,7 @@ def test_a_method_is_checked_before_money_is_taken() -> None:
         with pytest.raises(ValueError, match="not set up"):
             attempt()
     with pytest.raises(ValueError, match="not set up"):
-        sale.pay_vouchers(500)
+        sale.pay_other("Voucher", 500)
     assert sale.payments == [] and sale.pending is None
 
 
@@ -143,7 +143,7 @@ def test_vouchers_and_restricted_methods_cannot_pay_as_a_plain_amount() -> None:
         sale.start_card("Card", 651)
     sale.pay_exact("Card", 650)
     with pytest.raises(ValueError):
-        sale.pay_vouchers(500)
+        sale.pay_other("Voucher", 500)
 
 
 def test_reversing_partial_payments_unlocks_the_basket() -> None:
@@ -258,7 +258,7 @@ def test_line_discount_applies_before_whole_sale_discount_and_updates_voucher_du
 
     voucher = Method("Voucher", denomination=500, restricted=True, same_form=True)
     sale = Sale(methods={"Voucher": voucher})
-    sale.add(BREAD, 2000)  # 13.00, voucher_ok=True
+    sale.add(BREAD, 2000)  # 13.00, eligible=frozenset({"Voucher"})
     sale.add(SOAP)  # 5.99
     sale.set_line_discount(0, "amount", 300)  # 10.00
     sale.set_discount(Discount("Admin", points=1000))  # 10% off 15.99 = 1.60
@@ -266,4 +266,4 @@ def test_line_discount_applies_before_whole_sale_discount_and_updates_voucher_du
     assert sale.discount_total == 160
     priced = sale.priced()
     assert priced[0].total == 900  # 1000 - 100
-    assert sale.voucher_due == 900
+    assert sale.due_for("Voucher") == 900
