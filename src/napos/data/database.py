@@ -137,7 +137,12 @@ MIGRATIONS = (
     """,
     # 4: products taken off the sale screen
     "ALTER TABLE product ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;",
-    # 5: audited cash drawer events (no-sale opens, cash drops, float top-ups)
+    # 5: cover stock sums in the movement index
+    """
+    DROP INDEX IF EXISTS stock_by_product;
+    CREATE INDEX stock_by_product ON stock_movement(product_key, quantity);
+    """,
+    # 6: audited cash drawer events (no-sale opens, cash drops, float top-ups)
     """
     CREATE TABLE cash_drawer_event (
         id INTEGER PRIMARY KEY,
