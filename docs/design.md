@@ -1,4 +1,4 @@
-# Design
+# Not Another POS: design
 
 Status: proposed. No code has been written against it yet.
 

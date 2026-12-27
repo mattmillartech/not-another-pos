@@ -1,4 +1,4 @@
-# market-till
+# Not Another POS
 
 A free and open-source point of sale for small shops and market stalls.
 
