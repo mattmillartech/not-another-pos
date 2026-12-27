@@ -40,6 +40,7 @@ class PayingOut:
         _elevated: bool
         _clerk: str
         _drawer_activity: int
+        _message: str
 
         def _emit(self, message: str = "") -> None: ...
         def _open_naming(
@@ -60,6 +61,14 @@ class PayingOut:
             save_prefix: str = "Not saved: ",
             before: Callable[[], None] | None = None,
             after: Callable[[], None] | None = None,
+        ) -> None: ...
+        def _emit_drawer_fallback(self, problem: str) -> None: ...
+        def _dispatch_drawer(
+            self,
+            pulses: list[Callable[[], str]],
+            on_problem: Callable[[str], None],
+            *,
+            then: Callable[[], None] | None = None,
         ) -> None: ...
         def _day(self) -> DaySummary: ...
         def _ask_admin(
@@ -194,12 +203,23 @@ class PayingOut:
 
     def _record_payout(self, code: str) -> tuple[Attempt, str]:
         clerk = self._clerk or self.till.admins()[0].name
-        attempt, problem = self._payouts.confirm(clerk, code, self.now())
+        pulses: list[Callable[[], str]] = []
+        with self.till.defer_drawer(pulses.append):
+            attempt, problem = self._payouts.confirm(clerk, code, self.now())
         made = self._payouts.done
         if made is not None:
             self._entry = ""
             if made.source == CASH:
                 self._drawer_activity += 1
+
+            def on_payout_drawer_problem(drawer_problem: str) -> None:
+                if self._screen == "payouts" and self._payouts.done is made:
+                    self._payouts.trouble = f"{self._payouts.trouble} {drawer_problem}".strip()
+                    self._emit(self._message)
+                else:
+                    self._emit_drawer_fallback(drawer_problem)
+
+            self._dispatch_drawer(pulses, on_payout_drawer_problem)
         return attempt, problem
 
     @Slot()
