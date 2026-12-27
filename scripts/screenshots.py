@@ -128,7 +128,7 @@ def demo_shop(folder: Path) -> Iterator[Shop]:
 
 @contextmanager
 def trial_shop(folder: Path, data: Path) -> Iterator[Shop]:
-    till = open_trial(data, demo.PRODUCTS, demo.TAX, demo.METHODS, demo.people())
+    till = open_trial(data, demo.PRODUCTS, demo.TAX, demo.people())
     if till.needs_setup:
         till.recovery_key = MADE_UP_KEY  # the real one, even of a trial that is thrown away, is never drawn
     shop = Shop(folder, till)
@@ -239,10 +239,10 @@ def paying(folder: Path) -> None:
         app.go("pay")
         app.quickCash(5000)
         shop.picture("14-pay")
-        app.payMode("voucher")
+        app.payOther("")
         app.voucherStep(1)
         shop.picture("17-voucher")
-        app.acceptVouchers()
+        app.acceptOther()
         app.payMode("others")
         shop.type("15")
         app.stageCard("Debit")
@@ -292,6 +292,171 @@ def paying(folder: Path) -> None:
         app.newSale()
         shop.admin("close")
         shop.picture("34-close-stale")
+
+
+def other_ways(folder: Path) -> None:
+    with demo_shop(folder) as shop:
+        app = shop.app
+        app.start("Alex")
+        shop.admin("methods")
+        app.methodPick("Voucher")
+        shop.picture("55-payment-methods")
+        for name in ("gift certificate", "market token"):
+            app.methodAdd()
+            shop.write(name)
+            shop.picture("56-new-payment-method")
+            app.nameOk()
+            if name.startswith("gift"):
+                app.methodToggle("same_form")
+                app.methodToggle("change")
+            else:
+                app.methodTypeFace()
+                shop.type("2")
+                shop.picture("57-voucher-value")
+                app.methodSaveFace()
+                app.methodToggle("restricted")
+            app.methodToggle("active")
+        shop.picture("58-payment-method-rules")
+        app.go("admin")
+        app.pick("bread")
+        app.openMarks()
+        app.markProduct(app.view["admin"]["marks"][1]["key"])
+        shop.picture("59-marked-products")
+        app.go("sell")
+        for customer, note, keys in (
+            ("Example Hall", "", ("tea", "tea", "honey")),
+            ("Made-up Bakery", "order 12", ("jam", "jam", "jam", "pie")),
+            ("Sample School", "", ("candle", "juice", "juice")),
+        ):
+            for key in keys:
+                app.tap(key)
+            app.go("pay")
+            app.payMode("others")
+            app.payInvoice()
+            app.invoiceTypeCustomer()
+            for at, letter in enumerate(customer):
+                if at and letter.isupper():  # the first one is a capital anyway
+                    app.nameShift()
+                app.nameKey(letter.lower())
+            app.nameOk()
+            if note:
+                app.invoiceTypeNote()
+                shop.write(note)
+                app.nameOk()
+            if customer.startswith("Sample"):
+                shop.picture("60-invoice")
+            app.acceptInvoice()
+            shop.wait(lambda: not app.view["saved"].get("printing"))
+            shop.picture("61-invoice-saved")
+            app.newSale()
+        app.tap("pie")
+        app.tap("bread")
+        app.go("pay")
+        app.payMode("others")
+        app.payOther("")
+        shop.picture("62-other-ways-of-paying")
+        app.payOther(app.view["pay"]["others"][1]["key"])
+        shop.type("25")
+        shop.picture("63-any-amount")
+        app.payMode("others")
+        app.stageCard("Credit")
+        app.startCard()
+        shop.picture("64-credit-exception")
+        app.takeException()
+        app.cardResult("approved")
+        shop.wait(lambda: not app.view["saved"].get("printing"))
+        app.newSale()
+        shop.admin("invoices")
+        app.invoiceLook(2)
+        shop.picture("65-invoices")
+        app.invoicePay()
+        app.invoiceWay("Cheque")
+        app.invoicePaymentNote()
+        shop.write("number 104")
+        app.nameOk()
+        shop.picture("66-invoice-paid")
+        app.invoiceConfirm()
+        shop.passcode()
+        app.invoiceDone()
+        app.invoiceLook(1)
+        app.invoicePay()
+        app.invoiceWay("Cash")
+        app.invoiceConfirm()
+        shop.passcode()
+        shop.picture("67-invoice-paid-in-cash")
+        app.invoiceDone()
+        app.invoicesShow(False)
+        app.invoiceLook(2)
+        shop.picture("68-invoices-paid")
+        app.go("close")
+        shop.picture("69-close-day-with-invoices")
+
+
+def paying_out(folder: Path) -> None:
+    with demo_shop(folder) as shop:
+        app = shop.app
+
+        def pay(kind: int, row: int, rate: int, typed: str, source: str = "cash") -> None:
+            app.payoutKind(app.view["payouts"]["kinds"][kind]["id"])
+            app.payoutPayee(app.view["payouts"]["payees"][row]["id"])
+            app.payoutRate(app.view["payouts"]["rates"][rate]["id"] if rate >= 0 else 0)
+            shop.type(typed)
+            app.payoutFrom(source)
+
+        def confirm() -> None:
+            app.payoutReview()
+            app.payoutConfirm()
+            shop.passcode()
+
+        app.start("Alex")
+        shop.admin("payouts")
+        shop.picture("40-payout-payee")
+        pay(1, 2, 0, "7.5")
+        shop.picture("41-payout-amount")
+        app.payoutReview()
+        shop.picture("42-payout-review")
+        app.payoutConfirm()
+        shop.passcode()
+        shop.picture("43-payout-done")
+        app.payoutDone()
+        for kind, row, rate, typed, source in (
+            (0, 0, 1, "23", "cash"),
+            (0, 1, 1, "18.5", "cash"),
+            (2, 0, 1, "2", "cash"),
+            (1, 1, 0, "6.25", "other"),
+        ):
+            pay(kind, row, rate, typed, source)
+            confirm()
+            app.payoutDone()
+        pay(3, 0, -1, "96", "other")
+        app.payoutNote()
+        shop.write("cheque 104")
+        app.nameOk()
+        app.payoutStock()
+        app.payoutStockPick("honey")
+        shop.type("12")
+        app.payoutStockSet()
+        shop.picture("44-payout-stock")
+        app.payoutStockDone()
+        confirm()
+        app.payoutDone()
+        app.payoutTab("history")
+        app.payoutLook(3)
+        app.payoutReverse()
+        app.payoutReason("Wrong amount")
+        shop.picture("46-payout-reverse")
+        app.payoutConfirm()
+        shop.passcode()
+        app.payoutDone()
+        shop.picture("45-payout-history")
+        app.payoutTab("payees")
+        app.payoutPick(1)
+        shop.picture("47-payees")
+        app.payoutTab("rates")
+        app.payoutPick(1)
+        app.payoutPrice()
+        shop.type("18")
+        shop.picture("48-payout-rate")
 
 
 def administration(folder: Path) -> None:
@@ -357,13 +522,108 @@ def administration(folder: Path) -> None:
         shop.picture("38-sale-with-tax")
 
 
+def reporting(folder: Path) -> None:
+    with demo_shop(folder) as shop, tempfile.TemporaryDirectory() as files:
+        app = shop.app
+        app.start("Alex")
+        shop.admin("settings")
+        app.toggleTax()
+        app.go("sell")
+        for keys, vouchers in (
+            (("bread", "jam", "pie"), 2),
+            (("coffee", "lemonade", "candle"), 0),
+            (("juice", "bread", "soap"), 1),
+            (("honey", "bag"), 0),
+        ):
+            for key in keys:
+                app.tap(key)
+            shop.weigh("cheese" if vouchers else "nuts", "0.35")
+            app.go("pay")
+            if vouchers:
+                app.payOther("")
+                for _ in range(vouchers - 1):
+                    app.voucherStep(1)
+                app.acceptOther()
+                app.payMode("others")
+                shop.type("10")
+                app.stageCard("Debit")
+                app.startCard()
+                app.cardResult("approved")
+                app.payMode("cash")
+            app.quickCash(0)
+            app.acceptCash()
+            shop.wait(lambda: not app.view["saved"].get("printing"))
+            app.newSale()
+        shop.admin("refund")
+        app.refundOpen(1)
+        app.refundLineAll(0)
+        app.refundReason("Damaged or spoiled")
+        app.refundReview()
+        app.refundConfirm()
+        app.refundBack()
+        app.go("payouts")
+        for kind, row, rate, typed in ((0, 0, 1, "23"), (1, 2, 0, "7.5")):
+            app.payoutKind(app.view["payouts"]["kinds"][kind]["id"])
+            app.payoutPayee(app.view["payouts"]["payees"][row]["id"])
+            app.payoutRate(app.view["payouts"]["rates"][rate]["id"])
+            shop.type(typed)
+            app.payoutReview()
+            app.payoutConfirm()
+            shop.passcode()
+            app.payoutDone()
+
+        def save(name: str) -> None:
+            app.reportSaveAs()
+            shop.write(name)
+            app.nameOk()
+
+        app.go("reports")
+        app.reportGroup("method")
+        app.reportPeriod("close")
+        save("day sheet")
+        app.reportShow()
+        shop.picture("51-report-ways-of-paying")
+        app.reportChange()
+        app.reportGroup("product")
+        app.reportPeriod("dates")
+        app.reportStep("first", "day", -13)
+        save("two weeks by product")
+        shop.picture("49-reports")
+        app.reportShow()
+        shop.picture("50-report-by-product")
+        app.set_import_folder(Path(files))
+        app.reportExport()
+        assert app._saving_to
+        app._saving_to.folder = Path("/media/till/USB stick")  # made up: the real one has another name every time
+        app._emit()
+        shop.picture("52-export-report")
+        app.reportCancelExport()
+        app.reportChange()
+        app.reportTab("vouchers")
+        app.reportShow()
+        shop.picture("53-voucher-claim")
+        app.reportChange()
+        app.reportTab("payouts")
+        app.reportGroup("payout")
+        app.reportShow()
+        shop.picture("54-payouts-report")
+
+
 def make(folder: Path) -> list[str]:
     """Write every picture in the folder, remove any that is no longer made, and say which there are."""
     folder.mkdir(parents=True, exist_ok=True)
     drives, importing._usb_roots = importing._usb_roots, list  # not the disks of whoever makes them
     try:
         with tempfile.TemporaryDirectory() as new:
-            for scenes in (setting_up_and_unfinished, selling, paying, administration):
+            for scenes in (
+                setting_up_and_unfinished,
+                selling,
+                paying,
+                administration,
+                paying_out,
+                reporting,
+                other_ways,
+            ):
                 scenes(Path(new))
             pictures = sorted(Path(new).glob("*.png"))
             for old in folder.glob("*.png"):

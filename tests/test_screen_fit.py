@@ -1,0 +1,395 @@
+"""What the longest names and the fullest days look like: every word can be read, and nothing lies over anything else."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Iterator
+from dataclasses import dataclass, replace
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("QT_QUICK_BACKEND", "software")
+
+from PySide6.QtCore import QPoint, QRectF, Qt, qInstallMessageHandler
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQml import QQmlExpression, qmlContext
+from PySide6.QtQuick import QQuickItem
+from PySide6.QtTest import QTest
+
+from napos.domain.invoices import CUSTOMER_LENGTH, WAYS
+from napos.domain.methods import OtherMethod
+from napos.domain.payouts import Payee, PayeeKind, Rate
+from napos.services.invoices import InvoiceService
+from napos.ui.controller import Controller
+from napos.ui.window import make_view
+
+MESSAGES: list[str] = []
+LONG_CUSTOMER = "Worshipful Company of Mapmakers, Ledgers"  # as long as a customer's name may be
+LONG_PAYEE = "Bartholomew Featherstonehaugh-Wetherby"
+
+
+@dataclass(frozen=True)
+class Words:
+    text: str
+    at: QRectF  # what is drawn, not the space kept for it
+    cut: bool
+    size: int  # as drawn, after any shrinking
+
+
+class Shop:
+    """The till's window, and what can be read on it."""
+
+    def __init__(self) -> None:
+        MESSAGES.clear()
+        self.app = Controller()
+        self.view = make_view(self.app)
+        self.view.show()
+        self.app.start("Alex")
+
+    def words(self) -> list[Words]:
+        QTest.qWait(50)
+        found: list[Words] = []
+
+        def look(item: QQuickItem) -> None:
+            if not item.isVisible():
+                return
+            if item.metaObject().className().startswith(("QQuickText", "Label_")) and item.property("text"):
+                wide, high = item.property("contentWidth"), item.property("contentHeight")
+                across, down, size = (
+                    QQmlExpression(qmlContext(item), item, name).evaluate()[0]
+                    for name in ("effectiveHorizontalAlignment", "verticalAlignment", "fontInfo.pixelSize")
+                )
+                left = {2: 1.0, 4: 0.5}.get(across, 0.0) * (item.width() - wide)  # right, or in the middle
+                top = {64: 1.0, 128: 0.5}.get(down, 0.0) * (item.height() - high)  # bottom, or in the middle
+                at = item.mapRectToScene(QRectF(left, top, wide, high))
+                found.append(Words(item.property("text"), at, item.property("truncated"), size))
+            for child in item.childItems():
+                look(child)
+
+        look(self.view.rootObject())
+        return found
+
+    def read(self, text: str) -> Words:
+        """The one place that says this, whole."""
+        found = [words for words in self.words() if words.text == text]
+        assert len(found) == 1, (text, [words.text for words in self.words()])
+        assert not found[0].cut, text
+        return found[0]
+
+    def tap(self, text: str) -> None:
+        QTest.mouseClick(self.view, Qt.MouseButton.LeftButton, pos=self.read(text).at.center().toPoint())
+        QTest.qWait(30)
+
+    def tap_at(self, x: int, y: int) -> None:
+        QTest.mouseClick(self.view, Qt.MouseButton.LeftButton, pos=QPoint(x, y))
+        QTest.qWait(30)
+
+    def clear(self) -> None:
+        """No words are off the screen or over others."""
+        every = self.words()
+        for number, one in enumerate(every):
+            assert QRectF(0, 0, 1024, 768).contains(one.at), one
+            for other in every[number + 1 :]:
+                shared = one.at.intersected(other.at)
+                assert shared.width() <= 1 or shared.height() <= 4, (one, other)
+
+    def write(self, text: str) -> None:
+        for letter in text:
+            self.app.nameKey(letter)
+        self.app.nameOk()
+
+    def press(self, text: str) -> None:
+        for pressed in text:
+            self.app.key(pressed)
+
+    def admin(self, screen: str) -> dict:
+        self.app.go(screen)
+        for digit in "1234" if self.app.view["lock"] else "":
+            self.app.lockKey(digit)
+        self.app.lockOk()
+        return self.app.view.get(screen, {})
+
+
+@pytest.fixture
+def shop() -> Iterator[Shop]:
+    app = QGuiApplication.instance() or QGuiApplication([])
+    assert app
+    before = qInstallMessageHandler(lambda kind, context, text: MESSAGES.append(text))
+    shop = Shop()
+    yield shop
+    shop.view.close()
+    qInstallMessageHandler(before)
+    errors = [m for m in MESSAGES if ".qml" in m]
+    assert not errors, errors
+
+
+def pay_every_way(shop: Shop) -> list[str]:
+    """Take a payment in as many ways as there can be at once, and give their names."""
+    app = shop.app
+    names = [f"Harbour market card no {number}" for number in range(8)]
+    app.till.put_method(replace(app.till.others["Voucher"], active=False))
+    for number, name in enumerate(names):
+        app.till.put_method(OtherMethod(f"m{number}", name))
+    app.sale.methods = app.till.methods
+    app.tap("pie")
+    app.tap("pie")
+    app.go("pay")
+    app.payMode("others")
+    for number in range(8):
+        app.payOther(f"m{number}")
+        shop.press("1.25")
+        app.acceptOther()
+        app.payMode("others")
+    for card in ("Debit", "Credit"):
+        app.payMode("others")
+        shop.press("1")
+        app.stageCard(card)
+        app.startCard()
+        app.takeException()
+        app.cardResult("approved")
+    app.payMode("others")
+    shop.press("2")
+    app.payInvoice()
+    app.invoiceTypeCustomer()
+    shop.write("ash")
+    app.acceptInvoice()
+    app.quickCash(0)
+    app.acceptCash()
+    assert app.view["screen"] == "saved"
+    app.newSale()
+    return [*names, "Cash", "Debit", "Credit", "Invoice"]
+
+
+@pytest.mark.parametrize("screen", ["payouts", "reports", "invoices", "methods", "settings", "close", "refund"])
+def test_each_admin_section_leads_back_to_admin_without_locking(shop: Shop, screen: str) -> None:
+    shop.admin(screen)
+    assert shop.app.view["screen"] == screen
+    for saves in (False, True):  # a trial has more to say in the middle
+        shop.app.till.saves = saves
+        shop.app.changed.emit()
+        header = [words for words in shop.words() if words.at.bottom() <= 56]
+        assert any(words.text.startswith("TRIAL" if saves else "DEMO") for words in header)
+        for number, one in enumerate(header):
+            assert not one.cut and one.size >= 15, one
+            assert not any(one.at.intersects(other.at) for other in header[number + 1 :]), one
+    (back,) = [words for words in header if words.text == "Admin"]
+    shop.tap_at(round(back.at.center().x()), round(back.at.center().y()))
+    assert shop.app.view["screen"] == "admin" and not shop.app.view["lock"]
+
+
+def test_a_report_with_every_way_of_paying_can_be_read(shop: Shop) -> None:
+    ways = pay_every_way(shop)
+    shop.admin("reports")
+    shop.app.reportShow()
+    lines = shop.app._reports.table.lines
+    assert len(lines) == 15
+    seen: list[str] = []
+    for page in range(1, 3):
+        shop.clear()
+        for words in shop.words():
+            if words.at.top() >= 600:
+                assert not words.cut and words.size >= 13, words
+        seen += [line["label"] for line in shop.app.view["reports"]["lines"]]
+        assert [label for label, _ in lines][: len(seen)] == seen
+        shop.tap(f"More\n{page} of 2")
+    assert {f"Of that, {way}" for way in ways} <= set(seen) and len(seen) == 15
+    assert shop.app.view["reports"]["linePage"] == 0  # round to the first again
+
+
+def test_a_full_day_with_both_warnings_fits_the_close(shop: Shop) -> None:
+    app = shop.app
+    app.tap("coffee")
+    app.holdCart()
+    ways = pay_every_way(shop)
+    for number, way in enumerate(WAYS):  # and an invoice paid in each way there is
+        app.tap("pie")
+        app.go("pay")
+        app.sale.pay_invoice(app.sale.due, "Ash")
+        app._finish_or_stay(0)
+        service = InvoiceService(app.till, app.sale.cash_step)
+        invoice = service.book.invoice(app.view["saved"]["receipt"])
+        assert service.mark_paid(f"w{number}", invoice, way, "", "Alex", "1234", 0.0)[0]
+        app.newSale()
+    shop.admin("close")
+    shop.press("100")
+    app.saveCount()
+    app.go("sell")
+    app.tap("coffee")
+    app.go("pay")
+    app.quickCash(0)
+    app.acceptCash()
+    app.newSale()
+    close = shop.admin("close")
+    assert len(close["byMethod"]) == len(ways) == 12 and close["stale"] and close["parkedCount"] == 1
+    shop.clear()
+    assert shop.read("The drawer changed after this count. Count again.").at.right() < 600
+    parked = next(words for words in shop.words() if words.text.startswith("1 parked basket"))
+    assert parked.at.left() >= 620 and not parked.cut
+
+
+def test_the_payee_is_whole_in_the_totals(shop: Shop) -> None:
+    app = shop.app
+    shop.admin("payouts")
+    app._payout_service.put_payee(Payee(0, 1, LONG_PAYEE))
+    app.payoutPayee(max(app._payout_service.payees))
+    app.payoutRate(0)
+    shop.press("4321")
+    app.payoutReview()
+    app.payoutConfirm()
+    for digit in "1234":
+        app.lockKey(digit)
+    app.lockOk()
+    app.payoutDone()
+    app.payoutTab("history")
+    shop.clear()
+    totals = [words for words in shop.words() if words.text == LONG_PAYEE and words.at.left() > 620]
+    assert len(totals) == 1 and not totals[0].cut
+
+
+def test_a_new_rate_is_asked_for_in_words_that_fit(shop: Shop) -> None:
+    shop.admin("payouts")
+    shop.app.payoutTab("rates")
+    shop.app.payoutAdd()
+    shop.read("New rate: paid per\u2026")
+    shop.read("Such as hour, crate or load. Its price comes next.")
+    shop.app.nameOk()
+    shop.read("Type a name.")  # in place of the example
+
+
+def test_what_was_just_added_or_renamed_is_on_the_page_shown(shop: Shop) -> None:
+    app = shop.app
+    shop.admin("payouts")
+    service = app._payout_service
+    for number in range(20):
+        service.put_payee(Payee(0, 1, f"Hand {number:02d}"))
+        service.put_kind(PayeeKind(0, f"Crew {number:02d}"))
+        service.put_rate(Rate(0, f"box {number:02d}", 100))
+
+    def picked() -> list[str]:
+        return [row["name"] for row in app.view["payouts"]["rows"] if row["on"]]
+
+    app.payoutTab("payees")
+    app.payoutAdd()
+    shop.write("mallory")
+    assert picked() == ["Mallory"]
+    app.payoutRename()
+    for _ in "mallory":
+        app.nameBack()
+    shop.write("aaron")
+    assert picked() == ["Aaron"] and app.view["payouts"]["page"] == 0
+    app.payoutTab("kinds")
+    app.payoutAdd()
+    shop.write("drivers")
+    assert picked() == ["Drivers"]
+    app.payoutTab("rates")
+    app.payoutAdd()
+    shop.write("mile")
+    shop.press("0.60")
+    app.payoutSavePrice()
+    assert picked() == ["$0.60 per mile"]
+    app.payoutTab("pay")
+    app.payoutKind(1)
+    app.payoutAdd()
+    shop.write("zelda")
+    app.payoutChangePayee()
+    assert [row["name"] for row in app.view["payouts"]["payees"] if row["on"]] == ["Zelda"]
+
+
+def test_a_long_customer_is_whole_on_every_invoice_screen(shop: Shop) -> None:
+    app = shop.app
+    assert len(LONG_CUSTOMER) == CUSTOMER_LENGTH
+    for customer in (LONG_CUSTOMER, "W" * 12 + " " + "M" * 12 + " Ash"):
+        app.tap("tea")
+        app.go("pay")
+        app.sale.pay_invoice(app.sale.due, customer)
+        app._finish_or_stay(0)
+        app.newSale()
+    shop.admin("invoices")
+    for number, customer in ((1, LONG_CUSTOMER), (2, "W" * 12 + " " + "M" * 12 + " Ash")):
+        app.invoiceLook(number)
+        shop.clear()
+        named = [words for words in shop.words() if words.text == customer]
+        assert len(named) == 2 and not any(words.cut for words in named)
+        app.invoicePay()
+        app.invoiceWay("Cheque")
+        shop.read(customer)
+        app.invoiceConfirm()
+        for digit in "1234":
+            app.lockKey(digit)
+        app.lockOk()
+        shop.read(customer)
+        shop.clear()
+        app.invoiceDone()
+
+
+def test_one_name_for_the_other_payment_methods(shop: Shop) -> None:
+    app = shop.app
+    app.tap("juice")
+    app.go("pay")
+    shop.tap("Other payment methods")
+    assert app.view["pay"]["mode"] == "others"
+    app.payMode("cash")
+    app.go("sell")
+    shop.admin("settings")
+    shop.tap("Other payment methods")
+    shop.tap("New payment method")
+    shop.read("Name of the new payment method")
+
+
+def test_a_rate_asks_for_the_number_of_units(shop: Shop) -> None:
+    app = shop.app
+    shop.admin("payouts")
+    app.payoutPayee(1)
+    app.payoutRate(1)
+    unit = app._payout_service.rates[1].unit
+    shop.read(f"Number of units ({unit})")
+    shop.read(f"Type the number of units ({unit}).")
+
+
+def test_vouchers_stop_at_what_they_can_pay_for(shop: Shop) -> None:
+    app = shop.app
+    app.tap("juice")
+    app.go("pay")
+    app.payMode("others")
+    app.payOther("")
+    assert app.view["pay"]["other"]["canMore"] is False
+    for _ in range(2):
+        shop.tap_at(250, 328)  # +
+    other = app.view["pay"]["other"]
+    assert (other["count"], other["applied"], other["ready"]) == (1, "$4.50", True)
+    app.acceptOther()
+    assert app.view["screen"] == "saved"
+    assert app.till.store.db.execute("SELECT vouchers, received FROM payment").fetchall() == [(1, 500)]
+
+
+def test_much_change_for_a_certificate_waits_for_the_admin(shop: Shop) -> None:
+    app = shop.app
+    app.till.put_method(OtherMethod("gift", "Gift certificate", same_form=True, change=True))
+    app.sale.methods = app.till.methods
+    app.tap("coffee")  # $2.75
+    app.go("pay")
+    app.payOther("gift")
+    shop.press("150")
+    shop.read("Change above $100.00 needs the admin passcode.")
+    app.acceptOther()
+    assert app.view["lock"]["message"] == "Give $147.25 in change for Gift certificate" and not app.sale.payments
+    app.lockCancel()
+    assert not app.sale.payments and app.view["pay"]["other"]["typed"] == "$150.00"
+    app.acceptOther()
+    app.lockKey("9")
+    app.lockOk()
+    assert app.view["lock"]["message"] == "Wrong passcode." and not app.sale.payments
+    for digit in "1234":
+        app.lockKey(digit)
+    app.lockOk()
+    assert not app.view["lock"] and app.view["screen"] == "saved" and app.view["saved"]["change"] == "$147.25"
+    app.newSale()
+    app.tap("coffee")
+    app.go("pay")
+    app.payOther("gift")
+    shop.press("99999")
+    other = app.view["pay"]["other"]
+    assert not other["ready"] and other["problem"] == "It gives $10,000.00 in change at most."
+    app.acceptOther()
+    assert not app.view["lock"] and not app.sale.payments

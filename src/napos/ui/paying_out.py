@@ -1,0 +1,263 @@
+"""The Payouts screen: what its buttons do, mixed into the controller. The rules are in services/payouts.py."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import datetime
+from typing import TYPE_CHECKING, Any
+
+from PySide6.QtCore import Slot
+
+from .. import demo
+from ..domain.money import money
+from ..domain.payouts import CASH, Payee, PayeeKind, Rate
+from ..services.access import Attempt
+from ..services.day_close import DaySummary
+from ..services.payouts import PayoutDesk, PayoutService
+from ..services.till import SaveFailed, Till
+
+if TYPE_CHECKING:
+    from .controller import Naming
+
+
+def demo_payees(till: Till) -> None:
+    """Give the demo its invented payees and rates."""
+    service = PayoutService(till, demo.CASH_STEP)
+    kinds = {}
+    for kind, names in demo.PAYEES.items():
+        kinds[kind] = service.put_kind(PayeeKind(0, kind, kind == demo.SUPPLIERS))
+        for name in names:
+            service.put_payee(Payee(0, kinds[kind], name))
+    for unit, cents, who in demo.RATES:
+        service.put_rate(Rate(0, unit, cents, kinds[who] if who else None))
+
+
+class PayingOut:
+    """The part of the controller behind PayoutScreen.qml."""
+
+    if TYPE_CHECKING:  # what the controller has
+        till: Till
+        now: Callable[[], float]
+        _entry: str
+        _screen: str
+        _elevated: bool
+        _clerk: str
+        _naming: Naming | None
+        _drawer_activity: int
+
+        def _emit(self, message: str = "") -> None: ...
+        def _day(self) -> DaySummary: ...
+        def _ask_admin(
+            self,
+            then: str,
+            message: str = "",
+            act: Callable[[str], None] | None = None,
+            record: Callable[[str], tuple[Attempt, str]] | None = None,
+        ) -> None: ...
+
+    def _start_paying_out(self, cash_step: int) -> None:
+        self._payout_service = PayoutService(self.till, cash_step)
+        self._new_payouts()
+
+    def _new_payouts(self) -> None:
+        self._payouts = PayoutDesk(self._payout_service, lambda: datetime.fromtimestamp(self.now()).date())
+        self._entry = ""
+
+    def _payouts_view(self) -> dict[str, Any]:
+        self._payouts.typed = self._entry
+        view = self._payouts.view()
+        if view["mode"] == "review" and view["cash"]:
+            expected = self._day().expected
+            if view["paidCents"] > expected:
+                view["warning"] = f"That is more than the {money(max(expected, 0))} expected in the drawer."
+        return view
+
+    def _payout_does(self, act: Callable[[], str | None]) -> None:
+        """Run one action on the Payouts screen, which needs the admin passcode."""
+        if not self._elevated or self._screen != "payouts":
+            return
+        self._payouts.typed = self._entry
+        try:
+            problem = act() or ""
+        except SaveFailed as error:
+            problem = f"Not saved: {error}"
+        except ValueError as error:
+            problem = str(error)
+        self._entry = self._payouts.typed
+        self._emit(problem)
+
+    def _payout_types(
+        self, title: str, text: str, done: Callable[[str], str | None], unit: bool = False, hint: str = ""
+    ) -> None:
+        """Open the on-screen keyboard. `done` takes what was typed, and says what is wrong with it."""
+        from .controller import Naming
+
+        if not self._elevated or self._screen != "payouts":
+            return
+
+        def take(name: str) -> str:
+            self._payouts.typed = self._entry
+            try:
+                problem = done(name) or ""
+            except SaveFailed as error:
+                problem = f"Not saved: {error}"
+            self._entry = self._payouts.typed
+            return problem
+
+        self._naming = Naming("unit" if unit else "payout", text, title=title, hint=hint, done=take)
+        self._emit()
+
+    @Slot(str)
+    def payoutTab(self, tab: str) -> None:
+        self._payout_does(lambda: self._payouts.choose_tab(tab))
+
+    @Slot(str, int)
+    def payoutTurn(self, name: str, by: int) -> None:
+        self._payout_does(lambda: self._payouts.turn(name, by))
+
+    # ----- a new payout -----
+
+    @Slot(int)
+    def payoutKind(self, number: int) -> None:
+        self._payout_does(lambda: self._payouts.choose_kind(number))
+
+    @Slot(int)
+    def payoutPayee(self, number: int) -> None:
+        self._payout_does(lambda: self._payouts.choose_payee(number))
+
+    @Slot()
+    def payoutChangePayee(self) -> None:
+        self._payout_does(self._payouts.change_payee)
+
+    @Slot(int)
+    def payoutRate(self, number: int) -> None:
+        self._payout_does(lambda: self._payouts.choose_rate(number))
+
+    @Slot(str)
+    def payoutFrom(self, source: str) -> None:
+        self._payout_does(lambda: self._payouts.pay_from(source))
+
+    @Slot()
+    def payoutNote(self) -> None:
+        self._payout_types("Note for this payout", self._payouts.note, self._payouts.set_note)
+
+    @Slot()
+    def payoutStock(self) -> None:
+        self._payout_does(self._payouts.open_stock)
+
+    @Slot()
+    def payoutStockDone(self) -> None:
+        self._payout_does(self._payouts.close_stock)
+
+    @Slot(str)
+    def payoutStockBy(self, mode: str) -> None:
+        self._payout_does(lambda: self._payouts.stock_by(mode))
+
+    @Slot(str)
+    def payoutStockPick(self, row: str) -> None:
+        """A product to count, or a lot already received."""
+        if self._payouts.stock_mode == "now":
+            self._payout_does(lambda: self._payouts.count_product(row))
+        elif row.isdigit():
+            self._payout_does(lambda: self._payouts.toggle_receipt(int(row)))
+
+    @Slot()
+    def payoutStockSet(self) -> None:
+        self._payout_does(self._payouts.set_received)
+
+    @Slot()
+    def payoutReview(self) -> None:
+        self._payout_does(self._payouts.review)
+
+    @Slot()
+    def payoutChange(self) -> None:
+        self._payout_does(self._payouts.change)
+
+    @Slot()
+    def payoutConfirm(self) -> None:
+        """Pay or reverse what is on screen. The till checks the passcode again for each one."""
+        if self._elevated and self._screen == "payouts" and (question := self._payouts.question()):
+            self._ask_admin("", question, record=self._record_payout)
+
+    def _record_payout(self, code: str) -> tuple[Attempt, str]:
+        clerk = self._clerk or self.till.admins()[0].name
+        attempt, problem = self._payouts.confirm(clerk, code, self.now())
+        made = self._payouts.done
+        if made is not None:
+            self._entry = ""
+            if made.source == CASH:
+                self._drawer_activity += 1
+        return attempt, problem
+
+    @Slot()
+    def payoutDone(self) -> None:
+        self._payout_does(self._payouts.finish)
+
+    # ----- looking back -----
+
+    @Slot(str)
+    def payoutsBy(self, unit: str) -> None:
+        self._payout_does(lambda: self._payouts.look_by(unit))
+
+    @Slot(int)
+    def payoutsBack(self, by: int) -> None:
+        self._payout_does(lambda: self._payouts.look_back(by))
+
+    @Slot(int)
+    def payoutLook(self, number: int) -> None:
+        self._payout_does(lambda: self._payouts.look_at(number))
+
+    @Slot()
+    def payoutReverse(self) -> None:
+        self._payout_does(self._payouts.start_reversal)
+
+    @Slot()
+    def payoutKeep(self) -> None:
+        self._payout_does(self._payouts.stop_reversal)
+
+    @Slot(str)
+    def payoutReason(self, reason: str) -> None:
+        self._payout_does(lambda: self._payouts.set_reason(reason))
+
+    @Slot()
+    def payoutTypeReason(self) -> None:
+        self._payout_types("Reason for the reversal", "", self._payouts.set_reason)
+
+    # ----- payees, kinds and rates -----
+
+    @Slot(int)
+    def payoutPick(self, number: int) -> None:
+        self._payout_does(lambda: self._payouts.pick(number))
+
+    @Slot()
+    def payoutAdd(self) -> None:
+        titles = {"kinds": "Name of the new kind of payee", "rates": "New rate: paid per\u2026"}
+        tab = self._payouts.tab
+        hint = "Such as hour, crate or load. Its price comes next." if tab == "rates" else ""
+        self._payout_types(titles.get(tab, "Name of the new payee"), "", self._payouts.add, tab == "rates", hint)
+
+    @Slot()
+    def payoutRename(self) -> None:
+        if name := self._payouts.name_now():
+            rates = self._payouts.tab == "rates"
+            self._payout_types("What this rate pays for" if rates else "New name", name, self._payouts.rename, rates)
+
+    @Slot()
+    def payoutActive(self) -> None:
+        self._payout_does(self._payouts.toggle_active)
+
+    @Slot()
+    def payoutBringsStock(self) -> None:
+        self._payout_does(self._payouts.toggle_stock)
+
+    @Slot()
+    def payoutNextKind(self) -> None:
+        self._payout_does(self._payouts.next_kind)
+
+    @Slot()
+    def payoutPrice(self) -> None:
+        self._payout_does(self._payouts.edit_price)
+
+    @Slot()
+    def payoutSavePrice(self) -> None:
+        self._payout_does(self._payouts.save_price)
