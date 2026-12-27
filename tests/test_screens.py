@@ -3640,6 +3640,8 @@ def test_discount_code_entry_is_masked_with_dots_on_sell_screen(screen) -> None:
     # Per-line code entry is also masked, while admin discount entry keeps view["entry"]
     controller.typeQuantity(0)
     controller.openLineDiscount()
+    controller.key("5")
+    assert controller.view["entry"] == "5"
     controller.discountCode()
     controller.key("5")
     controller.key("5")
