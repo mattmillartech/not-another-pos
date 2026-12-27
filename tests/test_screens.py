@@ -3380,7 +3380,7 @@ def test_catalogue_picture_files_round_trip_and_stay_inside_the_csv_folder(scree
     ("limit", "value", "message", "decoded"),
     [
         ("MAX_IMPORT_PICTURES", 2, "at most 2 different pictures", ["one.jpg", "two.jpg"]),
-        ("MAX_IMPORT_PICTURE_BYTES", 6, "Pictures exceed", ["one.jpg", "two.jpg", "three.jpg"]),
+        ("MAX_IMPORT_PICTURE_BYTES", 14, "Pictures exceed", ["one.jpg", "two.jpg", "three.jpg", "four.jpg"]),  # per row
     ],
 )
 def test_import_preview_reuses_picture_loads_and_bounds_new_ones(
