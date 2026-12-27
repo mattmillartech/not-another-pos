@@ -257,3 +257,37 @@ def test_a_missing_database_is_not_backed_up_as_empty(tmp_path: Path, store: Sto
     with pytest.raises(sqlcipher.OperationalError):
         backup(store.db, tmp_path / "copy.db", key, replace=True)
     assert (tmp_path / "copy.db").read_bytes() == good and not (tmp_path / "till.db").exists()
+
+
+def test_line_discounts_snapshot_in_sqlcipher_and_reverse_discounted_net_and_tax(store: Store) -> None:
+    settings = TaxSettings(True, False, (TaxRate("standard", "Standard", 1000),), "standard")
+    store.put_tax_settings(settings)
+    sale = Sale(tax=settings, methods=METHODS)
+    sale.add(BREAD, 2000)  # 13.00 shelf, voucher_ok=True
+    sale.add(SOAP)  # 5.99 shelf
+    sale.set_line_discount(0, "override", 500)  # 10.00 subtotal + 1.00 tax = 11.00 gross
+    sale.set_line_discount(1, "amount", 99)  # 5.00 subtotal + 0.50 tax = 5.50 gross
+    sale.pay_vouchers(500)
+    sale.pay_exact("Debit", sale.due)
+    number = store.save_sale("ld1", "Alex", sale)
+
+    # Catalogue prices are untouched
+    assert {p.key: p.price for p in store.products()} == {"bread": 650, "soap": 599}
+
+    rows = store.db.execute(
+        "SELECT price, net, tax, discount_kind, discount_value, discount_cents FROM sale_line"
+        " WHERE sale_id = ? ORDER BY position",
+        (number,),
+    ).fetchall()
+    assert rows == [
+        (650, 1100, 100, "override", 500, 300),
+        (599, 550, 50, "amount", 99, 99),
+    ]
+
+    # Partial then full return reverses exact discounted net and tax
+    first = refund(store, "ldr1", number, [1000, 0])
+    assert (first.vouchers, first.other) == (0, (Back("Debit", 550, 1, 1150),))
+    second = refund(store, "ldr2", number, [1000, 1000])
+    assert (second.vouchers, second.other) == (1, (Back("Debit", 600, 1, 1150),))
+    assert store.db.execute("SELECT sum(amount), sum(tax) FROM refund_line").fetchone() == (1650, 150)
+

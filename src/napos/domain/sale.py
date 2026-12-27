@@ -24,6 +24,9 @@ class Product:
     hidden: bool = False  # kept for past sales, but not offered on the sale screen
 
 
+LINE_DISCOUNT_KINDS = ("", "amount", "percent", "override")
+
+
 @dataclass
 class Line:
     product: Product
@@ -32,15 +35,47 @@ class Line:
     tax_points: int = 0  # the rate when the line was added
     tax_included: bool = False
     off: int = 0  # its share of a discount on the sale
+    discount_kind: str = ""  # "", "amount", "percent", or "override"
+    discount_value: int = 0  # cents off, hundredths of a percent, or override unit price in cents
+    discount_cents: int = 0  # computed line adjustment in cents (may be negative if override > shelf)
+
+    def __post_init__(self) -> None:
+        self.recompute_discount()
+
+    def recompute_discount(self) -> None:
+        """Validate line discount settings and recompute `discount_cents` in integer cents."""
+        if self.discount_kind not in LINE_DISCOUNT_KINDS:
+            raise ValueError(f"unknown line discount kind: {self.discount_kind!r}")
+        if self.discount_kind == "":
+            if self.discount_value != 0:
+                raise ValueError("discount value must be zero when no line discount is set")
+            self.discount_cents = 0
+        elif self.discount_kind == "amount":
+            if self.discount_value <= 0:
+                raise ValueError("line discount amount must be above zero")
+            self.discount_cents = min(self.discount_value, self.shelf_total)
+        elif self.discount_kind == "percent":
+            if not 0 < self.discount_value <= 10000:
+                raise ValueError("line discount percentage must be above zero and at most 100")
+            self.discount_cents = (self.shelf_total * self.discount_value + 5000) // 10000
+        elif self.discount_kind == "override":
+            if self.discount_value < 0:
+                raise ValueError("override price cannot be negative")
+            self.discount_cents = self.shelf_total - line_total(self.discount_value, self.quantity)
 
     @property
     def shelf_total(self) -> int:
         return line_total(self.product.price, self.quantity)
 
     @property
+    def subtotal(self) -> int:
+        """Shelf price times quantity, less any line discount or price override."""
+        return self.shelf_total - self.discount_cents
+
+    @property
     def total(self) -> int:
-        """Shelf price times quantity, less its share of any discount."""
-        return self.shelf_total - self.off
+        """Line subtotal, less its share of any whole-sale discount."""
+        return self.subtotal - self.off
 
     @property
     def tax(self) -> int:
@@ -85,12 +120,17 @@ class Sale:
         return sum(line.shelf_total for line in self.lines)
 
     @property
+    def subtotal(self) -> int:
+        """Sum of line subtotals after per-line discounts and overrides, before whole-sale discount."""
+        return sum(line.subtotal for line in self.lines)
+
+    @property
     def discount_total(self) -> int:
-        return self.discount.off(self.shelf_total) if self.discount else 0
+        return self.discount.off(self.subtotal) if self.discount else 0
 
     def priced(self) -> list[Line]:
-        """The lines as they will be charged, each with its share of the discount."""
-        offs = shares(self.discount_total, [line.shelf_total for line in self.lines])
+        """The lines as they will be charged, each with its share of the whole-sale discount."""
+        offs = shares(self.discount_total, [line.subtotal for line in self.lines])
         return [replace(line, off=off) for line, off in zip(self.lines, offs)]
 
     @property
@@ -104,6 +144,14 @@ class Sale:
     def set_discount(self, discount: Discount | None) -> None:
         self._editable()
         self.discount = discount
+
+    def set_line_discount(self, index: int, kind: str = "", value: int = 0) -> None:
+        """Apply or clear a per-line discount or one-off price override on `self.lines[index]`."""
+        self._editable()
+        line = self.lines[index]
+        # Validate on a copy first so a bad input leaves the line untouched.
+        updated = replace(line, discount_kind=kind, discount_value=value)
+        self.lines[index] = updated
 
     @property
     def paid(self) -> int:
@@ -169,9 +217,14 @@ class Sale:
         new = Line(product, quantity, typed_weight, rate.points if rate else 0, bool(rate) and self.tax.included)
         if not product.weighed:
             for line in self.lines:
-                # A change to the product or its tax applies to new lines only.
+                # A change to the product, its tax, or a line discount applies to separate lines only.
                 same = replace(line.product, stock=None) == replace(product, stock=None)
-                if same and (line.tax_points, line.tax_included) == (new.tax_points, new.tax_included):
+                if (
+                    same
+                    and (line.tax_points, line.tax_included) == (new.tax_points, new.tax_included)
+                    and (line.discount_kind, line.discount_value, line.discount_cents)
+                    == (new.discount_kind, new.discount_value, new.discount_cents)
+                ):
                     line.quantity += quantity
                     return
         self.lines.append(new)
@@ -180,7 +233,9 @@ class Sale:
         self._editable()
         if quantity <= 0:
             raise ValueError("quantity must be above zero")
-        self.lines[index].quantity = quantity
+        line = self.lines[index]
+        line.quantity = quantity
+        line.recompute_discount()
 
     def remove(self, index: int) -> None:
         self._editable()

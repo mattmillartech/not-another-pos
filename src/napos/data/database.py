@@ -137,6 +137,12 @@ MIGRATIONS = (
     """,
     # 4: products taken off the sale screen
     "ALTER TABLE product ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;",
+    # 5: per-line discounts and price overrides
+    """
+    ALTER TABLE sale_line ADD COLUMN discount_kind TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sale_line ADD COLUMN discount_value INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE sale_line ADD COLUMN discount_cents INTEGER NOT NULL DEFAULT 0;
+    """,
 )
 
 
