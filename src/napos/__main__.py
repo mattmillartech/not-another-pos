@@ -92,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
     controller = controller_for(till)
     app.aboutToQuit.connect(controller.close)
     view = make_view(controller)
-    view.show()
+    view.showMaximized()  # a till's own screen is no bigger than 1024x768, and the pictures scale to fit
     code = app.exec()
     view.setSource(QUrl())  # take the screens down while what they read still exists
     return code
