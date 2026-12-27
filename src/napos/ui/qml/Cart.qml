@@ -35,10 +35,10 @@ Item {
                             spacing: 8
                             enabled: !v.frozen
                             Btn { visible: !modelData.weighed && !modelData.custom; width: 56; height: 48; size: 24; text: "\u2212"; onTapped: app.step(modelData.index, -1) }
-                            Btn { visible: !modelData.custom; width: modelData.weighed ? 224 : 96; height: 48; text: modelData.quantity; onTapped: app.typeQuantity(modelData.index) }
+                            Btn { visible: !modelData.custom; width: modelData.weighed ? 272 : 96; height: 48; size: modelData.weights ? 14 : 18; text: modelData.weights ? modelData.quantity + " net\n" + modelData.weights : modelData.quantity; onTapped: app.typeQuantity(modelData.index) }
                             Btn { visible: !modelData.weighed && !modelData.custom; width: 56; height: 48; size: 24; text: "+"; onTapped: app.step(modelData.index, 1) }
                             Btn { visible: modelData.custom; width: 168; height: 48; text: "Discount item"; onTapped: app.discountCustom(modelData.index) }
-                            Item { width: modelData.custom ? 96 : 40; height: 1 }
+                            Item { width: modelData.custom ? 96 : 40; height: 1; visible: !modelData.weighed }
                             Btn { width: 104; height: 48; danger: true; text: "Remove"; onTapped: app.remove(modelData.index) }
                         }
                     }

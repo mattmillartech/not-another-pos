@@ -6,14 +6,12 @@ import json
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
 
 from ..domain.access import Person
 from ..domain.discount import Discount
 from ..domain.money import round_cash
 from ..domain.refunds import CARDS, INVOICE, Choice, Method, MethodReturn, Plan, Refunded, SoldLine, Tender, plan_refund
 from ..domain.refunds import CASH as CASH_KEY
-from ..domain.reports import WeighedReportRow
 from ..domain.sale import Product, Sale
 from ..domain.scale import WeighSettings
 from ..domain.tax import TaxRate, TaxSettings
@@ -204,54 +202,6 @@ class Store:
             )
             for key, name, price, category, weighed, unit, counted, voucher, tax, hidden, tare, count in rows
         ]
-
-    def export_catalogue(self) -> dict[str, Any]:
-        """Export only the product catalogue (no sales, stock history or passcodes)."""
-        return {
-            "version": 1,
-            "products": [
-                {
-                    "key": p.key,
-                    "name": p.name,
-                    "price": p.price,
-                    "category": p.category,
-                    "weighed": p.weighed,
-                    "unit": p.unit,
-                    "tare": p.tare,
-                    "voucher_ok": p.voucher_ok,
-                    "tax": p.tax,
-                    "hidden": p.hidden,
-                }
-                for p in self.products()
-            ],
-        }
-
-    def import_catalogue(self, payload: dict[str, Any]) -> None:
-        """Import products from a catalogue-only export, preserving existing stock counts."""
-        items = payload.get("products")
-        if not isinstance(items, list):
-            raise TypeError("catalogue export must contain a products list")
-        existing = {p.key: p for p in self.products()}
-        with transaction(self.db):
-            for raw in items:
-                if not isinstance(raw, dict):
-                    raise TypeError("each catalogue entry must be an object")
-                key = str(raw["key"])
-                prior = existing.get(key)
-                product = Product(
-                    key=key,
-                    name=str(raw["name"]),
-                    price=int(raw["price"]),
-                    category=str(raw["category"]),
-                    weighed=bool(raw.get("weighed", False)),
-                    unit=str(raw.get("unit", "")),
-                    stock=prior.stock if prior is not None else None,
-                    voucher_ok=bool(raw.get("voucher_ok", False)),
-                    tax=str(raw.get("tax", "")),
-                    hidden=bool(raw.get("hidden", False)),
-                    tare=int(raw.get("tare", 0)),
-                )
-                self._put_product(product)
 
     # ----- weighing settings -----
 
@@ -478,49 +428,6 @@ class Store:
             tare_weights=[int(r[8]) for r in rows],
             tare_sources=[r[9] for r in rows],
         )
-
-    def weighed_sales_report(self) -> list[WeighedReportRow]:
-        """All weighed sale lines with immutable gross, tare, net and source values."""
-        rows = self.db.execute(
-            "SELECT s.id, s.at, s.clerk, l.product_key, l.name, l.unit, l.gross_weight, l.tare_weight,"
-            " l.quantity, l.tare_source, l.typed_weight, l.net, l.discount, l.tax"
-            " FROM sale_line l JOIN sale s ON s.id = l.sale_id"
-            " WHERE l.unit != '' ORDER BY s.id, l.position"
-        ).fetchall()
-        return [
-            WeighedReportRow(
-                sale_id=int(sale_id),
-                at=at,
-                clerk=clerk,
-                product_key=product_key,
-                name=name,
-                unit=unit,
-                gross_weight=int(gross_weight),
-                tare_weight=int(tare_weight),
-                net_weight=int(quantity),
-                tare_source=tare_source,
-                typed_weight=bool(typed_weight),
-                line_total=int(net),
-                discount=int(discount),
-                tax=int(tax),
-            )
-            for (
-                sale_id,
-                at,
-                clerk,
-                product_key,
-                name,
-                unit,
-                gross_weight,
-                tare_weight,
-                quantity,
-                tare_source,
-                typed_weight,
-                net,
-                discount,
-                tax,
-            ) in rows
-        ]
 
     # ----- refunds -----
 

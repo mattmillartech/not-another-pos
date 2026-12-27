@@ -8,11 +8,12 @@ from pathlib import Path
 import pytest
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
+from napos.data import database
 from napos.data.database import MIGRATIONS, connect
 from napos.data.keys import create_key
 from napos.data.store import Store
 from napos.domain.discount import Discount
-from napos.domain.reports import ReceiptLine, format_receipt_line
+from napos.domain.receipt import ReceiptLine, format_receipt_line
 from napos.domain.sale import Product, Sale
 from napos.domain.scale import (
     TARE_MANUAL,
@@ -27,7 +28,6 @@ from napos.domain.tax import TaxRate, TaxSettings
 
 STRAWBERRIES = Product("strawberries", "Strawberries", 1200, "By weight", weighed=True, unit="kg", tare=25)
 OATS = Product("oats", "Bulk oats", 640, "By weight", weighed=True, unit="kg")
-BREAD = Product("bread", "Bread loaf", 650, "Food")
 
 
 def test_product_and_line_validate_tare() -> None:
@@ -71,11 +71,8 @@ def test_fixed_point_net_weight_pricing_discount_tax_and_partial_refund(tmp_path
 
     # Updating the product's preset tare later must not alter the saved sale line.
     store.put_product(replace(STRAWBERRIES, tare=40))
-    report = store.weighed_sales_report()
-    assert len(report) == 1
-    row = report[0]
-    assert (row.gross_weight, row.tare_weight, row.net_weight, row.tare_source) == (525, 25, 500, TARE_PRESET)
-    assert (row.line_total, row.discount, row.tax) == (594, 60, 54)
+    saved = "SELECT gross_weight, tare_weight, quantity, tare_source, net, discount, tax FROM sale_line"
+    assert store.db.execute(saved).fetchall() == [(525, 25, 500, TARE_PRESET, 594, 60, 54)]
 
     # Partial refund of 0.250 kg (half of net 0.500 kg) -> $2.97, then remaining 0.250 kg -> $2.97.
     past = store.past_sale(number)
@@ -97,9 +94,7 @@ def test_fixed_point_net_weight_pricing_discount_tax_and_partial_refund(tmp_path
         store.quotes(number, [1])
 
     # Original sale line remains immutable.
-    assert store.weighed_sales_report()[0].gross_weight == 525
-    assert store.weighed_sales_report()[0].tare_weight == 25
-    assert store.weighed_sales_report()[0].net_weight == 500
+    assert store.db.execute(saved).fetchall() == [(525, 25, 500, TARE_PRESET, 594, 60, 54)]
 
 
 def test_tax_included_net_weight_pricing() -> None:
@@ -166,35 +161,9 @@ def test_migration_from_v4_preserves_catalog_and_sales(tmp_path: Path) -> None:
     assert products["cheese"].tare == 0
     assert products["cheese"].price == 1899
 
-    rows = store.weighed_sales_report()
-    assert len(rows) == 1
-    assert (rows[0].gross_weight, rows[0].tare_weight, rows[0].net_weight, rows[0].tare_source) == (500, 0, 500, "")
+    past = store.past_sale(1)
+    assert (past.gross_weights, past.tare_weights, past.tare_sources) == ([500], [0], [""])
     migrated.close()
-
-
-def test_catalogue_export_and_import_includes_tare_and_excludes_sales(tmp_path: Path) -> None:
-    key1 = create_key(tmp_path / "k1.key")
-    store1 = Store(connect(tmp_path / "s1.db", key1))
-    store1.put_product(STRAWBERRIES)
-    store1.put_product(BREAD)
-
-    sale = Sale()
-    sale.add_weighed(STRAWBERRIES, gross_weight=525, tare_weight=25, tare_source=TARE_PRESET)
-    sale.pay_exact("Debit", sale.total)
-    store1.save_sale("chk-1", "Alex", sale)
-
-    exported = store1.export_catalogue()
-    assert set(exported.keys()) == {"version", "products"}
-    assert exported["products"][0]["tare"] == 25
-    assert exported["products"][1]["tare"] == 0
-
-    key2 = create_key(tmp_path / "k2.key")
-    store2 = Store(connect(tmp_path / "s2.db", key2))
-    store2.import_catalogue(exported)
-    imported = {p.key: p for p in store2.products()}
-    assert imported["strawberries"].tare == 25
-    assert imported["bread"].tare == 0
-    assert store2.sale_count() == 0
 
 
 def test_weigh_settings_and_receipt_line_formatting(tmp_path: Path) -> None:
@@ -213,3 +182,39 @@ def test_weigh_settings_and_receipt_line_formatting(tmp_path: Path) -> None:
     assert "Tare 0.025 kg Manual" in tared
     assert "Typed" in tared
     assert "$6.00" in tared
+
+
+def test_line_features_are_saved_and_refunded_together(tmp_path: Path) -> None:
+    store = Store(connect(tmp_path / "till.db", create_key(tmp_path / "till.key")))
+    store.put_product(replace(STRAWBERRIES, stock=5000))
+    sale = Sale()
+    sale.add_custom(1000, "Basket")
+    sale.add_weighed(replace(STRAWBERRIES, stock=5000), 525, 25, TARE_PRESET, typed_weight=True)
+    sale.set_line_discount(0, "percent", 1000, "Code 555")  # 9.00
+    sale.set_line_discount(1, "override", 1000, "Admin")  # 0.5 kg at 10.00 = 5.00
+    sale.set_discount(Discount("Code 777", amount=140))  # shared 0.90 and 0.50
+    sale.pay_exact("Debit", 1260)
+    number = store.save_sale("all", "Alex", sale)
+    rows = store.db.execute(
+        "SELECT quantity, net, discount_cents, discount_label, gross_weight, tare_weight FROM sale_line ORDER BY position"
+    ).fetchall()
+    assert rows == [(1000, 810, 100, "Code 555", 0, 0), (500, 450, 100, "Admin", 525, 25)]
+    assert store.stock("strawberries") == 4500  # the container is not stock
+    quote = store.quotes(number, [1000, 500])[0]
+    assert quote.handover.other[0].amount == 1260
+    store.save_refund("r", number, "Alex", "Damaged", quote, frozenset({0, 1}))
+    assert store.stock("strawberries") == 5000
+
+
+def test_custom_amounts_from_before_tares_get_no_weight(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    key = create_key(tmp_path / "till.key")
+    with monkeypatch.context() as old:
+        old.setattr(database, "MIGRATIONS", MIGRATIONS[:7])
+        db = connect(tmp_path / "till.db", key)
+        db.execute("INSERT INTO sale (id, checkout, at, clerk, total, rounding) VALUES (1, 'c', 'then', 'Alex', 5, 0)")
+        db.execute(
+            "INSERT INTO sale_line (sale_id, position, product_key, name, price, unit, quantity, net, typed_weight,"
+            " voucher_ok, tax_points, tax, tax_included) VALUES (1, 0, '', 'Basket', 5, 'each', 1000, 5, 0, 0, 0, 0, 0)"
+        )
+        db.close()
+    assert Store(connect(tmp_path / "till.db", key)).past_sale(1).gross_weights == [0]

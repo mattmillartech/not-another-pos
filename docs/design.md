@@ -16,7 +16,7 @@ Status: proposed. No code has been written against it yet.
 - Optional stock counts per product or size: they fall with each sale, and are received and corrected in admin.
 - Sales tax set for the whole till (on or off, rates, default, included in prices or added) and per item.
 - Optional rounding of cash to the smallest coin in use.
-- Items sold by piece or by weight. Weight comes from a serial scale or is typed in.
+- Items sold by piece or by weight. Weight comes from a serial scale or is typed in. A product can have a preset tare for its container, and only the net weight is charged.
 - Quantities: tap to add, plus and minus buttons, or type a number, fractions included.
 - Barcodes and short lookup codes per product and size. A USB scanner that types like a keyboard works. An unknown code offers to add the product.
 - Payment methods, each tracked separately: cash, debit and credit on a standalone card terminal, invoice, and methods you define.

@@ -14,8 +14,8 @@ from .. import demo
 from ..domain.access import usable
 from ..domain.discount import Discount
 from ..domain.money import ONE, line_total, money, parse_decimal, quantity_text
+from ..domain.receipt import ReceiptLine, format_receipt_line
 from ..domain.refunds import CARDS
-from ..domain.reports import ReceiptLine, format_receipt_line
 from ..domain.sale import CUSTOM_LABEL, MAX_CUSTOM, Line, Payment, Product, Sale
 from ..domain.scale import (
     TARE_MANUAL,
@@ -37,6 +37,8 @@ REVERSAL_ROWS = 5  # payments on one page of the reversal panel
 RECORDED_ROWS = 4  # payments shown one by one in the payment summary
 ADMIN_ROWS = 8  # products on one page of the admin list
 ADMIN_SCREENS = ("admin", "settings", "refund", "close")  # need the admin passcode
+SCALE_POLL = 250  # milliseconds between looks at the scale while something is weighed
+RECEIPT_ROWS = 6  # lines listed on the saved screen
 IDLE_SECONDS = 120  # an unattended admin screen locks after this
 
 
@@ -84,6 +86,7 @@ def demo_till() -> Till:
 
 class Controller(QObject):
     changed = Signal()
+    weighingChanged = Signal()  # apart from `changed`, so a moving scale does not redraw the cart
 
     def __init__(self, till: Till | None = None, scale: Scale | None = None) -> None:
         super().__init__()
@@ -97,6 +100,10 @@ class Controller(QObject):
         self._idle.setSingleShot(True)
         self._idle.setInterval(IDLE_SECONDS * 1000)
         self._idle.timeout.connect(self.idle)
+        self._poll = QTimer(self)
+        self._poll.setInterval(SCALE_POLL)
+        self._poll.timeout.connect(self.refreshScale)
+        self._live: tuple[bool, int | None, str] = (False, None, "")  # the scale as the screen shows it
         self.sale = self._new_sale()
         self._checkout = uuid4().hex
         self._unsaved: int | None = None  # change owed on a paid sale that did not save
@@ -179,7 +186,14 @@ class Controller(QObject):
                 self._idle.start()  # every action puts the lock off again
             else:
                 self._idle.stop()
+            product = self._weighing_product()
+            if self.scale is None or product is None or not product.weighed:
+                self._poll.stop()
+            elif not self._poll.isActive():
+                self._poll.start()
+        self._live = self._sample()
         self.changed.emit()
+        self.weighingChanged.emit()
 
     # ----- passcodes -----
 
@@ -306,9 +320,7 @@ class Controller(QObject):
             self._entering_tare, self._entry = True, ""
         elif screen == "type_weight":
             self._weight_admin_ok = True
-            self._weigh_mode, self._entry, self._entering_tare = "manual", "", False
-            if self._tare_source in (TARE_SCALE, TARE_MANUAL):
-                self._tare_weight, self._tare_source = 0, TARE_NONE
+            self._weigh_by("manual")
         elif screen:
             self._screen = screen
         self._emit(message)
@@ -505,6 +517,11 @@ class Controller(QObject):
             view["preview"] = f"{money(sale.total)} becomes {money(after)}"
         return view
 
+    @Property("QVariantMap", notify=weighingChanged)  # type: ignore[arg-type]  # PySide6 stubs omit str type names
+    def weighing(self) -> dict[str, Any]:
+        """The weighing panel, which also follows the scale between other changes."""
+        return self._entry_view()
+
     def _new_code_view(self) -> dict[str, Any]:
         if self._new_code is None:
             return {}
@@ -597,8 +614,9 @@ class Controller(QObject):
         line = self.sale.lines[index]
         unit = f" {line.product.unit}" if line.product.weighed else ""
         parts = [f"{money(line.product.price)}{' / ' + line.product.unit if line.product.weighed else ' each'}"]
-        if line.product.weighed and line.tare_weight > 0:
-            parts.append(
+        weights = ""
+        if line.tare_weight:
+            weights = (
                 f"Gross {quantity_text(line.gross_weight)} \u2212 Tare {quantity_text(line.tare_weight)}"
                 f" ({tare_source_label(line.tare_source)})"
             )
@@ -614,6 +632,7 @@ class Controller(QObject):
             "name": line.product.name,
             "detail": " \u00b7 ".join(parts),
             "quantity": quantity_text(line.quantity) + unit,
+            "weights": weights,
             "weighed": line.product.weighed,
             "custom": line.custom,
             "total": money(line.subtotal),
@@ -622,6 +641,25 @@ class Controller(QObject):
 
     def _scale_connected(self) -> bool:
         return self.scale is not None and self.scale.connected
+
+    def _sample(self) -> tuple[bool, int | None, str]:
+        """The scale now: whether it is connected, the weight if it can be used, and if not, why."""
+        product = self._weighing_product()
+        if product is None or not product.weighed or self.scale is None or not self.scale.connected:
+            return False, None, ""
+        return True, *check_reading(self.scale.read(), product.unit, self.now())
+
+    def _weigh_by(self, mode: str) -> None:
+        """Start a weighing, or start it again from the scale or the keypad, with the tare it opened with."""
+        self._weigh_mode, self._entry, self._entering_tare = mode, "", False
+        product = self._weighing_product()
+        if self._line is not None:
+            line = self.sale.lines[self._line]
+            self._tare_weight, self._tare_source = line.tare_weight, line.tare_source
+        elif product is not None and product.tare:
+            self._tare_weight, self._tare_source = product.tare, TARE_PRESET
+        else:
+            self._tare_weight, self._tare_source = 0, TARE_NONE
 
     def _weighing_product(self) -> Product | None:
         if self._line is not None:
@@ -635,14 +673,10 @@ class Controller(QObject):
         self._weigh_mode, self._tare_weight, self._tare_source = "manual", 0, TARE_NONE
         self._entering_tare, self._tare_admin_ok, self._weight_admin_ok = False, False, False
 
-    def _evaluate_weigh(self, product: Product) -> tuple[int, int, str, str, bool, str]:
+    def _evaluate_weigh(self) -> tuple[int, int, str, str, bool, str]:
         """Return (gross, net, mode, blocked_reason, can_tare, tare_fault) for a weighed item."""
-        scale_connected = self._scale_connected()
+        scale_connected, scale_weight, scale_fault = self._live
         mode = "scale" if scale_connected and self._weigh_mode == "scale" else "manual"
-        scale_weight: int | None = None
-        scale_fault = ""
-        if scale_connected and self.scale is not None:
-            scale_weight, scale_fault = check_reading(self.scale.read(), product.unit, self.now())
 
         gross = 0
         blocked = ""
@@ -703,7 +737,7 @@ class Controller(QObject):
                 "discount": discount_text,
             }
 
-        gross, net, mode, blocked, can_tare, tare_fault = self._evaluate_weigh(product)
+        gross, net, mode, blocked, can_tare, tare_fault = self._evaluate_weigh()
         valid = not blocked and not self._entering_tare and net > 0
         total_cents = cents(net)
         unit = product.unit
@@ -713,7 +747,11 @@ class Controller(QObject):
         elif mode == "scale":
             help_text = "Live scale reading. Tap Tare with empty container, or Add when filled."
         else:
-            help_text = "Type gross weight." if self._scale_connected() else "No scale is set up. Type the weight."
+            help_text = (
+                "Type gross weight, container included. The tare comes off."
+                if self._tare_weight
+                else "No tare is set. Type the weight without a container, or set the tare first."
+            )
         try:
             tare_entry_valid = self._entry != "" and parse_decimal(self._entry, 3) >= 0
         except ValueError:
@@ -724,7 +762,7 @@ class Controller(QObject):
             "unit": unit,
             "weighed": True,
             "replacing": replacing,
-            "scaleConnected": self._scale_connected(),
+            "scaleConnected": self._live[0],
             "mode": mode,
             "enteringTare": self._entering_tare,
             "tareEntryValid": tare_entry_valid,
@@ -1132,7 +1170,8 @@ class Controller(QObject):
         self._custom = True
         self._custom_label = ""
         self._custom_tax = ""
-        self._entry, self._weigh, self._line, self._discounting, self._discount_line = "", None, None, "", None
+        self._reset_weighing()
+        self._discounting, self._discount_line = "", None
 
     @Slot()
     def openCustomAmount(self) -> None:
@@ -1196,10 +1235,8 @@ class Controller(QObject):
         product = self.products[key]
         if product.weighed:
             self._weigh, self._line, self._entry, self._discounting, self._discount_line = key, None, "", "", None
-            self._weigh_mode = "scale" if self._scale_connected() else "manual"
-            self._tare_weight = product.tare
-            self._tare_source = TARE_PRESET if product.tare > 0 else TARE_NONE
-            self._entering_tare, self._tare_admin_ok, self._weight_admin_ok = False, False, False
+            self._tare_admin_ok, self._weight_admin_ok = False, False
+            self._weigh_by("scale" if self._scale_connected() else "manual")
             self._emit()
             return
         def add() -> None:
@@ -1264,8 +1301,7 @@ class Controller(QObject):
         product = self._weighing_product()
         if product is None or not product.weighed or not self._can_edit() or not self._scale_connected():
             return
-        assert self.scale is not None
-        weight, fault = check_reading(self.scale.read(), product.unit, self.now())
+        _, weight, fault = self._sample()
         if weight is None:
             self._emit(fault)
             return
@@ -1320,9 +1356,7 @@ class Controller(QObject):
         if self._scale_connected() and self.till.weigh.manual_weight_admin and not self._weight_admin_ok:
             self._ask_admin("type_weight")
             return
-        self._weigh_mode, self._entry, self._entering_tare = "manual", "", False
-        if self._tare_source in (TARE_SCALE, TARE_MANUAL):
-            self._tare_weight, self._tare_source = 0, TARE_NONE
+        self._weigh_by("manual")
         self._emit()
 
     @Slot()
@@ -1330,14 +1364,16 @@ class Controller(QObject):
         product = self._weighing_product()
         if product is None or not product.weighed or not self._can_edit() or not self._scale_connected():
             return
-        self._weigh_mode, self._entry, self._entering_tare = "scale", "", False
-        if self._tare_source in (TARE_SCALE, TARE_MANUAL):
-            self._tare_weight, self._tare_source = 0, TARE_NONE
+        self._weigh_by("scale")
         self._emit()
 
     @Slot()
     def refreshScale(self) -> None:
-        self._emit()
+        """Show what the scale reads now. A timer calls this while something is weighed."""
+        live = self._sample()
+        if live != self._live:
+            self._live = live
+            self.weighingChanged.emit()
 
     @Slot()
     def acceptEntry(self) -> None:
@@ -1359,8 +1395,11 @@ class Controller(QObject):
                 self._set_quantity(index, quantity, change)
             return
 
-        # Re-check scale reading / manual gross and net weight on tap.
-        _, net, mode, blocked, _, _ = self._evaluate_weigh(product)
+        # Only the weight on the screen is ever billed. Read the scale again, and refuse if it has moved.
+        shown, self._live = self._live, self._sample()
+        _, net, mode, blocked, _, _ = self._evaluate_weigh()
+        if not blocked and self._weigh_mode == "scale" and self._live != shown:
+            blocked = "The weight changed. Check it, then tap Add again."
         if blocked or self._entering_tare or net <= 0:
             self._emit(blocked)
             return
@@ -1401,14 +1440,8 @@ class Controller(QObject):
             line = self.sale.lines[index]
             self._line, self._weigh, self._entry, self._discounting, self._discount_line = index, None, "", "", None
             self._custom, self._custom_label, self._custom_tax = False, "", ""
-            if line.product.weighed:
-                self._weigh_mode = "scale" if self._scale_connected() else "manual"
-                self._tare_weight = line.tare_weight
-                self._tare_source = line.tare_source
-                self._entering_tare, self._tare_admin_ok, self._weight_admin_ok = False, False, False
-            else:
-                self._weigh_mode, self._tare_weight, self._tare_source = "manual", 0, TARE_NONE
-                self._entering_tare = False
+            self._tare_admin_ok, self._weight_admin_ok = False, False
+            self._weigh_by("scale" if line.product.weighed and self._scale_connected() else "manual")
             self._emit()
 
     @Slot()
@@ -1457,7 +1490,8 @@ class Controller(QObject):
         if not self._can_edit():
             return
         self._undo = self._basket()
-        self._line = None
+        if self._line is not None:
+            self._reset_weighing()
         if self._discount_line is not None:
             self._discounting, self._discount_line, self._entry = "", None, ""
         self.sale.remove(index)
@@ -1471,7 +1505,8 @@ class Controller(QObject):
         if not self._can_edit() or not self.sale.lines:
             return
         self._undo = self._basket()
-        self._line = None
+        if self._line is not None:
+            self._reset_weighing()
         self.sale.lines.clear()
         self._checkout = uuid4().hex  # a reversal recorded so far belongs to this customer, not the next
         self.sale.discount, self._discounting, self._discount_line = None, "", None
@@ -1489,7 +1524,7 @@ class Controller(QObject):
         if self._undo is not None and self._can_edit():
             (self.sale.lines, self.sale.discount), self._undo = self._undo, None
             if self._line is not None:  # its position in the old list means nothing now
-                self._line, self._entry = None, ""
+                self._reset_weighing()
             if self._discount_line is not None:
                 self._discounting, self._discount_line, self._entry = "", None, ""
             self._emit()
@@ -1653,7 +1688,7 @@ class Controller(QObject):
             format_receipt_line(
                 ReceiptLine(
                     name=line.product.name,
-                    unit=line.product.unit,
+                    unit=line.product.unit if line.product.weighed else "",
                     quantity=line.quantity,
                     gross_weight=line.gross_weight,
                     tare_weight=line.tare_weight,
@@ -1662,13 +1697,15 @@ class Controller(QObject):
                     total_cents=line.gross,
                 )
             )
-            for line in self.sale.priced()
+            for line in self.sale.priced()[:RECEIPT_ROWS]
         ]
+        more = len(self.sale.lines) - RECEIPT_ROWS
         self._saved = {
             "receipt": str(number),
             "total": money(self.sale.total),
             "change": money(change),
             "lines": receipt_lines,
+            "more": f"and {more} more {'line' if more == 1 else 'lines'}" if more > 0 else "",
         }
         self._screen = "saved"
         self._emit()
