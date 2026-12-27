@@ -29,7 +29,7 @@ Status: early implementation, not ready for real selling yet. The screens can be
 - A sale that has taken money, or has a card payment waiting, survives a crash or a closed till with everything on it. Its own clerk, or the admin, settles it before the till sells again.
 - Discounts on one line or the whole sale, allowed by an admin passcode or a separate discount code. A code for a fixed amount works once per sale. Only the admin can set a one-off price for a line.
 - An unpaid basket can be held while someone else is served, and resumed later with the prices and discounts it had. It survives a restart, and stays saved after it is resumed until its sale is done.
-- Refunds and payment corrections, made against the original sale. Returned items are picked with plus and minus buttons.
+- Refunds made against the original sale: returned items are picked with plus and minus buttons, and confirming saves the refund immediately in one step (enter any card refund amount shown on the saved screen on the standalone terminal). Later: post-sale payment corrections against a saved sale are planned work; for an unfinished checkout before saving, use **Reverse payment**.
 - A refund gives money back first, with one limit that comes before it: a method that pays only for marked products can never be left paying for more than the marked products the customer keeps. Its vouchers go back whole, and never so many that the goods kept would be underpaid. The clerk can give one voucher fewer and the money instead, where that leaves the limit intact.
 - A method limited to marked products is always refunded in its own form. Each product, and each sale line at the time of sale, has the methods that may pay for it.
 - Payouts to workers and suppliers: a saved rate times a quantity, fractions included, or a typed amount, from the cash drawer or paid another way. The kinds of payee, the payees and the rates are set up in the app. A supplier's payout can receive its stock, or go with stock received before. The history has totals per payee.
@@ -67,7 +67,7 @@ Rules for the data:
 
 - Money is stored as whole cents and weights as fixed-point numbers.
 - A sale line keeps the name, category, price, unit and discount as they were at the time. A payment keeps the rules of its method as they were at the time.
-- Sales are not edited. A refund or correction is a new record linked to the original.
+- Sales are not edited. A refund is saved immediately as a new immutable record linked to the original sale (planned post-sale payment corrections will also be linked records rather than edits).
 - A payment reversed before its sale is finished leaves a record: checkout number, clerk, time, method, amount and who allowed it. It is written before the payment leaves the basket, and the database refuses to change or delete it.
 - Each payment is saved as it is taken, and a card payment before its amount goes into the terminal. What is saved goes in the step that saves the sale or records the reversal, so it is never lost and never counted twice.
 - A sale is committed under a unique checkout number before the receipt prints. A reprint never opens the drawer or records another sale.

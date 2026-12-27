@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from time import monotonic
+from uuid import uuid4
 
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
@@ -19,6 +20,7 @@ from ..data.lock import FolderLock
 from ..data.permissions import try_to_restrict
 from ..data.store import (
     CashDrawerEvent,
+    CatalogDecision,
     DayClose,
     DayTotals,
     Handover,
@@ -55,7 +57,8 @@ class Resumed:
 
     cart: ParkedCart
     held: ParkedCart | None  # the basket that was on screen, now parked
-    gone: tuple[str, ...]  # discounts taken off because their code has gone or changed
+    gone: tuple[str, ...]  # code discounts no longer valid on this basket
+    staff_discounts_cleared: bool = False
 
 
 @contextmanager
@@ -80,8 +83,10 @@ class Till:
         drawer: DrawerDevice | None = None,
         recovery_key: str = "",
         lock: FolderLock | None = None,
+        agent_dir: Path | None = None,
     ) -> None:
         self.store = store
+        self.agent_dir = agent_dir
         self._lock = lock  # held for as long as the till is open
         self.others = {method.key: method for method in store.methods()}  # those switched off too
         self.saves = saves
@@ -96,10 +101,12 @@ class Till:
         self.devices = store.device_settings()
         self.people = {person.name: person for person in store.people()}
         self.products = {product.key: product for product in store.products()}
+        self.catalog_revisions = {key: uuid4().hex for key in self.products}
         self._stale: set[str] = set()  # products whose last read failed
         self.codes = store.discount_codes()
         self._code_tries = store.code_tries()
         self.custom_passcode = store.custom_amount_passcode()
+        self.staff_discount_limit = store.staff_discount_limit()
         self.drawer_passcode = store.drawer_passcode()
         self._day = store.day_totals()
         self._day_stale = False  # something may have been saved since it was read
@@ -242,7 +249,11 @@ class Till:
         rest = [other for other in self.parked if other.id != parked_id]
         self.parked = [held, *rest] if held else rest
         cart, gone = cart.checked(self.codes, by)
-        return Resumed(cart, held, tuple(gone)), attempt, problem
+        sale = cart.sale
+        staff_discounts_cleared = sale.clear_excess_staff_discounts(self.staff_discount_limit)
+        if staff_discounts_cleared:
+            cart = replace(cart, lines=tuple(sale.lines), discount=sale.discount)
+        return Resumed(cart, held, tuple(gone), staff_discounts_cleared), attempt, problem
 
     def discard_parked(self, parked_id: int) -> None:
         with writing():
@@ -361,9 +372,10 @@ class Till:
                 problem = "\n".join(filter(None, (drawer_problem, problem)))
         return attempt, problem
 
-    def put_product(self, product: Product) -> None:
+    def put_product(self, product: Product, *, actor: str = "", proposal: CatalogDecision | None = None) -> None:
         with writing():
-            self.store.put_product(product)
+            self.store.put_product(product, actor=actor, proposal=proposal)
+        self.catalog_revisions[product.key] = uuid4().hex
         self.products[product.key] = product  # still right if the read below fails
         self._reload((product.key,))
 
@@ -375,6 +387,7 @@ class Till:
         with writing():
             result = self.store.import_products(batch, counts, add_only=add_only)
         for product in batch:
+            self.catalog_revisions[product.key] = uuid4().hex
             self.products[product.key] = product  # still right if the read below fails
         self._reload()
         return result
@@ -398,6 +411,11 @@ class Till:
         with writing():
             self.store.put_tax_settings(settings)
         self.tax = settings
+
+    def set_staff_discount_limit(self, limit: int) -> None:
+        with writing():
+            self.store.put_staff_discount_limit(limit)
+        self.staff_discount_limit = limit
 
     def set_custom_passcode(self, required: bool) -> None:
         with writing():
@@ -673,6 +691,8 @@ def open_trial(
     tax: TaxSettings,
     people: Iterable[Person] = (),
     drawer: DrawerDevice | None = None,
+    *,
+    agent_dir: Path | None = None,
 ) -> Till:
     """Open the trial database in `folder`, filling a new one with sample products.
 
@@ -686,7 +706,7 @@ def open_trial(
         try_to_restrict(folder)
     lock = FolderLock(folder)
     try:
-        return _open_locked(folder, lock, products, tax, people, drawer)
+        return _open_locked(folder, lock, products, tax, people, drawer, agent_dir or folder / "agent")
     except BaseException:
         lock.release()
         raise
@@ -699,6 +719,7 @@ def _open_locked(
     tax: TaxSettings,
     people: Iterable[Person],
     drawer: DrawerDevice | None,
+    agent_dir: Path,
 ) -> Till:
     key_file, database = folder / KEY, folder / DATABASE
     if database.exists() and not database.stat().st_size and database.with_name(f"{DATABASE}-wal").exists():
@@ -735,7 +756,7 @@ def _open_locked(
         if not store.people():  # also a database from before there were passcodes
             store.put_people(people)
         recovery = "" if store.recovery_confirmed() else recovery_text(key)
-        return Till(store, drawer=drawer, recovery_key=recovery, lock=lock)
+        return Till(store, drawer=drawer, recovery_key=recovery, lock=lock, agent_dir=agent_dir)
     except BaseException:
         store.db.close()
         raise

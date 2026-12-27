@@ -2,27 +2,31 @@
 
 from __future__ import annotations
 
+import base64
 import os
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
+from pathlib import Path
 
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
-from PySide6.QtCore import QPoint, QRectF, Qt, qInstallMessageHandler
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import QPoint, QRectF, Qt, QUrl, qInstallMessageHandler
+from PySide6.QtGui import QGuiApplication, QImage
 from PySide6.QtQml import QQmlExpression, qmlContext
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 from trial import wait_for_passcode
 
+from napos.agent.server import Connector
 from napos.domain.invoices import CUSTOMER_LENGTH, WAYS
 from napos.domain.methods import OtherMethod
 from napos.domain.payouts import Payee, PayeeKind, Rate
+from napos.domain.sale import Product
 from napos.services.invoices import InvoiceService
-from napos.ui.controller import Controller
+from napos.ui.controller import Controller, demo_till
 from napos.ui.window import make_view
 
 MESSAGES: list[str] = []
@@ -327,6 +331,30 @@ def test_a_long_customer_is_whole_on_every_invoice_screen(shop: Shop) -> None:
         app.invoiceDone()
 
 
+def test_pictured_tile_keeps_long_price_and_stock_inside_it(shop: Shop, tmp_path: Path) -> None:
+    image = QImage(20, 20, QImage.Format.Format_RGB32)
+    image.fill(Qt.GlobalColor.green)
+    path = tmp_path / "tile.jpg"
+    assert image.save(str(path))
+    product = Product(
+        "tile-fixture", "Bulk almonds", 9999, "Food", weighed=True, unit="kg", stock=1234567, picture=path.read_bytes()
+    )
+    shop.app.till.put_product(product)
+    shop.app.changed.emit()
+    for _ in range(shop.app.view["pages"] - 1):
+        shop.app.turnPage(1)  # the new product is last
+    QTest.qWait(30)
+
+    name = shop.read(product.name)
+    price = shop.read("$99.99 / kg")
+    stock = shop.read("1234.567 left")
+    middle = name.at.center().x()
+    for words in (price, stock):
+        assert middle - 72 <= words.at.left() < words.at.right() <= middle + 72
+        assert words.size >= 12
+    assert stock.at.bottom() <= name.at.top() and name.at.bottom() <= price.at.top()  # stock is on the picture
+
+
 def test_one_name_for_the_other_payment_methods(shop: Shop) -> None:
     app = shop.app
     app.tap("juice")
@@ -399,3 +427,88 @@ def test_much_change_for_a_certificate_waits_for_the_admin(shop: Shop) -> None:
     assert not other["ready"] and other["problem"] == "It gives $10,000.00 in change at most."
     app.acceptOther()
     assert not app.view["lock"] and not app.sale.payments
+
+
+def test_agent_reviews_fit_and_require_a_fresh_passcode(shop: Shop, tmp_path: Path) -> None:
+    till = demo_till()
+    exchange = tmp_path / "exchange"
+    till.agent_dir = exchange
+    shop.view.setSource(QUrl())
+    shop.view.close()
+    shop.app = app = Controller(till)
+    shop.view = make_view(app)
+    shop.view.show()
+    try:
+        app.start("Alex")
+        app.toggleAgent()  # The controller has no admin authorization yet.
+        assert not exchange.exists()
+        shop.admin("admin")
+        shop.tap("Agent proposals")
+        shop.tap("Agent access: off")
+        app.askAgentPictures()
+
+        image = QImage(512, 384, QImage.Format.Format_RGB32)
+        image.fill(0xFFB77543)
+        image.setText("Comment", "Metadata fixture")
+        path = tmp_path / "sample.png"
+        assert image.save(str(path))
+        connector = Connector(exchange)
+        connector.propose(
+            "picture",
+            "pie",
+            "A sample picture for the product listing.",
+            {"image_base64": base64.b64encode(path.read_bytes()).decode("ascii")},
+            request_id=str(connector.get_request()["id"]),
+        )
+        connector.propose("change", "pie", "A sample price change.", {"price_cents": 878})
+        app.pollAgent()
+        shop.read("Current picture")
+        shop.read("Proposed picture")
+        shop.clear()
+        old_ticket = app.view["agent"]["item"]["ticket"]
+        app.turnAgent(1)
+        app.reviewAgentProposal(old_ticket, True)
+        assert not app.view["lock"]
+        app.turnAgent(-1)
+
+        shop.tap("Approve")
+        app.lockCancel()
+        assert not till.products["pie"].picture
+        shop.tap("Approve all pictures")
+        for digit in "1234":
+            app.lockKey(digit)
+        app.lockOk()
+        wait_for_passcode(app)
+        assert till.products["pie"].picture
+        stored = QImage.fromData(till.products["pie"].picture, "JPEG")
+        assert max(stored.width(), stored.height()) == 320
+        assert not stored.text("Comment")
+
+        # The other proposal is stale because approving the photo changed that product.
+        shop.read("Product change")
+        assert "changed" in app.view["agent"]["item"]["problem"]
+        shop.clear()
+        shop.tap("Back to products")
+        shop.read("Agent proposals (1)")
+    finally:
+        shop.view.setSource(QUrl())
+        app.close()
+        till.close()
+
+
+def test_price_audit_keeps_admin_after_editing_clerk_passcode(shop: Shop) -> None:
+    app = shop.app
+    shop.admin("settings")
+    app.choosePasscode("Alex")
+    for _ in range(2):
+        for digit in "2468":
+            app.lockKey(digit)
+        app.lockOk()
+    wait_for_passcode(app)
+    app.go("admin")
+    app.pick("pie")
+    app.editPrice()
+    shop.press("8.78")
+    app.savePrice()
+    (actor,) = app.till.store.db.execute("SELECT actor FROM catalog_audit").fetchone()
+    assert actor == "Admin"
