@@ -41,11 +41,9 @@ class TillView(QQuickView):
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         scanner = self.controller.scanner
-        # The time of the press, not of its arrival: a busy till hands over many at once.
-        if isinstance(scanner, KeyboardScanner) and scanner.key(
-            event.text(), event.timestamp() or int(monotonic() * 1000), event.isAutoRepeat()
-        ):
-            return
+        if isinstance(scanner, KeyboardScanner):
+            # The time of the press, not of its arrival: a busy till hands over many at once.
+            scanner.key(event.text(), event.timestamp() or int(monotonic() * 1000), event.isAutoRepeat())
         super().keyPressEvent(event)
 
 

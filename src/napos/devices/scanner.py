@@ -58,10 +58,10 @@ class KeyboardScanner:
         if listener in self._listeners:
             self._listeners.remove(listener)
 
-    def key(self, text: str, at: int, repeated: bool = False) -> bool:
+    def key(self, text: str, at: int, repeated: bool = False) -> None:
         """One key press: what it types, and when in milliseconds. `repeated` is a key held down."""
         if not text:
-            return False  # Shift and the like
+            return  # Shift and the like
         if not 0 <= at - self._last <= self.GAP:
             self._typed, self._spoilt = "", False
         self._last = at
@@ -71,13 +71,10 @@ class KeyboardScanner:
             if not spoilt and self.SHORTEST <= len(code) <= self.LONGEST:
                 for listener in list(self._listeners):
                     listener(code)
-                return True
-            return False
-        if repeated or not text.isprintable() or len(self._typed) >= self.LONGEST:
+        elif repeated or not text.isprintable() or len(self._typed) >= self.LONGEST:
             self._spoilt = True
         else:
             self._typed += text
-        return False
 
 
 class BarcodeScannerSimulator:

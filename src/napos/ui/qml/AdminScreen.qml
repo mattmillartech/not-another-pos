@@ -55,7 +55,7 @@ Item {
         y: 128
         width: 480
         height: 630
-        property bool busy: a.pricing || a.receiving || a.correcting || !!a.editingTare
+        property bool busy: a.pricing || a.receiving || a.correcting || !!a.editingTare || !!a.attaching
         id: detail
         Label {
             width: 344
@@ -64,7 +64,7 @@ Item {
             elide: Text.ElideRight
             font.pixelSize: 24
             font.bold: true
-            text: a.newName ? ("New: " + a.newName + (a.newBarcode ? " (" + a.newBarcode + ")" : "")) : a.name
+            text: a.newName ? ("New: " + a.newName + (a.newBarcode ? " (" + a.newBarcode + ")" : "")) : a.attaching && !a.attachPicked ? "Pick a product on the left" : a.name
         }
         Btn { x: 360; width: 120; height: 52; visible: !detail.busy; text: "Rename"; onTapped: app.renameProduct() }
 
@@ -110,13 +110,35 @@ Item {
             Btn { width: 152; height: 60; text: "Export CSV"; onTapped: app.exportCatalog() }
         }
         Btn { y: 556; width: 232; height: 64; primary: true; visible: !detail.busy; text: "New product"; onTapped: app.newProduct() }
-        Label { x: 244; y: 556; width: 236; wrapMode: Text.WordWrap; color: v.message ? "#a3261b" : "#14633f"; font.bold: true; text: v.message || v.adminNotice }
+        Label { x: 244; y: 556; width: 236; visible: !detail.busy; wrapMode: Text.WordWrap; color: v.message ? "#a3261b" : "#14633f"; font.bold: true; text: v.message || v.adminNotice }
+
+        Column {
+            y: 72
+            width: 480
+            spacing: 16
+            visible: !!a.attaching
+            Label { width: 480; font.pixelSize: 22; text: "Scanned code " + a.attaching }
+            Label {
+                width: 480
+                wrapMode: Text.WordWrap
+                color: "#4a545e"
+                text: !a.attachPicked ? "Its barcode will be this code from then on."
+                    : a.barcode ? "Its barcode is " + a.barcode + " now. This one will replace it, and the old one stops working."
+                    : "It has no barcode yet."
+            }
+            Row {
+                spacing: 8
+                Btn { width: 328; height: 72; primary: true; text: a.attachPicked ? "Save as its barcode" : "Pick a product first"; enabled: !!a.attachPicked; onTapped: app.saveAttached() }
+                Btn { width: 144; height: 72; text: "Cancel"; onTapped: app.cancelAttach() }
+            }
+            Message { width: 480 }
+        }
 
         Item {
             y: 64
             width: 480
             height: 560
-            visible: detail.busy && !a.correcting
+            visible: detail.busy && !a.correcting && !a.attaching
             Label {
                 font.pixelSize: 30
                 text: a.editingTare

@@ -1,107 +1,86 @@
-"""Day-close reconciliation, drawer count staleness, and end-of-day closure. Plain Python, no Qt."""
+"""Counting the drawer and closing the day."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ..data.store import DayTotals, TradingDay
+from ..data.store import DayClose, DayTotals
+from ..domain.refunds import CASH
 from .till import Till
 
-# Signature of everything that affects drawer cash:
-# (in-session drawer activity counter, day start timestamp, persisted sale count, refund count, drawer events)
-CountSignature = tuple[int, str, int, int, int]
+# The demo opens in the middle of a made-up day.
+DEMO_FLOAT, DEMO_SALES, DEMO_PAYOUTS = 15000, 42635, 6000
 
 
 @dataclass(frozen=True)
 class DaySummary:
-    """Full end-of-day view across payment methods, refunds, and cash drawer."""
+    """The day as the screen shows it."""
 
-    since: str
+    totals: DayTotals
     opening_float: int
     sales_by_method: tuple[tuple[str, int], ...]
-    total_sales: int
-    refunds_by_method: tuple[tuple[str, int], ...]
-    total_refunds: int
     cash_sales: int
-    cash_refunds: int
     payouts: int
-    top_ups: int
-    drops: int
-    drawer_events: int
-    expected_cash: int
+
+    @property
+    def total_sales(self) -> int:
+        return sum(amount for _, amount in self.sales_by_method)
+
+    @property
+    def total_refunds(self) -> int:
+        return sum(amount for _, amount in self.totals.refunds_by_method)
+
+    @property
+    def expected(self) -> int:
+        day = self.totals
+        return self.opening_float + self.cash_sales + day.top_ups - day.cash_refunds - self.payouts - day.drops
 
 
 class DayCloseService:
-    """Reconciles a trading day, tracks saved drawer counts, and enforces closure rules."""
+    """The drawer count for the day that is open, and whether it still holds.
+
+    `activity` goes up with every change to the drawer, so a count made before one is stale.
+    """
 
     def __init__(self, till: Till) -> None:
         self.till = till
         self.counted: int | None = None
-        self._signature: CountSignature | None = None
+        self._counted_at: tuple[int, str] = (0, "")
 
-    def signature(self, activity: int, totals: DayTotals | None = None) -> CountSignature:
-        day = self.till.day_totals() if totals is None else totals
-        return (activity, day.since, day.sale_count, day.refund_count, day.drawer_events)
-
-    def summary(self, unrecorded_cash: int = 0) -> DaySummary:
-        """Build the current day's totals across all tenders, refunds, and drawer cash."""
+    def summary(self, unsaved_cash: int = 0) -> DaySummary:
+        """The day so far. `unsaved_cash` is in the drawer for a sale that is not finished."""
         day = self.till.day_totals()
-        if self.till.saves:
-            opening, base_sales, payouts = day.opening_float, 0, day.payouts
-        else:
-            opening, base_sales, payouts = 15000, 42635, 6000
-        cash_sales = base_sales + day.cash_sales + unrecorded_cash
+        made_up = not self.till.saves and not day.since
+        opening, sales, payouts = (DEMO_FLOAT, DEMO_SALES, DEMO_PAYOUTS) if made_up else (day.opening_float, 0, 0)
+        cash = sales + day.cash_sales + unsaved_cash
+        others = tuple((method, amount) for method, amount in day.sales_by_method if method != CASH)
+        return DaySummary(day, opening, ((CASH, cash), *others) if cash else others, cash, payouts)
 
-        sales_map: dict[str, int] = dict(day.sales_by_method)
-        if base_sales or unrecorded_cash or "Cash" in sales_map:
-            sales_map["Cash"] = cash_sales
-        sales_by_method = tuple(sales_map.items())
-        total_sales = sum(amount for _, amount in sales_by_method)
-
-        expected_cash = opening + cash_sales + day.top_ups - day.cash_refunds - payouts - day.drops
-        return DaySummary(
-            since=day.since,
-            opening_float=opening,
-            sales_by_method=sales_by_method,
-            total_sales=total_sales,
-            refunds_by_method=day.refunds_by_method,
-            total_refunds=day.total_refunds,
-            cash_sales=cash_sales,
-            cash_refunds=day.cash_refunds,
-            payouts=payouts,
-            top_ups=day.top_ups,
-            drops=day.drops,
-            drawer_events=day.drawer_events,
-            expected_cash=expected_cash,
-        )
+    def _now(self, activity: int) -> tuple[int, str]:
+        return activity, self.till.day_totals().since
 
     def save_count(self, cents: int, activity: int) -> None:
-        if cents < 0:
-            raise ValueError("counted cash cannot be negative")
-        self.counted = cents
-        self._signature = self.signature(activity)
+        self.counted, self._counted_at = cents, self._now(activity)
 
     def is_stale(self, activity: int) -> bool:
-        return self.counted is not None and self._signature != self.signature(activity)
+        return self.counted is not None and self._counted_at != self._now(activity)
 
-    def can_finish(self, activity: int, has_pending_card: bool) -> tuple[bool, str]:
-        """Return (allowed, inline explanation when blocked)."""
-        if has_pending_card:
-            return False, "Settle the pending card payment first."
+    def blocked(self, activity: int, unfinished: bool) -> str:
+        """Why the day cannot be closed, or nothing when it can. `unfinished`: a checkout has taken money."""
+        if unfinished:
+            return "Settle the unfinished checkout first."
         if self.counted is None:
-            return False, "Save a drawer count before finishing the day."
+            return "Save a drawer count before finishing the day."
         if self.is_stale(activity):
-            return False, "The drawer changed after this count. Count again."
-        return True, ""
+            return "The drawer changed after this count. Count again."
+        return ""
 
-    def finish_day(self, clerk: str, activity: int, has_pending_card: bool, unrecorded_cash: int = 0) -> TradingDay:
-        """Persist day closure after checking all guards, then clear the saved count."""
-        allowed, reason = self.can_finish(activity, has_pending_card)
-        if not allowed:
-            raise ValueError(reason)
-        assert self.counted is not None
-        summary = self.summary(unrecorded_cash=unrecorded_cash)
-        closed = self.till.close_day(clerk, summary.expected_cash, self.counted)
+    def finish(self, admin: str, activity: int, unfinished: bool) -> DayClose:
+        """Record the close. The next day starts with what was counted in the drawer."""
+        problem = self.blocked(activity, unfinished)
+        if problem or self.counted is None:
+            raise ValueError(problem)
+        summary = self.summary()
+        closed = self.till.close_day(admin, summary.totals, summary.expected, self.counted)
         self.counted = None
-        self._signature = None
         return closed

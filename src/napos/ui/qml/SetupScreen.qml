@@ -16,11 +16,11 @@ Item {
             width: 556
             wrapMode: Text.WordWrap
             color: "#4a545e"
-            text: "Keep this key away from this computer. You need it to restore the encrypted database if this till fails."
+            text: "It is shown only now, and nothing keeps a copy you can read. Keep it away from this computer. Without it, a lost key file means that the sales cannot be opened again."
         }
         Rectangle {
             width: 556
-            height: 152
+            height: 168
             radius: 8
             color: "white"
             border.color: "#1f3b57"
@@ -30,9 +30,8 @@ Item {
                 anchors.margins: 16
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
-                wrapMode: Text.WordWrap
-                font.family: "monospace"
-                font.pixelSize: 24
+                font.features: ({ "tnum": 1 })
+                font.pixelSize: 26
                 font.bold: true
                 text: setup.s.recoveryKey || ""
             }
@@ -49,7 +48,7 @@ Item {
             width: 556
             wrapMode: Text.WordWrap
             color: "#4a545e"
-            text: "Confirm the recovery key and create an admin passcode on the right before opening the till."
+            text: "Press this once the key is on paper, then choose the admin passcode on the right."
         }
     }
 

@@ -7,17 +7,19 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from trial import open_past_setup
 
 from napos import demo
 from napos.__main__ import till_for
 from napos.data import database
-from napos.data.keys import create_key
+from napos.data.keys import create_key, read_key, recovery_text
+from napos.devices import BarcodeScannerSimulator, CashDrawerSimulator
 from napos.domain.money import ONE
 from napos.domain.sale import Product, Sale
-from napos.services.catalog import CatalogSearch, filter_products, lookup_code
+from napos.services.catalog import filter_products
 from napos.services.day_close import DayCloseService
 from napos.services.refunds import RefundDesk
-from napos.services.till import Till, open_trial
+from napos.services.till import Till
 from napos.ui.controller import Controller
 
 
@@ -61,125 +63,103 @@ def test_workflow_services_do_not_import_qt() -> None:
                 assert not node.module.startswith(("PySide6", "PyQt")), f"{path.name} imports {node.module}"
 
 
-# ----- plain-Python CatalogSearch service -----
+# ----- finding products -----
 
 
-def test_catalog_search_filters_by_name_barcode_and_code() -> None:
+def test_products_are_found_by_name_barcode_and_code() -> None:
     products = [
         Product("jam", "Strawberry Jam", 500, "Pantry", barcode="5012345678901", code="JAM1"),
         Product("tea", "Green Tea", 350, "Drinks", barcode="5098765432109", code="TEA"),
         Product("old", "Discontinued Tea", 300, "Drinks", barcode="5098765432999", hidden=True),
     ]
-    assert [p.key for p in filter_products(products, "", "Favourites")] == ["jam", "tea"]
-    assert [p.key for p in filter_products(products, "", "Drinks")] == ["tea"]
-    assert [p.key for p in filter_products(products, "straw", "Drinks")] == ["jam"]
-    assert [p.key for p in filter_products(products, "509876", "Favourites")] == ["tea"]
-    assert [p.key for p in filter_products(products, "jam1", "Favourites")] == ["jam"]
-
-    assert lookup_code(products, "5012345678901") == products[0]
-    assert lookup_code(products, "tea") == products[1]
-    assert lookup_code(products, "5098765432999") is None  # hidden
-
-
-def test_catalog_search_tracks_unknown_code_and_clears_on_match() -> None:
-    products = [Product("jam", "Strawberry Jam", 500, "Pantry", barcode="123456")]
-    search = CatalogSearch()
-    assert search.submit_scan(products, "999999") is None
-    assert search.unknown_code == "999999"
-    assert search.query == ""
-
-    assert search.submit_scan(products, "123456") == products[0]
-    assert search.unknown_code == ""
-    assert search.query == ""
+    for query, category, found in (
+        ("", "", ["jam", "tea"]),
+        ("", "Drinks", ["tea"]),
+        (" straw", "Drinks", ["jam"]),
+        ("509876", "", ["tea"]),
+        ("jam1", "", ["jam"]),
+        ("   ", "Pantry", ["jam"]),
+        ("cheese", "", []),
+    ):
+        assert [p.key for p in filter_products(products, query, category)] == found
 
 
-# ----- plain-Python DayCloseService & Migration 13 -----
+# ----- closing the day -----
 
 
-def test_day_close_service_reconciles_tenders_refunds_staleness_and_closure(tmp_path: Path) -> None:
-    till = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.METHODS, lambda _: None, demo.people())
-    till.open_day(opening_float=10000, opened_by="Alex")
+def test_a_count_holds_until_the_drawer_moves_and_the_next_day_starts_with_it(tmp_path: Path) -> None:
+    till, _ = open_past_setup(tmp_path)
+    till.store.save_drawer_event("float", "float_top_up", 10000, "Alex", "Opening float", "Admin")
+    till.close()
+    till = open_past_setup(tmp_path)[0]
+    sale = Sale(cash_step=demo.CASH_STEP, tax=till.tax, methods=till.methods)
+    sale.add(till.products["bread"])  # $6.50
+    sale.add(till.products["coffee"])  # $2.75
+    sale.start_card("Debit", 425)
+    sale.settle_card(True)
+    sale.pay_cash(500)
+    number = till.complete("chk-1", "Alex", sale)
 
-    # Sale 1: Cash ($5.00) + Debit ($4.25)
-    sale1 = Sale(cash_step=demo.CASH_STEP, tax=till.tax, methods=till.methods)
-    sale1.add(till.products["bread"])  # $6.50
-    sale1.add(till.products["coffee"])  # $2.75 -> total $9.25
-    sale1.start_card("Debit", 425)
-    sale1.settle_card(True)
-    sale1.pay_cash(500)
-    receipt1 = till.complete("chk-1", "Alex", sale1)
-
-    # Refund coffee ($2.75) in cash via RefundDesk
     desk = RefundDesk(till, demo.CASH_STEP, {"Voucher": (demo.VOUCHER_NAME, demo.VOUCHER_VALUE)})
-    assert desk.open(receipt1) == ""
+    desk.open(number)
     desk.all(1)
-    desk.reason = "Changed their mind"
-    desk.cash_instead = True
-    assert desk.review() == ""
-    assert desk.confirm("Alex") == ""
+    desk.reason, desk.cash_instead = "Changed their mind", True
+    assert desk.review() == "" and desk.confirm("Alex") == ""
 
     service = DayCloseService(till)
-    summary = service.summary()
-    assert summary.opening_float == 10000
-    assert dict(summary.sales_by_method) == {"Debit": 425, "Cash": 500}
-    assert summary.total_sales == 925
-    assert summary.cash_sales == 500
-    assert summary.cash_refunds == 275
-    assert summary.total_refunds == 275
-    # Expected = 10000 + 500 - 275 = 10225
-    assert summary.expected_cash == 10225
+    day = service.summary()
+    assert dict(day.sales_by_method) == {"Debit": 425, "Cash": 500}
+    assert (day.total_sales, day.total_refunds, day.totals.top_ups) == (925, 275, 10000)
+    assert day.expected == 10000 + 500 - 275
 
-    # Cannot finish before saving a count
-    allowed, reason = service.can_finish(activity=0, has_pending_card=False)
-    assert not allowed and "Save a drawer count" in reason
+    assert "Save a drawer count" in service.blocked(0, False)
+    service.save_count(10225, 0)
+    assert service.blocked(0, False) == "" and "unfinished checkout" in service.blocked(0, True)
+    assert service.is_stale(1) and "Count again" in service.blocked(1, False)
+    with pytest.raises(ValueError, match="Count again"):
+        service.finish("Admin", 1, False)
 
-    # Save count -> ready to finish unless card pending
-    service.save_count(10225, activity=0)
-    assert service.can_finish(activity=0, has_pending_card=False) == (True, "")
-    allowed, reason = service.can_finish(activity=0, has_pending_card=True)
-    assert not allowed and "pending card" in reason.lower()
-
-    # Subsequent cash activity marks count stale
-    assert service.is_stale(activity=1)
-    allowed, reason = service.can_finish(activity=1, has_pending_card=False)
-    assert not allowed and "changed after this count" in reason
-
-    # Recount and finish day
-    service.save_count(10200, activity=1)
-    closed = service.finish_day("Admin", activity=1, has_pending_card=False)
-    assert closed.closed_at != ""
-    assert closed.closed_by == "Admin"
-    assert closed.expected_cash == 10225
-    assert closed.counted_cash == 10200
-    assert closed.difference == -25
-    assert service.counted is None
+    service.save_count(10200, 1)
+    closed = service.finish("Admin", 1, False)
+    assert (closed.closed_by, closed.expected, closed.counted, closed.difference) == ("Admin", 10225, 10200, -25)
+    day = service.summary()
+    assert (day.opening_float, day.expected, day.total_sales, day.total_refunds) == (10200, 10200, 0, 0)
+    assert service.counted is None and "Save a drawer count" in service.blocked(1, False)
 
 
-def test_migration_12_to_13_backs_up_and_adds_trading_day(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_older_till_gets_the_day_close_and_never_shows_its_key_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     with monkeypatch.context() as old:
-        old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:12])
-        key = create_key(tmp_path / "till.key")
-        db = database.connect(tmp_path / "till.db", key)
+        old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:13])
+        db = database.connect(tmp_path / "till.db", create_key(tmp_path / "till.key"))
         db.execute("INSERT INTO setting VALUES ('setup.done', '1')")
+        db.execute("INSERT INTO person (name, admin, passcode) VALUES ('Admin', 1, 'chosen before')")
         db.close()
-    till = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.METHODS, lambda _: None, demo.people())
-    assert till.store.db.execute("PRAGMA user_version").fetchone()[0] == len(database.MIGRATIONS)
-    assert list(tmp_path.glob(f"till.db.before-{len(database.MIGRATIONS)}-from-12*"))
-    day = till.open_day(5000, "Alex")
-    assert day.opening_float == 5000
+    till = till_for(["--trial", str(tmp_path)])
+    assert till and not till.needs_setup and till.recovery_key == ""
+    assert list(tmp_path.glob("till.db.before-14-from-13*"))
+    assert till.day_totals().since == ""
 
 
 # ----- First-run GUI setup (Requirement 1) -----
 
 
-def test_first_run_trial_shows_recovery_key_setup_screen_and_persists_passcode(tmp_path: Path) -> None:
+def test_first_run_trial_shows_recovery_key_setup_screen_and_persists_passcode(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
     till = till_for(["--trial", str(tmp_path)])
     assert isinstance(till, Till)
     assert till.needs_setup and till.recovery_key != ""
 
+    key = recovery_text(read_key(tmp_path / "till.key"))
+    till.close()  # the till is closed before anyone says the key is written down
+
+    till = till_for(["--trial", str(tmp_path)])
+    assert isinstance(till, Till)
     controller = Controller(till)
     assert controller.view["screen"] == "setup"
-    assert controller.view["setup"]["recoveryKey"] == till.recovery_key
+    assert controller.view["setup"]["recoveryKey"].split() == key.split()
 
     # Blocked from skipping setup
     controller.start("Alex")
@@ -203,7 +183,10 @@ def test_first_run_trial_shows_recovery_key_setup_screen_and_persists_passcode(t
     assert controller.view["screen"] == "start"
     assert not till.needs_setup
     assert till.people["Admin"].passcode.startswith("$argon2id$")
-    till.store.db.close()
+    assert controller.view["setup"] == {} and till.recovery_key == ""
+    with pytest.raises(ValueError, match="finished"):
+        till.complete_setup("9999")  # it is no way to change the passcode later
+    till.close()
 
     # Restart opens straight on start screen, no setup prompt
     again = till_for(["--trial", str(tmp_path)])
@@ -211,6 +194,26 @@ def test_first_run_trial_shows_recovery_key_setup_screen_and_persists_passcode(t
     assert not again.needs_setup
     controller2 = Controller(again)
     assert controller2.view["screen"] == "start"
+    assert not again.needs_setup and controller2.view["setup"] == {}
+    output = "".join(capfd.readouterr())
+    assert key not in output and key.replace(" ", "").lower() not in output.lower()
+    saved = "\n".join(map(str, again.store.db.execute("SELECT * FROM setting").fetchall()))
+    assert key.split()[0] not in saved
+
+
+def test_a_setup_that_cannot_be_saved_keeps_the_key_on_screen(tmp_path: Path) -> None:
+    till = till_for(["--trial", str(tmp_path)])
+    assert isinstance(till, Till)
+    till.store.db.execute(
+        "CREATE TRIGGER fail BEFORE INSERT ON setting WHEN NEW.name = 'setup.recovery_confirmed'"
+        " BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+    )
+    controller = Controller(till)
+    controller.setupToggleConfirm()
+    _enter_setup(controller, "4821")
+    _enter_setup(controller, "4821")
+    assert controller.view["screen"] == "setup" and "disk full" in controller.view["setup"]["message"]
+    assert till.people["Admin"].passcode == "" and till.store.people()[-1].passcode == ""  # neither was saved
 
 
 # ----- Barcode search, unknown code -> Add product, and Admin stock flows -----
@@ -219,7 +222,8 @@ def test_first_run_trial_shows_recovery_key_setup_screen_and_persists_passcode(t
 def test_barcode_scan_unknown_code_and_admin_stock_flows_persist(tmp_path: Path) -> None:
     till = till_for(["--trial", str(tmp_path)])
     assert isinstance(till, Till)
-    controller = Controller(till)
+    scanner = BarcodeScannerSimulator()
+    controller = Controller(till, scanner=scanner)
 
     # Complete first-run setup
     controller.setupToggleConfirm()
@@ -232,7 +236,7 @@ def test_barcode_scan_unknown_code_and_admin_stock_flows_persist(tmp_path: Path)
     assert len(controller.sale.lines) == 1
 
     # Scan unknown barcode -> offers Add product / Dismiss
-    controller.submitScan("5012345000011")
+    scanner.scan("5012345000011")
     assert controller.view["unknownCode"] == "5012345000011"
 
     # Tapping Add product prompts for Admin passcode, then opens New product with barcode pre-filled
@@ -281,24 +285,25 @@ def test_barcode_scan_unknown_code_and_admin_stock_flows_persist(tmp_path: Path)
     assert len(controller.sale.lines) == 1 and controller.sale.lines[0].product.key == "coffee"
 
     # Search by name filters tiles
-    controller.setSearch("organic oat")
+    controller.openSearch()
+    _type_name(controller, "ORGANIC oat")
     assert [t["key"] for t in controller.view["tiles"]] == [created_key]
     controller.clearSearch()
 
     # Scanning a known piece barcode adds directly to the basket
     bread = replace(till.products["bread"], barcode="99001122")
     till.put_product(bread)
-    controller.submitScan("99001122")
+    scanner.scan("99001122")
     assert len(controller.sale.lines) == 2
     assert controller.sale.lines[1].product.key == "bread"
 
     # Scanning while in Pay screen or Lock screen is ignored
     controller.go("pay")
-    controller.submitScan("99001122")
+    scanner.scan("99001122")
     assert len(controller.sale.lines) == 2
 
     # Persist across restart
-    till.store.db.close()
+    till.close()
     again = till_for(["--trial", str(tmp_path)])
     assert isinstance(again, Till)
     assert again.products[created_key].name == "Organic oat milk"
@@ -343,7 +348,7 @@ def test_trial_close_day_full_flow_with_stale_warning_and_finish(tmp_path: Path)
     _enter_lock(controller, "1234")
     assert controller.view["screen"] == "close"
     close = controller.view["close"]
-    assert {row["method"]: row["amount"] for row in close["salesByMethod"]} == {"Cash": "$2.75", "Debit": "$6.50"}
+    assert {row["method"]: row["sales"] for row in close["byMethod"]} == {"Cash": "$2.75", "Debit": "$6.50"}
     assert close["totalSales"] == "$9.25"
     assert close["expected"] == "$2.75"
     assert not close["canFinish"]
@@ -376,7 +381,205 @@ def test_trial_close_day_full_flow_with_stale_warning_and_finish(tmp_path: Path)
     controller.finishDay()
     assert controller.view["screen"] == "start"
     assert controller.view["clerk"] == ""
-    closed_rows = till.store.db.execute(
-        "SELECT closed_by, expected_cash, counted_cash, difference FROM trading_day WHERE closed_at <> ''"
-    ).fetchall()
-    assert closed_rows == [("Alex", 550, 550, 0)]
+    closed_rows = till.store.db.execute("SELECT closed_by, expected, counted FROM day_close").fetchall()
+    assert closed_rows == [("Admin", 550, 550)]  # the admin, not the clerk who was selling
+    assert "Day closed with $5.50" in controller.view["message"]
+
+
+# ----- what must not be lost or done twice around a close -----
+
+
+@pytest.fixture
+def shop(tmp_path: Path) -> tuple[Controller, CashDrawerSimulator, Path]:
+    """A trial past its setup, with a drawer connected and Alex signed in."""
+    drawer = CashDrawerSimulator()
+    till, _ = open_past_setup(tmp_path, drawer)
+    controller = Controller(till, scanner=BarcodeScannerSimulator())
+    controller.start("Alex")
+    return controller, drawer, tmp_path
+
+
+def _sell(controller: Controller, *keys: str, cash: int = 0) -> None:
+    for key in keys:
+        controller.tap(key)
+    controller.go("pay")
+    controller.quickCash(cash)
+    controller.acceptCash()
+
+
+def _admin(controller: Controller, screen: str) -> None:
+    controller.go(screen)
+    while controller.view["lock"]:
+        _enter_lock(controller, "1234")
+
+
+def _count(controller: Controller, amount: str) -> None:
+    _type_digits(controller, amount)
+    controller.saveCount()
+
+
+def test_a_part_paid_sale_blocks_the_close_and_is_counted_once(shop) -> None:
+    controller, _, folder = shop
+    _sell(controller, "bread", cash=500)
+    assert controller.sale.frozen
+    _admin(controller, "close")
+    _count(controller, "5")
+    close = controller.view["close"]
+    assert close["expected"] == "$5.00" and not close["canFinish"] and "unfinished checkout" in close["finishReason"]
+    controller.finishDay()
+    assert "Not closed" in controller.view["message"] and controller.view["screen"] == "close"
+
+    # Nor after a restart, before the checkout is settled.
+    controller.till.close()
+    till, _ = open_past_setup(folder)
+    controller = Controller(till)
+    _admin(controller, "close")
+    _count(controller, "5")
+    controller.finishDay()
+    assert "Not closed" in controller.view["message"]
+    controller.go("start")
+    controller.start("Alex")
+    controller.quickCash(0)
+    controller.acceptCash()
+    controller.newSale()
+    _admin(controller, "close")
+    assert controller.view["close"]["expected"] == "$6.50"
+    _count(controller, "6.50")
+    controller.finishDay()
+    assert till.day_totals().opening_float == 650 and till.day_totals().sales_by_method == ()
+
+
+def test_held_and_open_baskets_outlive_the_close(shop) -> None:
+    controller, _, _ = shop
+    controller.tap("bread")
+    controller.holdCart()
+    controller.tap("coffee")
+    _admin(controller, "close")
+    assert controller.view["close"]["parkedCount"] == 1
+    _count(controller, "0")
+    controller.finishDay()
+    assert controller.view["screen"] == "start" and controller.view["clerk"] == "" and not controller._elevated
+    controller.finishDay()  # a second tap has nothing to close
+    assert controller.till.store.db.execute("SELECT count(*) FROM day_close").fetchone() == (1,)
+    controller.start("Alex")
+    assert controller.view["count"] == 1 and controller.view["parkedCount"] == 1
+
+
+def test_only_the_admin_counts_and_closes(shop) -> None:
+    controller, _, _ = shop
+    controller.go("close")
+    controller.lockCancel()
+    _type_digits(controller, "1")
+    controller.saveCount()
+    controller.finishDay()
+    assert controller._day_close.counted is None and controller.view["screen"] == "sell"
+    _admin(controller, "close")
+    _count(controller, "0")
+    controller.idle()  # left alone, the screen locks and a tap does nothing
+    controller.finishDay()
+    assert controller.till.day_totals().since == ""
+
+
+def test_money_given_back_opens_the_drawer_once_after_it_is_recorded(shop) -> None:
+    controller, drawer, _ = shop
+    db = controller.till.store.db
+    _sell(controller, "bread")
+    controller.newSale()
+    assert drawer.pulses == 1
+    _admin(controller, "refund")
+    controller.refundOpen(1)
+    controller.refundAll(True)
+    controller.refundReason("Damaged or spoiled")
+    controller.refundReview()
+    db.execute("CREATE TRIGGER fail BEFORE INSERT ON refund BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+    controller.refundConfirm()
+    assert drawer.pulses == 1 and "disk full" in controller.view["message"]
+    db.execute("DROP TRIGGER fail")
+    controller.refundConfirm()
+    controller.refundConfirm()
+    assert drawer.pulses == 2 and db.execute("SELECT count(*) FROM refund").fetchone() == (1,)
+
+    # Payments reversed on an unfinished sale: cash opens it, and a fault is said beside the result.
+    controller.go("sell")
+    _sell(controller, "bread", cash=500)
+    drawer.connected = False
+    controller.startReverse()
+    controller.confirmReverse()
+    _enter_lock(controller, "1234")
+    message = controller.view["message"]
+    assert "Payments reversed" in message and "did not open" in message
+    assert db.execute("SELECT count(*) FROM payment_reversal").fetchone() == (1,)
+
+
+def test_a_voucher_refund_leaves_the_drawer_shut(shop) -> None:
+    controller, drawer, _ = shop
+    controller.tap("bread")
+    controller.go("pay")
+    controller.acceptVouchers()
+    controller.payMode("others")
+    controller.startCard()
+    controller.cardResult("approved")
+    controller.newSale()
+    _admin(controller, "refund")
+    controller.refundOpen(1)
+    controller.refundAll(True)
+    controller.refundReason("Damaged or spoiled")
+    controller.refundReview()
+    controller.refundConfirm()
+    assert drawer.pulses == 0
+    _admin(controller, "close")
+    rows = {row["method"]: (row["sales"], row["refunds"]) for row in controller.view["close"]["byMethod"]}
+    assert rows == {demo.VOUCHER_NAME: ("$5.00", "$5.00"), "Debit": ("$1.50", "$1.50")}
+
+
+def test_an_unknown_code_can_be_dismissed_and_the_next_scan_still_sells(shop) -> None:
+    controller, _, _ = shop
+    scanner = controller.scanner
+    assert isinstance(scanner, BarcodeScannerSimulator)
+    scanner.scan("777888999")
+    controller.dismissUnknownCode()
+    assert controller.view["unknownCode"] == "" and controller.view["count"] == 0
+    scanner.scan("777888999")
+    scanner.scan("0001005")
+    assert controller.view["unknownCode"] == "" and controller.view["count"] == 1
+    scanner.scan("777888999")
+    controller.addUnknownProduct()
+    controller.lockCancel()
+    assert controller.view["screen"] == "sell" and controller.view["unknownCode"] == "777888999"
+    controller.addUnknownProduct()
+    while controller.view["lock"]:
+        _enter_lock(controller, "1234")
+    controller.nameCancel()  # and the code does not stick to the next new product
+    controller.newProduct()
+    assert controller.view["admin"]["newBarcode"] == ""
+
+
+def test_a_barcode_that_a_scan_would_find_elsewhere_is_refused(shop) -> None:
+    controller, _, _ = shop
+    till = controller.till
+    till.put_product(replace(till.products["bread"], barcode="0012345678905"))
+    _admin(controller, "admin")
+    controller.pick("coffee")
+    controller.editBarcode()
+    for _ in range(20):
+        controller.nameBack()
+    _type_name(controller, "012345678905")  # the same code without its leading zero
+    assert "Bread loaf already has" in controller.view["naming"]["message"]
+    controller.nameCancel()
+    assert till.products["coffee"].barcode == "0001005"
+
+
+def test_pieces_are_received_whole_and_weights_to_the_gram(shop) -> None:
+    controller, _, _ = shop
+    _admin(controller, "admin")
+    controller.pick("bread")
+    controller.startReceive()
+    _type_digits(controller, "2.5")
+    controller.saveReceive()
+    assert "whole" in controller.view["message"] and controller.products["bread"].stock == 8000
+    controller.pick("cheese")
+    controller.toggleCounted()
+    controller.startReceive()
+    _type_digits(controller, "2.125")
+    controller.saveReceive()
+    assert controller.products["cheese"].stock == 2125
