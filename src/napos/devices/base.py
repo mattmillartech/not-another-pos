@@ -84,3 +84,22 @@ class Patience:
             raise DeviceError(f"The {self._name} did not answer.", code="timeout")
         if failed:
             raise failed[0]
+
+
+class _SimulatedDevice:
+    """Shared connection state for in-memory device simulators."""
+
+    def __init__(self, connected: bool = True, name: str = "") -> None:
+        self._connected = connected
+        self._name = name
+
+    @property
+    def connected(self) -> bool:
+        return self._connected
+
+    @connected.setter
+    def connected(self, value: bool) -> None:
+        self._connected = value
+
+    def set_connected(self, connected: bool) -> None:
+        self._connected = connected

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -15,6 +16,8 @@ from uuid import uuid4
 from PySide6.QtCore import Property, QCoreApplication, QObject, QTimer, Signal, Slot
 
 from .. import demo
+from ..agent.exchange import ExchangeBusy
+from ..agent.protocol import Proposal
 from ..data.store import MAX_DRAWER_CASH
 from ..devices import BarcodeScanner, DeviceError, DrawerDevice, Patience, ReceiptPrinter
 from ..devices.hardware import Devices, Hardware
@@ -22,7 +25,7 @@ from ..devices.printer import EscposPrinter
 from ..domain.access import usable
 from ..domain.catalog_csv import ImportMode, PresetName, parse_csv_bytes, validate_import
 from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS
-from ..domain.discount import CODE, Discount, code_in
+from ..domain.discount import CODE, PERCENT_POINTS, STAFF, Discount, admin_discount_label
 from ..domain.money import ONE, line_total, money, parse_decimal, quantity_text
 from ..domain.receipt import ReceiptLine, format_receipt_line
 from ..domain.refunds import CARDS, INVOICE
@@ -38,16 +41,19 @@ from ..domain.scale import (
 )
 from ..domain.tax import NO_TAX, TaxRate, TaxSettings, tax_on
 from ..services.access import Attempt, hash_passcode
+from ..services.agent import AgentDesk
 from ..services.catalog import filter_products
 from ..services.day_close import DayCloseService, DaySummary
 from ..services.refunds import RefundDesk
 from ..services.till import Resumed, SaveFailed, Till, open_demo
+from .agent_review import AgentReview
 from .devices import TEST_SLIP, after, devices_view, scale_line
 from .importing import CatalogImportDesk, write_catalog_file, write_errors_file, write_template_file
 from .invoicing import Invoicing
 from .methods import SettingUpMethods
 from .paying import Paying
 from .paying_out import PayingOut, demo_payees
+from .pictures import PICTURES_PER_PAGE, decode_picture, find_pictures, picture_roots, picture_source, read_csv_picture
 from .reporting import Reporting
 
 PAGE = 16  # product tiles on one page
@@ -62,6 +68,7 @@ ADMIN_ROWS = 8  # products on one page of the admin list
 # Those that need the admin passcode.
 ADMIN_SCREENS = (
     "admin",
+    "agent",
     "settings",
     "devices",
     "methods",
@@ -72,11 +79,16 @@ ADMIN_SCREENS = (
     "payouts",
     "reports",
 )
+AGENT_POLL = 2000  # milliseconds between checks for newly submitted proposals
 SCALE_POLL = 250  # milliseconds between looks at the scale while something is weighed
 PRINTER_FAILED = "The receipt did not print. The sale is saved."
 PRINTER_WAIT = 5.0  # seconds before the clerk is told that the printer does not answer
 RECEIPT_ROWS = 6  # lines listed on the saved screen
 IDLE_SECONDS = 120  # an unattended admin screen locks after this
+MAX_IMPORT_PICTURES = 512  # bound decoder calls per CSV preview, including failed reads
+MAX_IMPORT_PICTURE_MIB = 16  # bound the JPEG data retained across the preview and commit
+MAX_IMPORT_PICTURE_BYTES = MAX_IMPORT_PICTURE_MIB * 1024 * 1024
+STAFF_DISCOUNTS_CLEARED = "Staff discounts cleared because they exceed the limit."
 
 
 class _BgBridge(QObject):
@@ -259,6 +271,11 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._message = ""
         self._admin = "jam" if "jam" in self.products else next(iter(self.products))
         self._admin_page = 0
+        self._picture_for = ""
+        self._picture_busy = False
+        self._picture_choices: list[tuple[str, bytes]] = []
+        self._picture_page = 0
+        self._picture_error = ""
         self._desk = self._new_desk()
         self._importer = CatalogImportDesk()
         self._start_paying_out(demo.CASH_STEP)
@@ -270,8 +287,10 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._bg_seq = 0
         self._bg_callbacks: dict[int, Callable[[Any, Exception | None], None]] = {}
         self._admin_notice = ""  # non-error status message on Admin Products (e.g. export saved)
-        self._discounting = ""  # "", "code" or "admin": which discount panel is open
+        self._discounting = ""  # "", "staff", "code" or "admin"
+        self._editing_staff_limit = False
         self._discount_line: int | None = None  # cart line being discounted, or None for whole sale
+        self._admin_actor = ""  # the administrator who unlocked the current admin session
         self._approver = ""  # the admin who opened the discount panel or the admin screens
         self._discount_kind = "percent"  # for a line: "percent", "amount" or "override"
         self._by_amount = False  # the admin's whole-sale discount is an amount, not a percentage
@@ -300,6 +319,16 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._confirm_discard: int | None = None
         self._note_for: int | None = None
 
+        self._agent = AgentReview(AgentDesk(self.till, self.till.agent_dir)) if self.till.agent_dir else None
+        self._agent_error = ""
+        self._agent_reset_needed = self._agent is not None
+        self._agent_poll = QTimer(self)
+        self._agent_poll.setInterval(AGENT_POLL)
+        self._agent_poll.timeout.connect(self.pollAgent)
+        self.pollAgent()
+        if self._agent is not None and QCoreApplication.instance() is not None:
+            self._agent_poll.start()
+
     @property
     def products(self) -> dict[str, Product]:
         return self.till.products
@@ -324,6 +353,11 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         return True
 
     def _emit(self, message: str = "") -> None:
+        if self._picture_for and (not self._elevated or self._screen != "admin" or self._picture_for != self._admin):
+            self._picture_for = ""
+            self._picture_choices = []
+        if self.sale.clear_excess_staff_discounts(self.till.staff_discount_limit):
+            message = f"{message} {STAFF_DISCOUNTS_CLEARED}".strip()
         if self._screen != "devices" or not self._elevated:
             self._test_print = None
         self._message = message
@@ -594,6 +628,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
 
     def _unlocked(self, lock: Lock, by: str, message: str = "") -> None:
         """Do what the passcode was asked for."""
+        if lock.then in ADMIN_SCREENS and not self._elevated:
+            self._admin_actor = by
         if lock.act:
             self._message = ""
             lock.act(by)
@@ -607,7 +643,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         if screen in ADMIN_SCREENS:
             self._elevated = True
         if screen == "discount":  # the admin allows a discount without opening the admin screens
-            self._discounting, self._entry, self._by_amount, self._discount_kind = "admin", "", False, "percent"
+            self._entry = self._entry if self._discounting == "staff" else ""
+            self._discounting, self._by_amount, self._discount_kind = "admin", False, "percent"
         elif screen == "custom":  # the admin allows one custom amount without opening the admin screens
             self._start_custom()
         elif screen == "type_tare":
@@ -634,6 +671,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         if not self._elevated:
             return
         self._elevated = False
+        self._admin_actor = ""
+        self._editing_staff_limit = False
         self._pricing, self._editing_tare, self._entry, self._rate, self._new_code = False, False, "", None, None
         self._naming, self._new_name, self._new_barcode = None, "", ""
         self._attaching, self._attach_picked = "", False
@@ -767,14 +806,14 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         return f"{money(sale.discount_total)} off"
 
     def _typed_discount(self) -> Discount | None:
-        """The admin's discount as typed so far, if it is one."""
+        """The discount as typed so far, if it is one."""
         typed = self._typed_cents()  # two decimals of a percent are hundredths of it
         if not typed:
             return None
         try:
             if self._by_amount:
-                return Discount("Admin", amount=typed)
-            return Discount("Admin", points=typed)
+                return Discount(self._approver, amount=typed)
+            return Discount(self._approver, points=typed)
         except ValueError:
             return None
 
@@ -802,10 +841,70 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             return ("override", typed) if not custom or typed <= MAX_CUSTOM else None
         return None
 
+    def _discount_label(self) -> str | None:
+        if self._discount_line is not None:
+            if 0 <= self._discount_line < len(self.sale.lines):
+                line = self.sale.lines[self._discount_line]
+                return line.discount_label if line.discount_kind else None
+            return None
+        return self.sale.discount.label if self.sale.discount else None
+
+    def _staff_discount(self) -> tuple[Sale | None, str]:
+        if self._discount_line is not None and not 0 <= self._discount_line < len(self.sale.lines):
+            return None, "That line is no longer in the basket."
+        label = self._discount_label()
+        if label is not None and admin_discount_label(label):
+            return None, "Ask the admin to change this discount."
+        limit = self.till.staff_discount_limit
+        typed = self._typed_cents()
+        if typed is None or not 0 < typed <= limit:
+            return None, f"Staff limit: {_percent(limit)} per item."
+        candidate = replace(self.sale, lines=list(self.sale.lines))
+        staff = STAFF + self._clerk
+        if self._discount_line is None:
+            candidate.set_discount(Discount(staff, points=typed))
+        else:
+            candidate.set_line_discount(self._discount_line, "percent", typed, staff)
+        if not candidate.staff_discounts_fit(limit):
+            return None, "Combined discounts exceed the staff limit on an item."
+        return candidate, ""
+
+    def _admin_discount(self) -> tuple[Sale | None, bool]:
+        if self.sale.frozen:
+            return None, False
+        candidate = replace(self.sale, lines=list(self.sale.lines))
+        index = self._discount_line
+        if index is None:
+            discount = self._typed_discount()
+            if discount is None:
+                return None, False
+            candidate.set_discount(discount)
+        else:
+            if not 0 <= index < len(candidate.lines) or (typed := self._typed_line_discount()) is None:
+                return None, False
+            kind, value = typed
+            candidate.set_line_discount(index, kind, value, self._approver)
+        return candidate, candidate.clear_excess_staff_discounts(self.till.staff_discount_limit)
+
     def _discount_view(self) -> dict[str, Any]:
         if not self._discounting:
             return {}
         sale = self.sale
+        if self._discounting == "staff":
+            with_staff, hint = self._staff_discount() if not sale.frozen else (None, "")
+            label = self._discount_label()
+            index = self._discount_line
+            line = sale.lines[index] if index is not None and 0 <= index < len(sale.lines) else None
+            return {
+                "mode": "staff",
+                "title": f"Discount {line.product.name}" if line else "Discount on this sale",
+                "hint": hint or f"Staff limit: {_percent(self.till.staff_discount_limit)} per item.",
+                "line": line is not None,
+                "current": self._line_discount_text(line) if line else self._discount_text(),
+                "removable": label is not None and not admin_discount_label(label),
+                "preview": f"{money(sale.total)} becomes {money(with_staff.total)}" if with_staff else "",
+            }
+        changed, cleared = self._admin_discount() if self._discounting == "admin" else (None, False)
         if self._discount_line is not None and 0 <= self._discount_line < len(sale.lines):
             line = sale.lines[self._discount_line]
             view = {
@@ -823,18 +922,14 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
                 "unit": f" / {line.product.unit}" if line.product.weighed else " each",
                 "preview": "",
             }
-            typed_line = self._typed_line_discount() if self._discounting == "admin" else None
-            if typed_line is not None:
-                kind, value = typed_line
-                candidate = replace(line, discount_kind=kind, discount_value=value)
+            if changed is not None:
+                candidate = changed.lines[self._discount_line]
                 preview = f"{money(line.subtotal)} becomes {money(candidate.subtotal)}"
-                if sale.discount:  # it changes with the line, so the line's own tax would mislead
-                    lines = [candidate if i == self._discount_line else other for i, other in enumerate(sale.lines)]
-                    changed = replace(sale, lines=lines)
+                if sale.discount or cleared:
                     preview += f"\nSale total {money(sale.total)} becomes {money(changed.total)}"
                     if changed.tax_total:
                         preview += f", {money(changed.tax_total)} tax " + (
-                            "included" if all(x.tax_included for x in lines if x.tax_points) else "in total"
+                            "included" if all(x.tax_included for x in changed.lines if x.tax_points) else "in total"
                         )
                 elif candidate.tax_points:
                     if candidate.tax_included:
@@ -854,10 +949,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             "unit": "",
             "preview": "",
         }
-        discount = self._typed_discount() if self._discounting == "admin" else None
-        if discount:
-            after = replace(sale, discount=discount).total
-            view["preview"] = f"{money(sale.total)} becomes {money(after)}"
+        if changed is not None:
+            view["preview"] = f"{money(sale.total)} becomes {money(changed.total)}"
         return view
 
     @Property("QVariantMap", notify=weighingChanged)  # type: ignore[arg-type]  # PySide6 stubs omit str type names
@@ -914,6 +1007,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             "entering": bool(self._weigh) or self._line is not None or self._custom,
             "custom": self._custom_view(),
             "customPasscode": self.till.custom_passcode,
+            "staffLimit": _percent(self.till.staff_discount_limit),
+            "editingStaffLimit": self._editing_staff_limit,
             "canHold": self._can_hold(),
             "parkedOpen": self._parked_open,
             "parkedCount": len(self.till.parked),
@@ -928,7 +1023,6 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
                 "manualWeightAdmin": self.till.weigh.manual_weight_admin,
                 "manualTareAdmin": self.till.weigh.manual_tare_admin,
             },
-            "totalCents": sale.total,
             "frozen": not self._can_edit(),
             "discount": self._discount_view(),
             "discountText": self._discount_text(),
@@ -944,6 +1038,10 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             "saved": self._saved,
             "scannerProblem": self._scanner_problem(),
             "admin": self._admin_view(),
+            "hasAgent": self._agent is not None,
+            "agentPending": len(self._agent.desk.proposals) if self._agent else 0,
+            "agentError": self._agent_error,
+            "agent": self._agent.view() if self._screen == "agent" and self._elevated and self._agent else {},
             "importing": self._importer.view() if self._screen == "import" else {},
             "refund": self._desk.view() if self._screen == "refund" else {},
             "close": self._close_view() if self._screen == "close" else {},
@@ -1013,7 +1111,13 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
 
     def _tile(self, p: Product) -> dict[str, Any]:
         price = money(p.price) + (f" / {p.unit}" if p.weighed else "")
-        return {"key": p.key, "name": p.name, "price": price, "left": self._left(p)}
+        return {
+            "key": p.key,
+            "picture": picture_source(p.picture),
+            "name": p.name,
+            "price": price,
+            "left": self._left(p),
+        }
 
     def _product_removed(self, key: str) -> bool:
         product = self.products.get(key)
@@ -1426,13 +1530,95 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             "pages": pages,
             "key": p.key,
             "name": p.name,
+            "picture": picture_source(p.picture),
             "price": money(p.price),
             "pricing": self._pricing,
+            "pictures": self._picture_view(),
             "taxOn": self.tax.enabled,
             "taxChoice": "Tax: " + self._choice_name(p.tax),
             "counted": p.stock is not None,
             "stock": "" if p.stock is None else quantity_text(p.stock),
         }
+
+    def _picture_view(self) -> dict[str, Any]:
+        start = self._picture_page * PICTURES_PER_PAGE
+        return {
+            "open": bool(self._picture_for),
+            "busy": self._picture_busy,
+            "page": self._picture_page,
+            "pages": max(1, (len(self._picture_choices) + PICTURES_PER_PAGE - 1) // PICTURES_PER_PAGE),
+            "error": self._picture_error,
+            "choices": [
+                {"name": name, "source": picture_source(data), "index": index}
+                for index, (name, data) in enumerate(self._picture_choices[start : start + PICTURES_PER_PAGE], start)
+            ],
+        }
+
+    @Slot()
+    def openPictures(self) -> None:
+        if not (self._elevated and self._screen == "admin" and not self._new_name and not self._pricing):
+            return
+        self._picture_for = self._admin
+        self._picture_choices = []
+        self._picture_page = 0
+        self._picture_error = ""
+        self.lookForPictures()
+
+    @Slot()
+    def lookForPictures(self) -> None:
+        if not self._elevated or self._screen != "admin" or not self._picture_for:
+            return
+        if self._picture_busy:
+            self._emit()
+            return
+        self._picture_busy = True
+        self._picture_choices = []
+        self._picture_page = 0
+        self._picture_error = ""
+        self._emit()
+
+        def done(result: Any, error: Exception | None) -> None:
+            self._picture_busy = False
+            if self._picture_for and self._elevated and self._screen == "admin":
+                if error is None:
+                    self._picture_choices = result
+                else:
+                    self._picture_error = "Could not look for pictures."
+                self._emit()
+
+        self._run_off_thread(lambda: find_pictures(picture_roots()), done)
+
+    @Slot()
+    def closePictures(self) -> None:
+        self._picture_for = ""
+        self._picture_choices = []
+        self._emit()
+
+    @Slot(int)
+    def turnPictures(self, step: int) -> None:
+        pages = max(1, (len(self._picture_choices) + PICTURES_PER_PAGE - 1) // PICTURES_PER_PAGE)
+        self._picture_page = max(0, min(self._picture_page + step, pages - 1))
+        self._emit()
+
+    @Slot(int)
+    def choosePicture(self, index: int) -> None:
+        if (
+            self._elevated
+            and self._screen == "admin"
+            and self._picture_for == self._admin
+            and 0 <= index < len(self._picture_choices)
+        ):
+            _, picture = self._picture_choices[index]
+            product = replace(self.products[self._admin], picture=picture)
+            if self._save(lambda: self.till.put_product(product)):
+                self.closePictures()
+
+    @Slot()
+    def removePicture(self) -> None:
+        if self._elevated and self._screen == "admin" and self.products[self._admin].picture:
+            product = replace(self.products[self._admin], picture=b"")
+            if self._save(lambda: self.till.put_product(product)):
+                self._emit()
 
     def _marks_text(self, product: Product) -> str:
         methods = self.till.for_marked
@@ -1595,7 +1781,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
 
     @Slot(str)
     def go(self, screen: str) -> None:
-        if self.till.needs_setup:
+        if self.till.needs_setup or (screen == "agent" and self._agent is None):
             return
         if (self._screen == "import" and self._importer.busy) or (self._screen == "reports" and self._report_busy):
             return  # a file is being read or written; it takes a moment
@@ -1621,6 +1807,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._custom, self._custom_label, self._custom_tax = False, "", ""
         self._ask, self._rate = None, None
         self._discounting, self._discount_line, self._new_code = "", None, None
+        self._editing_staff_limit = False
         self._naming, self._new_name, self._new_barcode = None, "", ""
         self._attaching, self._attach_picked = "", False
         self._receiving, self._correcting, self._correction_reason = False, False, ""
@@ -1639,6 +1826,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             self._found_printers, self._found_ports = self.hardware.printers(), self.hardware.ports()
         if screen not in ADMIN_SCREENS:
             self._elevated = False  # leaving the admin screens locks them
+            self._admin_actor = ""
         elif not self._elevated:
             self._ask_admin(screen)
             return
@@ -1762,7 +1950,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
     def openDiscount(self) -> None:
         if self._can_edit() and self.sale.lines:
             self._reset_weighing()
-            self._discounting, self._discount_line = "code", None
+            self._start_discount(None)
             self._custom, self._custom_label, self._custom_tax = False, "", ""
             self._parked_open, self._confirm_discard = False, None
             self._emit()
@@ -1772,8 +1960,19 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         if self._can_edit() and self._line is not None and 0 <= self._line < len(self.sale.lines):
             index = self._line
             self._reset_weighing()
-            self._discounting, self._discount_line = "code", index
+            self._start_discount(index)
             self._parked_open, self._confirm_discard = False, None
+            self._emit()
+
+    def _start_discount(self, index: int | None) -> None:
+        self._discounting = "staff" if self.till.staff_discount_limit else "code"
+        self._discount_line = index
+        self._entry, self._by_amount, self._discount_kind = "", False, "percent"
+
+    @Slot()
+    def discountCode(self) -> None:
+        if self._discounting == "staff" and self._can_edit():
+            self._discounting, self._entry = "code", ""
             self._emit()
 
     @Slot(int)
@@ -1791,8 +1990,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
 
     @Slot()
     def adminDiscount(self) -> None:
-        if self._discounting == "code":
-            self._entry = ""
+        if self._discounting in ("code", "staff") and self._can_edit():
             self._ask_admin("discount")
 
     @Slot()
@@ -1827,38 +2025,46 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
 
     @Slot(bool)
     def discountByAmount(self, by_amount: bool) -> None:
-        self._by_amount, self._entry = by_amount, ""
-        self._emit()
+        if self._discounting == "admin" or self._new_code:
+            self._by_amount, self._entry = by_amount, ""
+            self._emit()
 
     @Slot(str)
     def discountKind(self, kind: str) -> None:
-        if kind in ("percent", "amount", "override"):
+        if self._discounting == "admin" and kind in ("percent", "amount", "override"):
             self._discount_kind, self._entry = kind, ""
             self._emit()
 
     @Slot()
     def applyDiscount(self) -> None:
-        if self._discounting != "admin" or not self._can_edit():
+        if not self._can_edit() or self._lock:
             return
-        if self._discount_line is not None and 0 <= self._discount_line < len(self.sale.lines):
-            typed_line = self._typed_line_discount()
-            if typed_line is not None:
-                kind, value = typed_line
-                self._undo = self._basket_before_discount(self._discount_line)
-                self.sale.set_line_discount(self._discount_line, kind, value, self._approver)
-                self._discounting, self._discount_line, self._entry = "", None, ""
-                self._emit()
+        if self._discounting == "staff":
+            candidate, problem = self._staff_discount()
+            if candidate is None:
+                self._emit(problem)
+                return
+            self._undo = self._basket() if self._discount_line is not None else None
+            self.sale.lines, self.sale.discount = candidate.lines, candidate.discount
+            self.closeDiscount()
             return
-        discount = self._typed_discount()
-        if discount:
-            self.sale.set_discount(discount)
-            self._undo = None  # an older basket would bring its older discount
-            self._discounting, self._entry = "", ""
-            self._emit()
+        if self._discounting != "admin":
+            return
+        candidate, cleared = self._admin_discount()
+        if candidate is None:
+            return
+        self._undo = self._basket_before_discount(self._discount_line) if self._discount_line is not None else None
+        self.sale.lines, self.sale.discount = candidate.lines, candidate.discount
+        self._discounting, self._discount_line, self._entry = "", None, ""
+        self._emit(STAFF_DISCOUNTS_CLEARED if cleared else "")
 
     @Slot()
     def removeDiscount(self) -> None:
-        if not self._discounting or not self._can_edit():
+        if not self._discounting or not self._can_edit() or self._lock:
+            return
+        label = self._discount_label()
+        if self._discounting == "staff" and label is not None and admin_discount_label(label):
+            self._emit("Ask the admin to change this discount.")
             return
         if self._discount_line is not None and 0 <= self._discount_line < len(self.sale.lines):
             self._undo = self._basket_before_discount(self._discount_line)
@@ -1941,7 +2147,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
 
         Returns what to tell the clerk. Undo of a removal brings that basket and its discount back together.
         """
-        if self.sale.discount is not None and not code_in(self.sale.discount.label):
+        if self.sale.discount is not None and admin_discount_label(self.sale.discount.label):
             self.sale.set_discount(None)
             return "Admin discount cleared. Ask an admin to approve again."
         return ""
@@ -1968,9 +2174,14 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
     def tap(self, key: str) -> None:
         if not self._can_edit():
             return
+        product = self.products.get(key)
+        if product is None or product.hidden:
+            self._unknown_code = ""
+            name = product.name if product else "This product"
+            self._emit(f"{name} is not on sale. Nothing was added.")
+            return
         self._custom, self._custom_label, self._custom_tax = False, "", ""
         self._search_for("")  # found, so the next item starts from all of them
-        product = self.products[key]
         if product.weighed:
             self._weigh, self._line, self._entry, self._discounting, self._discount_line = key, None, "", "", None
             self._tare_admin_ok, self._weight_admin_ok = False, False
@@ -2410,6 +2621,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         if resumed.cart.resumed:
             first.append("The till closed before this sale was finished. Check whether money was taken for it.")
         notes = [f"Taken off, because the code has gone or changed: {gone}." for gone in resumed.gone]
+        if resumed.staff_discounts_cleared:
+            notes.append(STAFF_DISCOUNTS_CLEARED)
         notes += self._take_marks()
         short: set[str] = set()
 
@@ -2654,13 +2867,22 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
     def _open_devices(self) -> None:
         """Set up the printer, drawer and scale as the settings say, letting go of the ones before."""
         assert self.hardware is not None
-        self.close()
+        self._close_devices()
         self._devices = self.hardware.open(self.till.devices)
         self.printer, self.scale = self._devices.printer, self._devices.scale
         self.till.use_drawer(self._devices.drawer)
 
     def close(self) -> None:
-        """Give the ports back."""
+        """Revoke agent access and give the ports back."""
+        self._agent_poll.stop()
+        if self._agent is not None:
+            try:
+                self._agent.desk.reset(wait=True)  # gives up after a while, so the till can still close
+            except (OSError, ValueError) as error:
+                logging.getLogger(__name__).warning("Could not clear the agent exchange: %s", error)
+        self._close_devices()
+
+    def _close_devices(self) -> None:
         if self._devices is not None:
             self._devices.close()
             self._devices = None
@@ -2781,9 +3003,6 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         if product is None:
             self._unknown_code = code
             self._emit(f"No product has the barcode {code[:20]}. Nothing was added.")
-        elif product.hidden:
-            self._unknown_code = ""
-            self._emit(f"{product.name} is not on sale. Nothing was added.")
         else:
             self.tap(product.key)
 
@@ -2928,6 +3147,109 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._staged_card, self._reversing, self._note_for = "", False, None
         self._emit()
 
+    # ----- agent connector -----
+
+    @Slot()
+    def pollAgent(self) -> None:
+        if self._agent is None:
+            return
+        old_error, changed = self._agent_error, False
+        try:
+            if self._agent_reset_needed:
+                with suppress(ExchangeBusy):  # access is revoked; refresh() clears the files later
+                    self._agent.desk.reset()
+                self._agent_reset_needed = False
+            changed = self._agent.desk.refresh()
+            self._agent_error = self._agent.desk.problem
+        except (ValueError, OSError, SaveFailed) as error:
+            self._agent_error = str(error)
+        if changed or old_error != self._agent_error:
+            self.changed.emit()  # an agent cannot extend the administrator's idle timer
+
+    def _agent_admin(self) -> AgentReview | None:
+        if self._screen == "agent" and self._elevated and not self._lock and not self._agent_reset_needed:
+            return self._agent
+        return None
+
+    @Slot()
+    def toggleAgent(self) -> None:
+        panel = self._agent_admin()
+        if panel is None:
+            return
+        try:
+            if panel.desk.epoch:
+                self._agent_reset_needed = True
+                self.pollAgent()
+                if not panel.desk.epoch:
+                    later = " Cleanup is pending." if panel.desk.cleanup_pending else ""
+                    self._emit(Good(f"Agent access is off.{later}"))
+            else:
+                panel.desk.enable()
+                self._emit(Good("Agent access is on."))
+        except (ValueError, OSError, SaveFailed) as error:
+            self._emit(f"Could not change agent access: {error}")
+
+    @Slot()
+    def askAgentPictures(self) -> None:
+        panel = self._agent_admin()
+        if panel is None or not panel.desk.epoch:
+            return
+        try:
+            panel.desk.ask()
+            self._emit(Good(f"Asked for pictures for {len(panel.desk.requested)} products."))
+        except (ValueError, OSError, SaveFailed) as error:
+            self._emit(f"Could not request pictures: {error}")
+
+    @Slot(int)
+    def turnAgent(self, step: int) -> None:
+        panel = self._agent_admin()
+        if panel is not None:
+            panel.turn(step)
+            self._emit()
+
+    @Slot(str, bool)
+    def reviewAgentProposal(self, ticket: str, approve: bool) -> None:
+        panel = self._agent_admin()
+        if panel is not None and (item := panel.reviewed(ticket)) is not None:
+            self._authorize_agent_decision([item], approve)
+
+    @Slot()
+    def approveAgentPictures(self) -> None:
+        panel = self._agent_admin()
+        if panel is not None:
+            pictures = [item for item in panel.desk.proposals.values() if item.kind == "picture"]
+            if pictures:
+                self._authorize_agent_decision(pictures, True)
+
+    def _authorize_agent_decision(self, items: list[Proposal], approve: bool) -> None:
+        action = "Approve" if approve else "Reject"
+        if len(items) == 1:
+            item = items[0]
+            product = self.products.get(item.product_key)
+            name = product.name if product else str(item.fields.get("name", "unavailable product"))
+            kind = {"picture": "picture for", "change": "changes to", "product": "new product"}[item.kind]
+            target = f"{kind} {name}"
+        else:
+            target = f"{len(items)} picture proposals"
+        self._ask_admin("agent", f"{action} {target}.", act=lambda actor: self._decide_agent(items, approve, actor))
+
+    def _decide_agent(self, items: list[Proposal], approve: bool, actor: str) -> None:
+        panel = self._agent_admin()
+        if panel is None:
+            return
+        try:
+            count, problems = panel.desk.decide(items, approve, actor, decode_picture)
+        except (ValueError, OSError, SaveFailed) as error:
+            self.pollAgent()
+            self._emit(f"Could not finish the review: {error}")
+            return
+        self.pollAgent()
+        action = "Approved" if approve else "Rejected"
+        if problems:
+            self._emit(f"{action} {count}. {problems[0]}")
+        else:
+            self._emit(Good(f"{action} {count} proposal(s)."))
+
     # ----- admin, refund, close -----
 
     @Slot(str)
@@ -2991,7 +3313,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             changed = Product(uuid4().hex[:8], self._new_name, typed, category, barcode=self._new_barcode)
         else:
             changed = replace(self.products[self._admin], price=typed)
-        if self._save(lambda: self.till.put_product(changed)):
+        if self._save(lambda: self.till.put_product(changed, actor=self._admin_actor)):
             self._admin, self._new_name, self._new_barcode = changed.key, "", ""
             self._admin_page = list(self.products).index(changed.key) // ADMIN_ROWS
             self._pricing, self._entry = False, ""
@@ -3253,6 +3575,34 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         if self._save(lambda: self.till.correct_stock(self._admin, counted, reason)):
             self._correcting, self._correction_reason, self._entry = False, "", ""
             self._emit()
+
+    @Slot()
+    def editStaffDiscountLimit(self) -> None:
+        if self._elevated and self._screen == "settings":
+            self._editing_staff_limit, self._entry, self._new_code, self._rate = True, "", None, None
+            self._emit()
+
+    @Slot()
+    def cancelStaffDiscountLimit(self) -> None:
+        self._editing_staff_limit, self._entry = False, ""
+        self._emit()
+
+    @Slot()
+    def saveStaffDiscountLimit(self) -> None:
+        if not (self._elevated and self._screen == "settings" and self._editing_staff_limit):
+            return
+        value = self._typed_cents()
+        if value is None or not 0 <= value <= PERCENT_POINTS:
+            self._emit("Type a percentage from 0 to 100.")
+            return
+        try:
+            if self.sale.frozen and not self._recorded:
+                raise ValueError("Finish or reverse the unfinished checkout first.")
+            self.till.set_staff_discount_limit(value)
+        except (SaveFailed, ValueError) as error:
+            self._emit(f"Not saved: {error}")
+            return
+        self.cancelStaffDiscountLimit()
 
     # ----- discount codes -----
 
@@ -3754,6 +4104,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         if not self._elevated or self._screen != "import" or self._importer.busy or self._importer.parsed is None:
             return
         parsed = self._importer.parsed
+        path = self._importer.file_path
         mapping = dict(self._importer.mapping)
         existing = dict(self.products)
         tax_keys = tuple(r.key for r in self.tax.rates)
@@ -3765,7 +4116,39 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._emit()
 
         def work() -> Any:
-            return validate_import(parsed, mapping, existing, tax_keys, mode=mode, source=source, methods=methods)
+            folder = path.resolve().parent if path else None
+            pictures: dict[str, bytes | str] = {}
+            picture_bytes = 0
+            byte_limit_reached = False
+
+            def load_picture(name: str) -> bytes:
+                nonlocal picture_bytes, byte_limit_reached
+                if folder is None:
+                    raise ValueError("Picture files need a CSV folder.")
+                too_big = f"Pictures exceed {MAX_IMPORT_PICTURE_MIB} MiB per CSV. Split the import."
+                cached = pictures.get(name)
+                if cached is None:
+                    if len(pictures) >= MAX_IMPORT_PICTURES:
+                        raise ValueError(
+                            f"Use at most {MAX_IMPORT_PICTURES} different pictures per CSV. Split the import."
+                        )
+                    if byte_limit_reached:
+                        raise ValueError(too_big)
+                    try:
+                        cached = read_csv_picture(folder, name)
+                    except ValueError as error:
+                        cached = str(error)
+                    pictures[name] = cached
+                if isinstance(cached, str):
+                    raise ValueError(cached)  # noqa: TRY004  (a remembered failure, not a wrong type)
+                # Each product stores its own copy, so a picture counts once for every row that uses it.
+                if picture_bytes + len(cached) > MAX_IMPORT_PICTURE_BYTES:
+                    byte_limit_reached = True
+                    raise ValueError(too_big)
+                picture_bytes += len(cached)
+                return cached
+
+            return validate_import(parsed, mapping, existing, tax_keys, mode, source, methods, load_picture)
 
         def done(result: Any, error: Exception | None) -> None:
             self._importer.busy = False

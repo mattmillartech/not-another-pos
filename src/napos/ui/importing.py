@@ -6,6 +6,7 @@ import os
 import sys
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from ..domain.catalog_csv import (
     CANONICAL_HEADERS,
@@ -365,9 +366,29 @@ def write_template_file(folder: Path) -> Path:
 
 
 def write_catalog_file(folder: Path, products: list[Product], methods: dict[str, str]) -> Path:
-    dest = folder / "napos-catalogue-export.csv"
-    dest.write_text(export_catalog_csv(products, methods), encoding="utf-8")
-    return dest
+    pictures = [product for product in products if product.picture]
+    if not pictures:
+        return write_report_file(folder, "napos-catalogue-export.csv", export_catalog_csv(products, methods))
+
+    sidecars = folder / f"napos-pictures-{uuid4().hex}"
+    sidecars.mkdir()
+    written: list[Path] = []
+    files: dict[str, str] = {}
+    try:
+        for index, product in enumerate(pictures, start=1):
+            dest = sidecars / f"{index}.jpg"
+            written.append(dest)
+            with dest.open("xb") as file:
+                file.write(product.picture)
+                file.flush()
+                os.fsync(file.fileno())
+            files[product.key] = dest.relative_to(folder).as_posix()
+        return write_report_file(folder, "napos-catalogue-export.csv", export_catalog_csv(products, methods, files))
+    except BaseException:
+        for dest in written:
+            dest.unlink(missing_ok=True)
+        sidecars.rmdir()
+        raise
 
 
 def write_errors_file(folder: Path, dry_run: DryRunResult) -> Path:
