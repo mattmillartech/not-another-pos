@@ -12,7 +12,7 @@ Minimal, documented starter templates for packaging Not Another POS and auto-sta
 
 ## Preparing the Linux package runtime
 
-Prepare the offline wheelhouse on the target distribution and architecture with its system Python. Include it in the source archive for the Arch or Ubuntu build. The package build verifies the lockfile hashes and fails if a compatible wheel is absent.
+Prepare the offline wheelhouse on the target distribution and architecture with its system Python. Include it in the source archive for the Arch, Ubuntu or Fedora build. The package build verifies the lockfile hashes and fails if a compatible wheel is absent.
 
 ```bash
 mkdir -p packaging/wheelhouse
@@ -21,7 +21,7 @@ uv export --locked --no-dev --no-emit-project -o packaging/wheelhouse/requiremen
   -r packaging/wheelhouse/requirements.txt -d packaging/wheelhouse
 ```
 
-The Arch and Ubuntu templates install the four application runtime dependencies and their transitive requirements into the package. On a clean target, run `/usr/bin/napos --help` before enabling the kiosk service.
+The Linux templates install the application runtime dependencies and their transitive requirements into the package. Rebuild the package with a compatible wheelhouse after upgrading the system Python minor version. On a clean target, run `/usr/bin/napos --help` before enabling the kiosk service.
 
 ## Kiosk Boot Startup
 
@@ -29,7 +29,7 @@ The Arch and Ubuntu templates install the four application runtime dependencies 
 
 The `napos-kiosk.service` unit starts the till in fullscreen mode inside the graphical session of a dedicated unprivileged till user and restarts automatically on failure (`Restart=on-failure`).
 
-1. Enable the unit as the till user:
+1. From a graphical session, enable the unit as the till user:
    ```bash
    systemctl --user enable --now napos-kiosk.service
    ```
