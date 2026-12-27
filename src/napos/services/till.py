@@ -7,13 +7,12 @@ import secrets
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from time import time
 
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
 from ..data.database import connect
 from ..data.keys import create_key, read_key, recovery_text
-from ..data.store import CashDrawerEvent, Handover, PastSale, Quote, Store
+from ..data.store import CashDrawerEvent, DrawerDay, Handover, PastSale, Quote, Store, check_drawer_event
 from ..domain.access import MAX_WAIT, Person, wait_after
 from ..domain.discount import Discount
 from ..domain.money import ONE
@@ -56,7 +55,7 @@ class Till:
         self.store = store
         self.methods = methods
         self.saves = saves
-        self._drawer = drawer
+        self._drawer = drawer  # opens the cash drawer; None when the till cannot
         self.tax = store.tax_settings()
         self.weigh = store.weigh_settings()
         self.people = {person.name: person for person in store.people()}
@@ -65,8 +64,9 @@ class Till:
         self.codes = store.discount_codes()
         self._code_tries = store.code_tries()
         self.custom_passcode = store.custom_amount_passcode()
-        self.drawer_passcode_required = store.drawer_passcode_required()
-        self.last_drawer_error = ""
+        self.drawer_passcode = store.drawer_passcode()
+        self._day = store.drawer_day(store.day_start())
+        self._day_stale = False  # something may have moved cash since it was read
 
     def try_code(self, code: str, now: float) -> tuple[Discount | None, int]:
         """The discount for a typed code, or how many seconds to wait first.
@@ -130,6 +130,7 @@ class Till:
         """Record a paid sale and return its receipt number."""
         with _writing():
             number = self.store.save_sale(checkout, clerk, sale)
+        self._day_stale = True
         counted = [
             line.product.key
             for line in sale.lines
@@ -191,99 +192,61 @@ class Till:
             self.store.put_weigh_settings(settings)
         self.weigh = settings
 
-    # ----- cash drawer events -----
+    # ----- cash drawer -----
 
-    def set_drawer_passcode_required(self, required: bool) -> None:
-        with _writing():
-            self.store.put_drawer_passcode_required(required)
-        self.drawer_passcode_required = required
+    @property
+    def opens_drawer(self) -> bool:
+        return self._drawer is not None
 
-    def _verify_drawer_passcode(self, passcode: str | None, now: float | None) -> None:
-        if passcode is None:
-            raise SaveFailed("Admin passcode required.")
-        admins = self.admins()
-        result = check(admins, passcode, time() if now is None else now)
-        try:
-            self.keep(admins)
-        except SaveFailed:
-            logging.getLogger(__name__).exception("wrong passcode count was not saved")
-        if result.person:
-            return
-        if result.wait:
-            raise SaveFailed(f"Too many wrong tries. Wait {result.wait} seconds.")
-        raise SaveFailed("Wrong passcode.")
+    def set_drawer_passcode(self, required: bool, code: str, now: float) -> tuple[Attempt, str]:
+        """Switch the passcode for drawer events on or off, which itself needs the admin passcode."""
+        attempt, problem = self.try_passcode(self.admins(), code, now)
+        if attempt.person:
+            with _writing():
+                self.store.put_drawer_passcode(required)
+            self.drawer_passcode = required
+        return attempt, problem
 
     def record_drawer_event(
-        self,
-        kind: str,
-        amount_cents: int,
-        clerk: str,
-        reason: str,
-        *,
-        passcode: str | None = None,
-        authorized: bool = False,
-        now: float | None = None,
-    ) -> CashDrawerEvent:
-        """Verify optional admin passcode, commit the drawer event, then pulse the drawer once."""
-        if self.drawer_passcode_required and not authorized:
-            self._verify_drawer_passcode(passcode, now)
+        self, request: str, kind: str, cents: int, clerk: str, reason: str, code: str, now: float
+    ) -> tuple[CashDrawerEvent | None, Attempt, str]:
+        """Record a no-sale, cash drop or float top-up, then open the drawer once.
+
+        While the passcode is required it is checked here, for this one event, and
+        the admin it belongs to is saved with it. Without the right one there is no
+        event, and nothing is written or opened. Also says what went wrong with
+        anything other than the record itself.
+        """
+        check_drawer_event(kind, cents, reason)
+        if clerk not in self.people:
+            raise ValueError("that is not a clerk on this till")
+        attempt, problem, by = Attempt(), "", ""
+        if self.drawer_passcode:
+            attempt, problem = self.try_passcode(self.admins(), code, now)
+            if attempt.person is None:
+                return None, attempt, problem
+            by = attempt.person.name
         with _writing():
-            event = self.store.record_drawer_event(kind, amount_cents, clerk, reason)
-        self.last_drawer_error = ""
-        if self._drawer is not None:
+            event, new = self.store.save_drawer_event(request, kind, cents, clerk, reason, by)
+        self._day_stale = True
+        if new and self._drawer is not None:
             try:
                 self._drawer()
-            except Exception as error:
-                self.last_drawer_error = str(error)
-                logging.getLogger(__name__).exception("drawer event saved, but the drawer pulse failed")
-        return event
+            except Exception as error:  # the record stands, whatever the hardware does
+                logging.getLogger(__name__).exception("the drawer did not open")
+                problem = f"{problem} The drawer did not open: {error}".strip()
+        return event, attempt, problem
 
-    def no_sale(
-        self,
-        clerk: str,
-        reason: str,
-        *,
-        passcode: str | None = None,
-        authorized: bool = False,
-        now: float | None = None,
-    ) -> CashDrawerEvent:
-        return self.record_drawer_event(
-            "no_sale", 0, clerk, reason, passcode=passcode, authorized=authorized, now=now
-        )
-
-    def cash_drop(
-        self,
-        amount_cents: int,
-        clerk: str,
-        reason: str,
-        *,
-        passcode: str | None = None,
-        authorized: bool = False,
-        now: float | None = None,
-    ) -> CashDrawerEvent:
-        return self.record_drawer_event(
-            "cash_drop", amount_cents, clerk, reason, passcode=passcode, authorized=authorized, now=now
-        )
-
-    def float_top_up(
-        self,
-        amount_cents: int,
-        clerk: str,
-        reason: str,
-        *,
-        passcode: str | None = None,
-        authorized: bool = False,
-        now: float | None = None,
-    ) -> CashDrawerEvent:
-        return self.record_drawer_event(
-            "float_top_up", amount_cents, clerk, reason, passcode=passcode, authorized=authorized, now=now
-        )
-
-    def drawer_events(self) -> list[CashDrawerEvent]:
-        return self.store.drawer_events()
-
-    def drawer_totals(self) -> tuple[int, int]:
-        return self.store.drawer_totals()
+    def drawer_day(self) -> DrawerDay:
+        """The cash moved today, read again only after a write or once a new day begins."""
+        try:
+            since = self.store.day_start()
+            if self._day_stale or since != self._day.since:
+                self._day = self.store.drawer_day(since)
+                self._day_stale = False
+        except sqlcipher.Error:
+            logging.getLogger(__name__).exception("the day's cash could not be read again")
+        return self._day
 
     # ----- people -----
 
@@ -345,6 +308,7 @@ class Till:
             handover = self.store.save_refund(
                 request, number, clerk, reason, confirmed, restock, cash_step, cash_instead
             )
+        self._day_stale = True
         if restock:
             try:
                 past = self.store.past_sale(number)

@@ -7,17 +7,21 @@ Item {
     Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: app.go("sell") }
     Column {
         x: 40
-        y: 84
-        spacing: 12
-        Label { font.pixelSize: 24; text: "Opening float   " + c.float }
-        Label { font.pixelSize: 24; text: "Cash sales   " + c.sales }
-        Label { font.pixelSize: 24; text: "Float top-ups   " + c.topUps }
-        Label { font.pixelSize: 24; text: "Cash payouts   " + c.payouts }
-        Label { font.pixelSize: 24; text: "Cash drops   " + c.drops }
-        Label { font.pixelSize: 32; font.bold: true; text: "Expected in drawer   " + c.expected }
-        Label { visible: c.counted !== ""; font.pixelSize: 24; text: c.countedLabel + "   " + c.counted }
-        Label { visible: c.difference !== ""; font.pixelSize: 24; text: "Difference   " + c.difference }
-        Label { visible: c.stale; width: 540; wrapMode: Text.WordWrap; font.pixelSize: 22; font.bold: true; color: "#a3261b"; text: "The drawer changed after this count. Count again." }
+        y: 72
+        spacing: 8
+        Repeater {
+            model: [["Opening float", c.float], ["Cash sales", c.sales], ["Float top-ups", c.topUps], ["Cash refunds", c.refunds], ["Cash payouts", c.payouts], ["Cash drops", c.drops]]
+            Item {
+                width: 540
+                height: 26
+                Label { font.pixelSize: 20; text: modelData[0] }
+                Label { x: 340; width: 200; horizontalAlignment: Text.AlignRight; font.pixelSize: 20; text: modelData[1] }
+            }
+        }
+        Label { font.pixelSize: 30; font.bold: true; text: "Expected in drawer   " + c.expected }
+        Label { visible: c.counted !== ""; font.pixelSize: 22; text: c.countedLabel + "   " + c.counted }
+        Label { visible: c.difference !== ""; font.pixelSize: 22; text: "Difference   " + c.difference }
+        Label { visible: c.stale; width: 540; wrapMode: Text.WordWrap; font.pixelSize: 20; font.bold: true; color: "#a3261b"; text: "The drawer changed after this count. Count again." }
     }
     Column {
         x: 40

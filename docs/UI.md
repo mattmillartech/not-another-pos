@@ -52,7 +52,9 @@ Use the left panel for a searchable list and the right for details. Tabs cover P
 
 ## Cash drawer actions
 
-**Drawer** (from Sell or Close day) provides audited **No-Sale**, **Cash Drop**, and **Float Top-Up** actions, kept separate from worker and supplier payouts. **Cash Drop** and **Float Top-Up** require a positive amount entered on the keypad; **No-Sale** records a zero-amount drawer open. Every drawer action requires a non-empty reason (picked from common reasons or typed on the on-screen keyboard) and commits to the audit ledger before sending a single drawer pulse. **Settings** includes an optional toggle to require an admin passcode before drawer actions.
+**Drawer** (from Sell or Close day) offers **No-Sale**, **Cash Drop** and **Float Top-Up**, kept apart from payouts. A drop or top-up needs an amount above zero and up to $10,000.00. Each needs a reason, picked from common ones or typed on the on-screen keyboard. Changing from one kind to another clears what was typed.
+
+Confirming asks for the admin passcode, also from the admin screens. The passcode allows that one record and no other, and the lock screen names it. The record is saved before the drawer opens. **Settings** can switch the passcode off (it is on until then), which itself asks for the passcode. A drop larger than the expected cash asks **Record it anyway** first. The result stays on the panel until **Done**, and **Cancel** and **Done** sit over nothing that a second tap could sell, pay or record.
 
 ## Close the day
 

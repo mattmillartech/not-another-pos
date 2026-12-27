@@ -28,7 +28,7 @@ Status: proposed. No code has been written against it yet.
 - A method limited to marked products is always refunded in its own form. Each sale line keeps which methods could pay for it at the time of sale.
 - Payouts to workers and suppliers.
 - A day is opened with a float and closed by counting the drawer.
-- Audited drawer events for no-sale opens, mid-shift cash drops (safe drops), and float top-ups, each requiring a reason and optionally gated by an admin passcode.
+- The drawer can be opened without a sale, cash taken out of it and float put in. Each one needs a reason and the admin passcode, unless the owner switches the passcode off in the settings, and is at most $10,000.00.
 - Reports you can lay out yourself and export. There is no accounting integration.
 - Control of the cash drawer.
 - Later: a local interface that lets software propose product and price changes. An admin approves them on the till with a passcode.
@@ -64,7 +64,7 @@ Rules for the data:
 - Sales are not edited. A refund or correction is a new record linked to the original.
 - A payment reversed before its sale is finished leaves a record: checkout number, clerk, time, method, amount and who allowed it. It is written before the payment leaves the basket, and the database refuses to change or delete it.
 - A sale is committed under a unique checkout number before the receipt prints. A reprint never opens the drawer or records another sale.
-- No-sale opens, cash drops, and float top-ups are recorded in an append-only ledger with clerk, timestamp, signed amount, and non-empty reason before sending one drawer pulse.
+- A no-sale, cash drop or float top-up is recorded before the drawer opens: clerk, time, amount, reason and who allowed it. The database refuses to change, delete or replace the record.
 - Passcodes are stored only as salted Argon2id hashes, with limits on retries.
 - The database uses WAL with `synchronous=FULL`. Schema changes are numbered migrations, with a backup taken first.
 

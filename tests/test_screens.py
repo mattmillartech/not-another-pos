@@ -1003,7 +1003,7 @@ def test_reversing_cash_needs_the_passcode_and_leaves_a_record(screen) -> None:
     controller.quickCash(500)
     controller.acceptCash()
     checkout = controller._checkout
-    assert controller.sale.frozen and controller._cash_moves == 500
+    assert controller.sale.frozen and controller._drawer_cash()["sales"] == 42635 + 500
     tap(816, 656)  # Reverse payment
     assert controller.view["pay"]["reversing"]
     assert controller.view["pay"]["reversal"]["rows"][0]["todo"] == "Give back $5.00"
@@ -1017,7 +1017,7 @@ def test_reversing_cash_needs_the_passcode_and_leaves_a_record(screen) -> None:
     tap(308, 724)
     enter(controller)
     assert controller.view["screen"] == "sell" and not controller.view["frozen"]
-    assert controller.sale.payments == [] and controller._cash_moves == 0
+    assert controller.sale.payments == [] and controller._drawer_cash()["sales"] == 42635
     assert "unlocked" in controller.view["message"]
     assert not controller._elevated  # the passcode allowed this one step only
     controller.clear()
@@ -1101,7 +1101,7 @@ def test_a_reversal_that_cannot_be_saved_leaves_the_payments(screen) -> None:
     controller.confirmReverse()
     enter(controller)
     assert "disk full" in controller.view["message"] and controller.view["screen"] == "pay"
-    assert controller.sale.paid == 500 and controller._cash_moves == 500
+    assert controller.sale.paid == 500 and controller._drawer_cash()["sales"] == 42635 + 500
     db.execute("DROP TRIGGER fail")
     controller.confirmReverse()
     enter(controller)
@@ -1606,118 +1606,192 @@ def test_a_custom_amount_can_be_discounted_sold_and_refunded(screen) -> None:
     assert controller.view["refund"]["gives"] == [{"label": "Cash", "amount": "$7.00"}]
 
 
-def test_no_sale_cash_drop_and_float_top_up_update_close_day_and_invalidate_count(screen) -> None:
+def drawer_event(controller: Controller, kind: str, amount: str = "", reason: str = "") -> None:
+    """Fill in the drawer panel and confirm it, as far as the passcode."""
+    controller.openDrawer(kind)
+    for pressed in amount:
+        controller.key(pressed)
+    controller.drawerReason(reason or controller.view["drawer"]["reasons"][0])
+    controller.drawerConfirm()
+
+
+def count(controller: Controller, amount: str) -> None:
+    for pressed in amount:
+        controller.key(pressed)
+    controller.saveCount()
+
+
+def test_drawer_events_change_the_expected_cash_and_make_a_count_stale(screen) -> None:
     controller, _, _ = screen
     controller.start("Alex")
     admin(controller, "close")
-    close = controller.view["close"]
-    assert (close["float"], close["sales"], close["topUps"], close["payouts"], close["drops"], close["expected"]) == (
-        "$150.00", "$426.35", "$0.00", "$60.00", "$0.00", "$516.35"
-    )
-
-    # Save an initial count matching expected drawer cash.
-    for pressed in "516.35":
-        controller.key(pressed)
-    controller.saveCount()
+    names = ("float", "sales", "topUps", "refunds", "payouts", "drops", "expected")
+    assert [controller.view["close"][name] for name in names] == [
+        "$150.00", "$426.35", "$0.00", "$0.00", "$60.00", "$0.00", "$516.35"
+    ]  # fmt: skip
+    count(controller, "516.35")
     assert controller.view["close"]["difference"] == "$0.00" and not controller.view["close"]["stale"]
 
-    # No-Sale open: requires a reason, leaves expected cash unchanged, and marks prior count stale.
+    # A no-sale moves no cash, but the drawer was open.
     controller.openDrawer("no_sale")
-    assert controller.view["drawer"]["kind"] == "no_sale" and not controller.view["drawer"]["canConfirm"]
+    assert not controller.view["drawer"]["canConfirm"] and "reason" in controller.view["drawer"]["hint"]
     controller.drawerReason("Make change")
-    assert controller.view["drawer"]["canConfirm"]
     controller.drawerConfirm()
-    assert not controller.view["drawer"]
-    assert controller.view["close"]["expected"] == "$516.35"
-    assert controller.view["close"]["stale"] and controller.view["close"]["countedLabel"] == "Previous count"
-    assert controller.view["close"]["difference"] == ""
+    assert controller.view["lock"]  # asked for even inside the admin screens
+    enter(controller)
+    assert "No-Sale recorded." in controller.view["drawer"]["done"]
+    assert "key" in controller.view["drawer"]["message"]  # the demo has no drawer to open
+    controller.drawerCancel()
+    close = controller.view["close"]
+    assert close["expected"] == "$516.35" and close["stale"] and close["difference"] == ""
 
-    # Recount so count is fresh again.
-    for pressed in "516.35":
-        controller.key(pressed)
-    controller.saveCount()
-    assert not controller.view["close"]["stale"]
-
-    # Float Top-Up with custom typed reason via NameScreen.
+    count(controller, "516.35")
     controller.openDrawer("float_top_up")
     controller.key("0")
-    assert not controller.view["drawer"]["canConfirm"]  # non-positive amount rejected
+    assert not controller.view["drawer"]["canConfirm"]
     controller.key("back")
     for pressed in "50.00":
         controller.key(pressed)
-    assert not controller.view["drawer"]["canConfirm"]  # still needs a reason
     controller.drawerTypeReason()
     assert controller.view["naming"]["title"] == "Reason for drawer action"
     type_name(controller, "extra coins")
-    assert controller.view["drawer"]["reason"] == "Extra coins" and controller.view["drawer"]["canConfirm"]
+    assert controller.view["drawer"]["reason"] == "Extra coins"
     controller.drawerConfirm()
+    enter(controller)
+    controller.drawerCancel()
+    assert controller.view["close"]["stale"] and controller.view["close"]["expected"] == "$566.35"
+
+    drawer_event(controller, "cash_drop", "120")
+    enter(controller)
+    controller.drawerCancel()
     close = controller.view["close"]
-    assert (close["topUps"], close["drops"], close["expected"]) == ("$50.00", "$0.00", "$566.35")
-    assert close["stale"]
-
-    # Recount, then record a Cash Drop.
-    for pressed in "566.35":
-        controller.key(pressed)
-    controller.saveCount()
-    assert not controller.view["close"]["stale"]
-
-    controller.openDrawer("cash_drop")
-    for pressed in "120.00":
-        controller.key(pressed)
-    controller.drawerReason("Safe drop")
-    controller.drawerConfirm()
-    close = controller.view["close"]
-    assert (close["topUps"], close["drops"], close["expected"]) == ("$50.00", "$120.00", "$446.35")
-    assert close["stale"] and close["drawerEvents"] == 3
-
-    # Fresh count matches revised expected cash.
-    for pressed in "446.35":
-        controller.key(pressed)
-    controller.saveCount()
-    assert controller.view["close"]["difference"] == "$0.00" and not controller.view["close"]["stale"]
+    assert (close["topUps"], close["drops"], close["expected"], close["drawerEvents"]) == (
+        "$50.00", "$120.00", "$446.35", 3
+    )  # fmt: skip
+    count(controller, "446.35")
+    assert controller.view["close"]["difference"] == "$0.00"
 
 
-def test_drawer_actions_respect_optional_admin_passcode_setting(screen) -> None:
+def drawer_rows(controller: Controller) -> list[tuple]:
+    return controller.till.store.db.execute(
+        "SELECT kind, amount, clerk, authorised_by FROM cash_drawer_event ORDER BY id"
+    ).fetchall()
+
+
+def test_an_approval_covers_only_the_drawer_event_it_was_given_for(screen) -> None:
     controller, _, _ = screen
     controller.start("Alex")
-    assert not controller.view["drawerPasscodeRequired"]
-
-    # Default: opens directly from Sell without asking for a passcode.
-    controller.openDrawer("no_sale")
-    assert controller.view["drawer"]["kind"] == "no_sale" and not controller.view["lock"]
+    drawer_event(controller, "no_sale")
+    assert controller.view["lock"]["title"] == "Admin passcode"
+    assert controller.view["lock"]["message"] == "Record no-sale"
+    enter(controller, "0000")
+    assert controller.view["lock"]["message"] == "Wrong passcode." and drawer_rows(controller) == []
+    enter(controller)
+    assert drawer_rows(controller) == [("no_sale", 0, "Alex", "Admin")]
+    # The panel is finished: it cannot be turned into something else or confirmed again.
+    controller.drawerKind("cash_drop")
+    controller.key("5")
+    controller.drawerConfirm()
+    assert controller.view["drawer"]["kind"] == "no_sale" and len(drawer_rows(controller)) == 1
     controller.drawerCancel()
 
-    # Enable optional passcode requirement in Settings.
+    # The next event asks again, and nothing typed for one kind carries over to another.
+    drawer_event(controller, "float_top_up", "25")
+    controller.lockCancel()
+    controller.drawerKind("cash_drop")
+    assert controller.view["entry"] == "" and not controller.view["drawer"]["reason"]
+    controller.drawerCancel()
+    drawer_event(controller, "cash_drop", "25")
+    assert controller.view["lock"]["message"] == "Record drop $25.00"
+    enter(controller)
+    assert drawer_rows(controller)[1:] == [("cash_drop", -2500, "Alex", "Admin")]
+    assert not controller._elevated
+
+
+def test_switching_the_drawer_passcode_off_asks_for_it(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    assert controller.view["drawerPasscode"]
+    controller.toggleDrawerPasscode()  # not from the sale screen
+    assert not controller.view["lock"]
     admin(controller, "settings")
     controller.toggleDrawerPasscode()
-    assert controller.view["drawerPasscodeRequired"]
-    controller.go("sell")
-
-    # Opening drawer from Sell now prompts for Admin passcode.
-    controller.openDrawer("cash_drop")
-    assert controller.view["lock"]["title"] == "Admin passcode" and not controller.view["drawer"]
-    enter(controller, "0000")
-    assert controller.view["lock"]["message"] == "Wrong passcode." and not controller.view["drawer"]
-    enter(controller)
-    assert not controller.view["lock"] and controller.view["drawer"]["kind"] == "cash_drop"
-    assert controller._idle.isActive()
-
-    # Complete the drop; admin screens must still require a passcode afterwards.
-    for pressed in "25.00":
-        controller.key(pressed)
-    controller.drawerReason("Safe drop")
-    controller.drawerConfirm()
-    assert not controller.view["drawer"] and "Cash Drop of $25.00" in controller.view["message"]
-    assert controller.till.drawer_totals() == (0, 2500)
-
-    controller.go("admin")
-    assert controller.view["lock"]["title"] == "Admin passcode"
     controller.lockCancel()
-
-    # Idle timeout closes an admin-authorized drawer panel safely.
-    controller.openDrawer("float_top_up")
+    assert controller.view["drawerPasscode"]
+    controller.toggleDrawerPasscode()
     enter(controller)
-    assert controller.view["drawer"]["kind"] == "float_top_up"
-    controller.idle()
-    assert not controller.view["drawer"]
+    assert not controller.view["drawerPasscode"] and controller.view["screen"] == "settings"
+    controller.go("sell")
+    drawer_event(controller, "no_sale")
+    assert not controller.view["lock"] and drawer_rows(controller) == [("no_sale", 0, "Alex", "")]
 
+
+def test_a_drop_larger_than_the_expected_cash_asks_first(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    drawer_event(controller, "cash_drop", "516.36")
+    assert "$516.35" in controller.view["drawer"]["asking"] and not controller.view["lock"]
+    controller.drawerAnswer(False)
+    assert not controller.view["drawer"]["asking"] and drawer_rows(controller) == []
+    controller.drawerConfirm()
+    controller.drawerAnswer(True)
+    enter(controller)
+    assert drawer_rows(controller) == [("cash_drop", -51636, "Alex", "Admin")]
+    controller.drawerCancel()
+    controller.openDrawer("float_top_up")
+    for pressed in "10000.01":
+        controller.key(pressed)
+    assert controller.view["drawer"]["hint"] == "The most for one is $10,000.00."
+
+
+def test_a_double_tap_in_the_drawer_panel_sets_off_nothing_else(screen) -> None:
+    controller, _, tap = screen
+    controller.start("Alex")
+    admin(controller, "settings")
+    controller.toggleDrawerPasscode()
+    enter(controller)
+    controller.go("sell")
+    controller.tap("bread")
+
+    def unchanged() -> None:
+        assert controller.view["screen"] == "sell" and controller.view["count"] == 1 and not controller.view["lock"]
+
+    tap(702, 28)  # Drawer
+    for _ in range(2):
+        tap(300, 704)  # Cancel
+    assert not controller.view["drawer"]
+    unchanged()
+    tap(702, 28)
+    tap(300, 280)  # the first reason
+    for _ in range(3):
+        tap(728, 704)  # Confirm
+    assert controller.view["drawer"]["done"] and len(drawer_rows(controller)) == 1
+    for _ in range(3):
+        tap(300, 704)  # Done
+    assert not controller.view["drawer"] and len(drawer_rows(controller)) == 1
+    unchanged()
+    # A second tap on the keyboard's OK does not reach Confirm.
+    controller.openDrawer("no_sale")
+    controller.drawerTypeReason()
+    controller.nameKey("x")
+    for _ in range(2):
+        tap(926, 700)
+    assert controller.view["drawer"]["reason"] == "X" and not controller.view["drawer"]["done"]
+
+
+def test_reversed_cash_leaves_the_expected_cash_and_makes_a_count_stale(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.go("pay")
+    controller.quickCash(500)
+    controller.acceptCash()
+    admin(controller, "close")
+    assert controller.view["close"]["expected"] == "$521.35"
+    count(controller, "521.35")
+    controller.go("sell")
+    controller.startReverse()
+    controller.confirmReverse()
+    enter(controller)
+    admin(controller, "close")
+    assert controller.view["close"]["expected"] == "$516.35" and controller.view["close"]["stale"]

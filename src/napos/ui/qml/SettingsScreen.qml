@@ -87,8 +87,8 @@ Item {
         }
         Btn {
             width: 194; height: 56; size: 16
-            selected: !!v.drawerPasscodeRequired
-            text: v.drawerPasscodeRequired ? "Cash drawer passcode: yes" : "Cash drawer passcode: no"
+            selected: !!v.drawerPasscode
+            text: v.drawerPasscode ? "Cash drawer passcode: yes" : "Cash drawer passcode: no"
             onTapped: app.toggleDrawerPasscode()
         }
     }

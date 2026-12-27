@@ -185,21 +185,33 @@ MIGRATIONS = (
     ALTER TABLE sale_line ADD COLUMN tare_source TEXT NOT NULL DEFAULT '';
     UPDATE sale_line SET gross_weight = quantity WHERE unit <> '' AND product_key <> '';
     """,
-    # 9: audited cash drawer events (no-sale opens, cash drops, float top-ups)
+    # 9: opens of the cash drawer without a sale, cash taken out and float put in; rows are only ever added
     """
     CREATE TABLE cash_drawer_event (
         id INTEGER PRIMARY KEY,
+        request TEXT NOT NULL UNIQUE,
         at TEXT NOT NULL,
         kind TEXT NOT NULL CHECK (kind IN ('no_sale', 'cash_drop', 'float_top_up')),
-        amount INTEGER NOT NULL,
-        clerk TEXT NOT NULL,
+        amount INTEGER NOT NULL CHECK (typeof(amount) = 'integer'),
+        clerk TEXT NOT NULL CHECK (clerk <> ''),
         reason TEXT NOT NULL CHECK (length(trim(reason)) > 0),
+        authorised_by TEXT NOT NULL,
         CHECK (
             (kind = 'no_sale' AND amount = 0)
             OR (kind = 'cash_drop' AND amount < 0)
             OR (kind = 'float_top_up' AND amount > 0)
         )
     );
+    CREATE TRIGGER cash_drawer_event_no_update BEFORE UPDATE ON cash_drawer_event
+    BEGIN SELECT RAISE(ABORT, 'drawer events are never changed'); END;
+    CREATE TRIGGER cash_drawer_event_no_delete BEFORE DELETE ON cash_drawer_event
+    BEGIN SELECT RAISE(ABORT, 'drawer events are never deleted'); END;
+    CREATE TRIGGER cash_drawer_event_no_replace BEFORE INSERT ON cash_drawer_event
+    WHEN EXISTS (SELECT 1 FROM cash_drawer_event WHERE id = NEW.id OR request = NEW.request)
+    BEGIN SELECT RAISE(ABORT, 'drawer events are never replaced'); END;
+    CREATE INDEX drawer_event_by_time ON cash_drawer_event(at);
+    CREATE INDEX sale_by_time ON sale(at);
+    CREATE INDEX refund_by_time ON refund(at);
     """,
 )
 

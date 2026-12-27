@@ -410,3 +410,32 @@ def test_the_till_itself_refuses_a_reversal_without_the_passcode_or_the_void(tmp
     till.store.db.close()
     again, _ = open_in(tmp_path)
     assert again.store.db.execute(count).fetchone()[0] == 1
+
+
+def test_the_drawers_cash_is_right_after_a_restart(tmp_path: Path) -> None:
+    till, _ = open_in(tmp_path)
+    controller = Controller(till)
+    controller.start("Alex")
+    sell(controller, "bread")  # $6.50 in cash
+    controller.newSale()
+    controller.openDrawer("float_top_up")
+    for pressed in "100":
+        controller.key(pressed)
+    controller.drawerReason("Add change")
+    controller.drawerConfirm()
+    while controller.view["lock"]:  # chosen, typed again, and that same typing allows the top-up
+        enter(controller)
+    assert "Float Top-Up of $100.00" in controller.view["drawer"]["done"]
+    till.store.db.close()
+
+    again, _ = open_in(tmp_path)
+    controller = Controller(again)
+    controller.start("Alex")
+    assert controller._drawer_cash()["expected"] == 10650
+    controller.openDrawer("cash_drop")
+    for pressed in "106.51":
+        controller.key(pressed)
+    controller.drawerReason("Safe drop")
+    controller.drawerConfirm()
+    asking = controller.view["drawer"]["asking"]
+    assert "$106.50" in asking and "opening float" in asking
