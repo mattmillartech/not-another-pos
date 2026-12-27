@@ -84,6 +84,23 @@ def test_products_are_found_by_name_barcode_and_code() -> None:
         assert [p.key for p in filter_products(products, query, category)] == found
 
 
+def test_filter_products_can_include_hidden_items() -> None:
+    products = [
+        Product("jam", "Strawberry Jam", 500, "Pantry", barcode="5012345678901", code="JAM1"),
+        Product("tea", "Green Tea", 350, "Drinks", barcode="5098765432109", code="TEA"),
+        Product("old", "Discontinued Tea", 300, "Drinks", barcode="5098765432999", code="OLD", hidden=True),
+    ]
+    for query, category, found in (
+        ("", "", ["jam", "tea", "old"]),
+        ("", "Drinks", ["tea", "old"]),
+        ("tea", "", ["tea", "old"]),
+        ("5098765432999", "", ["old"]),
+        ("old", "", ["old"]),
+        ("cheese", "", []),
+    ):
+        assert [p.key for p in filter_products(products, query, category, include_hidden=True)] == found
+
+
 # ----- closing the day -----
 
 

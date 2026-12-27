@@ -40,9 +40,38 @@ Item {
             }
         }
     }
-    Column {
+    Row {
         x: 8
         y: 128
+        spacing: 8
+        Btn {
+            width: 224
+            height: 54
+            size: 16
+            selected: a.search !== ""
+            text: a.search ? "Search: " + a.search : "Search"
+            onTapped: app.openAdminSearch()
+        }
+        Btn {
+            width: 180
+            height: 54
+            size: 16
+            selected: a.categoryFilter !== ""
+            text: a.categoryFilter || "All categories"
+            onTapped: app.cycleAdminCategory()
+        }
+        Btn {
+            width: 80
+            height: 54
+            size: 16
+            enabled: a.filtered
+            text: "Clear"
+            onTapped: app.clearAdminFilters()
+        }
+    }
+    Column {
+        x: 8
+        y: 190
         spacing: 8
         Repeater {
             model: a.list
@@ -54,6 +83,27 @@ Item {
                 text: modelData.name + "   " + modelData.price
                 onTapped: app.pick(modelData.key)
             }
+        }
+    }
+    Column {
+        x: 8
+        y: 280
+        width: 500
+        spacing: 16
+        visible: a.list.length === 0
+        Label {
+            width: 500
+            horizontalAlignment: Text.AlignHCenter
+            color: "#5b6670"
+            font.pixelSize: 22
+            text: "No matching products"
+        }
+        Btn {
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: 200
+            height: 56
+            text: "Clear filters"
+            onTapped: app.clearAdminFilters()
         }
     }
     Pager {
@@ -95,7 +145,8 @@ Item {
             }
             Row {
                 spacing: 8
-                Btn { width: 232; height: 54; text: "Category: " + a.category; onTapped: app.cycleCategory() }
+                Btn { width: 156; height: 54; size: 17; text: "Category: " + a.category; onTapped: app.cycleCategory() }
+                Btn { width: 68; height: 54; size: 17; text: "New"; onTapped: app.newCategory() }
                 Btn { width: 240; height: 54; selected: a.weighed; text: a.weighed ? "Sold by weight: yes" : "Sold by weight: no"; onTapped: app.toggleWeighed() }
             }
             Row {

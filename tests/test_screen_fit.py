@@ -598,3 +598,20 @@ def test_setup_screen_keypad_disables_ok_until_ready_and_completes_setup(tmp_pat
         qInstallMessageHandler(before)
     errors = [m for m in MESSAGES if ".qml" in m]
     assert not errors, errors
+
+
+def test_admin_search_filters_and_new_category_fit_the_screen(shop: Shop) -> None:
+    app = shop.app
+    shop.admin("admin")
+    shop.clear()
+    shop.tap("New")
+    shop.write("artisan sourdough bakery")
+    assert app.view["admin"]["category"] == "Artisan sourdough bakery"
+    shop.clear()
+    shop.tap("Search")
+    shop.write("zzzz-no-match")
+    shop.read("No matching products")
+    shop.clear()
+    shop.tap("Clear filters")
+    assert not app.view["admin"]["filtered"]
+    shop.clear()
