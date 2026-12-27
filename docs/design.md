@@ -22,7 +22,7 @@ Status: proposed. No code has been written against it yet.
 - Payment methods, each tracked separately: cash, debit and credit on a standalone card terminal, invoice, and methods you define.
 - A defined method can have fixed voucher values, give no change, require refunds in the same form, apply only to some products, and produce a claim sheet. Government voucher programmes are one use.
 - Split payments, with a summary of what has been paid and what is left. Payments on an unfinished sale can be reversed with the admin passcode. Card charges must first be voided on the terminal, and every reversal is recorded.
-- Discounts, allowed by an admin passcode or a separate discount code.
+- Discounts on one line or the whole sale, allowed by an admin passcode or a separate discount code. A code for a fixed amount works once per sale. Only the admin can set a one-off price for a line.
 - Refunds and payment corrections, made against the original sale. Returned items are picked with plus and minus buttons.
 - A refund gives money back first, with one limit that comes before it: a method that pays only for marked products can never be left paying for more than the marked products the customer keeps. Its vouchers go back whole, and never so many that the goods kept would be underpaid. The clerk can give one voucher fewer and the money instead, where that leaves the limit intact.
 - A method limited to marked products is always refunded in its own form. Each sale line keeps which methods could pay for it at the time of sale.

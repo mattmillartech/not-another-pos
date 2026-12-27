@@ -350,8 +350,8 @@ def test_line_discounts_snapshot_in_sqlcipher_and_reverse_discounted_net_and_tax
     sale = Sale(tax=settings, methods=METHODS)
     sale.add(BREAD, 2000)  # 13.00 shelf, voucher_ok=True
     sale.add(SOAP)  # 5.99 shelf
-    sale.set_line_discount(0, "override", 500)  # 10.00 subtotal + 1.00 tax = 11.00 gross
-    sale.set_line_discount(1, "amount", 99)  # 5.00 subtotal + 0.50 tax = 5.50 gross
+    sale.set_line_discount(0, "override", 500, "Admin")  # 10.00 subtotal + 1.00 tax = 11.00 gross
+    sale.set_line_discount(1, "amount", 99, "Code 777")  # 5.00 subtotal + 0.50 tax = 5.50 gross
     sale.pay_vouchers(500)
     sale.pay_exact("Debit", sale.due)
     number = store.save_sale("ld1", "Alex", sale)
@@ -360,13 +360,13 @@ def test_line_discounts_snapshot_in_sqlcipher_and_reverse_discounted_net_and_tax
     assert {p.key: p.price for p in store.products()} == {"bread": 650, "soap": 599}
 
     rows = store.db.execute(
-        "SELECT price, net, tax, discount_kind, discount_value, discount_cents FROM sale_line"
+        "SELECT price, net, tax, discount_kind, discount_value, discount_cents, discount_label FROM sale_line"
         " WHERE sale_id = ? ORDER BY position",
         (number,),
     ).fetchall()
     assert rows == [
-        (650, 1100, 100, "override", 500, 300),
-        (599, 550, 50, "amount", 99, 99),
+        (650, 1100, 100, "override", 500, 300, "Admin"),
+        (599, 550, 50, "amount", 99, 99, "Code 777"),
     ]
 
     # Partial then full return reverses exact discounted net and tax

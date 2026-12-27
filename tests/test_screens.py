@@ -11,6 +11,7 @@ from PySide6.QtCore import QPoint, Qt, qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
 
+from napos.domain.discount import Discount
 from napos.ui.controller import Controller
 from napos.ui.window import make_view
 
@@ -1461,3 +1462,145 @@ def test_per_line_admin_discount_modes_preview_with_tax_and_passcode_gating(scre
     # Admin screens are still gated after giving a line discount
     controller.go("admin")
     assert controller.view["lock"]
+
+
+def line_discount(controller: Controller, index: int, kind: str, typed: str) -> None:
+    """The admin gives one line a discount or a price."""
+    controller.typeQuantity(index)
+    controller.openLineDiscount()
+    controller.adminDiscount()
+    enter(controller)
+    controller.discountKind(kind)
+    for pressed in typed:
+        controller.key(pressed)
+    controller.applyDiscount()
+
+
+def give_code(controller: Controller, code: str) -> None:
+    for digit in code:
+        controller.key(digit)
+    controller.applyCode()
+
+
+def test_a_fixed_amount_code_works_once_per_sale(screen) -> None:
+    controller, _, _ = screen
+    controller.till.put_code("777", Discount("Code 777", amount=300))
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.tap("soap")
+    controller.typeQuantity(0)
+    controller.openLineDiscount()
+    give_code(controller, "777")
+    assert controller.view["total"] == "$9.49"
+    controller.typeQuantity(1)
+    controller.openLineDiscount()
+    give_code(controller, "777")
+    assert controller.view["message"] == "Code 777 is already used on this sale."
+    controller.openDiscount()
+    give_code(controller, "777")
+    assert controller.view["total"] == "$9.49" and "already used" in controller.view["message"]
+    controller.closeDiscount()
+    controller.typeQuantity(0)  # the same line may have it again
+    controller.openLineDiscount()
+    give_code(controller, "777")
+    assert controller.view["total"] == "$9.49"
+    controller.remove(0)  # and once that line is gone the code is free
+    controller.openDiscount()
+    give_code(controller, "777")
+    assert controller.view["total"] == "$2.99"
+    controller.typeQuantity(0)
+    controller.openLineDiscount()
+    give_code(controller, "777")
+    assert controller.view["total"] == "$2.99"
+
+
+def test_a_code_or_undo_cannot_change_a_price_the_admin_set(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    line_discount(controller, 0, "override", "4")
+    assert controller.sale.lines[0].discount_label == "Admin"
+    controller.typeQuantity(0)
+    controller.openLineDiscount()
+    give_code(controller, "555")
+    assert controller.view["total"] == "$4.00" and "admin set this price" in controller.view["message"]
+    controller.removeDiscount()
+    assert controller.view["total"] == "$6.50" and not controller.view["canUndo"]
+
+
+def test_more_at_an_admin_price_needs_the_admin_again(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    line_discount(controller, 0, "override", "4")
+    controller.step(0, 1)
+    assert controller.view["lock"]["title"] == "Admin passcode"
+    controller.lockCancel()
+    assert controller.view["total"] == "$4.00"
+    controller.typeQuantity(0)
+    controller.key("3")
+    controller.acceptEntry()
+    enter(controller, "0000")
+    assert controller.view["total"] == "$4.00"
+    enter(controller)
+    assert controller.view["total"] == "$12.00" and not controller.view["lock"]
+    controller.step(0, -1)  # fewer needs nobody
+    assert controller.view["total"] == "$8.00"
+    controller.typeQuantity(0)
+    controller.key("9")  # more than the 8 counted: the admin first, then the usual question
+    controller.acceptEntry()
+    enter(controller)
+    assert controller.view["ask"] == "Bread loaf" and controller.view["total"] == "$8.00"
+    controller.answer(True)
+    assert controller.view["total"] == "$36.00"
+
+
+def test_the_line_preview_shows_the_sale_total_under_a_sale_discount(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.tap("soap")
+    controller.openDiscount()
+    give_code(controller, "555")
+    assert controller.view["total"] == "$11.24"
+    controller.typeQuantity(0)
+    controller.openLineDiscount()
+    controller.adminDiscount()
+    enter(controller)
+    controller.discountKind("override")
+    controller.key("4")
+    preview = controller.view["discount"]["preview"]
+    controller.applyDiscount()
+    assert controller.view["total"] == "$8.99"
+    assert preview == "$6.50 becomes $4.00\nSale total $11.24 becomes $8.99"
+
+
+def test_a_custom_amount_can_be_discounted_sold_and_refunded(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.openCustomAmount()
+    enter(controller)
+    controller.key("9")
+    controller.acceptCustomAmount()
+    controller.discountCustom(0)
+    controller.adminDiscount()
+    enter(controller)
+    controller.discountKind("override")
+    for pressed in "1000.01":
+        controller.key(pressed)
+    assert not controller.view["discount"]["preview"]  # the cap on a custom amount holds here too
+    controller.discountKind("amount")
+    controller.key("2")
+    controller.applyDiscount()
+    assert controller.view["cart"][0]["detail"] == "$9.00 each \u00b7 Custom \u00b7 $2.00 off"
+    assert controller.view["total"] == "$7.00"
+    controller.go("pay")
+    controller.quickCash(0)
+    controller.acceptCash()
+    row = controller.till.store.db.execute("SELECT net, discount_kind, discount_label FROM sale_line").fetchone()
+    assert row == (700, "amount", "Admin")
+    controller.newSale()
+    admin(controller, "refund")
+    controller.refundOpen(1)
+    controller.refundAll(True)
+    assert controller.view["refund"]["gives"] == [{"label": "Cash", "amount": "$7.00"}]

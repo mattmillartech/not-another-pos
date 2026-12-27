@@ -287,11 +287,11 @@ class Store:
                 self.db.execute(
                     "INSERT INTO sale_line (sale_id, position, product_key, name, price, unit, quantity, net,"
                     " typed_weight, voucher_ok, tax_points, tax, tax_included, discount,"
-                    " discount_kind, discount_value, discount_cents)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " discount_kind, discount_value, discount_cents, discount_label)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (number, position, p.key, p.name, p.price, p.unit, line.quantity, line.gross,
                      line.typed_weight, p.voucher_ok, line.tax_points, line.tax, line.tax_included, line.off,
-                     line.discount_kind, line.discount_value, line.discount_cents),
+                     line.discount_kind, line.discount_value, line.discount_cents, line.discount_label),
                 )  # fmt: skip
                 if p.key and self._counted(p.key):
                     self._movement(p.key, "sold", -line.quantity, number)

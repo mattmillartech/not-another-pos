@@ -42,6 +42,7 @@ class Line:
     discount_kind: str = ""  # "", "amount", "percent", or "override"
     discount_value: int = 0  # cents off, hundredths of a percent, or override unit price in cents
     discount_cents: int = 0  # computed line adjustment in cents (may be negative if override > shelf)
+    discount_label: str = ""  # the code or the admin that allowed the line discount
 
     def __post_init__(self) -> None:
         self.recompute_discount()
@@ -65,6 +66,8 @@ class Line:
         elif self.discount_kind == "override":
             if self.discount_value < 0:
                 raise ValueError("override price cannot be negative")
+            if self.custom and self.discount_value > MAX_CUSTOM:
+                raise ValueError("that is more than one custom amount may be")
             self.discount_cents = self.shelf_total - line_total(self.discount_value, self.quantity)
 
     @property
@@ -149,13 +152,27 @@ class Sale:
         self._editable()
         self.discount = discount
 
-    def set_line_discount(self, index: int, kind: str = "", value: int = 0) -> None:
+    def set_line_discount(self, index: int, kind: str = "", value: int = 0, label: str = "") -> None:
         """Apply or clear a per-line discount or one-off price override on `self.lines[index]`."""
         self._editable()
         line = self.lines[index]
         # Validate on a copy first so a bad input leaves the line untouched.
-        updated = replace(line, discount_kind=kind, discount_value=value)
+        updated = replace(line, discount_kind=kind, discount_value=value, discount_label=label)
         self.lines[index] = updated
+
+    def amount_used(self, label: str, line: int | None = None) -> bool:
+        """Whether a fixed amount allowed by `label` is already off this sale.
+
+        The place about to be changed does not count: `line`, or the whole sale when None.
+        """
+        whole = self.discount
+        if line is not None and whole and whole.amount and whole.label == label:
+            return True
+        return any(
+            other.discount_kind == "amount" and other.discount_label == label
+            for index, other in enumerate(self.lines)
+            if index != line
+        )
 
     @property
     def paid(self) -> int:

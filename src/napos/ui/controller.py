@@ -45,6 +45,7 @@ class Lock:
     entry: str = ""
     first: str = ""  # when setting: the first typing, to compare the second with
     message: str = ""
+    act: Callable[[str], None] | None = None  # done once it is right, given who allowed it, in place of `then`
 
 
 @dataclass
@@ -117,6 +118,7 @@ class Controller(QObject):
         self._desk = self._new_desk()
         self._discounting = ""  # "", "code" or "admin": which discount panel is open
         self._discount_line: int | None = None  # cart line being discounted, or None for whole sale
+        self._approver = ""  # the admin who opened the discount panel
         self._discount_kind = "percent"  # for a line: "percent", "amount" or "override"
         self._by_amount = False  # the admin's whole-sale discount is an amount, not a percentage
         self._new_code: str | None = None  # in Settings: "" while the code is typed, then the code
@@ -229,7 +231,7 @@ class Controller(QObject):
                 if lock.then == "reverse":
                     self._try_passcode(lock, code)
                 else:
-                    self._open(lock.then)
+                    self._unlocked(lock, lock.name)
                 return
         self._emit()
 
@@ -255,7 +257,7 @@ class Controller(QObject):
             self._lock = None
             if lock.kind == "clerk":
                 self._clerk = result.person.name
-            self._open(lock.then, unsaved)
+            self._unlocked(lock, result.person.name, unsaved)
             return
         if result.wait:
             lock.message = f"Too many wrong tries. Wait {result.wait} seconds."
@@ -263,6 +265,15 @@ class Controller(QObject):
             lock.message = "Wrong passcode."
         lock.message = f"{lock.message} {unsaved}".strip()
         self._emit()
+
+    def _unlocked(self, lock: Lock, by: str, message: str = "") -> None:
+        """Do what the passcode was asked for."""
+        if lock.act:
+            lock.act(by)
+            self._emit(message)
+        else:
+            self._approver = by
+            self._open(lock.then, message)
 
     def _open(self, screen: str, message: str = "") -> None:
         """Go where the passcode was asked for. An empty screen stays where it is."""
@@ -406,7 +417,8 @@ class Controller(QObject):
         if self._discount_kind == "amount":
             return ("amount", typed) if typed > 0 else None
         if self._discount_kind == "override":
-            return ("override", typed) if typed >= 0 else None
+            custom = self._discount_line is not None and self.sale.lines[self._discount_line].custom
+            return ("override", typed) if not custom or typed <= MAX_CUSTOM else None
         return None
 
     def _discount_view(self) -> dict[str, Any]:
@@ -435,7 +447,15 @@ class Controller(QObject):
                 kind, value = typed_line
                 candidate = replace(line, discount_kind=kind, discount_value=value)
                 preview = f"{money(line.subtotal)} becomes {money(candidate.subtotal)}"
-                if candidate.tax_points:
+                if sale.discount:  # it changes with the line, so the line's own tax would mislead
+                    lines = [candidate if i == self._discount_line else other for i, other in enumerate(sale.lines)]
+                    changed = replace(sale, lines=lines)
+                    preview += f"\nSale total {money(sale.total)} becomes {money(changed.total)}"
+                    if changed.tax_total:
+                        preview += f", {money(changed.tax_total)} tax " + (
+                            "included" if all(x.tax_included for x in lines if x.tax_points) else "in total"
+                        )
+                elif candidate.tax_points:
                     if candidate.tax_included:
                         preview += f"\n{money(candidate.tax)} tax included"
                     else:
@@ -867,6 +887,14 @@ class Controller(QObject):
             self._discounting, self._entry = "code", ""
             self._emit()
 
+    @Slot(int)
+    def discountCustom(self, index: int) -> None:
+        """A custom amount has no quantity to tap, so its discount opens from the cart."""
+        if self._can_edit() and self.sale.lines[index].custom:
+            self._line = index
+            self._custom, self._custom_label, self._custom_tax = False, "", ""
+            self.openLineDiscount()
+
     @Slot()
     def closeDiscount(self) -> None:
         self._discounting, self._discount_line, self._entry = "", None, ""
@@ -890,11 +918,17 @@ class Controller(QObject):
         if discount is None:
             self._emit("No discount has that code.")
             return
+        if discount.amount and self.sale.amount_used(discount.label, self._discount_line):
+            self._emit(f"{discount.label} is already used on this sale.")
+            return
         if self._discount_line is not None and 0 <= self._discount_line < len(self.sale.lines):
+            if self.sale.lines[self._discount_line].discount_kind == "override":
+                self._emit("The admin set this price. A code cannot change it.")
+                return
             self._undo = self._basket()
             kind = "percent" if discount.points else "amount"
             value = discount.points if discount.points else discount.amount
-            self.sale.set_line_discount(self._discount_line, kind, value)
+            self.sale.set_line_discount(self._discount_line, kind, value, discount.label)
             self._discounting, self._discount_line = "", None
         else:
             self.sale.set_discount(discount)
@@ -921,8 +955,8 @@ class Controller(QObject):
             typed_line = self._typed_line_discount()
             if typed_line is not None:
                 kind, value = typed_line
-                self._undo = self._basket()
-                self.sale.set_line_discount(self._discount_line, kind, value)
+                self._undo = self._basket_before_discount(self._discount_line)
+                self.sale.set_line_discount(self._discount_line, kind, value, self._approver)
                 self._discounting, self._discount_line, self._entry = "", None, ""
                 self._emit()
             return
@@ -938,8 +972,8 @@ class Controller(QObject):
         if not self._discounting or not self._can_edit():
             return
         if self._discount_line is not None and 0 <= self._discount_line < len(self.sale.lines):
-            self._undo = self._basket()
-            self.sale.set_line_discount(self._discount_line, "", 0)
+            self._undo = self._basket_before_discount(self._discount_line)
+            self.sale.set_line_discount(self._discount_line)
             self._discounting, self._discount_line, self._entry = "", None, ""
             self._emit()
             return
@@ -948,13 +982,13 @@ class Controller(QObject):
         self._discounting, self._entry = "", ""
         self._emit()
 
-    def _ask_admin(self, then: str) -> None:
+    def _ask_admin(self, then: str, message: str = "", act: Callable[[str], None] | None = None) -> None:
         """Ask for the admin passcode, or on first set-up have one chosen."""
         admins = self.till.admins()
         if any(person.passcode for person in admins):
-            self._lock = Lock("admin", then=then)
+            self._lock = Lock("admin", then=then, message=message, act=act)
         else:
-            self._lock = Lock("set", admins[0].name, then=then)
+            self._lock = Lock("set", admins[0].name, then=then, message=message, act=act)
         self._emit()
 
     def _can_edit(self) -> bool:
@@ -968,7 +1002,7 @@ class Controller(QObject):
         self._custom = True
         self._custom_label = ""
         self._custom_tax = ""
-        self._entry, self._weigh, self._line, self._discounting = "", None, None, ""
+        self._entry, self._weigh, self._line, self._discounting, self._discount_line = "", None, None, "", None
 
     @Slot()
     def openCustomAmount(self) -> None:
@@ -1094,14 +1128,13 @@ class Controller(QObject):
         self._weigh, self._line, self._entry = None, None, ""
         if index is not None:
             line = self.sale.lines[index]
-            key = line.product.key
 
             def change() -> None:
                 self.sale.set_quantity(index, quantity)
                 line.typed_weight = line.typed_weight or line.product.weighed
                 self._undo = None
 
-            self._within_stock(key, self.sale.in_basket(key) - line.quantity + quantity, change)
+            self._set_quantity(index, quantity, change)
         elif weighing:
 
             def add() -> None:
@@ -1130,18 +1163,34 @@ class Controller(QObject):
             return
         quantity = line.quantity + by * ONE
         if self._can_edit() and quantity > 0:
-            key = line.product.key
-            wanted = self.sale.in_basket(key) - line.quantity + quantity
 
             def change() -> None:
                 self.sale.set_quantity(index, quantity)
                 self._undo = None
 
             if by > 0:
-                self._within_stock(key, wanted, change)
+                self._set_quantity(index, quantity, change)
             else:
                 change()
                 self._emit()
+
+    def _set_quantity(self, index: int, quantity: int, change: Callable[[], None]) -> None:
+        """Change a line's quantity. More at a price the admin set needs the admin again."""
+        line = self.sale.lines[index]
+        key = line.product.key
+        wanted = self.sale.in_basket(key) - line.quantity + quantity
+        if line.discount_kind != "override" or quantity <= line.quantity:
+            self._within_stock(key, wanted, change)
+            return
+
+        def approved(by: str) -> None:
+            def allowed() -> None:
+                change()
+                line.discount_label = by
+
+            self._within_stock(key, wanted, allowed)
+
+        self._ask_admin("", f"More at {money(line.discount_value)} needs the admin.", approved)
 
     @Slot(int)
     def remove(self, index: int) -> None:
@@ -1167,6 +1216,10 @@ class Controller(QObject):
         self._checkout = uuid4().hex  # a reversal recorded so far belongs to this customer, not the next
         self.sale.discount, self._discounting, self._discount_line = None, "", None
         self._emit()
+
+    def _basket_before_discount(self, index: int) -> tuple[list[Line], Discount | None] | None:
+        """What Undo may bring back. Never a price that an admin set and that has been taken off since."""
+        return None if self.sale.lines[index].discount_kind == "override" else self._basket()
 
     def _basket(self) -> tuple[list[Line], Discount | None]:
         return [replace(line) for line in self.sale.lines], self.sale.discount

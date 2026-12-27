@@ -231,6 +231,29 @@ def test_a_database_from_before_passcodes_is_upgraded(tmp_path: Path, monkeypatc
     assert "USING COVERING INDEX stock_by_product" in plan
 
 
+def test_a_version_4_database_with_sales_is_upgraded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with monkeypatch.context() as old:
+        old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:4])
+        db = database.connect(tmp_path / "till.db", create_key(tmp_path / "till.key"))
+        db.execute(
+            "INSERT INTO product (key, name, price, category, weighed, unit, counted)"
+            " VALUES ('ham', 'Ham', 2000, 'Food', 1, 'kg', 1)"
+        )
+        db.execute("INSERT INTO setting VALUES ('setup.done', '1')")
+        db.execute("INSERT INTO sale VALUES (1, 'c1', '2026-01-02T10:00:00+00:00', 'Alex', 1000, 0, 0, '')")
+        db.execute("INSERT INTO sale_line VALUES (1, 0, 'ham', 'Ham', 2000, 'kg', 500, 1000, 1, 0, 0, 0, 0, 0)")
+        db.execute("INSERT INTO payment VALUES (1, 0, 'Cash', 1000, 1000, 0, 0, 0, 0)")
+        db.execute("INSERT INTO stock_movement VALUES (1, 'ham', '2026-01-02', 'sold', -500, 1, '')")
+        db.close()
+    till, _ = open_in(tmp_path)
+    assert till.store.db.execute("PRAGMA user_version").fetchone()[0] == len(database.MIGRATIONS)
+    assert till.products["ham"].stock == -500
+    assert till.store.db.execute("SELECT discount_kind, discount_label FROM sale_line").fetchone() == ("", "")
+    quote = till.quotes(1, [500], 5, False)[0]
+    till.refund("r1", 1, "Alex", "Damaged", quote, frozenset({0}), 5, False)
+    assert quote.handover.cash == 1000 and till.products["ham"].stock == 0
+
+
 def test_a_count_that_cannot_be_saved_is_said_on_the_lock_screen(tmp_path: Path) -> None:
     till, _ = open_in(tmp_path)
     controller = Controller(till)
