@@ -55,7 +55,7 @@ class Resumed:
 
     cart: ParkedCart
     held: ParkedCart | None  # the basket that was on screen, now parked
-    gone: tuple[str, ...]  # discounts taken off because their code has gone or changed
+    gone: tuple[str, ...]  # discounts no longer valid on this basket
 
 
 @contextmanager
@@ -101,6 +101,7 @@ class Till:
         self.codes = store.discount_codes()
         self._code_tries = store.code_tries()
         self.custom_passcode = store.custom_amount_passcode()
+        self.staff_discount_limit = store.staff_discount_limit()
         self.drawer_passcode = store.drawer_passcode()
         self._day = store.day_totals()
         self._day_stale = False  # something may have been saved since it was read
@@ -241,6 +242,10 @@ class Till:
         rest = [other for other in self.parked if other.id != parked_id]
         self.parked = [held, *rest] if held else rest
         cart, gone = cart.checked(self.codes, by)
+        sale = cart.sale
+        if sale.clear_excess_staff_discounts(self.staff_discount_limit):
+            cart = replace(cart, lines=tuple(sale.lines), discount=sale.discount)
+            gone.append("staff discounts over the current limit")
         return Resumed(cart, held, tuple(gone)), attempt, problem
 
     def discard_parked(self, parked_id: int) -> None:
@@ -392,6 +397,11 @@ class Till:
         with writing():
             self.store.put_tax_settings(settings)
         self.tax = settings
+
+    def set_staff_discount_limit(self, limit: int) -> None:
+        with writing():
+            self.store.put_staff_discount_limit(limit)
+        self.staff_discount_limit = limit
 
     def set_custom_passcode(self, required: bool) -> None:
         with writing():

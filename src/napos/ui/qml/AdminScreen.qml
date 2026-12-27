@@ -2,7 +2,22 @@ import QtQuick
 
 Item {
     property var a: app.adminView
-    Header { title: "ADMIN  \u00b7  Products"; admin: true }
+    Header { title: "ADMIN  \u00b7  Products"; admin: true; bannerRight: 444 }
+    Image {
+        x: 452; y: 4; width: 48; height: 48; source: a.picture || ""
+        fillMode: Image.PreserveAspectFit
+        visible: !detail.busy
+    }
+    Btn {
+        x: 508; y: 4; width: 162; height: 48; visible: !detail.busy
+        text: a.picture ? "Change picture" : "Add picture"
+        onTapped: app.openPictures()
+    }
+    Btn {
+        x: 678; y: 4; width: 162; height: 48; visible: !detail.busy && !!a.picture
+        text: "Remove picture"
+        onTapped: app.removePicture()
+    }
     Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: app.go("sell") }
     Row {
         x: 8
@@ -214,5 +229,13 @@ Item {
             Btn { x: 336; y: 432; width: 128; height: 60; text: "Cancel"; onTapped: app.pick(a.key) }
             Label { y: 500; width: 464; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: app.message }
         }
+    }
+    PicturePicker {
+        anchors.fill: parent
+        z: 2
+        visible: !!a.pictures.open
+        pictures: a.pictures
+        productName: a.name
+        message: app.message
     }
 }
