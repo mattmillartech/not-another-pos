@@ -6,14 +6,17 @@ Build-Depends: debhelper-compat (= 13),
                dh-python,
                pybuild-plugin-pyproject,
                python3-all (>= 3.12),
-               python3-hatchling
+               python3-hatchling,
+               python3-pip
 Standards-Version: 4.6.2
 Rules-Requires-Root: no
 
 Package: not-another-pos
-Architecture: all
+Architecture: any
 Depends: ${python3:Depends},
          ${misc:Depends},
+         ${shlibs:Depends},
+         libglib2.0-0t64,
          libegl1,
          libgl1,
          libxkbcommon0,
