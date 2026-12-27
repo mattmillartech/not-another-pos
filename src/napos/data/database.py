@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
@@ -174,6 +175,12 @@ def transaction(connection: Connection) -> Iterator[None]:
         raise
 
 
+def _sales_in(connection: Connection) -> int:
+    if not connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'sale'").fetchone():
+        return 0
+    return int(connection.execute("SELECT count(*) FROM sale").fetchone()[0])
+
+
 def backup(connection: Connection, destination: Path, key: bytes, replace: bool = False) -> None:
     """Write a consistent, encrypted copy and check that it reads back.
 
@@ -186,10 +193,12 @@ def backup(connection: Connection, destination: Path, key: bytes, replace: bool 
     # Written beside the destination and renamed, so a half copy never takes its name.
     partial = destination.with_name(f"{destination.name}.partial-{secrets.token_hex(4)}")
     try:
-        reader = sqlcipher.connect(source, isolation_level=None)
+        # mode=rw: a database that has been moved or unmounted is an error, not a new empty one.
+        reader = sqlcipher.connect(f"file:{quote(source)}?mode=rw", isolation_level=None, uri=True)
         try:
             reader.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
             version = reader.execute("PRAGMA user_version").fetchone()[0]
+            sales = _sales_in(reader)
             reader.execute(f"ATTACH DATABASE ? AS copy KEY \"x'{key.hex()}'\"", (str(partial),))
             reader.execute("SELECT sqlcipher_export('copy')").fetchone()
             reader.execute(f"PRAGMA copy.user_version = {version}")
@@ -201,6 +210,8 @@ def backup(connection: Connection, destination: Path, key: bytes, replace: bool 
             check.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
             if check.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise RuntimeError("the backup does not read back")
+            if _sales_in(check) < sales or check.execute("PRAGMA user_version").fetchone()[0] != version:
+                raise RuntimeError("the backup is missing data")
         finally:
             check.close()
         partial.replace(destination)

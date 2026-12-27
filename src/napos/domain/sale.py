@@ -105,7 +105,7 @@ class Sale:
     def voucher_due(self) -> int:
         """The most that vouchers may still cover: unpaid eligible goods only."""
         eligible = sum(line.gross for line in self.lines if line.product.voucher_ok)
-        used = sum(p.applied for p in self.payments if p.method == "Voucher")
+        used = sum(p.applied for p in self.payments if p.rules and p.rules.restricted)
         return max(min(eligible - used, self.due), 0)
 
     def _editable(self) -> None:
@@ -119,6 +119,17 @@ class Sale:
         if method in (CASH, INVOICE, *CARDS):
             return Method(method)
         raise ValueError(f"payment method {method!r} is not set up")
+
+    def _exact(self, method: str, amount: int) -> Payment:
+        """A payment of an exact amount, checked against the method's limits."""
+        if not 0 < amount <= self.due:
+            raise ValueError("amount must be above zero and no more than the amount due")
+        rules = self.rules_for(method)
+        if rules.denomination:
+            raise ValueError("vouchers are taken whole, not as an amount")
+        if rules.restricted and amount > self.voucher_due:
+            raise ValueError("that method pays only for marked products")
+        return Payment(method, amount, amount, rules)
 
     def _no_pending(self) -> None:
         if self.pending is not None:
@@ -174,18 +185,14 @@ class Sale:
     def pay_exact(self, method: str, amount: int) -> Payment:
         """A card or invoice payment of `amount`, never more than is due."""
         self._no_pending()
-        if not 0 < amount <= self.due:
-            raise ValueError("amount must be above zero and no more than the amount due")
-        payment = Payment(method, amount, amount, self.rules_for(method))
+        payment = self._exact(method, amount)
         self.payments.append(payment)
         return payment
 
     def start_card(self, method: str, amount: int) -> None:
         """Note a card payment before the amount goes into the terminal."""
         self._no_pending()
-        if not 0 < amount <= self.due:
-            raise ValueError("amount must be above zero and no more than the amount due")
-        self.pending = Payment(method, amount, amount, self.rules_for(method))
+        self.pending = self._exact(method, amount)
 
     def settle_card(self, approved: bool) -> None:
         if self.pending is None:

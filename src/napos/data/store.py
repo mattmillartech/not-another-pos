@@ -20,11 +20,21 @@ class RefundChanged(ValueError):
 
 
 @dataclass(frozen=True)
+class Back:
+    """One amount to give back other than cash or vouchers."""
+
+    method: str
+    amount: int
+    payment: int  # which payment on the sale, counting from 0
+    originally: int  # what that payment covered, so the clerk can tell two cards apart
+
+
+@dataclass(frozen=True)
 class Handover:
     """What the clerk hands back or keys in for one refund."""
 
     cash: int  # already rounded
-    other: tuple[tuple[str, int], ...]  # card refunds (one per card), invoice reduction, gift value
+    other: tuple[Back, ...]  # card refunds (one per card), invoice reduction, gift value
     vouchers: int
     forfeited: int
 
@@ -271,15 +281,25 @@ class Store:
             " WHERE r.sale_id = ? AND m.held = 0 AND m.given_by = ?",
             (number, number, CASH_KEY),
         ).fetchone()
+        tenders = self.db.execute(
+            "SELECT position, method, applied FROM payment WHERE sale_id = ? ORDER BY position", (number,)
+        ).fetchall()
+
+        def back(method: str, amount: int, payment: int) -> Back:
+            mine = [(position, applied) for position, key, applied in tenders if key == method]
+            position = payment if method in CARDS else mine[0][0]
+            originally = sum(applied for p, applied in mine if method not in CARDS or p == position)
+            return Back(method, amount, position, originally)
+
         cash_now = 0
-        other: list[tuple[str, int]] = []
+        other: list[Back] = []
         for part in choice.money_parts:
             by = self._given_by(part.key, cash_instead_of_card)
             if by == CASH_KEY:
                 cash_now += part.amount
             else:
-                other.append((by, part.amount))
-        other += [(part.key, part.amount) for part in choice.methods if part.amount and not part.vouchers]
+                other.append(back(by, part.amount, part.payment))
+        other += [back(part.key, part.amount, 0) for part in choice.methods if part.amount and not part.vouchers]
         # Rounded on the running total for the sale, less what has already been handed over.
         cash = max(0, round_cash(cash_before + cash_now, cash_step) - paid_before) if cash_now else 0
         return Handover(cash, tuple(other), choice.vouchers, choice.forfeited)
@@ -349,9 +369,10 @@ class Store:
 
 
 def _handover_text(handover: Handover) -> str:
-    return json.dumps([handover.cash, handover.other, handover.vouchers, handover.forfeited])
+    other = [[b.method, b.amount, b.payment, b.originally] for b in handover.other]
+    return json.dumps([handover.cash, other, handover.vouchers, handover.forfeited])
 
 
 def _handover_from(text: str) -> Handover:
     cash, other, vouchers, forfeited = json.loads(text)
-    return Handover(cash, tuple((method, amount) for method, amount in other), vouchers, forfeited)
+    return Handover(cash, tuple(Back(*entry) for entry in other), vouchers, forfeited)

@@ -8,7 +8,7 @@ from sqlcipher3 import dbapi2 as sqlcipher
 
 from napos.data.database import WrongKey, backup, connect
 from napos.data.keys import create_key, key_from_recovery, read_key, recovery_text
-from napos.data.store import Handover, Quote, RefundChanged, Store
+from napos.data.store import Back, Handover, Quote, RefundChanged, Store
 from napos.domain.refunds import Choice, Method
 from napos.domain.sale import Product, Sale
 from napos.domain.tax import TaxRate, TaxSettings
@@ -154,7 +154,7 @@ def debit_sale(store: Store, price: int, count: int = 1) -> int:
 def test_a_card_refund_is_not_rounded(store: Store) -> None:
     number = debit_sale(store, 597)
     back = refund(store, "r1", number, [1000], cash_step=5)
-    assert (back.cash, back.other) == (0, (("Debit", 597),))
+    assert (back.cash, back.other) == (0, (Back("Debit", 597, 0, 597),))
 
 
 def test_cash_instead_of_a_card_is_rounded(store: Store) -> None:
@@ -229,7 +229,7 @@ def test_two_debit_cards_are_listed_separately(store: Store) -> None:
     sale.pay_exact("Debit", 500)
     sale.pay_exact("Debit", 500)
     number = store.save_sale("c1", "Alex", sale)
-    assert refund(store, "r1", number, [1000]).other == (("Debit", 500), ("Debit", 500))
+    assert refund(store, "r1", number, [1000]).other == (Back("Debit", 500, 0, 500), Back("Debit", 500, 1, 500))
 
 
 def test_the_till_keeps_saving_after_a_failed_backup(tmp_path: Path, store: Store, key: bytes) -> None:
@@ -244,3 +244,13 @@ def test_the_till_keeps_saving_after_a_failed_backup(tmp_path: Path, store: Stor
     store.save_sale("c9", "Alex", paid_sale())
     backup(store.db, tmp_path / "after.db", key)
     assert not list(tmp_path.glob("*.partial-*"))
+
+
+def test_a_missing_database_is_not_backed_up_as_empty(tmp_path: Path, store: Store, key: bytes) -> None:
+    store.save_sale("c1", "Alex", paid_sale())
+    backup(store.db, tmp_path / "copy.db", key)
+    good = (tmp_path / "copy.db").read_bytes()
+    (tmp_path / "till.db").rename(tmp_path / "moved.db")
+    with pytest.raises(sqlcipher.OperationalError):
+        backup(store.db, tmp_path / "copy.db", key, replace=True)
+    assert (tmp_path / "copy.db").read_bytes() == good and not (tmp_path / "till.db").exists()

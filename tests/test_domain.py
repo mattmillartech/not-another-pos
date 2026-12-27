@@ -127,3 +127,20 @@ def test_a_method_is_checked_before_money_is_taken() -> None:
     with pytest.raises(ValueError, match="not set up"):
         sale.pay_vouchers(500)
     assert sale.payments == [] and sale.pending is None
+
+
+def test_vouchers_and_restricted_methods_cannot_pay_as_a_plain_amount() -> None:
+    methods = {
+        "Voucher": Method("Voucher", denomination=500, restricted=True, same_form=True),
+        "Card": Method("Card", restricted=True),
+    }
+    sale = Sale(methods=methods)
+    sale.add(BREAD)
+    sale.add(SOAP)
+    with pytest.raises(ValueError, match="whole"):
+        sale.pay_exact("Voucher", 599)
+    with pytest.raises(ValueError, match="marked"):
+        sale.start_card("Card", 651)
+    sale.pay_exact("Card", 650)
+    with pytest.raises(ValueError):
+        sale.pay_vouchers(500)
