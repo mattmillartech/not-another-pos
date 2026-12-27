@@ -13,6 +13,7 @@ from PySide6.QtCore import qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
 
+from napos.devices.base import DeviceStatus
 from napos.domain.scale import ScaleSimulator, WeighSettings
 from napos.ui.controller import Controller
 from napos.ui.window import make_view
@@ -384,3 +385,86 @@ def test_cart_saved_and_refund_screens_show_everything(scale_screen) -> None:
     type_digits(controller, "10.525")
     controller.refundTyped()
     assert controller.view["message"] == "Only 10.5 kg net can come back."
+
+
+def test_offline_scale_warning_and_no_scale_behaviour(app: QGuiApplication) -> None:
+    # No scale configured: no offline warning.
+    no_scale = Controller(scale=None)
+    no_scale.start("Alex")
+    no_scale.tap("cheese")
+    entry = no_scale.view["weigh"]
+    assert entry["scaleConnected"] is False
+    assert entry["scaleOffline"] is False
+    assert entry["scaleWarning"] == ""
+
+    # Connected simulator: no offline warning.
+    connected_sim = ScaleSimulator(connected=True)
+    with_connected = Controller(scale=connected_sim)
+    with_connected.start("Alex")
+    with_connected.tap("cheese")
+    entry = with_connected.view["weigh"]
+    assert entry["scaleConnected"] is True
+    assert entry["scaleOffline"] is False
+    assert entry["scaleWarning"] == ""
+
+    # Disconnected simulator: scaleOffline is True with fallback warning, manual entry still works.
+    offline_sim = ScaleSimulator(connected=False)
+    with_offline = Controller(scale=offline_sim)
+    with_offline.start("Alex")
+    with_offline.tap("cheese")
+    entry = with_offline.view["weigh"]
+    assert entry["scaleConnected"] is False
+    assert entry["scaleOffline"] is True
+    assert entry["scaleWarning"]
+    assert entry["mode"] == "manual"
+    type_digits(with_offline, "0.5")
+    with_offline.acceptEntry()
+    assert with_offline.sale.lines[0].quantity == 500
+    assert with_offline.sale.lines[0].typed_weight is True
+
+
+def test_offline_scale_status_message_surfaces_and_renders_on_disconnect(app: QGuiApplication) -> None:
+    MESSAGES.clear()
+    fault_message = "Permission denied on /dev/ttyUSB99. Check access or join the dialout or uucp group."
+
+    class FaultyScale:
+        def __init__(self) -> None:
+            self.connected = True
+
+        def read(self):
+            return None
+
+        def status(self) -> DeviceStatus:
+            return DeviceStatus("Scale", connected=self.connected, message="" if self.connected else fault_message)
+
+    scale = FaultyScale()
+    controller = Controller(scale=scale)  # type: ignore[arg-type]
+    view = make_view(controller)
+    view.show()
+    try:
+        QTest.qWait(40)
+        controller.start("Alex")
+        controller.tap("nuts")
+        assert controller.view["weigh"]["scaleOffline"] is False
+        assert controller.view["weigh"]["scaleWarning"] == ""
+
+        # Disconnect while weighing is open and poll updates the screen.
+        scale.connected = False
+        controller.refreshScale()
+        QTest.qWait(40)
+        w = controller.weighing
+        assert w["scaleOffline"] is True
+        assert w["scaleWarning"] == fault_message
+        assert w["mode"] == "manual"
+        shown = [t.property("text") for t in texts(view.rootObject())]
+        assert "Scale offline" in shown
+        assert fault_message in shown
+
+        # Manual weight entry remains usable while offline warning is displayed.
+        type_digits(controller, "0.25")
+        controller.acceptEntry()
+        assert controller.sale.lines[0].quantity == 250
+    finally:
+        view.close()
+    errors = [m for m in MESSAGES if ".qml" in m]
+    assert not errors, errors

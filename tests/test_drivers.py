@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import sys
 import time
 from functools import reduce
@@ -272,3 +273,83 @@ def test_the_till_drops_a_drawer_pulse_waiting_behind_a_receipt(
         assert path.read_bytes() == escpos.KICK_DRAWER
     finally:
         desk.close()
+
+
+@pytest.mark.parametrize(
+    ("raised", "expected_code", "expected_text"),
+    [
+        (PermissionError(errno.EACCES, "Permission denied"), "printer_permission", "lp"),
+        (OSError(errno.EACCES, "Permission denied"), "printer_permission", "lp"),
+        (FileNotFoundError(errno.ENOENT, "No such file or directory"), "printer_missing", "not found"),
+        (OSError(errno.ENODEV, "No such device"), "printer_missing", "unplugged"),
+        (OSError(errno.EBUSY, "Device or resource busy"), "printer_busy", "busy"),
+        (OSError(errno.EIO, "Input/output error"), "printer_failed", "cannot be opened"),
+    ],
+)
+def test_device_file_open_errors_are_classified(
+    monkeypatch: pytest.MonkeyPatch,
+    raised: OSError,
+    expected_code: str,
+    expected_text: str,
+) -> None:
+    def fail_open(path: str, flags: int) -> int:
+        raise raised
+
+    monkeypatch.setattr(transport.os, "open", fail_open)
+    with pytest.raises(DeviceError) as failure:
+        DeviceFile("/dev/usb/lp99").send(b"slip")
+    assert failure.value.code == expected_code
+    assert expected_text in str(failure.value).lower()
+
+
+@pytest.mark.parametrize(
+    ("make_error", "expected_terms"),
+    [
+        (lambda: PermissionError(errno.EACCES, "Permission denied"), ("dialout", "uucp")),
+        (lambda: serial.SerialException(errno.EACCES, "Permission denied"), ("dialout", "uucp")),
+        (lambda: FileNotFoundError(errno.ENOENT, "No such file"), ("not found", "unplugged")),
+        (lambda: OSError(errno.ENODEV, "No such device"), ("not found", "unplugged")),
+        (lambda: OSError(errno.EIO, "Input/output error"), ("not found", "unplugged")),
+        (lambda: OSError(errno.EBUSY, "Resource busy"), ("Another program",)),
+        (lambda: serial.SerialException("port locked"), ("Another program",)),
+    ],
+)
+def test_serial_scale_open_errors_are_classified(
+    make_error: object,
+    expected_terms: tuple[str, ...],
+) -> None:
+    def refused(name: str, baud: int) -> Port:
+        raise make_error()  # type: ignore[operator]
+
+    scale = SerialScale("/dev/ttyUSB99", 9600, opener=refused)
+    try:
+        until(lambda: all(term in scale.status().message for term in expected_terms))
+        assert "/dev/ttyUSB99" in scale.status().message
+        assert not scale.status().connected
+    finally:
+        scale.close()
+
+
+def test_serial_scale_classifies_chained_permission_cause_and_read_unplug() -> None:
+    def chained_permission(name: str, baud: int) -> Port:
+        try:
+            raise PermissionError(errno.EACCES, "denied")
+        except PermissionError as cause:
+            raise serial.SerialException("could not open port") from cause
+
+    scale = SerialScale("/dev/ttyUSB98", 9600, opener=chained_permission)
+    try:
+        until(lambda: "dialout" in scale.status().message and "uucp" in scale.status().message)
+    finally:
+        scale.close()
+
+    class UnpluggingPort(Port):
+        def read(self, size: int = 1) -> bytes:
+            raise OSError(errno.EIO, "Input/output error")
+
+    unplugged = SerialScale("/dev/ttyUSB97", 9600, opener=lambda name, baud: UnpluggingPort(b""))
+    try:
+        until(lambda: "unplugged" in unplugged.status().message)
+        assert "/dev/ttyUSB97" in unplugged.status().message
+    finally:
+        unplugged.close()
