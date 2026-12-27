@@ -10,3 +10,7 @@ override_dh_auto_install:
 	sh packaging/linux/install-runtime.sh /usr/bin/python3 debian/not-another-pos packaging/wheelhouse
 	install -Dm644 packaging/debian/napos-kiosk.service \
 		debian/not-another-pos/usr/lib/systemd/user/napos-kiosk.service
+
+override_dh_shlibdeps:
+	# The private wheels contain optional Qt libraries. Control lists the host libraries the app loads.
+	dh_shlibdeps -X/usr/lib/napos-runtime/

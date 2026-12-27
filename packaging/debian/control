@@ -23,12 +23,16 @@ Depends: ${python3:Depends},
          libxkbcommon-x11-0,
          libfontconfig1,
          libdbus-1-3,
+         libx11-xcb1,
          libxcb-cursor0,
          libxcb-icccm4,
          libxcb-image0,
          libxcb-keysyms1,
+         libxcb-randr0,
          libxcb-render-util0,
          libxcb-shape0,
+         libxcb-sync1,
+         libxcb-xfixes0,
          libxcb-util1
 Description: Free and open-source point of sale for small shops and market stalls
  Native Qt 6 touch-screen point-of-sale application that runs offline with
