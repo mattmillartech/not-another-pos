@@ -124,6 +124,17 @@ MIGRATIONS = (
         locked_until REAL NOT NULL DEFAULT 0
     );
     """,
+    # 3: discounts
+    """
+    ALTER TABLE sale ADD COLUMN discount INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE sale ADD COLUMN discount_label TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sale_line ADD COLUMN discount INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE discount_code (
+        code TEXT PRIMARY KEY,
+        points INTEGER NOT NULL DEFAULT 0,
+        amount INTEGER NOT NULL DEFAULT 0
+    );
+    """,
 )
 
 

@@ -1,0 +1,37 @@
+"""Discounts on a whole sale, shared out over its lines before tax."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Discount:
+    label: str
+    points: int = 0  # hundredths of a percent, so 10% is 1000
+    amount: int = 0  # or a fixed number of cents
+
+    def __post_init__(self) -> None:
+        if (self.points > 0) == (self.amount > 0) or not 0 <= self.points <= 10000 or self.amount < 0:
+            raise ValueError("a discount is a percentage up to 100 or an amount, above zero")
+
+    def off(self, total: int) -> int:
+        """Cents taken off a sale of `total` cents, never more than the sale."""
+        if self.points:
+            return (total * self.points + 5000) // 10000
+        return min(self.amount, total)
+
+
+def shares(off: int, totals: Sequence[int]) -> list[int]:
+    """Split `off` over the lines in proportion to their totals, to the exact cent."""
+    whole = sum(totals)
+    if not whole:
+        return [0] * len(totals)
+    out, running, given = [], 0, 0
+    for total in totals:
+        running += total
+        upto = (off * running * 2 + whole) // (whole * 2)
+        out.append(upto - given)
+        given = upto
+    return out

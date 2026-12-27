@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
+from .discount import Discount, shares
 from .money import ONE, line_total, round_cash
 from .refunds import CARDS, CASH, INVOICE, Method
 from .tax import TaxSettings, tax_on
@@ -29,11 +30,16 @@ class Line:
     typed_weight: bool = False
     tax_points: int = 0  # the rate when the line was added
     tax_included: bool = False
+    off: int = 0  # its share of a discount on the sale
+
+    @property
+    def shelf_total(self) -> int:
+        return line_total(self.product.price, self.quantity)
 
     @property
     def total(self) -> int:
-        """Shelf price times quantity."""
-        return line_total(self.product.price, self.quantity)
+        """Shelf price times quantity, less its share of any discount."""
+        return self.shelf_total - self.off
 
     @property
     def tax(self) -> int:
@@ -71,14 +77,32 @@ class Sale:
     rounding: int = 0  # cash rounding applied to this sale, may be negative
     pending: Payment | None = None  # a card payment whose outcome is not known yet
     methods: dict[str, Method] = field(default_factory=dict)  # the till's configured methods
+    discount: Discount | None = None
+
+    @property
+    def shelf_total(self) -> int:
+        return sum(line.shelf_total for line in self.lines)
+
+    @property
+    def discount_total(self) -> int:
+        return self.discount.off(self.shelf_total) if self.discount else 0
+
+    def priced(self) -> list[Line]:
+        """The lines as they will be charged, each with its share of the discount."""
+        offs = shares(self.discount_total, [line.shelf_total for line in self.lines])
+        return [replace(line, off=off) for line, off in zip(self.lines, offs)]
 
     @property
     def total(self) -> int:
-        return sum(line.gross for line in self.lines)
+        return sum(line.gross for line in self.priced())
 
     @property
     def tax_total(self) -> int:
-        return sum(line.tax for line in self.lines)
+        return sum(line.tax for line in self.priced())
+
+    def set_discount(self, discount: Discount | None) -> None:
+        self._editable()
+        self.discount = discount
 
     @property
     def paid(self) -> int:
@@ -104,7 +128,7 @@ class Sale:
     @property
     def voucher_due(self) -> int:
         """The most that vouchers may still cover: unpaid eligible goods only."""
-        eligible = sum(line.gross for line in self.lines if line.product.voucher_ok)
+        eligible = sum(line.gross for line in self.priced() if line.product.voucher_ok)
         used = sum(p.applied for p in self.payments if p.rules and p.rules.restricted)
         return max(min(eligible - used, self.due), 0)
 

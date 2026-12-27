@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from ..domain.access import Person
+from ..domain.discount import Discount
 from ..domain.money import round_cash
 from ..domain.refunds import CARDS, INVOICE, Choice, Method, MethodReturn, Plan, Refunded, SoldLine, Tender, plan_refund
 from ..domain.refunds import CASH as CASH_KEY
@@ -74,6 +75,22 @@ class Store:
         """Add or change a product. Stock is changed only by movements."""
         with transaction(self.db):
             self._put_product(product)
+
+    def discount_codes(self) -> dict[str, Discount]:
+        rows = self.db.execute("SELECT code, points, amount FROM discount_code ORDER BY rowid")
+        return {code: Discount(f"Code {code}", points, amount) for code, points, amount in rows}
+
+    def put_discount_code(self, code: str, discount: Discount) -> None:
+        with transaction(self.db):
+            self.db.execute(
+                "INSERT INTO discount_code VALUES (?, ?, ?) ON CONFLICT(code) DO UPDATE SET"
+                " points = excluded.points, amount = excluded.amount",
+                (code, discount.points, discount.amount),
+            )
+
+    def remove_discount_code(self, code: str) -> None:
+        with transaction(self.db):
+            self.db.execute("DELETE FROM discount_code WHERE code = ?", (code,))
 
     def people(self) -> list[Person]:
         rows = self.db.execute("SELECT name, admin, passcode, failures, locked_until FROM person ORDER BY rowid")
@@ -210,15 +227,19 @@ class Store:
             if found:
                 return int(found[0])
             number = self.db.execute(
-                "INSERT INTO sale (checkout, at, clerk, total, rounding) VALUES (?, ?, ?, ?, ?)",
-                (checkout, self.clock(), clerk, sale.total, sale.rounding),
-            ).lastrowid
-            for position, line in enumerate(sale.lines):
+                "INSERT INTO sale (checkout, at, clerk, total, rounding, discount, discount_label)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (checkout, self.clock(), clerk, sale.total, sale.rounding, sale.discount_total,
+                 sale.discount.label if sale.discount and sale.discount_total else ""),
+            ).lastrowid  # fmt: skip
+            for position, line in enumerate(sale.priced()):
                 p = line.product
                 self.db.execute(
-                    "INSERT INTO sale_line VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO sale_line (sale_id, position, product_key, name, price, unit, quantity, net,"
+                    " typed_weight, voucher_ok, tax_points, tax, tax_included, discount)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (number, position, p.key, p.name, p.price, p.unit, line.quantity, line.gross,
-                     line.typed_weight, p.voucher_ok, line.tax_points, line.tax, line.tax_included),
+                     line.typed_weight, p.voucher_ok, line.tax_points, line.tax, line.tax_included, line.off),
                 )  # fmt: skip
                 if self._counted(p.key):
                     self._movement(p.key, "sold", -line.quantity, number)

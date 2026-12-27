@@ -218,7 +218,7 @@ def test_a_database_from_before_passcodes_is_upgraded(tmp_path: Path, monkeypatc
     till, _ = open_in(tmp_path)
     assert till.clerks() == demo.CLERKS and till.admins()[0].passcode == ""
     assert len(till.products) == len(demo.PRODUCTS)
-    assert list(tmp_path.glob("till.db.before-2-from-1*"))
+    assert list(tmp_path.glob(f"till.db.before-{len(database.MIGRATIONS)}-from-1*"))
 
 
 def test_a_count_that_cannot_be_saved_is_said_on_the_lock_screen(tmp_path: Path) -> None:

@@ -586,3 +586,76 @@ def test_a_long_return_is_read_back_in_pages(screen) -> None:
     assert len(view["returned"]) == 12 and view["reviewPages"] == 2
     controller.refundTurn(1)
     assert len(controller.view["refund"]["returned"]) == 1
+
+
+def test_a_discount_code_comes_off_the_sale_and_returns_give_back_what_was_paid(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.openDiscount()
+    for digit in "555":
+        controller.key(digit)
+    controller.applyCode()
+    assert controller.view["total"] == "$5.85" and controller.view["discountText"] == "$0.65 off"
+    assert controller.view["cart"][0]["total"] == "$6.50" and not controller.view["discount"]
+    sale(controller)
+    admin(controller, "refund")
+    controller.refundOpen(1)
+    controller.refundAll(True)
+    assert controller.view["refund"]["gives"] == [{"label": "Cash", "amount": "$5.85"}]
+
+
+def test_an_admin_discount_needs_the_passcode_and_opens_no_admin_screen(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.openDiscount()
+    controller.adminDiscount()
+    assert controller.view["lock"]["title"] == "Admin passcode"
+    enter(controller)
+    assert controller.view["screen"] == "sell" and controller.view["discount"]["mode"] == "admin"
+    for digit in "25":
+        controller.key(digit)
+    assert controller.view["discount"]["preview"] == "$6.50 becomes $4.87"
+    controller.applyDiscount()
+    assert controller.view["total"] == "$4.87"
+    controller.go("admin")
+    assert controller.view["lock"], "giving a discount must not leave the admin screens open"
+
+
+def test_wrong_codes_make_the_next_one_wait(screen) -> None:
+    controller, _, _ = screen
+    now = [100.0]
+    controller.now = lambda: now[0]
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.openDiscount()
+
+    def type_code(code: str) -> None:
+        for digit in code:
+            controller.key(digit)
+        controller.applyCode()
+
+    for _attempt in range(5):
+        type_code("9")
+    type_code("555")
+    assert "Wait" in controller.view["message"] and controller.view["total"] == "$6.50"
+    now[0] += 31
+    type_code("555")
+    assert controller.view["total"] == "$5.85"
+
+
+def test_codes_are_added_and_removed_in_settings(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "settings")
+    controller.startCode()
+    for digit in "777":
+        controller.key(digit)
+    controller.saveCode()
+    controller.discountByAmount(True)
+    controller.key("2")
+    controller.saveCode()
+    assert {"code": "777", "off": "$2.00"} in controller.view["codes"]
+    controller.removeCode("777")
+    assert [c["code"] for c in controller.view["codes"]] == ["555"]

@@ -10,7 +10,7 @@ Item {
         x: 8
         y: 64
         spacing: 8
-        visible: !v.weigh.name
+        visible: !v.weigh.name && !v.discount.mode
         Rectangle {
             width: 600; height: 56; radius: 8; color: "white"; border.color: "#8b949e"
             Label { x: 16; anchors.verticalCenter: parent.verticalCenter; color: "#5b6670"; text: "Search or scan" }
@@ -59,6 +59,37 @@ Item {
             Btn { width: 196; text: "Next"; enabled: v.page + 1 < v.pages; onTapped: app.turnPage(1) }
         }
         Label { width: 600; height: 32; color: "#a3261b"; font.bold: true; text: v.message }
+    }
+
+    Item {
+        id: off
+        property var d: v.discount
+        x: 8
+        y: 64
+        width: 600
+        height: 696
+        visible: !!d.mode
+        Label { width: 600; font.pixelSize: 28; font.bold: true; text: off.d.mode === "admin" ? "Discount on this sale" : "Discount code" }
+        Label { y: 40; width: 600; color: "#4a545e"; text: off.d.current ? "Now " + off.d.current : (off.d.hint || "") }
+        Row {
+            y: 80
+            spacing: 8
+            visible: off.d.mode === "admin"
+            Btn { width: 160; selected: !off.d.byAmount; text: "Percent"; onTapped: app.discountByAmount(false) }
+            Btn { width: 160; selected: !!off.d.byAmount; text: "Amount"; onTapped: app.discountByAmount(true) }
+        }
+        Label { y: 144; font.pixelSize: 48; text: off.d.mode !== "admin" ? (v.entry || "-") : off.d.byAmount ? "$" + (v.entry || "0") : (v.entry || "0") + "%" }
+        Keypad { y: 224 }
+        Label { x: 340; y: 236; width: 250; wrapMode: Text.WordWrap; font.pixelSize: 24; text: off.d.preview || "" }
+        Row {
+            y: 560
+            spacing: 8
+            Btn { width: 160; height: 72; text: "Cancel"; onTapped: app.closeDiscount() }
+            Btn { width: 160; height: 72; primary: true; text: "Apply"; enabled: off.d.mode === "admin" ? !!off.d.preview : v.entry !== ""; onTapped: off.d.mode === "admin" ? app.applyDiscount() : app.applyCode() }
+            Btn { width: 160; height: 72; visible: off.d.mode === "code"; text: "Admin"; onTapped: app.adminDiscount() }
+        }
+        Btn { y: 640; width: 328; height: 48; visible: !!off.d.current; danger: true; text: "Remove the discount"; onTapped: app.removeDiscount() }
+        Label { x: 340; y: 640; width: 260; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
     }
 
     Item {

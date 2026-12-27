@@ -14,6 +14,7 @@ from ..data.database import connect
 from ..data.keys import create_key, read_key, recovery_text
 from ..data.store import Handover, PastSale, Quote, Store
 from ..domain.access import Person
+from ..domain.discount import Discount
 from ..domain.money import ONE
 from ..domain.refunds import Method
 from ..domain.sale import Product, Sale
@@ -48,6 +49,19 @@ class Till:
         self.tax = store.tax_settings()
         self.people = {person.name: person for person in store.people()}
         self.products = {product.key: product for product in store.products()}
+        self.codes = store.discount_codes()
+
+    def put_code(self, code: str, discount: Discount | None) -> None:
+        """Add or change a discount code; None removes it."""
+        with _writing():
+            if discount:
+                self.store.put_discount_code(code, discount)
+            else:
+                self.store.remove_discount_code(code)
+        if discount:
+            self.codes[code] = discount
+        else:
+            self.codes.pop(code, None)
 
     def _reload(self) -> None:
         """Read the products again after a write.

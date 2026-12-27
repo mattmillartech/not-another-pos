@@ -32,7 +32,7 @@ Item {
         x: 600
         y: 80
         spacing: 8
-        visible: !(t.enabled && t.editing !== "")
+        visible: !(t.enabled && t.editing !== "") && !v.newCode.title
         Label { text: "Passcodes" }
         Repeater {
             model: v.people
@@ -42,6 +42,38 @@ Item {
                 Btn { width: 140; text: modelData.set ? "Change" : "Set"; onTapped: app.choosePasscode(modelData.name) }
                 Btn { width: 140; text: "Remove"; visible: !modelData.admin; enabled: modelData.set; onTapped: app.removePasscode(modelData.name) }
             }
+        }
+        Item { width: 1; height: 8 }
+        Label { text: "Discount codes" }
+        Repeater {
+            model: v.codes
+            Row {
+                spacing: 8
+                Label { width: 248; height: 56; verticalAlignment: Text.AlignVCenter; text: modelData.code + "  takes off " + modelData.off }
+                Btn { width: 140; text: "Remove"; onTapped: app.removeCode(modelData.code) }
+            }
+        }
+        Btn { width: 396; text: "Add a code"; enabled: v.codes.length < 4; onTapped: app.startCode() }
+    }
+    Item {
+        x: 620
+        y: 80
+        visible: !!v.newCode.title
+        Label { width: 380; wrapMode: Text.WordWrap; text: v.newCode.title || "" }
+        Row {
+            y: 32
+            spacing: 8
+            visible: !!v.newCode.code
+            Btn { width: 160; selected: !v.newCode.byAmount; text: "Percent"; onTapped: app.discountByAmount(false) }
+            Btn { width: 160; selected: !!v.newCode.byAmount; text: "Amount"; onTapped: app.discountByAmount(true) }
+        }
+        Label { y: 96; font.pixelSize: 48; text: !v.newCode.code ? (v.entry || "-") : v.newCode.byAmount ? "$" + (v.entry || "0") : (v.entry || "0") + "%" }
+        Keypad { y: 172 }
+        Row {
+            y: 508
+            spacing: 8
+            Btn { width: 160; height: 72; text: "Cancel"; onTapped: app.cancelCode() }
+            Btn { width: 160; height: 72; primary: true; text: v.newCode.code ? "Save" : "Next"; enabled: v.entry !== ""; onTapped: app.saveCode() }
         }
     }
     Item {
