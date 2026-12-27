@@ -21,9 +21,36 @@ Item {
             Label { width: 208; height: 48; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; wrapMode: Text.WordWrap; font.pixelSize: 16; text: screen.p.period || "" }
             Btn { width: 56; height: 48; size: 24; text: ">"; enabled: !screen.p.atLatest; onTapped: app.payoutsBack(-1) }
         }
-        Label { x: 16; y: 200; visible: (screen.p.rows || []).length === 0; text: "No payouts then." }
+        Row {
+            x: 8; y: 184; spacing: 8
+            Btn {
+                width: 176; height: 48; size: 16
+                selected: !!(screen.p.payeeFilter)
+                text: screen.p.payeeFilter ? screen.p.payeeFilter : "All payees"
+                onTapped: app.payoutFilterPayee()
+            }
+            Btn {
+                width: 156; height: 48; size: 16
+                selected: !!(screen.p.kindFilter)
+                text: screen.p.kindFilter ? screen.p.kindFilter : "All kinds"
+                onTapped: app.payoutFilterKind()
+            }
+            Btn {
+                width: 148; height: 48; size: 16
+                selected: !!(screen.p.sourceFilter)
+                text: screen.p.sourceFilterLabel || "All sources"
+                onTapped: app.payoutFilterSource()
+            }
+            Btn {
+                width: 96; height: 48; size: 16
+                enabled: !!(screen.p.filtered)
+                text: "Reset"
+                onTapped: app.payoutResetFilters()
+            }
+        }
+        Label { x: 16; y: 248; visible: (screen.p.rows || []).length === 0; text: screen.p.filtered ? "No matching payouts." : "No payouts then." }
         Column {
-            x: 8; y: 184; spacing: 6
+            x: 8; y: 240; spacing: 6
             Repeater {
                 model: screen.p.rows || []
                 Rectangle {
@@ -68,17 +95,19 @@ Item {
                 }
             }
         }
-        Rectangle { y: 496; width: 392; height: 1; color: "#8b949e" }
-        Label { y: 504; width: 160; font.bold: true; text: "All" }
-        Label { x: 160; y: 504; width: 112; horizontalAlignment: Text.AlignRight; font.bold: true; text: screen.p.all ? screen.p.all.cash : "" }
-        Label { x: 280; y: 504; width: 112; horizontalAlignment: Text.AlignRight; font.bold: true; text: screen.p.all ? screen.p.all.other : "" }
-        Label { y: 532; width: 392; horizontalAlignment: Text.AlignRight; font.pixelSize: 22; font.bold: true; text: "Paid in all   " + (screen.p.all ? screen.p.all.paid : "") }
+        Rectangle { y: 404; width: 392; height: 1; color: "#8b949e" }
+        Label { y: 410; width: 160; font.bold: true; text: "All" }
+        Label { x: 160; y: 410; width: 112; horizontalAlignment: Text.AlignRight; font.bold: true; text: screen.p.all ? screen.p.all.cash : "" }
+        Label { x: 280; y: 410; width: 112; horizontalAlignment: Text.AlignRight; font.bold: true; text: screen.p.all ? screen.p.all.other : "" }
+        Label { y: 436; width: 392; horizontalAlignment: Text.AlignRight; font.pixelSize: 22; font.bold: true; text: "Paid in all   " + (screen.p.all ? screen.p.all.paid : "") }
+        Message { y: 468; width: 392; maximumLineCount: 2 }
         Pager {
-            y: 568; barHeight: 64; buttonWidth: 120; labelWidth: 136
+            y: 508; barHeight: 52; buttonWidth: 120; labelWidth: 136
             page: screen.p.totalPage || 0
             pages: screen.p.totalPages || 1
             onTurned: function(delta) { app.payoutTurn("totals", delta) }
         }
+        Btn { y: 568; width: 392; height: 64; primary: true; size: 20; text: "Export CSV"; onTapped: app.payoutExport() }
     }
 
     // ----- one payout -----

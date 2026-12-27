@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Slot
@@ -15,6 +16,7 @@ from ..services.access import Attempt
 from ..services.day_close import DaySummary
 from ..services.payouts import PayoutDesk, PayoutService
 from ..services.till import SaveFailed, Till
+from .importing import CatalogImportDesk, FolderPicker, write_report_file
 
 
 def demo_payees(till: Till) -> None:
@@ -41,6 +43,7 @@ class PayingOut:
         _clerk: str
         _drawer_activity: int
         _message: str
+        _importer: CatalogImportDesk
 
         def _emit(self, message: str = "") -> None: ...
         def _open_naming(
@@ -71,6 +74,9 @@ class PayingOut:
             then: Callable[[], None] | None = None,
         ) -> None: ...
         def _day(self) -> DaySummary: ...
+        def _run_off_thread(
+            self, work: Callable[[], Any], on_done: Callable[[Any, Exception | None], None]
+        ) -> None: ...
         def _ask_admin(
             self,
             then: str,
@@ -85,12 +91,21 @@ class PayingOut:
 
     def _new_payouts(self) -> None:
         self._payouts = PayoutDesk(self._payout_service, lambda: datetime.fromtimestamp(self.now()).date())
+        self._payout_saving_to: FolderPicker | None = None
         self._entry = ""
+
+    @property
+    def _payout_busy(self) -> bool:
+        return self._payout_saving_to is not None and self._payout_saving_to.busy
 
     def _payouts_view(self) -> dict[str, Any]:
         self._payouts.typed = self._entry
         view = self._payouts.view()
-        if view["mode"] == "review" and view["cash"]:
+        if self._payout_saving_to is not None:
+            view["mode"] = "export"
+            view["files"] = self._payout_saving_to.folder_view()
+            view["fileName"] = self._payouts.history_export_name()
+        elif view["mode"] == "review" and view["cash"]:
             expected = self._day().expected
             if view["paidCents"] > expected:
                 view["warning"] = f"That is more than the {money(max(expected, 0))} expected in the drawer."
@@ -102,11 +117,12 @@ class PayingOut:
     def _sync_payout_after(self) -> None:
         self._entry = self._payouts.typed
 
-    def _payout_does(self, act: Callable[[], str | None]) -> None:
+    def _payout_does(self, act: Callable[[], str | None], saving: bool = False) -> None:
         """Run one action on the Payouts screen, which needs the admin passcode."""
         self._run_action(
             "payouts",
             act,
+            allow=not self._payout_busy and saving == (self._payout_saving_to is not None),
             before=self._sync_payout_before,
             after=self._sync_payout_after,
         )
@@ -235,6 +251,83 @@ class PayingOut:
     @Slot(int)
     def payoutsBack(self, by: int) -> None:
         self._payout_does(lambda: self._payouts.look_back(by))
+
+    @Slot()
+    def payoutFilterPayee(self) -> None:
+        if self._payout_saving_to is not None:
+            return
+        self._payout_types("Filter payouts by payee", self._payouts.payee_filter, self._payouts.set_payee_filter)
+
+    @Slot()
+    def payoutFilterKind(self) -> None:
+        self._payout_does(self._payouts.next_kind_filter)
+
+    @Slot()
+    def payoutFilterSource(self) -> None:
+        self._payout_does(self._payouts.next_source_filter)
+
+    @Slot()
+    def payoutResetFilters(self) -> None:
+        self._payout_does(self._payouts.reset_history_filters)
+
+    @Slot()
+    def payoutExport(self) -> None:
+        """Ask for a folder to save the filtered payout history CSV."""
+
+        def ask() -> None:
+            if self._payouts.tab != "history" or self._payouts.reversing:
+                return
+            self._payout_saving_to = FolderPicker(self._importer.default_folder)
+            self._payout_saving_to.browse(self._importer.folder)
+
+        self._payout_does(ask)
+
+    def _payout_picker_does(self, act: Callable[[FolderPicker], None]) -> None:
+        picker = self._payout_saving_to
+        if picker is not None:
+            self._payout_does(lambda: act(picker), saving=True)
+
+    @Slot(str)
+    def payoutBrowse(self, folder: str) -> None:
+        self._payout_picker_does(lambda picker: picker.browse(Path(folder)))
+
+    @Slot()
+    def payoutUp(self) -> None:
+        self._payout_picker_does(lambda picker: picker.go_up())
+
+    @Slot(int)
+    def payoutFolderTurn(self, by: int) -> None:
+        self._payout_picker_does(lambda picker: picker.turn(by))
+
+    @Slot()
+    def payoutCancelExport(self) -> None:
+        def cancel(_picker: FolderPicker) -> None:
+            self._payout_saving_to = None
+
+        self._payout_picker_does(cancel)
+
+    @Slot()
+    def payoutSaveHere(self) -> None:
+        def save(picker: FolderPicker) -> None:
+            name, text = self._payouts.export_history_csv(datetime.fromtimestamp(self.now()))
+            folder = picker.folder
+            picker.busy, picker.busy_text, picker.error = True, "Saving the payouts...", ""
+
+            def done(result: Any, error: Exception | None) -> None:
+                from .controller import Good
+
+                picker.busy = False
+                if error is not None:
+                    picker.error = f"Not saved: {error}"
+                    self._emit()
+                    return
+                self._payout_saving_to = None
+                self._importer.browse(folder)
+                self._emit(Good(f"Saved {result.name} in {folder.name or folder}."))
+
+            self._run_off_thread(lambda: write_report_file(folder, name, text), done)
+
+        self._payout_picker_does(save)
 
     @Slot(int)
     def payoutLook(self, number: int) -> None:

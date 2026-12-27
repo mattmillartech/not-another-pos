@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Slot
@@ -52,6 +53,9 @@ class Invoicing:
             *,
             then: Callable[[], None] | None = None,
         ) -> None: ...
+        def _clear_past_reprint(self) -> None: ...
+        def _past_reprint_view(self, screen: str, number: int | None) -> dict[str, Any]: ...
+        def _reprint_past(self, number: int, screen: str) -> None: ...
         def _ask_admin(
             self,
             then: str,
@@ -65,7 +69,7 @@ class Invoicing:
         self._new_invoices()
 
     def _new_invoices(self) -> None:
-        self._invoices = InvoiceDesk(self._invoice_service)
+        self._invoices = InvoiceDesk(self._invoice_service, lambda: datetime.fromtimestamp(self.now()).date())
 
     def _invoice_does(self, act: Callable[[], None]) -> None:
         """Run one action on the Invoices screen, which needs the admin passcode."""
@@ -73,7 +77,23 @@ class Invoicing:
 
     @Slot(bool)
     def invoicesShow(self, owed: bool) -> None:
+        self._clear_past_reprint()
         self._invoice_does(lambda: self._invoices.show(owed))
+
+    @Slot(str)
+    def invoicesDatePreset(self, preset: str) -> None:
+        self._clear_past_reprint()
+        self._invoice_does(lambda: self._invoices.set_date_preset(preset))
+
+    @Slot()
+    def invoicesSearch(self) -> None:
+        self._clear_past_reprint()
+        self._invoice_note("Search invoices", self._invoices.query, self._invoices.set_query)
+
+    @Slot()
+    def invoicesResetFilters(self) -> None:
+        self._clear_past_reprint()
+        self._invoice_does(self._invoices.reset_filters)
 
     @Slot(int)
     def invoicesTurn(self, by: int) -> None:
@@ -81,7 +101,13 @@ class Invoicing:
 
     @Slot(int)
     def invoiceLook(self, number: int) -> None:
+        self._clear_past_reprint()
         self._invoice_does(lambda: self._invoices.look_at(number))
+
+    @Slot()
+    def invoiceReprint(self) -> None:
+        if self._elevated and self._screen == "invoices" and self._invoices.mode == "list" and self._invoices.one:
+            self._reprint_past(self._invoices.one.number, "invoices")
 
     @Slot()
     def invoicePay(self) -> None:
@@ -151,4 +177,7 @@ class Invoicing:
         self._invoice_does(self._invoices.finish)
 
     def _invoices_view(self) -> dict[str, Any]:
-        return self._invoices.view()
+        view = self._invoices.view()
+        number = self._invoices.one.number if self._invoices.one and self._invoices.mode == "list" else None
+        view.update(self._past_reprint_view("invoices", number))
+        return view

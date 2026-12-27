@@ -205,7 +205,7 @@ def test_a_part_goes_on_an_invoice_and_it_is_paid_in_cash_later(shop: Shop) -> N
     app.saveCount()
     before = close["expected"]
     app.go("invoices")
-    shop.tap((300, 160))
+    shop.tap((300, 206))
     shop.twice((820, 648))  # Mark as paid
     assert app.view["invoices"]["mode"] == "pay" and not app.view["invoices"]["ready"]
     shop.tap((220, 724))
