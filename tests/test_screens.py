@@ -899,3 +899,108 @@ def test_counted_pieces_are_not_turned_into_kilograms_or_halves(screen) -> None:
         controller.key(pressed)
     controller.saveCorrection()
     assert controller.products["bread"].stock == 8000 and controller.view["message"] == "Count whole items."
+
+
+def test_pay_screen_shows_payment_summary_and_blocks_sell_once_frozen(screen) -> None:
+    controller, _, tap = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.tap("bread")
+    controller.tap("soap")
+    controller.go("pay")
+    pay = controller.view["pay"]
+    assert pay["total"] == "$18.99"
+    assert pay["itemCountText"] == "3 items in basket"
+    assert pay["payments"] == []
+    assert pay["remainingDue"] == "$18.99"
+    assert not pay["canReverse"]
+    assert not pay["locked"] and not controller.sale.frozen
+    # Before any payment is taken, Back to the sale works normally.
+    tap(816, 728)
+    assert controller.view["screen"] == "sell"
+    # Take a partial voucher payment and verify the basket is locked.
+    controller.go("pay")
+    controller.payMode("voucher")
+    controller.voucherStep(1)  # two $5 vouchers = $10.00
+    controller.acceptVouchers()
+    assert controller.view["screen"] == "pay" and controller.sale.frozen
+    pay = controller.view["pay"]
+    assert pay["locked"]
+    assert pay["payments"] == [{"method": "Town voucher", "amount": "$10.00"}]
+    assert pay["remainingDue"] == "$8.99"
+    assert pay["canReverse"]
+    # Tapping disabled Back to the sale does not leave PayScreen.
+    tap(816, 728)
+    assert controller.view["screen"] == "pay"
+    controller.go("sell")
+    assert controller.view["screen"] == "pay"
+    assert "Reverse payment" in controller.view["message"]
+
+
+def test_other_methods_inline_split_and_staged_debit_cancel(screen) -> None:
+    controller, _, tap = screen
+    controller.start("Alex")
+    for _ in range(4):
+        controller.tap("bread")  # $26.00
+    controller.tap("soap")  # + $5.99 = $31.99
+    controller.go("pay")
+    controller.payMode("others")
+    # Tap "2" then "0" on the inline keypad in Other methods -> $20.00.
+    tap(444, 436)  # 2
+    tap(444, 516)  # 0
+    assert controller.view["pay"]["splitAmount"] == "$20.00"
+    # Tap Debit -> staged only, not pending and not frozen.
+    tap(72, 382)  # Debit
+    assert controller.view["pay"]["stagedCard"] == "Debit"
+    assert controller.sale.pending is None and not controller.sale.frozen and not controller.view["pay"]["locked"]
+    # Accidental Debit tap can be cancelled freely.
+    tap(552, 716)  # Cancel
+    assert controller.view["pay"]["stagedCard"] == ""
+    assert controller.sale.pending is None and not controller.sale.frozen and not controller.view["pay"]["locked"]
+    assert controller.view["pay"]["mode"] == "others"
+    # Stage Debit again and confirm Start Debit.
+    tap(72, 382)  # Debit
+    tap(330, 716)  # Start Debit $20.00
+    assert controller.view["pay"]["mode"] == "card"
+    assert controller.sale.pending is not None and controller.view["pay"]["pending"] == "$20.00"
+    assert controller.view["pay"]["locked"] and not controller.view["pay"]["canReverse"]
+    controller.cardResult("approved")
+    pay = controller.view["pay"]
+    assert pay["mode"] == "cash"
+    assert pay["payments"] == [{"method": "Debit", "amount": "$20.00"}]
+    assert pay["remainingDue"] == "$11.99"
+    assert pay["due"] == "$12.00"  # cash due rounded to 5 cents
+    assert pay["cashDue"] == "$12.00" and pay["cashRounded"]
+    # Complete the rest in cash with Exact + Accept cash.
+    controller.quickCash(0)
+    controller.acceptCash()
+    assert controller.view["screen"] == "saved"
+
+
+def test_reverse_payment_confirms_clears_partial_tender_and_unlocks_basket(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.tap("soap")
+    controller.go("pay")
+    # Take partial cash payment ($5.00).
+    controller.quickCash(500)
+    controller.acceptCash()
+    assert controller.sale.frozen and controller.view["pay"]["locked"] and controller.view["pay"]["canReverse"]
+    assert controller._cash_moves == 500
+    # Open reversal confirmation, then cancel -> stays frozen.
+    controller.startReverse()
+    assert controller.view["pay"]["reversing"]
+    controller.cancelReverse()
+    assert not controller.view["pay"]["reversing"] and controller.sale.frozen
+    # Confirm reversal -> clears partial tender, restores cash_moves, unlocks basket, returns to SellScreen.
+    controller.startReverse()
+    controller.confirmReverse()
+    assert controller.view["screen"] == "sell"
+    assert not controller.sale.frozen and not controller.view["frozen"]
+    assert controller.sale.payments == []
+    assert controller._cash_moves == 0
+    assert "unlocked" in controller.view["message"].lower()
+    # Clerk can now edit the basket freely.
+    controller.remove(1)
+    assert controller.view["total"] == "$6.50"
