@@ -95,7 +95,7 @@ def test_hours_are_paid_by_touch_and_only_once(app) -> None:
     controller.go("admin")
     enter(controller)
     QTest.qWait(30)
-    tap(512, 92)  # Payouts, beside Products and Sales
+    tap(595, 92)  # Payouts, after Products, Sales and Invoices
     assert controller.view["screen"] == "payouts" and payouts(controller)["mode"] == "payee"
     tap(230, 156)  # Staff
     tap(150, 316)  # Sam

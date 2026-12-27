@@ -220,6 +220,8 @@ class Payments:
     forfeited: int = 0  # voucher value customers gave up on refunds
     reversals: int = 0  # payments taken and reversed before their sale was finished
     reversed: int = 0  # and their amount. It is in no total: the money went back
+    invoices: tuple[tuple[str, int], ...] = ()  # invoices paid, by how, less what was undone. The sales are in
+    # the totals of the day they were made, so this is in none
 
     @property
     def taken(self) -> int:
@@ -252,6 +254,11 @@ class Check:
         if self.missing:
             found.append(("Does not add up", self.missing))
         return [*found, ("Taken less given back", self.kept)]
+
+
+def _invoice_lines(paid: Payments) -> list[tuple[str, int]]:
+    """What came in for invoices, apart from the sales: each of those is in the report of its own day."""
+    return [(f"Invoice money, {way.lower()}", amount) for way, amount in paid.invoices]
 
 
 def reconcile(entries: Iterable[Entry], paid: Payments) -> Check:
@@ -375,6 +382,8 @@ def sales_table(
     if paid.reversals:
         some = "1 payment" if paid.reversals == 1 else f"{paid.reversals} payments"
         notes.append(f"{some} of {money(paid.reversed)} reversed before the sale was finished: in no total.")
+    if paid.invoices:
+        notes.append("Invoice money came in for sales that are in the report of their own day: in no total.")
     problem = (
         f"The saved records differ from each other by {money(check.missing)}. Do not use this report."
         if check.missing
@@ -396,7 +405,7 @@ def sales_table(
             (Column("Way of paying"), *(Column(offered[c], "count" if c == "quantity" else "money") for c in wanted)),
             tuple(chosen(method_name(w.method), (w.payments, w.taken, w.back, w.kept)) for w in ways),
             chosen("Total", whole_way),
-            tuple(check.lines()),
+            (*check.lines(), *_invoice_lines(paid)),
             tuple(notes),
             problem,
         )
@@ -429,7 +438,7 @@ def sales_table(
         heads,
         tuple(cells(sums) for sums in in_a_row),
         cells(whole),
-        (*check.lines(), *ways_kept),
+        (*check.lines(), *ways_kept, *_invoice_lines(paid)),
         tuple(notes),
         problem,
     )
@@ -449,7 +458,7 @@ class VoucherEntry:
     vouchers: int
     each: int  # face value of one; 0 for a method that pays any amount
     face: int
-    used: int  # what they paid for; the rest had no change
+    used: int  # what they paid for, and any change given for them; the rest was given up
     back: bool = False
 
     @property

@@ -36,7 +36,8 @@ from napos.services.till import SaveFailed, Till
 
 VOUCHER = Method("Voucher", denomination=500, restricted=True, same_form=True)
 METHODS = {VOUCHER.key: VOUCHER}
-BREAD = Product("bread", "Bread", 650, "Food", stock=0, voucher_ok=True)
+EVEN = (frozenset({"Voucher"}), frozenset[str]())
+BREAD = Product("bread", "Bread", 650, "Food", stock=0, eligible=frozenset({"Voucher"}))
 SOAP = Product("soap", "Soap", 599, "Gifts")
 
 
@@ -68,7 +69,7 @@ def paid_sale() -> Sale:
     sale = Sale(cash_step=5, methods=METHODS)
     sale.add(BREAD, 2000)
     sale.add(SOAP)
-    sale.pay_vouchers(500)
+    sale.pay_other("Voucher", 500)
     sale.pay_cash(2000)
     return sale
 
@@ -482,7 +483,7 @@ def test_stock_queries_use_the_covering_index(store: Store) -> None:
     products_plan = " ".join(
         row[3]
         for row in store.db.execute(
-            "EXPLAIN QUERY PLAN SELECT p.key, p.name, p.price, p.category, p.weighed, p.unit, p.counted, p.voucher_ok,"
+            "EXPLAIN QUERY PLAN SELECT p.key, p.name, p.price, p.category, p.weighed, p.unit, p.counted, p.eligible,"
             " p.tax, p.hidden, CASE WHEN p.counted"
             " THEN (SELECT coalesce(sum(quantity), 0) FROM stock_movement m WHERE m.product_key = p.key)"
             " ELSE NULL END FROM product p ORDER BY p.rowid"
@@ -491,7 +492,7 @@ def test_stock_queries_use_the_covering_index(store: Store) -> None:
     filtered_plan = " ".join(
         row[3]
         for row in store.db.execute(
-            "EXPLAIN QUERY PLAN SELECT p.key, p.name, p.price, p.category, p.weighed, p.unit, p.counted, p.voucher_ok,"
+            "EXPLAIN QUERY PLAN SELECT p.key, p.name, p.price, p.category, p.weighed, p.unit, p.counted, p.eligible,"
             " p.tax, p.hidden, CASE WHEN p.counted"
             " THEN (SELECT coalesce(sum(quantity), 0) FROM stock_movement m WHERE m.product_key = p.key)"
             " ELSE NULL END FROM product p WHERE p.key IN (?) ORDER BY p.rowid",
@@ -513,7 +514,7 @@ def test_stock_queries_use_the_covering_index(store: Store) -> None:
 def test_reversals_are_recorded_once_and_never_changed(tmp_path: Path, store: Store, key: bytes) -> None:
     sale = Sale(cash_step=5, methods=METHODS)
     sale.add(BREAD, 2000)
-    sale.pay_vouchers(500)
+    sale.pay_other("Voucher", 500)
     sale.pay_exact("Debit", 300)
     with pytest.raises(ValueError):
         store.save_reversal("v1", "c1", "Alex", "", sale)
@@ -553,11 +554,11 @@ def test_line_discounts_snapshot_in_sqlcipher_and_reverse_discounted_net_and_tax
     settings = TaxSettings(True, False, (TaxRate("standard", "Standard", 1000),), "standard")
     store.put_tax_settings(settings)
     sale = Sale(tax=settings, methods=METHODS)
-    sale.add(BREAD, 2000)  # 13.00 shelf, voucher_ok=True
+    sale.add(BREAD, 2000)  # 13.00 shelf, eligible=frozenset({"Voucher"})
     sale.add(SOAP)  # 5.99 shelf
     sale.set_line_discount(0, "override", 500, "Admin")  # 10.00 subtotal + 1.00 tax = 11.00 gross
     sale.set_line_discount(1, "amount", 99, "Code 777")  # 5.00 subtotal + 0.50 tax = 5.50 gross
-    sale.pay_vouchers(500)
+    sale.pay_other("Voucher", 500)
     sale.pay_exact("Debit", sale.due)
     number = store.save_sale("ld1", "Alex", sale)
 
@@ -691,7 +692,7 @@ def test_the_day_shows_refunds_by_the_way_they_were_given_back(store: Store) -> 
     sale = Sale(methods=METHODS)
     sale.add(BREAD)
     sale.add(SOAP)
-    sale.pay_vouchers(500)
+    sale.pay_other("Voucher", 500)
     sale.start_card("Debit", 300)
     sale.settle_card(True)
     sale.pay_cash(sale.cash_due)
@@ -705,7 +706,7 @@ def test_the_day_shows_refunds_by_the_way_they_were_given_back(store: Store) -> 
 
 def drawer_till(store: Store, drawer: Callable[[], None] | None = None) -> Till:
     store.put_people([Person("Admin", admin=True, passcode=hash_passcode("4321")), Person("Alex")])
-    return Till(store, METHODS, drawer=drawer)
+    return Till(store, drawer=drawer)
 
 
 def test_the_till_checks_the_passcode_for_each_drawer_event(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -850,7 +851,7 @@ def test_empty_and_paid_baskets_cannot_be_parked(store: Store) -> None:
         store.park_cart("Alex", Sale(), "c1")
     partial = Sale(methods=METHODS)
     partial.add(BREAD, 2000)
-    partial.pay_vouchers(500)
+    partial.pay_other("Voucher", 500)
     pending = Sale(methods=METHODS)
     pending.add(BREAD)
     pending.start_card("Debit", 650)
@@ -1007,13 +1008,13 @@ def test_refund_quoting_and_saving_use_constant_read_queries(store: Store) -> No
 
     small_number = store.save_sale("q-small", "Alex", paid_sale())
 
-    products = [Product(f"item-{i}", f"Item {i}", 333 + i * 11, "Goods", voucher_ok=(i % 2 == 0)) for i in range(10)]
+    products = [Product(f"item-{i}", f"Item {i}", 333 + i * 11, "Goods", eligible=EVEN[i % 2]) for i in range(10)]
     for product in products:
         store.put_product(product)
     big = Sale(cash_step=5, methods=METHODS, tax=settings)
     for product in products:
         big.add(product, 2000)
-    big.pay_vouchers(500)
+    big.pay_other("Voucher", 500)
     big.pay_cash(((big.due + 100 + 4) // 5) * 5)
     big_number = store.save_sale("q-big", "Alex", big)
     for idx in range(3):
@@ -1051,7 +1052,7 @@ def test_multi_method_prior_refund_does_not_double_count_paid_cash(store: Store)
     sale = Sale(cash_step=5, methods=METHODS)
     sale.add(replace(BREAD, price=333), 2000)  # 6.66 voucher-eligible
     sale.add(replace(SOAP, price=333), 2000)  # 6.66 not voucher-eligible -> 13.32 total
-    sale.pay_vouchers(500)  # 8.32 remaining, rounded to 8.30 cash
+    sale.pay_other("Voucher", 500)  # 8.32 remaining, rounded to 8.30 cash
     sale.pay_cash(830)
     number = store.save_sale("mm-1", "Alex", sale)
 

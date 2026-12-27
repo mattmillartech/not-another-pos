@@ -79,17 +79,17 @@ def test_shares_handles_empty_and_zero_total_lines() -> None:
 
 def test_mixed_basket_sale_uses_largest_remainder_for_tax_and_voucher_due() -> None:
     tax = TaxSettings(True, False, (TaxRate("standard", "Standard", 1500),), "none")
-    apple = Product("apple", "Apple", 49, "Produce", tax="none", voucher_ok=False)
-    bag = Product("bag", "Bag", 1, "Packaging", tax="none", voucher_ok=False)
-    juice = Product("juice", "Juice", 50, "Drinks", tax="standard", voucher_ok=True)
-    sale = Sale(tax=tax)
+    apple = Product("apple", "Apple", 49, "Produce", tax="none", eligible=frozenset())
+    bag = Product("bag", "Bag", 1, "Packaging", tax="none", eligible=frozenset())
+    juice = Product("juice", "Juice", 50, "Drinks", tax="standard", eligible=frozenset({"Voucher"}))
+    sale = Sale(tax=tax, methods={"Voucher": Method("Voucher", 500, restricted=True, same_form=True)})
     sale.add(apple)
     sale.add(bag)
     sale.add(juice)
     sale.set_discount(Discount("Admin", amount=1))
     assert [line.off for line in sale.priced()] == [0, 0, 1]
     assert sale.tax_total == 7
-    assert sale.voucher_due == 56
+    assert sale.due_for("Voucher") == 56
     assert sale.total == 106
 
 
@@ -113,7 +113,7 @@ def old_sale() -> Sale:
     sale = Sale(tax=OLD_TAX, methods=OLD_METHODS)
     sale.add(Product("apple", "Apple", 49, "Produce", tax="none"))
     sale.add(Product("bag", "Bag", 1, "Packaging", tax="none"))
-    sale.add(Product("juice", "Juice", 50, "Drinks", tax="none", voucher_ok=True))
+    sale.add(Product("juice", "Juice", 50, "Drinks", tax="none", eligible=frozenset({"Voucher"})))
     sale.set_discount(Discount("Admin", amount=1))
     return sale
 
@@ -157,18 +157,18 @@ def test_an_unfinished_checkout_whose_vouchers_now_cover_too_much_is_only_revers
     sale = old_sale()
     with monkeypatch.context() as patched:
         patched.setattr("napos.domain.sale.shares", shared_as_before)
-        assert sale.pay_vouchers(500).applied == 50
+        assert sale.pay_other("Voucher", 500).applied == 50
         store.save_pending("old", "Alex", sale)
         assert not store.pending_checkouts()[0].sale.mismatch  # nothing has changed yet
 
     back = store.pending_checkouts()[0].sale
     assert back.total == back.expected == 99  # the total alone does not show it
-    assert back.mismatch and back.voucher_due == 0 and back.reversible
+    assert back.mismatch and back.due_for("Voucher") == 0 and back.reversible
     with pytest.raises(ValueError, match="adds up"):
         back.pay_cash(back.cash_due)
     back.reverse_payments()
     back.methods = OLD_METHODS  # as the till gives it when it puts it back on screen
-    assert back.pay_vouchers(500).applied == 49
+    assert back.pay_other("Voucher", 500).applied == 49
     store.db.close()
 
 

@@ -46,10 +46,10 @@ def sell(controller: Controller, *keys: str, vouchers: int = 0, cheese: str = ""
         controller.acceptEntry()
     controller.go("pay")
     if vouchers:
-        controller.payMode("voucher")
+        controller.payOther("")
         for _ in range(vouchers - 1):
             controller.voucherStep(1)
-        controller.acceptVouchers()
+        controller.acceptOther()
         controller.payMode("cash")
     if controller.view["screen"] == "pay":
         controller.quickCash(0)

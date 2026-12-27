@@ -341,7 +341,7 @@ def test_only_the_demo_simulates_devices_and_it_says_so(app: QGuiApplication, tm
 
 
 def test_a_new_till_is_set_up_and_a_day_closed_by_touch(app: QGuiApplication, tmp_path: Path) -> None:
-    till = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.METHODS, demo.people())
+    till = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.people())
     scanner = BarcodeScannerSimulator()
     controller = Controller(till, scanner=scanner)
     view = _mount(controller)
