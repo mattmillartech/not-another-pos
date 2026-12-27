@@ -2,6 +2,7 @@
 
 import io
 import os
+import stat
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -680,3 +681,18 @@ def test_a_missing_key_is_reported_in_a_window_when_there_is_no_terminal(
 def test_the_null_device_is_not_a_terminal() -> None:
     with open(os.devnull, "w") as nowhere:
         assert not start.in_terminal(nowhere)
+
+
+def test_open_trial_restricts_existing_folder_key_and_database(tmp_path: Path) -> None:
+    folder = tmp_path / "trial"
+    folder.mkdir(mode=0o755)
+    if os.name != "nt":
+        os.chmod(folder, 0o755)
+    till, _ = open_in(folder)
+    try:
+        if os.name != "nt":
+            assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+            assert stat.S_IMODE((folder / "till.key").stat().st_mode) == 0o600
+            assert stat.S_IMODE((folder / "till.db").stat().st_mode) == 0o600
+    finally:
+        till.store.db.close()

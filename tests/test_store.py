@@ -1,6 +1,7 @@
 import os
 import sqlite3
 import stat
+import subprocess
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, time, timedelta
@@ -10,8 +11,10 @@ from threading import Thread
 import pytest
 from sqlcipher3 import dbapi2 as sqlcipher
 
+from napos.data import permissions
 from napos.data.database import MIGRATIONS, WrongKey, backup, connect
 from napos.data.keys import create_key, key_from_recovery, read_key, recovery_text
+from napos.data.permissions import restrict_dir, restrict_file
 from napos.data.store import (
     MAX_DRAWER_CASH,
     Back,
@@ -134,12 +137,67 @@ def test_returning_everything_gives_everything_back(store: Store) -> None:
 
 def test_backup_reads_back_with_its_schema_version(tmp_path: Path, store: Store, key: bytes) -> None:
     store.save_sale("c1", "Alex", paid_sale())
-    backup(store.db, tmp_path / "copy.db", key)
-    copy = connect(tmp_path / "copy.db", key)
+    backup_path = tmp_path / "copy.db"
+    backup(store.db, backup_path, key)
+    if os.name != "nt":
+        assert stat.S_IMODE(backup_path.stat().st_mode) == 0o600
+    copy = connect(backup_path, key)
     assert copy.execute("SELECT count(*) FROM sale").fetchone()[0] == 1
     assert copy.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS)
     with pytest.raises(FileExistsError):
-        backup(store.db, tmp_path / "copy.db", key)
+        backup(store.db, backup_path, key)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits are not enforced on Windows")
+def test_restrict_helpers_set_posix_modes(tmp_path: Path) -> None:
+    folder = tmp_path / "trial"
+    folder.mkdir()
+    os.chmod(folder, 0o755)
+    file = folder / "secret.bin"
+    file.write_bytes(b"data")
+    os.chmod(file, 0o644)
+
+    restrict_dir(folder)
+    restrict_file(file)
+
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+    assert stat.S_IMODE(file.stat().st_mode) == 0o600
+
+
+def test_restrict_helpers_invoke_icacls_on_windows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        assert kwargs.get("check") is True
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(permissions.os, "name", "nt")
+    monkeypatch.setattr(permissions.subprocess, "run", fake_run)
+    monkeypatch.setenv("USERNAME", "cashier")
+    monkeypatch.setenv("USERDOMAIN", "SHOP")
+
+    folder = tmp_path / "trial"
+    file = folder / "till.key"
+    restrict_dir(folder)
+    restrict_file(file)
+
+    assert calls == [
+        ["icacls", str(folder), "/inheritance:r", "/grant:r", "SHOP\\cashier:(OI)(CI)(F)"],
+        ["icacls", str(file), "/inheritance:r", "/grant:r", "SHOP\\cashier:(F)"],
+    ]
+
+    calls.clear()
+    monkeypatch.delenv("USERDOMAIN", raising=False)
+    restrict_file(file)
+    assert calls == [["icacls", str(file), "/inheritance:r", "/grant:r", "cashier:(F)"]]
+
+    def fail_run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        raise subprocess.CalledProcessError(1, command, stderr="ACLs not supported on FAT32")
+
+    monkeypatch.setattr(permissions.subprocess, "run", fail_run)
+    with pytest.raises(OSError, match="ACLs not supported on FAT32"):
+        restrict_file(file)
 
 
 def test_tax_settings_are_kept_and_a_full_return_reverses_every_cent(store: Store) -> None:
