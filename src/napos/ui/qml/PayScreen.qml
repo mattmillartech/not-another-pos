@@ -14,18 +14,20 @@ Item {
         Label { font.pixelSize: 24; text: p.headline }
         Label { y: 30; font.pixelSize: 48; font.bold: true; text: p.due }
         Label { x: 260; y: 52; color: "#4a545e"; text: p.rounded }
-        Column {
+        Label {
             y: 96
-            spacing: 2
-            Repeater {
-                model: p.payments
-                Label { text: "Taken: " + modelData.method + " " + modelData.amount }
-            }
+            width: 600
+            wrapMode: Text.WordWrap
+            maximumLineCount: 2
+            visible: p.payments.length > 0
+            text: "Taken: " + p.payments.map(function(taken) { return taken.method + " " + taken.amount }).join(", ")
         }
 
         Label {
-            y: 148
+            y: 146
             width: 600
+            wrapMode: Text.WordWrap
+            maximumLineCount: 1
             color: "#a3261b"
             font.bold: true
             text: v.message || (p.mode === "cash" ? p.hint : "")

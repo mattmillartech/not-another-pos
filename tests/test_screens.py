@@ -234,3 +234,17 @@ def test_the_clerk_is_told_why_cash_is_refused(screen) -> None:
     for pressed in "5.99":
         controller.key(pressed)
     assert controller.view["pay"]["hint"] == "Cash must be a multiple of $0.05"
+
+
+def test_nothing_changes_while_sell_anyway_is_asked(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("soap")
+    controller.tap("bread")
+    controller.remove(0)
+    controller.tap("cookie")
+    controller.undo()
+    controller.tap("soap")
+    assert [row["name"] for row in controller.view["cart"]] == ["Bread loaf"]
+    controller.answer(True)
+    assert [row["name"] for row in controller.view["cart"]] == ["Bread loaf", "Cookie"]

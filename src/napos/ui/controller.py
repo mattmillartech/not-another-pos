@@ -247,6 +247,7 @@ class Controller(QObject):
             self._emit("Settle the card payment first.")
             return
         self._screen, self._entry, self._weigh, self._line = screen, "", None, None
+        self._ask = None
         self._pay, self._pricing = "card" if self.sale.pending else "cash", False
         self._emit()
 
@@ -269,7 +270,7 @@ class Controller(QObject):
 
     def _can_edit(self) -> bool:
         """The basket changes only on the sale screen, before any money is involved."""
-        return self._screen == "sell" and not self.sale.frozen
+        return self._screen == "sell" and not self.sale.frozen and self._ask is None
 
     def _show_last(self) -> None:
         self._cart_back = 0
