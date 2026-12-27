@@ -37,6 +37,10 @@ class Product:
         if self.tare > 0 and not self.weighed:
             raise ValueError("only weighed products can have a default tare weight")
 
+    def counted_like(self, weighed: bool, unit: str) -> bool:
+        """Whether a quantity sold that way, by piece or by a unit of weight, can go against this product's count."""
+        return self.weighed == weighed and (not weighed or self.unit == unit)
+
 
 def _as_sold(product: Product) -> Product:
     """The product without what a sale line does not depend on."""
@@ -204,6 +208,20 @@ class Sale:
             for index, other in enumerate(self.lines)
             if index != line
         )
+
+    @property
+    def admin_allowed(self) -> bool:
+        """Whether an admin, not a code, allowed any of its discounts."""
+        labels = [line.discount_label for line in self.lines if line.discount_kind]
+        if self.discount:
+            labels.append(self.discount.label)
+        return any(not code_in(label) for label in labels)
+
+    def allow_again(self, admin: str) -> None:
+        """Put this admin's name to the line discounts that an admin, not a code, allowed."""
+        for index, line in enumerate(self.lines):
+            if line.discount_kind and not code_in(line.discount_label):
+                self.lines[index] = replace(line, discount_label=admin)
 
     @property
     def paid(self) -> int:
@@ -411,10 +429,17 @@ class Sale:
         self._editable()
         del self.lines[index]
 
-    def in_basket(self, key: str) -> int:
+    def in_basket(self, key: str, like: Product | None = None) -> int:
+        """How much of a product is in the basket; with `like`, only what is sold the way that product is."""
         if not key:
             return 0
-        return sum(line.quantity for line in self.lines if not line.custom and line.product.key == key)
+        return sum(
+            line.quantity
+            for line in self.lines
+            if not line.custom
+            and line.product.key == key
+            and (like is None or like.counted_like(line.product.weighed, line.product.unit))
+        )
 
     def pay_cash(self, received: int) -> Payment:
         """Take cash. Less than the amount due pays part of the sale.
@@ -513,14 +538,6 @@ class ParkedCart:
     @property
     def total(self) -> int:
         return self.sale.total
-
-    @property
-    def admin_allowed(self) -> bool:
-        """Whether an admin, not a code, allowed any of its discounts."""
-        labels = [line.discount_label for line in self.lines if line.discount_kind]
-        if self.discount:
-            labels.append(self.discount.label)
-        return any(not code_in(label) for label in labels)
 
     def checked(self, codes: Mapping[str, Discount], admin: str = "") -> tuple[ParkedCart, list[str]]:
         """This basket without the discounts whose code has gone or changed since, and what was taken off.
