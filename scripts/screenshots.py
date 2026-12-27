@@ -31,6 +31,10 @@ from napos import demo
 from napos.__main__ import controller_for
 from napos.data.keys import recovery_text
 from napos.devices import KeyboardScanner
+from napos.devices.hardware import Devices, Hardware
+from napos.devices.printer import EscposPrinter
+from napos.domain.devices import DeviceSettings
+from napos.domain.scale import ScaleReading
 from napos.services.till import Till, open_trial
 from napos.ui import importing
 from napos.ui.controller import Controller
@@ -47,12 +51,44 @@ apron,Canvas apron,24.00,Gifts,4
 """
 
 
+class MadeUpScale:
+    """A scale that always reads the same, so the picture does not depend on what is plugged in."""
+
+    connected = True
+
+    def read(self) -> ScaleReading:
+        return ScaleReading(350, "lb", True, OPENED.timestamp())
+
+    def close(self) -> None:
+        pass
+
+
+class MadeUpHardware(Hardware):
+    """The same printer and port whatever computer the pictures are made on. Nothing is printed or opened."""
+
+    def printers(self) -> list[str]:
+        return ["Receipt printer"]
+
+    def ports(self) -> list[str]:
+        return ["COM3"]
+
+    def open(self, settings: DeviceSettings) -> Devices:
+        printer = EscposPrinter(Nowhere(), settings.columns) if settings.printer else None
+        scale = MadeUpScale() if settings.scale_port else None
+        return Devices(printer, None, scale)  # type: ignore[arg-type]
+
+
+class Nowhere:
+    def send(self, data: bytes, *, deadline: float | None = None) -> None:
+        pass
+
+
 class Shop:
     """The till's window, worked as a clerk would, with a camera."""
 
     def __init__(self, folder: Path, till: Till | None = None) -> None:
         self.folder = folder
-        self.app: Controller = controller_for(till)
+        self.app: Controller = controller_for(till, MadeUpHardware() if till else None)
         self.app.now = OPENED.timestamp
         self.app.till.store.clock = lambda: OPENED.astimezone().isoformat()
         self.view: QQuickView = make_view(self.app)
@@ -163,6 +199,24 @@ def setting_up_and_unfinished(folder: Path) -> None:
             app.startCard()  # and the power goes
         with trial_shop(folder, Path(data)) as shop:
             shop.picture("39-unfinished-checkout")
+
+
+def devices(folder: Path) -> None:
+    with tempfile.TemporaryDirectory() as data, trial_shop(folder, Path(data)) as shop:
+        app = shop.app
+        app.setupToggleConfirm()
+        for _ in range(2):
+            for digit in demo.ADMIN_PASSCODE:
+                app.setupKey(digit)
+            app.setupOk()
+        app.start("Alex")
+        shop.admin("settings")
+        app.go("devices")
+        app.nextPrinter()
+        app.toggleDrawerPluggedIn()
+        app.nextScalePort()
+        app.toggleWeightUnit()
+        shop.picture("70-devices")
 
 
 def selling(folder: Path) -> None:
@@ -617,6 +671,7 @@ def make(folder: Path) -> list[str]:
         with tempfile.TemporaryDirectory() as new:
             for scenes in (
                 setting_up_and_unfinished,
+                devices,
                 selling,
                 paying,
                 administration,
