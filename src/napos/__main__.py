@@ -14,7 +14,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TextIO
 
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import QCoreApplication, QUrl
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -84,9 +84,9 @@ def controller_for(till: Till | Callable[[], Till] | None, hardware: Hardware | 
 
 def main(argv: list[str] | None = None) -> int:
     open_till = _till_opener(sys.argv[1:] if argv is None else argv)
-    owned_app = QGuiApplication.instance() is None
-    app = QGuiApplication(sys.argv[:1]) if owned_app else QGuiApplication.instance()
-    assert isinstance(app, QGuiApplication)
+    existing = QCoreApplication.instance()
+    owned_app = existing is None
+    app: QCoreApplication = QGuiApplication(sys.argv[:1]) if existing is None else existing
     try:
         controller = controller_for(open_till)
     except TillInUse as error:  # nothing is wrong, so no trace of the program either

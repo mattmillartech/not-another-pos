@@ -41,6 +41,7 @@ class TillSnapshot:
     methods: dict[str, Method]
     saves: bool
     custom_passcode: bool
+    staff_discount_limit: int
     drawer_passcode: bool
     has_drawer: bool
     opens_drawer: bool
@@ -70,6 +71,7 @@ def snapshot_till(till: Till, result: Any = None) -> TillSnapshot:
         methods=dict(till.methods),
         saves=till.saves,
         custom_passcode=till.custom_passcode,
+        staff_discount_limit=till.staff_discount_limit,
         drawer_passcode=till.drawer_passcode,
         has_drawer=till.has_drawer,
         opens_drawer=till.opens_drawer,
@@ -269,6 +271,16 @@ class TillWorker(QObject):
             self.writeFailed.emit(str(error))
             return
         self.writeSucceeded.emit(snapshot_till(self._till, result=closed))
+
+    @Slot(int)
+    def set_staff_discount_limit(self, limit: int) -> None:
+        assert self._till is not None
+        try:
+            self._till.set_staff_discount_limit(limit)
+        except (SaveFailed, ValueError) as error:
+            self.writeFailed.emit(str(error))
+            return
+        self.writeSucceeded.emit(snapshot_till(self._till))
 
     @Slot(bool)
     def set_custom_passcode(self, required: bool) -> None:

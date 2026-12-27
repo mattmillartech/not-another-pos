@@ -468,6 +468,7 @@ def test_new_till_operations_execute_off_gui_thread(qt_app: QCoreApplication, tm
             "record_drawer_event",
             "reverse_payments",
             "save_pending",
+            "set_staff_discount_limit",
             "set_custom_passcode",
             "set_weigh",
             "set_drawer_passcode",
@@ -558,6 +559,13 @@ def test_new_till_operations_execute_off_gui_thread(qt_app: QCoreApplication, tm
             enter_passcode(controller)
         assert controller.view["drawerPasscode"] is (not drawer_before)
 
+        controller.editStaffDiscountLimit()
+        for ch in "15":
+            controller.key(ch)
+        controller.saveStaffDiscountLimit()
+        wait_saved(controller)
+        assert controller.view["staffLimit"] == "15%"
+
         expected = (
             "open",
             "park",
@@ -567,6 +575,7 @@ def test_new_till_operations_execute_off_gui_thread(qt_app: QCoreApplication, tm
             "record_drawer_event",
             "reverse_payments",
             "save_pending",
+            "set_staff_discount_limit",
             "set_custom_passcode",
             "set_weigh",
             "set_drawer_passcode",
