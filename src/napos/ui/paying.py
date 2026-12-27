@@ -17,9 +17,6 @@ from ..domain.sale import Payment, Sale
 from ..services.invoices import short_note
 from ..services.till import Till
 
-if TYPE_CHECKING:
-    from .controller import Naming
-
 MOST_VOUCHERS = 40  # in one payment
 CUSTOMERS = 6  # saved customers on one page
 
@@ -45,10 +42,18 @@ class Paying:
         _staged_card: str
         _reversing: bool
         _unsaved: int | None
-        _naming: Naming | None
         _drawer_activity: int
 
         def _emit(self, message: str = "") -> None: ...
+        def _open_naming(
+            self,
+            purpose: str,
+            text: str = "",
+            *,
+            title: str = "",
+            hint: str = "",
+            done: Callable[[str], str] | None = None,
+        ) -> None: ...
         def _split(self) -> int: ...
         def _typed_cents(self) -> int | None: ...
         def _pay_step(self, change: Callable[[], object]) -> str: ...
@@ -303,11 +308,8 @@ class Paying:
         self._invoice_types("Note on the invoice", take, self._billing.note if self._billing else "")
 
     def _invoice_types(self, title: str, take: Callable[[str], str], text: str = "") -> None:
-        from .controller import Naming
-
         if self._billing and self._pay == "invoice":
-            self._naming = Naming("invoice", text, title=title, done=take)
-            self._emit()
+            self._open_naming("invoice", text, title=title, done=take)
 
     @Slot()
     def acceptInvoice(self) -> None:

@@ -9,10 +9,7 @@ from PySide6.QtCore import Slot
 
 from ..services.access import Attempt
 from ..services.invoices import InvoiceDesk, InvoiceService
-from ..services.till import SaveFailed, Till
-
-if TYPE_CHECKING:
-    from .controller import Naming
+from ..services.till import Till
 
 
 class Invoicing:
@@ -24,10 +21,28 @@ class Invoicing:
         _screen: str
         _elevated: bool
         _clerk: str
-        _naming: Naming | None
         _drawer_activity: int
 
         def _emit(self, message: str = "") -> None: ...
+        def _open_naming(
+            self,
+            purpose: str,
+            text: str = "",
+            *,
+            title: str = "",
+            hint: str = "",
+            done: Callable[[str], str] | None = None,
+        ) -> None: ...
+        def _run_action(
+            self,
+            screen: str,
+            act: Callable[[], str | None],
+            *,
+            allow: bool = True,
+            save_prefix: str = "Not saved: ",
+            before: Callable[[], None] | None = None,
+            after: Callable[[], None] | None = None,
+        ) -> None: ...
         def _ask_admin(
             self,
             then: str,
@@ -45,14 +60,7 @@ class Invoicing:
 
     def _invoice_does(self, act: Callable[[], None]) -> None:
         """Run one action on the Invoices screen, which needs the admin passcode."""
-        if not self._elevated or self._screen != "invoices":
-            return
-        try:
-            act()
-        except (SaveFailed, ValueError) as error:
-            self._emit(str(error))
-            return
-        self._emit()
+        self._run_action("invoices", act, save_prefix="")
 
     @Slot(bool)
     def invoicesShow(self, owed: bool) -> None:
@@ -95,8 +103,6 @@ class Invoicing:
         self._invoice_note("Why is it undone?", "", self._invoices.set_reason)
 
     def _invoice_note(self, title: str, text: str, done: Callable[[str], None]) -> None:
-        from .controller import Naming
-
         def take(name: str) -> str:
             try:
                 done(name)
@@ -105,8 +111,7 @@ class Invoicing:
             return ""
 
         if self._elevated and self._screen == "invoices":
-            self._naming = Naming("invoices", text, title=title, done=take)
-            self._emit()
+            self._open_naming("invoices", text, title=title, done=take)
 
     @Slot()
     def invoiceConfirm(self) -> None:

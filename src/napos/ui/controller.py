@@ -53,6 +53,7 @@ from .paying_out import PayingOut, demo_payees
 from .pictures import PICTURES_PER_PAGE, find_pictures, picture_roots, picture_source, read_csv_picture
 from .reporting import Reporting
 from .staff import ManagingStaff
+from .state import Good, Naming
 
 PAGE = 16  # product tiles on one page
 CLERK_PAGE = 6  # active clerks on one page of the start screen
@@ -99,10 +100,6 @@ class _BgBridge(QObject):
     done = Signal(int, object, object)
 
 
-class Good(str):
-    """A message that says something went as asked, so it is not shown as an error."""
-
-
 def _over_short(cents: int) -> str:
     """How far a count is from the cash expected, in words: a minus sign is easily missed."""
     return money(abs(cents)) + (" over" if cents > 0 else " short" if cents < 0 else "")
@@ -127,19 +124,6 @@ class Lock:
     instead: Callable[[], None] | None = None  # done when it is cancelled
     cancel: str = ""  # what the Cancel button says when it does that
     record: Callable[[str], tuple[Attempt, str]] | None = None  # the till checks the passcode as it does this
-
-
-@dataclass
-class Naming:
-    """A name being typed on the screen keyboard."""
-
-    purpose: str  # "new", "rename", or "drawer_reason"
-    text: str = ""
-    shift: bool = False
-    message: str = ""
-    title: str = ""
-    hint: str = ""  # an example, or what else helps, under what is typed
-    done: Callable[[str], str] | None = None  # takes the text on OK, and says what is wrong with it, if anything
 
 
 DRAWER_TITLES = {
@@ -370,6 +354,45 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             self._emit(f"Not saved: {error}")
             return False
         return True
+
+    def _open_naming(
+        self,
+        purpose: str,
+        text: str = "",
+        *,
+        title: str = "",
+        hint: str = "",
+        done: Callable[[str], str] | None = None,
+    ) -> None:
+        """Open the on-screen keyboard and refresh the view."""
+        self._naming = Naming(purpose, text, title=title, hint=hint, done=done)
+        self._emit()
+
+    def _run_action(
+        self,
+        screen: str,
+        act: Callable[[], str | None],
+        *,
+        allow: bool = True,
+        save_prefix: str = "Not saved: ",
+        before: Callable[[], None] | None = None,
+        after: Callable[[], None] | None = None,
+    ) -> None:
+        """Run one elevated screen action, formatting SaveFailed and ValueError before emitting."""
+        if not self._elevated or self._screen != screen or not allow:
+            return
+        if before is not None:
+            before()
+        try:
+            problem = act() or ""
+        except SaveFailed as error:
+            problem = f"{save_prefix}{error}"
+        except ValueError as error:
+            problem = str(error)
+        finally:
+            if after is not None:
+                after()
+        self._emit(problem)
 
     def _emit(self, message: str = "") -> None:
         if self._picture_for and (not self._elevated or self._screen != "admin" or self._picture_for != self._admin):
