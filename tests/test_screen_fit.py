@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
+from pathlib import Path
 
 import pytest
 
@@ -12,7 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
 from PySide6.QtCore import QPoint, QRectF, Qt, qInstallMessageHandler
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QGuiApplication, QImage
 from PySide6.QtQml import QQmlExpression, qmlContext
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
@@ -21,6 +22,7 @@ from napos.devices.hardware import Hardware
 from napos.domain.invoices import CUSTOMER_LENGTH, WAYS
 from napos.domain.methods import OtherMethod
 from napos.domain.payouts import Payee, PayeeKind, Rate
+from napos.domain.sale import Product
 from napos.services.invoices import InvoiceService
 from napos.ui.controller import Controller
 from napos.ui.window import make_view
@@ -322,6 +324,30 @@ def test_a_long_customer_is_whole_on_every_invoice_screen(shop: Shop) -> None:
         shop.read(customer)
         shop.clear()
         app.invoiceDone()
+
+
+def test_pictured_tile_keeps_long_price_and_stock_inside_it(shop: Shop, tmp_path: Path) -> None:
+    image = QImage(20, 20, QImage.Format.Format_RGB32)
+    image.fill(Qt.GlobalColor.green)
+    path = tmp_path / "tile.jpg"
+    assert image.save(str(path))
+    product = Product(
+        "tile-fixture", "Bulk almonds", 9999, "Food", weighed=True, unit="kg", stock=1234567, picture=path.read_bytes()
+    )
+    shop.app.till.put_product(product)
+    shop.app.changed.emit()
+    for _ in range(shop.app.view["pages"] - 1):
+        shop.app.turnPage(1)  # the new product is last
+    QTest.qWait(30)
+
+    name = shop.read(product.name)
+    price = shop.read("$99.99 / kg")
+    stock = shop.read("1234.567 left")
+    middle = name.at.center().x()
+    for words in (price, stock):
+        assert middle - 72 <= words.at.left() < words.at.right() <= middle + 72
+        assert words.size >= 12
+    assert stock.at.bottom() <= name.at.top() and name.at.bottom() <= price.at.top()  # stock is on the picture
 
 
 def test_one_name_for_the_other_payment_methods(shop: Shop) -> None:
