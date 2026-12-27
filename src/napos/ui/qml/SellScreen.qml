@@ -42,7 +42,11 @@ Item {
             spacing: 8
             Repeater {
                 model: v.categories
-                Btn { width: 113; height: 56; size: 17; text: modelData; selected: v.category === modelData; onTapped: app.category(modelData) }
+                Btn {
+                    width: 113; height: 56; size: 17; text: modelData
+                    selected: !v.search && v.category === modelData
+                    onTapped: app.category(modelData)
+                }
             }
             Btn { visible: v.moreCategories !== ""; width: 113; height: 56; size: 17; text: v.moreCategories; onTapped: app.turnCategories(1) }
         }
@@ -52,6 +56,7 @@ Item {
             Grid {
                 columns: 4
                 spacing: 8
+                visible: !v.unknownCode
                 Repeater {
                     model: v.tiles
                     Rectangle {
@@ -73,6 +78,57 @@ Item {
                         Label { y: 62; width: 144; horizontalAlignment: Text.AlignHCenter; text: modelData.price }
                         Label { y: 86; width: 144; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 16; color: modelData.left === "0 left" ? "#a3261b" : "#4a545e"; text: modelData.left }
                         MouseArea { id: area; anchors.fill: parent; onClicked: app.tap(modelData.key) }
+                    }
+                }
+            }
+            Label {
+                anchors.centerIn: parent
+                visible: !v.unknownCode && v.tiles.length === 0
+                color: "#5b6670"
+                font.pixelSize: 22
+                text: "No matching products"
+            }
+            Rectangle {
+                anchors.centerIn: parent
+                width: 560
+                height: 220
+                radius: 10
+                color: "white"
+                border.color: "#1f3b57"
+                border.width: 2
+                visible: !!v.unknownCode
+                Column {
+                    anchors.fill: parent
+                    anchors.margins: 20
+                    spacing: 16
+                    Label {
+                        width: 520
+                        font.pixelSize: 24
+                        font.bold: true
+                        elide: Text.ElideRight
+                        text: "Unknown code: " + (v.unknownCode || "")
+                    }
+                    Label {
+                        width: 520
+                        wrapMode: Text.WordWrap
+                        color: "#4a545e"
+                        text: "No product matches this barcode or lookup code. Add it in Admin or dismiss to continue selling."
+                    }
+                    Row {
+                        spacing: 12
+                        Btn {
+                            width: 254
+                            height: 64
+                            primary: true
+                            text: "Add product"
+                            onTapped: app.addUnknownProduct()
+                        }
+                        Btn {
+                            width: 254
+                            height: 64
+                            text: "Dismiss"
+                            onTapped: app.dismissUnknownCode()
+                        }
                     }
                 }
             }

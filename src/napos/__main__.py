@@ -32,7 +32,7 @@ def till_for(arguments: list[str]) -> Till | None:
     chosen = parser.parse_args(arguments)
     if chosen.demo:
         return None
-    return open_trial(chosen.trial, demo.PRODUCTS, demo.TAX, demo.METHODS, show_recovery, demo.people())
+    return open_trial(chosen.trial, demo.PRODUCTS, demo.TAX, demo.METHODS, None, demo.people())
 
 
 class NeedsTerminal(RuntimeError):
