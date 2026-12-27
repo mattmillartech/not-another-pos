@@ -7,17 +7,18 @@ import time
 from functools import reduce
 from operator import xor
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import serial
 
 from napos import demo
-from napos.devices import DeviceError, escpos, transport
+from napos.devices import DeviceError, escpos, serial_scale, transport
 from napos.devices.drawer import PrinterDrawer
 from napos.devices.hardware import Hardware
 from napos.devices.printer import EscposPrinter
-from napos.devices.serial_scale import SerialScale, reading_of, take_frames
-from napos.devices.transport import DeviceFile, transport_for
+from napos.devices.serial_scale import SerialScale, list_serial_ports, reading_of, take_frames
+from napos.devices.transport import DeviceFile, list_printers, transport_for
 from napos.domain.devices import DeviceSettings
 from napos.domain.scale import check_reading
 from napos.services import till
@@ -272,3 +273,55 @@ def test_the_till_drops_a_drawer_pulse_waiting_behind_a_receipt(
         assert path.read_bytes() == escpos.KICK_DRAWER
     finally:
         desk.close()
+
+
+def test_list_serial_ports_includes_symlinks(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[bool] = []
+
+    def fake_comports(include_links: bool = False) -> list[SimpleNamespace]:
+        calls.append(include_links)
+        return [
+            SimpleNamespace(device="/dev/ttyUSB10"),
+            SimpleNamespace(device="/dev/scale"),
+            SimpleNamespace(device="/dev/ttyUSB2"),
+        ]
+
+    monkeypatch.setattr(serial_scale.list_ports, "comports", fake_comports)
+    assert list_serial_ports() == ["/dev/scale", "/dev/ttyUSB2", "/dev/ttyUSB10"]
+    assert calls == [True]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux printer device files and udev symlinks")
+def test_list_printers_includes_valid_linux_symlinks_and_ignores_others(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    lp0 = usb / "lp0"
+    lp1 = usb / "lp1"
+    lp0.write_bytes(b"")
+    lp1.write_bytes(b"")
+
+    receipt_abs = tmp_path / "receipt-abs"
+    receipt_abs.symlink_to(lp0)
+    receipt_rel = tmp_path / "receipt-rel"
+    receipt_rel.symlink_to(Path("usb/lp1"))
+    receipt_usb = usb / "receipt-usb"
+    receipt_usb.symlink_to("lp0")
+    lp_alias = usb / "lp-alias"
+    lp_alias.symlink_to("lp1")
+
+    (tmp_path / "broken-printer").symlink_to(usb / "lp9")
+    (usb / "lp-broken").symlink_to(usb / "lp9")
+    other = tmp_path / "ttyS0"
+    other.write_bytes(b"")
+    (tmp_path / "scale-link").symlink_to(other)
+    (usb / "other-link").symlink_to(other)
+
+    monkeypatch.setattr(transport, "_DEV_DIR", tmp_path)
+    assert list_printers() == sorted(
+        [str(lp0), str(lp1), str(receipt_abs), str(receipt_rel), str(receipt_usb), str(lp_alias)]
+    )
+
+    monkeypatch.setattr(transport, "_DEV_DIR", tmp_path / "missing")
+    assert list_printers() == []
