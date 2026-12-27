@@ -41,6 +41,7 @@ Item {
         Label { visible: !!c.counted; font.pixelSize: 20; text: c.countedLabel + "   " + c.counted }
         Label { visible: !!c.difference; font.pixelSize: 20; text: "Difference   " + c.difference }
         Label {
+            id: staleWarning
             visible: !!c.stale
             width: 560
             wrapMode: Text.WordWrap
@@ -71,7 +72,8 @@ Item {
             Btn { width: 181; height: 56; text: "Cash Drop"; onTapped: app.openDrawer("cash_drop") }
             Btn { width: 182; height: 56; text: "Float Top-Up"; onTapped: app.openDrawer("float_top_up") }
         }
-        Label { width: 560; wrapMode: Text.WordWrap; font.pixelSize: 16; color: "#1f3b57"; font.bold: true; text: v.message }
+        // Finishing a stale count answers with the warning that already stands above.
+        Label { width: 560; wrapMode: Text.WordWrap; font.pixelSize: 16; color: "#1f3b57"; font.bold: true; visible: !(c.stale && v.message.endsWith(staleWarning.text)); text: v.message }
     }
 
     Label { x: 620; y: 68; text: "Type the counted cash" }
@@ -87,7 +89,7 @@ Item {
         font.pixelSize: 18
         font.bold: true
         color: "#a3261b"
-        visible: !c.canFinish && !!c.finishReason
+        visible: !c.canFinish && !!c.finishReason && c.finishReason !== staleWarning.text
         text: c.finishReason || ""
     }
 }

@@ -2061,6 +2061,11 @@ def test_reversed_cash_leaves_the_expected_cash_and_makes_a_count_stale(screen) 
     enter(controller)
     admin(controller, "close")
     assert controller.view["close"]["expected"] == "$516.35" and controller.view["close"]["stale"]
+    view = screen[1]
+    controller.finishDay()
+    QTest.qWait(50)
+    seen = [text for text in visible_texts(view) if "drawer changed" in text.lower()]
+    assert len(seen) == 1, (seen, controller.view["message"])
 
 
 def test_hold_and_resume_parked_cart_in_demo_mode(screen) -> None:
@@ -3098,3 +3103,18 @@ def test_a_difference_says_over_or_short(screen) -> None:
 
 def parse(shown_money: str) -> int:
     return round(float(shown_money.strip("$").replace(",", "")) * 100)
+
+
+@pytest.mark.parametrize(("connected", "told"), [(False, True), (True, False)])
+def test_reversed_cash_says_to_use_the_key_when_no_drawer_is_connected(screen, connected: bool, told: bool) -> None:
+    controller, _, _ = screen
+    controller.till._drawer = (lambda: None) if connected else None
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.go("pay")
+    controller.quickCash(500)
+    controller.acceptCash()
+    controller.startReverse()
+    controller.confirmReverse()
+    enter(controller)
+    assert ("Open the drawer with its key." in controller.view["message"]) == told

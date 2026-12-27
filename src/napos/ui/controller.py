@@ -2529,12 +2529,15 @@ class Controller(QObject):
 
     def _reversed(self, payments: list[Payment], problem: str) -> None:
         """The till has recorded the reversal and taken the payments off the sale."""
-        if any(p.applied for p in payments if p.method == "Cash"):
+        cash_back = any(p.applied for p in payments if p.method == "Cash")
+        if cash_back:
             self._drawer_activity += 1
         self._reversing, self._staged_card, self._entry = False, "", ""
         self._pay, self._undo, self._screen = "cash", None, "sell" if self._clerk else "start"
         self._restored, self._settling = False, ""
         done = "Payments reversed. The basket is unlocked."
+        if cash_back and not self.till.opens_drawer:
+            done = f"{done} Open the drawer with its key."
         self._emit(f"{done} {problem}" if problem else Good(done))
 
     @Slot(int)
