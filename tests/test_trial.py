@@ -1,14 +1,20 @@
 """The screens on a real encrypted database: what is sold stays sold."""
 
+import io
+import os
+import stat
+import sys
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from sqlcipher3 import dbapi2 as sqlcipher
 
+from napos import __main__ as start
 from napos import demo
+from napos.__main__ import NeedsTerminal, show_recovery, till_for
 from napos.data import database
-from napos.data.keys import create_key
+from napos.data.keys import create_key, read_key, recovery_text
 from napos.domain.sale import Sale
 from napos.services.till import Till, open_trial
 from napos.ui.controller import Controller
@@ -152,6 +158,59 @@ def test_a_missing_database_is_not_replaced_by_an_empty_one(tmp_path: Path) -> N
     with pytest.raises(FileNotFoundError):
         open_in(tmp_path)
     assert not (tmp_path / "till.db").exists()
+
+
+def test_open_trial_creates_and_syncs_database_before_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from napos.services import till as till_module
+
+    events: list[str] = []
+    real_fsync = os.fsync
+    real_sync_folder = till_module.sync_folder
+    real_create_key = till_module.create_key
+
+    def track_fsync(fd: int) -> None:
+        events.append("fsync")
+        real_fsync(fd)
+
+    def track_sync_folder(folder: Path) -> None:
+        events.append("sync_folder")
+        real_sync_folder(folder)
+
+    def track_create_key(path: Path) -> bytes:
+        db_file = tmp_path / "till.db"
+        assert db_file.exists() and db_file.stat().st_size == 0
+        if os.name != "nt":
+            assert stat.S_IMODE(db_file.stat().st_mode) == 0o600
+        events.append("create_key")
+        return real_create_key(path)
+
+    monkeypatch.setattr(os, "fsync", track_fsync)
+    monkeypatch.setattr(till_module, "sync_folder", track_sync_folder)
+    monkeypatch.setattr(till_module, "create_key", track_create_key)
+
+    till, recovery = open_in(tmp_path)
+    till.store.db.close()
+
+    assert len(recovery) == 1
+    key_index = events.index("create_key")
+    assert "fsync" in events[:key_index]
+    assert "sync_folder" in events[:key_index]
+
+
+def test_open_trial_recovers_from_empty_database_without_key(tmp_path: Path) -> None:
+    (tmp_path / "till.db").touch()
+    assert not (tmp_path / "till.key").exists()
+
+    till, recovery = open_in(tmp_path)
+    assert (tmp_path / "till.key").exists()
+    assert len(recovery) == 1
+    assert len(till.products) == len(demo.PRODUCTS)
+    till.store.db.close()
+
+    again, again_recovery = open_in(tmp_path)
+    assert again_recovery == []
+    assert len(again.products) == len(demo.PRODUCTS)
+    again.store.db.close()
 
 
 def test_stock_received_is_not_reported_unsaved_when_only_the_reread_fails(tmp_path: Path) -> None:
@@ -578,3 +637,142 @@ def test_reversed_payments_still_belong_to_a_sale_that_was_parked(tmp_path: Path
     assert till.store.db.execute(
         "SELECT count(*) FROM payment_reversal r JOIN sale s ON s.checkout = r.checkout"
     ).fetchone() == (1,)
+
+
+class _TtyStringIO(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
+def test_show_recovery_refuses_non_tty_stderr(monkeypatch: pytest.MonkeyPatch) -> None:
+    stream = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", stream)
+    secret = "AAAA-BBBB-CCCC-DDDD"
+    with pytest.raises(RuntimeError, match="interactive terminal") as exc_info:
+        show_recovery(secret)
+    assert secret not in str(exc_info.value)
+    assert stream.getvalue() == ""
+
+
+def test_show_recovery_refuses_missing_stderr(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "stderr", None)
+    secret = "AAAA-BBBB-CCCC-DDDD"
+    with pytest.raises(RuntimeError, match="interactive terminal") as exc_info:
+        show_recovery(secret)
+    assert secret not in str(exc_info.value)
+
+
+def test_show_recovery_prints_key_to_interactive_tty(monkeypatch: pytest.MonkeyPatch) -> None:
+    stream = _TtyStringIO()
+    monkeypatch.setattr(sys, "stderr", stream)
+    secret = "AAAA-BBBB-CCCC-DDDD"
+    show_recovery(secret)
+    assert secret in stream.getvalue()
+
+
+def test_trial_first_start_requires_tty_then_allows_supervised_restarts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    redirected = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", redirected)
+    with pytest.raises(RuntimeError, match="interactive terminal"):
+        till_for(["--trial", str(tmp_path)])
+    assert redirected.getvalue() == ""
+
+    tty = _TtyStringIO()
+    monkeypatch.setattr(sys, "stderr", tty)
+    till = till_for(["--trial", str(tmp_path)])
+    assert till is not None
+    assert "Write this recovery key down" in tty.getvalue()
+    till.store.db.close()
+
+    supervised = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", supervised)
+    reopened = till_for(["--trial", str(tmp_path)])
+    assert reopened is not None
+    assert supervised.getvalue() == ""
+    reopened.store.db.close()
+
+    monkeypatch.setattr(sys, "stderr", None)
+    reopened_without_stderr = till_for(["--trial", str(tmp_path)])
+    assert reopened_without_stderr is not None
+    reopened_without_stderr.store.db.close()
+
+
+@pytest.mark.parametrize("stream", [None, io.StringIO()])
+def test_a_first_start_from_an_icon_says_why_in_a_window_and_keeps_the_same_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stream: io.StringIO | None
+) -> None:
+    said: list[str] = []
+    monkeypatch.setattr(start, "show_problem", said.append)
+    monkeypatch.setattr(sys, "stderr", stream)
+    with pytest.raises(NeedsTerminal):
+        start.main(["--trial", str(tmp_path)])
+    assert len(said) == 1 and "from a terminal" in said[0]
+    key = recovery_text(read_key(tmp_path / "till.key"))
+    assert key not in said[0]
+
+    till, shown = open_in(tmp_path)  # the next start shows that key, and only then fills the database
+    till.store.db.close()
+    assert shown == [key]
+
+
+def test_a_missing_key_is_reported_in_a_window_when_there_is_no_terminal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    till, _ = open_in(tmp_path)
+    till.store.db.close()
+    (tmp_path / "till.key").unlink()
+    said: list[str] = []
+    monkeypatch.setattr(start, "show_problem", said.append)
+    monkeypatch.setattr(sys, "stderr", None)
+    with pytest.raises(FileNotFoundError):
+        start.main(["--trial", str(tmp_path)])
+    assert "Restore till.key" in said[0]
+
+
+def test_the_null_device_is_not_a_terminal() -> None:
+    with open(os.devnull, "w") as nowhere:
+        assert not start.in_terminal(nowhere)
+
+
+def test_open_trial_restricts_existing_folder_key_and_database(tmp_path: Path) -> None:
+    folder = tmp_path / "trial"
+    folder.mkdir(mode=0o755)
+    if os.name != "nt":
+        os.chmod(folder, 0o755)
+    till, _ = open_in(folder)
+    try:
+        if os.name != "nt":
+            assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+            assert stat.S_IMODE((folder / "till.key").stat().st_mode) == 0o600
+            assert stat.S_IMODE((folder / "till.db").stat().st_mode) == 0o600
+    finally:
+        till.store.db.close()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits are not enforced on Windows")
+def test_a_folder_already_in_use_keeps_its_permissions(tmp_path: Path) -> None:
+    folder = tmp_path / "shared"
+    folder.mkdir()
+    (folder / "somebody.txt").write_text("x")
+    os.chmod(folder, 0o775)
+    for _ in range(2):
+        till, _ = open_in(folder)
+        till.store.db.close()
+        assert stat.S_IMODE(folder.stat().st_mode) == 0o775
+        assert stat.S_IMODE((folder / "till.key").stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize("with_key", [True, False])
+def test_an_emptied_database_does_not_cost_the_sales_beside_it(tmp_path: Path, with_key: bool) -> None:
+    till, _ = open_in(tmp_path)
+    till.store.db.close()
+    (tmp_path / "till.db").write_bytes(b"")
+    (tmp_path / "till.db-wal").write_bytes(b"sales")
+    if not with_key:
+        (tmp_path / "till.key").unlink()
+    with pytest.raises(FileNotFoundError, match="from a backup"):
+        open_in(tmp_path)
+    assert (tmp_path / "till.db-wal").read_bytes() == b"sales"
+    assert (tmp_path / "till.key").exists() == with_key

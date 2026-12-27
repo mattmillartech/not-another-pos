@@ -10,7 +10,7 @@ Use invented fixtures only. Keep shop data, photographs, exports, credentials, d
 
 Under src/napos/ put pure integer pricing, tender, refunds and reporting in domain/. Put use cases and storage and device interfaces in services/. Implement them in data/ (SQLCipher, keys and migrations) and devices/ (scale, keyboard scanner, ESC/POS printer and drawer, each with a simulator). Wire them in __main__.py. Python controllers and list models in ui/ call services. QML in ui/qml/ renders state. Run database and device work off the UI thread. Route scanner input only to the active lookup field.
 
-Start with Python 3.12, one exact PySide6 release, sqlcipher3 and argon2-cffi. Commit uv.lock. From the repo root run:
+Start with Python 3.15, one exact PySide6 release, sqlcipher3 and argon2-cffi. Commit uv.lock. From the repo root run:
 
     uv sync --locked
     uv run --locked ruff check .
@@ -19,7 +19,9 @@ Start with Python 3.12, one exact PySide6 release, sqlcipher3 and argon2-cffi. C
     QT_QPA_PLATFORM=offscreen uv run --locked pytest
     uv run --locked napos --demo
 
-Optionally run `pre-commit install` to check formatting and basic file hygiene locally before committing. The demo keeps everything in memory. `napos --trial DIR` saves sales, products and tax in an encrypted database in DIR, with made-up products; device simulators are not built yet. The demo's admin passcode is 1234. A new trial asks you to choose one. Admin screens lock after two minutes without a touch, and five wrong passcodes in a row make the next try wait. On every PR run the first five steps on Ubuntu 24.04 in GitHub Actions and build the package from packaging/. Test pure rules with pytest, services with fakes, migrations and recovery with real temporary encrypted files, controllers and loaded QML with pytest-qt. Verify the packaged driver reports a cipher version, opens the fixture with the right key and rejects schema reads with a wrong key or plain SQLite. Test the packaged text keyboard and real touch separately.
+In Windows PowerShell, run the tests with `$env:QT_QPA_PLATFORM="offscreen"; uv run --locked pytest`.
+
+Optionally run `pre-commit install` to check formatting and basic file hygiene locally before committing. The demo keeps everything in memory. `napos --trial DIR` creates both `till.db` and `till.key` in `DIR` and saves sales, products and tax in that encrypted database, with made-up products; device simulators are not built yet. Never copy `till.key` into database backups. The till limits both files to its own account, and `DIR` too when it was new or empty; a folder already in use keeps its permissions. On Windows 10 and Windows 11 the system and administrators keep access, and `DIR` still belongs inside the user's private profile folder. A disk that cannot hold permissions, such as a FAT USB stick, is refused for a new `till.key` but works for backups, which are encrypted. The first trial run prints a one-time 64-hex recovery key to `stderr`. Without a terminal, as when started from an icon or with `stderr` sent to a file, it stops before finishing setup, says so in a window and shows the same key at the next start from a terminal. Launch it from a terminal, write the key down, and store it away from the till. The demo's admin passcode is 1234. A new trial asks you to choose one. Admin screens lock after two minutes without a touch, and five wrong passcodes in a row make the next try wait. On every PR, GitHub Actions runs the first five steps on Ubuntu 24.04 and Windows Server 2025, and runs `uv sync --locked` and `pytest` on Arch Linux and Fedora (package builds from `packaging/` are planned). Test pure rules with pytest, services with fakes, migrations and recovery with real temporary encrypted files, and controllers and loaded QML with pytest. Verify the packaged driver reports a cipher version, opens the fixture with the right key and rejects schema reads with a wrong key or plain SQLite. Test the packaged text keyboard and real touch separately.
 
 ## Ledger and recovery
 
@@ -37,6 +39,14 @@ Optionally run `pre-commit install` to check formatting and basic file hygiene l
 - Money goes back by the payment it came from: an invoice is reduced first, then each card, then cash. The clerk may give a card amount as cash. Cash is rounded on the running total for the sale, so returns made one at a time never pay out more than one return would. Cash given back is never more than the money taken for the sale and not yet returned to a card, rounded down to a coin. A refund is saved only if it still matches what the clerk confirmed.
 - A backup is exported on its own connection, checked, then renamed into place.
 - Store only salted Argon2id passcode hashes and limit retries. Seal the random database key to a working TPM 2.0. Otherwise use an account-only key file and explain that a stolen whole till can open the database. Never leave a spare plaintext key beside a sealed key. Print a recovery copy at setup and store separately. Log error codes without raw device input, secrets or sale contents.
+
+### Recovering a missing `till.key`
+
+If `till.key` is missing beside `till.db`, startup stops with `FileNotFoundError` (`till.db has no key file beside it. Restore till.key from the recovery key.`). To recreate `DIR/till.key` from the written 64-hex recovery key without putting the key in command arguments or shell history, pass it on standard input from the repository root:
+
+    uv run python -c "import os, pathlib, sys; from napos.data.keys import key_from_recovery; key = key_from_recovery(input('Recovery key: ')); p = pathlib.Path(sys.argv[1]) / 'till.key'; fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600); f = os.fdopen(fd, 'wb'); f.write(key); f.close(); os.name != 'nt' and os.chmod(p, 0o600)" DIR
+
+Enter the spaced 64-hex recovery key at the prompt and press Enter. This calls `napos.data.keys.key_from_recovery`, writes the 32 raw bytes to `DIR/till.key` in binary mode, and sets `0o600` owner-only permissions on Linux (Ubuntu 24.04 LTS, Arch Linux and Fedora). Always pass the recovery key via standard input rather than command arguments; if you ever typed it directly into a shell command, clear your shell history afterward so the secret does not stay in shell logs. Once `DIR/till.key` is restored, run `uv run napos --trial DIR` to reopen `till.db`.
 
 ## Delivery gates
 

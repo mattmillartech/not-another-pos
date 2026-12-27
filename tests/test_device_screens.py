@@ -181,9 +181,13 @@ def test_sell_screen_scanner_unplugged_hint_and_focus_isolation(app: QGuiApplica
         _unmount(view)
 
 
-def test_trial_wiring_accepts_cash_drawer_simulator(tmp_path: Path) -> None:
+def test_trial_wiring_accepts_cash_drawer_simulator(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("napos.__main__.in_terminal", lambda _stream: True)
     drawer = CashDrawerSimulator(connected=True)
     till = till_for(["--trial", str(tmp_path)], drawer=drawer)
     assert till is not None
-    assert till.drawer is drawer
-    assert till.opens_drawer
+    try:
+        assert till.drawer is drawer
+        assert till.opens_drawer
+    finally:
+        till.store.db.close()

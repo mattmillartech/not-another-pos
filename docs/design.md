@@ -1,6 +1,6 @@
 # Not Another POS: design
 
-Status: proposed. No code has been written against it yet.
+Status: early implementation, not ready for real selling yet. The screens can be tried in demo mode with made-up products, and a trial mode saves sales in an encrypted database (see [README.md](../README.md) and [docs/RUNBOOK.md](RUNBOOK.md)).
 
 ## Goals
 
@@ -102,4 +102,3 @@ Selling by weight may require an approved and inspected scale where you trade.
 ## Not decided
 
 - How it is packaged and updated.
-- Which Linux distribution goes on the till first. Ubuntu, Arch and Fedora are all supported.
