@@ -124,7 +124,12 @@ class Invoicing:
     @Slot()
     def invoiceConfirm(self) -> None:
         """Record what is on screen. The till checks the passcode again for each one."""
-        if not self._saving and self._elevated and self._screen == "invoices" and (question := self._invoices.question()):
+        if (
+            not self._saving
+            and self._elevated
+            and self._screen == "invoices"
+            and (question := self._invoices.question())
+        ):
             self._ask_admin("", question, record=self._record_invoice)
 
     def _record_invoice(self, code: str) -> tuple[Attempt, str]:

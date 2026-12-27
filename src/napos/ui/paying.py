@@ -84,7 +84,13 @@ class Paying:
 
     @Slot(str)
     def stageCard(self, method: str) -> None:
-        if self._saving or self._settle_first() or method not in CARDS or self._unsaved is not None or self.sale.due <= 0:
+        if (
+            self._saving
+            or self._settle_first()
+            or method not in CARDS
+            or self._unsaved is not None
+            or self.sale.due <= 0
+        ):
             return
         if self._pay != "others":
             self._pay, self._entry = "others", ""
