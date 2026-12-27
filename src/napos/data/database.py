@@ -549,7 +549,9 @@ MIGRATIONS = (
     """
     UPDATE pending_payment SET customer = 'No name' WHERE method = 'Invoice' AND customer = '';
     """,
-    # 19: speed up standing invoice payment lookups by invoice_id and reverses.
+    # 19: optional small catalogue pictures, included automatically in database backups
+    "ALTER TABLE product ADD COLUMN picture BLOB NOT NULL DEFAULT X'';",
+    # 20: speed up standing invoice payment lookups by invoice_id and reverses.
     """
     CREATE INDEX invoice_payment_by_invoice_reverses ON invoice_payment(invoice_id, reverses);
     """,
