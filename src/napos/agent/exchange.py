@@ -7,6 +7,7 @@ import json
 import os
 import stat
 import sys
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -26,6 +27,15 @@ FILE_MODE = 0o640  # read access for a provisioned shared group
 LOCK_MODE = 0o660  # the shared group must be able to lock
 PRIVATE_DIR = 0o700  # default when no cross-account access was provisioned
 WINDOWS_REPARSE = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT
+# The longest the till waits for another process when it closes. The Windows C runtime
+# gives its own waiting lock the same bound (_locking with _LK_LOCK: ten attempts, one
+# second apart), far longer than one connector call needs to read or write its files.
+LOCK_WAIT = 10.0
+LOCK_RETRY = 0.05  # seconds between attempts
+
+
+class ExchangeBusy(ValueError):
+    """Another process holds the lock."""
 
 
 def _directory(path: Path) -> None:
@@ -85,17 +95,10 @@ if sys.platform == "win32":
             close(handle)
             raise
 
-    def _lock(fd: int, wait: bool) -> None:
-        if not wait:
-            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-            return
-        while True:
-            try:
-                msvcrt.locking(fd, msvcrt.LK_LOCK, 1)  # CRT retries once a second while the lock is held.
-                return
-            except OSError as error:
-                if error.errno != errno.EDEADLK:
-                    raise
+    _BUSY = (errno.EACCES, errno.EDEADLK)  # another process holds the lock
+
+    def _try_lock(fd: int) -> None:
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
 
 else:
     import fcntl
@@ -103,8 +106,23 @@ else:
     def _open_regular(path: Path, writable: bool) -> int:
         return os.open(path, (os.O_RDWR if writable else os.O_RDONLY) | os.O_NOFOLLOW | os.O_NONBLOCK)
 
-    def _lock(fd: int, wait: bool) -> None:
-        fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+    _BUSY = (errno.EAGAIN, errno.EWOULDBLOCK)  # another process holds the lock
+
+    def _try_lock(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _lock(fd: int, wait: float) -> None:
+    """Take the lock, trying for at most `wait` seconds."""
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            _try_lock(fd)
+            return
+        except OSError as error:
+            if error.errno not in _BUSY or time.monotonic() >= deadline:
+                raise
+        time.sleep(LOCK_RETRY)
 
 
 def _check_file(fd: int) -> os.stat_result:
@@ -125,8 +143,12 @@ def _invalid_constant(value: str) -> object:
     raise ValueError(f"Invalid JSON constant: {value}")
 
 
-def _stamp(info: os.stat_result) -> Stamp:
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or getattr(info, "st_file_attributes", 0) & WINDOWS_REPARSE:
+def _stamp(info: os.stat_result, *, listed: bool = False) -> Stamp:
+    # For a file it may not open, Windows answers lstat from the directory listing, which has
+    # no link count. That is not a planted link: opening the file then says what is wrong.
+    links = (0, 1) if listed else (1,)
+    attributes = getattr(info, "st_file_attributes", 0)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink not in links or attributes & WINDOWS_REPARSE:
         raise ValueError("Exchange files must be regular files with one link.")
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
@@ -138,8 +160,14 @@ def read_json(path: Path, limit: int) -> object:
 
 def _read_json(path: Path, limit: int) -> tuple[object, Stamp]:
     fd = _open_regular(path, False)
-    with os.fdopen(fd, "rb") as stream:
-        stamp = _stamp(os.fstat(stream.fileno()))
+    try:
+        # Before fdopen: it refuses a directory and leaves the descriptor open.
+        stamp = _stamp(os.fstat(fd))
+        stream = os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+    with stream:
         if stamp[2] > limit:
             raise ValueError("Exchange record is too large.")
         data = stream.read(limit + 1)
@@ -192,7 +220,14 @@ def _remove(path: Path) -> None:
 
 class Exchange:
     def __init__(self, folder: Path) -> None:
-        self.folder = Path(os.path.abspath(folder))
+        # A system may put a link above the folder (a moved home or data directory), so those
+        # are followed once, here. The folder itself and everything in it must not be a link.
+        path = Path(os.path.abspath(folder))
+        try:
+            parent = path.parent.resolve()
+        except (OSError, RuntimeError):  # before Python 3.13 a loop of links raises here
+            parent = path.parent  # left as it is, for _parents() to refuse
+        self.folder = parent / path.name
         self.inbox = self.folder / "inbox"
 
     def _parents(self) -> None:
@@ -226,20 +261,20 @@ class Exchange:
             info = (self.folder / LOCK).lstat()
         except FileNotFoundError:
             return False
-        _stamp(info)
+        _stamp(info, listed=True)
         return True
 
     def active(self) -> bool:
         self._parents()
         try:
             _directory(self.folder)
-            _stamp((self.folder / ACCESS).lstat())
+            _stamp((self.folder / ACCESS).lstat(), listed=True)
         except FileNotFoundError:
             return False
         return True
 
     @contextmanager
-    def locked(self, *, inbox: bool = True, wait: bool = False) -> Iterator[None]:
+    def locked(self, *, inbox: bool = True, wait: float = 0) -> Iterator[None]:
         self._parents()
         _directory(self.folder)
         if inbox:
@@ -250,7 +285,9 @@ class Exchange:
             try:
                 _lock(fd, wait)
             except OSError as error:
-                raise ValueError("The exchange is busy. Try again.") from error
+                if error.errno not in _BUSY:
+                    raise
+                raise ExchangeBusy("The exchange is busy. Try again.") from error
             yield
         finally:
             os.close(fd)
@@ -281,14 +318,23 @@ class Exchange:
         for slot in range(MAX_PENDING):
             yield self.inbox / f"proposal-{slot}.json"
 
-    def pending(self, epoch: str, *, cache: CachedProposals | None = None) -> dict[Path, Proposal]:
-        """Read the fixed slots. The optional display cache is never used for decisions."""
+    def pending(
+        self, epoch: str, *, cache: CachedProposals | None = None, problems: list[str] | None = None
+    ) -> dict[Path, Proposal]:
+        """Read the fixed slots. The optional display cache is never used for decisions.
+
+        With a cache, invalid entries are removed. A file the system will not let us read
+        stays where it is, and why is added to `problems`.
+        """
         proposals: dict[Path, Proposal] = {}
         seen: set[str] = set()
         for path in self.slots():
+            invalid = False
             try:
+                # Anything planted that is not a plain file fails here, without being opened.
+                current = _stamp(path.lstat(), listed=True)
                 cached = cache.get(path) if cache is not None else None
-                if cached and _stamp(path.lstat()) == cached[0]:
+                if cached and current == cached[0]:
                     item = cached[1]
                 else:
                     raw, stamp = _read_json(path, MAX_PROPOSAL)
@@ -298,19 +344,26 @@ class Exchange:
                 if item.epoch != epoch or item.id in seen:
                     raise ValueError("Expired or duplicate proposal.")
             except FileNotFoundError:
-                if cache is not None:
-                    cache.pop(path, None)
-                continue
-            except (OSError, ValueError):
-                if cache is not None:
-                    cache.pop(path, None)
-                    try:
-                        path.unlink(missing_ok=True)
-                    except (IsADirectoryError, PermissionError):
-                        continue
+                pass
+            except ValueError:
+                invalid = True
+            except OSError as error:
+                if error.errno == errno.ELOOP:  # replaced by a link after the check
+                    invalid = True
+                elif problems is not None:
+                    problems.append(f"A proposal could not be read: {error.strerror}.")
             else:
                 seen.add(item.id)
                 proposals[path] = item
+                continue
+            if cache is not None:
+                cache.pop(path, None)
+                if invalid:
+                    try:
+                        _remove(path)
+                    except OSError as error:
+                        if problems is not None:
+                            problems.append(f"A proposal could not be removed: {error.strerror}.")
         return proposals
 
     def submit(self, proposal: Proposal) -> None:

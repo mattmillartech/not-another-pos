@@ -78,14 +78,16 @@ remote agent only a restricted SSH forced command. For defense in depth, run it 
 separate account with access to the exchange only. Keep its executable, environment,
 parent directories and SSH configuration under administrative control.
 
-Use a dedicated exchange directory outside the data directory and keep its root owned
-by the till user. For example, on Linux use a dedicated group containing the till and
-connector users, a setgid root directory with mode `2750` and a precreated setgid
-`inbox` subdirectory with mode `2770`. The group can read the export, read and write the
-lock file and write the inbox. Keep the exchange root and its ancestors unwritable by
-the connector. On Windows grant equivalent ACLs. Use one dedicated exchange per till.
-An unclean exit may leave exchange files on disk until the till next starts. Access
-revocation cannot remove copies already made by a client.
+Use a dedicated exchange directory outside the data directory and keep its root owned by
+the till user. Links above the exchange directory are followed once, when the till and the
+connector start. The directory itself and everything in it must not be links. For example,
+on Linux use a dedicated group containing the till and connector users, a setgid root
+directory with mode `2750` and a precreated setgid `inbox` subdirectory with mode `2770`.
+The group can read the export, read and write the lock file and write the inbox. Keep the
+exchange root and its ancestors unwritable by the connector. On Windows grant equivalent
+ACLs. Use one dedicated exchange per till. An unclean exit may leave exchange files on
+disk until the till next starts. Access revocation cannot remove copies already made by a
+client.
 
 On the SSH host, give the connector key an entry in the target account's
 `authorized_keys` with `restrict` and a fixed command. Replace the executable, exchange
