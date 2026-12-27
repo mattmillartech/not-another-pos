@@ -1,10 +1,10 @@
-# Agent Instructions
+# AGENTS.md
 
-## Local CI Checks
+## Local CI checks
 
-Run these commands from the repository root using the locked `uv` environment so dependencies (including bundled `PySide6` `.pyi` stubs and `sqlcipher3`) match CI:
+Run these commands from the repository root using the locked `uv` environment before opening or updating a pull request (they match `.github/workflows/ci.yml`, including bundled `PySide6` `.pyi` stubs and `sqlcipher3`):
 
-```sh
+```bash
 uv sync --locked
 uv run --locked ruff check .
 uv run --locked ruff format --check .
@@ -14,21 +14,21 @@ QT_QPA_PLATFORM=offscreen uv run --locked pytest
 
 To auto-format Python files with Ruff:
 
-```sh
+```bash
 uv run --locked ruff format .
 ```
 
-## Pre-commit Hooks
+## Pre-commit hooks
 
 Install the configured pre-commit hooks locally (optional, recommended):
 
-```sh
+```bash
 pre-commit install
 ```
 
 Or run them without installing globally:
 
-```sh
+```bash
 uvx pre-commit run --all-files
 ```
 
