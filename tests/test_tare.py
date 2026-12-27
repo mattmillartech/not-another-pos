@@ -158,7 +158,7 @@ def test_migration_from_v4_preserves_catalog_and_sales(tmp_path: Path) -> None:
 
     store = Store(migrated)
     products = {p.key: p for p in store.products()}
-    assert products["cheese"].tare == 0
+    assert products["cheese"].tare == 0 and products["cheese"].picture == b""
     assert products["cheese"].price == 1899
 
     past = store.past_sale(1)
