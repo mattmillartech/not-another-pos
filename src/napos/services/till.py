@@ -478,9 +478,13 @@ def open_trial(
         key = create_key(key_file)
         database.touch(mode=0o600)
     store = Store(connect(database, key))
-    if not store.initialised():
-        show_recovery(recovery_text(key))
-        store.initialise(products, tax)
-    if not store.people():  # also a database from before there were passcodes
-        store.put_people(people)
-    return Till(store, methods)
+    try:
+        if not store.initialised():
+            show_recovery(recovery_text(key))
+            store.initialise(products, tax)
+        if not store.people():  # also a database from before there were passcodes
+            store.put_people(people)
+        return Till(store, methods)
+    except BaseException:
+        store.db.close()
+        raise

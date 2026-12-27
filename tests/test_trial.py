@@ -1,6 +1,7 @@
 """The screens on a real encrypted database: what is sold stays sold."""
 
 import io
+import os
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -8,10 +9,11 @@ from pathlib import Path
 import pytest
 from sqlcipher3 import dbapi2 as sqlcipher
 
+from napos import __main__ as start
 from napos import demo
-from napos.__main__ import show_recovery, till_for
+from napos.__main__ import NeedsTerminal, show_recovery, till_for
 from napos.data import database
-from napos.data.keys import create_key
+from napos.data.keys import create_key, read_key, recovery_text
 from napos.domain.sale import Sale
 from napos.services.till import Till, open_trial
 from napos.ui.controller import Controller
@@ -641,3 +643,40 @@ def test_trial_first_start_requires_tty_then_allows_supervised_restarts(
     reopened_without_stderr = till_for(["--trial", str(tmp_path)])
     assert reopened_without_stderr is not None
     reopened_without_stderr.store.db.close()
+
+
+@pytest.mark.parametrize("stream", [None, io.StringIO()])
+def test_a_first_start_from_an_icon_says_why_in_a_window_and_keeps_the_same_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stream: io.StringIO | None
+) -> None:
+    said: list[str] = []
+    monkeypatch.setattr(start, "show_problem", said.append)
+    monkeypatch.setattr(sys, "stderr", stream)
+    with pytest.raises(NeedsTerminal):
+        start.main(["--trial", str(tmp_path)])
+    assert len(said) == 1 and "from a terminal" in said[0]
+    key = recovery_text(read_key(tmp_path / "till.key"))
+    assert key not in said[0]
+
+    till, shown = open_in(tmp_path)  # the next start shows that key, and only then fills the database
+    till.store.db.close()
+    assert shown == [key]
+
+
+def test_a_missing_key_is_reported_in_a_window_when_there_is_no_terminal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    till, _ = open_in(tmp_path)
+    till.store.db.close()
+    (tmp_path / "till.key").unlink()
+    said: list[str] = []
+    monkeypatch.setattr(start, "show_problem", said.append)
+    monkeypatch.setattr(sys, "stderr", None)
+    with pytest.raises(FileNotFoundError):
+        start.main(["--trial", str(tmp_path)])
+    assert "Restore till.key" in said[0]
+
+
+def test_the_null_device_is_not_a_terminal() -> None:
+    with open(os.devnull, "w") as nowhere:
+        assert not start.in_terminal(nowhere)

@@ -29,7 +29,7 @@ Both use made-up products. The demo's admin passcode is 1234; a new trial asks y
 
 `napos --trial DIR` creates both `till.db` and `till.key` in `DIR`. Never copy `till.key` into database backups. On Windows 10 and Windows 11, place `DIR` inside the user's private profile folder because POSIX `0o600` permissions do not apply on Windows.
 
-The first trial run prints a one-time 64-hex recovery key to `stderr`. Launch the first trial from a terminal, write the key down, and store it away from the till. If `till.key` is lost, see [docs/RUNBOOK.md](docs/RUNBOOK.md) for recovery steps.
+The first trial run prints a one-time 64-hex recovery key to `stderr`. Launch the first trial from a terminal (without one it stops, says so in a window, and shows the key at the next start from a terminal), write the key down, and store it away from the till. If `till.key` is lost, see [docs/RUNBOOK.md](docs/RUNBOOK.md) for recovery steps.
 
 ## Licence
 
