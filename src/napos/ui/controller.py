@@ -279,9 +279,8 @@ class Controller(QObject):
     @Slot(int, object, object)
     def _on_bg_done(self, job_id: int, result: Any, error: Any) -> None:
         callback = self._bg_callbacks.pop(job_id, None)
-        if callback is None or job_id != self._bg_seq:
-            return
-        callback(result, error)
+        if callback:
+            callback(result, error)
 
     # ----- passcodes -----
 
@@ -456,8 +455,6 @@ class Controller(QObject):
         if not self._elevated:
             return
         self._elevated = False
-        self._bg_seq += 1  # ignore any in-flight background UI job after lock
-        self._importer.busy = False
         self._pricing, self._editing_tare, self._entry, self._rate, self._new_code = False, False, "", None, None
         self._naming, self._new_name, self._correcting = None, "", False
         self._drawer_action = None
@@ -1227,6 +1224,8 @@ class Controller(QObject):
 
     @Slot(str)
     def go(self, screen: str) -> None:
+        if self._screen == "import" and self._importer.busy:
+            return  # a file is being read or written; it takes a moment
         if screen == "pay" and not self.sale.lines:
             return
         if self.till.saves and screen == "close":
@@ -1263,7 +1262,7 @@ class Controller(QObject):
             return
         if screen == "refund" and self._screen != "refund":
             self._desk = self._new_desk()
-        if screen == "import" and self._screen != "import":
+        if screen == "import" and self._screen != "import" and not self._importer.busy:
             self._importer.reset()
         self._admin_notice = ""
         self._screen = screen
@@ -2735,7 +2734,7 @@ class Controller(QObject):
                 self._importer.notice = f"Saved template: {dest.name}"
                 self._emit()
             else:
-                self._admin_notice = f"Saved template to {dest.name}"
+                self._admin_notice = f"Saved {dest.name} in {dest.parent.name or dest.parent}"
                 self._emit()
 
         self._run_off_thread(lambda: write_template_file(folder), done)
@@ -2766,7 +2765,7 @@ class Controller(QObject):
                 self._importer.notice = f"Exported {len(snapshot)} products to {dest.name}"
                 self._emit()
             else:
-                self._admin_notice = f"Exported catalog to {dest.name}"
+                self._admin_notice = f"Saved {dest.name} in {dest.parent.name or dest.parent}"
                 self._emit()
 
         self._run_off_thread(lambda: write_catalog_file(folder, snapshot), done)
@@ -2851,13 +2850,14 @@ class Controller(QObject):
         existing = dict(self.products)
         tax_keys = tuple(r.key for r in self.tax.rates)
         mode = self._importer.mode
+        source = self._importer.source
         self._importer.busy = True
         self._importer.busy_text = "Validating rows..."
         self._importer.error = ""
         self._emit()
 
         def work() -> Any:
-            return validate_import(parsed, mapping, existing, tax_keys, mode=mode)
+            return validate_import(parsed, mapping, existing, tax_keys, mode=mode, source=source)
 
         def done(result: Any, error: Exception | None) -> None:
             self._importer.busy = False
@@ -2906,7 +2906,7 @@ class Controller(QObject):
         dry = self._importer.dry_run
         if dry is None or not dry.can_commit:
             return
-        batch = dry.commit_products
+        batch, counts = dry.commit_products, dry.stock_counts
         add_only = self._importer.mode == "add_only"
         self._importer.busy = True
         self._importer.busy_text = f"Importing {len(batch)} products..."
@@ -2915,7 +2915,7 @@ class Controller(QObject):
 
         # On this thread: the database connection belongs to it, and nothing else can write meanwhile.
         try:
-            added, updated = self.till.import_products(batch, add_only=add_only)
+            added, updated = self.till.import_products(batch, counts, add_only=add_only)
         except SaveFailed as error:
             self._importer.error = f"Nothing was imported: {error}"
         else:

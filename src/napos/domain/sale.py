@@ -38,6 +38,11 @@ class Product:
             raise ValueError("only weighed products can have a default tare weight")
 
 
+def _as_sold(product: Product) -> Product:
+    """The product without what a sale line does not depend on."""
+    return replace(product, stock=None, hidden=False, barcode="", code="")
+
+
 LINE_DISCOUNT_KINDS = ("", "amount", "percent", "override")
 
 
@@ -298,7 +303,7 @@ class Sale:
                 if line.custom:
                     continue
                 # A change to the product, its tax, or a line discount applies to separate lines only.
-                same = replace(line.product, stock=None) == replace(product, stock=None)
+                same = _as_sold(line.product) == _as_sold(product)
                 if (
                     same
                     and (line.tax_points, line.tax_included) == (new.tax_points, new.tax_included)

@@ -687,3 +687,34 @@ def test_failed_import_rolls_back_all_products_and_stock_movements(store: Store)
         )
     assert store.products() == before_products
     assert store.db.execute("SELECT count(*) FROM stock_movement").fetchone()[0] == before_moves
+
+
+def test_an_import_corrects_stock_only_where_the_file_counts_it(store: Store) -> None:
+    store.save_sale("c1", "Alex", paid_sale())
+    left = store.stock("bread")
+    store.import_products([replace(BREAD, price=700)])  # its stock here is from before the sale
+    assert store.stock("bread") == left
+    store.import_products([replace(BREAD, stock=20000)], {"bread": 20000})
+    assert store.stock("bread") == 20000
+    last = store.db.execute("SELECT kind, quantity, note FROM stock_movement ORDER BY id DESC LIMIT 1").fetchone()
+    assert last == ("corrected", 20000 - left, "CSV import")
+
+
+def test_barcodes_are_unique_and_can_be_swapped_in_one_import(store: Store) -> None:
+    store.import_products([replace(BREAD, barcode="1", code="A"), replace(SOAP, barcode="2", code="B")])
+    store.import_products([replace(BREAD, barcode="2", code="B"), replace(SOAP, barcode="1", code="A")])
+    assert {p.key: p.barcode for p in store.products(["bread", "soap"])} == {"bread": "2", "soap": "1"}
+    with pytest.raises(sqlcipher.IntegrityError):
+        store.put_product(replace(SOAP, barcode="2"))
+
+
+def test_a_parked_basket_keeps_barcodes_and_still_joins_the_same_product(store: Store) -> None:
+    coded = replace(SOAP, barcode="501", code="S1")
+    store.put_product(coded)
+    sale = Sale()
+    sale.add(coded)
+    parked = store.park_cart("Alex", sale, "c1")
+    assert (parked.lines[0].product.barcode, parked.lines[0].product.code) == ("501", "S1")
+    back = parked.sale
+    back.add(replace(coded, barcode="502"))  # a new barcode is still the same thing at the same price
+    assert [line.quantity for line in back.lines] == [2000]

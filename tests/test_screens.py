@@ -2264,3 +2264,81 @@ def test_export_catalog_csv_from_admin_products(screen, tmp_path) -> None:
     dest = tmp_path / "napos-catalog-export.csv"
     assert dest.exists()
     assert "bread,Bread loaf,6.50" in dest.read_text(encoding="utf-8")
+
+
+def preview_file(controller: Controller, path: Path, text: str) -> dict:
+    path.write_text(text, encoding="utf-8")
+    controller.importSelectFile(str(path))
+    wait_idle(controller)
+    controller.importRunPreview()
+    wait_idle(controller)
+    return controller.view["importing"]
+
+
+def test_a_partial_import_and_later_edits_keep_everything_else(screen, tmp_path) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    before = replace(controller.products["cheese"], tare=50, tax="reduced", barcode="501", code="C1")
+    controller.till.put_product(before)
+    admin(controller, "import")
+    imp = preview_file(controller, tmp_path / "prices.csv", "key,name,price\ncheese,Cheese,20.00\nbread,Bread loaf,6.50\n")
+    assert (imp["updateCount"], imp["unchangedCount"], imp["stockCount"]) == (1, 1, 0)
+    controller.importCommit()
+    after = replace(before, price=2000)
+    assert controller.products["cheese"] == after
+    controller.go("admin")
+    controller.pick("cheese")
+    controller.renameProduct()
+    controller.nameKey("s")
+    controller.nameOk()
+    controller.toggleHidden()
+    assert controller.products["cheese"] == replace(after, name="Cheeses", hidden=True)
+    assert controller.till.store.products(["cheese"])[0] == controller.products["cheese"]
+
+
+def test_an_import_says_which_stock_it_corrects(screen, tmp_path) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "import")
+    imp = preview_file(controller, tmp_path / "count.csv", "key,name,price,stock\nbread,Bread loaf,6.50,3\n")
+    assert imp["stockCount"] == 1 and "stock 8 -> 3" in imp["previewRows"][0]["detail"]
+    controller.importCommit()
+    assert controller.view["importing"]["step"] == "done" and controller.products["bread"].stock == 3000
+
+
+def test_an_import_that_cannot_be_saved_says_so(screen, tmp_path) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "import")
+    preview_file(controller, tmp_path / "new.csv", "key,name,price\nbun,Bun,1.00\n")
+    controller.till.store.db.execute(
+        "CREATE TRIGGER fail BEFORE INSERT ON product BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+    )
+    controller.importCommit()
+    imp = controller.view["importing"]
+    assert imp["step"] == "preview" and "disk full" in imp["error"] and not imp["busy"]
+    assert "bun" not in controller.products
+
+
+def test_a_lock_while_a_file_is_read_does_not_lose_it(screen, tmp_path) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "import")
+    path = tmp_path / "new.csv"
+    path.write_text("key,name,price\nbun,Bun,1.00\n", encoding="utf-8")
+    controller.importSelectFile(str(path))
+    controller.go("admin")  # not while it is busy
+    assert controller.view["screen"] == "import"
+    controller.idle()
+    wait_idle(controller)
+    enter(controller)
+    assert controller.view["importing"]["step"] == "mapping"
+
+
+def test_names_are_never_read_as_markup() -> None:
+    """Qt guesses by default, and an <img> in a product's name made it fetch the picture."""
+    from napos.ui.window import QML
+
+    for path in QML.parent.glob("*.qml"):
+        source = path.read_text(encoding="utf-8")
+        assert len(re.findall(r"\bText \{", source)) == source.count("textFormat: Text.PlainText"), path.name

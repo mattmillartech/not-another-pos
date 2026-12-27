@@ -254,6 +254,10 @@ MIGRATIONS = (
     """
     ALTER TABLE product ADD COLUMN barcode TEXT NOT NULL DEFAULT '';
     ALTER TABLE product ADD COLUMN code TEXT NOT NULL DEFAULT '';
+    CREATE UNIQUE INDEX product_by_barcode ON product(barcode) WHERE barcode <> '';
+    CREATE UNIQUE INDEX product_by_code ON product(code) WHERE code <> '';
+    ALTER TABLE parked_line ADD COLUMN barcode TEXT NOT NULL DEFAULT '';
+    ALTER TABLE parked_line ADD COLUMN code TEXT NOT NULL DEFAULT '';
     """,
 )
 

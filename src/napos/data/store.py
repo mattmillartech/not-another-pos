@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time
 
@@ -128,24 +128,27 @@ class Store:
         with transaction(self.db):
             self._put_product(product)
 
-    def import_products(self, products: Iterable[Product], *, add_only: bool = False) -> tuple[int, int]:
-        """Atomically import validated products in a single transaction.
+    def import_products(
+        self, products: Iterable[Product], counts: Mapping[str, int] | None = None, *, add_only: bool = False
+    ) -> tuple[int, int]:
+        """Add or change these products, all or none, and say how many were added and changed.
 
-        Returns (added_count, updated_count). Never deletes products or modifies sales.
+        `counts` is what the file gave as the stock of products already counted.
+        Each one is recorded as a correction, and no other product's stock moves.
         """
-        added = 0
-        updated = 0
+        batch = list(products)
         with transaction(self.db):
-            for product in products:
-                exists = self.db.execute("SELECT 1 FROM product WHERE key = ?", (product.key,)).fetchone() is not None
-                if exists and add_only:
-                    raise ValueError(f"product key {product.key!r} already exists")
+            known = {key for (key,) in self.db.execute("SELECT key FROM product")}
+            updated = [product.key for product in batch if product.key in known]
+            if updated and add_only:
+                raise ValueError(f"product key {updated[0]!r} already exists")
+            for key in updated:  # cleared first, so two products can swap barcodes
+                self.db.execute("UPDATE product SET barcode = '', code = '' WHERE key = ?", (key,))
+            for product in batch:
                 self._put_product(product)
-                if exists:
-                    updated += 1
-                else:
-                    added += 1
-        return added, updated
+            for key, counted in (counts or {}).items():
+                self._correct(key, counted, "CSV import")
+        return len(batch) - len(updated), len(updated)
 
     def code_tries(self) -> tuple[int, float, float]:
         """Wrong discount codes so far, when the next may be tried, and when the last was."""
@@ -355,9 +358,12 @@ class Store:
     def correct_stock(self, key: str, counted: int) -> None:
         """Bring a counted product's stock to what was counted on the shelf."""
         with transaction(self.db):
-            difference = counted - self.stock(key)
-            if difference and self._counted(key):
-                self._movement(key, "corrected", difference, None, "counted")
+            self._correct(key, counted, "counted")
+
+    def _correct(self, key: str, counted: int, note: str) -> None:
+        difference = counted - self.stock(key)
+        if difference and self._counted(key):
+            self._movement(key, "corrected", difference, None, note)
 
     def _movement(self, key: str, kind: str, quantity: int, sale_id: int | None, note: str = "") -> None:
         self.db.execute(
@@ -735,12 +741,12 @@ class Store:
             self.db.execute(
                 "INSERT INTO parked_line (parked_id, position, product_key, name, price, category, weighed, unit,"
                 " voucher_ok, tax, custom, quantity, typed_weight, tax_points, tax_included,"
-                " discount_kind, discount_value, discount_label, tare_weight, tare_source)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " discount_kind, discount_value, discount_label, tare_weight, tare_source, barcode, code)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (parked_id, position, p.key, p.name, p.price, p.category, p.weighed, p.unit,
                  p.voucher_ok, p.tax, line.custom, line.quantity, line.typed_weight, line.tax_points,
                  line.tax_included, line.discount_kind, line.discount_value, line.discount_label,
-                 line.tare_weight, line.tare_source),
+                 line.tare_weight, line.tare_source, p.barcode, p.code),
             )  # fmt: skip
         return int(parked_id)
 
@@ -755,7 +761,10 @@ class Store:
         at, clerk, note, checkout, resumed, label, points, amount = row
         lines = tuple(
             Line(
-                Product(key, name, price, category, bool(weighed), unit, voucher_ok=bool(voucher_ok), tax=tax),
+                Product(
+                    key, name, price, category, bool(weighed), unit, voucher_ok=bool(voucher_ok), tax=tax,
+                    barcode=barcode, code=code,
+                ),
                 quantity,
                 bool(typed),
                 tax_points,
@@ -768,10 +777,10 @@ class Store:
                 tare_source=source,
             )
             for key, name, price, category, weighed, unit, voucher_ok, tax, custom, quantity, typed, tax_points,
-            tax_included, kind, value, by, tare, source in self.db.execute(
+            tax_included, kind, value, by, tare, source, barcode, code in self.db.execute(
                 "SELECT product_key, name, price, category, weighed, unit, voucher_ok, tax, custom, quantity,"
                 " typed_weight, tax_points, tax_included, discount_kind, discount_value, discount_label,"
-                " tare_weight, tare_source FROM parked_line WHERE parked_id = ? ORDER BY position",
+                " tare_weight, tare_source, barcode, code FROM parked_line WHERE parked_id = ? ORDER BY position",
                 (parked_id,),
             ).fetchall()
         )  # fmt: skip

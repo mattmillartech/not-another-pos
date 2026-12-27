@@ -317,7 +317,9 @@ Item {
             text: imp.error || imp.notice || (
                 (imp.errorCount || 0) > 0
                     ? ("Commit blocked: fix " + imp.errorCount + " error(s) in the CSV, or export the error report.")
-                    : (!imp.canCommit ? "Nothing to import: all rows match the current catalog." : "Dry run passed. Tap Commit import to save all changes atomically.")
+                    : (!imp.canCommit ? "Nothing to import: all rows match the current catalog." : "Ready to import."
+                        + (imp.stockCount ? " " + imp.stockCount + " stock count(s) will be corrected." : "")
+                        + (imp.skippedCount ? " " + imp.skippedCount + " picture-only row(s) left out." : ""))
             )
         }
 
@@ -371,7 +373,7 @@ Item {
                     width: 636
                     wrapMode: Text.WordWrap
                     color: "#374151"
-                    text: "All validated products and opening stock counts were committed in one encrypted transaction. Past sales and tax settings were not changed."
+                    text: "Past sales and tax settings were not changed. Each changed stock count was recorded as a correction."
                 }
             }
         }

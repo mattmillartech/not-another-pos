@@ -258,6 +258,10 @@ def test_a_version_4_database_with_sales_is_upgraded(tmp_path: Path, monkeypatch
     basket = Sale(tax=till.tax, methods=till.methods)
     basket.add_weighed(till.products["ham"], 300, 50, "manual")
     assert till.park("Alex", basket, "c2").lines[0].gross_weight == 300
+    till.import_products([replace(till.products["ham"], barcode="501", stock=4000)], {"ham": 4000})
+    again = till.store.products(["ham"])[0]
+    assert (again.barcode, again.stock) == ("501", 4000)
+    assert till.past_sale(1).names == ["Ham"]
 
 
 def test_a_count_that_cannot_be_saved_is_said_on_the_lock_screen(tmp_path: Path) -> None:
