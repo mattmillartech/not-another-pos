@@ -402,6 +402,7 @@ version = "0.0.1"
 source = { editable = "." }
 dependencies = [
     { name = "argon2-cffi" },
+    { name = "pyserial" },
     { name = "pyside6" },
     { name = "sqlcipher3" },
 ]
@@ -411,11 +412,13 @@ dev = [
     { name = "mypy" },
     { name = "pytest" },
     { name = "ruff" },
+    { name = "types-pyserial" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "argon2-cffi" },
+    { name = "pyserial", specifier = "==3.5" },
     { name = "pyside6", specifier = "==6.12.1" },
     { name = "sqlcipher3", specifier = "==0.7.0" },
 ]
@@ -425,6 +428,7 @@ dev = [
     { name = "mypy" },
     { name = "pytest" },
     { name = "ruff" },
+    { name = "types-pyserial", specifier = ">=3.5.0.20261227" },
 ]
 
 [[package]]
@@ -470,6 +474,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/79/ed/5d12f19e8ad5e6a2ba0e1e10cdb1de6ee77a266065dc893645412aeb82bc/pygments-2.21.1.tar.gz", hash = "sha256:53c6f74de0141a082ac434e208b3f467b4698804b75b40e5e1570f331b04243d", size = 5025033, upload-time = "2026-12-22T15:22:01.358Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/1e/69/7571ad1e4f4bc84a53d917d18e4cf0b75c2c71b2ee5baeb44637a91c47f6/pygments-2.21.1-py3-none-any.whl", hash = "sha256:25abec17e464ad42ce80606a0f2f9d9097c59868e168ec41f28620c1d74f15e6", size = 1256096, upload-time = "2026-12-22T15:21:59.604Z" },
+]
+
+[[package]]
+name = "pyserial"
+version = "3.5"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/1e/7d/ae3f0a63f41e4d2f6cb66a5b57197850f919f59e558159a4dd3a818f5082/pyserial-3.5.tar.gz", hash = "sha256:3c77e014170dfffbd816e6ffc205e9842efb10be9f58ec16d3e8675b4925cddb", size = 159125, upload-time = "2020-11-23T03:59:15.045Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/07/bc/587a445451b253b285629263eb51c2d8e9bcea4fc97826266d186f96f558/pyserial-3.5-py2.py3-none-any.whl", hash = "sha256:c4451db6ba391ca6ca299fb3ec7bae67a5c55dde170964c7a14ceefec02f2cf0", size = 90585, upload-time = "2020-11-23T03:59:13.41Z" },
 ]
 
 [[package]]
@@ -675,6 +688,15 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/d3/91/5357fb808dfc3dc7d2f03fd7a48d763f8b9c910d004afdc0b641d0a2c4a5/sqlcipher3-0.7.0-cp315-cp315t-win32.whl", hash = "sha256:c4d64b157ba80fb8f08ec8043903c03438bf38899d8513cd33490feb2608d1d3", size = 2042207, upload-time = "2026-12-20T03:47:02.775Z" },
     { url = "https://files.pythonhosted.org/packages/bd/8b/d13d87609ca73806932cc22843b64a0d5f99c69813f1578869a7cc220ea9/sqlcipher3-0.7.0-cp315-cp315t-win_amd64.whl", hash = "sha256:5e63c028a0947ae22a24ddc385c446be0cd0657af301534268bed2e4f3b48004", size = 2648683, upload-time = "2026-12-20T03:47:04.04Z" },
     { url = "https://files.pythonhosted.org/packages/fd/27/8c2074ddb9a56468dcd8d0b2c70d1cffb0ee8dca0271e5b952a7be52a9b8/sqlcipher3-0.7.0-cp315-cp315t-win_arm64.whl", hash = "sha256:b7fda1898fdb8cd2c8d441cd023a7b9bf7bceb4291d6a4b03ce7bf813ba8e325", size = 2808813, upload-time = "2026-12-20T03:47:05.867Z" },
+]
+
+[[package]]
+name = "types-pyserial"
+version = "3.5.0.20261227"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/97/5c/b66d844e030e6127318a6a6208e3895b8e21d16fd19fabbc25e0c57b4128/types_pyserial-3.5.0.20261227.tar.gz", hash = "sha256:4dfcfac072a36b61dc33a499cde2f7657591bf534c13b16d3f1d1db75bd4065f", size = 21733, upload-time = "2026-12-27T07:55:34.08Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f3/99/a21fc64cb65ecf5e8a688fbbb30e7d56ca7370f77d9c7f8471c3d1ce589e/types_pyserial-3.5.0.20261227-py3-none-any.whl", hash = "sha256:d656797a76541fb2f728334b247d720a86da6aee3dc8de577633c390c231c141", size = 25466, upload-time = "2026-12-27T07:55:33.164Z" },
 ]
 
 [[package]]

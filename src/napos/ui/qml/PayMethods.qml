@@ -1,0 +1,110 @@
+import QtQuick
+
+// What opens from Other payment methods: the ways of paying the owner set up, an invoice, and a card that is an exception.
+// Every button that takes something is where none was on the panel before it, so a double tap takes nothing.
+Item {
+    id: screen
+    property var p: app.view.pay
+    property var o: p.other || ({})
+    property var bill: p.invoice || ({})
+    width: 600
+    height: 512
+
+    // ----- a card the shop does not usually take -----
+    Item {
+        visible: screen.p.mode === "exception"
+        Rectangle {
+            width: 600; height: 268; radius: 8; color: "#fdf0ee"; border.color: "#a3261b"; border.width: 3
+            Label { x: 20; y: 16; font.pixelSize: 30; font.bold: true; color: "#a3261b"; text: "Exception: " + screen.p.stagedCard }
+            Label {
+                x: 20; y: 64; width: 560; wrapMode: Text.WordWrap; font.pixelSize: 20
+                text: screen.p.stagedCard + " is not a usual way of paying here. Ask for debit or cash first."
+            }
+            Label { x: 20; y: 132; font.pixelSize: 18; text: "To take on the terminal" }
+            Label { x: 20; y: 156; font.pixelSize: 56; font.bold: true; text: screen.p.splitAmount }
+            Label { x: 20; y: 232; font.pixelSize: 16; color: "#4a545e"; text: "It is kept apart from debit in the reports and at Close day." }
+        }
+        Btn { y: 292; width: 600; height: 80; size: 22; danger: true; text: "Take " + screen.p.stagedCard.toLowerCase() + " this once"; onTapped: app.takeException() }
+        Btn { x: 164; y: 440; width: 316; height: 72; size: 20; text: "No, another way"; onTapped: app.cancelCard() }
+    }
+
+    // ----- which of the methods the owner set up -----
+    Item {
+        visible: screen.p.mode === "pick"
+        Label { font.pixelSize: 24; font.bold: true; text: "Which payment method?" }
+        Grid {
+            y: 44; columns: 2; spacing: 8
+            Repeater {
+                model: screen.p.mode === "pick" ? screen.p.others : []
+                Btn { width: 296; height: 80; size: 20; text: modelData.name; onTapped: app.payOther(modelData.key) }
+            }
+        }
+        Btn { y: 440; width: 156; height: 72; text: "Back"; onTapped: app.payMode("others") }
+    }
+
+    // ----- vouchers of a fixed value -----
+    Item {
+        visible: screen.p.mode === "voucher"
+        Label { width: 600; font.pixelSize: 24; font.bold: true; text: (screen.o.name || "") + ", " + (screen.o.value || "") + " each" }
+        Row {
+            y: 44; spacing: 8
+            Btn { width: 88; height: 72; size: 28; text: "\u2212"; onTapped: app.voucherStep(-1) }
+            Label { width: 120; height: 72; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; font.pixelSize: 36; font.bold: true; text: screen.o.count || "" }
+            Btn { width: 88; height: 72; size: 28; text: "+"; enabled: !!screen.o.canMore; onTapped: app.voucherStep(1) }
+        }
+    }
+
+    // ----- any amount in another method -----
+    Item {
+        visible: screen.p.mode === "amount"
+        Label { width: 600; font.pixelSize: 24; font.bold: true; text: screen.o.name || "" }
+        Label { y: 44; text: "Amount taken" }
+        Label { y: 68; width: 256; font.pixelSize: 44; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 18; font.bold: true; text: screen.o.typed || "" }
+        Keypad { x: 272; y: 44 }
+    }
+    Column {
+        y: 140; spacing: 8
+        width: screen.p.mode === "amount" ? 264 : 600
+        visible: screen.p.mode === "voucher" || screen.p.mode === "amount"
+        Label { width: parent.width; wrapMode: Text.WordWrap; text: (screen.o.restricted ? "Goods this may pay for: " : "It may pay up to ") + (screen.o.eligible || "") }
+        Label { text: "Pays: " + (screen.o.applied || "") }
+        Label { visible: !screen.o.givesChange && screen.p.mode === "voucher"; text: "Given up, no change: " + (screen.o.unused || "") }
+        Label { visible: !!screen.o.givesChange; font.bold: true; text: "Change in cash: " + (screen.o.change || "") }
+        Label { width: parent.width; wrapMode: Text.WordWrap; font.bold: true; font.pixelSize: screen.p.mode === "amount" ? 24 : 32; text: (screen.o.remaining || "") + " remaining" }
+        Label { visible: !!screen.o.problem; width: parent.width; wrapMode: Text.WordWrap; font.bold: true; color: "#a3261b"; text: screen.o.problem || "" }
+    }
+    Row {
+        y: 440; spacing: 8
+        visible: screen.p.mode === "voucher" || screen.p.mode === "amount"
+        Btn { width: 156; height: 72; text: "Back"; onTapped: app.payMode("others") }
+        Btn { width: 316; height: 72; primary: true; size: 22; text: screen.o.action || ""; enabled: !!screen.o.ready; onTapped: app.acceptOther() }
+    }
+
+    // ----- an invoice -----
+    Item {
+        visible: screen.p.mode === "invoice"
+        Label { width: 600; font.pixelSize: 24; font.bold: true; text: "Invoice for " + (screen.bill.amount || "") }
+        Label { y: 32; width: 600; font.pixelSize: 16; color: "#4a545e"; text: "Owed until the admin marks it as paid." + (screen.bill.remaining ? " " + screen.bill.remaining + " is left to pay now." : "") }
+        Row {
+            y: 64; spacing: 8
+            Btn { width: 392; height: 64; size: 20; selected: !!screen.bill.customer; text: screen.bill.customer ? "For " + screen.bill.customer : "Type the customer's name"; onTapped: app.invoiceTypeCustomer() }
+            Btn { width: 200; height: 64; selected: !!screen.bill.note; text: screen.bill.note ? screen.bill.note : "Add a note"; onTapped: app.invoiceTypeNote() }
+        }
+        Label { y: 144; text: (screen.bill.saved || []).length ? "Or pick one who had an invoice before" : "Customers who had an invoice are listed here the next time." }
+        Grid {
+            y: 172; columns: 2; spacing: 8
+            Repeater {
+                model: screen.bill.saved || []
+                Btn { width: 296; height: 56; selected: modelData.on; text: modelData.name; onTapped: app.invoiceCustomer(modelData.name) }
+            }
+        }
+        Pager {
+            y: 370; visible: screen.bill.pages > 1
+            page: screen.bill.page || 0
+            pages: screen.bill.pages || 1
+            onTurned: function(delta) { app.invoiceCustomersTurn(delta) }
+        }
+        Btn { y: 440; width: 156; height: 72; text: "Back"; onTapped: app.payMode("others") }
+        Btn { x: 164; y: 440; width: 436; height: 72; primary: true; size: 22; enabled: !!screen.bill.customer; text: screen.bill.customer ? "Record invoice " + screen.bill.amount : "Name the customer first"; onTapped: app.acceptInvoice() }
+    }
+}

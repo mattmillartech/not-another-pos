@@ -1,0 +1,193 @@
+"""Save and load payees, their rates and what they were paid."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from ..domain.payouts import CASH, Order, Payee, PayeeKind, PayeeTotal, Payout, Rate
+from .database import transaction
+from .store import Store
+
+COLUMNS = (
+    "p.id, p.at, p.payee_id, p.payee, p.kind, p.rate, p.unit, p.quantity, p.amount, p.paid, p.source, p.note,"
+    " p.clerk, p.authorised_by, p.reverses, (SELECT r.id FROM payout r WHERE r.reverses = p.id)"
+)
+# Seconds rather than text, so that the offset a time was written with does not matter.
+IN_PERIOD = "CAST(strftime('%s', p.at) AS INTEGER) >= ? AND CAST(strftime('%s', p.at) AS INTEGER) < ?"
+
+
+@dataclass(frozen=True)
+class Receipt:
+    """One lot of stock received."""
+
+    id: int
+    at: str
+    product: str
+    quantity: int
+    note: str
+    unit: str = ""
+
+
+class PayoutStore:
+    def __init__(self, store: Store) -> None:
+        self.store = store
+        self.db = store.db
+
+    # ----- who is paid, and at what rate -----
+
+    def kinds(self) -> list[PayeeKind]:
+        rows = self.db.execute("SELECT id, name, brings_stock, active FROM payee_kind ORDER BY id").fetchall()
+        return [PayeeKind(number, name, bool(stock), bool(active)) for number, name, stock, active in rows]
+
+    def payees(self) -> list[Payee]:
+        rows = self.db.execute("SELECT id, kind_id, name, active FROM payee").fetchall()
+        found = [Payee(number, kind, name, bool(active)) for number, kind, name, active in rows]
+        return sorted(found, key=lambda payee: (payee.name.casefold(), payee.id))
+
+    def rates(self) -> list[Rate]:
+        rows = self.db.execute("SELECT id, unit, cents, kind_id, active FROM payout_rate ORDER BY id").fetchall()
+        return [Rate(number, unit, cents, kind, bool(active)) for number, unit, cents, kind, active in rows]
+
+    def put_kind(self, kind: PayeeKind) -> int:
+        """Add a kind of payee (id 0) or change one. Returns its id."""
+        return self._put(
+            "payee_kind", kind.id, name=kind.name, brings_stock=int(kind.brings_stock), active=int(kind.active)
+        )
+
+    def put_payee(self, payee: Payee) -> int:
+        return self._put("payee", payee.id, kind_id=payee.kind_id, name=payee.name, active=int(payee.active))
+
+    def put_rate(self, rate: Rate) -> int:
+        return self._put(
+            "payout_rate", rate.id, kind_id=rate.kind_id, unit=rate.unit, cents=rate.cents, active=int(rate.active)
+        )
+
+    def _put(self, table: str, number: int, **values: object) -> int:
+        with transaction(self.db):
+            if not number:
+                marks = ", ".join("?" for _ in values)
+                added = self.db.execute(
+                    f"INSERT INTO {table} ({', '.join(values)}) VALUES ({marks})", tuple(values.values())
+                )
+                return int(added.lastrowid)
+            sets = ", ".join(f"{name} = ?" for name in values)
+            changed = self.db.execute(f"UPDATE {table} SET {sets} WHERE id = ?", (*values.values(), number))
+            if not changed.rowcount:
+                raise ValueError("that is no longer there")
+        return number
+
+    # ----- payouts -----
+
+    def payout(self, number: int) -> Payout:
+        row = self.db.execute(f"SELECT {COLUMNS} FROM payout p WHERE p.id = ?", (number,)).fetchone()
+        if not row:
+            raise ValueError("there is no such payout")
+        return Payout(*row)
+
+    def _for_request(self, request: str) -> Payout | None:
+        row = self.db.execute(f"SELECT {COLUMNS} FROM payout p WHERE p.request = ?", (request,)).fetchone()
+        return Payout(*row) if row else None
+
+    def save(self, request: str, order: Order, paid: int, clerk: str, authorised_by: str) -> tuple[Payout, bool]:
+        """Record a payout with the stock it paid for, all or nothing, and say whether it is new.
+
+        Repeating a request writes nothing and returns the first record.
+        """
+        with transaction(self.db):
+            found = self._for_request(request)
+            if found:
+                same = (found.payee_id, found.amount, found.paid, found.source, found.note)
+                if found.reverses or same != (order.payee_id, order.amount, paid, order.source, order.note):
+                    raise ValueError("that request already recorded something else")
+                return found, False
+            who = self.db.execute(
+                "SELECT payee.name, payee_kind.name FROM payee JOIN payee_kind ON payee_kind.id = payee.kind_id"
+                " WHERE payee.id = ?",
+                (order.payee_id,),
+            ).fetchone()
+            if not who:
+                raise ValueError("that payee is no longer there")
+            number = self._insert(
+                request, order.payee_id, *who, order.rate, order.unit, order.quantity, order.amount, paid,
+                order.source, order.note, clerk, authorised_by, None,
+            )  # fmt: skip
+            receipts = list(order.receipts)
+            for key, quantity in order.received:
+                receipts.append(self.store.receive(key, quantity, who[0]))
+            for movement in receipts:
+                self.db.execute("INSERT INTO payout_receipt VALUES (?, ?)", (number, movement))
+            return self.payout(number), True
+
+    def reverse(self, request: str, number: int, clerk: str, reason: str, authorised_by: str) -> tuple[Payout, bool]:
+        """Add the entry that undoes a payout. Stock it brought stays as it is."""
+        with transaction(self.db):
+            found = self._for_request(request)
+            if found:
+                if found.reverses != number:
+                    raise ValueError("that request already recorded something else")
+                return found, False
+            wrong = self.payout(number)
+            if wrong.reverses:
+                raise ValueError("a reversal cannot be reversed; make the payout again instead")
+            if wrong.reversed_by:
+                raise ValueError("that payout is already reversed")
+            added = self._insert(
+                request, wrong.payee_id, wrong.payee, wrong.kind, wrong.rate, wrong.unit, wrong.quantity,
+                -wrong.amount, -wrong.paid, wrong.source, reason, clerk, authorised_by, number,
+            )  # fmt: skip
+            return self.payout(added), True
+
+    def _insert(self, request: str, *values: object) -> int:
+        added = self.db.execute(
+            "INSERT INTO payout (request, at, payee_id, payee, kind, rate, unit, quantity, amount, paid, source,"
+            " note, clerk, authorised_by, reverses) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (request, self.store.clock(), *values),
+        )
+        return int(added.lastrowid)
+
+    # ----- looking back -----
+
+    def between(self, bounds: tuple[int, int], limit: int, offset: int = 0) -> list[Payout]:
+        """Payouts and reversals made in a period, newest first."""
+        rows = self.db.execute(
+            f"SELECT {COLUMNS} FROM payout p WHERE {IN_PERIOD} ORDER BY p.id DESC LIMIT ? OFFSET ?",
+            (*bounds, limit, offset),
+        ).fetchall()
+        return [Payout(*row) for row in rows]
+
+    def count(self, bounds: tuple[int, int]) -> int:
+        return int(self.db.execute(f"SELECT count(*) FROM payout p WHERE {IN_PERIOD}", bounds).fetchone()[0])
+
+    def totals(self, bounds: tuple[int, int]) -> list[PayeeTotal]:
+        """What each payee was paid in a period, under the name of their latest payout in it."""
+        rows = self.db.execute(
+            "SELECT p.payee, p.kind, sum(CASE WHEN p.source = ? THEN p.paid ELSE 0 END),"
+            " sum(CASE WHEN p.source = ? THEN 0 ELSE p.paid END), max(p.id)"
+            f" FROM payout p WHERE {IN_PERIOD} GROUP BY p.payee_id",
+            (CASH, CASH, *bounds),
+        ).fetchall()
+        found = [PayeeTotal(payee, kind, cash, other) for payee, kind, cash, other, _ in rows]
+        return sorted(found, key=lambda total: (total.payee.casefold(), total.kind.casefold()))
+
+    # ----- the stock payouts pay for -----
+
+    def _receipts(self, where: str, values: tuple[object, ...]) -> list[Receipt]:
+        rows = self.db.execute(
+            "SELECT m.id, m.at, product.name, m.quantity, m.note, product.unit FROM stock_movement m"
+            f" JOIN product ON product.key = m.product_key WHERE m.kind = 'received' AND {where}",
+            values,
+        ).fetchall()
+        return [Receipt(*row) for row in rows]
+
+    def unpaid_receipts(self, limit: int = 100) -> list[Receipt]:
+        """The latest stock received that no standing payout has paid for, newest first."""
+        return self._receipts(
+            "NOT EXISTS (SELECT 1 FROM payout_receipt l WHERE l.movement_id = m.id"
+            " AND NOT EXISTS (SELECT 1 FROM payout r WHERE r.reverses = l.payout_id)) ORDER BY m.id DESC LIMIT ?",
+            (limit,),
+        )
+
+    def receipts_for(self, number: int) -> list[Receipt]:
+        return self._receipts(
+            "m.id IN (SELECT movement_id FROM payout_receipt WHERE payout_id = ?) ORDER BY m.id", (number,)
+        )

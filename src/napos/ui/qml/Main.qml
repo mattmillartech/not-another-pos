@@ -25,7 +25,12 @@ Rectangle {
                 case "import": return "ImportScreen.qml"
                 case "refund": return "RefundScreen.qml"
                 case "close": return "CloseScreen.qml"
+                case "payouts": return "PayoutScreen.qml"
+                case "reports": return "ReportScreen.qml"
+                case "invoices": return "InvoiceScreen.qml"
+                case "methods": return "MethodScreen.qml"
                 case "settings": return "SettingsScreen.qml"
+                case "devices": return "DevicesScreen.qml"
                 default: return "SellScreen.qml"
                 }
             }

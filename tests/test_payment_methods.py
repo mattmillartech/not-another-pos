@@ -1,0 +1,619 @@
+"""Ways of paying the owner sets up, and invoices: their rules, what is kept of them, and what refunds give back."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from dataclasses import replace
+from pathlib import Path
+from random import Random
+
+import pytest
+from sqlcipher3 import dbapi2 as sqlcipher
+from trial import add_demo_voucher
+
+from napos import demo
+from napos.data import database
+from napos.data.invoices import InvoiceStore
+from napos.data.keys import create_key
+from napos.data.reports import Reach, ReportStore
+from napos.data.store import Quote, Store
+from napos.devices import CashDrawerSimulator
+from napos.domain.catalog_csv import auto_map_headers, export_catalog_csv, parse_csv_bytes, validate_import
+from napos.domain.invoices import WAYS
+from napos.domain.methods import FREE_CHANGE, MAX_ACTIVE, MAX_CHANGE, OtherMethod
+from napos.domain.refunds import CASH, INVOICE, Method, RefundBlocked, clash
+from napos.domain.reports import voucher_table
+from napos.domain.sale import Product, Sale
+from napos.services.access import hash_passcode
+from napos.services.day_close import DayCloseService
+from napos.services.invoices import InvoiceDesk, InvoiceService
+from napos.services.methods import MethodDesk
+from napos.services.refunds import RefundDesk
+from napos.services.till import SaveFailed, Till, open_demo, open_trial
+
+GIFT = OtherMethod("gift", "Gift certificate", same_form=True, change=True)
+COUPON = OtherMethod("coupon", "Paper coupon", face=200, change=True)
+TOKENS = OtherMethod("tokens", "Market token", face=100, restricted=True, same_form=True)
+STAMPS = OtherMethod("stamps", "Stamp card", face=300, same_form=True)
+MEAL = OtherMethod("meal", "Meal card", restricted=True, same_form=True)
+LINK = OtherMethod("link", "Pay link")
+COPY = (
+    "INSERT INTO invoice_payment SELECT 9, 'x', at, invoice_id, way, {}, note, clerk, authorised_by, {}"
+    " FROM invoice_payment WHERE id = {}"
+)
+EVERY = (demo.VOUCHER, GIFT, COUPON, TOKENS, STAMPS, MEAL, LINK)
+
+
+@pytest.fixture
+def drawer() -> CashDrawerSimulator:
+    return CashDrawerSimulator()
+
+
+@pytest.fixture
+def till(drawer: CashDrawerSimulator) -> Iterator[Till]:
+    people = demo.people()
+    people[-1].passcode = hash_passcode("1234")
+    till = open_demo(demo.PRODUCTS, demo.TAX, EVERY, people, drawer=drawer)
+    yield till
+    till.close()
+
+
+def basket(till: Till, *keys: str, step: int = 5) -> Sale:
+    sale = Sale(cash_step=step, tax=till.tax, methods=till.methods)
+    for key in keys:
+        sale.add(till.products[key])
+    return sale
+
+
+def give_back(till: Till, number: int, quantities: list[int], request: str, instead: bool = False) -> Quote:
+    quote = till.quotes(number, quantities, 5, instead)[0]
+    till.refund(request, number, "Alex", "Changed their mind", quote, frozenset(), 5, instead)
+    return quote
+
+
+def invoiced(till: Till, *keys: str, customer: str = "Maple Hall", note: str = "") -> int:
+    sale = basket(till, *keys)
+    sale.pay_invoice(sale.due, customer, note)
+    return till.complete(f"{customer}{till.sale_count()}", "Alex", sale)
+
+
+# ----- the rules of a method -----
+
+
+def test_a_method_cannot_have_rules_that_no_refund_could_follow() -> None:
+    for good in EVERY:
+        good.check()
+    for bad in (
+        replace(LINK, name=""),
+        replace(LINK, name="n" * 25),
+        replace(LINK, name="debit"),
+        replace(LINK, name="cheque"),
+        replace(LINK, face=-1),
+        replace(MEAL, same_form=False),
+        replace(MEAL, change=True),
+        replace(STAMPS, change=True),
+    ):
+        with pytest.raises(ValueError):
+            bad.check()
+
+
+def test_two_programmes_never_pay_for_one_sale(till: Till) -> None:
+    assert clash([TOKENS.rules, MEAL.rules]) and clash([STAMPS.rules, demo.VOUCHER.rules])
+    assert not clash([STAMPS.rules, MEAL.rules, GIFT.rules, COUPON.rules, STAMPS.rules])
+    till.put_product(replace(till.products["pie"], eligible=frozenset({"tokens", "Voucher"})))
+    sale = basket(till, "pie")
+    sale.pay_other("Voucher", 500)
+    with pytest.raises(ValueError, match="Only one voucher programme"):
+        sale.pay_other("tokens", 100)
+    sale.pay_other("Voucher", 500)  # more of the same is fine
+    assert sale.due == 650
+
+
+def test_each_method_pays_only_for_the_goods_marked_for_it(till: Till) -> None:
+    till.put_product(replace(till.products["pie"], eligible=frozenset({"tokens"})))
+    sale = basket(till, "bread", "pie", "soap")
+    assert (sale.due_for("Voucher"), sale.due_for("tokens"), sale.due_for("meal")) == (650, 1650, 0)
+    assert sale.due_for("gift") == sale.due == 650 + 1650 + 599
+    with pytest.raises(ValueError):
+        sale.pay_other("meal", 100)
+
+
+def test_change_comes_out_of_the_drawer_and_is_rounded_to_a_coin(till: Till) -> None:
+    sale = basket(till, "coffee", "soap")  # $8.74
+    paid = sale.pay_other("gift", 2000)
+    assert (paid.change, paid.applied, paid.unused, sale.rounding, sale.cash_taken) == (1125, 875, 0, 1, -1125)
+    assert sale.complete
+    short = basket(till, "soap")
+    short.pay_other("coupon", 400)
+    assert (short.due, short.payments[0].change) == (199, 0)
+    short.pay_other("coupon", 200)
+    assert short.complete and short.cash_taken == 0 and short.rounding == 1  # a cent is no coin
+    exact = basket(till, "soap")
+    with pytest.raises(ValueError, match="gives no change"):
+        exact.pay_other("link", 600)
+
+
+def test_no_more_vouchers_are_taken_than_it_takes(till: Till) -> None:
+    sale = basket(till, "juice", "soap")  # $4.50 of it is marked
+    with pytest.raises(ValueError, match="more vouchers than it takes"):
+        sale.pay_other("Voucher", 1500)
+    assert not sale.payments and sale.vouchers_for("Voucher") == 1
+    assert (sale.pay_other("Voucher", 500).unused, sale.vouchers_for("Voucher")) == (50, 0)
+    gives_change = basket(till, "soap")  # $5.99
+    with pytest.raises(ValueError, match="more vouchers than it takes"):
+        gives_change.pay_other("coupon", 800)
+    assert gives_change.pay_other("coupon", 600).change == 0
+    whole = basket(till, "pie", "pie")
+    whole.pay_other("coupon", 3400)
+    assert whole.complete and whole.payments[0].change == 100
+
+
+def test_a_lot_of_change_needs_the_admin_and_is_never_more_than_a_payout(till: Till) -> None:
+    def pay(received: int, admin: bool = False) -> int:
+        return basket(till, "coffee").pay_other("gift", received, admin).change
+
+    assert pay(275 + FREE_CHANGE) == FREE_CHANGE
+    with pytest.raises(ValueError, match=r"change above \$100.00 needs the admin"):
+        pay(280 + FREE_CHANGE)
+    assert pay(280 + FREE_CHANGE, admin=True) == FREE_CHANGE + 5
+    assert pay(275 + MAX_CHANGE, admin=True) == MAX_CHANGE
+    with pytest.raises(ValueError, match=r"more than \$10,000.00 in change"):
+        pay(99_999_900, admin=True)
+    cash = basket(till, "coffee")
+    assert cash.pay_cash(100_275).change == 100_000  # as ever: it is change for cash that came in
+
+
+@pytest.mark.parametrize("step", [1, 5, 10])
+def test_change_always_settles_the_sale_and_is_never_more_than_was_handed_over(step: int) -> None:
+    for due in range(1, 60):
+        for received in range(due + 1, due + 60):
+            sale = Sale(cash_step=step, methods={"gift": GIFT.rules})
+            sale.add(Product("x", "X", due, ""))
+            paid = sale.pay_other("gift", received)
+            assert sale.complete and paid.change % step == 0 and 0 <= paid.change <= received
+            assert abs(sale.rounding) < step
+
+
+def test_a_sale_keeps_the_rules_of_what_has_paid_for_part_of_it(till: Till) -> None:
+    sale = basket(till, "bread", "jam")
+    sale.pay_other("Voucher", 500)
+    till.put_method(replace(demo.VOUCHER, face=1000, active=False))
+    sale.methods = till.methods
+    sale.pay_other("Voucher", 500)  # still $5 each on this sale
+    assert basket(till, "bread").methods.get("Voucher") is None
+    with pytest.raises(ValueError, match="not set up"):
+        basket(till, "bread").pay_other("Voucher", 1000)
+
+
+# ----- a trial starts with none, and renaming or switching off loses nothing -----
+
+
+def test_a_new_trial_has_no_other_method_and_marks_no_product(tmp_path: Path) -> None:
+    till = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.people())
+    assert not till.others and not till.methods and not any(p.eligible for p in till.products.values())
+    till.close()
+
+
+def test_old_sales_keep_their_rules_and_reports_the_new_name(till: Till) -> None:
+    sale = basket(till, "bread", "coffee")
+    sale.pay_other("Voucher", 1000)
+    sale.pay_cash(275)
+    number = till.complete("old", "Alex", sale)
+    till.put_method(replace(demo.VOUCHER, name="County voucher", face=2000, active=False))
+    till.put_product(replace(till.products["bread"], eligible=frozenset()))
+    desk = RefundDesk(till, 5)
+    desk.open(number)
+    assert desk.view()["paid"] == "Paid with County voucher $6.50, Cash $2.75"
+    desk.everything(True)
+    assert desk.view()["gives"] == [
+        {"label": "Cash", "amount": "$2.75"},
+        {"label": "2 \u00d7 County voucher", "amount": "$10.00"},
+    ]
+    entries = ReportStore(till.store).vouchers(Reach())
+    table = voucher_table(entries, till.method_name)
+    assert table.total[2:7] == (2, None, 1000, 650, 350) and table.lines == (("County voucher, 2 \u00d7 $5.00", 1000),)
+
+
+def test_vouchers_that_gave_change_are_claimed_whole(till: Till, drawer: CashDrawerSimulator) -> None:
+    sale = basket(till, "lemonade")
+    sale.pay_other("coupon", 400)
+    number = till.complete("c", "Alex", sale)
+    assert till.open_for_sale(number) == "" and drawer.pulses == 1  # 50 cents change came out of it
+    assert dict(till.day_totals().sales_by_method) == {"coupon": 400, "Cash": -50}
+    (entry,) = ReportStore(till.store).vouchers(Reach())
+    assert (entry.face, entry.used, entry.unused) == (400, 400, 0)
+
+
+def test_names_are_told_apart_and_only_so_many_are_in_use(till: Till) -> None:
+    with pytest.raises(ValueError, match="already a method"):
+        till.put_method(OtherMethod("new", "gift CERTIFICATE"))
+    till.put_method(OtherMethod("eighth", "Eighth"))
+    assert len(till.methods) == MAX_ACTIVE
+    with pytest.raises(ValueError, match="At most"):
+        till.put_method(OtherMethod("ninth", "Ninth"))
+    till.put_method(OtherMethod("ninth", "Ninth", active=False))
+    assert Store(till.store.db).methods() == list(till.others.values())
+
+
+def test_the_owner_sets_the_rules_one_by_one(till: Till) -> None:
+    desk = MethodDesk(till)
+    desk.add("  Harbour   token ")
+    one = desk.one
+    assert one and (one.name, one.active, one.rules) == ("Harbour token", False, Method(one.key))
+    desk.toggle("change")
+    desk.type_face()
+    for typed in ("", "0", "2000", "1.234"):
+        with pytest.raises(ValueError, match="worth"):
+            desk.set_face(typed)
+    desk.set_face("2.50")
+    assert desk.one and desk.one.change and desk.one.face == 250
+    desk.toggle("restricted")  # which cannot give change, and is refunded as itself
+    assert desk.one and (desk.one.same_form, desk.one.change) == (True, False)
+    for barred in ("same_form", "change"):
+        with pytest.raises(ValueError):
+            desk.toggle(barred)
+    desk.toggle("active")
+    assert till.methods[one.key] == Method(one.key, 250, True, True)
+    assert desk.view()["one"]["marked"].startswith("0 products are marked")
+
+
+# ----- marks in product files -----
+
+
+def test_marks_go_out_and_come_back_by_name() -> None:
+    names = {"Voucher": "Town voucher", "tokens": "Market token"}
+    both = Product("bread", "Bread", 650, "Food", eligible=frozenset({"Voucher", "tokens", "gone"}))
+    plain = Product("soap", "Soap", 599, "Gifts")
+    text = export_catalog_csv([both, plain], names)
+    assert "Town voucher; Market token" in text
+    parsed = parse_csv_bytes(text.encode())
+    mapping = auto_map_headers(parsed.headers)[1]
+    again = validate_import(parsed, mapping, {"bread": both, "soap": plain}, (), methods=names)
+    assert not again.errors and again.unchanged_count == 2
+
+    def marks(cell: str, methods: dict[str, str] = names):
+        parsed = parse_csv_bytes(f"key,name,price,voucher_ok\nsoap,Soap,5.99,{cell}\n".encode())
+        return validate_import(parsed, auto_map_headers(parsed.headers)[1], {"soap": plain}, (), methods=methods)
+
+    (soap,) = marks("market TOKEN").updated_products
+    assert soap.eligible == {"tokens"}
+    assert marks("yes").updated_products[0].eligible == set(names)
+    assert marks("").unchanged_count == marks("no").unchanged_count == marks("no", {}).unchanged_count == 1
+    assert "Farm coupon" in marks("Farm coupon").errors[0].message
+    assert "no payment method" in marks("yes", {}).errors[0].message
+
+
+# ----- invoices -----
+
+
+def test_an_invoice_needs_a_customer_and_is_kept_with_its_sale(till: Till) -> None:
+    sale = basket(till, "pie", "pie")
+    for bad in (lambda: sale.pay_invoice(1000, "  "), lambda: sale.pay_exact(INVOICE, 1000)):
+        with pytest.raises(ValueError, match="customer"):
+            bad()
+    sale.pay_invoice(3000, " Maple   Hall", "PO 7")
+    with pytest.raises(ValueError, match="invoice already"):
+        sale.pay_invoice(300, "Maple Hall")
+    till.save_pending("one", "Alex", sale)  # and a restart brings it back
+    kept = till.store.pending_checkouts()[0].sale.payments
+    assert kept == sale.payments
+    sale.pay_cash(300)
+    number = till.complete("one", "Alex", sale)
+    book = InvoiceStore(till.store)
+    invoice = book.invoice(number)
+    assert (invoice.customer, invoice.note, invoice.amount, invoice.owed) == ("Maple Hall", "PO 7", 3000, 3000)
+    invoiced(till, "tea", customer="Ash")
+    invoiced(till, "tea", customer="MAPLE hall")
+    assert book.customers() == ["MAPLE hall", "Ash"]
+    assert [i.number for i in book.invoices(True, 2)] == [3, 2] and book.counts() == (3, 3000 + 2 * 999, 0)
+
+
+def test_paid_in_cash_is_rounded_opens_the_drawer_and_is_in_the_close(till: Till, drawer: CashDrawerSimulator) -> None:
+    number = invoiced(till, "soap", "bread")  # $12.49
+    service = InvoiceService(till, 5)
+    before = DayCloseService(till).summary().expected
+    wrong = service.mark_paid("a", service.book.invoice(number), CASH, "", "Alex", "9999", 0.0)
+    assert not wrong[0] and drawer.pulses == 0
+    shown = service.book.invoice(number)
+    for _ in range(2):  # the same request again writes and opens nothing
+        assert service.mark_paid("a", shown, CASH, " by  hand ", "Alex", "1234", 0.0)[0]
+    assert drawer.pulses == 1
+    paid = service.book.invoice(number)
+    assert paid.payment and (paid.payment.amount, paid.payment.paid, paid.payment.note) == (1249, 1250, "by hand")
+    assert (paid.payment.authorised_by, paid.owed, paid.state) == ("Admin", 0, "Paid")
+    day = till.day_totals()
+    assert (day.invoice_cash, day.cash_sales, dict(day.sales_by_method)) == (1250, 0, {INVOICE: 1249})
+    assert DayCloseService(till).summary().expected == before + 1250
+    with pytest.raises(ValueError):
+        service.mark_paid("b", paid, CASH, "", "Alex", "1234", 0.0)
+    with pytest.raises(SaveFailed, match="already paid"):
+        service.mark_paid("b", shown, "Debit", "", "Alex", "1234", 0.0)
+    till.close_day("Admin", till.day_totals(), 0, 0)
+    assert till.day_totals().invoices_by_way == ()
+
+
+def test_only_cash_touches_the_drawer(till: Till, drawer: CashDrawerSimulator) -> None:
+    service = InvoiceService(till, 5)
+    before = DayCloseService(till).summary().expected
+    for at, way in enumerate(WAYS[1:]):
+        invoice = service.book.invoice(invoiced(till, "tea"))
+        assert service.mark_paid(f"r{at}", invoice, way, "", "Alex", "1234", 0.0)[0]
+    assert drawer.pulses == 0 and DayCloseService(till).summary().expected == before
+    assert till.day_totals().invoices_by_way == tuple((way, 999) for way in WAYS[1:])
+
+
+def test_a_payment_is_undone_by_an_entry_and_nothing_is_ever_changed(till: Till, drawer: CashDrawerSimulator) -> None:
+    number = invoiced(till, "tea")
+    desk = InvoiceDesk(InvoiceService(till, 5))
+    desk.look_at(number)
+    desk.start_paying()
+    assert not desk.question() and desk.view()["ready"] is False
+    desk.choose_way(CASH)
+    assert desk.question() == "$10.00 paid by Maple Hall" and "$9.99 before rounding" in desk.view()["take"]
+    desk.confirm("Alex", "1234", 0.0)
+    assert desk.moved_cash and "simulated" in desk.done["drawer"]
+    desk.finish()
+    desk.start_undoing()
+    desk.set_reason("Paid another way")
+    desk.confirm("Alex", "1234", 0.0)
+    assert desk.done["title"] == f"Invoice {number} is owed again" and drawer.pulses == 2
+    desk.finish()
+    assert desk.one and desk.one.owed == 999 and till.day_totals().invoices_by_way == ()
+    desk.start_paying()
+    desk.choose_way("Cheque")
+    desk.set_note("104")
+    desk.confirm("Alex", "1234", 0.0)
+    desk.finish()
+    desk.show(False)
+    assert [row["amount"] for row in desk.view()["rows"]] == ["$9.99"]
+    db = till.store.db
+    for sql in (
+        "UPDATE invoice SET amount = 1",
+        "DELETE FROM invoice",
+        "INSERT OR REPLACE INTO invoice VALUES (1, 'Ash', '', 1)",
+        "UPDATE invoice_payment SET way = 'Debit'",
+        "DELETE FROM invoice_payment",
+        "INSERT OR REPLACE INTO invoice_payment SELECT * FROM invoice_payment WHERE id = 1",
+        COPY.format("amount, paid", "NULL", 1),  # paid twice
+        COPY.format("-1, -1", "3", 3),  # undone in part
+    ):
+        with pytest.raises(sqlcipher.DatabaseError):
+            db.execute(sql)
+
+
+def test_a_refund_takes_off_an_unpaid_invoice_and_gives_money_back_on_a_paid_one(till: Till) -> None:
+    service = InvoiceService(till, 5)
+    number = invoiced(till, "tea", "honey", "bread")  # $28.49
+    shown = service.book.invoice(number)
+    assert give_back(till, number, [1000, 0, 0], "a").handover.other[0].method == INVOICE
+    now = service.book.invoice(number)
+    assert (now.returned, now.owed) == (999, 1850)
+    with pytest.raises(SaveFailed, match="has changed"):  # the admin was still looking at the old amount
+        service.mark_paid("p", shown, "Cheque", "", "Alex", "1234", 0.0)
+    quote = till.quotes(number, [0, 1000, 0], 5, False)[0]
+    service.mark_paid("p", now, "Cheque", "", "Alex", "1234", 0.0)
+    with pytest.raises(SaveFailed, match="have changed"):  # and so is the clerk's refund
+        till.refund("b", number, "Alex", "Damaged", quote, frozenset(), 5, False)
+    back = give_back(till, number, [0, 1000, 0], "b").handover
+    assert (back.cash, [(b.method, b.amount) for b in back.other]) == (0, [("Cheque", 1200)])
+    assert give_back(till, number, [0, 0, 1000], "c", instead=True).handover.cash == 650
+    paid = service.book.invoice(number)
+    assert paid.refunded and paid.returned == 999
+    with pytest.raises(SaveFailed, match="stands"):
+        service.undo_paid("u", paid, "Mistake", "Alex", "1234", 0.0)
+    assert dict(till.day_totals().refunds_by_method) == {INVOICE: 999, "Cheque": 1200, CASH: 650}
+
+
+def test_an_invoice_returned_whole_is_not_owed(till: Till) -> None:
+    number = invoiced(till, "tea")
+    give_back(till, number, [1000], "a")
+    service = InvoiceService(till, 5)
+    invoice = service.book.invoice(number)
+    assert (invoice.owed, invoice.state) == (0, "Returned") and service.book.counts() == (0, 0, 1)
+    with pytest.raises(ValueError, match="nothing is owed"):
+        service.mark_paid("p", invoice, CASH, "", "Alex", "1234", 0.0)
+
+
+def test_an_invoice_and_a_card_on_one_sale_are_each_given_back_their_own(till: Till) -> None:
+    sale = basket(till, "pie", "tea")  # $26.49
+    sale.pay_exact("Debit", 1000)
+    sale.pay_invoice(1649, "Ash")
+    number = till.complete("x", "Alex", sale)
+    service = InvoiceService(till, 5)
+    service.mark_paid("p", service.book.invoice(number), "Debit", "", "Alex", "1234", 0.0)
+    back = give_back(till, number, [1000, 1000], "a").handover.other
+    assert [(b.method, b.amount, b.originally) for b in back] == [("Debit", 1649, 1649), ("Debit", 1000, 1000)]
+
+
+# ----- upgrading -----
+
+
+def old_till(path: Path, monkeypatch: pytest.MonkeyPatch, used: bool, products: dict[str, bool]) -> Till:
+    """A till from before the owner set up methods, with these products marked or not for the demo's voucher."""
+    key = create_key(path / "till.key")
+    with monkeypatch.context() as old:
+        old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:16])
+        db = database.connect(path / "till.db", key)
+        db.execute("INSERT INTO setting VALUES ('setup.done', '1')")
+        db.executemany(
+            "INSERT INTO product (key, name, price, category, voucher_ok) VALUES (?, ?, 800, 'Food', ?)",
+            [(key, key.title(), marked) for key, marked in products.items()],
+        )
+        db.execute(
+            "INSERT INTO sale (id, checkout, at, clerk, total, rounding) VALUES (1, 'a', '2026-01-02', 'Alex', 800, 0)"
+        )
+        db.execute(
+            "INSERT INTO sale_line (sale_id, position, product_key, name, price, unit, quantity, net, typed_weight,"
+            " voucher_ok, tax_points, tax, tax_included) VALUES (1, 0, 'ham', 'Ham', 800, '', 1000, 800, 0, 1, 0, 0, 0)"
+        )
+        voucher = ("Voucher", 500, 500, 1, 500, 1, 1) if used else ("Debit", 500, 500, 0, 0, 0, 0)
+        db.execute("INSERT INTO payment VALUES (1, 0, ?, ?, ?, ?, ?, ?, ?)", voucher)
+        db.execute("INSERT INTO payment VALUES (1, 1, 'Invoice', 300, 300, 0, 0, 0, 0)")
+        # and another checkout, stopped while the rest of it was still to pay
+        db.execute(
+            "INSERT INTO pending_checkout (checkout, at, clerk, total, rounding, cash_step, discount_label,"
+            " discount_points, discount_amount) VALUES ('b', '2026-01-02', 'Alex', 800, 0, 5, '', 0, 0)"
+        )
+        db.execute(
+            "INSERT INTO pending_line (checkout, position, product_key, name, price, category, weighed, unit, voucher_ok,"
+            " tax, custom, quantity, typed_weight, tax_points, tax_included, discount_kind, discount_value,"
+            " discount_label, tare_weight, tare_source, barcode, code)"
+            " VALUES ('b', 0, 'ham', 'Ham', 800, 'Food', 0, '', 1, '', 0, 1000, 0, 0, 0, '', 0, '', 0, '', '', '')"
+        )
+        db.execute("INSERT INTO pending_payment VALUES ('b', 0, 'Invoice', 300, 300, 0, 0, 0, 1)")
+        db.close()
+    return open_trial(path, demo.PRODUCTS, demo.TAX, demo.people())
+
+
+SAMPLES = {"bread": True, "juice": True, "cheese": True, "jam": True, "ham": False}  # as a trial came
+
+
+def test_an_upgraded_till_keeps_a_voucher_it_took(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for used in (True, False):
+        folder = tmp_path / str(used)
+        folder.mkdir()
+        till = old_till(folder, monkeypatch, used, SAMPLES)
+        assert [m.key for m in till.others.values()] == (["Voucher"] if used else [])
+        assert till.products["jam"].eligible == (demo.VOUCHERS if used else frozenset())
+        assert till.products["ham"].eligible == frozenset()
+        assert InvoiceStore(till.store).invoice(1).owed == 300
+        if used:
+            assert till.others["Voucher"].rules == demo.VOUCHER.rules
+            quote = give_back(till, 1, [1000], "r")
+            assert quote.handover.vouchers == 1 and quote.handover.other[0].amount == 300
+        till.close()
+
+
+@pytest.mark.parametrize(
+    "marks", [{**SAMPLES, "ham": True}, {**SAMPLES, "bread": False}, {"ham": True}], ids=["added", "removed", "own"]
+)
+def test_marks_the_owner_set_are_kept_for_a_method_that_is_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, marks: dict[str, bool]
+) -> None:
+    till = old_till(tmp_path, monkeypatch, False, marks)
+    assert till.others == {"Voucher": replace(demo.VOUCHER, active=False)} and not till.methods
+    assert {key for key, product in till.products.items() if product.eligible} == {k for k, on in marks.items() if on}
+    till.close()
+
+
+def test_an_upgraded_till_with_no_marks_left_gets_no_method(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    till = old_till(tmp_path, monkeypatch, False, dict.fromkeys(SAMPLES, False))
+    assert not till.others
+    till.close()
+
+
+def test_a_checkout_with_an_invoice_from_before_the_upgrade_can_be_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    till = old_till(tmp_path, monkeypatch, False, SAMPLES)
+    pending = till.restore_pending()
+    pending.sale.pay_cash(500)
+    number = till.complete(pending.checkout, pending.clerk, pending.sale)
+    invoice = InvoiceStore(till.store).invoice(number)
+    assert (invoice.customer, invoice.owed) == ("No name", 300)
+    till.close()
+
+
+# ----- sales nobody would think of, returned bit by bit -----
+
+
+def pay_at_random(sale: Sale, chance: Random) -> None:
+    for method in chance.sample(sorted(sale.methods), k=3):
+        most = sale.due_for(method)
+        if not most or sale.refuses(method):
+            continue
+        rules = sale.rules_for(method)
+        if rules.denomination:
+            sale.pay_other(method, rules.denomination * chance.randint(1, -(-most // rules.denomination)))
+        else:
+            sale.pay_other(method, chance.randint(1, most) if chance.random() < 0.6 else most + 777 * rules.change)
+    for method in ("Debit", "Credit", "Debit"):
+        if sale.due > 0 and chance.random() < 0.3:
+            sale.pay_exact(method, chance.randint(1, sale.due))
+    if sale.due > 0 and chance.random() < 0.4:
+        sale.pay_invoice(chance.choice((sale.due, chance.randint(1, sale.due))), "Ash")
+    if sale.due > 0:
+        sale.pay_cash(sale.cash_due)
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_any_run_of_returns_keeps_every_method_to_its_rules(till: Till, seed: int) -> None:
+    chance = Random(seed)
+    for product in list(till.products.values()):
+        marks = frozenset(key for key in ("Voucher", "tokens", "meal") if chance.random() < 0.6)
+        till.put_product(replace(product, eligible=marks))
+    service = InvoiceService(till, 5)
+    blocked = 0
+    for turn in range(40):
+        sale = basket(
+            till, *chance.choices([p.key for p in till.products.values() if not p.weighed], k=chance.randint(1, 5))
+        )
+        pay_at_random(sale, chance)
+        number = till.complete(f"{turn}", "Alex", sale)
+        rules = {p.method: p.rules for p in sale.payments if p.rules}
+        vouchers = {
+            p.method: p.received // p.rules.denomination for p in sale.payments if p.rules and p.rules.denomination
+        }
+        applied = {method: sum(p.applied for p in sale.payments if p.method == method) for method in rules}
+        gave_cash = came_in = 0
+        for step in range(100):
+            past = till.past_sale(number)
+            left = [line.quantity - line.returned for line in past.lines]
+            if not any(left):
+                break
+            invoice = service.book.invoice(number) if sale.invoice else None
+            if invoice and invoice.owed and chance.random() < 0.3:
+                way = chance.choice(WAYS)
+                came_in += service.to_take(invoice, way)
+                assert service.mark_paid(f"i{turn}", invoice, way, "", "Alex", "1234", 0.0)[0]
+            back = [chance.choice((0, some, some // 2 // 1000 * 1000)) for some in left]
+            if not any(back):
+                continue
+            instead = chance.random() < 0.5
+            try:
+                quote = chance.choice(till.quotes(number, back, 5, instead))
+            except RefundBlocked:
+                blocked += 1
+                break
+            till.refund(f"{turn}.{step}", number, "Alex", "Damaged", quote, frozenset(), 5, instead)
+            gave_cash += quote.handover.cash
+            past = till.past_sale(number)
+            held = [part for refund in past.refunds for part in refund.methods]
+            for method, rule in rules.items():
+                gone = sum(p.amount + p.forfeited for p in held if p.key == method)
+                if rule.restricted:  # it never pays for more than the goods marked for it that were kept
+                    kept = sum(s.net - s.returned_amount for s in past.lines if method in s.eligible)
+                    assert applied[method] - gone <= kept, (seed, turn, method)
+                if not rule.same_form:
+                    assert not gone  # its worth goes back as money
+                if rule.denomination:
+                    assert sum(p.vouchers for p in held if p.key == method) <= vouchers[method]
+        else:
+            raise AssertionError("it never ended")
+        if any(line.returned < line.quantity for line in till.past_sale(number).lines):
+            continue
+        # Everything is back: every held method in full and in its own form, and no more cash than came in.
+        given = dict(
+            till.store.db.execute(
+                "SELECT given_by, sum(amount + forfeited) FROM refund_method m JOIN refund r ON r.id = m.refund_id"
+                " WHERE r.sale_id = ? AND held GROUP BY given_by",
+                (number,),
+            ).fetchall()
+        )
+        rounded = sale.payments[-1] if sale.rounding else None
+        for method, rule in rules.items():
+            if rule.same_form:
+                off = sale.rounding if rounded and rounded.method == method else 0
+                assert given.get(method, 0) == applied[method] - off, (seed, turn, method)
+        money_taken = sum(p.applied for p in sale.payments if p.method != INVOICE and p.rules and not p.rules.held)
+        assert gave_cash <= money_taken + came_in, (seed, turn)
+    assert blocked == 0
+
+
+def test_an_older_demo_voucher_can_be_added_by_the_owner(tmp_path: Path) -> None:
+    till = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.people())
+    add_demo_voucher(till)
+    sale = basket(till, "bread")
+    sale.pay_other("Voucher", 1000)
+    assert sale.complete
+    till.close()

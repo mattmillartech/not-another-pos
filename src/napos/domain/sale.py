@@ -5,14 +5,16 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 
-from .discount import Discount, code_in, shares
-from .money import ONE, line_total, round_cash
-from .refunds import CARDS, CASH, INVOICE, Method
+from .discount import PERCENT_POINTS, STAFF, Discount, admin_discount_label, code_in, shares
+from .methods import FREE_CHANGE, MAX_CHANGE
+from .money import ONE, line_total, money, round_cash
+from .refunds import CARDS, CASH, INVOICE, Method, clash
 from .scale import TARE_SOURCES
 from .tax import TaxSettings, tax_on
 
 CUSTOM_LABEL = "Custom amount"
 MAX_CUSTOM = 100_000  # cents: the most one custom amount may be
+MAX_PICTURE_BYTES = 64 * 1024  # enough for a 320-pixel catalogue picture
 
 
 @dataclass(frozen=True)
@@ -24,14 +26,17 @@ class Product:
     weighed: bool = False
     unit: str = ""
     stock: int | None = None  # thousandths; None means not counted
-    voucher_ok: bool = False
+    eligible: frozenset[str] = frozenset()  # the methods for marked products that may pay for it
     tax: str = ""  # empty for the till's default, "none", or a rate key
     hidden: bool = False  # kept for past sales, but not offered on the sale screen
     tare: int = 0  # default container tare in thousandths of `unit`
     barcode: str = ""  # optional EAN/UPC/GTIN barcode
     code: str = ""  # optional short lookup code
+    picture: bytes = b""  # a downscaled JPEG, for the catalogue only
 
     def __post_init__(self) -> None:
+        if len(self.picture) > MAX_PICTURE_BYTES:
+            raise ValueError("the product picture is too large")
         if self.tare < 0:
             raise ValueError("tare weight cannot be negative")
         if self.tare > 0 and not self.weighed:
@@ -65,7 +70,7 @@ def scanned(products: Iterable[Product], text: str) -> Product | None:
 
 def _as_sold(product: Product) -> Product:
     """The product without what a sale line does not depend on."""
-    return replace(product, stock=None, hidden=False, barcode="", code="")
+    return replace(product, stock=None, hidden=False, barcode="", code="", picture=b"")
 
 
 LINE_DISCOUNT_KINDS = ("", "amount", "percent", "override")
@@ -83,7 +88,7 @@ class Line:
     discount_kind: str = ""  # "", "amount", "percent", or "override"
     discount_value: int = 0  # cents off, hundredths of a percent, or override unit price in cents
     discount_cents: int = 0  # computed line adjustment in cents (may be negative if override > shelf)
-    discount_label: str = ""  # the code or the admin that allowed the line discount
+    discount_label: str = ""  # the code, staff member or admin that allowed the line discount
 
     tare_weight: int = 0  # thousandths, already taken off `quantity`
     tare_source: str = ""  # "", "preset", "scale", or "manual"
@@ -117,7 +122,9 @@ class Line:
         elif self.discount_kind == "percent":
             if not 0 < self.discount_value <= 10000:
                 raise ValueError("line discount percentage must be above zero and at most 100")
-            self.discount_cents = (self.shelf_total * self.discount_value + 5000) // 10000
+            # Staff may give at most the exact allowance, even on a fractional cent.
+            rounding = 0 if self.discount_label.startswith(STAFF) else PERCENT_POINTS // 2
+            self.discount_cents = (self.shelf_total * self.discount_value + rounding) // PERCENT_POINTS
         elif self.discount_kind == "override":
             if self.discount_value < 0:
                 raise ValueError("override price cannot be negative")
@@ -155,15 +162,26 @@ class Payment:
     applied: int  # cents of the sale this payment covers
     received: int = 0  # cash handed over, or face value of vouchers
     rules: Method | None = None  # the method's rules when the payment was taken
+    customer: str = ""  # who an invoice is for
+    note: str = ""  # and what the clerk wrote on it
+
+    @property
+    def gives_change(self) -> bool:
+        return self.method == CASH or (self.rules is not None and self.rules.change)
 
     @property
     def change(self) -> int:
-        return self.received - self.applied if self.method == "Cash" else 0
+        return self.received - self.applied if self.gives_change else 0
+
+    @property
+    def cash(self) -> int:
+        """What it put into the drawer. Below zero when another method gave change in cash."""
+        return self.applied if self.method == CASH else -self.change
 
     @property
     def unused(self) -> int:
-        """Voucher value given up, because vouchers give no change."""
-        return 0 if self.method == "Cash" else max(self.received - self.applied, 0)
+        """Voucher value given up, because the vouchers give no change."""
+        return 0 if self.gives_change else max(self.received - self.applied, 0)
 
 
 @dataclass
@@ -189,11 +207,21 @@ class Sale:
 
     @property
     def discount_total(self) -> int:
-        return self.discount.off(self.subtotal) if self.discount else 0
+        if self.discount and not self.discount.label.startswith(STAFF):
+            return self.discount.off(self.subtotal)
+        return sum(self._staff_sale_shares()) if self.discount else 0
+
+    def _staff_sale_shares(self) -> list[int]:
+        """A staff percentage rounds down on each line, so a spare cent cannot exceed its allowance."""
+        assert self.discount is not None
+        return [line.subtotal * self.discount.points // PERCENT_POINTS for line in self.lines]
 
     def priced(self) -> list[Line]:
         """The lines as they will be charged, each with its share of the whole-sale discount."""
-        offs = shares(self.discount_total, [line.subtotal for line in self.lines])
+        if self.discount and self.discount.label.startswith(STAFF):
+            offs = self._staff_sale_shares()
+        else:
+            offs = shares(self.discount_total, [line.subtotal for line in self.lines])
         return [replace(line, off=off) for line, off in zip(self.lines, offs)]
 
     @property
@@ -216,6 +244,36 @@ class Sale:
         updated = replace(line, discount_kind=kind, discount_value=value, discount_label=label)
         self.lines[index] = updated
 
+    def staff_discounts_fit(self, limit: int) -> bool:
+        """Check the entered percentages and the actual combined cents on every line."""
+        whole = self.discount
+        staff_whole = whole is not None and whole.label.startswith(STAFF)
+        staff_lines = [line for line in self.lines if line.discount_label.startswith(STAFF)]
+        if staff_whole and whole and not 0 < whole.points <= limit:
+            return False
+        if any(line.discount_kind != "percent" or not 0 < line.discount_value <= limit for line in staff_lines):
+            return False
+        if not (staff_whole or staff_lines):
+            return True
+        for line in self.priced():
+            staff_off = line.discount_cents if line.discount_label.startswith(STAFF) else 0
+            if staff_whole:
+                staff_off += line.off
+            if staff_off * PERCENT_POINTS > line.shelf_total * limit:
+                return False
+        return True
+
+    def clear_excess_staff_discounts(self, limit: int) -> bool:
+        """Remove staff adjustments if an unpaid basket no longer fits its allowance."""
+        if self.frozen or self.staff_discounts_fit(limit):
+            return False
+        if self.discount and self.discount.label.startswith(STAFF):
+            self.set_discount(None)
+        for index, line in enumerate(self.lines):
+            if line.discount_label.startswith(STAFF):
+                self.set_line_discount(index)
+        return True
+
     def amount_used(self, label: str, line: int | None = None) -> bool:
         """Whether a fixed amount allowed by `label` is already off this sale.
 
@@ -236,12 +294,12 @@ class Sale:
         labels = [line.discount_label for line in self.lines if line.discount_kind]
         if self.discount:
             labels.append(self.discount.label)
-        return any(not code_in(label) for label in labels)
+        return any(admin_discount_label(label) for label in labels)
 
     def allow_again(self, admin: str) -> None:
         """Put this admin's name to the line discounts that an admin, not a code, allowed."""
         for index, line in enumerate(self.lines):
-            if line.discount_kind and not code_in(line.discount_label):
+            if line.discount_kind and admin_discount_label(line.discount_label):
                 self.lines[index] = replace(line, discount_label=admin)
 
     @property
@@ -264,20 +322,20 @@ class Sale:
         Either its total has moved, or its vouchers now cover more than the marked goods. The second can
         happen with the same total, when a discount is shared over the lines differently than it was then.
         """
-        return self.expected is not None and (self.expected != self.total or self.overpaid_by_vouchers)
+        return self.expected is not None and (self.expected != self.total or bool(self.overpaid_by))
+
+    def _eligible(self, method: str) -> int:
+        """What the goods marked for this method come to."""
+        return sum(line.gross for line in self.priced() if method in line.product.eligible)
+
+    def _paid_by(self, method: str) -> int:
+        return sum(p.applied for p in self.payments if p.method == method)
 
     @property
-    def _eligible(self) -> int:
-        return sum(line.gross for line in self.priced() if line.product.voucher_ok)
-
-    @property
-    def _restricted_paid(self) -> int:
-        return sum(p.applied for p in self.payments if p.rules and p.rules.restricted)
-
-    @property
-    def overpaid_by_vouchers(self) -> bool:
-        """Payments for marked products only have paid for something else."""
-        return self._restricted_paid > self._eligible
+    def overpaid_by(self) -> str:
+        """The method for marked products that has paid for something else, if there is one."""
+        found = (p.method for p in self.payments if p.rules and p.rules.restricted)
+        return next((method for method in found if self._paid_by(method) > self._eligible(method)), "")
 
     @property
     def frozen(self) -> bool:
@@ -299,16 +357,45 @@ class Sale:
         return round_cash(self.due, self.cash_step)
 
     @property
-    def voucher_due(self) -> int:
-        """The most that vouchers may still cover: unpaid eligible goods only."""
-        return max(min(self._eligible - self._restricted_paid, self.due), 0)
+    def cash_taken(self) -> int:
+        """What this sale has put into the drawer so far, less the change it gave."""
+        return sum(payment.cash for payment in self.payments)
+
+    @property
+    def invoice(self) -> Payment | None:
+        return next((payment for payment in self.payments if payment.method == INVOICE), None)
+
+    def due_for(self, method: str) -> int:
+        """The most that this method may still cover. One for marked products pays for nothing else."""
+        due = self.due
+        if self.rules_for(method).restricted:
+            due = min(self._eligible(method) - self._paid_by(method), due)
+        return max(due, 0)
+
+    def vouchers_for(self, method: str) -> int:
+        """How many vouchers cover all that this method may still pay for. Another would pay for nothing."""
+        face = self.rules_for(method).denomination
+        return -(-self.due_for(method) // face) if face else 0
+
+    def refuses(self, method: str) -> str:
+        """Why this method cannot pay for this sale beside what has paid already, or nothing when it can."""
+        paid = [payment.rules for payment in self.payments if payment.rules]
+        if clash([*paid, self.rules_for(method)]):
+            return "Only one voucher programme can pay for a sale, and one method for marked products."
+        return ""
 
     def _editable(self) -> None:
         if self.frozen:
             raise ValueError("the basket is frozen once a payment is taken or pending")
 
     def rules_for(self, method: str) -> Method:
-        """The method's rules, checked before any money is taken."""
+        """The method's rules, checked before any money is taken.
+
+        One that has paid for part of the sale keeps the rules it had then: a sale has one set for each method.
+        """
+        for payment in self.payments:
+            if payment.method == method and payment.rules:
+                return payment.rules
         if method in self.methods:
             return self.methods[method]
         if method in (CASH, INVOICE, *CARDS):
@@ -322,8 +409,10 @@ class Sale:
         rules = self.rules_for(method)
         if rules.denomination:
             raise ValueError("vouchers are taken whole, not as an amount")
-        if rules.restricted and amount > self.voucher_due:
+        if amount > self.due_for(method):
             raise ValueError("that method pays only for marked products")
+        if problem := self.refuses(method):
+            raise ValueError(problem)
         return Payment(method, amount, amount, rules)
 
     def _no_pending(self) -> None:
@@ -355,7 +444,7 @@ class Sale:
         source = tare_source if tare_weight > 0 else ""
         rate = self.tax.rate_for(product.tax)
         new = Line(
-            product,
+            replace(product, picture=b"") if product.picture else product,
             quantity,
             typed_weight,
             rate.points if rate else 0,
@@ -396,7 +485,6 @@ class Sale:
             weighed=False,
             unit="each",
             stock=None,
-            voucher_ok=False,
             tax=tax,
         )
         line = Line(
@@ -497,7 +585,9 @@ class Sale:
         return payment
 
     def pay_exact(self, method: str, amount: int) -> Payment:
-        """A card or invoice payment of `amount`, never more than is due."""
+        """A payment of just this amount, such as on a card. An invoice also needs a customer."""
+        if method == INVOICE:
+            raise ValueError("an invoice needs a customer")
         self._can_take()
         payment = self._exact(method, amount)
         self.payments.append(payment)
@@ -517,15 +607,58 @@ class Sale:
         if not self.frozen:
             self.expected = None  # the basket can change again
 
-    def pay_vouchers(self, face_value: int) -> Payment:
+    def pay_invoice(self, amount: int, customer: str, note: str = "") -> Payment:
+        """Put `amount` on an invoice, for the customer to pay later. A sale has at most one."""
         self._can_take()
-        rules = self.rules_for("Voucher")
-        if not rules.denomination or face_value % rules.denomination:
+        if not customer.strip():
+            raise ValueError("an invoice needs a customer")
+        if self.invoice:
+            raise ValueError("this sale has an invoice already")
+        payment = replace(
+            self._exact(INVOICE, amount), customer=" ".join(customer.split()), note=" ".join(note.split())
+        )
+        self.payments.append(payment)
+        return payment
+
+    def offer(self, method: str, received: int) -> Payment:
+        """What taking `received` in a method the owner set up would come to. Nothing is taken yet.
+
+        Vouchers are taken whole, and no more of them than it takes to cover it. Beyond what the method may still cover, one that gives change gives the
+        rest back in cash, rounded to a coin; vouchers that do not are worth no more; and any other
+        amount is refused.
+        """
+        rules = self.rules_for(method)
+        if rules.denomination and received % rules.denomination:
             raise ValueError("vouchers are taken whole")
-        applied = min(face_value, self.voucher_due)
-        if face_value <= 0 or applied <= 0:
-            raise ValueError("vouchers cannot cover anything on this sale")
-        payment = Payment("Voucher", applied, face_value, rules)
+        if problem := self.refuses(method):
+            raise ValueError(problem)
+        most = self.due_for(method)
+        if received <= 0 or most <= 0:
+            raise ValueError("that cannot cover anything on this sale")
+        if rules.denomination and received // rules.denomination > self.vouchers_for(method):
+            raise ValueError("that is more vouchers than it takes")
+        if rules.change and received > most:
+            coins = received // self.cash_step * self.cash_step  # never more change than was handed over
+            change = min(round_cash(received - most, self.cash_step), coins)
+            if change > MAX_CHANGE:
+                raise ValueError(f"that would give more than {money(MAX_CHANGE)} in change")
+            return Payment(method, received - change, received, rules)
+        if received > most and not rules.denomination:
+            raise ValueError("that method gives no change, so take no more than it may pay")
+        return Payment(method, min(received, most), received, rules)
+
+    def pay_other(self, method: str, received: int, admin: bool = False) -> Payment:
+        """Take vouchers, or an amount, in a method the owner set up.
+
+        `admin`: an admin has allowed it, which change above `FREE_CHANGE` needs. That is cash out of the
+        drawer for something that is not cash, unlike the change for a note.
+        """
+        self._can_take()
+        payment = self.offer(method, received)
+        if payment.change > FREE_CHANGE and not admin:
+            raise ValueError(f"change above {money(FREE_CHANGE)} needs the admin passcode")
+        if payment.rules and payment.rules.change and received > self.due:
+            self.rounding += payment.applied - self.due  # only change given in cash is ever rounded
         self.payments.append(payment)
         return payment
 
@@ -590,7 +723,7 @@ class ParkedCart:
                 if now is None or (line.discount_kind, line.discount_value) != still:
                     gone.append(f"{line.discount_label} on {line.product.name}")
                     line = replace(line, discount_kind="", discount_value=0, discount_label="")
-            elif line.discount_kind and admin:
+            elif line.discount_kind and admin and admin_discount_label(line.discount_label):
                 line = replace(line, discount_label=admin)
             lines.append(line)
         discount = self.discount

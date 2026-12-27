@@ -1,0 +1,311 @@
+"""Payouts to workers and suppliers: the rules, the ledger and the till's own checks."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from dataclasses import replace
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from sqlcipher3 import dbapi2 as sqlcipher
+from trial import open_past_setup
+
+from napos import demo
+from napos.data import database
+from napos.data.keys import create_key
+from napos.domain.payouts import CASH, MAX_CASH, OTHER, Order, Payee, PayeeKind, Payout, Rate, check_order, period
+from napos.services.access import hash_passcode
+from napos.services.day_close import DayCloseService
+from napos.services.payouts import PayoutDesk, PayoutService
+from napos.services.till import SaveFailed, Till, open_demo
+
+HOUR = Order(1, 13500, CASH, rate=1800, unit="hour", quantity=7500)
+
+
+class Drawer:
+    def __init__(self) -> None:
+        self.opened = 0
+
+    def __call__(self) -> None:
+        self.opened += 1
+
+
+@pytest.fixture
+def drawer() -> Drawer:
+    return Drawer()
+
+
+@pytest.fixture
+def till(drawer: Drawer) -> Iterator[Till]:
+    people = demo.people()
+    people[-1].passcode = hash_passcode("1234")
+    till = open_demo(demo.PRODUCTS, demo.TAX, demo.METHODS, people, drawer=drawer)
+    yield till
+    till.close()
+
+
+@pytest.fixture
+def service(till: Till) -> PayoutService:
+    service = PayoutService(till, 5)
+    staff = service.put_kind(PayeeKind(0, "Staff"))
+    supplier = service.put_kind(PayeeKind(0, "Suppliers", brings_stock=True))
+    service.put_payee(Payee(0, staff, "Robin"))
+    service.put_payee(Payee(0, supplier, "Example Honey"))
+    service.put_rate(Rate(0, "hour", 1800))
+    return service
+
+
+def pay(service: PayoutService, order: Order, request: str = "a", code: str = "1234") -> Payout | None:
+    return service.pay(request, order, "Alex", code, 0.0)[0]
+
+
+def reverse(service: PayoutService, number: int, request: str = "undo", code: str = "1234") -> Payout | None:
+    return service.reverse(request, number, "Alex", "Wrong amount", code, 0.0)[0]
+
+
+def cash_paid(till: Till) -> int:
+    return till.day_totals().payouts
+
+
+def test_an_order_is_checked_and_only_cash_is_rounded() -> None:
+    odd = Order(1, 12938, CASH, rate=1725, unit="hour", quantity=7500)
+    assert check_order(odd, 5) == 12940 and check_order(replace(odd, source=OTHER), 5) == 12938
+    assert check_order(HOUR, 1) == 13500
+    for bad, problem in (
+        (replace(HOUR, amount=13501), "rate times"),
+        (replace(HOUR, quantity=0), "above zero"),
+        (replace(HOUR, quantity=None), "goes with"),
+        (replace(HOUR, unit=""), "unit"),
+        (replace(HOUR, source="till"), "way of paying"),
+        (Order(1, 0, CASH), "above zero"),
+        (Order(1, 12.5, CASH), "above zero"),  # type: ignore[arg-type]
+        (Order(1, MAX_CASH + 1, CASH), "most"),
+        (Order(1, 2, CASH), "no cash"),
+        (Order(1, 500, CASH, received=(("jam", 0),)), "received"),
+        (Order(1, 500, CASH, "x" * 81), "too long"),
+    ):
+        with pytest.raises(ValueError, match=problem):
+            check_order(bad, 5)
+    assert check_order(Order(1, MAX_CASH + 1, OTHER), 5) == MAX_CASH + 1
+
+
+def test_periods_are_whole_days_and_go_back() -> None:
+    today = date(2026, 3, 1)  # a Sunday
+    assert period("day", today, 1).first == date(2026, 2, 28)
+    week = period("week", today)
+    assert (week.first, week.last) == (date(2026, 2, 23), today) and week.label == "Feb 23 to Mar 1, 2026"
+    month = period("month", today, 3)
+    assert (month.first, month.last) == (date(2025, 12, 1), date(2025, 12, 31)) and month.label == "December 2025"
+    assert week.bounds() == (
+        int(datetime(2026, 2, 23).timestamp()),
+        int(datetime(2026, 3, 2).timestamp()),
+    )
+    with pytest.raises(ValueError):
+        period("year", today)
+
+
+def test_a_payout_needs_the_passcode_is_made_once_and_opens_the_drawer_once(
+    till: Till, service: PayoutService, drawer: Drawer
+) -> None:
+    assert pay(service, HOUR, code="0000") is None
+    assert (cash_paid(till), drawer.opened) == (0, 0)
+    made = pay(service, HOUR)
+    assert made and (made.payee, made.kind, made.paid, made.clerk, made.authorised_by) == (
+        "Robin", "Staff", 13500, "Alex", "Admin"
+    )  # fmt: skip
+    assert pay(service, HOUR) == made  # a second tap, or a retry
+    assert (cash_paid(till), drawer.opened) == (13500, 1)
+    with pytest.raises(SaveFailed, match="something else"):
+        pay(service, replace(HOUR, note="other"))
+    with pytest.raises(ValueError, match="not a clerk"):
+        service.pay("b", HOUR, "Nobody", "1234", 0.0)
+    pay(service, Order(1, 777, OTHER), "c")
+    assert (cash_paid(till), drawer.opened) == (13500, 1)  # not from the drawer
+
+
+def test_wrong_passcodes_for_payouts_make_the_admin_wait(service: PayoutService) -> None:
+    for _ in range(5):
+        pay(service, HOUR, code="0000")
+    assert service.pay("a", HOUR, "Alex", "1234", 0.0)[1].wait > 0
+
+
+def test_a_payout_is_never_changed_and_reversed_once_by_a_linked_entry(
+    till: Till, service: PayoutService, drawer: Drawer
+) -> None:
+    made = pay(service, Order(1, 12938, CASH, "week 1", 1725, "hour", 7500))
+    assert made and (made.amount, made.paid, made.rounding) == (12938, 12940, 2)
+    assert reverse(service, made.id, code="0000") is None
+    undone = reverse(service, made.id)
+    assert undone and (undone.reverses, undone.amount, undone.paid, undone.note) == (1, -12938, -12940, "Wrong amount")
+    assert reverse(service, made.id) == undone and drawer.opened == 2
+    assert cash_paid(till) == 0 and service.book.payout(made.id).reversed_by == undone.id
+    with pytest.raises(SaveFailed, match="already reversed"):
+        reverse(service, made.id, "again")
+    with pytest.raises(SaveFailed, match="cannot be reversed"):
+        reverse(service, undone.id, "again")
+    with pytest.raises(ValueError, match="reason"):
+        service.reverse("x", made.id, "Alex", "  ", "1234", 0.0)
+
+    db = till.store.db
+    columns = "request, at, payee_id, payee, kind, unit, amount, paid, source, note, clerk, authorised_by, reverses"
+    row = "'{}', 'now', 1, 'Robin', 'Staff', '', {}, {}, 'cash', '', '{}', '{}', {}"
+    insert = f"INSERT INTO payout ({columns}) VALUES ({row})"
+    pay(service, Order(1, 500, CASH), "b")
+    for statement in (
+        "UPDATE payout SET paid = 1",
+        "DELETE FROM payout",
+        insert.replace("INSERT", "INSERT OR REPLACE").format("a", 5, 5, "Alex", "Admin", "NULL"),
+        insert.format("n", 5, 5, "Alex", "", "NULL"),  # nobody allowed it
+        insert.format("n", 5, 5, "", "Admin", "NULL"),
+        insert.format("n", -5, -5, "Alex", "Admin", "NULL"),  # less than nothing, and no reversal
+        insert.format("n", -5, -5, "Alex", "Admin", 3),  # undoes only part of it
+        insert.format("n", -12938, -12940, "Alex", "Admin", 1),  # reversed before
+    ):
+        with pytest.raises(sqlcipher.DatabaseError):
+            db.execute(statement)
+    assert db.execute("SELECT count(*) FROM payout").fetchone()[0] == 3
+
+
+def test_a_delivery_is_counted_once_and_its_receipt_paid_once(till: Till, service: PayoutService) -> None:
+    honey, before = Order(2, 9600, OTHER, received=(("honey", 12000),)), till.products["honey"].stock or 0
+    assert pay(service, honey) == pay(service, honey)
+    assert till.products["honey"].stock == before + 12000
+    row = till.store.db.execute("SELECT kind, quantity, note FROM stock_movement ORDER BY id DESC LIMIT 1").fetchone()
+    assert row == ("received", 12000, "Example Honey")
+    assert service.book.unpaid_receipts() == []
+
+    till.receive_stock("jam", 6000, "back door")
+    (lot,) = service.book.unpaid_receipts()
+    assert (lot.product, lot.quantity) == ("Jam", 6000)
+    linked = Order(2, 3000, OTHER, receipts=(lot.id,))
+    made = pay(service, linked, "b")
+    assert made and till.products["jam"].stock == 23000 and service.book.receipts_for(made.id) == [lot]
+    with pytest.raises(SaveFailed, match="not paid for"):
+        pay(service, linked, "c")
+    assert len(service.book.between((0, 2**40), 9)) == 2  # the refused one left nothing behind
+
+    reverse(service, made.id)
+    assert till.products["jam"].stock == 23000  # the goods are still here, and can be paid for again
+    assert pay(service, linked, "d")
+    with pytest.raises(SaveFailed, match="not counted"):
+        pay(service, Order(2, 100, OTHER, received=(("coffee", 1000),)), "e")
+    for statement in ("UPDATE payout_receipt SET movement_id = 1", "DELETE FROM payout_receipt"):
+        with pytest.raises(sqlcipher.DatabaseError):
+            till.store.db.execute(statement)
+
+
+def test_names_and_rates_change_without_touching_past_payouts(service: PayoutService) -> None:
+    made = pay(service, HOUR)
+    service.put_payee(replace(service.payees[1], name="  Robin   B "))
+    service.put_rate(replace(service.rates[1], cents=2000))
+    service.put_kind(replace(service.kinds[1], name="Crew"))
+    assert made and service.book.payout(made.id) == made
+    assert (service.payees[1].name, service.kinds[1].name) == ("Robin B", "Crew")
+    again = pay(service, replace(HOUR, rate=2000, amount=15000), "b")
+    assert again and (again.payee, again.kind) == ("Robin B", "Crew")
+    (total,) = service.book.totals((0, 2**40))  # one person, whatever they were called
+    assert (total.payee, total.cash, total.other) == ("Robin B", 28500, 0)
+    for add in (
+        lambda: service.put_payee(Payee(0, 1, "robin b")),
+        lambda: service.put_payee(Payee(0, 9, "Lee")),
+        lambda: service.put_payee(Payee(0, 1, " ")),
+        lambda: service.put_payee(Payee(0, 1, "x" * 41)),
+        lambda: service.put_kind(PayeeKind(0, "CREW")),
+        lambda: service.put_rate(Rate(0, "hour", 0)),
+        lambda: service.put_rate(Rate(0, "hour", 100, kind_id=9)),
+    ):
+        with pytest.raises(ValueError):
+            add()
+    assert service.put_payee(Payee(0, 2, "Robin B"))  # the same name in another kind is somebody else
+
+
+def test_the_history_goes_by_the_shops_own_days(till: Till, service: PayoutService) -> None:
+    noon = datetime(2026, 3, 14, 12).astimezone()
+    for number, (when, cents, source) in enumerate(
+        [(noon - timedelta(days=1), 1000, CASH), (noon.replace(hour=0), 2000, CASH),
+         (noon.replace(hour=23, minute=59, second=59), 3000, OTHER), (noon + timedelta(days=1), 4000, CASH)]
+    ):  # fmt: skip
+        till.store.clock = when.isoformat
+        pay(service, Order(1, cents, source), f"r{number}")
+    bounds = period("day", noon.date()).bounds()
+    assert [payout.paid for payout in service.book.between(bounds, 9)] == [3000, 2000]
+    assert service.book.count(bounds) == 2
+    (total,) = service.book.totals(bounds)
+    assert (total.cash, total.other, total.paid) == (2000, 3000, 5000)
+
+
+def test_payouts_belong_to_one_day_and_a_new_one_stops_a_close(till: Till, service: PayoutService) -> None:
+    till.record_drawer_event("t", "float_top_up", 20000, "Alex", "Float", "1234", 0.0)
+    pay(service, HOUR)
+    summary = DayCloseService(till).summary()
+    shown = summary.totals
+    assert (shown.payouts, shown.last_payout) == (13500, 1)
+    pay(service, Order(1, 700, OTHER), "b")
+    with pytest.raises(SaveFailed, match="count again"):
+        till.close_day("Admin", shown, 6500, 6500)
+    till.close_day("Admin", till.day_totals(), 6500, 6500)
+    assert till.store.db.execute("SELECT payouts, last_payout, expected FROM day_close").fetchone() == (13500, 2, 6500)
+    assert cash_paid(till) == 0
+    reverse(service, 1)  # the money comes back a day later, into that day's drawer
+    after = DayCloseService(till).summary()
+    assert after.totals.payouts == -13500 and after.totals.opening_float == 6500
+    assert after.expected - after.totals.opening_float == 13500
+
+
+def test_a_trial_starts_with_no_payees_and_keeps_what_is_set_up(tmp_path: Path) -> None:
+    till, _ = open_past_setup(tmp_path)
+    till.keep([replace(till.admins()[0], passcode=hash_passcode("1234"))])
+    service = PayoutService(till, 5)
+    assert not (service.kinds or service.payees or service.rates)
+    service.put_payee(Payee(0, service.put_kind(PayeeKind(0, "Staff")), "Robin"))
+    made = pay(service, Order(1, 2500, CASH))
+    till.close()
+    till, _ = open_past_setup(tmp_path)
+    service = PayoutService(till, 5)
+    assert service.payees[1].name == "Robin" and made and service.book.payout(made.id) == made
+    assert cash_paid(till) == 2500
+    till.close()
+
+
+def test_an_older_till_with_closed_days_gets_payouts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with monkeypatch.context() as old:
+        old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:14])
+        db = database.connect(tmp_path / "till.db", create_key(tmp_path / "till.key"))
+        db.execute("INSERT INTO setting VALUES ('setup.done', '1')")
+        db.execute(
+            "INSERT INTO day_close VALUES (1, '2026-01-02T18:00:00+00:00', 'Admin', 0, 0, 0, 0, 0, 0, 900, 0, 0, 0)"
+        )
+        db.close()
+    till, _ = open_past_setup(tmp_path)
+    day = till.day_totals()
+    assert (day.opening_float, day.payouts, day.last_payout) == (900, 0, 0)
+    with pytest.raises(sqlcipher.DatabaseError):
+        till.store.db.execute("UPDATE day_close SET payouts = 1")
+    till.close()
+
+
+def test_the_desk_keeps_the_same_payout_until_it_is_done(
+    service: PayoutService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A save that may have gone through is tried again under the same number, even after a change of mind."""
+    desk = PayoutDesk(service, lambda: date(2026, 3, 14))
+    desk.choose_payee(1)
+    desk.choose_rate(1)
+    desk.typed = "7.5"
+    assert desk.review() == "" and desk.question() == "Pay $135.00 to Robin"
+    request = desk.request
+    monkeypatch.setattr(service.book, "payout", lambda number: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        desk.confirm("Alex", "1234", 0.0)
+    monkeypatch.undo()
+    assert service.book.count((0, 2**40)) == 0  # nothing half saved
+    desk.change()
+    assert desk.typed == "7.5" and desk.request == request
+    desk.review()
+    desk.confirm("Alex", "1234", 0.0)
+    assert desk.done and desk.question() == ""
+    with pytest.raises(ValueError, match="nothing to record"):
+        desk.confirm("Alex", "1234", 0.0)
+    desk.finish()
+    assert desk.request != request and service.book.count((0, 2**40)) == 1

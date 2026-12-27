@@ -8,6 +8,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
+from time import monotonic
 
 
 class DeviceError(Exception):
@@ -49,27 +50,56 @@ class Patience:
         self._running: threading.Thread | None = None
         self._one_at_a_time = threading.Lock()
 
-    def call(self, work: Callable[[], None]) -> None:
-        with self._one_at_a_time:
-            self._call(work)
+    def call(self, work: Callable[[], None], *, deadline: float | None = None) -> None:
+        limit = monotonic() + self._seconds
+        deadline = limit if deadline is None else min(limit, deadline)
+        if not self._one_at_a_time.acquire(timeout=max(0.0, deadline - monotonic())):
+            raise DeviceError(f"The {self._name} is still not answering.", code="busy")
+        try:
+            self._call(work, deadline)
+        finally:
+            self._one_at_a_time.release()
 
-    def _call(self, work: Callable[[], None]) -> None:
+    def _call(self, work: Callable[[], None], deadline: float) -> None:
         if self._running is not None:
-            self._running.join(self._seconds)
+            self._running.join(max(0.0, deadline - monotonic()))
             if self._running.is_alive():
                 raise DeviceError(f"The {self._name} is still not answering.", code="busy")
+        if monotonic() >= deadline:
+            raise DeviceError(f"The {self._name} is still not answering.", code="busy")
         failed: list[Exception] = []
 
         def run() -> None:
             try:
+                if monotonic() >= deadline:
+                    raise DeviceError(f"The {self._name} did not answer.", code="timeout")
                 work()
             except Exception as error:  # noqa: BLE001 - handed to the caller below
                 failed.append(error)
 
         self._running = threading.Thread(target=run, daemon=True)
         self._running.start()
-        self._running.join(self._seconds)
+        self._running.join(max(0.0, deadline - monotonic()))
         if self._running.is_alive():
             raise DeviceError(f"The {self._name} did not answer.", code="timeout")
         if failed:
             raise failed[0]
+
+
+class _SimulatedDevice:
+    """Shared connection state for in-memory device simulators."""
+
+    def __init__(self, connected: bool = True, name: str = "") -> None:
+        self._connected = connected
+        self._name = name
+
+    @property
+    def connected(self) -> bool:
+        return self._connected
+
+    @connected.setter
+    def connected(self, value: bool) -> None:
+        self._connected = value
+
+    def set_connected(self, connected: bool) -> None:
+        self._connected = connected
