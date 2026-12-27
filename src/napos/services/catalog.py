@@ -13,20 +13,23 @@ def filter_products(
     category: str = "",
     *,
     include_hidden: bool = False,
+    favourites_only: bool = False,
 ) -> list[Product]:
     """The products whose name, barcode or short code has `query` in it.
 
-    Without a query, those in the category, or all of them when that is empty too.
-    Hidden products are excluded unless `include_hidden` is true.
+    Without a query, pinned favourites in their chosen order when `favourites_only` is set (falling back
+    to every visible product if none are pinned), or those in the category.
+    Hidden products are excluded unless requested.
     """
     wanted = " ".join(query.split()).casefold()
-    return [
-        product
-        for product in products
-        if (include_hidden or not product.hidden)
-        and (
-            any(wanted in text.casefold() for text in (product.name, product.barcode, product.code))
-            if wanted
-            else category in ("", product.category)
-        )
-    ]
+    visible = [product for product in products if include_hidden or not product.hidden]
+    if wanted:
+        return [
+            product
+            for product in visible
+            if any(wanted in text.casefold() for text in (product.name, product.barcode, product.code))
+        ]
+    if favourites_only:
+        pinned = [product for product in visible if product.favourite]
+        return sorted(pinned, key=lambda product: product.favourite_order) if pinned else visible
+    return [product for product in visible if category in ("", product.category)]

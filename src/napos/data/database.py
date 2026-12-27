@@ -565,6 +565,11 @@ MIGRATIONS = (
     CREATE INDEX payment_reversal_by_epoch ON payment_reversal(CAST(strftime('%s', at) AS INTEGER));
     CREATE INDEX stock_by_kind_id ON stock_movement(kind, id);
     """,
+    # 22: pinned favourites and their tile order on the Favourites tab.
+    """
+    ALTER TABLE product ADD COLUMN favourite INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE product ADD COLUMN favourite_order INTEGER NOT NULL DEFAULT 0;
+    """,
 )
 
 

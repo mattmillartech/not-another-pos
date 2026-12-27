@@ -33,6 +33,8 @@ class Product:
     barcode: str = ""  # optional EAN/UPC/GTIN barcode
     code: str = ""  # optional short lookup code
     picture: bytes = b""  # a downscaled JPEG, for the catalogue only
+    favourite: bool = False  # pinned to the Favourites tab on the sale screen
+    favourite_order: int = 0  # position among pinned favourites; lower comes first
 
     def __post_init__(self) -> None:
         if len(self.picture) > MAX_PICTURE_BYTES:
@@ -70,7 +72,9 @@ def scanned(products: Iterable[Product], text: str) -> Product | None:
 
 def _as_sold(product: Product) -> Product:
     """The product without what a sale line does not depend on."""
-    return replace(product, stock=None, hidden=False, barcode="", code="", picture=b"")
+    return replace(
+        product, stock=None, hidden=False, barcode="", code="", picture=b"", favourite=False, favourite_order=0
+    )
 
 
 LINE_DISCOUNT_KINDS = ("", "amount", "percent", "override")

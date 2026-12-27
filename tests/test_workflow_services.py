@@ -101,6 +101,26 @@ def test_filter_products_can_include_hidden_items() -> None:
         assert [p.key for p in filter_products(products, query, category, include_hidden=True)] == found
 
 
+def test_favourites_filter_orders_pinned_products_and_falls_back_when_none_visible() -> None:
+    products = [
+        Product("bread", "Bread", 650, "Food", favourite=True, favourite_order=20),
+        Product("coffee", "Coffee", 275, "Drinks", favourite=True, favourite_order=10),
+        Product("cookie", "Cookie", 175, "Food", favourite=True, favourite_order=10),
+        Product("jam", "Jam", 799, "Food"),
+        Product("old", "Old Tea", 300, "Drinks", hidden=True, favourite=True, favourite_order=1),
+    ]
+    assert [p.key for p in filter_products(products, "", favourites_only=True)] == ["coffee", "cookie", "bread"]
+    # Text search still finds non-pinned visible products when on Favourites.
+    assert [p.key for p in filter_products(products, "jam", favourites_only=True)] == ["jam"]
+    # When no visible products are pinned (including when only hidden products are pinned), fall back to all visible.
+    only_hidden_pinned = [
+        Product("bread", "Bread", 650, "Food"),
+        Product("coffee", "Coffee", 275, "Drinks"),
+        Product("old", "Old Tea", 300, "Drinks", hidden=True, favourite=True, favourite_order=1),
+    ]
+    assert [p.key for p in filter_products(only_hidden_pinned, "", favourites_only=True)] == ["bread", "coffee"]
+
+
 # ----- closing the day -----
 
 
