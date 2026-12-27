@@ -50,3 +50,37 @@ def test_the_basket_keeps_its_discount_when_it_changes_and_not_after_money_is_ta
 def test_a_discount_that_makes_no_sense_is_refused(points: int, amount: int) -> None:
     with pytest.raises(ValueError):
         Discount("x", points, amount)
+
+
+def test_shares_assigns_spare_cents_by_largest_remainder() -> None:
+    assert shares(1, [49, 1, 50]) == [0, 0, 1]
+
+
+def test_shares_breaks_equal_remainder_ties_by_original_line_order() -> None:
+    assert shares(1, [50, 50]) == [1, 0]
+    assert shares(2, [10, 10, 10]) == [1, 1, 0]
+    assert shares(1, [33, 33, 33]) == [1, 0, 0]
+
+
+def test_shares_handles_empty_and_zero_total_lines() -> None:
+    assert shares(1, []) == []
+    assert shares(1, [0, 0]) == [0, 0]
+    assert shares(1, [0, 1, 1]) == [0, 1, 0]
+    assert shares(2, [0, 1, 1]) == [0, 1, 1]
+    assert shares(1, [0, 49, 0, 50]) == [0, 0, 0, 1]
+
+
+def test_mixed_basket_sale_uses_largest_remainder_for_tax_and_voucher_due() -> None:
+    tax = TaxSettings(True, False, (TaxRate("standard", "Standard", 1500),), "none")
+    apple = Product("apple", "Apple", 49, "Produce", tax="none", voucher_ok=False)
+    bag = Product("bag", "Bag", 1, "Packaging", tax="none", voucher_ok=False)
+    juice = Product("juice", "Juice", 50, "Drinks", tax="standard", voucher_ok=True)
+    sale = Sale(tax=tax)
+    sale.add(apple)
+    sale.add(bag)
+    sale.add(juice)
+    sale.set_discount(Discount("Admin", amount=1))
+    assert [line.off for line in sale.priced()] == [0, 0, 1]
+    assert sale.tax_total == 7
+    assert sale.voucher_due == 56
+    assert sale.total == 106
