@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import secrets
 import sqlite3
 from collections.abc import Iterator
@@ -11,6 +12,9 @@ from typing import Any
 from urllib.parse import quote
 
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
+
+from .keys import sync_folder
+from .permissions import try_to_restrict
 
 Connection = Any  # sqlcipher3 ships no type information
 
@@ -312,7 +316,12 @@ MIGRATIONS = (
         PRIMARY KEY (checkout, position)
     );
     """,
-    # 13: trading day sessions for opening float and end-of-day closure
+    # 13: index refund lookups by sale and refund methods by refund
+    """
+    CREATE INDEX refund_by_sale ON refund(sale_id);
+    CREATE INDEX refund_method_by_refund ON refund_method(refund_id);
+    """,
+    # 14: trading day sessions for opening float and end-of-day closure
     """
     CREATE TABLE trading_day (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -430,15 +439,21 @@ def backup(connection: Connection, destination: Path, key: bytes, replace: bool 
             reader.execute("DETACH DATABASE copy")
         finally:
             reader.close()
+        try_to_restrict(partial)  # encrypted, and often on a USB stick
         check = sqlcipher.connect(str(partial))
         try:
             check.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
             if check.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise RuntimeError("the backup does not read back")
+            if check.execute("PRAGMA foreign_key_check").fetchall():
+                raise RuntimeError("the backup has broken foreign keys")
             if _sales_in(check) < sales or check.execute("PRAGMA user_version").fetchone()[0] != version:
                 raise RuntimeError("the backup is missing data")
         finally:
             check.close()
+        with partial.open("r+b") as file:
+            os.fsync(file.fileno())
         partial.replace(destination)
+        sync_folder(destination.parent)
     finally:
         partial.unlink(missing_ok=True)

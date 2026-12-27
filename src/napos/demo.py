@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from .domain.access import Person
 from .domain.refunds import Method
 from .domain.sale import Product
@@ -38,6 +40,9 @@ PRODUCTS = [
     Product("jam", "Jam", 799, "Food", stock=17000, voucher_ok=True),
     Product("bag", "Cloth bag", 350, "Gifts"),
 ]
+
+# Invented barcodes, too short to be real ones, to try a scanner with.
+PRODUCTS = [replace(product, barcode=f"0001{number:03d}") for number, product in enumerate(PRODUCTS, start=1)]
 
 
 def people() -> list[Person]:

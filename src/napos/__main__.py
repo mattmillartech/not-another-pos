@@ -11,13 +11,16 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+from typing import TextIO
 
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from . import demo
+from .devices import CashDrawerSimulator, KeyboardScanner, ReceiptPrinterSimulator
 from .services.till import Till, open_trial
-from .ui.controller import Controller
+from .ui.controller import Controller, demo_till
 from .ui.window import make_view
 
 
@@ -32,15 +35,67 @@ def till_for(arguments: list[str]) -> Till | None:
     return open_trial(chosen.trial, demo.PRODUCTS, demo.TAX, demo.METHODS, None, demo.people())
 
 
+class NeedsTerminal(RuntimeError):
+    pass
+
+
+def in_terminal(stream: TextIO | None) -> bool:
+    """Whether someone can read what is written to this stream."""
+    if stream is None or not stream.isatty():
+        return False
+    if sys.platform == "win32":
+        # Windows also calls NUL a terminal, and a key written there is seen by nobody.
+        import ctypes
+        import msvcrt
+
+        try:
+            handle = msvcrt.get_osfhandle(stream.fileno())
+        except OSError:  # not a real file
+            return True
+        return bool(ctypes.windll.kernel32.GetConsoleMode(ctypes.c_void_p(handle), ctypes.byref(ctypes.c_ulong())))
+    return True
+
+
 def show_recovery(recovery: str) -> None:
+    if not in_terminal(sys.stderr):
+        raise NeedsTerminal(
+            "Cannot display the recovery key without an interactive terminal; run first-time setup in a terminal."
+            " Nothing is lost: start the till once from a terminal, and it shows the key and finishes setting up."
+        )
     print("Write this recovery key down and keep it away from this computer:", file=sys.stderr)
     print(f"  {recovery}", file=sys.stderr, flush=True)
 
 
+def show_problem(message: str) -> None:
+    """Say in a window why the till did not start: started from an icon, it has no terminal to say it in."""
+    print(message, file=sys.stderr, flush=True)
+    app = QApplication(sys.argv[:1])
+    QMessageBox.critical(None, "Not Another POS", message)
+    del app
+
+
+def controller_for(till: Till | None) -> Controller:
+    """The screens with their devices. Only the demo has simulated ones.
+
+    A trial must never say that it printed or opened something when nothing did, so
+    until there are drivers it has no printer and no drawer. The scanner is real in both.
+    """
+    if till is None:
+        return Controller(
+            demo_till(CashDrawerSimulator()), printer=ReceiptPrinterSimulator(), scanner=KeyboardScanner()
+        )
+    return Controller(till, scanner=KeyboardScanner())
+
+
 def main(argv: list[str] | None = None) -> int:
-    till = till_for(sys.argv[1:] if argv is None else argv)
+    try:
+        till = till_for(sys.argv[1:] if argv is None else argv)
+    except Exception as error:
+        if not in_terminal(sys.stderr):
+            show_problem(str(error))
+        raise
     app = QGuiApplication(sys.argv[:1])
-    controller = Controller(till)
+    controller = controller_for(till)
     view = make_view(controller)
     view.show()
     code = app.exec()

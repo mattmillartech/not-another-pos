@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import secrets
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
@@ -12,7 +13,8 @@ from pathlib import Path
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
 from ..data.database import connect
-from ..data.keys import create_key, read_key, recovery_text
+from ..data.keys import create_key, read_key, recovery_text, sync_folder
+from ..data.permissions import try_to_restrict
 from ..data.store import (
     CashDrawerEvent,
     DayTotals,
@@ -24,6 +26,8 @@ from ..data.store import (
     TradingDay,
     check_drawer_event,
 )
+from ..devices.base import Patience
+from ..devices.drawer import DrawerDevice, drawer_connected, drawer_simulated, open_cash_drawer
 from ..domain.access import MAX_WAIT, Person, usable, wait_after
 from ..domain.discount import Discount
 from ..domain.money import ONE
@@ -35,6 +39,7 @@ from .access import Attempt, check, hash_passcode
 
 DATABASE = "till.db"
 KEY = "till.key"
+DRAWER_WAIT = 1.0  # seconds the screen may stand still for a drawer that does not answer
 CODE_QUIET = 8 * 3600  # seconds with no wrong discount code before the count starts again
 
 
@@ -70,7 +75,7 @@ class Till:
         store: Store,
         methods: dict[str, Method],
         saves: bool = True,
-        drawer: Callable[[], None] | None = None,
+        drawer: DrawerDevice | None = None,
         recovery_key: str = "",
     ) -> None:
         self.store = store
@@ -78,6 +83,9 @@ class Till:
         self.saves = saves
         self._drawer = drawer  # opens the cash drawer; None when the till cannot
         self.recovery_key = recovery_key  # non-empty until first-run setup is confirmed in the GUI
+        self.drawer_simulated = drawer_simulated(drawer)
+        self._drawer_call = Patience("drawer", DRAWER_WAIT)
+        self._opened_for = 0  # the last sale the drawer was opened for
         self.tax = store.tax_settings()
         self.weigh = store.weigh_settings()
         self.people = {person.name: person for person in store.people()}
@@ -350,7 +358,32 @@ class Till:
 
     @property
     def opens_drawer(self) -> bool:
-        return self._drawer is not None
+        return drawer_connected(self._drawer)
+
+    def _pulse(self) -> str:
+        """Open the drawer once and say what went wrong. The caller has saved the reason first."""
+        drawer = self._drawer
+        if drawer is None:
+            return ""
+        try:
+            self._drawer_call.call(lambda: open_cash_drawer(drawer))
+        except Exception as error:  # noqa: BLE001 - the record stands, whatever the hardware does
+            logging.getLogger(__name__).warning("the drawer did not open: %s", type(error).__name__)
+            return f"The drawer did not open, so use its key. ({error})"
+        return ""
+
+    def open_for_sale(self, number: int) -> str:
+        """Open the drawer once for a saved sale that took cash. Says what went wrong, if anything."""
+        if self._drawer is None or number <= self._opened_for:
+            return ""
+        try:
+            if not self.store.took_cash(number):
+                return ""
+        except sqlcipher.Error:
+            logging.getLogger(__name__).exception("the sale could not be read again")
+            return "The drawer did not open: the sale could not be read again."
+        self._opened_for = number
+        return self._pulse()
 
     def set_drawer_passcode(self, required: bool, code: str, now: float) -> tuple[Attempt, str]:
         """Switch the passcode for drawer events on or off, which itself needs the admin passcode."""
@@ -383,12 +416,8 @@ class Till:
         with _writing():
             event, new = self.store.save_drawer_event(request, kind, cents, clerk, reason, by)
         self._day_stale = True
-        if new and self._drawer is not None:
-            try:
-                self._drawer()
-            except Exception as error:  # the record stands, whatever the hardware does
-                logging.getLogger(__name__).exception("the drawer did not open")
-                problem = f"{problem} The drawer did not open: {error}".strip()
+        if new:
+            problem = f"{problem} {self._pulse()}".strip()
         return event, attempt, problem
 
     def drawer_day(self) -> DrawerDay:
@@ -507,13 +536,17 @@ class Till:
 
 
 def open_demo(
-    products: Iterable[Product], tax: TaxSettings, methods: dict[str, Method], people: Iterable[Person]
+    products: Iterable[Product],
+    tax: TaxSettings,
+    methods: dict[str, Method],
+    people: Iterable[Person],
+    drawer: DrawerDevice | None = None,
 ) -> Till:
     """A till whose database is in memory and is gone when it closes."""
     store = Store(connect(Path(":memory:"), secrets.token_bytes(32)))
     store.initialise(products, tax)
     store.put_people(people)
-    return Till(store, methods, saves=False)
+    return Till(store, methods, saves=False, drawer=drawer)
 
 
 def open_trial(
@@ -523,6 +556,7 @@ def open_trial(
     methods: dict[str, Method],
     show_recovery: Callable[[str], None] | None = None,
     people: Iterable[Person] = (),
+    drawer: DrawerDevice | None = None,
 ) -> Till:
     """Open the trial database in `folder`, filling a new one with sample products.
 
@@ -530,23 +564,42 @@ def open_trial(
     `Till` so the GUI displays it on the interactive setup screen until confirmed.
     """
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not any(folder.iterdir()):  # one in use already may be shared, or somebody's home
+        try_to_restrict(folder)
     key_file, database = folder / KEY, folder / DATABASE
+    if database.exists() and not database.stat().st_size and database.with_name(f"{DATABASE}-wal").exists():
+        # A first start never gets this far. Opening it would delete the sales still in the other file.
+        raise FileNotFoundError(f"{database} is empty but {DATABASE}-wal is not. Restore {DATABASE} from a backup.")
     if key_file.exists():
         if not database.exists():
             # Never start a second, empty ledger beside an old key.
             raise FileNotFoundError(f"{database} is missing. Restore it, or remove {KEY} to start a new trial.")
         key = read_key(key_file)
     elif database.exists():
-        raise FileNotFoundError(f"{database} has no key file beside it. Restore {KEY} from the recovery key.")
+        if database.stat().st_size > 0:
+            raise FileNotFoundError(f"{database} has no key file beside it. Restore {KEY} from the recovery key.")
+        key = create_key(key_file)  # an interrupted first start: nothing was written with a key yet
+        try_to_restrict(database)
     else:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        handle = os.open(database, flags, 0o600)
+        try:
+            os.fsync(handle)
+        finally:
+            os.close(handle)
+        sync_folder(folder)
         key = create_key(key_file)
-        database.touch(mode=0o600)
+        try_to_restrict(database)
     store = Store(connect(database, key))
-    if not store.initialised():
-        if show_recovery is not None:
-            show_recovery(recovery_text(key))
-        store.initialise(products, tax)
-    if not store.people():  # also a database from before there were passcodes
-        store.put_people(people)
-    recovery = recovery_text(key) if show_recovery is None and not store.recovery_confirmed() else ""
-    return Till(store, methods, recovery_key=recovery)
+    try:
+        if not store.initialised():
+            if show_recovery is not None:
+                show_recovery(recovery_text(key))
+            store.initialise(products, tax)
+        if not store.people():  # also a database from before there were passcodes
+            store.put_people(people)
+        recovery = recovery_text(key) if show_recovery is None and not store.recovery_confirmed() else ""
+        return Till(store, methods, drawer=drawer, recovery_key=recovery)
+    except BaseException:
+        store.db.close()
+        raise

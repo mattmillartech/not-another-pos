@@ -40,13 +40,15 @@ Item {
             }
         }
     }
-    Row {
+    Pager {
         x: 8
         y: 696
-        spacing: 8
-        Btn { width: 160; height: 64; text: "Previous"; enabled: a.page > 0; onTapped: app.turnAdmin(-1) }
-        Label { width: 164; height: 64; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: "Page " + (a.page + 1) + " of " + a.pages }
-        Btn { width: 160; height: 64; text: "Next"; enabled: a.page + 1 < a.pages; onTapped: app.turnAdmin(1) }
+        buttonWidth: 160
+        labelWidth: 164
+        barHeight: 64
+        page: a.page
+        pages: a.pages
+        onTurned: function(delta) { app.turnAdmin(delta) }
     }
     Item {
         x: 532
