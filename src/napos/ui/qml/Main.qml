@@ -30,7 +30,7 @@ Rectangle {
         }
         Loader {
             anchors.fill: parent
-            source: app.view.lock.title ? "LockScreen.qml" : ""
+            source: app.view.lock.title ? "LockScreen.qml" : app.view.naming.title ? "NameScreen.qml" : ""
         }
     }
 }

@@ -43,6 +43,20 @@ class Lock:
     message: str = ""
 
 
+@dataclass
+class Naming:
+    """A name being typed on the screen keyboard."""
+
+    purpose: str  # "new" or "rename"
+    text: str = ""
+    shift: bool = False
+    message: str = ""
+
+
+NAME_LENGTH = 40
+NAME_KEYS = "abcdefghijklmnopqrstuvwxyz0123456789 -'&().,/"
+
+
 def demo_till() -> Till:
     people = demo.people()
     for person in people:
@@ -92,6 +106,9 @@ class Controller(QObject):
         self._discounting = ""  # "", "code" or "admin": which discount panel is open
         self._by_amount = False  # the admin's discount is an amount, not a percentage
         self._new_code: str | None = None  # in Settings: "" while the code is typed, then the code
+        self._naming: Naming | None = None
+        self._new_name = ""  # a new product waiting for its price
+        self._correcting = False
         self._cash_moves = 0
         self._counted: int | None = None
         self._count_at = 0
@@ -241,6 +258,7 @@ class Controller(QObject):
             return
         self._elevated = False
         self._pricing, self._entry, self._rate, self._new_code = False, "", None, None
+        self._naming, self._new_name, self._correcting = None, "", False
         self._lock = Lock("admin", then=self._screen)
         self._emit()
 
@@ -260,6 +278,19 @@ class Controller(QObject):
             self._emit()
 
     # ----- what the screens read -----
+
+    def _naming_view(self) -> dict:
+        naming = self._naming
+        if naming is None:
+            return {}
+        return {
+            "title": "Name of the new product" if naming.purpose == "new" else "New name",
+            "text": naming.text,
+            # A capital starts each name; Shift gives one anywhere else.
+            "upper": naming.shift or not naming.text,
+            "shift": naming.shift,
+            "message": naming.message,
+        }
 
     def _discount_text(self) -> str:
         sale = self.sale
@@ -309,7 +340,7 @@ class Controller(QObject):
         shown = [
             p
             for p in self.products.values()
-            if self._category == "Favourites" or p.category == self._category
+            if not p.hidden and (self._category == "Favourites" or p.category == self._category)
         ]
         pages = max((len(shown) - 1) // PAGE + 1, 1)
         count = len(sale.lines)
@@ -323,6 +354,7 @@ class Controller(QObject):
             "clerk": self._clerk,
             "clerks": self.till.clerks(),
             "lock": self._lock_view(),
+            "naming": self._naming_view(),
             "people": [
                 {"name": p.name, "set": bool(p.passcode), "admin": p.admin} for p in self.till.people.values()
             ],
@@ -463,7 +495,17 @@ class Controller(QObject):
         pages = (len(every) - 1) // ADMIN_ROWS + 1
         shown = every[self._admin_page * ADMIN_ROWS : (self._admin_page + 1) * ADMIN_ROWS]
         return {
-            "list": [{"key": q.key, "name": q.name, "price": money(q.price), "on": q.key == p.key} for q in shown],
+            "list": [
+                {"key": q.key, "name": q.name + (" (hidden)" if q.hidden else ""), "price": money(q.price), "on": q.key == p.key}
+                for q in shown
+            ],
+            "newName": self._new_name,
+            "correcting": self._correcting,
+            "category": p.category,
+            "weighed": p.weighed,
+            "voucherOk": p.voucher_ok,
+            "voucherName": demo.VOUCHER_NAME,
+            "hidden": p.hidden,
             "page": self._admin_page,
             "pages": pages,
             "key": p.key,
@@ -552,6 +594,7 @@ class Controller(QObject):
         self._entry, self._weigh, self._line = "", None, None
         self._ask, self._rate = None, None
         self._discounting, self._new_code = "", None
+        self._naming, self._new_name, self._correcting = None, "", False
         self._pay, self._pricing = "card" if self.sale.pending else "cash", False
         if screen not in ADMIN_SCREENS:
             self._elevated = False  # leaving the admin screens locks them
@@ -704,7 +747,8 @@ class Controller(QObject):
                     self._entry = candidate
                     self._emit()
                 return
-            places = 3 if self._weigh or self._line is not None or self._screen == "refund" else 2
+            quantity = self._weigh or self._line is not None or self._screen == "refund" or self._correcting
+            places = 3 if quantity else 2
             try:
                 parse_decimal(candidate if candidate != "." else "0.", places)
             except ValueError:
@@ -901,6 +945,7 @@ class Controller(QObject):
     @Slot(str)
     def pick(self, key: str) -> None:
         self._admin, self._pricing, self._entry = key, False, ""
+        self._new_name, self._correcting = "", False
         self._emit()
 
     @Slot(int)
@@ -911,7 +956,7 @@ class Controller(QObject):
 
     @Slot()
     def editPrice(self) -> None:
-        self._pricing, self._entry = True, ""
+        self._pricing, self._entry, self._correcting = True, "", False
         self._emit()
 
     @Slot()
@@ -919,8 +964,14 @@ class Controller(QObject):
         typed = self._typed_cents()
         if not self._elevated or not self._pricing or not typed:
             return
-        changed = replace(self.products[self._admin], price=typed)
+        if self._new_name:
+            category = self._category if self._category in demo.CATEGORIES[1:] else demo.CATEGORIES[1]
+            changed = Product(uuid4().hex[:8], self._new_name, typed, category)
+        else:
+            changed = replace(self.products[self._admin], price=typed)
         if self._save(lambda: self.till.put_product(changed)):
+            self._admin, self._new_name = changed.key, ""
+            self._admin_page = list(self.products).index(changed.key) // ADMIN_ROWS
             self._pricing, self._entry = False, ""
             self._emit()
 
@@ -933,6 +984,112 @@ class Controller(QObject):
         choices = ["", NO_TAX, *(r.key for r in self.tax.rates)]
         changed = replace(p, tax=choices[(choices.index(p.tax) + 1) % len(choices)])
         if self._save(lambda: self.till.put_product(changed)):
+            self._emit()
+
+    # ----- product names and details -----
+
+    @Slot()
+    def newProduct(self) -> None:
+        if self._elevated and self._screen == "admin":
+            self._naming = Naming("new")
+            self._pricing, self._correcting, self._entry, self._new_name = False, False, "", ""
+            self._emit()
+
+    @Slot()
+    def renameProduct(self) -> None:
+        if self._elevated and self._screen == "admin":
+            self._naming = Naming("rename", self.products[self._admin].name)
+            self._emit()
+
+    @Slot(str)
+    def nameKey(self, key: str) -> None:
+        naming = self._naming
+        if naming and len(key) == 1 and key in NAME_KEYS and len(naming.text) < NAME_LENGTH:
+            naming.text += key.upper() if naming.shift or not naming.text else key
+            naming.shift, naming.message = False, ""
+            self._emit()
+
+    @Slot()
+    def nameBack(self) -> None:
+        if self._naming:
+            self._naming.text = self._naming.text[:-1]
+            self._emit()
+
+    @Slot()
+    def nameShift(self) -> None:
+        if self._naming:
+            self._naming.shift = not self._naming.shift
+            self._emit()
+
+    @Slot()
+    def nameCancel(self) -> None:
+        self._naming = None
+        self._emit()
+
+    @Slot()
+    def nameOk(self) -> None:
+        naming = self._naming
+        if naming is None or not self._elevated:
+            return
+        name = " ".join(naming.text.split())
+        if not name:
+            naming.message = "Type a name."
+        elif any(p.name.casefold() == name.casefold() and (naming.purpose == "new" or p.key != self._admin)
+                 for p in self.products.values()):  # fmt: skip
+            naming.message = f"There is already a product called {name}."
+        elif naming.purpose == "new":
+            self._naming, self._new_name, self._pricing, self._entry = None, name, True, ""
+        else:
+            changed = replace(self.products[self._admin], name=name)
+            if self._save(lambda: self.till.put_product(changed)):
+                self._naming = None
+            else:
+                naming.message = self._message
+        self._emit()
+
+    def _change_product(self, **changes: object) -> None:
+        if not self._elevated or self._screen != "admin":
+            return
+        changed = replace(self.products[self._admin], **changes)  # type: ignore[arg-type]
+        if self._save(lambda: self.till.put_product(changed)):
+            self._emit()
+
+    @Slot()
+    def cycleCategory(self) -> None:
+        choices = demo.CATEGORIES[1:]
+        current = self.products[self._admin].category
+        at = choices.index(current) + 1 if current in choices else 0
+        self._change_product(category=choices[at % len(choices)])
+
+    @Slot()
+    def toggleWeighed(self) -> None:
+        weighed = not self.products[self._admin].weighed
+        self._change_product(weighed=weighed, unit="kg" if weighed else "")
+
+    @Slot()
+    def toggleVoucherOk(self) -> None:
+        self._change_product(voucher_ok=not self.products[self._admin].voucher_ok)
+
+    @Slot()
+    def toggleHidden(self) -> None:
+        self._change_product(hidden=not self.products[self._admin].hidden)
+
+    @Slot()
+    def startCorrection(self) -> None:
+        if self._elevated and self.products[self._admin].stock is not None:
+            self._correcting, self._pricing, self._entry, self._new_name = True, False, "", ""
+            self._emit()
+
+    @Slot()
+    def saveCorrection(self) -> None:
+        if not self._elevated or not self._correcting:
+            return
+        try:
+            counted = parse_decimal(self._entry, 3)
+        except ValueError:
+            return
+        if self._save(lambda: self.till.correct_stock(self._admin, counted)):
+            self._correcting, self._entry = False, ""
             self._emit()
 
     # ----- discount codes -----

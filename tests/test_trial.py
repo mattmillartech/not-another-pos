@@ -9,7 +9,6 @@ from sqlcipher3 import dbapi2 as sqlcipher
 from napos import demo
 from napos.data import database
 from napos.data.keys import create_key
-from napos.data.store import Store
 from napos.services.till import Till, open_trial
 from napos.ui.controller import Controller
 
@@ -212,12 +211,13 @@ def test_a_database_from_before_passcodes_is_upgraded(tmp_path: Path, monkeypatc
     with monkeypatch.context() as old:
         old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:1])
         key = create_key(tmp_path / "till.key")
-        store = Store(database.connect(tmp_path / "till.db", key))
-        store.initialise(demo.PRODUCTS, demo.TAX)
-        store.db.close()
+        db = database.connect(tmp_path / "till.db", key)
+        db.execute("INSERT INTO product (key, name, price, category) VALUES ('tea', 'Tea', 250, 'Drinks')")
+        db.execute("INSERT INTO setting VALUES ('setup.done', '1')")
+        db.close()
     till, _ = open_in(tmp_path)
     assert till.clerks() == demo.CLERKS and till.admins()[0].passcode == ""
-    assert len(till.products) == len(demo.PRODUCTS)
+    assert list(till.products) == ["tea"] and not till.products["tea"].hidden
     assert list(tmp_path.glob(f"till.db.before-{len(database.MIGRATIONS)}-from-1*"))
 
 

@@ -782,3 +782,75 @@ def test_undo_does_not_change_a_discount_given_after_the_removal(screen) -> None
     controller.remove(0)
     discounted(controller, "5", "0")
     assert not controller.view["canUndo"] and controller.view["total"] == "$3.25"
+
+
+def type_name(controller: Controller, name: str) -> None:
+    for letter in name:
+        controller.nameKey(letter.lower())
+    controller.nameOk()
+
+
+def test_a_new_product_needs_only_a_name_and_a_price_and_sells_at_once(screen) -> None:
+    controller, _, tap = screen
+    controller.start("Alex")
+    controller.tap("coffee")
+    admin(controller)
+    QTest.qWait(50)
+    tap(648, 720)  # New product
+    assert controller.view["naming"]["title"] == "Name of the new product"
+    type_name(controller, "plum jam")
+    for pressed in "8.50":
+        controller.key(pressed)
+    controller.savePrice()
+    assert controller.view["admin"]["name"] == "Plum jam" and controller.view["admin"]["price"] == "$8.50"
+    controller.go("sell")
+    assert controller.view["total"] == "$2.75", "the basket is left as it was"
+    controller.turnPage(1)
+    key = controller.view["tiles"][0]["key"]
+    controller.tap(key)
+    assert controller.view["total"] == "$11.25"
+
+
+def test_a_product_can_be_renamed_but_not_to_a_name_in_use(screen) -> None:
+    controller, _, tap = screen
+    controller.start("Alex")
+    admin(controller)
+    controller.pick("coffee")
+    controller.renameProduct()
+    for _ in "Coffee":
+        controller.nameBack()
+    type_name(controller, "lemonade")
+    assert "already a product" in controller.view["naming"]["message"]
+    for _ in "lemonade":
+        controller.nameBack()
+    QTest.qWait(50)
+    tap(61, 366)  # the q key
+    type_name(controller, "uiche")
+    assert controller.view["admin"]["name"] == "Quiche" and not controller.view["naming"]
+
+
+def test_product_details_are_changed_with_a_tap(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller)
+    controller.pick("cookie")
+    controller.cycleCategory()
+    controller.toggleWeighed()
+    controller.toggleVoucherOk()
+    p = controller.products["cookie"]
+    assert (p.category, p.weighed, p.unit, p.voucher_ok) == ("Drinks", True, "kg", True)
+    controller.toggleHidden()
+    controller.go("sell")
+    assert "cookie" not in [t["key"] for t in controller.view["tiles"]]
+
+
+def test_stock_is_corrected_to_what_is_on_the_shelf(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller)
+    controller.pick("bread")
+    controller.startCorrection()
+    for pressed in "5":
+        controller.key(pressed)
+    controller.saveCorrection()
+    assert controller.view["admin"]["stock"] == "5" and controller.products["bread"].stock == 5000

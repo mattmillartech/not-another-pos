@@ -135,6 +135,8 @@ MIGRATIONS = (
         amount INTEGER NOT NULL DEFAULT 0
     );
     """,
+    # 4: products taken off the sale screen
+    "ALTER TABLE product ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;",
 )
 
 

@@ -115,6 +115,14 @@ class Till:
                 self.store.move_stock(key, "received", units * ONE)
             self._reload()
 
+    def correct_stock(self, key: str, counted: int) -> None:
+        """Set a counted product's stock to what was counted on the shelf."""
+        stock = self.products[key].stock
+        if stock is not None and counted != stock:
+            with _writing():
+                self.store.move_stock(key, "corrected", counted - stock, "counted")
+            self._reload()
+
     def set_tax(self, settings: TaxSettings) -> None:
         with _writing():
             self.store.put_tax_settings(settings)

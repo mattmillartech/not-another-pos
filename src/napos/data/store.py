@@ -137,11 +137,11 @@ class Store:
         if product.tax not in ("", "none") and not self.db.execute(known, (product.tax,)).fetchone():
             raise ValueError(f"there is no tax rate called {product.tax!r}")
         self.db.execute(
-            "INSERT INTO product (key, name, price, category, weighed, unit, counted, voucher_ok, tax)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET name = excluded.name,"
+            "INSERT INTO product (key, name, price, category, weighed, unit, counted, voucher_ok, tax, hidden)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET name = excluded.name,"
             " price = excluded.price, category = excluded.category, weighed = excluded.weighed,"
             " unit = excluded.unit, counted = excluded.counted, voucher_ok = excluded.voucher_ok,"
-            " tax = excluded.tax",
+            " tax = excluded.tax, hidden = excluded.hidden",
             (
                 product.key,
                 product.name,
@@ -152,6 +152,7 @@ class Store:
                 product.stock is not None,
                 product.voucher_ok,
                 product.tax,
+                product.hidden,
             ),
         )
         # Counting starts, or starts again, from the count given now: sales made
@@ -163,13 +164,16 @@ class Store:
 
     def products(self) -> list[Product]:
         rows = self.db.execute(
-            "SELECT p.key, p.name, p.price, p.category, p.weighed, p.unit, p.counted, p.voucher_ok, p.tax,"
+            "SELECT p.key, p.name, p.price, p.category, p.weighed, p.unit, p.counted, p.voucher_ok, p.tax, p.hidden,"
             " (SELECT coalesce(sum(quantity), 0) FROM stock_movement m WHERE m.product_key = p.key)"
             " FROM product p ORDER BY p.rowid"
         ).fetchall()
         return [
-            Product(key, name, price, category, bool(weighed), unit, count if counted else None, bool(voucher), tax)
-            for key, name, price, category, weighed, unit, counted, voucher, tax, count in rows
+            Product(
+                key, name, price, category, bool(weighed), unit, count if counted else None, bool(voucher), tax,
+                bool(hidden),
+            )
+            for key, name, price, category, weighed, unit, counted, voucher, tax, hidden, count in rows
         ]
 
     # ----- tax -----
