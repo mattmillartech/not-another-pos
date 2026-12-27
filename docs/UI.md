@@ -53,6 +53,18 @@ At zero due commit once, disable repeat taps and show **Saved** with receipt num
 
 Use the left panel for a searchable list and the right for details. Tabs cover Products, Sales, Payouts, Reports and Settings. A product or size has a **Count stock** switch, the count, **Received** (quantity, optional supplier), **Correct** (new count and reason) and its history. Tap a product, edit name, size or price, then Save. A new product needs name and price only. Codes are optional. **Settings** holds the till-wide tax switch, rates, default rate and price mode, whether custom amounts and cash drawer actions need the admin passcode (both on until switched off), and later cash rounding, payment rules and denominations. Each product has a **Tax** button: default, none, or one rate. Show applicable tax in the sale breakdown. Preview reports and claim sheets before export.
 
+### Product files
+
+**Products → Import CSV** adds and changes products from a file in four steps: choose the file, match its columns, look at the preview, commit. It reads this till's own export and the Square and Shopify ones. **Export CSV** writes every product, and **Export template** an example.
+
+- Only matched columns change a product. A blank barcode, short code or tax rate means none (for tax, the default). Any other blank cell leaves the product as it is.
+- The preview lists every change to every product. Nothing is written while any row has an error, and a commit saves all rows or none.
+- A stock column sets the count: for a counted product the difference is recorded as a correction. Leave the column unmatched when the file is older than the last sales.
+- How a counted product is sold (by piece, by weight, or in which unit) cannot change until **Count stock** is off.
+- A row with more cells than headers, a barcode or short code that two products would share, and a barcode that a spreadsheet has shortened (5.01E+12) are errors.
+- Square's variation and Shopify's options are added to the name. Without a SKU, Square's token or Shopify's handle and options are the key. Shopify rows with only a picture are left out.
+- Exported text that a spreadsheet would run as a formula gets an apostrophe in front. Import takes it off.
+
 **Sales → receipt number, recent sales or date → sale → Refund**. Show remaining returnable quantities on the left with minus, quantity keypad, plus and All per line, plus Everything and Clear. On the right show kept total, one **Give back** breakdown by method and whole bill count, and any restriction in plain language. Offer one fewer bill only when the rules allow more money back. Require a reason, then **Review → Confirm refund** once. When a returned item is counted, ask **Put back in stock?** per line, off by default. Reconcile external refunds like card payments. **Correct payment** uses the same sale lookup and a separate before/after review without returning stock. Both actions preserve the original sale.
 
 ## Payouts

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import secrets
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -234,6 +234,18 @@ class Till:
             self.store.put_product(product)
         self.products[product.key] = product  # still right if the read below fails
         self._reload((product.key,))
+
+    def import_products(
+        self, products: Iterable[Product], counts: Mapping[str, int] | None = None, *, add_only: bool = False
+    ) -> tuple[int, int]:
+        """Add or change products, all or none. `counts` corrects the stock of products already counted."""
+        batch = list(products)
+        with _writing():
+            result = self.store.import_products(batch, counts, add_only=add_only)
+        for product in batch:
+            self.products[product.key] = product  # still right if the read below fails
+        self._reload()
+        return result
 
     def receive(self, key: str, units: int) -> None:
         if self.products[key].stock is not None:

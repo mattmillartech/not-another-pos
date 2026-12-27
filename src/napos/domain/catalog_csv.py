@@ -1,0 +1,778 @@
+"""Pure-Python CSV catalog import, preset auto-mapping, dry-run validation, and export.
+
+No Qt imports belong here. Prices are parsed into whole cents and stock counts
+into thousandths using `parse_decimal`.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import re
+from collections import Counter
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field, replace
+from typing import Any, Literal
+
+from .money import ONE, money, parse_decimal, quantity_text
+from .sale import Product
+from .tax import NO_TAX
+
+MAX_CSV_BYTES = 5 * 1024 * 1024  # 5 MiB limit for offline till safety
+
+CANONICAL_HEADERS: tuple[str, ...] = (
+    "key",
+    "name",
+    "price",
+    "category",
+    "weighed",
+    "unit",
+    "stock",
+    "voucher_ok",
+    "tax",
+    "hidden",
+    "barcode",
+    "code",
+    "tare",
+)
+
+FIELD_LABELS: dict[str, str] = {
+    "key": "Key",
+    "name": "Name (required)",
+    "price": "Price (required)",
+    "category": "Category",
+    "weighed": "Sold by weight",
+    "unit": "Unit",
+    "stock": "Stock count",
+    "voucher_ok": "Voucher eligible",
+    "tax": "Tax rate key",
+    "hidden": "Hidden",
+    "barcode": "Barcode",
+    "code": "Short code",
+    "tare": "Container weight",
+}
+
+PRESET_LABELS: dict[str, str] = {
+    "native": "Not Another POS",
+    "square": "Square POS",
+    "shopify": "Shopify POS",
+    "custom": "Custom",
+}
+
+ImportMode = Literal["upsert", "add_only"]
+PresetName = Literal["native", "square", "shopify", "custom"]
+
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_WEIGHT_UNITS = {"kg": "kg", "g": "g", "lb": "lb", "lbs": "lb", "oz": "oz", "mg": "mg"}
+_PIECE_UNITS = frozenset({"each", "ea", "item", "per item", "piece", "unit"})
+_DEFAULT_CATEGORY = "Food"
+MAX_PRICE = 100_000_000  # cents
+MAX_COUNT = 1_000_000_000  # thousandths
+# What a spreadsheet makes of a long barcode: 5.01235E+12. The lost digits cannot be recovered.
+_EXPONENT = re.compile(r"\d+(\.\d+)?E\+\d+|\d+\.\d+E\d+", re.IGNORECASE)
+
+_TRUE_VALUES = frozenset({"true", "yes", "y", "1"})
+_FALSE_VALUES = frozenset({"false", "no", "n", "0"})
+
+
+@dataclass(frozen=True)
+class ParsedCsv:
+    headers: tuple[str, ...]
+    rows: tuple[dict[str, str], ...]
+    numbers: tuple[int, ...] = ()  # the spreadsheet row of each; blank rows are left out but still counted
+    too_long: Mapping[int, int] = field(default_factory=dict)  # spreadsheet row: cells, where more than headers
+
+    def number(self, index: int) -> int:
+        return self.numbers[index] if self.numbers else index + 2
+
+
+@dataclass(frozen=True)
+class RowError:
+    row: int  # 1-based spreadsheet row number (header is row 1, first data row is 2)
+    column: str
+    message: str
+    fix: str
+
+
+@dataclass(frozen=True)
+class PreviewRow:
+    row: int
+    action: Literal["add", "update", "unchanged", "error"]
+    key: str
+    name: str
+    price_text: str
+    detail: str
+
+
+@dataclass(frozen=True)
+class DryRunResult:
+    new_products: tuple[Product, ...]
+    updated_products: tuple[Product, ...]
+    unchanged_count: int
+    errors: tuple[RowError, ...]
+    preview_rows: tuple[PreviewRow, ...]
+    stock_counts: Mapping[str, int] = field(default_factory=dict)  # new counts for products already counted
+    skipped: int = 0  # rows that hold only a picture
+
+    @property
+    def can_commit(self) -> bool:
+        return not self.errors and bool(self.new_products or self.updated_products)
+
+    @property
+    def commit_products(self) -> tuple[Product, ...]:
+        return (*self.new_products, *self.updated_products)
+
+
+def sanitize_csv_cell(value: str) -> str:
+    """Put an apostrophe before text a spreadsheet would run as a formula. `plain_csv_cell` takes it off."""
+    return "'" + value if value.startswith((*_FORMULA_PREFIXES, "'")) else value
+
+
+def plain_csv_cell(value: str) -> str:
+    """The text as it was before `sanitize_csv_cell`."""
+    return value[1:] if value.startswith("'") and value[1:].startswith((*_FORMULA_PREFIXES, "'")) else value
+
+
+def _norm(header: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", header.strip().casefold()).strip()
+
+
+def _slugify(text: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", text.strip().casefold()).strip("-")
+    return slug[:40]
+
+
+def _format_price(cents: int) -> str:
+    whole, part = divmod(cents, 100)
+    return f"{whole}.{part:02d}"
+
+
+def starter_template_csv() -> str:
+    """Return a canonical UTF-8 starter CSV template with sample products."""
+    samples = (
+        Product("apple-pie", "Apple pie", 1450, "Food", stock=10000, voucher_ok=True, barcode="0123456789012", code="101"),
+        Product("sourdough", "Sourdough loaf", 725, "Food", stock=6000, voucher_ok=True, code="102"),
+        Product("cheddar-kg", "Aged cheddar", 2150, "By weight", weighed=True, unit="kg", tax="none", code="201"),
+        Product("canvas-tote", "Canvas tote", 950, "Gifts", barcode="0123456789098", code="301"),
+    )
+    return export_catalog_csv(samples)
+
+
+def export_catalog_csv(products: Iterable[Product]) -> str:
+    """Export products in the canonical UTF-8 CSV format."""
+    buf = io.StringIO(newline="")
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(CANONICAL_HEADERS)
+    for p in products:
+        writer.writerow(
+            [
+                sanitize_csv_cell(p.key),
+                sanitize_csv_cell(p.name),
+                _format_price(p.price),
+                sanitize_csv_cell(p.category),
+                "true" if p.weighed else "false",
+                sanitize_csv_cell(p.unit),
+                "" if p.stock is None else quantity_text(p.stock),
+                "true" if p.voucher_ok else "false",
+                sanitize_csv_cell(p.tax),
+                "true" if p.hidden else "false",
+                sanitize_csv_cell(p.barcode),
+                sanitize_csv_cell(p.code),
+                quantity_text(p.tare) if p.tare else "",
+            ]
+        )
+    return buf.getvalue()
+
+
+def export_errors_csv(errors: Iterable[RowError]) -> str:
+    """Export dry-run validation errors as a sanitized CSV report."""
+    buf = io.StringIO(newline="")
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(["row", "column", "error", "suggested_fix"])
+    for err in errors:
+        writer.writerow(
+            [
+                str(err.row),
+                sanitize_csv_cell(err.column),
+                sanitize_csv_cell(err.message),
+                sanitize_csv_cell(err.fix),
+            ]
+        )
+    return buf.getvalue()
+
+
+def parse_csv_bytes(data: bytes, *, max_bytes: int = MAX_CSV_BYTES) -> ParsedCsv:
+    """Decode and parse UTF-8 CSV bytes with a strict size limit."""
+    if len(data) > max_bytes:
+        limit_mb = max_bytes / (1024 * 1024)
+        raise ValueError(f"CSV file is too large (limit is {limit_mb:.1f} MB).")
+    if not data.strip():
+        raise ValueError("CSV file is empty.")
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError as error:
+        raise ValueError("CSV file must be saved as UTF-8 text.") from error
+
+    reader = csv.reader(io.StringIO(text, newline=""), strict=True)  # a quote left open is an error
+    try:
+        raw_headers, *raw_rows = reader
+    except csv.Error as error:
+        raise ValueError(f"CSV file cannot be read near line {reader.line_num}: {error}.") from error
+    if not raw_headers or not any(h.strip() for h in raw_headers):
+        raise ValueError("CSV file has no header row.")
+
+    headers: list[str] = []
+    seen: dict[str, int] = {}
+    for index, raw in enumerate(raw_headers):
+        name = raw.strip() or f"Column {index + 1}"
+        if name in seen:
+            seen[name] += 1
+            name = f"{name} ({seen[name]})"
+        else:
+            seen[name] = 1
+        headers.append(name)
+
+    rows: list[dict[str, str]] = []
+    numbers: list[int] = []
+    too_long: dict[int, int] = {}
+    for number, raw_row in enumerate(raw_rows, start=2):
+        if not any(cell.strip() for cell in raw_row):
+            continue
+        numbers.append(number)
+        if len(raw_row) > len(headers):  # its values may be under the wrong headers
+            too_long[number] = len(raw_row)
+        padded = raw_row + [""] * max(0, len(headers) - len(raw_row))
+        rows.append({headers[i]: padded[i] for i in range(len(headers))})
+
+    if not rows:
+        raise ValueError("CSV file has headers but no product rows.")
+    return ParsedCsv(tuple(headers), tuple(rows), tuple(numbers), too_long)
+
+
+def _find_header(headers: tuple[str, ...], aliases: tuple[str, ...], *, prefix: str = "") -> str:
+    by_norm = {_norm(h): h for h in headers}
+    for alias in aliases:
+        match = by_norm.get(_norm(alias))
+        if match:
+            return match
+    if prefix:
+        norm_prefix = _norm(prefix)
+        for h in headers:
+            if _norm(h).startswith(norm_prefix):
+                return h
+    return ""
+
+
+def detect_preset(headers: tuple[str, ...]) -> PresetName:
+    """Detect whether headers match Not Another POS, Square POS, or Shopify POS."""
+    normed = {_norm(h) for h in headers}
+    square_hits = sum(
+        1
+        for sig in ("token", "item name", "variation name", "gtin", "reporting category")
+        if sig in normed
+    )
+    if any(h.startswith("current quantity") for h in normed):
+        square_hits += 1
+    shopify_hits = sum(
+        1
+        for sig in ("handle", "title", "variant sku", "variant price", "variant inventory qty", "variant barcode", "variant taxable")
+        if sig in normed
+    )
+    native_hits = sum(
+        1
+        for sig in ("key", "name", "price", "category", "weighed", "voucher ok", "tax", "hidden")
+        if sig in normed
+    )
+    if shopify_hits >= 2 and shopify_hits >= square_hits and shopify_hits >= native_hits:
+        return "shopify"
+    if square_hits >= 2 and square_hits >= native_hits:
+        return "square"
+    if native_hits >= 2:
+        return "native"
+    return "custom"
+
+
+def build_mapping(headers: tuple[str, ...], preset: PresetName) -> dict[str, str]:
+    """Build a field -> CSV header mapping for the given preset."""
+    if preset == "square":
+        key_col = _find_header(headers, ("sku", "token", "key"))
+        code_col = _find_header(headers, ("token", "code", "short code")) if _norm(key_col) == "sku" else _find_header(headers, ("sku", "code", "short code"))
+        if code_col == key_col:
+            code_col = ""
+        return {
+            "key": key_col,
+            "name": _find_header(headers, ("item name", "name", "title")),
+            "price": _find_header(headers, ("price", "default unit price", "unit price")),
+            "category": _find_header(headers, ("category", "reporting category")),
+            "weighed": _find_header(headers, ("weighed", "sold by weight")),
+            "unit": _find_header(headers, ("unit", "sellable unit", "unit and precision")),
+            "stock": _find_header(headers, ("current quantity", "stock", "quantity"), prefix="current quantity"),
+            "voucher_ok": _find_header(headers, ("voucher ok", "voucher_ok", "voucher")),
+            "tax": _find_header(headers, ("tax", "tax rate", "tax_rate")),
+            "hidden": _find_header(headers, ("archived", "hidden")),
+            "barcode": _find_header(headers, ("gtin", "barcode", "upc", "ean")),
+            "code": code_col,
+            "tare": _find_header(headers, ("tare", "container weight")),
+        }
+
+    if preset == "shopify":
+        key_col = _find_header(headers, ("variant sku", "handle", "sku", "key"))
+        return {
+            "key": key_col,
+            "name": _find_header(headers, ("title", "name", "item name")),
+            "price": _find_header(headers, ("variant price", "price")),
+            "category": _find_header(headers, ("type", "product category", "category")),
+            "weighed": _find_header(headers, ("weighed", "sold by weight")),
+            "unit": _find_header(headers, ("unit",)),  # the variant weight unit is for shipping
+            "stock": _find_header(headers, ("variant inventory qty", "stock", "quantity")),
+            "voucher_ok": _find_header(headers, ("voucher ok", "voucher_ok", "voucher")),
+            "tax": _find_header(headers, ("variant taxable", "tax", "tax rate")),
+            "hidden": _find_header(headers, ("status", "archived", "hidden")),
+            "barcode": _find_header(headers, ("variant barcode", "barcode", "gtin", "upc")),
+            "code": _find_header(headers, ("code", "short code")),  # one handle covers every variant
+            "tare": _find_header(headers, ("tare", "container weight")),
+        }
+
+    # Native or custom: match canonical names and common aliases.
+    return {
+        "key": _find_header(headers, ("key", "product key", "id", "sku", "handle", "token")),
+        "name": _find_header(headers, ("name", "product name", "item name", "title")),
+        "price": _find_header(headers, ("price", "unit price", "variant price", "sell price")),
+        "category": _find_header(headers, ("category", "department", "type")),
+        "weighed": _find_header(headers, ("weighed", "sold by weight", "by weight")),
+        "unit": _find_header(headers, ("unit", "measure")),
+        "stock": _find_header(headers, ("stock", "stock count", "quantity", "qty", "current quantity"), prefix="current quantity"),
+        "voucher_ok": _find_header(headers, ("voucher ok", "voucher_ok", "voucher", "voucher eligible")),
+        "tax": _find_header(headers, ("tax", "tax key", "tax rate", "tax_rate", "variant taxable")),
+        "hidden": _find_header(headers, ("hidden", "archived", "status")),
+        "barcode": _find_header(headers, ("barcode", "gtin", "upc", "ean", "variant barcode")),
+        "code": _find_header(headers, ("code", "short code", "lookup code", "plu")),
+        "tare": _find_header(headers, ("tare", "container weight")),
+    }
+
+
+def auto_map_headers(headers: tuple[str, ...]) -> tuple[PresetName, dict[str, str]]:
+    """Detect the best header preset and return (preset_name, mapping)."""
+    preset = detect_preset(headers)
+    return preset, build_mapping(headers, preset)
+
+
+def _parse_bool(raw: str, *, field_name: str, header: str) -> bool:
+    text = raw.strip().casefold()
+    if field_name == "hidden" and _norm(header) == "status":
+        if text == "active":
+            return False
+        if text in ("archived", "draft"):
+            return True
+    if text in _TRUE_VALUES:
+        return True
+    if text in _FALSE_VALUES:
+        return False
+    raise ValueError(f"Unrecognized yes/no value '{raw.strip()}'")
+
+
+def _parse_price(raw: str) -> int:
+    text = raw.strip()
+    if not text:
+        raise ValueError("Missing price")
+    if text.startswith("$"):
+        text = text[1:].strip()
+    if text.startswith("-"):
+        raise ValueError(f"Negative price '{raw.strip()}'")
+    try:
+        cents = parse_decimal(text, 2)
+    except ValueError as error:
+        if "too many decimal places" in str(error):
+            raise ValueError(f"Too many decimal places in price '{raw.strip()}'") from error
+        raise ValueError(f"Invalid price '{raw.strip()}'") from error
+    if cents > MAX_PRICE:
+        raise ValueError(f"Price '{raw.strip()}' is too high")
+    return cents
+
+
+def _parse_count(raw: str, what: str) -> int:
+    text = raw.strip()
+    digits = text.removeprefix("-")
+    try:
+        count = parse_decimal(digits, 3)
+    except ValueError as error:
+        if "too many decimal places" in str(error):
+            raise ValueError(f"Too many decimal places in {what} '{text}'") from error
+        raise ValueError(f"Invalid {what} '{text}'") from error
+    if count > MAX_COUNT:
+        raise ValueError(f"The {what} '{text}' is too high")
+    return -count if text.startswith("-") else count
+
+
+def _parse_tax(raw: str, *, header: str, valid_tax_keys: frozenset[str]) -> str:
+    text = raw.strip()
+    if not text:
+        return ""
+    lowered = text.casefold()
+    if _norm(header) == "variant taxable":
+        if lowered in _TRUE_VALUES:
+            return ""
+        if lowered in _FALSE_VALUES:
+            return NO_TAX
+        raise ValueError(f"Invalid taxable flag '{text}'")
+    if lowered == NO_TAX:
+        return NO_TAX
+    if text in valid_tax_keys:
+        return text
+    raise ValueError(f"Unknown tax rate key '{text}'")
+
+
+@dataclass
+class _Row:
+    """One product row of the file, with what its other-till format leaves to be worked out."""
+
+    number: int
+    cells: dict[str, str]
+    key: str
+    name: str
+    product: Product | None = None
+    barcode: str = ""
+    code: str = ""
+    errors: list[RowError] = field(default_factory=list)
+
+    def fail(self, column: str, message: str, fix: str) -> None:
+        self.errors.append(RowError(self.number, column, message, fix))
+
+
+def _source_rows(
+    parsed: ParsedCsv, mapping: Mapping[str, str], source: PresetName
+) -> tuple[list[_Row], int]:
+    """The product rows with their keys and names, and how many picture-only rows were left out.
+
+    Square lists each variation of an item on its own row. Shopify writes the
+    title, type and status only on a product's first row, and adds rows that
+    hold only a picture. In both the SKU may be blank.
+    """
+    headers = parsed.headers
+    key_col, name_col = mapping.get("key", ""), mapping.get("name", "")
+    rows: list[_Row] = []
+    skipped = 0
+    variation = _find_header(headers, ("variation name",)) if source == "square" else ""
+    cleaned = [{header: plain_csv_cell(cell.strip()) for header, cell in row.items()} for row in parsed.rows]
+    variations = Counter(" ".join(row.get(name_col, "").split()) for row in cleaned)
+    handle = _find_header(headers, ("handle",)) if source == "shopify" else ""
+    shared = [
+        h for h in (_find_header(headers, (alias,)) for alias in ("title", "type", "product category", "status")) if h
+    ]
+    options = [h for h in (_find_header(headers, (f"option{n} value",)) for n in (1, 2, 3)) if h]
+    own = [h for h in (_find_header(headers, (alias,)) for alias in ("title", "variant sku", "variant price")) if h]
+    first: dict[str, dict[str, str]] = {}  # the first row of each Shopify product
+
+    for index, row in enumerate(cleaned):
+        chosen: list[str] = []
+        if handle and row[handle]:
+            if not any(row[h] for h in (*own, *options)):
+                skipped += 1
+                continue
+            parent = first.setdefault(row[handle], row)
+            row.update({h: row[h] or parent[h] for h in shared})
+            chosen = [row[h] for h in options if row[h] and row[h].casefold() != "default title"]
+        name = " ".join(row.get(name_col, "").split())
+        choice = row[variation] if variation else ""
+        # "Regular" is what Square calls the only variation of an item that has none.
+        if choice and (choice.casefold() != "regular" or variations[name] > 1):
+            chosen = [choice]
+        if key_col:
+            key = row.get(key_col, "")
+            if source == "shopify":
+                key = key.removeprefix("'")  # Shopify's own mark for text
+            if not key and handle:
+                key = "-".join([row[handle], *filter(None, (_slugify(value) for value in chosen))])
+            elif not key and source == "square":
+                key = row.get(_find_header(headers, ("token",)), "")
+        else:
+            key = ""
+        if chosen and name and _norm(name_col) in ("title", "item name"):
+            name = f"{name} - {' / '.join(' '.join(value.split()) for value in chosen)}"
+        if not key_col:
+            key = _slugify(name)
+        rows.append(_Row(parsed.number(index), row, key, name))
+    return rows, skipped
+
+
+def _read_row(
+    row: _Row,
+    mapping: Mapping[str, str],
+    base: Product | None,
+    tax_keys: frozenset[str],
+) -> None:
+    """Work out the product a row describes, starting from the one the till has.
+
+    Only mapped columns change anything. A blank barcode, code or tax rate is a
+    value: none, none and the till's default. Any other blank cell leaves the
+    product as it is.
+    """
+
+    def cell(name: str) -> str:
+        return row.cells.get(mapping.get(name, ""), "")
+
+    def flag(name: str) -> bool | None:
+        if not cell(name):
+            return None
+        try:
+            return _parse_bool(cell(name), field_name=name, header=mapping[name])
+        except ValueError as error:
+            fix = "Use true/false, yes/no, or active/archived." if name == "hidden" else "Use true/false or yes/no."
+            row.fail(name, f"{error}.", fix)
+            return None
+
+    def count(name: str, what: str, allowed: int | None) -> int | None:
+        """A quantity of zero or more. `allowed` may be below zero, as when more was sold than counted."""
+        if not cell(name):
+            return None
+        try:
+            value = _parse_count(cell(name), what)
+        except ValueError as error:
+            decimal = "decimal" in str(error)
+            row.fail(name, f"{error}.", "Use at most three decimal places, such as 1.25." if decimal
+                     else "Enter 0 or a positive number, or leave blank.")  # fmt: skip
+            return None
+        if value < 0 and value != allowed:
+            row.fail(name, f"Negative {what} '{cell(name)}'.", "Enter 0 or a positive number, or leave blank.")
+            return None
+        return value
+
+    values: dict[str, Any] = {"name": row.name}
+    try:
+        values["price"] = _parse_price(cell("price"))
+    except ValueError as error:
+        row.fail(
+            "price",
+            f"{error}.",
+            "Use at most two decimal places, such as 6.50."
+            if "decimal" in str(error)
+            else "Enter 0 or a positive price, such as 6.50.",
+        )
+    if cell("category"):
+        values["category"] = cell("category")
+    for name in ("voucher_ok", "hidden"):
+        if (on := flag(name)) is not None:
+            values[name] = on
+
+    # How it is sold: a weighed product has a unit, and only a weighed one has a container weight.
+    was_weighed, was_unit = (base.weighed, base.unit) if base else (False, "")
+    said = "" if _norm(mapping.get("unit", "")) == "variant weight unit" else cell("unit")
+    said = _WEIGHT_UNITS.get(said.casefold(), said)
+    by_flag = flag("weighed")
+    weighed = by_flag if by_flag is not None else said in _WEIGHT_UNITS if said else was_weighed
+    if said.casefold() in _PIECE_UNITS:
+        unit = ""
+    else:
+        unit = said or (was_unit if weighed == was_weighed else "")
+    if weighed:
+        unit = unit or "kg"
+    changed_unit = (weighed, unit if weighed else "") != (was_weighed, was_unit if was_weighed else "")
+    if base and base.stock is not None and changed_unit:
+        row.fail(
+            "weighed" if weighed != was_weighed else "unit",
+            "This product's stock is counted, and the count is in the old unit.",
+            "Turn Count stock off in Admin first, or leave how it is sold as it is.",
+        )
+    values["weighed"], values["unit"] = weighed, unit
+    tare = count("tare", "container weight", None)
+    if tare and not weighed:
+        row.fail("tare", "Only a product sold by weight has a container weight.", "Leave the container weight blank.")
+        tare = 0
+    if tare is not None or changed_unit:
+        values["tare"] = tare or 0
+
+    stock = count("stock", "stock count", base.stock if base else None)
+    if stock is not None:
+        # Pieces are whole unless parts of one have already been sold.
+        if not weighed and stock % ONE and not (base and (base.stock or 0) % ONE):
+            row.fail("stock", f"Stock count '{cell('stock')}' is not a whole number.", "Count whole items.")
+        values["stock"] = stock
+
+    if mapping.get("tax"):
+        try:
+            tax = _parse_tax(cell("tax"), header=mapping["tax"], valid_tax_keys=tax_keys)
+            if _norm(mapping["tax"]) != "variant taxable":
+                values["tax"] = tax
+            elif cell("tax") and (tax or base is None or base.tax == NO_TAX):
+                values["tax"] = tax  # "taxable" does not say which rate, so it never replaces one
+        except ValueError as error:
+            row.fail("tax", f"{error}.", f"Use blank, 'none', or: {', '.join(sorted(tax_keys)) or 'none'}.")
+
+    row.barcode, row.code = (base.barcode, base.code) if base else ("", "")
+    if mapping.get("barcode"):
+        row.barcode = values["barcode"] = cell("barcode").removeprefix("'")
+    if mapping.get("code"):
+        row.code = values["code"] = cell("code")
+    for name, text in (("key", row.key), ("barcode", row.barcode), ("code", row.code)):
+        if _EXPONENT.fullmatch(text):
+            row.fail(
+                name,
+                f"'{text}' has lost digits: a spreadsheet turned it into a number.",
+                "Format the column as text in the spreadsheet and enter it again.",
+            )
+    if not row.errors:
+        row.product = replace(base, **values) if base else Product(**{"category": _DEFAULT_CATEGORY, **values, "key": row.key})
+
+
+def _check_unique(rows: list[_Row], existing: Mapping[str, Product]) -> None:
+    """Refuse a barcode or code that two products would have once the file is imported."""
+    in_file = {row.key for row in rows}
+    others = [product for key, product in existing.items() if key not in in_file]
+    for column, what in (("barcode", "barcode"), ("code", "short code")):
+        taken = {getattr(product, column): f"used by {product.name}" for product in others}
+        for row in rows:
+            value = getattr(row, column)
+            if not value:
+                continue
+            if value in taken:
+                row.fail(
+                    column,
+                    f"Duplicate {what} '{value}' (already {taken[value]}).",
+                    f"Give each product its own {what}, or leave it blank.",
+                )
+            else:
+                taken[value] = f"on row {row.number}"
+
+
+def _changes(old: Product, new: Product) -> str:
+    """Every difference, so nothing in the file changes a product unseen."""
+
+    def said(value: str) -> str:
+        return value or "none"
+
+    changes: list[str] = []
+    if old.price != new.price:
+        changes.append(f"price {money(old.price)} -> {money(new.price)}")
+    if old.name != new.name:
+        changes.append(f"renamed from {old.name}")
+    if old.stock != new.stock:
+        before = "not counted" if old.stock is None else quantity_text(old.stock)
+        changes.append(f"stock {before} -> {'not counted' if new.stock is None else quantity_text(new.stock)}")
+    if old.tax != new.tax:
+        changes.append(f"tax {old.tax or 'default'} -> {new.tax or 'default'}")
+    if old.barcode != new.barcode:
+        changes.append(f"barcode {said(old.barcode)} -> {said(new.barcode)}")
+    if old.code != new.code:
+        changes.append(f"code {said(old.code)} -> {said(new.code)}")
+    if old.category != new.category:
+        changes.append(f"category {new.category}")
+    if old.weighed != new.weighed:
+        changes.append("sold by weight" if new.weighed else "sold by piece")
+    if old.unit != new.unit:
+        changes.append(f"unit {said(old.unit)} -> {said(new.unit)}")
+    if old.tare != new.tare:
+        changes.append(f"container {quantity_text(old.tare)} -> {quantity_text(new.tare)}")
+    if old.voucher_ok != new.voucher_ok:
+        changes.append("vouchers accepted" if new.voucher_ok else "vouchers not accepted")
+    if old.hidden != new.hidden:
+        changes.append("hidden" if new.hidden else "no longer hidden")
+    return ", ".join(changes)
+
+
+def validate_import(
+    parsed: ParsedCsv,
+    mapping: Mapping[str, str],
+    existing_products: Mapping[str, Product],
+    valid_tax_keys: Iterable[str],
+    mode: ImportMode = "upsert",
+    source: PresetName | None = None,
+) -> DryRunResult:
+    """Validate every CSV row without touching the database.
+
+    `source` is the till the file came from, worked out from its headers when
+    not given. Mapping a column by hand does not change it.
+    """
+    unmapped = [
+        RowError(1, name, f"{name.capitalize()} column is not mapped.", f"Map a CSV column to {name.capitalize()}.")
+        for name in ("name", "price")
+        if not mapping.get(name)
+    ]
+    if unmapped:
+        return DryRunResult((), (), 0, tuple(unmapped), ())
+
+    tax_keys = frozenset(valid_tax_keys)
+    rows, skipped = _source_rows(parsed, mapping, source or detect_preset(parsed.headers))
+    seen_keys: dict[str, int] = {}
+    for row in rows:
+        if row.number in parsed.too_long:
+            row.fail(
+                "row",
+                f"This row has {parsed.too_long[row.number]} cells, but there are {len(parsed.headers)} headers.",
+                'Put quotes around a value with a comma in it, such as "1,234.50".',
+            )
+            continue  # nothing in it can be trusted to be in its own column
+        if not row.name:
+            row.fail("name", "Missing product name.", "Enter a product name on this row.")
+        if not row.key and mapping.get("key"):
+            row.fail("key", "Missing product key.", "Enter a unique product key or unmap Key to auto-generate.")
+        elif not row.key and row.name:
+            row.fail(
+                "key",
+                "Could not generate a key from the product name.",
+                "Map a Key column or use letters/digits in the name.",
+            )
+        elif row.key in seen_keys:
+            row.fail(
+                "key",
+                f"Duplicate product key '{row.key}' (already on row {seen_keys[row.key]}).",
+                "Make every product key unique in the CSV file.",
+            )
+        elif row.key:
+            seen_keys[row.key] = row.number
+        base = existing_products.get(row.key)
+        if base and mode == "add_only":
+            row.fail(
+                "key",
+                f"Product key '{row.key}' already exists.",
+                "Switch to 'Update and add' mode or use a new key.",
+            )
+        _read_row(row, mapping, base, tax_keys)
+    _check_unique([row for row in rows if row.number not in parsed.too_long], existing_products)
+
+    new_products: list[Product] = []
+    updated_products: list[Product] = []
+    unchanged_count = 0
+    stock_counts: dict[str, int] = {}
+    preview_rows: list[PreviewRow] = []
+    for row in rows:
+        product = row.product
+        if row.errors or product is None:
+            first = row.errors[0]
+            preview_rows.append(
+                PreviewRow(
+                    row.number,
+                    "error",
+                    row.key or "(missing)",
+                    row.name or "(missing)",
+                    row.cells.get(mapping["price"], "") or "-",
+                    f"{first.column}: {first.message} {first.fix}",
+                )
+            )
+            continue
+        base = existing_products.get(row.key)
+        price = money(product.price)
+        if base is None:
+            new_products.append(product)
+            detail = f"New · {product.category}"
+            if product.stock is not None:
+                detail += f" · stock {quantity_text(product.stock)}"
+            preview_rows.append(PreviewRow(row.number, "add", row.key, row.name, price, detail))
+        elif base == product:
+            unchanged_count += 1
+            preview_rows.append(PreviewRow(row.number, "unchanged", row.key, row.name, price, "No changes"))
+        else:
+            updated_products.append(product)
+            if base.stock is not None and product.stock is not None and base.stock != product.stock:
+                stock_counts[row.key] = product.stock
+            detail = "Update · " + _changes(base, product)
+            preview_rows.append(PreviewRow(row.number, "update", row.key, row.name, price, detail))
+
+    return DryRunResult(
+        tuple(new_products),
+        tuple(updated_products),
+        unchanged_count,
+        tuple(error for row in rows for error in row.errors),
+        tuple(preview_rows),
+        stock_counts,
+        skipped,
+    )

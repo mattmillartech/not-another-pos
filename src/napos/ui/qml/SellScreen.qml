@@ -81,6 +81,7 @@ Item {
                         color: area.pressed ? "#d5dbe1" : "white"
                         border.color: "#8b949e"
                         Text {
+                            textFormat: Text.PlainText
                             x: 6; y: 6; width: 132; height: 54
                             text: modelData.name
                             font.pixelSize: 18

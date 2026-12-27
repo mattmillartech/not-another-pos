@@ -28,12 +28,19 @@ class Product:
     tax: str = ""  # empty for the till's default, "none", or a rate key
     hidden: bool = False  # kept for past sales, but not offered on the sale screen
     tare: int = 0  # default container tare in thousandths of `unit`
+    barcode: str = ""  # optional EAN/UPC/GTIN barcode
+    code: str = ""  # optional short lookup code
 
     def __post_init__(self) -> None:
         if self.tare < 0:
             raise ValueError("tare weight cannot be negative")
         if self.tare > 0 and not self.weighed:
             raise ValueError("only weighed products can have a default tare weight")
+
+
+def _as_sold(product: Product) -> Product:
+    """The product without what a sale line does not depend on."""
+    return replace(product, stock=None, hidden=False, barcode="", code="")
 
 
 LINE_DISCOUNT_KINDS = ("", "amount", "percent", "override")
@@ -296,7 +303,7 @@ class Sale:
                 if line.custom:
                     continue
                 # A change to the product, its tax, or a line discount applies to separate lines only.
-                same = replace(line.product, stock=None) == replace(product, stock=None)
+                same = _as_sold(line.product) == _as_sold(product)
                 if (
                     same
                     and (line.tax_points, line.tax_included) == (new.tax_points, new.tax_included)

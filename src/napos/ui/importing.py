@@ -1,0 +1,341 @@
+"""The Admin CSV import screen: browse files, auto-map columns, dry-run preview, and commit."""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+from ..domain.catalog_csv import (
+    CANONICAL_HEADERS,
+    FIELD_LABELS,
+    PRESET_LABELS,
+    DryRunResult,
+    ImportMode,
+    ParsedCsv,
+    PresetName,
+    auto_map_headers,
+    build_mapping,
+    export_catalog_csv,
+    export_errors_csv,
+    starter_template_csv,
+)
+from ..domain.sale import Product
+
+FILE_ROWS = 6  # folders and CSV files per page
+MAP_ROWS = 6  # product fields per page
+PREVIEW_ROWS = 6  # dry-run preview rows per page
+
+
+def _usb_roots() -> list[tuple[str, Path]]:
+    roots: list[tuple[str, Path]] = []
+    candidates = [Path("/media"), Path("/run/media"), Path("/mnt")]
+    user = os.environ.get("USER", "")
+    if user:
+        candidates = [Path("/media") / user, Path("/run/media") / user, *candidates]
+    if sys.platform == "win32":  # a USB stick is a drive letter of its own there
+        for drive in os.listdrives():
+            if drive != Path.home().anchor and len(roots) < 2 and os.path.isdir(drive):
+                roots.append((f"Drive {drive[:2]}", Path(drive)))
+    seen: set[Path] = set()
+    for base in candidates:
+        if not base.is_dir():
+            continue
+        try:
+            children = sorted(p for p in base.iterdir() if p.is_dir() and not p.name.startswith("."))
+        except OSError:
+            continue
+        for child in children:
+            resolved = child.resolve()
+            if resolved not in seen:
+                seen.add(resolved)
+                roots.append((f"USB: {child.name[:12]}", child))
+                if len(roots) >= 2:
+                    return roots
+    return roots
+
+
+class CatalogImportDesk:
+    """State for one visit to the guided Admin CSV import screen."""
+
+    def __init__(self, start_folder: Path | None = None) -> None:
+        self.folder: Path = (start_folder or Path.home()).resolve()
+        self.default_folder: Path = self.folder
+        self.step: str = "files"  # "files" | "mapping" | "preview" | "done"
+        self.mode: ImportMode = "upsert"
+        self.busy: bool = False
+        self.busy_text: str = ""
+        self.file_path: Path | None = None
+        self.parsed: ParsedCsv | None = None
+        self.preset: PresetName = "native"
+        self.source: PresetName = "native"  # whose file it is, also once a column is mapped by hand
+        self.mapping: dict[str, str] = {}
+        self.dry_run: DryRunResult | None = None
+        self.filter_mode: str = "all"  # "all" | "errors" | "changes"
+        self.file_page: int = 0
+        self.map_page: int = 0
+        self.preview_page: int = 0
+        self.done_added: int = 0
+        self.done_updated: int = 0
+        self.done_unchanged: int = 0
+        self.notice: str = ""
+        self.error: str = ""
+        self._entries_cache: list[dict[str, Any]] = []
+        self.refresh_entries()
+
+    def reset(self, folder: Path | None = None) -> None:
+        if folder is not None:
+            self.folder = folder.resolve()
+        self.step = "files"
+        self.busy = False
+        self.busy_text = ""
+        self.file_path = None
+        self.parsed = None
+        self.preset = self.source = "native"
+        self.mapping = {}
+        self.dry_run = None
+        self.filter_mode = "all"
+        self.file_page = 0
+        self.map_page = 0
+        self.preview_page = 0
+        self.done_added = 0
+        self.done_updated = 0
+        self.done_unchanged = 0
+        self.notice = ""
+        self.error = ""
+        self.refresh_entries()
+
+    def refresh_entries(self) -> None:
+        entries: list[dict[str, Any]] = []
+        try:
+            items = list(self.folder.iterdir())
+            kinds = {p: "dir" if os.path.isdir(p) else "file" if os.path.isfile(p) else "" for p in items}
+        except OSError as err:
+            self._entries_cache = []
+            self.error = f"Cannot open folder: {err}"
+            return
+        dirs = sorted((p for p in items if kinds[p] == "dir" and not p.name.startswith(".")), key=lambda p: p.name.casefold())
+        csvs = sorted(
+            (p for p in items if kinds[p] == "file" and p.suffix.casefold() == ".csv" and not p.name.startswith(".")),
+            key=lambda p: p.name.casefold(),
+        )
+        for d in dirs:
+            entries.append({"name": d.name + "/", "path": str(d), "isDir": True})
+        for f in csvs:
+            entries.append({"name": f.name, "path": str(f), "isDir": False})
+        self._entries_cache = entries
+        pages = max((len(entries) - 1) // FILE_ROWS + 1, 1)
+        self.file_page = min(self.file_page, pages - 1)
+
+    def browse(self, folder: Path) -> None:
+        if folder.is_dir():
+            self.folder = folder.resolve()
+            self.file_page = 0
+            self.error = ""
+            self.notice = ""
+            self.refresh_entries()
+
+    def go_up(self) -> None:
+        parent = self.folder.parent
+        if parent != self.folder:
+            self.browse(parent)
+
+    def set_parsed(self, path: Path, parsed: ParsedCsv) -> None:
+        self.file_path = path
+        self.parsed = parsed
+        self.preset, self.mapping = auto_map_headers(parsed.headers)
+        self.source = self.preset
+        self.dry_run = None
+        self.map_page = 0
+        self.preview_page = 0
+        self.step = "mapping"
+        self.error = ""
+        self.notice = ""
+
+    def set_preset(self, preset: PresetName) -> None:
+        if self.parsed is None:
+            return
+        if preset == "custom":
+            self.preset = "custom"
+            return
+        self.preset = self.source = preset
+        self.mapping = build_mapping(self.parsed.headers, preset)
+        self.dry_run = None
+
+    def set_mode(self, mode: ImportMode) -> None:
+        self.mode = mode
+        self.dry_run = None
+
+    def cycle_column(self, field_name: str) -> None:
+        if self.parsed is None or field_name not in CANONICAL_HEADERS:
+            return
+        options = ["", *self.parsed.headers]
+        current = self.mapping.get(field_name, "")
+        idx = options.index(current) if current in options else 0
+        self.mapping[field_name] = options[(idx + 1) % len(options)]
+        self.preset = "custom"
+        self.dry_run = None
+
+    def set_dry_run(self, result: DryRunResult) -> None:
+        self.dry_run = result
+        self.step = "preview"
+        self.preview_page = 0
+        self.filter_mode = "errors" if result.errors else "all"
+        self.error = ""
+        self.notice = ""
+
+    def set_filter(self, mode: str) -> None:
+        if mode in ("all", "errors", "changes"):
+            self.filter_mode = mode
+            self.preview_page = 0
+
+    def set_done(self, added: int, updated: int) -> None:
+        self.done_added = added
+        self.done_updated = updated
+        self.done_unchanged = self.dry_run.unchanged_count if self.dry_run else 0
+        self.step = "done"
+        self.error = ""
+        self.notice = ""
+
+    def back_step(self) -> bool:
+        """Go back one step inside the import wizard; returns False if already on step 1."""
+        self.error = ""
+        self.notice = ""
+        if self.step == "preview":
+            self.step = "mapping"
+            return True
+        if self.step == "mapping":
+            self.step = "files"
+            self.refresh_entries()
+            return True
+        if self.step == "done":
+            self.reset()
+            return True
+        return False
+
+    def turn(self, by: int) -> None:
+        if self.step == "files":
+            last = max((len(self._entries_cache) - 1) // FILE_ROWS, 0)
+            self.file_page = max(0, min(self.file_page + by, last))
+        elif self.step == "mapping":
+            last = max((len(CANONICAL_HEADERS) - 1) // MAP_ROWS, 0)
+            self.map_page = max(0, min(self.map_page + by, last))
+        elif self.step == "preview":
+            rows = self._filtered_preview()
+            last = max((len(rows) - 1) // PREVIEW_ROWS, 0)
+            self.preview_page = max(0, min(self.preview_page + by, last))
+
+    def _filtered_preview(self) -> list[dict[str, Any]]:
+        if self.dry_run is None:
+            return []
+        if self.filter_mode == "errors":
+            return [
+                {
+                    "row": e.row,
+                    "badge": "ERROR",
+                    "action": "error",
+                    "title": f"Row {e.row} · {e.column}",
+                    "detail": f"{e.message} {e.fix}",
+                    "price": "",
+                }
+                for e in self.dry_run.errors
+            ]
+        items = self.dry_run.preview_rows
+        if self.filter_mode == "changes":
+            items = tuple(r for r in items if r.action in ("add", "update"))
+        badges = {"add": "NEW", "update": "UPDATE", "unchanged": "SAME", "error": "ERROR"}
+        return [
+            {
+                "row": r.row,
+                "badge": badges[r.action],
+                "action": r.action,
+                "title": f"Row {r.row} · {r.name} ({r.key})",
+                "detail": r.detail,
+                "price": r.price_text,
+            }
+            for r in items
+        ]
+
+    def _map_rows(self) -> list[dict[str, str]]:
+        sample = self.parsed.rows[0] if self.parsed and self.parsed.rows else {}
+        start = self.map_page * MAP_ROWS
+        result: list[dict[str, str]] = []
+        for field_name in CANONICAL_HEADERS[start : start + MAP_ROWS]:
+            col = self.mapping.get(field_name, "")
+            val = sample.get(col, "").strip() if col else ""
+            result.append(
+                {
+                    "field": field_name,
+                    "label": FIELD_LABELS[field_name],
+                    "column": col or "(unmapped)",
+                    "sample": val[:28] if val else "—",
+                }
+            )
+        return result
+
+    def view(self) -> dict[str, Any]:
+        roots = [{"label": "Home", "path": str(self.default_folder)}]
+        for label, path in _usb_roots():
+            roots.append({"label": label, "path": str(path)})
+        file_pages = max((len(self._entries_cache) - 1) // FILE_ROWS + 1, 1)
+        f_start = self.file_page * FILE_ROWS
+        map_pages = max((len(CANONICAL_HEADERS) - 1) // MAP_ROWS + 1, 1)
+        preview_all = self._filtered_preview()
+        preview_pages = max((len(preview_all) - 1) // PREVIEW_ROWS + 1, 1)
+        p_page = min(self.preview_page, preview_pages - 1)
+        p_start = p_page * PREVIEW_ROWS
+        dry = self.dry_run
+        return {
+            "step": self.step,
+            "busy": self.busy,
+            "busyText": self.busy_text,
+            "mode": self.mode,
+            "folder": str(self.folder),
+            "canUp": self.folder.parent != self.folder,
+            "roots": roots,
+            "entries": self._entries_cache[f_start : f_start + FILE_ROWS],
+            "filePage": self.file_page,
+            "filePages": file_pages,
+            "fileName": self.file_path.name if self.file_path else "",
+            "rowCount": len(self.parsed.rows) if self.parsed else 0,
+            "preset": self.preset,
+            "presetLabel": PRESET_LABELS[self.preset],
+            "mapRows": self._map_rows(),
+            "mapPage": self.map_page,
+            "mapPages": map_pages,
+            "newCount": len(dry.new_products) if dry else 0,
+            "updateCount": len(dry.updated_products) if dry else 0,
+            "unchangedCount": dry.unchanged_count if dry else 0,
+            "stockCount": len(dry.stock_counts) if dry else 0,
+            "skippedCount": dry.skipped if dry else 0,
+            "errorCount": len(dry.errors) if dry else 0,
+            "canCommit": bool(dry and dry.can_commit and not self.busy),
+            "filterMode": self.filter_mode,
+            "previewRows": preview_all[p_start : p_start + PREVIEW_ROWS],
+            "previewPage": p_page,
+            "previewPages": preview_pages,
+            "doneAdded": self.done_added,
+            "doneUpdated": self.done_updated,
+            "doneUnchanged": self.done_unchanged,
+            "notice": self.notice,
+            "error": self.error,
+        }
+
+
+def write_template_file(folder: Path) -> Path:
+    dest = folder / "napos-catalog-template.csv"
+    dest.write_text(starter_template_csv(), encoding="utf-8")
+    return dest
+
+
+def write_catalog_file(folder: Path, products: list[Product]) -> Path:
+    dest = folder / "napos-catalog-export.csv"
+    dest.write_text(export_catalog_csv(products), encoding="utf-8")
+    return dest
+
+
+def write_errors_file(folder: Path, dry_run: DryRunResult) -> Path:
+    dest = folder / "napos-import-errors.csv"
+    dest.write_text(export_errors_csv(dry_run.errors), encoding="utf-8")
+    return dest
