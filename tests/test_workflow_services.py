@@ -212,7 +212,7 @@ def test_a_setup_that_cannot_be_saved_keeps_the_key_on_screen(tmp_path: Path) ->
     controller.setupToggleConfirm()
     _enter_setup(controller, "4821")
     _enter_setup(controller, "4821")
-    assert controller.view["screen"] == "setup" and "disk full" in controller.view["setup"]["message"]
+    assert controller.view["screen"] == "setup" and "The disk is full." in controller.view["setup"]["message"]
     assert till.people["Admin"].passcode == "" and till.store.people()[-1].passcode == ""  # neither was saved
 
 
@@ -493,7 +493,7 @@ def test_money_given_back_opens_the_drawer_once_after_it_is_recorded(shop) -> No
     controller.refundReview()
     db.execute("CREATE TRIGGER fail BEFORE INSERT ON refund BEGIN SELECT RAISE(ABORT, 'disk full'); END")
     controller.refundConfirm()
-    assert drawer.pulses == 1 and "disk full" in controller.view["message"]
+    assert drawer.pulses == 1 and "The disk is full." in controller.view["message"]
     db.execute("DROP TRIGGER fail")
     controller.refundConfirm()
     controller.refundConfirm()

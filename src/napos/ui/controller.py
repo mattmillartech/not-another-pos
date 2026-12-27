@@ -222,7 +222,7 @@ class Controller(QObject):
         self._vouchers = 1
         self._saved: dict[str, Any] = {}
         self._message = ""
-        self._admin = "jam" if "jam" in self.products else next(iter(self.products))
+        self._admin = next(iter(self.products), "")
         self._admin_page = 0
         self._desk = self._new_desk()
         self._importer = CatalogImportDesk()
@@ -1324,8 +1324,39 @@ class Controller(QObject):
         }
 
     def _admin_view(self) -> dict[str, Any]:
-        p = self.products[self._admin]
         every = list(self.products.values())
+        if not every:
+            return {
+                "list": [],
+                "newName": self._new_name,
+                "newBarcode": self._new_barcode,
+                "attaching": self._attaching,
+                "attachPicked": self._attach_picked,
+                "barcode": "",
+                "receiving": False,
+                "correcting": False,
+                "correctionReason": "",
+                "correctionReasons": list(CORRECTION_REASONS),
+                "category": "",
+                "weighed": False,
+                "unit": "",
+                "tareText": "none",
+                "editingTare": False,
+                "voucherOk": False,
+                "voucherName": demo.VOUCHER_NAME,
+                "hidden": False,
+                "page": 0,
+                "pages": 1,
+                "key": "",
+                "name": "",
+                "price": "",
+                "pricing": self._pricing,
+                "taxOn": self.tax.enabled,
+                "taxChoice": "",
+                "counted": False,
+                "stock": "",
+            }
+        p = self.products.get(self._admin, every[0])
         pages = (len(every) - 1) // ADMIN_ROWS + 1
         shown = every[self._admin_page * ADMIN_ROWS : (self._admin_page + 1) * ADMIN_ROWS]
         return {

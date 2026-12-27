@@ -25,6 +25,7 @@ Item {
         }
     }
     Column {
+        objectName: "adminProductList"
         x: 8
         y: 128
         spacing: 8
@@ -32,15 +33,32 @@ Item {
             model: a.list
             Btn {
                 width: 500
-                height: 62
+                height: 54
                 size: 17
                 selected: modelData.on
-                text: modelData.name + "   " + modelData.price
+                text: modelData.name
+                rightText: modelData.price
                 onTapped: app.pick(modelData.key)
             }
         }
     }
+    Label {
+        objectName: "adminErrorBanner"
+        x: 8
+        y: 624
+        width: 500
+        height: 64
+        visible: !detail.busy && v.message !== ""
+        wrapMode: Text.WordWrap
+        maximumLineCount: 3
+        elide: Text.ElideRight
+        verticalAlignment: Text.AlignVCenter
+        color: "#a3261b"
+        font.bold: true
+        text: v.message
+    }
     Pager {
+        objectName: "adminPager"
         x: 8
         y: 696
         buttonWidth: 160
@@ -110,7 +128,7 @@ Item {
             Btn { width: 152; height: 60; text: "Export CSV"; onTapped: app.exportCatalog() }
         }
         Btn { y: 556; width: 232; height: 64; primary: true; visible: !detail.busy; text: "New product"; onTapped: app.newProduct() }
-        Label { x: 244; y: 556; width: 236; visible: !detail.busy; wrapMode: Text.WordWrap; color: v.message ? "#a3261b" : "#14633f"; font.bold: true; text: v.message || v.adminNotice }
+        Label { x: 244; y: 556; width: 236; height: 64; visible: !detail.busy && v.adminNotice !== ""; wrapMode: Text.WordWrap; maximumLineCount: 3; color: "#14633f"; font.bold: true; text: v.adminNotice }
 
         Column {
             y: 72

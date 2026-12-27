@@ -10,7 +10,7 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
-from PySide6.QtCore import QPoint, Qt, qInstallMessageHandler
+from PySide6.QtCore import QPoint, Qt, QUrl, qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
 
@@ -53,6 +53,7 @@ def screen(app):
         QTest.qWait(30)
 
     yield controller, view, tap
+    view.setSource(QUrl())
     view.close()
     errors = [m for m in MESSAGES if ".qml" in m]
     assert not errors, errors
@@ -1360,7 +1361,7 @@ def test_a_reversal_that_cannot_be_saved_leaves_the_payments(screen) -> None:
     db.execute("CREATE TRIGGER fail BEFORE INSERT ON payment_reversal BEGIN SELECT RAISE(ABORT, 'disk full'); END")
     controller.confirmReverse()
     enter(controller)
-    assert "disk full" in controller.view["message"] and controller.view["screen"] == "pay"
+    assert "The disk is full." in controller.view["message"] and controller.view["screen"] == "pay"
     assert controller.sale.paid == 500 and controller._day().cash_sales == 42635 + 500
     db.execute("DROP TRIGGER fail")
     controller.confirmReverse()
@@ -2321,7 +2322,7 @@ def test_a_cleared_basket_is_not_kept_and_one_that_cannot_be_dropped_stays(scree
         db = controller.till.store.db
         db.execute("CREATE TRIGGER fail BEFORE DELETE ON parked_cart BEGIN SELECT RAISE(ABORT, 'disk full'); END")
         clear()
-        assert controller.view["count"] == 1 and "disk full" in controller.view["message"]
+        assert controller.view["count"] == 1 and "The disk is full." in controller.view["message"]
         db.execute("DROP TRIGGER fail")
         clear()
         assert controller.view["count"] == 0 and controller.till.store.parked_carts() == []
@@ -2582,7 +2583,7 @@ def test_an_import_that_cannot_be_saved_says_so(screen, tmp_path) -> None:
     )
     controller.importCommit()
     imp = controller.view["importing"]
-    assert imp["step"] == "preview" and "disk full" in imp["error"] and not imp["busy"]
+    assert imp["step"] == "preview" and "The disk is full." in imp["error"] and not imp["busy"]
     assert "bun" not in controller.products
 
 
@@ -3118,3 +3119,108 @@ def test_reversed_cash_says_to_use_the_key_when_no_drawer_is_connected(screen, c
     controller.confirmReverse()
     enter(controller)
     assert ("Open the drawer with its key." in controller.view["message"]) == told
+
+
+def _item_named(view, name: str):
+    items = [view.rootObject()]
+    while items:
+        item = items.pop()
+        if item.objectName() == name:
+            return item
+        items += item.childItems()
+    return None
+
+
+def test_admin_defaults_to_page_one_first_product_and_handles_empty_catalogue(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller)
+    view = controller.view["admin"]
+    assert view["page"] == 0
+    assert view["key"] == view["list"][0]["key"] == "bread"
+    assert view["list"][0]["on"]
+
+    from napos import demo
+    from napos.services.till import open_demo
+
+    empty_till = open_demo([], demo.TAX, demo.METHODS, demo.people())
+    try:
+        empty_controller = Controller(empty_till)
+        assert empty_controller.view["admin"]["list"] == []
+        assert empty_controller.view["admin"]["key"] == ""
+    finally:
+        empty_till.close()
+
+
+def test_admin_screen_layout_bounds_and_aligned_rows(screen) -> None:
+    controller, view, _ = screen
+    controller.start("Alex")
+    admin(controller)
+    controller.till.store.db.execute(
+        "CREATE TRIGGER fail BEFORE UPDATE ON product BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+    )
+    controller.toggleCounted()
+    check_nothing_covered(view)
+
+    product_list = _item_named(view, "adminProductList")
+    error_banner = _item_named(view, "adminErrorBanner")
+    pager = _item_named(view, "adminPager")
+    assert product_list is not None and error_banner is not None and pager is not None
+
+    list_top = product_list.mapToScene(QPoint(0, 0)).y()
+    list_bottom = list_top + product_list.height()
+    banner_top = error_banner.mapToScene(QPoint(0, 0)).y()
+    banner_bottom = banner_top + error_banner.height()
+    pager_top = pager.mapToScene(QPoint(0, 0)).y()
+    pager_bottom = pager_top + pager.height()
+
+    assert error_banner.isVisible()
+    assert "The disk is full." in error_banner.property("text")
+    assert list_bottom <= banner_top - 8
+    assert banner_bottom <= pager_top - 8
+    assert pager_bottom <= 760
+
+    rows = [child for child in product_list.childItems() if child.height() > 0]
+    assert len(rows) == 8
+    assert all(row.height() == 54 for row in rows)
+
+    pie_row = rows[1]
+    labels = {child.objectName(): child for child in pie_row.childItems()}
+    name_label = labels.get("btnLabel")
+    price_label = labels.get("btnRightLabel")
+    assert name_label is not None and price_label is not None
+    assert name_label.property("text") == "Deep dish apple and blackcurrant family pie"
+    assert price_label.property("text") == "$16.50"
+    assert price_label.isVisible()
+    assert name_label.x() + name_label.width() <= price_label.x()
+
+
+def test_pay_screen_wraps_warning_and_hides_subviews_when_unsaved(screen) -> None:
+    controller, view, _ = screen
+    controller.start("Alex")
+    controller.tap("coffee")
+    controller.till.store.db.execute(
+        "CREATE TRIGGER fail BEFORE INSERT ON sale BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+    )
+    controller.go("pay")
+    controller.quickCash(2000)
+    controller.acceptCash()
+    check_nothing_covered(view)
+
+    banner = _item_named(view, "payMessageBanner")
+    retry_btn = _item_named(view, "payRetryButton")
+    cash_view = _item_named(view, "payCashView")
+    others_view = _item_named(view, "payOthersView")
+    card_view = _item_named(view, "payCardView")
+    voucher_view = _item_named(view, "payVoucherView")
+    assert all(item is not None for item in (banner, retry_btn, cash_view, others_view, card_view, voucher_view))
+
+    assert banner.property("maximumLineCount") == 2
+    assert banner.height() == 44
+    assert banner.mapToScene(QPoint(0, 0)).y() + banner.height() <= cash_view.mapToScene(QPoint(0, 0)).y()
+    assert retry_btn.isVisible()
+    assert not cash_view.isVisible()
+    assert not others_view.isVisible()
+    assert not card_view.isVisible()
+    assert not voucher_view.isVisible()
+    assert retry_btn.mapToScene(QPoint(0, 0)).y() + retry_btn.height() <= 760

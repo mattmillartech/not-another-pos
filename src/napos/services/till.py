@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import secrets
@@ -55,12 +56,31 @@ class Resumed:
     gone: tuple[str, ...]  # discounts taken off because their code has gone or changed
 
 
+def _plain_save_error(error: Exception) -> str:
+    """Turn a raw database or OS error into plain recovery guidance for the clerk."""
+    detail = str(error).lower()
+    if (isinstance(error, OSError) and error.errno == errno.ENOSPC) or any(
+        hint in detail for hint in ("disk full", "disk is full", "no space left", "enospc")
+    ):
+        return "The disk is full. Free some space and try again."
+    if any(hint in detail for hint in ("locked", "busy")):
+        return "The database is busy. Wait a moment and try again."
+    if (
+        isinstance(error, PermissionError)
+        or (isinstance(error, OSError) and error.errno in (errno.EACCES, errno.EPERM, errno.EROFS))
+        or any(hint in detail for hint in ("readonly", "read-only", "permission denied", "access is denied"))
+    ):
+        return "Cannot write to the till folder. Check permissions and try again."
+    return "Could not save to the till database. Try again."
+
+
 @contextmanager
 def _writing() -> Iterator[None]:
     try:
         yield
     except (sqlcipher.Error, OSError, ValueError) as error:
-        raise SaveFailed(str(error)) from error
+        logging.getLogger(__name__).exception("database write failed")
+        raise SaveFailed(_plain_save_error(error)) from error
 
 
 class Till:

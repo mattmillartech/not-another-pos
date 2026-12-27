@@ -1,5 +1,7 @@
 """The screens on a real encrypted database: what is sold stays sold."""
 
+import errno
+import logging
 import os
 import stat
 import subprocess
@@ -18,7 +20,7 @@ from napos.data.keys import create_key, read_key, recovery_text
 from napos.data.lock import TillInUse
 from napos.domain.sale import Sale
 from napos.services.access import hash_passcode
-from napos.services.till import open_trial
+from napos.services.till import SaveFailed, _writing, open_trial
 from napos.ui.controller import Controller
 
 
@@ -69,14 +71,18 @@ def test_sales_stock_prices_and_tax_survive_a_restart(tmp_path: Path) -> None:
     assert again.store.db.execute("SELECT count(*), sum(total) FROM sale").fetchone() == (1, 925)
 
 
-def test_a_sale_that_cannot_be_saved_stays_on_screen(tmp_path: Path) -> None:
+def test_a_sale_that_cannot_be_saved_stays_on_screen(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     till, _ = open_past_setup(tmp_path)
     till.store.db.execute("CREATE TRIGGER fail BEFORE INSERT ON sale BEGIN SELECT RAISE(ABORT, 'disk full'); END")
     controller = Controller(till)
     controller.start("Alex")
-    sell(controller, "coffee")
+    with caplog.at_level(logging.ERROR, logger="napos.services.till"):
+        sell(controller, "coffee")
     view = controller.view
-    assert view["screen"] == "pay" and view["pay"]["unsaved"] and "disk full" in view["message"]
+    assert view["screen"] == "pay" and view["pay"]["unsaved"]
+    assert "The disk is full. Free some space and try again." in view["message"]
+    assert "disk full" not in view["message"]
+    assert any("disk full" in (r.exc_text or "") or "disk full" in str(r.exc_info) for r in caplog.records)
     controller.go("sell")
     assert controller.view["screen"] == "pay"
     till.store.db.execute("DROP TRIGGER fail")
@@ -107,15 +113,19 @@ def test_a_database_without_its_key_is_not_given_a_new_one(tmp_path: Path) -> No
     assert not (tmp_path / "till.key").exists()
 
 
-def test_an_admin_change_that_cannot_be_saved_says_so(tmp_path: Path) -> None:
+def test_an_admin_change_that_cannot_be_saved_says_so(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     till, _ = open_past_setup(tmp_path)
     till.store.db.execute("CREATE TRIGGER fail BEFORE UPDATE ON product BEGIN SELECT RAISE(ABORT, 'disk full'); END")
     controller = Controller(till)
     controller.start("Alex")
     admin(controller)
     controller.pick("coffee")
-    controller.toggleCounted()
-    assert "disk full" in controller.view["message"] and not controller.view["admin"]["counted"]
+    with caplog.at_level(logging.ERROR, logger="napos.services.till"):
+        controller.toggleCounted()
+    assert "The disk is full. Free some space and try again." in controller.view["message"]
+    assert "disk full" not in controller.view["message"]
+    assert not controller.view["admin"]["counted"]
+    assert any("disk full" in (r.exc_text or "") or "disk full" in str(r.exc_info) for r in caplog.records)
 
 
 def test_change_owed_stays_on_screen_when_a_cash_sale_cannot_be_saved(tmp_path: Path) -> None:
@@ -340,7 +350,7 @@ def test_a_count_that_cannot_be_saved_is_said_on_the_lock_screen(tmp_path: Path)
     till.store.db.execute("CREATE TRIGGER fail BEFORE UPDATE ON person BEGIN SELECT RAISE(ABORT, 'disk full'); END")
     controller.go("admin")
     enter(controller, "0000")
-    assert "disk full" in controller.view["lock"]["message"]
+    assert "The disk is full. Free some space and try again." in controller.view["lock"]["message"]
 
 
 def test_a_new_trial_has_a_passcode_chosen_before_an_admin_discount(tmp_path: Path) -> None:
@@ -793,3 +803,52 @@ def test_an_upgraded_till_without_an_admin_passcode_goes_through_setup(
     again = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.METHODS, demo.people())
     assert not again.needs_setup and again.admins()[0].passcode
     again.close()
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected", "raw"),
+    [
+        (
+            OSError(errno.ENOSPC, "No space left on device"),
+            "The disk is full. Free some space and try again.",
+            "No space",
+        ),
+        (
+            sqlcipher.OperationalError("database is locked"),
+            "The database is busy. Wait a moment and try again.",
+            "database is locked",
+        ),
+        (
+            PermissionError(errno.EACCES, "Permission denied"),
+            "Cannot write to the till folder. Check permissions and try again.",
+            "Permission denied",
+        ),
+        (
+            sqlcipher.OperationalError("attempt to write a readonly database"),
+            "Cannot write to the till folder. Check permissions and try again.",
+            "readonly",
+        ),
+        (
+            sqlcipher.DatabaseError("file is not a database"),
+            "Could not save to the till database. Try again.",
+            "not a database",
+        ),
+        (
+            ValueError("unexpected constraint"),
+            "Could not save to the till database. Try again.",
+            "unexpected constraint",
+        ),
+    ],
+)
+def test_writing_translates_errors_and_logs_technical_details(
+    caplog: pytest.LogCaptureFixture, exc: Exception, expected: str, raw: str
+) -> None:
+    with (
+        caplog.at_level(logging.ERROR, logger="napos.services.till"),
+        pytest.raises(SaveFailed) as caught,
+        _writing(),
+    ):
+        raise exc
+    assert str(caught.value) == expected
+    assert raw not in str(caught.value)
+    assert any(raw in (r.exc_text or "") or raw in str(r.exc_info) for r in caplog.records)
