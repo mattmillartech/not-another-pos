@@ -31,6 +31,7 @@ class Reporting:
         def _emit(self, message: str = "") -> None: ...
         def _unfinished(self) -> bool: ...
         def _method_name(self, method: str) -> str: ...
+        def _open_close_history(self, close_id: int) -> str: ...
         def _run_off_thread(
             self, work: Callable[[], Any], on_done: Callable[[Any, Exception | None], None]
         ) -> None: ...
@@ -150,6 +151,10 @@ class Reporting:
     @Slot()
     def reportMoreLines(self) -> None:
         self._report_does(self._reports.more_lines)
+
+    @Slot(int)
+    def reportOpenClose(self, close_id: int) -> None:
+        self._report_does(lambda: self._open_close_history(close_id))
 
     # ----- exporting it -----
 

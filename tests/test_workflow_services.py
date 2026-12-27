@@ -628,15 +628,19 @@ def test_trial_close_day_full_flow_with_stale_warning_and_finish(tmp_path: Path)
     assert controller.view["close"]["countedLabel"] == "Previous count"
     assert controller.view["close"]["difference"] == ""
 
-    # Recount and Finish day -> persists closure and returns to StartScreen
+    # Recount and Finish day -> persists closure and opens CloseDoneScreen, then Done returns to StartScreen
     _type_digits(controller, "5.50")
     controller.saveCount()
     assert controller.view["close"]["canFinish"]
     controller.finishDay()
-    assert controller.view["screen"] == "start"
-    assert controller.view["clerk"] == ""
+    assert controller.view["screen"] == "close_done"
+    assert controller.view["closeDone"]["counted"] == "$5.50"
+    assert controller.view["closeDone"]["closedBy"] == "Admin"
     closed_rows = till.store.db.execute("SELECT closed_by, expected, counted FROM day_close").fetchall()
     assert closed_rows == [("Admin", 550, 550)]  # the admin, not the clerk who was selling
+    controller.closeDone()
+    assert controller.view["screen"] == "start"
+    assert controller.view["clerk"] == ""
     assert "Day closed with $5.50" in controller.view["message"]
 
 
@@ -712,6 +716,10 @@ def test_held_and_open_baskets_outlive_the_close(shop) -> None:
     assert controller.view["close"]["parkedCount"] == 1
     _count(controller, "0")
     controller.finishDay()
+    assert controller.view["screen"] == "close" and controller.view["close"]["confirming"]
+    controller.confirmClose()
+    assert controller.view["screen"] == "close_done" and controller.view["closeDone"]["parkedCount"] == 1
+    controller.closeDone()
     assert controller.view["screen"] == "start" and controller.view["clerk"] == "" and not controller._elevated
     controller.finishDay()  # a second tap has nothing to close
     assert controller.till.store.db.execute("SELECT count(*) FROM day_close").fetchone() == (1,)

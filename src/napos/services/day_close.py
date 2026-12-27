@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from ..data.store import DayClose, DayTotals, DrawerCount, LedgerPosition
+from ..domain.money import money
 from ..domain.refunds import CASH
 from .till import Till
 
@@ -97,3 +99,67 @@ class DayCloseService:
         self._counted_activity = 0
         self._counted_position = None
         return closed
+
+
+def format_z_report(
+    *,
+    shop: str,
+    when: str,
+    closed_by: str,
+    by_method: Sequence[tuple[str, int, int]],
+    total_sales: int,
+    total_refunds: int,
+    opening_float: int,
+    cash_sales: int,
+    invoice_cash: int,
+    top_ups: int,
+    cash_refunds: int,
+    payouts: int,
+    drops: int,
+    expected: int,
+    counted: int,
+    invoices_paid: str = "",
+    parked_count: int = 0,
+    trial: bool = False,
+) -> tuple[str, ...]:
+    """Format a plain-text Z-report slip for ReceiptPrinter.print_receipt()."""
+    diff = counted - expected
+    diff_text = money(abs(diff)) + (" over" if diff > 0 else " short" if diff < 0 else "")
+    lines: list[str] = ["TRIAL: not a real close"] if trial else []
+    lines += [
+        shop,
+        "Z-REPORT  \u00b7  Day close",
+        f"{when}  \u00b7  Closed by {closed_by}",
+        "-" * 32,
+        "Sales & refunds",
+    ]
+    if by_method:
+        for name, sales, refunds in by_method:
+            lines.append(f"{name}  Sales {money(sales)}  Ref {money(refunds)}")
+    else:
+        lines.append("No sales or refunds")
+    lines.append(f"Total  Sales {money(total_sales)}  Ref {money(total_refunds)}")
+    if invoices_paid:
+        lines.append(f"Invoices paid: {invoices_paid}")
+    lines += [
+        "-" * 32,
+        "Cash drawer",
+        f"Opening float  {money(opening_float)}",
+        f"Cash sales  {money(cash_sales)}",
+    ]
+    if invoice_cash:
+        lines.append(f"Invoices paid in cash  {money(invoice_cash)}")
+    lines += [
+        f"Float top-ups  {money(top_ups)}",
+        f"Cash refunds  {money(cash_refunds)}",
+        f"Cash payouts  {money(payouts)}",
+        f"Cash drops  {money(drops)}",
+        f"Expected in drawer  {money(expected)}",
+        f"Counted  {money(counted)}",
+        f"Difference  {diff_text}",
+        f"Next opening float  {money(counted)}",
+    ]
+    if parked_count:
+        noun = "parked basket" if parked_count == 1 else "parked baskets"
+        lines.append(f"{parked_count} {noun} held")
+    return tuple(lines)

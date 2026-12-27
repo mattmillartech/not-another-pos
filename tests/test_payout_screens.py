@@ -164,6 +164,8 @@ def test_cash_payouts_are_in_the_close_and_make_a_count_stale(screen) -> None:
     press(controller, "496.35")
     controller.saveCount()
     controller.finishDay()
+    assert controller.view["screen"] == "close_done"
+    controller.closeDone()
     assert "as expected" in controller.view["message"]
 
 

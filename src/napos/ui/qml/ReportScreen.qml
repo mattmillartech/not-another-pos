@@ -10,11 +10,11 @@ Item {
         x: 8
         y: 64
         spacing: 8
-        visible: screen.mode === "setup"
+        visible: screen.mode === "setup" || screen.mode === "closes"
         Repeater {
-            model: [["sales", "Sales"], ["vouchers", "Voucher claim"], ["payouts", "Payouts"], ["close", "Close day"]]
+            model: [["sales", "Sales"], ["vouchers", "Voucher claim"], ["payouts", "Payouts"], ["closes", "Day closes"], ["close", "Close day"]]
             Btn {
-                width: 246
+                width: 195
                 selected: screen.r.report === modelData[0]
                 text: modelData[1]
                 onTapped: modelData[0] === "close" ? app.go("close") : app.reportTab(modelData[0])
@@ -23,7 +23,7 @@ Item {
     }
     Loader {
         anchors.fill: parent
-        source: screen.mode === "setup" ? "ReportSetup.qml" : screen.mode === "table" ? "ReportTable.qml" : ""
+        source: screen.mode === "setup" ? "ReportSetup.qml" : screen.mode === "table" ? "ReportTable.qml" : screen.mode === "closes" ? "ReportCloses.qml" : ""
     }
 
     // ----- where to save it -----

@@ -394,6 +394,8 @@ def test_a_new_till_is_set_up_and_a_day_closed_by_touch(app: QGuiApplication, tm
         tap(780, 484)  # Save count
         assert controller.view["close"]["canFinish"]
         tap(780, 560)  # Finish day
+        assert controller.view["screen"] == "close_done" and till.day_totals().since
+        tap(512, 720)  # Done
         assert controller.view["screen"] == "start" and till.day_totals().since
     finally:
         _unmount(view)
