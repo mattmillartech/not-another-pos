@@ -95,6 +95,26 @@ class Reporting:
     def reportStep(self, which: str, unit: str, by: int) -> None:
         self._report_does(lambda: self._reports.step(which, unit, by))
 
+    @Slot(str)
+    def reportOpenCalendar(self, which: str) -> None:
+        self._report_does(lambda: self._reports.open_calendar(which))
+
+    @Slot()
+    def reportCloseCalendar(self) -> None:
+        self._report_does(self._reports.close_calendar)
+
+    @Slot(int)
+    def reportCalendarMonth(self, by: int) -> None:
+        self._report_does(lambda: self._reports.calendar_step_month(by))
+
+    @Slot(str)
+    def reportPickDate(self, iso: str) -> None:
+        self._report_does(lambda: self._reports.pick_date(iso))
+
+    @Slot()
+    def reportPickToday(self) -> None:
+        self._report_does(self._reports.pick_today)
+
     @Slot(int)
     def reportBack(self, by: int) -> None:
         self._report_does(lambda: self._reports.look_back(by))

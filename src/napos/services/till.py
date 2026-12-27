@@ -372,6 +372,24 @@ class Till:
         self.products[product.key] = product  # still right if the read below fails
         self._reload((product.key,))
 
+    def set_eligible(self, keys: Iterable[str], method: str, marked: bool) -> None:
+        """Mark or unmark these products for a restricted payment method, all or none."""
+        changed: list[Product] = []
+        for key in keys:
+            product = self.products.get(key)
+            if product is None:
+                continue
+            eligible = product.eligible | {method} if marked else product.eligible - {method}
+            if eligible != product.eligible:
+                changed.append(replace(product, eligible=eligible))
+        if not changed:
+            return
+        with writing():
+            self.store.import_products(changed)
+        for product in changed:
+            self.products[product.key] = product  # still right if the read below fails
+        self._reload(tuple(product.key for product in changed))
+
     def import_products(
         self, products: Iterable[Product], counts: Mapping[str, int] | None = None, *, add_only: bool = False
     ) -> tuple[int, int]:

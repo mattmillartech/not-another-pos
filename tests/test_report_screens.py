@@ -211,10 +211,19 @@ def test_dates_are_stepped_and_a_layout_is_deleted_only_after_asking(screen) -> 
     enter(controller)
     tap(536, 244)  # Choose dates
     last = reports(controller)["last"]
-    tap(188, 356)  # From, a day back
+    tap(156, 360)  # From date button opens inline calendar
+    cal = reports(controller)["calendar"]
+    assert cal["which"] == "first" and cal["canPrev"] and not cal["canNext"]
+    assert any(c["day"] > 0 and not c["enabled"] for c in cal["cells"]) or controller._reports.now().date().day >= 28
+    tap(66, 360)  # < month
+    assert reports(controller)["calendar"]["canNext"]
+    first_enabled = next(c for c in reports(controller)["calendar"]["cells"] if c["enabled"])
+    controller.reportPickDate(first_enabled["iso"])
     assert reports(controller)["first"] != last == reports(controller)["last"]
-    tap(476, 356)  # and forward again
-    assert reports(controller)["first"] == last
+    assert reports(controller)["calendar"] == {}
+    tap(156, 360)  # reopen From
+    tap(426, 360)  # Today shortcut
+    assert reports(controller)["first"] == last and reports(controller)["calendar"] == {}
     for number in range(6):
         controller.reportSaveAs()
         for letter in f"layout {number}":

@@ -884,3 +884,50 @@ def test_epoch_indexes_upgrade_existing_database_and_pass_backup(
             copy.close()
     finally:
         db.close()
+
+
+def test_calendar_date_selection_bounds_and_clamping(till: Till) -> None:
+    today = date(2026, 3, 11)
+    desk = ReportDesk(till, lambda: datetime(2026, 3, 11, 12, 0))
+    desk.choose_period("dates")
+    assert desk.view()["calendar"] == {}
+
+    desk.open_calendar("first")
+    cal = desk.view()["calendar"]
+    assert (cal["which"], cal["monthLabel"], cal["canPrev"], cal["canNext"]) == ("first", "March 2026", True, False)
+    by_day = {cell["day"]: cell for cell in cal["cells"] if cell["day"]}
+    assert by_day[11]["enabled"] and by_day[11]["selected"] and by_day[11]["today"]
+    assert not by_day[12]["enabled"]  # future dates are disabled
+
+    # Picking a future date is ignored.
+    desk.pick_date("2026-03-12")
+    assert desk.first == today and desk.view()["calendar"]["which"] == "first"
+
+    # Stepping to prior month enables month > and lets the owner pick a past date in one tap.
+    desk.calendar_step_month(-1)
+    cal = desk.view()["calendar"]
+    assert (cal["monthLabel"], cal["canNext"]) == ("February 2026", True)
+    desk.pick_date("2026-02-20")
+    assert (desk.first, desk.last) == (date(2026, 2, 20), today)
+    assert desk.view()["calendar"] == {}
+
+    # Picking a `last` date earlier than `first` clamps `first` down to match.
+    desk.open_calendar("last")
+    desk.calendar_step_month(-1)
+    desk.pick_date("2026-02-10")
+    assert (desk.first, desk.last) == (date(2026, 2, 10), date(2026, 2, 10))
+
+    # Picking a `first` date later than `last` clamps `last` up to match, and Today jumps to today.
+    desk.open_calendar("first")
+    desk.pick_today()
+    assert (desk.first, desk.last) == (today, today)
+
+    # Dates before EARLIEST are disabled and ignored.
+    desk.open_calendar("first")
+    desk.calendar_step_month(-400)
+    cal = desk.view()["calendar"]
+    assert (cal["monthLabel"], cal["canPrev"]) == ("January 2000", False)
+    desk.pick_date("1999-12-31")
+    assert desk.first == today and desk.view()["calendar"]["which"] == "first"
+    desk.close_calendar()
+    assert desk.view()["calendar"] == {}
