@@ -256,3 +256,52 @@ def test_scale_simulator_coexists_with_devices_package() -> None:
     scale.set_reading(500, unit="kg", stable=True)
     reading = scale.read()
     assert reading is not None and reading.weight == 500
+
+
+@pytest.mark.parametrize("kind", ["simulator", "keyboard"])
+def test_scanner_listener_subscribe_unsubscribe_and_removal_during_notify(kind: str) -> None:
+    scanner: BarcodeScannerSimulator | KeyboardScanner
+    at = 1000
+    if kind == "simulator":
+        scanner = BarcodeScannerSimulator()
+    else:
+        scanner = KeyboardScanner()
+    assert isinstance(scanner, BarcodeScanner)
+
+    def deliver(code: str) -> None:
+        nonlocal at
+        if isinstance(scanner, BarcodeScannerSimulator):
+            scanner.scan(code)
+        else:
+            at = typed(scanner, f"{code}\r", at + 500, 10)
+
+    first_seen: list[str] = []
+    second_seen: list[str] = []
+
+    def one_shot(code: str) -> None:
+        first_seen.append(code)
+        scanner.unsubscribe(one_shot)
+
+    # Duplicate subscribe delivers only once per scan
+    scanner.subscribe(one_shot)
+    scanner.subscribe(one_shot)
+    scanner.subscribe(second_seen.append)
+    scanner.subscribe(second_seen.append)
+
+    # Listener removal during notification still notifies remaining listeners
+    deliver("0001001")
+    assert first_seen == ["0001001"]
+    assert second_seen == ["0001001"]
+
+    # Removed listener does not receive subsequent scans
+    deliver("0001002")
+    assert first_seen == ["0001001"]
+    assert second_seen == ["0001001", "0001002"]
+
+    # Unsubscribe is idempotent for already-removed and never-subscribed listeners
+    scanner.unsubscribe(one_shot)
+    scanner.unsubscribe(lambda _code: None)
+    scanner.unsubscribe(second_seen.append)
+    scanner.unsubscribe(second_seen.append)
+    deliver("0001003")
+    assert second_seen == ["0001001", "0001002"]
