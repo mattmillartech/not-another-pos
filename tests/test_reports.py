@@ -453,7 +453,9 @@ def test_the_file_is_safe_in_a_spreadsheet_and_replaces_nothing(tmp_path: Path) 
     first = write_report_file(tmp_path, "sales.csv", text)
     second = write_report_file(tmp_path, "sales.csv", text)
     assert (first.name, second.name) == ("sales.csv", "sales-2.csv")
-    assert first.read_bytes().startswith(b"\xef\xbb\xbf") and first.read_text(encoding="utf-8-sig", newline="") == text
+    saved = first.read_bytes()
+    assert saved.startswith(b"\xef\xbb\xbf")
+    assert saved.decode("utf-8-sig") == text
     with pytest.raises(OSError):
         write_report_file(tmp_path / "gone", "sales.csv", text)
 
