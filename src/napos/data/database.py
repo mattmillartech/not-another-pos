@@ -12,7 +12,7 @@ from urllib.parse import quote
 
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
-from .permissions import restrict_file
+from .permissions import try_to_restrict
 
 Connection = Any  # sqlcipher3 ships no type information
 
@@ -417,7 +417,7 @@ def backup(connection: Connection, destination: Path, key: bytes, replace: bool 
             reader.execute("DETACH DATABASE copy")
         finally:
             reader.close()
-        restrict_file(partial)
+        try_to_restrict(partial)  # encrypted, and often on a USB stick
         check = sqlcipher.connect(str(partial))
         try:
             check.execute(f"PRAGMA key = \"x'{key.hex()}'\"")

@@ -696,3 +696,16 @@ def test_open_trial_restricts_existing_folder_key_and_database(tmp_path: Path) -
             assert stat.S_IMODE((folder / "till.db").stat().st_mode) == 0o600
     finally:
         till.store.db.close()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits are not enforced on Windows")
+def test_a_folder_already_in_use_keeps_its_permissions(tmp_path: Path) -> None:
+    folder = tmp_path / "shared"
+    folder.mkdir()
+    (folder / "somebody.txt").write_text("x")
+    os.chmod(folder, 0o775)
+    for _ in range(2):
+        till, _ = open_in(folder)
+        till.store.db.close()
+        assert stat.S_IMODE(folder.stat().st_mode) == 0o775
+        assert stat.S_IMODE((folder / "till.key").stat().st_mode) == 0o600

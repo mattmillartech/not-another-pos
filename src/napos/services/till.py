@@ -13,7 +13,7 @@ from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
 from ..data.database import connect
 from ..data.keys import create_key, read_key, recovery_text
-from ..data.permissions import restrict_dir, restrict_file
+from ..data.permissions import try_to_restrict
 from ..data.store import CashDrawerEvent, DrawerDay, Handover, PastSale, Quote, Store, check_drawer_event
 from ..domain.access import MAX_WAIT, Person, wait_after
 from ..domain.discount import Discount
@@ -467,7 +467,8 @@ def open_trial(
     again on each start until the first setup has finished.
     """
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    restrict_dir(folder)
+    if not any(folder.iterdir()):  # one in use already may be shared, or somebody's home
+        try_to_restrict(folder)
     key_file, database = folder / KEY, folder / DATABASE
     if key_file.exists():
         if not database.exists():
@@ -479,7 +480,7 @@ def open_trial(
     else:
         key = create_key(key_file)
         database.touch(mode=0o600)
-        restrict_file(database)
+        try_to_restrict(database)
     store = Store(connect(database, key))
     try:
         if not store.initialised():

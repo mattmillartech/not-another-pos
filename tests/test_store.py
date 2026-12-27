@@ -2,7 +2,7 @@ import os
 import sqlite3
 import stat
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
@@ -11,10 +11,10 @@ from threading import Thread
 import pytest
 from sqlcipher3 import dbapi2 as sqlcipher
 
-from napos.data import permissions
+from napos.data import keys, permissions
 from napos.data.database import MIGRATIONS, WrongKey, backup, connect
 from napos.data.keys import create_key, key_from_recovery, read_key, recovery_text
-from napos.data.permissions import restrict_dir, restrict_file
+from napos.data.permissions import restrict_dir, restrict_file, try_to_restrict
 from napos.data.store import (
     MAX_DRAWER_CASH,
     Back,
@@ -164,40 +164,102 @@ def test_restrict_helpers_set_posix_modes(tmp_path: Path) -> None:
     assert stat.S_IMODE(file.stat().st_mode) == 0o600
 
 
-def test_restrict_helpers_invoke_icacls_on_windows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture
+def windows_tools(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[list[str]]]:
+    """Stands in for whoami and icacls, on every system. Lists the icacls calls."""
     calls: list[list[str]] = []
 
-    def fake_run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-        assert kwargs.get("check") is True
-        calls.append(command)
-        return subprocess.CompletedProcess(command, 0, "", "")
+    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        assert kwargs.get("check") is True and kwargs.get("timeout") and "text" not in kwargs
+        assert "System32" in command[0]  # never whatever has that name in the current folder
+        if command[0].endswith("whoami.exe"):
+            return subprocess.CompletedProcess(command, 0, b'"shop\\zo\x89","S-1-5-21-1-2-3-1001"\r\n', b"")
+        calls.append(command[1:])
+        return subprocess.CompletedProcess(command, 0, b"processed file: Zo\x89", b"")
 
+    permissions._windows_account.cache_clear()
     monkeypatch.setattr(permissions.os, "name", "nt")
-    monkeypatch.setattr(permissions.subprocess, "run", fake_run)
-    monkeypatch.setenv("USERNAME", "cashier")
-    monkeypatch.setenv("USERDOMAIN", "SHOP")
+    monkeypatch.setattr(permissions.subprocess, "run", run)
+    yield calls
+    permissions._windows_account.cache_clear()
 
+
+def test_windows_permissions_go_by_account_number_and_keep_administrators(
+    tmp_path: Path, windows_tools: list[list[str]]
+) -> None:
     folder = tmp_path / "trial"
     file = folder / "till.key"
     restrict_dir(folder)
     restrict_file(file)
-
-    assert calls == [
-        ["icacls", str(folder), "/inheritance:r", "/grant:r", "SHOP\\cashier:(OI)(CI)(F)"],
-        ["icacls", str(file), "/inheritance:r", "/grant:r", "SHOP\\cashier:(F)"],
+    who = ("*S-1-5-21-1-2-3-1001", "*S-1-5-18", "*S-1-5-32-544")
+    assert windows_tools == [
+        [str(folder), "/inheritance:r", "/grant:r", *(f"{account}:(OI)(CI)(F)" for account in who)],
+        [str(file), "/inheritance:r", "/grant:r", *(f"{account}:(F)" for account in who)],
     ]
 
-    calls.clear()
-    monkeypatch.delenv("USERDOMAIN", raising=False)
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        subprocess.CalledProcessError(1, "icacls", stderr=b"not supported on FAT32 \x89"),
+        subprocess.TimeoutExpired("icacls", 30),
+        FileNotFoundError("icacls"),
+    ],
+)
+def test_a_windows_permission_failure_is_one_kind_of_error(
+    tmp_path: Path, windows_tools: list[list[str]], monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    def fail(*args: object, **kwargs: object) -> None:
+        raise error
+
+    monkeypatch.setattr(permissions.subprocess, "run", fail)
+    with pytest.raises(OSError, match="could not restrict permissions"):
+        restrict_file(tmp_path / "till.key")
+    try_to_restrict(tmp_path / "till.db")  # only logged
+
+
+@pytest.mark.skipif(os.name != "nt", reason="needs the real icacls")
+def test_a_file_restricted_on_windows_can_still_be_used(tmp_path: Path) -> None:
+    folder = tmp_path / "Zo\u00eb's till"
+    folder.mkdir()
+    restrict_dir(folder)
+    file = folder / "secret.bin"
+    file.write_bytes(b"one")
     restrict_file(file)
-    assert calls == [["icacls", str(file), "/inheritance:r", "/grant:r", "cashier:(F)"]]
+    file.write_bytes(b"two")
+    assert file.read_bytes() == b"two"
+    file.unlink()
 
-    def fail_run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-        raise subprocess.CalledProcessError(1, command, stderr="ACLs not supported on FAT32")
 
-    monkeypatch.setattr(permissions.subprocess, "run", fail_run)
-    with pytest.raises(OSError, match="ACLs not supported on FAT32"):
-        restrict_file(file)
+@pytest.mark.skipif(os.name == "nt", reason="links need extra rights on Windows")
+def test_a_link_is_not_followed(tmp_path: Path) -> None:
+    target = tmp_path / "somebody.txt"
+    target.write_text("x")
+    os.chmod(target, 0o644)
+    link = tmp_path / "till.key"
+    link.symlink_to(target)
+    with pytest.raises(OSError, match="is a link"):
+        restrict_file(link)
+    assert stat.S_IMODE(target.stat().st_mode) == 0o644
+
+
+def refuse(path: Path) -> None:
+    raise OSError("this disk cannot hold permissions")
+
+
+def test_a_key_that_cannot_be_made_private_is_not_left_behind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(keys, "restrict_file", refuse)
+    with pytest.raises(OSError):
+        create_key(tmp_path / "till.key")
+    assert not (tmp_path / "till.key").exists()
+
+
+def test_a_backup_to_a_disk_without_permissions_is_still_made(
+    tmp_path: Path, store: Store, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(permissions, "restrict_file", refuse)
+    backup(store.db, tmp_path / "copy.db", key)
+    connect(tmp_path / "copy.db", key).close()
 
 
 def test_tax_settings_are_kept_and_a_full_return_reverses_every_cent(store: Store) -> None:

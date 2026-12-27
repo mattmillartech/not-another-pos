@@ -27,7 +27,7 @@ With [uv](https://docs.astral.sh/uv/) installed:
 
 Both use made-up products. The demo's admin passcode is 1234; a new trial asks you to choose one. Refunds are under Admin, then Sales. In a trial the day-close screen is off. The pictures in [docs/screens](docs/screens) are of it.
 
-`napos --trial DIR` creates both `till.db` and `till.key` in `DIR`. Never copy `till.key` into database backups. On Windows 10 and Windows 11, place `DIR` inside the user's private profile folder because POSIX `0o600` permissions do not apply on Windows.
+`napos --trial DIR` creates both `till.db` and `till.key` in `DIR`. Never copy `till.key` into database backups. The till limits both files to its own account, and `DIR` too when it was new or empty; a folder already in use keeps its permissions. On Windows 10 and Windows 11 the system and administrators keep access, and `DIR` still belongs inside the user's private profile folder. A disk that cannot hold permissions, such as a FAT USB stick, is refused for a new `till.key` but works for backups, which are encrypted.
 
 The first trial run prints a one-time 64-hex recovery key to `stderr`. Launch the first trial from a terminal (without one it stops, says so in a window, and shows the key at the next start from a terminal), write the key down, and store it away from the till. If `till.key` is lost, see [docs/RUNBOOK.md](docs/RUNBOOK.md) for recovery steps.
 

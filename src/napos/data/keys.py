@@ -20,12 +20,12 @@ def create_key(path: Path) -> bytes:
     key = secrets.token_bytes(LENGTH)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)  # Windows must not translate bytes
     handle = os.open(path, flags, 0o600)
-    with os.fdopen(handle, "wb") as file:
-        file.write(key)
-        file.flush()
-        os.fsync(file.fileno())
     try:
-        restrict_file(path)
+        with os.fdopen(handle, "wb") as file:
+            restrict_file(path)  # before the key is in it
+            file.write(key)
+            file.flush()
+            os.fsync(file.fileno())
     except BaseException:
         path.unlink(missing_ok=True)
         raise
