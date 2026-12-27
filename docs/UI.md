@@ -6,11 +6,15 @@ The screens for [the design](design.md), laid out for 1024×768 at the till's co
 
 The till opens on a list of clerks. Tap your name (and enter your passcode if one is set) to reach Sell. **Switch clerk** is in the header of Sell. **Admin** is also on the start screen, so the admin can get in when no clerk can. On opening a new day enter the float once. Resume an open day without adding another float. The first set-up creates the admin.
 
+If the till stopped while a sale was being paid, a panel shows **Unfinished checkout**, its clerk, what was taken and any card payment not settled. Only that clerk can sign in until it is settled, with their passcode if one is set. **Admin settles it** does the same with the admin passcode, and the sale is then recorded under the admin. Either way it opens on Pay exactly as it was. **Admin** stays available.
+
+A basket left on screen by **Switch clerk** belongs to the clerk who made it. When another clerk signs in, **Undo** no longer brings anything back. If an admin allowed a price or discount on it, or it has a custom amount while those need the passcode, the till asks for the admin passcode, or **Hold … basket instead** sets it aside for its own clerk and starts an empty one.
+
 ## Sell
 
 Use a 56 px header, 8 px gap, 696 px body and 8 px bottom margin. The header shows shop, clerk, overdue backup warning when needed, **Parked** with the held-basket count, **Drawer**, **Switch clerk** and **Admin** at right. Across the body use 8 + 600 + 8 + 400 + 8 px.
 
-- Left column, top down with four gaps: 56 search/scan with a 48 px **Custom amount** button beside it, 56 categories, 464 grid, 56 Previous/Next, 32 status. The grid has four columns of 144 and four rows of 110 with 8 px gaps. Start on Favourites. Show optional picture, two-line name and price or **Choose size**. Show tracked stock less basket quantity on the tile or size choice, floored at “0 left”. If a tap, scan or quantity edit exceeds stock, ask **Sell anyway** once per affected item or size per sale. Reserve a category button for More.
+- Left column, top down with four gaps: 56 search/scan with a 48 px **Custom amount** button beside it, 56 categories, 464 grid, 56 Previous/Next, 32 status. The grid has four columns of 144 and four rows of 110 with 8 px gaps. Start on Favourites, which shows everything. The other categories are those of the products on sale. When there are more than four, **More** goes through them three at a time. Show optional picture, two-line name and price or **Choose size**. Show tracked stock less basket quantity on the tile or size choice, floored at “0 left”. If a tap, scan or quantity edit exceeds stock, ask **Sell anyway** once per affected item or size per sale, and again after the basket is emptied.
 - Tap a piece item once to add one. Tap a variant product then its priced size. A matching size code goes straight to that size. Accept scanner input on the selling screen even after tile taps by restoring lookup focus. Unknown code offers **Add product** through Admin with the code filled in, or **Dismiss**. Never send scans to a quantity, custom amount, label, payment or passcode field.
 - Right column: 416 cart, 8 gap, 56 paging/Undo, 8 gap, 208 footer. Four 98 px rows with gaps. With more than four lines, show which lines are in view beside the total. Put name, size, unit price, any line markdown and line total above a 48 px control row with minus, quantity, plus and Remove. Keep the newest line visible. Tapping quantity opens the line detail sheet with quantity entry and **Discount item**. **Discount item** asks for a discount code or admin passcode without signing out the clerk or disturbing the basket, lets the clerk pick **Percent off**, **Amount off**, or **Set price** on the keypad with a live line-total and tax preview, and leaves the catalogue price untouched. With a discount on the whole sale the preview also shows the new sale total. Set price is for the admin only: a code never replaces such a price, and raising the quantity on that line asks for the admin again. A code for a fixed amount works once per sale, on one line or on the whole sale. A custom amount has **Discount item** in its own row. Undo restores a removed line, cleared basket or line-discount edit until the next basket change or payment, but never a price the admin set that has since been taken off or changed.
 - Footer: 64 subtotal/discount/total (a total of $10,000.00 or more is set smaller so it clears the text beside it), 8 gap, 64 **Clear**, **Hold** and **Discount**, 8 gap, 64 **Pay** with amount. **Hold** sets an unpaid basket aside in one tap. It is off for an empty or part-paid basket and while a weight, quantity or custom amount is being typed. **Pay** is off while a weight, quantity or custom amount is being typed. Whole-sale **Discount** asks for admin or a discount code, applies after any per-line discounts and before tax, and previews the new total. Disable Pay on an empty basket.
@@ -21,8 +25,8 @@ Use a 56 px header, 8 px gap, 696 px body and 8 px bottom margin. The header sho
 
 - **Resume** holds the basket on screen first, in the same step. If it fails, neither basket changes.
 - A resumed basket stays saved, as it was when held, until its sale is saved, it is held again or it is cleared. If the till stops, it is back in the list. Changes made after resuming are kept only by holding it again, which keeps its number and note.
-- Lines keep the price, tax, discounts and weights they were held with. A discount whose code has been removed or changed comes off. If another clerk resumes a basket with a discount or price that an admin allowed, the till asks for the admin passcode.
-- After resuming, a notice lists what came off, any price or tax that has changed, items no longer in the catalogue and items past their stock count. Choose **Carry on** (**Sell anyway** when stock is short) or **Hold it again**.
+- Lines keep the price, tax, discounts and weights they were held with. A discount whose code has been removed or changed comes off. If another clerk resumes a basket with a discount or price that an admin allowed, or with a custom amount while those need the passcode, the till asks for the admin passcode. Vouchers go by the mark each product has now, not the one it was held with.
+- After resuming, a notice lists first where the basket that was on screen went and the items past their stock count, then what came off, any price, tax or voucher mark that has changed, items now sold another way (by piece or by weight) and items no longer in the catalogue. A long list has pages. Choose **Carry on** (**Sell anyway** when stock is short) or **Hold it again**.
 
 ## Enter a value
 
@@ -32,7 +36,7 @@ For a weighed item open the live reading or manual keypad if no scale is configu
 
 ## Pay
 
-Keep the same columns. On the right, in place of the cart, a **Payment summary** shows the original total and item count, the recorded payments (the newest four, and a total of any earlier ones), any pending card payment and the remaining due. Below it are **Reverse payment**, once something has been taken, and **Back to the sale**, which is off from the first tender or pending card payment until the payments are reversed. The basket is frozen for the same time, and a line says why. Place a 72 px **Other methods** button beside the cash keypad. It opens a split amount, a 2×2 block of 128×108 buttons for Debit, vouchers, Credit and Invoice, and the keypad beside them, with **Back to cash**. Credit and Invoice are not built yet and are off. Default to the balance and allow a smaller split amount.
+Keep the same columns. On the right, in place of the cart, a **Payment summary** shows the original total and item count, the recorded payments (the newest four, and a total of any earlier ones), any pending card payment and the remaining due. Below it are **Reverse payment**, once something has been taken, and **Back to the sale**, which is off from the first tender or pending card payment until the payments are reversed. The basket is frozen for the same time, and a line says why. Place a 72 px **Other methods** button beside the cash keypad. It opens a split amount, a 2×2 block of 128×108 buttons for Debit, vouchers, Credit and Invoice, and the keypad beside them, with **Back to cash**. Credit and Invoice are not built yet and are off. Default to the balance and allow a smaller split amount. Nothing typed for one way of paying carries over to another.
 
 - Pay opens on Cash with the quick amounts showing: tap **Exact**, a bill, or type the amount; the change shows at once; **Accept cash** completes. Three taps from the basket including Pay. For splits take noncash first, then use Exact for the rounded cash balance. Keep the change visible on the saved screen until **New sale**. That screen lists the first six lines and says how many more there are. With cash rounding on, the large figure is **Cash due**, with the amount before rounding beneath it. While paying, **Back to the sale** sits where **Pay** was and is drawn as a plain button.
 - Type any split amount on that panel, then tap the card method. This only selects it: **Cancel** drops it freely. **Start** with the method and amount makes the payment pending and then shows the exact amount to key into the separate terminal (the till starts nothing on it) with **Approved**, **Not approved** and **Not sure**. Keep uncertain payments pending until reconciled. Never suggest tapping again to retry an unknown charge.
@@ -45,6 +49,15 @@ Cancel an unstarted entry freely. For funds already taken require a documented r
 - All payments on the sale are reversed together. The record is saved first. If it cannot be saved the payments stay. The till then returns to Sell with the basket unlocked.
 - A sale paid in full that did not save cannot be reversed here. It says **Paid in full but not saved** and offers another try. A saved sale is refunded instead.
 
+Every payment is saved as it is taken. If it cannot be saved it is not recorded, and the till says to hand the money back or try again. A card payment that cannot be saved does not start. **Admin** is in the header while part of a sale is paid.
+
+After a restart:
+
+- A pending card payment waits for **Approved** or **Not approved**. Check the terminal's record first.
+- A part-paid sale can be finished, or cleared with **Reverse payment**.
+- A sale paid in full offers **Try saving again** and shows the change that was due. The clerk checks whether it was given.
+- If the total no longer adds up to what it was when money was taken, the till shows both and takes nothing more. The sale can only be reversed and rung up again.
+
 At zero due commit once, disable repeat taps and show **Saved** with receipt number. If saving is uncertain show **Check checkout** with its number. On restart resolve pending attempts before selling again. Printer failure offers **Reprint** or **New sale** without repeating payment or opening the drawer again.
 
 ## Admin and returns
@@ -55,7 +68,7 @@ Use the left panel for a searchable list and the right for details. Tabs cover P
 
 ### Product files
 
-**Products → Import CSV** adds and changes products from a file in four steps: choose the file, match its columns, look at the preview, commit. It reads this till's own export and the Square and Shopify ones. **Export CSV** writes every product, and **Export template** an example.
+**Products → Import CSV** adds and changes products from a file in four steps: choose the file, match its columns (**<** and **>** go through them), look at the preview, commit. It reads this till's own export and the Square and Shopify ones. **Export CSV** writes every product, and **Export template** an example.
 
 - Only matched columns change a product. A blank barcode, short code or tax rate means none (for tax, the default). Any other blank cell leaves the product as it is.
 - The preview lists every change to every product. Nothing is written while any row has an error, and a commit saves all rows or none.

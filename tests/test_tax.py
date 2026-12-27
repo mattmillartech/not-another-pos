@@ -74,4 +74,3 @@ def test_line_discounts_and_overrides_in_tax_added_and_included_modes() -> None:
     included.add(PLAIN, 2000)  # 21.98, 10% included
     included.set_line_discount(0, "override", 550)  # 11.00 gross holds 10.00 net + 1.00 tax
     assert (included.lines[0].subtotal, included.tax_total, included.total) == (1100, 100, 1100)
-

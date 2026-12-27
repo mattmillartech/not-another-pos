@@ -37,6 +37,10 @@ class Product:
         if self.tare > 0 and not self.weighed:
             raise ValueError("only weighed products can have a default tare weight")
 
+    def counted_like(self, weighed: bool, unit: str) -> bool:
+        """Whether a quantity sold that way, by piece or by a unit of weight, can go against this product's count."""
+        return self.weighed == weighed and (not weighed or self.unit == unit)
+
 
 def _as_sold(product: Product) -> Product:
     """The product without what a sale line does not depend on."""
@@ -151,6 +155,7 @@ class Sale:
     pending: Payment | None = None  # a card payment whose outcome is not known yet
     methods: dict[str, Method] = field(default_factory=dict)  # the till's configured methods
     discount: Discount | None = None
+    expected: int | None = None  # the total saved with a restored checkout, while its payments stand
 
     @property
     def shelf_total(self) -> int:
@@ -205,6 +210,20 @@ class Sale:
         )
 
     @property
+    def admin_allowed(self) -> bool:
+        """Whether an admin, not a code, allowed any of its discounts."""
+        labels = [line.discount_label for line in self.lines if line.discount_kind]
+        if self.discount:
+            labels.append(self.discount.label)
+        return any(not code_in(label) for label in labels)
+
+    def allow_again(self, admin: str) -> None:
+        """Put this admin's name to the line discounts that an admin, not a code, allowed."""
+        for index, line in enumerate(self.lines):
+            if line.discount_kind and not code_in(line.discount_label):
+                self.lines[index] = replace(line, discount_label=admin)
+
+    @property
     def paid(self) -> int:
         return sum(payment.applied for payment in self.payments)
 
@@ -215,7 +234,12 @@ class Sale:
     @property
     def complete(self) -> bool:
         paid_up = bool(self.payments) or self.total == 0  # a sale discounted to nothing needs no payment
-        return bool(self.lines) and paid_up and self.due == 0 and self.pending is None
+        return bool(self.lines) and paid_up and self.due == 0 and self.pending is None and not self.mismatch
+
+    @property
+    def mismatch(self) -> bool:
+        """A restored checkout no longer adds up to what it did when money was taken for it."""
+        return self.expected is not None and self.expected != self.total
 
     @property
     def frozen(self) -> bool:
@@ -269,6 +293,11 @@ class Sale:
     def _no_pending(self) -> None:
         if self.pending is not None:
             raise ValueError("settle the pending card payment first")
+
+    def _can_take(self) -> None:
+        self._no_pending()
+        if self.mismatch:
+            raise ValueError("this sale no longer adds up to its saved total")
 
     def add(
         self,
@@ -400,10 +429,17 @@ class Sale:
         self._editable()
         del self.lines[index]
 
-    def in_basket(self, key: str) -> int:
+    def in_basket(self, key: str, like: Product | None = None) -> int:
+        """How much of a product is in the basket; with `like`, only what is sold the way that product is."""
         if not key:
             return 0
-        return sum(line.quantity for line in self.lines if not line.custom and line.product.key == key)
+        return sum(
+            line.quantity
+            for line in self.lines
+            if not line.custom
+            and line.product.key == key
+            and (like is None or like.counted_like(line.product.weighed, line.product.unit))
+        )
 
     def pay_cash(self, received: int) -> Payment:
         """Take cash. Less than the amount due pays part of the sale.
@@ -411,7 +447,7 @@ class Sale:
         The amount must be one that can be paid in coins. A balance too small for
         any coin rounds to nothing, and is settled by taking 0.
         """
-        self._no_pending()
+        self._can_take()
         owed = self.cash_due
         if self.due <= 0 or received % self.cash_step or received < 0 or (received == 0 and owed > 0):
             raise ValueError("not an amount of cash that can be taken")
@@ -426,14 +462,14 @@ class Sale:
 
     def pay_exact(self, method: str, amount: int) -> Payment:
         """A card or invoice payment of `amount`, never more than is due."""
-        self._no_pending()
+        self._can_take()
         payment = self._exact(method, amount)
         self.payments.append(payment)
         return payment
 
     def start_card(self, method: str, amount: int) -> None:
         """Note a card payment before the amount goes into the terminal."""
-        self._no_pending()
+        self._can_take()
         self.pending = self._exact(method, amount)
 
     def settle_card(self, approved: bool) -> None:
@@ -442,9 +478,11 @@ class Sale:
         if approved:
             self.payments.append(self.pending)
         self.pending = None
+        if not self.frozen:
+            self.expected = None  # the basket can change again
 
     def pay_vouchers(self, face_value: int) -> Payment:
-        self._no_pending()
+        self._can_take()
         rules = self.rules_for("Voucher")
         if not rules.denomination or face_value % rules.denomination:
             raise ValueError("vouchers are taken whole")
@@ -466,7 +504,9 @@ class Sale:
         reversed_payments = list(self.payments)
         self.payments.clear()
         self.rounding = 0
+        self.expected = None
         return reversed_payments
+
 
 def item_count(lines: Iterable[Line]) -> int:
     """Units in a basket. A weighed line, or part of a piece, counts as one."""
@@ -499,14 +539,6 @@ class ParkedCart:
     def total(self) -> int:
         return self.sale.total
 
-    @property
-    def admin_allowed(self) -> bool:
-        """Whether an admin, not a code, allowed any of its discounts."""
-        labels = [line.discount_label for line in self.lines if line.discount_kind]
-        if self.discount:
-            labels.append(self.discount.label)
-        return any(not code_in(label) for label in labels)
-
     def checked(self, codes: Mapping[str, Discount], admin: str = "") -> tuple[ParkedCart, list[str]]:
         """This basket without the discounts whose code has gone or changed since, and what was taken off.
 
@@ -530,3 +562,13 @@ class ParkedCart:
             gone.append(f"{discount.label} on the sale")
             discount = None
         return replace(self, lines=tuple(lines), discount=discount), gone
+
+
+@dataclass(frozen=True)
+class PendingCheckout:
+    """A checkout that had taken money, or may have, when the till stopped."""
+
+    checkout: str
+    clerk: str
+    sale: Sale
+    parked_id: int | None = None  # the parked cart it was resumed from

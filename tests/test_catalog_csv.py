@@ -202,7 +202,9 @@ def test_file_size_limit_and_formula_injection_sanitization() -> None:
 def test_500_row_catalog_import_parses_and_validates() -> None:
     lines = ["key,name,price,category,weighed,unit,stock,voucher_ok,tax,hidden,barcode,code"]
     for i in range(500):
-        lines.append(f"item-{i:03d},Product {i},{1 + (i % 20)}.{(i * 7) % 100:02d},Food,false,,{i % 50},false,,false,900000{i:06d},C{i}")
+        lines.append(
+            f"item-{i:03d},Product {i},{1 + (i % 20)}.{(i * 7) % 100:02d},Food,false,,{i % 50},false,,false,900000{i:06d},C{i}"
+        )
     parsed = parse_csv_bytes("\n".join(lines).encode("utf-8"))
     preset, mapping = auto_map_headers(parsed.headers)
     assert preset == "native"

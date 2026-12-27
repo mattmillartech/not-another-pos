@@ -19,7 +19,7 @@ from ..domain.access import MAX_WAIT, Person, wait_after
 from ..domain.discount import Discount
 from ..domain.money import ONE
 from ..domain.refunds import CARDS, Method
-from ..domain.sale import ParkedCart, Product, Sale
+from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale
 from ..domain.scale import WeighSettings
 from ..domain.tax import TaxSettings
 from .access import Attempt, check
@@ -78,7 +78,33 @@ class Till:
         self.drawer_passcode = store.drawer_passcode()
         self._day = store.drawer_day(store.day_start())
         self._day_stale = False  # something may have moved cash since it was read
-        self.parked = store.parked_carts()  # all but the one on the sale screen
+        # The checkout that was being paid when the till stopped, until it is back on screen.
+        # Only one is ever on screen, so there is at most one; any other waits for the next start.
+        self.pending: PendingCheckout | None = next(iter(store.pending_checkouts()), None)
+        paying = self.pending.parked_id if self.pending else None
+        # all but the one on the sale screen, or in the unfinished checkout
+        self.parked = [cart for cart in store.parked_carts() if cart.id != paying]
+
+    # ----- checkouts that have taken money -----
+
+    def save_pending(self, checkout: str, clerk: str, sale: Sale, active: int | None = None) -> None:
+        """Keep the payments of the sale on screen, so that a crash cannot lose them."""
+        with _writing():
+            self.store.save_pending(checkout, clerk, sale, active)
+
+    def restore_pending(self) -> PendingCheckout:
+        """Hand over the unfinished checkout. What is saved of it stays until its sale is saved or reversed."""
+        pending = self.pending
+        if pending is None:
+            raise ValueError("there is no unfinished checkout")
+        sale = pending.sale
+        sale.tax, sale.methods = self.tax, self.methods
+        for line in sale.lines:
+            product = self.products.get(line.product.key)
+            if product is not None and not line.custom:
+                line.product = replace(line.product, stock=product.stock, hidden=product.hidden)
+        self.pending = None
+        return pending
 
     # ----- parked carts -----
 
@@ -95,10 +121,18 @@ class Till:
                 return cart
         raise ValueError("that parked basket is no longer there")
 
-    def resume_needs_admin(self, parked_id: int, clerk: str) -> bool:
-        """What an admin allowed one clerk is allowed again before another clerk sells it."""
+    def admin_reason(self, owner: str, clerk: str, sale: Sale) -> str:
+        """What an admin allowed the owner of a basket, and must allow again before another clerk sells it."""
+        if owner == clerk:
+            return ""
+        if sale.admin_allowed:
+            return "a discount"
+        return "a custom amount" if self.custom_passcode and any(line.custom for line in sale.lines) else ""
+
+    def resume_needs_admin(self, parked_id: int, clerk: str) -> str:
+        """Why resuming this basket needs the admin passcode, or nothing when it does not."""
         cart = self.parked_cart(parked_id)
-        return cart.clerk != clerk and cart.admin_allowed
+        return self.admin_reason(cart.clerk, clerk, cart.sale)
 
     def resume(
         self,

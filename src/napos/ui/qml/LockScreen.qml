@@ -27,7 +27,7 @@ Rectangle {
                 }
             }
         }
-        Btn { width: 328; height: 64; text: "Cancel"; onTapped: app.lockCancel() }
+        Btn { width: 328; height: 64; text: l.cancel || "Cancel"; onTapped: app.lockCancel() }
         Label { width: 328; horizontalAlignment: Text.AlignHCenter; color: "#a3261b"; font.bold: true; wrapMode: Text.WordWrap; text: l.message || app.view.message }
     }
 }
