@@ -144,3 +144,26 @@ def test_vouchers_and_restricted_methods_cannot_pay_as_a_plain_amount() -> None:
     sale.pay_exact("Card", 650)
     with pytest.raises(ValueError):
         sale.pay_vouchers(500)
+
+
+def test_reversing_partial_payments_unlocks_the_basket() -> None:
+    sale = Sale(cash_step=5)
+    sale.add(SOAP, 2000)  # 11.98
+    sale.pay_cash(500)
+    assert sale.frozen and sale.due == 698
+    reversed_payments = sale.reverse_payments()
+    assert len(reversed_payments) == 1 and reversed_payments[0].applied == 500
+    assert not sale.frozen and sale.payments == [] and sale.due == 1198 and sale.rounding == 0
+    sale.add(BREAD)
+    assert len(sale.lines) == 2
+
+
+def test_reversing_payments_requires_recorded_payments_and_no_pending_card() -> None:
+    sale = Sale()
+    sale.add(SOAP)
+    with pytest.raises(ValueError, match="no payments"):
+        sale.reverse_payments()
+    sale.pay_exact("Debit", 200)
+    sale.start_card("Debit", 399)
+    with pytest.raises(ValueError, match="pending"):
+        sale.reverse_payments()

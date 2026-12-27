@@ -238,3 +238,13 @@ class Sale:
         payment = Payment("Voucher", applied, face_value, rules)
         self.payments.append(payment)
         return payment
+
+    def reverse_payments(self) -> list[Payment]:
+        """Clear recorded partial payments so the basket can be edited again."""
+        self._no_pending()
+        if not self.payments:
+            raise ValueError("no payments to reverse")
+        reversed_payments = list(self.payments)
+        self.payments.clear()
+        self.rounding = 0
+        return reversed_payments

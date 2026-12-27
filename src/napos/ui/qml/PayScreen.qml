@@ -58,18 +58,94 @@ Item {
 
         Item {
             y: 176
+            width: 600
+            height: 520
             visible: p.mode === "others"
-            Label { text: "To pay by this method: " + p.splitAmount + "  (type a smaller amount first to split)" }
+
+            Rectangle {
+                width: 264
+                height: 80
+                radius: 8
+                color: "white"
+                border.color: "#c3cad1"
+                Label {
+                    x: 12
+                    y: 10
+                    font.pixelSize: 13
+                    font.bold: true
+                    color: "#4a545e"
+                    text: "SPLIT AMOUNT"
+                }
+                Label {
+                    x: 12
+                    y: 32
+                    width: 240
+                    font.pixelSize: 30
+                    font.bold: true
+                    text: p.splitAmount
+                }
+            }
+
             Grid {
-                y: 40
+                y: 88
                 columns: 2
                 spacing: 8
-                Btn { width: 296; height: 80; size: 24; text: "Debit"; onTapped: app.payMode("card") }
-                Btn { width: 296; height: 80; size: 24; text: "Credit"; enabled: false }
-                Btn { width: 296; height: 80; size: 24; text: "Invoice"; enabled: false }
-                Btn { width: 296; height: 80; size: 24; text: p.voucherName; onTapped: app.payMode("voucher") }
+                Btn {
+                    width: 128
+                    height: 108
+                    size: 20
+                    selected: p.stagedCard === "Debit"
+                    enabled: p.canStageCard
+                    text: "Debit"
+                    onTapped: app.stageCard("Debit")
+                }
+                Btn {
+                    width: 128
+                    height: 108
+                    size: 18
+                    text: p.voucherName
+                    onTapped: app.payMode("voucher")
+                }
+                Btn { width: 128; height: 108; size: 20; text: "Credit"; enabled: false }
+                Btn { width: 128; height: 108; size: 20; text: "Invoice"; enabled: false }
             }
-            Btn { y: 232; width: 296; height: 72; text: "Back to cash"; onTapped: app.payMode("cash") }
+
+            Keypad { x: 272 }
+
+            Label {
+                y: 328
+                width: 600
+                wrapMode: Text.WordWrap
+                font.pixelSize: 16
+                color: p.stagedCard ? "#16202a" : "#4a545e"
+                text: p.stagedCard
+                    ? "Tap Start " + p.stagedCard + " when you are ready to key " + p.splitAmount + " into the terminal."
+                    : "Type a smaller amount to split, or leave blank for the full balance."
+            }
+
+            Row {
+                y: 440
+                spacing: 8
+                Btn { width: 156; height: 72; size: 18; text: "Back to cash"; onTapped: app.payMode("cash") }
+                Btn {
+                    visible: p.stagedCard !== ""
+                    width: 316
+                    height: 72
+                    primary: true
+                    size: 22
+                    enabled: p.canStageCard
+                    text: "Start " + p.stagedCard + " " + p.splitAmount
+                    onTapped: app.startCard()
+                }
+                Btn {
+                    visible: p.stagedCard !== ""
+                    width: 112
+                    height: 72
+                    size: 18
+                    text: "Cancel"
+                    onTapped: app.cancelCard()
+                }
+            }
         }
 
         Item {
@@ -110,7 +186,7 @@ Item {
         }
     }
 
-    Cart { x: 616; y: 64 }
+    PaymentSummary { x: 616; y: 64 }
 
     Btn {
         x: 8

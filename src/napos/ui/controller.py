@@ -97,6 +97,8 @@ class Controller(QObject):
         self._ask: tuple[str, Callable[[], None]] | None = None  # waiting on "Sell anyway"
         self._allowed: set[str] = set()  # items already allowed past their count in this sale
         self._pay = "cash"
+        self._staged_card = ""
+        self._reversing = False
         self._vouchers = 1
         self._saved: dict = {}
         self._message = ""
@@ -451,6 +453,9 @@ class Controller(QObject):
         except ValueError:
             return None
 
+    def _item_count(self) -> int:
+        return sum(1 if line.product.weighed or line.quantity % ONE else line.quantity // ONE for line in self.sale.lines)
+
     def _pay_view(self) -> dict:
         sale = self.sale
         typed = self._typed_cents()
@@ -461,10 +466,17 @@ class Controller(QObject):
         cash_view = self._pay == "cash"
         face = self._vouchers * demo.VOUCHER_VALUE
         applied = min(face, sale.voucher_due)
+        items = self._item_count()
         return {
             "unsaved": self._unsaved is not None,
             "mode": self._pay,
             "total": money(sale.total),
+            "itemCount": items,
+            "itemCountText": f"{items} {'item' if items == 1 else 'items'} in basket",
+            "remainingDue": money(sale.due),
+            "cashDue": money(sale.cash_due),
+            "cashRounded": rounded,
+            "paidTotal": money(sale.paid),
             "headline": "Cash due" if rounded and cash_view else "Still to pay",
             "due": money(sale.cash_due if rounded and cash_view else sale.due),
             "rounded": f"{money(sale.due)} before rounding" if rounded and cash_view else "",
@@ -485,6 +497,12 @@ class Controller(QObject):
                 for p in sale.payments
             ],
             "splitAmount": money(self._split()),
+            "stagedCard": self._staged_card,
+            "canStageCard": sale.due > 0 and sale.pending is None and self._unsaved is None,
+            "locked": sale.frozen,
+            "canReverse": bool(sale.payments) and sale.pending is None and self._unsaved is None,
+            "reversing": self._reversing,
+            "hasPending": sale.pending is not None,
             "voucherName": demo.VOUCHER_NAME,
             "voucherValue": money(demo.VOUCHER_VALUE),
             "voucherCount": self._vouchers,
@@ -594,6 +612,9 @@ class Controller(QObject):
         if self.sale.pending and screen != "pay":
             self._emit("Settle the card payment first.")
             return
+        if screen == "sell" and self.sale.frozen:
+            self._emit("Basket is locked after partial payment. Reverse payment first.")
+            return
         if screen == "sell" and not self._clerk:
             screen = "start"  # admin was opened before anyone signed in
         if screen == "start":
@@ -603,6 +624,7 @@ class Controller(QObject):
         self._discounting, self._new_code = "", None
         self._naming, self._new_name, self._correcting = None, "", False
         self._pay, self._pricing = "card" if self.sale.pending else "cash", False
+        self._staged_card, self._reversing = "", False
         if screen not in ADMIN_SCREENS:
             self._elevated = False  # leaving the admin screens locks them
         elif not self._elevated:
@@ -863,25 +885,82 @@ class Controller(QObject):
             self._emit("Settle the card payment first.")
             return
         if mode == "card":
-            if self.sale.due <= 0:
-                return
-            self.sale.start_card("Debit", self._split())
+            self.startCard()
+            return
         self._pay = mode
+        self._staged_card, self._reversing = "", False
         if mode != "others":
             self._entry = ""
         self._vouchers = 1
         self._emit()
 
+    @Slot(str)
+    def stageCard(self, method: str) -> None:
+        if self.sale.pending:
+            self._emit("Settle the card payment first.")
+            return
+        if self._unsaved is not None or self.sale.due <= 0:
+            return
+        self._pay = "others"
+        self._staged_card = method
+        self._reversing = False
+        self._emit()
+
+    @Slot()
+    def cancelCard(self) -> None:
+        if self._staged_card:
+            self._staged_card = ""
+            self._emit()
+
+    @Slot()
+    def startCard(self) -> None:
+        if self.sale.pending:
+            self._emit("Settle the card payment first.")
+            return
+        if self._unsaved is not None or self.sale.due <= 0:
+            return
+        method = self._staged_card or "Debit"
+        self.sale.start_card(method, self._split())
+        self._pay = "card"
+        self._staged_card, self._reversing, self._entry = "", False, ""
+        self._vouchers = 1
+        self._emit()
+
+    @Slot()
+    def startReverse(self) -> None:
+        if not self._pay_view()["canReverse"]:
+            return
+        self._reversing = True
+        self._emit()
+
+    @Slot()
+    def cancelReverse(self) -> None:
+        if self._reversing:
+            self._reversing = False
+            self._emit()
+
+    @Slot()
+    def confirmReverse(self) -> None:
+        if not self._reversing or not self._pay_view()["canReverse"]:
+            return
+        reversed_payments = self.sale.reverse_payments()
+        self._cash_moves -= sum(p.applied for p in reversed_payments if p.method == "Cash")
+        self._reversing, self._staged_card, self._entry = False, "", ""
+        self._pay, self._undo, self._screen = "cash", None, "sell"
+        self._emit("Partial payment reversed. Basket unlocked.")
+
     @Slot(int)
     def quickCash(self, cents: int) -> None:
         value = cents or self.sale.cash_due
         self._entry = f"{value // 100}.{value % 100:02d}"
+        self._reversing = False
         self._emit()
 
     @Slot()
     def acceptCash(self) -> None:
         if not self._pay_view()["canAccept"]:
             return
+        self._reversing, self._staged_card = False, ""
         if self.sale.total == 0:  # discounted to nothing: saved with no payment
             self._finish_or_stay(0)
             return
@@ -896,11 +975,11 @@ class Controller(QObject):
             return
         if result == "approved":
             self.sale.settle_card(True)
-            self._pay, self._entry = "cash", ""
+            self._pay, self._entry, self._staged_card, self._reversing = "cash", "", "", False
             self._finish_or_stay(0)
         elif result == "declined":
             self.sale.settle_card(False)
-            self._pay, self._entry = "cash", ""
+            self._pay, self._entry, self._staged_card, self._reversing = "cash", "", "", False
             self._emit("Not approved. Nothing was taken.")
         else:
             self._emit("Check the terminal's record before going on. This payment stays pending.")
@@ -914,6 +993,7 @@ class Controller(QObject):
     def acceptVouchers(self) -> None:
         if not self._pay_view()["canVoucher"]:
             return
+        self._reversing, self._staged_card = False, ""
         self.sale.pay_vouchers(self._vouchers * demo.VOUCHER_VALUE)
         self._pay, self._entry = "cash", ""
         self._finish_or_stay(0)
@@ -945,6 +1025,7 @@ class Controller(QObject):
         self._allowed, self._ask = set(), None
         self._screen, self._entry, self._undo, self._cart_back = "sell", "", None, 0
         self._line, self._weigh, self._discounting = None, None, ""
+        self._staged_card, self._reversing = "", False
         self._emit()
 
     # ----- admin, refund, close -----
