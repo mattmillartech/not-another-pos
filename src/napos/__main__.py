@@ -18,12 +18,13 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from . import demo
+from .devices import BarcodeScannerSimulator, CashDrawerSimulator, DrawerDevice, ReceiptPrinterSimulator
 from .services.till import Till, open_trial
-from .ui.controller import Controller
+from .ui.controller import Controller, demo_till
 from .ui.window import make_view
 
 
-def till_for(arguments: list[str]) -> Till | None:
+def till_for(arguments: list[str], drawer: DrawerDevice | None = None) -> Till | None:
     parser = argparse.ArgumentParser(prog="napos", description="Not Another POS")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--demo", action="store_true", help="made-up products, nothing saved")
@@ -31,7 +32,7 @@ def till_for(arguments: list[str]) -> Till | None:
     chosen = parser.parse_args(arguments)
     if chosen.demo:
         return None
-    return open_trial(chosen.trial, demo.PRODUCTS, demo.TAX, demo.METHODS, show_recovery, demo.people())
+    return open_trial(chosen.trial, demo.PRODUCTS, demo.TAX, demo.METHODS, show_recovery, demo.people(), drawer=drawer)
 
 
 class NeedsTerminal(RuntimeError):
@@ -74,14 +75,19 @@ def show_problem(message: str) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    printer = ReceiptPrinterSimulator()
+    drawer = CashDrawerSimulator()
+    scanner = BarcodeScannerSimulator()
     try:
-        till = till_for(sys.argv[1:] if argv is None else argv)
+        till = till_for(sys.argv[1:] if argv is None else argv, drawer=drawer)
     except Exception as error:
         if not in_terminal(sys.stderr):
             show_problem(str(error))
         raise
+    if till is None:
+        till = demo_till(drawer=drawer)
     app = QGuiApplication(sys.argv[:1])
-    controller = Controller(till)
+    controller = Controller(till, printer=printer, drawer=drawer, scanner=scanner)
     view = make_view(controller)
     view.show()
     code = app.exec()

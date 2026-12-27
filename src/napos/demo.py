@@ -39,6 +39,9 @@ PRODUCTS = [
     Product("bag", "Cloth bag", 350, "Gifts"),
 ]
 
+# Invented test barcodes for demo and simulator testing only.
+BARCODES: dict[str, str] = {f"0001{index:03d}": product.key for index, product in enumerate(PRODUCTS, start=1)}
+
 
 def people() -> list[Person]:
     """The made-up clerks and the admin, none with a passcode yet."""
