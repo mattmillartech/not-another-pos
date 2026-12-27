@@ -13,6 +13,7 @@ from time import monotonic
 
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
+from .. import demo
 from ..data.database import connect
 from ..data.keys import create_key, read_key, recovery_text, sync_folder
 from ..data.lock import FolderLock
@@ -104,6 +105,7 @@ class Till:
         self.custom_passcode = store.custom_amount_passcode()
         self.staff_discount_limit = store.staff_discount_limit()
         self.drawer_passcode = store.drawer_passcode()
+        self.cash_step = store.cash_step()
         self._day = store.day_totals()
         self._day_stale = False  # something may have been saved since it was read
         # The checkout that was being paid when the till stopped, until it is back on screen.
@@ -404,6 +406,11 @@ class Till:
         with writing():
             self.store.put_custom_amount_passcode(required)
         self.custom_passcode = required
+
+    def set_cash_step(self, step: int) -> None:
+        with writing():
+            self.store.put_cash_step(step)
+        self.cash_step = step
 
     def set_weigh(self, settings: WeighSettings) -> None:
         with writing():
@@ -711,6 +718,7 @@ def open_demo(
     methods: Iterable[OtherMethod],
     people: Iterable[Person],
     drawer: CashDrawer | None = None,
+    cash_step: int = demo.CASH_STEP,
 ) -> Till:
     """A till whose database is in memory and is gone when it closes."""
     store = Store(connect(Path(":memory:"), secrets.token_bytes(32)))
@@ -718,6 +726,7 @@ def open_demo(
     store.put_people(people)
     for method in methods:
         store.put_method(method)
+    store.put_cash_step(cash_step)
     return Till(store, saves=False, drawer=drawer)
 
 

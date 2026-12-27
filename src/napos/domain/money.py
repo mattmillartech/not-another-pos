@@ -9,6 +9,7 @@ from __future__ import annotations
 from decimal import Decimal, InvalidOperation
 
 ONE = 1000  # one unit, in thousandths
+CASH_STEPS = (1, 5, 10)  # supported cash rounding steps in cents (1 means off)
 
 
 def line_total(price_cents: int, quantity: int) -> int:

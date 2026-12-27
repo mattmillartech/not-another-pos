@@ -632,4 +632,25 @@ def test_admin_product_details_with_favourites_tare_and_stock_fit(shop: Shop) ->
     shop.read("Later")
     shop.read("Import CSV")
     shop.read("New product")
+
+
+def test_settings_cash_rounding_fits_and_cycles(shop: Shop) -> None:
+    app = shop.app
+    shop.admin("settings")
+    for code in ("111", "222", "333"):  # fill to 4 codes total (555 is already present in demo)
+        app.startCode()
+        shop.press(code)
+        app.saveCode()
+        shop.press("5")
+        app.saveCode()
+    assert len(app.view["codes"]) == 4
+
+    for label, next_step in (
+        ("Cash rounding: 5 cents", 10),
+        ("Cash rounding: 10 cents", 1),
+        ("Cash rounding: off", 5),
+    ):
+        shop.clear()
+        shop.tap(label)
+        assert app.till.cash_step == next_step
     shop.clear()

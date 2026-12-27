@@ -24,7 +24,7 @@ from ..domain.access import usable
 from ..domain.catalog_csv import ImportMode, PresetName, parse_csv_bytes, validate_import
 from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS
 from ..domain.discount import CODE, PERCENT_POINTS, STAFF, Discount, admin_discount_label
-from ..domain.money import ONE, line_total, money, parse_decimal, quantity_text
+from ..domain.money import CASH_STEPS, ONE, line_total, money, parse_decimal, quantity_text
 from ..domain.receipt import ReceiptLine, format_receipt_line
 from ..domain.refunds import CARDS, INVOICE
 from ..domain.sale import CUSTOM_LABEL, MAX_CUSTOM, Line, Payment, Product, Sale, item_count, scanned
@@ -281,8 +281,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._picture_error = ""
         self._desk = self._new_desk()
         self._importer = CatalogImportDesk()
-        self._start_paying_out(demo.CASH_STEP)
-        self._start_invoicing(demo.CASH_STEP)
+        self._start_paying_out(self.till.cash_step)
+        self._start_invoicing(self.till.cash_step)
         self._new_methods()
         self._new_staff()
         self._new_reports()
@@ -337,10 +337,10 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         return self.till.tax
 
     def _new_sale(self) -> Sale:
-        return Sale(cash_step=demo.CASH_STEP, tax=self.till.tax, methods=self.till.methods)
+        return Sale(cash_step=self.till.cash_step, tax=self.till.tax, methods=self.till.methods)
 
     def _new_desk(self) -> RefundDesk:
-        return RefundDesk(self.till, demo.CASH_STEP)
+        return RefundDesk(self.till, self.till.cash_step)
 
     def _save(self, write: Callable[[], None]) -> bool:
         """Write a change, telling the clerk if it could not be saved."""
@@ -1018,6 +1018,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             "entering": bool(self._weigh) or self._line is not None or self._custom,
             "custom": self._custom_view(),
             "customPasscode": self.till.custom_passcode,
+            "cashStep": self.till.cash_step,
             "staffLimit": _percent(self.till.staff_discount_limit),
             "editingStaffLimit": self._editing_staff_limit,
             "canHold": self._can_hold(),
@@ -2901,6 +2902,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._reversing, self._staged_card, self._entry = False, "", ""
         self._pay, self._undo, self._screen = "cash", None, "sell" if self._clerk else "start"
         self._restored, self._settling = False, ""
+        self.sale.cash_step = self.till.cash_step
         done = "Payments reversed. The basket is unlocked."
         key = "Open the drawer with its key." if cash_back and not self.till.has_drawer else ""
         details = "\n".join(filter(None, (key, problem)))
@@ -3800,6 +3802,19 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             return
         changed = replace(self.till.weigh, manual_tare_admin=not self.till.weigh.manual_tare_admin)
         if self._save(lambda: self.till.set_weigh(changed)):
+            self._emit()
+
+    @Slot()
+    def cycleCashStep(self) -> None:
+        if not self._elevated:
+            return
+        nxt = CASH_STEPS[(CASH_STEPS.index(self.till.cash_step) + 1) % len(CASH_STEPS)]
+        if self._save(lambda: self.till.set_cash_step(nxt)):
+            if not self.sale.frozen:
+                self.sale.cash_step = self.till.cash_step
+            self._desk.cash_step = self.till.cash_step
+            self._payout_service.cash_step = self.till.cash_step
+            self._invoice_service.cash_step = self.till.cash_step
             self._emit()
 
     @Slot(str)
