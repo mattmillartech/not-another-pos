@@ -21,6 +21,7 @@ from ..data.store import (
     CashDrawerEvent,
     DayClose,
     DayTotals,
+    DrawerCount,
     Handover,
     PastSale,
     Quote,
@@ -532,6 +533,15 @@ class Till:
         except sqlcipher.Error:
             logging.getLogger(__name__).exception("the day's totals could not be read again")
         return self._day
+
+    def drawer_count(self) -> DrawerCount | None:
+        """The drawer count saved for the open day, if any."""
+        return self.store.drawer_count()
+
+    def save_drawer_count(self, count: DrawerCount) -> None:
+        """Persist a drawer count and its ledger position."""
+        with writing():
+            self.store.put_drawer_count(count)
 
     def close_day(self, admin: str, confirmed: DayTotals, expected: int, counted: int) -> DayClose:
         """Close the day whose totals the admin was shown. What was counted is the next day's float."""

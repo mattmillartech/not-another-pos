@@ -15,11 +15,18 @@ from napos.data import database
 from napos.data.keys import create_key, read_key, recovery_text
 from napos.devices import BarcodeScannerSimulator, CashDrawerSimulator
 from napos.domain.money import ONE
+from napos.domain.payouts import CASH as PAYOUT_CASH
+from napos.domain.payouts import OTHER as PAYOUT_OTHER
+from napos.domain.payouts import Order, Payee, PayeeKind
+from napos.domain.refunds import CASH
 from napos.domain.sale import Product, Sale
+from napos.services.access import hash_passcode
 from napos.services.catalog import filter_products
 from napos.services.day_close import DayCloseService
+from napos.services.invoices import InvoiceService
+from napos.services.payouts import PayoutService
 from napos.services.refunds import RefundDesk
-from napos.services.till import Till
+from napos.services.till import SaveFailed, Till
 from napos.ui.controller import Controller
 
 
@@ -162,6 +169,216 @@ def test_a_count_holds_until_the_drawer_moves_and_the_next_day_starts_with_it(tm
     day = service.summary()
     assert (day.opening_float, day.expected, day.total_sales, day.total_refunds) == (10200, 10200, 0, 0)
     assert service.counted is None and "Save a drawer count" in service.blocked(1, False)
+
+
+def test_any_non_cash_or_cash_ledger_activity_marks_saved_count_stale(tmp_path: Path) -> None:
+    till, _ = open_past_setup(tmp_path)
+    try:
+        till.keep([replace(till.admins()[0], passcode=hash_passcode("1234"))])
+        payouts = PayoutService(till, demo.CASH_STEP)
+        staff = payouts.put_kind(PayeeKind(0, "Staff"))
+        payee = payouts.put_payee(Payee(0, staff, "Robin"))
+        invoices = InvoiceService(till, demo.CASH_STEP)
+        service = DayCloseService(till)
+
+        def new_sale() -> Sale:
+            sale = Sale(cash_step=demo.CASH_STEP, tax=till.tax, methods=till.methods)
+            sale.add(till.products["bread"])  # $6.50
+            return sale
+
+        def assert_stale_and_recount(cents: int) -> None:
+            assert service.is_stale(0)
+            assert "Count again" in service.blocked(0, False)
+            with pytest.raises(ValueError, match="Count again"):
+                service.finish("Admin", 0, False)
+            service.save_count(cents, 0)
+            assert not service.is_stale(0)
+
+        service.save_count(10000, 0)
+
+        # Debit sale (non-cash)
+        debit_sale = new_sale()
+        debit_sale.start_card("Debit", 650)
+        debit_sale.settle_card(True)
+        debit_num = till.complete("chk-debit", "Alex", debit_sale)
+        assert_stale_and_recount(10000)
+
+        # Credit sale (non-cash)
+        credit_sale = new_sale()
+        credit_sale.start_card("Credit", 650)
+        credit_sale.settle_card(True)
+        till.complete("chk-credit", "Alex", credit_sale)
+        assert_stale_and_recount(10000)
+
+        # Invoice sale (non-cash)
+        inv_sale_1 = new_sale()
+        inv_sale_1.pay_invoice(650, "Maple Hall")
+        inv_num_1 = till.complete("chk-inv-1", "Alex", inv_sale_1)
+        assert_stale_and_recount(10000)
+
+        inv_sale_2 = new_sale()
+        inv_sale_2.pay_invoice(650, "Oak Hall")
+        inv_num_2 = till.complete("chk-inv-2", "Alex", inv_sale_2)
+        assert_stale_and_recount(10000)
+
+        # Non-cash refund (back to Debit card)
+        desk = RefundDesk(till, demo.CASH_STEP)
+        desk.open(debit_num)
+        desk.all(0)
+        desk.reason = "Card return"
+        assert desk.review() == "" and desk.confirm("Alex") == ""
+        assert_stale_and_recount(10000)
+
+        # Non-cash payout
+        paid, _, _ = payouts.pay("po-other", Order(payee, 1000, PAYOUT_OTHER), "Alex", "1234", 0.0)
+        assert paid is not None
+        assert_stale_and_recount(10000)
+
+        # Non-cash invoice payment
+        ok, _, _ = invoices.mark_paid("ip-debit", invoices.book.invoice(inv_num_1), "Debit", "", "Alex", "1234", 0.0)
+        assert ok
+        assert_stale_and_recount(10000)
+
+        # Cash sale
+        cash_sale = new_sale()
+        cash_sale.pay_cash(650)
+        cash_num = till.complete("chk-cash", "Alex", cash_sale)
+        assert_stale_and_recount(10650)
+
+        # Cash refund
+        desk = RefundDesk(till, demo.CASH_STEP)
+        desk.open(cash_num)
+        desk.all(0)
+        desk.reason = "Cash return"
+        assert desk.review() == "" and desk.confirm("Alex") == ""
+        assert_stale_and_recount(10000)
+
+        # Cash payout
+        paid_cash, _, _ = payouts.pay("po-cash", Order(payee, 500, PAYOUT_CASH), "Alex", "1234", 0.0)
+        assert paid_cash is not None
+        assert_stale_and_recount(9500)
+
+        # Cash invoice payment
+        ok, _, _ = invoices.mark_paid("ip-cash", invoices.book.invoice(inv_num_2), CASH, "", "Alex", "1234", 0.0)
+        assert ok
+        assert_stale_and_recount(10150)
+
+        # Drawer event (no-sale)
+        event, _, _ = till.record_drawer_event("ev-1", "no_sale", 0, "Alex", "Check bills", "1234", 0.0)
+        assert event is not None
+        assert_stale_and_recount(10150)
+
+        closed = service.finish("Admin", 0, False)
+        assert closed.counted == 10150
+    finally:
+        till.close()
+
+
+def test_saved_count_survives_restart_and_clears_after_finish(tmp_path: Path) -> None:
+    till, _ = open_past_setup(tmp_path)
+    try:
+        service = DayCloseService(till)
+        service.save_count(15000, 0)
+        assert not service.is_stale(0)
+    finally:
+        till.close()
+
+    # Reopen with no later ledger writes: saved count is restored and valid.
+    till, _ = open_past_setup(tmp_path)
+    try:
+        reopened = DayCloseService(till)
+        assert reopened.counted == 15000
+        assert not reopened.is_stale(0)
+        assert reopened.blocked(0, False) == ""
+
+        # Record a Debit sale after the saved count, then restart again.
+        sale = Sale(cash_step=demo.CASH_STEP, tax=till.tax, methods=till.methods)
+        sale.add(till.products["bread"])
+        sale.start_card("Debit", 650)
+        sale.settle_card(True)
+        till.complete("chk-restart-debit", "Alex", sale)
+    finally:
+        till.close()
+
+    # Reopen after the sale: restored count is stale and blocks finish until recounted.
+    till, _ = open_past_setup(tmp_path)
+    try:
+        after_sale = DayCloseService(till)
+        assert after_sale.counted == 15000
+        assert after_sale.is_stale(0)
+        assert "Count again" in after_sale.blocked(0, False)
+        with pytest.raises(ValueError, match="Count again"):
+            after_sale.finish("Admin", 0, False)
+
+        after_sale.save_count(15000, 0)
+        assert not after_sale.is_stale(0)
+    finally:
+        till.close()
+
+    # Reopen after recount: still valid, and finishing clears it atomically.
+    till, _ = open_past_setup(tmp_path)
+    try:
+        ready = DayCloseService(till)
+        assert ready.counted == 15000 and not ready.is_stale(0)
+        closed = ready.finish("Admin", 0, False)
+        assert closed.counted == 15000
+        assert ready.counted is None
+    finally:
+        till.close()
+
+    # Reopen after finish: no saved count remains for the new day.
+    till, _ = open_past_setup(tmp_path)
+    try:
+        next_day = DayCloseService(till)
+        assert next_day.counted is None
+        assert "Save a drawer count" in next_day.blocked(0, False)
+    finally:
+        till.close()
+
+
+def test_finish_rejects_unseen_ledger_write_inside_store_transaction(tmp_path: Path) -> None:
+    till, _ = open_past_setup(tmp_path)
+    try:
+        service = DayCloseService(till)
+        service.save_count(5000, 0)
+        # Write directly to Store, bypassing Till._day_stale, to prove Store.close_day enforces the check.
+        sale = Sale(cash_step=demo.CASH_STEP, tax=till.tax, methods=till.methods)
+        sale.add(till.products["bread"])
+        sale.start_card("Debit", 650)
+        sale.settle_card(True)
+        till.store.save_sale("chk-direct", "Alex", sale)
+
+        with pytest.raises(SaveFailed, match="count again"):
+            service.finish("Admin", 0, False)
+        assert service.counted == 5000
+        assert service.is_stale(0)
+        assert till.drawer_count() is not None
+    finally:
+        till.close()
+
+
+def test_save_count_write_error_preserves_state_and_shows_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    controller = Controller()
+    try:
+        controller.go("admin")
+        _enter_lock(controller, "1234")
+        controller.go("close")
+        _type_digits(controller, "100")
+        controller.saveCount()
+        assert controller._day_close.counted == 10000
+        assert controller.view["entry"] == ""
+
+        def fail_write(_: object) -> None:
+            raise SaveFailed("disk full")
+
+        monkeypatch.setattr(controller.till, "save_drawer_count", fail_write)
+        _type_digits(controller, "200")
+        controller.saveCount()
+        assert "Not saved: disk full" in controller.view["message"]
+        assert controller._day_close.counted == 10000
+        assert controller.view["entry"] == "200"
+    finally:
+        controller.till.close()
 
 
 def test_an_older_till_gets_the_day_close_and_never_shows_its_key_again(

@@ -126,6 +126,29 @@ class CashDrawerEvent:
     authorised_by: str  # the admin who allowed it; empty when no passcode was needed
 
 
+DRAWER_COUNT_SETTING = "day_close.count"
+
+
+@dataclass(frozen=True)
+class LedgerPosition:
+    """The ledger position a drawer count was saved at."""
+
+    since: str
+    last_sale: int
+    last_refund: int
+    last_event: int
+    last_payout: int
+    last_invoice_payment: int
+
+
+@dataclass(frozen=True)
+class DrawerCount:
+    """A drawer count saved for the open day, and the ledger position it was taken at."""
+
+    counted: int
+    position: LedgerPosition
+
+
 @dataclass(frozen=True)
 class DayTotals:
     """What the till saved since the last close, or since its first sale before there is one."""
@@ -156,6 +179,17 @@ class DayTotals:
     @property
     def cash_refunds(self) -> int:
         return dict(self.refunds_by_method).get(CASH_KEY, 0)
+
+    @property
+    def position(self) -> LedgerPosition:
+        return LedgerPosition(
+            self.since,
+            self.last_sale,
+            self.last_refund,
+            self.last_event,
+            self.last_payout,
+            self.last_invoice_payment,
+        )
 
 
 @dataclass(frozen=True)
@@ -870,6 +904,45 @@ class Store:
             last("invoice_payment", invoice),
         )
 
+    def drawer_count(self) -> DrawerCount | None:
+        """The drawer count saved for the open day, if any."""
+        row = self.db.execute("SELECT value FROM setting WHERE name = ?", (DRAWER_COUNT_SETTING,)).fetchone()
+        if not row:
+            return None
+        data = json.loads(row[0])
+        return DrawerCount(
+            int(data["counted"]),
+            LedgerPosition(
+                str(data["since"]),
+                int(data["last_sale"]),
+                int(data["last_refund"]),
+                int(data["last_event"]),
+                int(data["last_payout"]),
+                int(data["last_invoice_payment"]),
+            ),
+        )
+
+    def put_drawer_count(self, count: DrawerCount) -> None:
+        """Persist a drawer count and the ledger position it was taken at."""
+        if type(count.counted) is not int or count.counted < 0:
+            raise ValueError("counted cash cannot be negative")
+        payload = json.dumps(
+            {
+                "counted": count.counted,
+                "since": count.position.since,
+                "last_sale": count.position.last_sale,
+                "last_refund": count.position.last_refund,
+                "last_event": count.position.last_event,
+                "last_payout": count.position.last_payout,
+                "last_invoice_payment": count.position.last_invoice_payment,
+            }
+        )
+        with transaction(self.db):
+            self.db.execute(
+                "INSERT INTO setting VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+                (DRAWER_COUNT_SETTING, payload),
+            )
+
     def close_day(self, closed_by: str, confirmed: DayTotals, expected: int, counted: int) -> DayClose:
         """Record the close of the day that was on screen, with what was counted in the drawer.
 
@@ -896,6 +969,7 @@ class Store:
                  confirmed.last_event, confirmed.payouts, confirmed.last_payout, confirmed.invoice_cash,
                  confirmed.last_invoice_payment),
             )  # fmt: skip
+            self.db.execute("DELETE FROM setting WHERE name = ?", (DRAWER_COUNT_SETTING,))
         return DayClose(at, closed_by, expected, counted)
 
     # ----- refunds -----
