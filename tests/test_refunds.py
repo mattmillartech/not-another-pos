@@ -123,3 +123,17 @@ def test_a_card_is_refunded_before_anything_handed_back_as_cash() -> None:
     tenders = [Tender(Method("Cheque"), 500, payment=0), Tender(Method("Debit"), 500, payment=1)]
     choice = plan_refund([SoldLine(1000, 2000)], tenders, [1000]).choices[0]
     assert [(p.key, p.amount) for p in choice.money_parts] == [("Debit", 500)]
+
+
+def test_partial_and_full_returns_of_discounted_voucher_line() -> None:
+    # Two loaves normally $6.50 each, discounted to $10.00 net; paid with one $5 voucher + $5 cash.
+    lines = [SoldLine(net=1000, quantity=2000, eligible=ELIGIBLE)]
+    tenders = [Tender(VOUCHER, 500, 1), Tender(CASH, 500)]
+    first = plan_refund(lines, tenders, [1000])
+    assert first.amount == 500
+    assert (first.choices[0].money, first.choices[0].vouchers) == (500, 0)
+    # Returning the second loaf must now return the $5 voucher.
+    after = [SoldLine(net=1000, quantity=2000, eligible=ELIGIBLE, returned=1000, returned_amount=500)]
+    second = plan_refund(after, tenders, [1000], [Refunded(first.choices[0].money_parts)])
+    assert second.amount == 500
+    assert (second.choices[0].money, second.choices[0].vouchers) == (0, 1)

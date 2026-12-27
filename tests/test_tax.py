@@ -56,3 +56,21 @@ def test_a_changed_rate_leaves_lines_already_in_the_basket() -> None:
 def test_an_unknown_rate_is_an_error_not_silent() -> None:
     with pytest.raises(KeyError):
         Sale(tax=ADDED).add(Product("d", "D", 100, "X", tax="gone"))
+
+
+def test_line_discounts_and_overrides_in_tax_added_and_included_modes() -> None:
+    added = Sale(tax=ADDED)
+    added.add(PLAIN)  # 10.99, 10% added
+    added.set_line_discount(0, "amount", 99)  # 10.00 -> tax 1.00 -> gross 11.00
+    assert (added.lines[0].subtotal, added.tax_total, added.total) == (1000, 100, 1100)
+
+    added.set_line_discount(0, "percent", 5000)  # 50% of 10.99 = 5.50 off -> 5.49 -> tax 0.55 -> gross 6.04
+    assert (added.lines[0].subtotal, added.tax_total, added.total) == (549, 55, 604)
+
+    added.set_line_discount(0, "override", 800)  # 8.00 -> tax 0.80 -> gross 8.80
+    assert (added.lines[0].subtotal, added.tax_total, added.total) == (800, 80, 880)
+
+    included = Sale(tax=INCLUDED)
+    included.add(PLAIN, 2000)  # 21.98, 10% included
+    included.set_line_discount(0, "override", 550)  # 11.00 gross holds 10.00 net + 1.00 tax
+    assert (included.lines[0].subtotal, included.tax_total, included.total) == (1100, 100, 1100)
