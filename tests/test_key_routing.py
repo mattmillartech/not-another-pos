@@ -1,0 +1,391 @@
+"""Context-aware physical key routing, scanner gating, and expanded NameScreen tests."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Iterator
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt, QUrl
+from PySide6.QtGui import QGuiApplication, QKeyEvent
+from PySide6.QtQuick import QQuickItem, QQuickView
+from PySide6.QtTest import QTest
+
+from napos import demo
+from napos.devices import KeyboardScanner
+from napos.services.till import open_trial
+from napos.ui.controller import NAME_KEYS, Controller
+from napos.ui.window import make_view
+
+
+@pytest.fixture(scope="module")
+def app() -> QGuiApplication:
+    return QGuiApplication.instance() or QGuiApplication([])  # type: ignore[return-value]
+
+
+def _mount(controller: Controller) -> QQuickView:
+    view = make_view(controller)
+    view.show()
+    QTest.qWait(40)
+    return view
+
+
+def _unmount(view: QQuickView) -> None:
+    view.setSource(QUrl())
+    view.close()
+    QTest.qWait(20)
+
+
+@pytest.fixture
+def mounted(app: QGuiApplication) -> Iterator[tuple[Controller, QQuickView]]:
+    controller = Controller(scanner=KeyboardScanner())
+    view = _mount(controller)
+    try:
+        yield controller, view
+    finally:
+        _unmount(view)
+
+
+_CLOCK = [1000]
+
+
+def _send_key(
+    view: QQuickView,
+    key: Qt.Key,
+    text: str = "",
+    *,
+    modifiers: Qt.KeyboardModifier = Qt.KeyboardModifier.NoModifier,
+    gap: int = 120,
+    repeated: bool = False,
+) -> None:
+    _CLOCK[0] += gap
+    event = QKeyEvent(QEvent.Type.KeyPress, key, modifiers, text, repeated)
+    event.setTimestamp(_CLOCK[0])
+    QCoreApplication.sendEvent(view, event)
+
+
+def _type_text(view: QQuickView, text: str, *, gap: int = 120) -> None:
+    _CLOCK[0] += 1000
+    for ch in text:
+        if ch == "\r":
+            key = Qt.Key.Key_Return
+        elif ch == "\t":
+            key = Qt.Key.Key_Tab
+        elif ch == "\b":
+            key = Qt.Key.Key_Backspace
+        else:
+            key = Qt.Key(ord(ch.upper()))
+        _send_key(view, key, ch if ch != "\b" else "", gap=gap)
+
+
+def _unlock(controller: Controller) -> None:
+    for digit in demo.ADMIN_PASSCODE:
+        controller.lockKey(digit)
+    controller.lockOk()
+
+
+def _items(root: QQuickItem) -> list[QQuickItem]:
+    found = [root]
+    for child in root.childItems():
+        found.extend(_items(child))
+    return found
+
+
+def _find_button(view: QQuickView, label: str) -> QQuickItem:
+    root = view.rootObject()
+    assert isinstance(root, QQuickItem)
+    for item in _items(root):
+        if item.isVisible() and item.property("text") == label:
+            return item
+    raise AssertionError(f"button {label!r} not found")
+
+
+def _tap_button(view: QQuickView, label: str) -> None:
+    btn = _find_button(view, label)
+    center = btn.mapToScene(QPoint(int(btn.width() // 2), int(btn.height() // 2)))
+    QTest.mouseClick(view, Qt.MouseButton.LeftButton, pos=QPoint(int(center.x()), int(center.y())))
+    QTest.qWait(20)
+
+
+# ----- NAME_KEYS and nameClear -----
+
+
+def test_name_keys_includes_expanded_punctuation() -> None:
+    for ch in "#@$%:_+":
+        assert ch in NAME_KEYS
+
+
+def test_name_screen_touch_punctuation_and_clear(mounted: tuple[Controller, QQuickView]) -> None:
+    controller, view = mounted
+    controller.start("Alex")
+    controller.go("admin")
+    _unlock(controller)
+    controller.pick("coffee")
+    controller.renameProduct()
+    QTest.qWait(30)
+    assert controller.view["naming"]["text"] == "Coffee"
+
+    # Tap Clear button on NameScreen.qml
+    _tap_button(view, "Clear")
+    assert controller.view["naming"]["text"] == ""
+
+    # Tap each new punctuation key on NameScreen.qml
+    for ch in "#@$%:_+":
+        _tap_button(view, ch)
+    assert controller.view["naming"]["text"] == "#@$%:_+"
+
+    # Clear again via slot
+    controller.nameClear()
+    assert controller.view["naming"]["text"] == ""
+
+
+# ----- NameScreen physical keyboard routing -----
+
+
+def test_name_screen_physical_keyboard_typing_backspace_clear_enter_and_escape(
+    mounted: tuple[Controller, QQuickView],
+) -> None:
+    controller, view = mounted
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.go("pay")
+    controller.payMode("others")
+    controller.payInvoice()
+    controller.invoiceTypeNote()
+    assert controller.input_mode == "name"
+
+    # Type a cheque/reference note with expanded punctuation and mixed case
+    _type_text(view, "Chq #1042 a@b.com $5 +10% _ok:1")
+    assert controller.view["naming"]["text"] == "Chq #1042 a@b.com $5 +10% _ok:1"
+
+    # Backspace erases last char
+    _send_key(view, Qt.Key.Key_Backspace)
+    assert controller.view["naming"]["text"] == "Chq #1042 a@b.com $5 +10% _ok:"
+
+    # Clear shortcuts: Delete, Ctrl+U, Ctrl+Backspace
+    _send_key(view, Qt.Key.Key_Delete)
+    assert controller.view["naming"]["text"] == ""
+
+    _type_text(view, "temp")
+    _send_key(view, Qt.Key.Key_U, modifiers=Qt.KeyboardModifier.ControlModifier)
+    assert controller.view["naming"]["text"] == ""
+
+    _type_text(view, "again")
+    _send_key(view, Qt.Key.Key_Backspace, modifiers=Qt.KeyboardModifier.ControlModifier)
+    assert controller.view["naming"]["text"] == ""
+
+    # Type final note and confirm with Enter
+    _type_text(view, "#1042")
+    _send_key(view, Qt.Key.Key_Return, "\r")
+    assert not controller.view["naming"]
+    assert controller.view["pay"]["invoice"]["note"] == "#1042"
+
+    # Escape cancels NameScreen without saving
+    controller.invoiceTypeNote()
+    _send_key(view, Qt.Key.Key_Delete)
+    _type_text(view, "discard me")
+    _send_key(view, Qt.Key.Key_Escape)
+    assert not controller.view["naming"]
+    assert controller.view["pay"]["invoice"]["note"] == "#1042"
+
+
+# ----- Barcode naming modal: scan bursts vs manual typing -----
+
+
+def test_barcode_naming_accepts_fast_scan_and_manual_typing(mounted: tuple[Controller, QQuickView]) -> None:
+    controller, view = mounted
+    controller.start("Alex")
+    controller.go("admin")
+    _unlock(controller)
+    controller.pick("coffee")
+    controller.editBarcode()
+    assert controller.input_mode == "barcode"
+
+    # Fast scanner burst populates the field without confirming OK
+    _type_text(view, "5901234\r", gap=10)
+    assert controller.view["naming"]["text"] == "5901234"
+    assert controller.products["coffee"].barcode == "0001005"
+
+    # Backspace and slow manual typing edit the barcode, Enter confirms it
+    _send_key(view, Qt.Key.Key_Backspace)
+    assert controller.view["naming"]["text"] == "590123"
+    _type_text(view, "9", gap=120)
+    assert controller.view["naming"]["text"] == "5901239"
+    _send_key(view, Qt.Key.Key_Return, "\r", gap=120)
+    assert not controller.view["naming"]
+    assert controller.products["coffee"].barcode == "5901239"
+
+    # Escape cancels barcode modal
+    controller.editBarcode()
+    _send_key(view, Qt.Key.Key_Delete)
+    _type_text(view, "999999", gap=120)
+    _send_key(view, Qt.Key.Key_Escape)
+    assert not controller.view["naming"]
+    assert controller.products["coffee"].barcode == "5901239"
+
+
+# ----- LockScreen and SetupScreen physical keyboard routing -----
+
+
+def test_lock_screen_physical_keyboard(mounted: tuple[Controller, QQuickView]) -> None:
+    controller, view = mounted
+    controller.start("Alex")
+    controller.go("admin")
+    assert controller.input_mode == "lock"
+
+    # Escape cancels lock screen
+    _type_text(view, "12", gap=100)
+    assert controller.view["lock"]["dots"].count("\u25cf") == 2
+    _send_key(view, Qt.Key.Key_Escape)
+    assert not controller.view["lock"]
+    assert controller.view["screen"] == "sell"
+
+    # Digits, Backspace, and Enter unlock
+    controller.go("admin")
+    assert controller.input_mode == "lock"
+    _type_text(view, demo.ADMIN_PASSCODE + "9", gap=100)
+    _send_key(view, Qt.Key.Key_Backspace)
+    _send_key(view, Qt.Key.Key_Return, "\r")
+    assert not controller.view["lock"]
+    assert controller.view["screen"] == "admin"
+
+
+def test_setup_screen_physical_keyboard(app: QGuiApplication, tmp_path: Path) -> None:
+    till = open_trial(tmp_path / "shop", demo.PRODUCTS, demo.TAX, demo.people())
+    controller = Controller(till=till, scanner=KeyboardScanner())
+    view = _mount(controller)
+    try:
+        assert controller.view["screen"] == "setup"
+        assert controller.input_mode == "setup"
+        controller.setupToggleConfirm()
+
+        # Enter passcode with backspace correction and confirm twice via Enter
+        _type_text(view, "24680", gap=100)
+        _send_key(view, Qt.Key.Key_Backspace)
+        _send_key(view, Qt.Key.Key_Return, "\r")
+        assert controller.view["screen"] == "setup"
+
+        _type_text(view, "2468", gap=100)
+        _send_key(view, Qt.Key.Key_Enter, "\r")
+        assert controller.view["screen"] == "start"
+    finally:
+        _unmount(view)
+        till.store.db.close()
+
+
+# ----- Keypad screens and scanner gating -----
+
+
+def test_keypad_physical_keyboard_across_screens(mounted: tuple[Controller, QQuickView]) -> None:
+    controller, view = mounted
+    controller.start("Alex")
+    assert controller.input_mode == "scan"
+
+    # Sell -> piece quantity keypad
+    controller.tap("bread")
+    controller.typeQuantity(0)
+    assert controller.input_mode == "keypad"
+    _type_text(view, "123", gap=10)
+    _send_key(view, Qt.Key.Key_Backspace)
+    assert controller.view["entry"] == "12"
+    assert "Not added" not in controller.view["message"]
+    controller.cancelEntry()
+
+    # Sell -> custom amount keypad (with decimal)
+    controller.openCustomAmount()
+    _unlock(controller)
+    assert controller.input_mode == "keypad"
+    _type_text(view, "4.50", gap=10)
+    assert controller.view["entry"] == "4.50"
+    controller.cancelCustomAmount()
+
+    # Sell -> discount code keypad
+    controller.openDiscount()
+    assert controller.input_mode == "keypad"
+    _type_text(view, "555", gap=10)
+    assert controller.view["entry"] == "555"
+    controller.closeDiscount()
+
+    # Pay -> cash keypad
+    controller.go("pay")
+    assert controller.input_mode == "keypad"
+    _type_text(view, "20.00", gap=10)
+    assert controller.view["entry"] == "20.00"
+    assert "Not added" not in controller.view["message"]
+
+    # Pay -> others split keypad
+    controller.payMode("others")
+    assert controller.input_mode == "keypad"
+    _type_text(view, "5.25", gap=10)
+    assert controller.view["entry"] == "5.25"
+
+    # Close day keypad (requires admin unlock)
+    controller.go("close")
+    assert controller.input_mode == "lock"
+    _unlock(controller)
+    assert controller.input_mode == "keypad"
+    _type_text(view, "100.5", gap=10)
+    assert controller.view["entry"] == "100.5"
+
+    # Admin -> edit price keypad
+    controller.go("admin")
+    assert controller.input_mode == "none"
+    controller.pick("bread")
+    controller.editPrice()
+    assert controller.input_mode == "keypad"
+    _type_text(view, "6.75", gap=10)
+    assert controller.view["entry"] == "6.75"
+    controller.pick("bread")
+
+    # Drawer -> cash drop keypad vs no-sale (no keypad)
+    controller.go("sell")
+    controller.openDrawer("no_sale")
+    assert controller.input_mode == "none"
+    controller.drawerKind("cash_drop")
+    assert controller.input_mode == "keypad"
+    _type_text(view, "25", gap=10)
+    assert controller.view["entry"] == "25"
+    controller.drawerCancel()
+
+
+def test_fast_typing_on_non_selling_screens_emits_no_false_scan_warning(
+    mounted: tuple[Controller, QQuickView],
+) -> None:
+    controller, view = mounted
+    controller.start("Alex")
+    controller.tap("bread")
+
+    # Sell sub-panel: parked baskets (input_mode == "none")
+    controller.toggleParked()
+    assert controller.input_mode == "none"
+    _type_text(view, "0001005\r", gap=10)
+    assert "Not added" not in controller.view["message"]
+    controller.closeParked()
+
+    # Sell sub-panel: quantity keypad (input_mode == "keypad")
+    controller.typeQuantity(0)
+    _type_text(view, "0001005\r", gap=10)
+    assert "Not added" not in controller.view["message"]
+    controller.cancelEntry()
+
+    # Pay screen: card pending (input_mode == "none") and cash (input_mode == "keypad")
+    controller.go("pay")
+    _type_text(view, "0001005\r", gap=10)
+    assert "Not added" not in controller.view["message"]
+
+    # Saved screen (input_mode == "none")
+    controller.quickCash(0)
+    controller.acceptCash()
+    assert controller.view["screen"] == "saved"
+    assert controller.input_mode == "none"
+    _type_text(view, "0001005\r", gap=10)
+    assert "Not added" not in controller.view["message"]
+
+    # Back to bare sell screen: scanning still adds the product
+    controller.newSale()
+    assert controller.input_mode == "scan"
+    _type_text(view, "0001005\r", gap=10)
+    assert [(line.product.key, line.quantity) for line in controller.sale.lines] == [("coffee", 1000)]

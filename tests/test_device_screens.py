@@ -207,12 +207,13 @@ def test_a_scan_sells_and_typing_does_not(app: QGuiApplication) -> None:
 
 
 def test_a_scan_reaches_no_field_panel_or_locked_screen(app: QGuiApplication) -> None:
-    controller = Controller(scanner=KeyboardScanner())
+    scanner = BarcodeScannerSimulator()
+    controller = Controller(scanner=scanner)
     view = _mount(controller)
 
     def nothing_from_a_scan() -> None:
         before = basket(controller), controller._entry, controller.view["lock"], controller.view["naming"]
-        keys(view, "0001005\r")
+        scanner.scan("0001005")
         assert (basket(controller), controller._entry, controller.view["lock"], controller.view["naming"]) == before
 
     try:
@@ -485,7 +486,7 @@ def test_a_barcode_is_scanned_into_its_field(app: QGuiApplication) -> None:
         controller.nameOk()
         assert controller.products["coffee"].barcode == "5901234"
         controller.renameProduct()  # no other field takes a scan
-        keys(view, "0001001\r")
+        controller._on_scan("0001001")
         assert controller.view["naming"]["text"] == "Coffee"
     finally:
         _unmount(view)
