@@ -31,12 +31,21 @@ class Product:
     tare: int = 0  # default container tare in thousandths of `unit`
     barcode: str = ""  # optional EAN/UPC/GTIN barcode
     code: str = ""  # optional short lookup code
+    group_name: str = ""  # optional parent group name for multi-size sell tiles
+    size_label: str = ""  # optional size or variant label shown in the size picker and cart
 
     def __post_init__(self) -> None:
         if self.tare < 0:
             raise ValueError("tare weight cannot be negative")
         if self.tare > 0 and not self.weighed:
             raise ValueError("only weighed products can have a default tare weight")
+
+    @property
+    def display_name(self) -> str:
+        """Product name with its size label when set and not already part of the name."""
+        if self.size_label and self.size_label.casefold() not in self.name.casefold():
+            return f"{self.name} ({self.size_label})"
+        return self.name
 
     def counted_like(self, weighed: bool, unit: str) -> bool:
         """Whether a quantity sold that way, by piece or by a unit of weight, can go against this product's count."""

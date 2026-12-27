@@ -13,7 +13,7 @@ Item {
         x: 8
         y: 64
         spacing: 5
-        visible: !v.weigh.name && !v.discount.mode && !v.custom.open && !v.parkedOpen
+        visible: !v.weigh.name && !v.discount.mode && !v.custom.open && !v.parkedOpen && !v.sizes.open
         Row {
             spacing: 8
             Rectangle {
@@ -118,6 +118,115 @@ Item {
         }
         Pager { page: v.page; pages: v.pages; barHeight: 48; onTurned: function(delta) { app.turnPage(delta) } }
         Message { width: 600; height: 60; font.pixelSize: 16; maximumLineCount: 3 }
+    }
+
+    Item {
+        id: sizePicker
+        property var s: v.sizes
+        x: 8
+        y: 64
+        width: 600
+        height: 696
+        visible: !!s.open && !v.weigh.name && !v.discount.mode && !v.custom.open && !v.parkedOpen
+        Label {
+            x: 0
+            y: 0
+            width: 472
+            font.pixelSize: 28
+            font.bold: true
+            elide: Text.ElideRight
+            text: sizePicker.s.group || ""
+        }
+        Label {
+            x: 0
+            y: 34
+            width: 472
+            font.pixelSize: 16
+            color: "#4a545e"
+            text: "Choose a size"
+        }
+        Btn {
+            x: 480
+            y: 0
+            width: 120
+            height: 52
+            text: "Back"
+            onTapped: app.closeSizes()
+        }
+        Grid {
+            y: 68
+            columns: 2
+            spacing: 8
+            Repeater {
+                model: sizePicker.s.options || []
+                Rectangle {
+                    width: 296
+                    height: 120
+                    radius: 10
+                    color: sizeArea.pressed ? "#d5dbe1" : "white"
+                    border.color: "#8b949e"
+                    Label {
+                        x: 12
+                        y: 16
+                        width: 272
+                        horizontalAlignment: Text.AlignHCenter
+                        font.pixelSize: 20
+                        font.bold: true
+                        color: "#16202a"
+                        elide: Text.ElideRight
+                        text: modelData.label
+                    }
+                    Label {
+                        x: 12
+                        y: 50
+                        width: 272
+                        horizontalAlignment: Text.AlignHCenter
+                        font.pixelSize: 18
+                        color: "#16202a"
+                        text: modelData.price
+                    }
+                    Label {
+                        x: 12
+                        y: 82
+                        width: 272
+                        horizontalAlignment: Text.AlignHCenter
+                        font.pixelSize: 15
+                        font.bold: modelData.left === "0 left"
+                        color: modelData.left === "0 left" ? "#a3261b" : "#4a545e"
+                        text: modelData.left
+                    }
+                    MouseArea {
+                        id: sizeArea
+                        anchors.fill: parent
+                        onClicked: app.chooseSize(modelData.key)
+                    }
+                }
+            }
+        }
+        Pager {
+            y: 584
+            visible: (sizePicker.s.pages || 1) > 1
+            page: sizePicker.s.page || 0
+            pages: sizePicker.s.pages || 1
+            barHeight: 56
+            onTurned: function(delta) { app.turnSizes(delta) }
+        }
+        Label {
+            y: 656
+            width: 600
+            visible: !v.message
+            font.pixelSize: 15
+            color: "#5b6670"
+            text: "Or scan a size barcode to add directly."
+        }
+        Message {
+            y: 648
+            width: 600
+            height: 48
+            visible: !!v.message
+            font.pixelSize: 16
+            maximumLineCount: 2
+        }
     }
 
     Item {

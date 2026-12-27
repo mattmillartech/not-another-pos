@@ -70,36 +70,41 @@ Item {
         Btn { x: 360; width: 120; height: 52; visible: !detail.busy; text: "Rename"; onTapped: app.renameProduct() }
 
         Column {
-            y: 64
+            y: 60
             spacing: 8
             visible: !detail.busy
             Row {
                 spacing: 8
-                Btn { width: 232; height: 54; size: 22; text: a.price; onTapped: app.editPrice() }
-                Btn { width: 240; height: 54; enabled: a.taxOn; text: a.taxOn ? a.taxChoice : "Tax is off"; onTapped: app.cycleTax() }
+                Btn { width: 232; height: 48; size: 22; text: a.price; onTapped: app.editPrice() }
+                Btn { width: 240; height: 48; enabled: a.taxOn; text: a.taxOn ? a.taxChoice : "Tax is off"; onTapped: app.cycleTax() }
             }
             Row {
                 spacing: 8
-                Btn { width: 232; height: 54; text: "Category: " + a.category; onTapped: app.cycleCategory() }
-                Btn { width: 240; height: 54; selected: a.weighed; text: a.weighed ? "Sold by weight: yes" : "Sold by weight: no"; onTapped: app.toggleWeighed() }
+                Btn { width: 232; height: 48; text: "Category: " + a.category; onTapped: app.cycleCategory() }
+                Btn { width: 240; height: 48; selected: a.weighed; text: a.weighed ? "Sold by weight: yes" : "Sold by weight: no"; onTapped: app.toggleWeighed() }
             }
             Row {
                 spacing: 8
-                Btn { width: 232; height: 54; enabled: a.marks.length > 0; selected: a.marks.some(function(mark) { return mark.on }); text: a.marksText; onTapped: app.openMarks() }
-                Btn { width: 240; height: 54; selected: a.hidden; text: a.hidden ? "Hidden from sale screen" : "On the sale screen"; onTapped: app.toggleHidden() }
+                Btn { width: 232; height: 48; enabled: a.marks.length > 0; selected: a.marks.some(function(mark) { return mark.on }); text: a.marksText; onTapped: app.openMarks() }
+                Btn { width: 240; height: 48; selected: a.hidden; text: a.hidden ? "Hidden from sale screen" : "On the sale screen"; onTapped: app.toggleHidden() }
             }
             Row {
                 spacing: 8
-                Btn { width: 232; height: 54; selected: a.counted; text: a.counted ? "Count stock: on" : "Count stock: off"; onTapped: app.toggleCounted() }
-                Btn { width: 240; height: 54; size: 16; text: "Barcode: " + (a.barcode || "none"); onTapped: app.editBarcode() }
+                Btn { width: 232; height: 48; selected: a.counted; text: a.counted ? "Count stock: on" : "Count stock: off"; onTapped: app.toggleCounted() }
+                Btn { width: 240; height: 48; size: 16; text: "Barcode: " + (a.barcode || "none"); onTapped: app.editBarcode() }
+            }
+            Row {
+                spacing: 8
+                Btn { width: 232; height: 48; size: 16; text: "Group: " + (a.groupName || "none"); onTapped: app.editGroup() }
+                Btn { width: 240; height: 48; size: 16; text: "Size: " + (a.sizeLabel || "none"); onTapped: app.editSize() }
             }
             Btn { width: 480; height: 48; visible: !!a.weighed; text: "Default tare: " + (a.tareText || "none"); onTapped: app.editTare() }
-            Label { visible: a.counted; font.pixelSize: 24; text: "In stock: " + a.stock }
+            Label { visible: a.counted; font.pixelSize: 22; text: "In stock: " + a.stock }
             Row {
                 spacing: 8
                 visible: a.counted
-                Btn { width: 232; height: 56; text: "Receive stock"; onTapped: app.startReceive() }
-                Btn { width: 240; height: 56; text: "Correct count"; onTapped: app.startCorrection() }
+                Btn { width: 232; height: 48; text: "Receive stock"; onTapped: app.startReceive() }
+                Btn { width: 240; height: 48; text: "Correct count"; onTapped: app.startCorrection() }
             }
         }
         Row {
