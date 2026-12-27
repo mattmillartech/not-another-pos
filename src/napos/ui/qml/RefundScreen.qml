@@ -11,7 +11,9 @@ Item {
     property bool brief: screen.given.length > 3  // on one line each, so that all of them fit
     property int fits: screen.mode === "sale" ? 7 : 20
     property bool typing: !!(screen.r.typing && screen.r.typing.name)
-    Header { app: screen.app; title: screen.r.title || "Sales"; admin: true; bannerRight: screen.mode !== "list" ? 688 : 840 }
+    Header { app: screen.app; title: screen.r.title || "Sales"; admin: true; bannerRight: screen.mode !== "list" ? 688 : 592 }
+    // Not where Sales list is, so that a double tap on that one stays in the list.
+    Btn { x: 600; y: 4; width: 88; height: 48; visible: screen.mode === "list"; text: "Admin"; onTapped: screen.app.go("admin") }
     Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: screen.app.go("sell") }
     Btn {
         x: 696; y: 4; width: 144; height: 48

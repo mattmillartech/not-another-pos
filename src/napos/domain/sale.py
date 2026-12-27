@@ -6,7 +6,8 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 
 from .discount import Discount, code_in, shares
-from .money import ONE, line_total, round_cash
+from .methods import FREE_CHANGE, MAX_CHANGE
+from .money import ONE, line_total, money, round_cash
 from .refunds import CARDS, CASH, INVOICE, Method, clash
 from .scale import TARE_SOURCES
 from .tax import TaxSettings, tax_on
@@ -325,6 +326,11 @@ class Sale:
             due = min(self._eligible(method) - self._paid_by(method), due)
         return max(due, 0)
 
+    def vouchers_for(self, method: str) -> int:
+        """How many vouchers cover all that this method may still pay for. Another would pay for nothing."""
+        face = self.rules_for(method).denomination
+        return -(-self.due_for(method) // face) if face else 0
+
     def refuses(self, method: str) -> str:
         """Why this method cannot pay for this sale beside what has paid already, or nothing when it can."""
         paid = [payment.rules for payment in self.payments if payment.rules]
@@ -571,7 +577,7 @@ class Sale:
     def offer(self, method: str, received: int) -> Payment:
         """What taking `received` in a method the owner set up would come to. Nothing is taken yet.
 
-        Vouchers are taken whole. Beyond what the method may still cover, one that gives change gives the
+        Vouchers are taken whole, and no more of them than it takes to cover it. Beyond what the method may still cover, one that gives change gives the
         rest back in cash, rounded to a coin; vouchers that do not are worth no more; and any other
         amount is refused.
         """
@@ -583,17 +589,28 @@ class Sale:
         most = self.due_for(method)
         if received <= 0 or most <= 0:
             raise ValueError("that cannot cover anything on this sale")
+        if rules.denomination and received // rules.denomination > self.vouchers_for(method):
+            raise ValueError("that is more vouchers than it takes")
         if rules.change and received > most:
             coins = received // self.cash_step * self.cash_step  # never more change than was handed over
-            return Payment(method, received - min(round_cash(received - most, self.cash_step), coins), received, rules)
+            change = min(round_cash(received - most, self.cash_step), coins)
+            if change > MAX_CHANGE:
+                raise ValueError(f"that would give more than {money(MAX_CHANGE)} in change")
+            return Payment(method, received - change, received, rules)
         if received > most and not rules.denomination:
             raise ValueError("that method gives no change, so take no more than it may pay")
         return Payment(method, min(received, most), received, rules)
 
-    def pay_other(self, method: str, received: int) -> Payment:
-        """Take vouchers, or an amount, in a method the owner set up."""
+    def pay_other(self, method: str, received: int, admin: bool = False) -> Payment:
+        """Take vouchers, or an amount, in a method the owner set up.
+
+        `admin`: an admin has allowed it, which change above `FREE_CHANGE` needs. That is cash out of the
+        drawer for something that is not cash, unlike the change for a note.
+        """
         self._can_take()
         payment = self.offer(method, received)
+        if payment.change > FREE_CHANGE and not admin:
+            raise ValueError(f"change above {money(FREE_CHANGE)} needs the admin passcode")
         if payment.rules and payment.rules.change and received > self.due:
             self.rounding += payment.applied - self.due  # only change given in cash is ever rounded
         self.payments.append(payment)

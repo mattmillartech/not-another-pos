@@ -14,7 +14,8 @@ Item {
     Component { id: payoutHistory; PayoutHistory { app: screen.app } }
     Component { id: payoutLists; PayoutLists { app: screen.app } }
 
-    Header { app: screen.app; title: "ADMIN  \u00b7  Payouts"; admin: true }
+    Header { app: screen.app; title: "ADMIN  \u00b7  Payouts"; admin: true; bannerRight: 688 }
+    Btn { x: 696; y: 4; width: 144; height: 48; text: "Admin"; onTapped: screen.app.go("admin") }
     Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: screen.app.go("sell") }
     Row {
         x: 8

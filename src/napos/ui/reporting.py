@@ -147,6 +147,10 @@ class Reporting:
     def reportTurn(self, by: int) -> None:
         self._report_does(lambda: self._reports.turn(by))
 
+    @Slot()
+    def reportMoreLines(self) -> None:
+        self._report_does(self._reports.more_lines)
+
     # ----- exporting it -----
 
     @Slot()

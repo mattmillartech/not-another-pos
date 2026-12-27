@@ -11,7 +11,8 @@ Item {
     Component { id: reportSetup; ReportSetup { app: screen.app } }
     Component { id: reportTable; ReportTable { app: screen.app } }
 
-    Header { app: screen.app; title: "ADMIN  \u00b7  Reports"; admin: true }
+    Header { app: screen.app; title: "ADMIN  \u00b7  Reports"; admin: true; bannerRight: 688 }
+    Btn { x: 696; y: 4; width: 144; height: 48; text: "Admin"; enabled: !(screen.r.files && screen.r.files.busy); onTapped: screen.app.go("admin") }
     Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; enabled: !(screen.r.files && screen.r.files.busy); onTapped: screen.app.go("sell") }
     Row {
         x: 8

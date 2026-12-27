@@ -57,7 +57,7 @@ Item {
             Label { y: 360; font.pixelSize: 36; text: screen.p.received }
             Label { x: 240; y: 336; text: screen.p.part ? "Part payment" : "Change" }
             Label { x: 240; y: 360; font.pixelSize: 36; font.bold: true; text: screen.p.part ? screen.p.received : screen.p.change }
-            Btn { y: 440; width: 224; height: 72; size: 22; text: "Other methods"; onTapped: screen.app.payMode("others") }
+            Btn { y: 440; width: 224; height: 72; size: 20; text: "Other payment methods"; onTapped: screen.app.payMode("others") }
             Btn { x: 240; y: 440; width: 328; height: 72; primary: true; size: 24; text: screen.p.nothingDue ? "Finish: nothing to pay" : "Accept cash"; enabled: screen.p.canAccept; onTapped: screen.app.acceptCash() }
         }
 

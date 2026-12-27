@@ -67,10 +67,10 @@ Item {
                     id: totalRow
                     required property var modelData
                     width: 392; height: 42
-                    Label { width: 164; text: totalRow.modelData.payee }
-                    Label { y: 22; width: 164; font.pixelSize: 14; color: "#4a545e"; text: totalRow.modelData.kind }
-                    Label { x: 160; width: 112; horizontalAlignment: Text.AlignRight; text: totalRow.modelData.cash }
-                    Label { x: 280; width: 112; horizontalAlignment: Text.AlignRight; text: totalRow.modelData.other }
+                    Label { width: 392; text: totalRow.modelData.payee }
+                    Label { y: 22; width: 156; height: 20; verticalAlignment: Text.AlignVCenter; font.pixelSize: 14; color: "#4a545e"; text: totalRow.modelData.kind }
+                    Label { x: 160; y: 21; width: 112; horizontalAlignment: Text.AlignRight; font.pixelSize: 17; text: totalRow.modelData.cash }
+                    Label { x: 280; y: 21; width: 112; horizontalAlignment: Text.AlignRight; font.pixelSize: 17; text: totalRow.modelData.other }
                 }
             }
         }

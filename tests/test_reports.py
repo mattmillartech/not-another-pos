@@ -317,6 +317,11 @@ def test_payouts_are_reported_by_payee_and_one_by_one(till: Till, desk: ReportDe
     rows = list(csv.DictReader(io.StringIO(desk.export()[1].split("\r\n\r\n")[0])))
     assert (rows[0]["Rate"], rows[0]["Quantity"], rows[0]["Before rounding"]) == ("17.25", "7.5", "129.38")
     assert (rows[0]["Note"], rows[3]["Cash drawer"], rows[4]["Payee"]) == ("'=note", "-20.00", "Total")
+    assert service.reverse("undo hours", 1, "Alex", "Wrong amount", "1234", 0.0)[0]  # takes the hours back too
+    made(desk, "payout")
+    rows = list(csv.DictReader(io.StringIO(desk.export()[1].split("\r\n\r\n")[0])))
+    assert (rows[4]["Rate"], rows[4]["Quantity"], rows[4]["Before rounding"]) == ("17.25", "-7.5", "-129.38")
+    assert rows[3]["Quantity"] == ""  # that one had none
 
 
 def test_the_file_is_safe_in_a_spreadsheet_and_replaces_nothing(tmp_path: Path) -> None:
