@@ -168,6 +168,7 @@ Item {
             }
         }
         Label { anchors.horizontalCenter: parent.horizontalCenter; visible: !!screen.r.forfeited; text: "Customer gave up " + (screen.r.forfeited || "") }
+        Label { anchors.horizontalCenter: parent.horizontalCenter; visible: screen.mode === "done" && text !== ""; width: 800; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
         Btn { anchors.horizontalCenter: parent.horizontalCenter; width: 328; height: 72; primary: true; text: "Done"; onTapped: app.refundBack() }
     }
 }

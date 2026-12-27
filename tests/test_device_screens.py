@@ -15,6 +15,7 @@ os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt, qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication, QKeyEvent
+from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 from trial import open_past_setup
 
@@ -370,5 +371,38 @@ def test_a_new_till_is_set_up_and_a_day_closed_by_touch(app: QGuiApplication, tm
         assert controller.view["close"]["canFinish"]
         tap(780, 560)  # Finish day
         assert controller.view["screen"] == "start" and till.day_totals().since
+    finally:
+        _unmount(view)
+
+
+def test_a_drawer_that_stays_shut_is_said_on_the_saved_refund(app: QGuiApplication) -> None:
+    drawer = CashDrawerSimulator()
+    controller = Controller(demo_till(drawer))
+    view = _mount(controller)
+    try:
+        controller.start("Alex")
+        controller.tap("coffee")
+        controller.go("pay")
+        controller.quickCash(0)
+        controller.acceptCash()
+        controller.newSale()
+        controller.go("refund")
+        for digit in demo.ADMIN_PASSCODE:
+            controller.lockKey(digit)
+        controller.lockOk()
+        controller.refundOpen(1)
+        controller.refundAll(True)
+        controller.refundReason("Damaged or spoiled")
+        controller.refundReview()
+        drawer.connected = False
+        controller.refundConfirm()
+        QTest.qWait(30)
+
+        def shown(item: QQuickItem) -> list[str]:
+            texts = [str(item.property("text"))] if item.isVisible() and item.property("text") else []
+            return texts + [text for child in item.childItems() for text in shown(child)]
+
+        assert "Refund saved. Give back:" in shown(view.rootObject())
+        assert any("did not open" in text for text in shown(view.rootObject()))
     finally:
         _unmount(view)
