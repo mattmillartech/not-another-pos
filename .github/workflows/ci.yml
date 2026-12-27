@@ -24,8 +24,21 @@ jobs:
           cache-dependency-glob: "uv.lock"
       - name: Display libraries
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libxkbcommon-x11-0 libfontconfig1 libdbus-1-3 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 libxcb-util1
       - run: uv sync --locked
+      - name: Check XCB plugin dependencies
+        if: runner.os == 'Linux'
+        run: |
+          plugin=$(uv run --locked python -c "from pathlib import Path; from PySide6.QtCore import QLibraryInfo; print(Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath)) / 'platforms' / 'libqxcb.so')")
+          test -f "$plugin"
+          out=$(ldd "$plugin")
+          printf '%s\n' "$out"
+          case "$out" in
+            *"not found"*)
+              echo "Missing shared library dependencies for $plugin" >&2
+              exit 1
+              ;;
+          esac
       - run: uv run --locked ruff check .
       - run: uv run --locked ruff format --check .
       - run: uv run --locked mypy src/napos
@@ -39,7 +52,7 @@ jobs:
     container: archlinux:latest
     steps:
       - name: Display libraries
-        run: pacman -Syu --noconfirm --needed git libglvnd libxkbcommon fontconfig ttf-dejavu dbus glib2
+        run: pacman -Syu --noconfirm --needed git libglvnd libxkbcommon libxkbcommon-x11 fontconfig dbus glib2 libxcb xcb-util xcb-util-cursor xcb-util-image xcb-util-keysyms xcb-util-renderutil xcb-util-wm
       - uses: actions/checkout@v7.0.1
       - uses: astral-sh/setup-uv@v10.4.2
         with:
@@ -48,6 +61,18 @@ jobs:
           cache-dependency-glob: "uv.lock"
           cache-suffix: "arch"
       - run: uv sync --locked
+      - name: Check XCB plugin dependencies
+        run: |
+          plugin=$(uv run --locked python -c "from pathlib import Path; from PySide6.QtCore import QLibraryInfo; print(Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath)) / 'platforms' / 'libqxcb.so')")
+          test -f "$plugin"
+          out=$(ldd "$plugin")
+          printf '%s\n' "$out"
+          case "$out" in
+            *"not found"*)
+              echo "Missing shared library dependencies for $plugin" >&2
+              exit 1
+              ;;
+          esac
       - run: uv run --locked pytest
         env:
           QT_QPA_PLATFORM: offscreen
@@ -58,12 +83,24 @@ jobs:
     container: fedora:latest
     steps:
       - name: Display libraries
-        run: dnf install -y git libglvnd-egl libglvnd-glx libxkbcommon fontconfig dbus-libs glib2
+        run: dnf install -y git libglvnd-egl libglvnd-glx libxkbcommon libxkbcommon-x11 fontconfig dbus-libs glib2 libxcb xcb-util xcb-util-cursor xcb-util-image xcb-util-keysyms xcb-util-renderutil xcb-util-wm
       - uses: actions/checkout@v7.0.1
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.15"
       - run: uv sync --locked
+      - name: Check XCB plugin dependencies
+        run: |
+          plugin=$(uv run --locked python -c "from pathlib import Path; from PySide6.QtCore import QLibraryInfo; print(Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath)) / 'platforms' / 'libqxcb.so')")
+          test -f "$plugin"
+          out=$(ldd "$plugin")
+          printf '%s\n' "$out"
+          case "$out" in
+            *"not found"*)
+              echo "Missing shared library dependencies for $plugin" >&2
+              exit 1
+              ;;
+          esac
       - run: uv run --locked pytest
         env:
           QT_QPA_PLATFORM: offscreen
