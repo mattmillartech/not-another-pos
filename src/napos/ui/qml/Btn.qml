@@ -24,6 +24,8 @@ Rectangle {
         maximumLineCount: 3
         elide: Text.ElideRight
         font.pixelSize: btn.size
+        fontSizeMode: Text.Fit
+        minimumPixelSize: 10
         font.bold: btn.primary
         color: !btn.enabled ? "#606060" : btn.primary || btn.selected ? "#ffffff" : btn.danger ? "#a3261b" : "#16202a"
     }

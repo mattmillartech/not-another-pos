@@ -6,7 +6,7 @@ Item {
     property var r: v.refund
     property string mode: r.mode || ""
     property bool typing: !!(r.typing && r.typing.name)
-    Header { title: screen.r.title || "Sales"; admin: true }
+    Header { title: screen.r.title || "Sales"; admin: true; bannerRight: screen.mode !== "list" ? 688 : 840 }
     Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: app.go("sell") }
     Btn {
         x: 696; y: 4; width: 144; height: 48
