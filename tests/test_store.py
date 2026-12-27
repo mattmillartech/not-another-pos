@@ -4,11 +4,12 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from sqlcipher3 import dbapi2 as sqlcipher
 
 from napos.data.database import WrongKey, backup, connect
 from napos.data.keys import create_key, key_from_recovery, read_key, recovery_text
-from napos.data.store import CASH, Store
-from napos.domain.refunds import Method
+from napos.data.store import CASH, Handover, RefundChanged, Store
+from napos.domain.refunds import Choice, Method
 from napos.domain.sale import Product, Sale
 from napos.domain.tax import TaxRate, TaxSettings
 
@@ -30,6 +31,12 @@ def store(tmp_path: Path, key: bytes) -> Store:
     result.put_product(SOAP)
     result.move_stock("bread", "received", 8000)
     return result
+
+
+def refund(store: Store, request: str, number: int, quantities: list[int], **options: object) -> Handover:
+    found = store.db.execute("SELECT 1 FROM refund WHERE request = ?", (request,)).fetchone()
+    choice = Choice(0) if found else store.plan(number, quantities).choices[0]
+    return store.save_refund(request, number, "Alex", "returned", quantities, choice, **options)  # type: ignore[arg-type]
 
 
 def paid_sale() -> Sale:
@@ -86,24 +93,21 @@ def test_an_unpaid_sale_is_not_saved(store: Store) -> None:
 
 def test_refund_restocks_only_when_asked_and_cannot_be_repeated(store: Store) -> None:
     number = store.save_sale("c1", "Alex", paid_sale(), METHODS)
-    paid = store.save_refund("r1", number, "Alex", "stale", [1000, 0], 0, cash_step=5)
-    assert store.save_refund("r1", number, "Alex", "stale", [1000, 0], 0, cash_step=5) == paid
+    paid = refund(store, "r1", number, [1000, 0], cash_step=5)
+    assert refund(store, "r1", number, [1000, 0], cash_step=5) == paid
     assert store.stock("bread") == 6000
-    store.save_refund("r2", number, "Alex", "stale", [1000, 0], 0, restock=frozenset({0}), cash_step=5)
+    refund(store, "r2", number, [1000, 0], restock=frozenset({0}), cash_step=5)
     assert store.stock("bread") == 7000
     with pytest.raises(ValueError):
-        store.save_refund("r3", number, "Alex", "stale", [1000, 0], 0)
+        refund(store, "r3", number, [1000, 0])
     with pytest.raises(ValueError):
-        store.save_refund("r4", number, "Alex", " ", [0, 1000], 0)
+        store.save_refund("r4", number, "Alex", " ", [0, 1000], store.plan(number, [0, 1000]).choices[0])
 
 
 def test_returning_everything_gives_everything_back(store: Store) -> None:
     number = store.save_sale("c1", "Alex", paid_sale(), METHODS)
-    paid = store.save_refund("r1", number, "Alex", "event cancelled", [2000, 1000], 0, cash_step=5)
-    money, vouchers = store.db.execute(
-        "SELECT (SELECT sum(money_paid) FROM refund), (SELECT sum(vouchers) FROM refund_method)"
-    ).fetchone()
-    assert (paid, money, vouchers) == (1400, 1400, 1)  # 18.99 less one 5.00 voucher, cash rounded
+    back = refund(store, "r1", number, [2000, 1000], cash_step=5)
+    assert (back.cash, back.vouchers, back.other) == (1400, 1, ())  # 18.99 less one 5.00 voucher, rounded
 
 
 def test_backup_reads_back_with_its_schema_version(tmp_path: Path, store: Store, key: bytes) -> None:
@@ -125,7 +129,7 @@ def test_tax_settings_are_kept_and_a_full_return_reverses_every_cent(store: Stor
     sale.pay_exact("Debit", sale.total)
     number = store.save_sale("t1", "Alex", sale, METHODS)
     for request in ("r1", "r2", "r3"):
-        store.save_refund(request, number, "Alex", "returned", [1000], 0)
+        refund(store, request, number, [1000])
     assert store.db.execute("SELECT sum(amount), sum(tax) FROM refund_line").fetchone() == (1927, 130)
 
 
@@ -134,3 +138,76 @@ def test_a_tax_rate_in_use_cannot_be_removed(store: Store) -> None:
     store.put_product(replace(SOAP, tax="low"))
     with pytest.raises(ValueError):
         store.put_tax_settings(TaxSettings(True, False, (), ""))
+
+
+def debit_sale(store: Store, price: int, count: int = 1) -> int:
+    sale = Sale(cash_step=5)
+    sale.add(replace(SOAP, price=price), count * 1000)
+    sale.pay_exact("Debit", sale.total)
+    return store.save_sale(f"d{price}-{count}", "Alex", sale, METHODS)
+
+
+def test_a_card_refund_is_not_rounded(store: Store) -> None:
+    number = debit_sale(store, 597)
+    back = refund(store, "r1", number, [1000], cash_step=5)
+    assert (back.cash, back.other) == (0, (("Debit", 597),))
+
+
+def test_cash_instead_of_a_card_is_rounded(store: Store) -> None:
+    number = debit_sale(store, 597)
+    back = refund(store, "r1", number, [1000], cash_step=5, cash_instead_of_card=True)
+    assert (back.cash, back.other) == (595, ())
+
+
+def test_returning_one_at_a_time_never_pays_out_more_than_was_taken(store: Store) -> None:
+    sale = Sale(cash_step=5)
+    sale.add(replace(SOAP, price=33), 4000)  # 1.32, taken as 1.30
+    sale.pay_cash(130)
+    number = store.save_sale("c1", "Alex", sale, METHODS)
+    paid = [refund(store, f"r{i}", number, [1000], cash_step=5).cash for i in range(4)]
+    assert sum(paid) == 130 and all(amount in (30, 35) for amount in paid)
+
+
+def test_a_method_that_is_not_set_up_saves_nothing(store: Store) -> None:
+    with pytest.raises(ValueError, match="not set up"):
+        store.save_sale("c1", "Alex", paid_sale(), {})
+    assert store.db.execute("SELECT count(*) FROM sale").fetchone()[0] == 0
+
+
+def test_a_refund_that_changed_since_it_was_shown_is_not_saved(store: Store) -> None:
+    number = store.save_sale("c1", "Alex", paid_sale(), METHODS)
+    shown = store.plan(number, [1000, 0]).choices[0]
+    refund(store, "r1", number, [1000, 0])  # the voucher must now come back with the next loaf
+    with pytest.raises(RefundChanged):
+        store.save_refund("r2", number, "Alex", "returned", [1000, 0], shown)
+    assert store.db.execute("SELECT count(*) FROM refund").fetchone()[0] == 1
+
+
+def test_a_free_item_can_be_returned_to_stock(store: Store) -> None:
+    sale = Sale()
+    sale.add(replace(BREAD, price=0))
+    sale.add(SOAP)
+    sale.pay_exact("Debit", sale.total)
+    number = store.save_sale("c1", "Alex", sale, METHODS)
+    refund(store, "r1", number, [1000, 0], restock=frozenset({0}))
+    assert store.stock("bread") == 8000
+
+
+def test_a_product_cannot_name_a_missing_tax_rate(store: Store) -> None:
+    with pytest.raises(ValueError):
+        store.put_product(replace(SOAP, tax="gone"))
+
+
+def test_a_locked_database_is_not_called_a_wrong_key(tmp_path: Path, store: Store, key: bytes) -> None:
+    store.db.execute("PRAGMA locking_mode = EXCLUSIVE")
+    store.db.execute("BEGIN EXCLUSIVE")
+    with pytest.raises(sqlcipher.OperationalError, match="locked"):
+        connect(tmp_path / "till.db", key)
+
+
+def test_a_failed_backup_leaves_nothing_behind(tmp_path: Path, store: Store, key: bytes) -> None:
+    store.db.execute("BEGIN")  # an export cannot detach inside an open transaction
+    with pytest.raises(sqlcipher.OperationalError):
+        backup(store.db, tmp_path / "copy.db", key)
+    store.db.execute("ROLLBACK")
+    assert not list(tmp_path.glob("copy.db*"))

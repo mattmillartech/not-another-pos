@@ -9,12 +9,18 @@ The rules, in the order they bind:
 
 A method that is restricted, or must be refunded in its own form, is "held".
 One programme of fixed-value vouchers can be held on a sale.
+
+Money is tracked by the method that paid it: an invoice is reduced first, then
+cards, then cash, so cash never leaves the drawer for money not received.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+
+CASH = "Cash"
+INVOICE = "Invoice"  # money not yet received: a return reduces what is owed
 
 
 @dataclass(frozen=True)
@@ -60,13 +66,15 @@ class Refunded:
     """A refund already made against the sale."""
 
     money: int
-    methods: tuple[MethodReturn, ...] = ()
+    methods: tuple[MethodReturn, ...] = ()  # held methods
+    money_parts: tuple[MethodReturn, ...] = ()  # `money`, by the method that paid it
 
 
 @dataclass(frozen=True)
 class Choice:
     money: int  # cents to give back as money, before cash rounding
     methods: tuple[MethodReturn, ...] = ()
+    money_parts: tuple[MethodReturn, ...] = ()
 
     @property
     def vouchers(self) -> int:
@@ -119,9 +127,27 @@ def plan_refund(
     amount = sum(amounts)
     kept_goods = sum(line.net - line.returned_amount - back for line, back in zip(lines, amounts))
 
-    # Money that can still be given back.
-    money_left = sum(t.applied for t in tenders if not t.method.held) - rounding
-    money_left = max(0, money_left - sum(refund.money for refund in past))
+    # Money that can still be given back, by the method that paid it.
+    paid: dict[str, int] = {}
+    for tender in tenders:
+        if not tender.method.held:
+            paid[tender.method.key] = paid.get(tender.method.key, 0) + tender.applied
+    if rounding:
+        paid[CASH] = paid.get(CASH, 0) - rounding
+    for refund in past:
+        for part in refund.money_parts:
+            paid[part.key] = paid.get(part.key, 0) - part.amount
+    order = sorted(paid, key=lambda key: 0 if key == INVOICE else 2 if key == CASH else 1)
+    money_left = sum(max(0, paid[key]) for key in order)
+
+    def by_method(money: int) -> tuple[MethodReturn, ...]:
+        parts = []
+        for key in order:
+            take = max(0, min(paid[key], money))
+            money -= take
+            if take:
+                parts.append(MethodReturn(key, take))
+        return tuple(parts)
 
     held: list[tuple[Method, int, int, int]] = []  # method, still applied, must return, vouchers left
     for method in dict.fromkeys(t.method for t in tenders if t.method.held):
@@ -168,7 +194,7 @@ def plan_refund(
         money, other = split(0)
         if money + other != amount:
             raise RefundBlocked("the payments on this sale cannot cover the refund")
-        return Plan(amount, amounts, (Choice(money, tuple(shares(other))),))
+        return Plan(amount, amounts, (Choice(money, tuple(shares(other)), by_method(money)),))
 
     method, left, must, vouchers = programmes[0]
     face = method.denomination
@@ -187,7 +213,7 @@ def plan_refund(
         if count or side:
             parts.append(MethodReturn(method.key, settled, count, side - settled))
         still_paid = (vouchers - count) * face + (money_left - money) + (others_left - other)
-        return Choice(money, tuple(parts)), still_paid < kept_goods
+        return Choice(money, tuple(parts), by_method(money)), still_paid < kept_goods
 
     more, underpays = make(up)
     fewer, _ = make(down)

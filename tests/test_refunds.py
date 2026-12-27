@@ -79,7 +79,8 @@ def test_any_run_of_returns_keeps_the_rules(seed: int) -> None:
                 continue
             plan = plan_refund(lines, tenders, quantities, past)
             choice = rng.choice(plan.choices)
-            past.append(Refunded(choice.money, choice.methods))
+            past.append(Refunded(choice.money, choice.methods, choice.money_parts))
+            assert sum(p.amount for p in choice.money_parts) == choice.money
             lines = [
                 SoldLine(s.net, s.quantity, s.eligible, s.returned + q, s.returned_amount + back)
                 for s, q, back in zip(lines, quantities, plan.line_amounts)
@@ -98,3 +99,13 @@ def test_any_run_of_returns_keeps_the_rules(seed: int) -> None:
             assert left["voucher"] <= kept_eligible, f"{tenders=}\n{lines=}\n{past=}"
             assert vouchers_left * 500 + money_kept + left["gift"] >= kept, "goods kept are underpaid"
         assert money_kept == 0 and left["voucher"] == 0 and left["gift"] == 0
+
+
+def test_an_invoice_is_reduced_before_any_cash_leaves() -> None:
+    tenders = [Tender(Method("Cash"), 400), Tender(Method("Invoice"), 600)]
+    lines = [SoldLine(500, 1000), SoldLine(500, 1000)]
+    first = plan_refund(lines, tenders, [1000, 0]).choices[0]
+    assert [(p.key, p.amount) for p in first.money_parts] == [("Invoice", 500)]
+    lines[0] = SoldLine(500, 1000, returned=1000, returned_amount=500)
+    then = plan_refund(lines, tenders, [0, 1000], [Refunded(500, (), first.money_parts)]).choices[0]
+    assert [(p.key, p.amount) for p in then.money_parts] == [("Invoice", 100), ("Cash", 400)]

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import secrets
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -91,9 +93,11 @@ MIGRATIONS = (
     CREATE TABLE refund_method (
         refund_id INTEGER NOT NULL REFERENCES refund(id),
         method TEXT NOT NULL,
+        held INTEGER NOT NULL,
         amount INTEGER NOT NULL,
         vouchers INTEGER NOT NULL,
-        forfeited INTEGER NOT NULL
+        forfeited INTEGER NOT NULL,
+        given_by TEXT NOT NULL
     );
     CREATE TABLE stock_movement (
         id INTEGER PRIMARY KEY,
@@ -124,6 +128,9 @@ def connect(path: Path, key: bytes) -> Connection:
         try:
             connection.execute("SELECT count(*) FROM sqlite_master").fetchone()
         except sqlcipher.DatabaseError as error:
+            # Only this message means the key: a busy or failing disk must not look like a wrong one.
+            if "file is not a database" not in str(error):
+                raise
             raise WrongKey(f"{path} cannot be read with this key") from error
         connection.execute("PRAGMA journal_mode = WAL")
         connection.execute("PRAGMA synchronous = FULL")
@@ -140,7 +147,8 @@ def _migrate(connection: Connection, path: Path, key: bytes) -> None:
     if version > len(MIGRATIONS):
         raise RuntimeError("this database was made by a newer version")
     if 0 < version < len(MIGRATIONS):
-        backup(connection, path.with_name(f"{path.name}.before-{len(MIGRATIONS)}"), key)
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+        backup(connection, path.with_name(f"{path.name}.before-{len(MIGRATIONS)}-{stamp}"), key)
     for number in range(version, len(MIGRATIONS)):
         with transaction(connection):
             for statement in MIGRATIONS[number].split(";"):
@@ -155,10 +163,12 @@ def transaction(connection: Connection) -> Iterator[None]:
     connection.execute("BEGIN IMMEDIATE")
     try:
         yield
+        connection.execute("COMMIT")
     except BaseException:
-        connection.execute("ROLLBACK")
+        # SQLite may have rolled back already, as on a full disk; keep the real error.
+        if connection.in_transaction:
+            connection.execute("ROLLBACK")
         raise
-    connection.execute("COMMIT")
 
 
 def backup(connection: Connection, destination: Path, key: bytes) -> None:
@@ -166,16 +176,22 @@ def backup(connection: Connection, destination: Path, key: bytes) -> None:
     if destination.exists():
         raise FileExistsError(destination)
     version = connection.execute("PRAGMA user_version").fetchone()[0]
-    connection.execute(f"ATTACH DATABASE ? AS copy KEY \"x'{key.hex()}'\"", (str(destination),))
+    # Written beside the destination and renamed, so a half copy never takes its name.
+    partial = destination.with_name(f"{destination.name}.partial-{secrets.token_hex(4)}")
     try:
-        connection.execute("SELECT sqlcipher_export('copy')").fetchone()
-        connection.execute(f"PRAGMA copy.user_version = {version}")
+        connection.execute(f"ATTACH DATABASE ? AS copy KEY \"x'{key.hex()}'\"", (str(partial),))
+        try:
+            connection.execute("SELECT sqlcipher_export('copy')").fetchone()
+            connection.execute(f"PRAGMA copy.user_version = {version}")
+        finally:
+            connection.execute("DETACH DATABASE copy")
+        check = sqlcipher.connect(str(partial))
+        try:
+            check.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
+            if check.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise RuntimeError("the backup does not read back")
+        finally:
+            check.close()
+        partial.rename(destination)
     finally:
-        connection.execute("DETACH DATABASE copy")
-    check = sqlcipher.connect(str(destination))
-    try:
-        check.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
-        if check.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-            raise RuntimeError("the backup does not read back")
-    finally:
-        check.close()
+        partial.unlink(missing_ok=True)
