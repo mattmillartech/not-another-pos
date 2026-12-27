@@ -17,7 +17,7 @@ from napos.domain.tax import NO_TAX, TaxRate, TaxSettings
 
 VOUCHER = Method("Voucher", denomination=500, restricted=True, same_form=True)
 METHODS = {VOUCHER.key: VOUCHER}
-BREAD = Product("bread", "Bread", 650, "Food", stock=0, voucher_ok=True)
+BREAD = Product("bread", "Bread", 650, "Food", stock=0, eligible=frozenset({"Voucher"}))
 STANDARD = TaxRate("standard", "Standard", 1000)  # 10%
 REDUCED = TaxRate("reduced", "Reduced", 500)  # 5%
 
@@ -51,7 +51,7 @@ def test_custom_amount_line_defaults_and_invariants() -> None:
         assert line.product.unit == "each"
         assert line.quantity == ONE
         assert line.product.stock is None
-        assert not line.product.voucher_ok
+        assert not line.product.eligible
         assert not line.typed_weight
     assert sale.in_basket("") == 0
 
@@ -90,13 +90,13 @@ def test_custom_amount_shares_proportional_sale_discounts() -> None:
 def test_custom_amount_is_excluded_from_restricted_vouchers() -> None:
     sale = Sale(cash_step=5, methods=METHODS)
     sale.add_custom(1000, "Labour")
-    assert sale.voucher_due == 0
+    assert sale.due_for("Voucher") == 0
     with pytest.raises(ValueError):
-        sale.pay_vouchers(500)
+        sale.pay_other("Voucher", 500)
 
     sale.add(BREAD)  # 650 eligible
-    assert sale.voucher_due == 650
-    payment = sale.pay_vouchers(1000)
+    assert sale.due_for("Voucher") == 650
+    payment = sale.pay_other("Voucher", 1000)
     assert (payment.applied, payment.unused) == (650, 350)
     assert sale.due == 1000
 
@@ -131,11 +131,11 @@ def test_store_persists_custom_amount_and_full_refund_without_stock(tmp_path: Pa
     receipt = store.save_sale("c-custom", "Alex", sale)
 
     rows = store.db.execute(
-        "SELECT product_key, name, price, unit, quantity, net, voucher_ok, tax_points, tax, tax_included"
+        "SELECT product_key, name, price, unit, quantity, net, eligible, tax_points, tax, tax_included"
         " FROM sale_line WHERE sale_id = ? ORDER BY position",
         (receipt,),
     ).fetchall()
-    assert rows[1] == ("", "Delivery", 1000, "each", ONE, 1100, 0, 1000, 100, 0)
+    assert rows[1] == ("", "Delivery", 1000, "each", ONE, 1100, "", 1000, 100, 0)
     assert store.stock("bread") == 4000
     assert store.db.execute("SELECT count(*) FROM stock_movement WHERE product_key = ''").fetchone()[0] == 0
 

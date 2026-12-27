@@ -79,7 +79,7 @@ def complete_setup(controller: Controller, code: str = "1234") -> None:
 
 def make_trial_controller(folder: Path, on_open: Any = None, *, setup: bool = True) -> Controller:
     def factory() -> Till:
-        till = open_trial(folder, demo.PRODUCTS, demo.TAX, demo.METHODS, demo.people())
+        till = open_trial(folder, demo.PRODUCTS, demo.TAX, demo.people())
         if on_open is not None:
             on_open(till)
         return till
@@ -445,7 +445,7 @@ def test_close_drains_queued_commit_and_closes_database_cleanly(qt_app: QCoreApp
     assert controller._thread is None
 
     # Reopen from disk to confirm the queued sale committed cleanly
-    reopened = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.METHODS, demo.people())
+    reopened = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.people())
     try:
         assert reopened.store.sale_count() == 1
         assert reopened.products["bread"].stock == 7000
@@ -708,6 +708,77 @@ def test_payouts_and_reports_execute_off_gui_thread(qt_app: QCoreApplication, tm
         assert any(layout["name"] == "Daily" for layout in controller.view["reports"]["layouts"])
 
         for method_name in ("open", "saved", "try_passcode"):
+            assert method_name in seen_threads, f"{method_name} was not invoked"
+            assert seen_threads[method_name] != gui_tid, f"{method_name} ran on the Qt GUI thread"
+        assert len(set(seen_threads.values())) == 1, "all SQLite work must share one dedicated writer QThread"
+    finally:
+        controller.close()
+
+
+def test_custom_methods_and_invoices_execute_off_gui_thread(qt_app: QCoreApplication, tmp_path: Path) -> None:
+    gui_tid = threading.get_ident()
+    seen_threads: dict[str, int] = {}
+
+    def instrument(till: Till) -> None:
+        seen_threads["open"] = threading.get_ident()
+        for name in ("put_method", "put_product", "complete", "saved", "try_passcode"):
+            real = getattr(till, name)
+
+            def make_wrapper(method_name: str, fn: Any) -> Any:
+                def wrapped(*args: Any, **kwargs: Any) -> Any:
+                    seen_threads[method_name] = threading.get_ident()
+                    return fn(*args, **kwargs)
+
+                return wrapped
+
+            setattr(till, name, make_wrapper(name, real))
+
+    controller = make_trial_controller(tmp_path, on_open=instrument)
+    try:
+        # 1. Add and activate a custom payment method in Settings > Other payment methods
+        open_admin(controller, "methods")
+        controller.methodAdd()
+        for ch in "coupon":
+            controller.nameKey(ch)
+        controller.nameOk()
+        controller.methodToggle("restricted")
+        controller.methodToggle("active")
+        assert any(row["name"] == "Coupon" for row in controller.view["methods"]["rows"])
+
+        # 2. Mark a product for the new method
+        controller.go("admin")
+        controller.openMarks()
+        wait_saved(controller)
+
+        # 3. Sell an item on an invoice
+        controller.go("sell")
+        controller.start("Alex")
+        controller.tap("jam")
+        controller.go("pay")
+        controller.payMode("others")
+        controller.payInvoice()
+        controller.invoiceTypeCustomer()
+        for ch in "cafe":
+            controller.nameKey(ch)
+        controller.nameOk()
+        controller.acceptInvoice()
+        wait_saved(controller)
+        assert controller.view["screen"] == "saved"
+
+        # 4. Mark the invoice as paid in Invoices screen
+        open_admin(controller, "invoices")
+        rows = controller.view["invoices"]["rows"]
+        assert len(rows) == 1
+        controller.invoiceLook(rows[0]["id"])
+        controller.invoicePay()
+        controller.invoiceWay("Cash")
+        controller.invoiceConfirm()
+        while controller.view["lock"]:
+            enter_passcode(controller)
+        assert controller.view["invoices"]["mode"] == "done"
+        controller.invoiceDone()
+
+        for method_name in ("open", "put_method", "put_product", "complete", "saved", "try_passcode"):
             assert method_name in seen_threads, f"{method_name} was not invoked"
             assert seen_threads[method_name] != gui_tid, f"{method_name} ran on the Qt GUI thread"
         assert len(set(seen_threads.values())) == 1, "all SQLite work must share one dedicated writer QThread"

@@ -9,11 +9,13 @@ from typing import Any, TypeVar
 
 from PySide6.QtCore import QObject, Signal, Slot
 
+from ..data.invoices import InvoiceStore
 from ..data.payouts import PayoutStore
 from ..data.reports import ReportStore
 from ..data.store import DayClose, DayTotals, Handover, PastSale, Quote
 from ..domain.access import Person
 from ..domain.discount import Discount
+from ..domain.methods import OtherMethod
 from ..domain.refunds import Method
 from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale
 from ..domain.scale import WeighSettings
@@ -33,6 +35,7 @@ class TillSnapshot:
     weigh: WeighSettings
     people: dict[str, Person]
     codes: dict[str, Discount]
+    others: dict[str, OtherMethod]
     methods: dict[str, Method]
     saves: bool
     custom_passcode: bool
@@ -60,6 +63,7 @@ def snapshot_till(till: Till, result: Any = None) -> TillSnapshot:
         weigh=till.weigh,
         people={name: replace(person) for name, person in till.people.items()},
         codes=dict(till.codes),
+        others=dict(till.others),
         methods=dict(till.methods),
         saves=till.saves,
         custom_passcode=till.custom_passcode,
@@ -424,12 +428,14 @@ class _WorkerBookProxy:
 
 
 class WorkerTillProxy:
-    """Proxy for RefundDesk, DayCloseService, PayoutService and ReportDesk so SQLCipher stays on the writer QThread."""
+    """Proxy for RefundDesk, DayCloseService, PayoutService, InvoiceService, MethodDesk and ReportDesk."""
 
     def __init__(
         self,
         get_products: Callable[[], dict[str, Product]],
         get_people: Callable[[], dict[str, Person]],
+        get_others: Callable[[], dict[str, OtherMethod]],
+        get_methods: Callable[[], dict[str, Method]],
         get_saves: Callable[[], bool],
         get_has_drawer: Callable[[], bool],
         get_opens_drawer: Callable[[], bool],
@@ -440,6 +446,8 @@ class WorkerTillProxy:
     ) -> None:
         self._get_products = get_products
         self._get_people = get_people
+        self._get_others = get_others
+        self._get_methods = get_methods
         self._get_saves = get_saves
         self._get_has_drawer = get_has_drawer
         self._get_opens_drawer = get_opens_drawer
@@ -455,6 +463,25 @@ class WorkerTillProxy:
     @property
     def people(self) -> dict[str, Person]:
         return self._get_people()
+
+    @property
+    def others(self) -> dict[str, OtherMethod]:
+        return self._get_others()
+
+    @property
+    def methods(self) -> dict[str, Method]:
+        return self._get_methods()
+
+    @property
+    def for_marked(self) -> dict[str, str]:
+        return {key: method.name for key, method in self._get_others().items() if method.restricted and method.active}
+
+    def method_name(self, method: str) -> str:
+        other = self._get_others().get(method)
+        return other.name if other else method
+
+    def put_method(self, method: OtherMethod) -> None:
+        self._mutate(lambda till: till.put_method(method))
 
     @property
     def saves(self) -> bool:
@@ -488,6 +515,9 @@ class WorkerTillProxy:
 
     def payout_book(self) -> _WorkerBookProxy:
         return _WorkerBookProxy(PayoutStore, self._read)
+
+    def invoice_book(self) -> _WorkerBookProxy:
+        return _WorkerBookProxy(InvoiceStore, self._read)
 
     def report_book(self) -> _WorkerBookProxy:
         return _WorkerBookProxy(ReportStore, self._read)

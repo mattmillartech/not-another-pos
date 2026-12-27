@@ -33,7 +33,8 @@ class DaySummary:
     @property
     def expected(self) -> int:
         day = self.totals
-        return self.opening_float + self.cash_sales + day.top_ups - day.cash_refunds - self.payouts - day.drops
+        came = self.cash_sales + day.invoice_cash + day.top_ups
+        return self.opening_float + came - day.cash_refunds - self.payouts - day.drops
 
 
 class DayCloseService:

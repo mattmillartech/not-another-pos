@@ -350,9 +350,9 @@ def write_template_file(folder: Path) -> Path:
     return dest
 
 
-def write_catalog_file(folder: Path, products: list[Product]) -> Path:
+def write_catalog_file(folder: Path, products: list[Product], methods: dict[str, str]) -> Path:
     dest = folder / "napos-catalogue-export.csv"
-    dest.write_text(export_catalog_csv(products), encoding="utf-8")
+    dest.write_text(export_catalog_csv(products, methods), encoding="utf-8")
     return dest
 
 

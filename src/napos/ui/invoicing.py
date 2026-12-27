@@ -1,0 +1,141 @@
+"""The Invoices screen: what its buttons do, mixed into the controller. The rules are in services/invoices.py."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
+
+from PySide6.QtCore import Slot
+
+from ..services.access import Attempt
+from ..services.invoices import InvoiceDesk, InvoiceService
+from ..services.till import SaveFailed, Till
+
+if TYPE_CHECKING:
+    from ..domain.access import Person
+    from .controller import Naming
+    from .worker import WorkerTillProxy
+
+
+class Invoicing:
+    """The part of the controller behind InvoiceScreen.qml."""
+
+    if TYPE_CHECKING:  # what the controller has
+        till: Till | None
+        _proxy: WorkerTillProxy | None
+        _saving: bool
+        now: Callable[[], float]
+        _screen: str
+        _elevated: bool
+        _clerk: str
+        _naming: Naming | None
+        _drawer_activity: int
+
+        def _admins(self) -> list[Person]: ...
+        def _emit(self, message: str = "") -> None: ...
+        def _ask_admin(
+            self,
+            then: str,
+            message: str = "",
+            act: Callable[[str], None] | None = None,
+            record: Callable[[str], tuple[Attempt, str]] | None = None,
+        ) -> None: ...
+
+    def _start_invoicing(self, cash_step: int) -> None:
+        if self._proxy is not None:
+            self._invoice_service = InvoiceService(
+                self._proxy,  # type: ignore[arg-type]
+                cash_step,
+                book=self._proxy.invoice_book(),  # type: ignore[arg-type]
+            )
+        else:
+            assert self.till is not None
+            self._invoice_service = InvoiceService(self.till, cash_step)
+        self._new_invoices()
+
+    def _new_invoices(self) -> None:
+        self._invoices = InvoiceDesk(self._invoice_service)
+
+    def _invoice_does(self, act: Callable[[], None]) -> None:
+        """Run one action on the Invoices screen, which needs the admin passcode."""
+        if self._saving or not self._elevated or self._screen != "invoices":
+            return
+        try:
+            act()
+        except (SaveFailed, ValueError) as error:
+            self._emit(str(error))
+            return
+        self._emit()
+
+    @Slot(bool)
+    def invoicesShow(self, owed: bool) -> None:
+        self._invoice_does(lambda: self._invoices.show(owed))
+
+    @Slot(int)
+    def invoicesTurn(self, by: int) -> None:
+        self._invoice_does(lambda: self._invoices.turn(by))
+
+    @Slot(int)
+    def invoiceLook(self, number: int) -> None:
+        self._invoice_does(lambda: self._invoices.look_at(number))
+
+    @Slot()
+    def invoicePay(self) -> None:
+        self._invoice_does(self._invoices.start_paying)
+
+    @Slot()
+    def invoiceUndo(self) -> None:
+        self._invoice_does(self._invoices.start_undoing)
+
+    @Slot()
+    def invoiceCancel(self) -> None:
+        self._invoice_does(self._invoices.cancel)
+
+    @Slot(str)
+    def invoiceWay(self, way: str) -> None:
+        self._invoice_does(lambda: self._invoices.choose_way(way))
+
+    @Slot(str)
+    def invoiceReason(self, reason: str) -> None:
+        self._invoice_does(lambda: self._invoices.set_reason(reason))
+
+    @Slot()
+    def invoicePaymentNote(self) -> None:
+        self._invoice_note("Note, such as a cheque number", self._invoices.note, self._invoices.set_note)
+
+    @Slot()
+    def invoiceTypeReason(self) -> None:
+        self._invoice_note("Why is it undone?", "", self._invoices.set_reason)
+
+    def _invoice_note(self, title: str, text: str, done: Callable[[str], None]) -> None:
+        from .controller import Naming
+
+        def take(name: str) -> str:
+            try:
+                done(name)
+            except ValueError as error:
+                return str(error)
+            return ""
+
+        if not self._saving and self._elevated and self._screen == "invoices":
+            self._naming = Naming("invoices", text, title=title, done=take)
+            self._emit()
+
+    @Slot()
+    def invoiceConfirm(self) -> None:
+        """Record what is on screen. The till checks the passcode again for each one."""
+        if not self._saving and self._elevated and self._screen == "invoices" and (question := self._invoices.question()):
+            self._ask_admin("", question, record=self._record_invoice)
+
+    def _record_invoice(self, code: str) -> tuple[Attempt, str]:
+        attempt, problem = self._invoices.confirm(self._clerk or self._admins()[0].name, code, self.now())
+        if self._invoices.moved_cash:
+            self._drawer_activity += 1
+        return attempt, problem
+
+    @Slot()
+    def invoiceDone(self) -> None:
+        self._invoice_does(self._invoices.finish)
+
+    def _invoices_view(self) -> dict[str, Any]:
+        return self._invoices.view()

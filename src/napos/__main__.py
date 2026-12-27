@@ -35,7 +35,7 @@ def _till_opener(arguments: list[str]) -> Callable[[], Till] | None:
     if chosen.demo:
         return None
     folder = chosen.trial
-    return lambda: open_trial(folder, demo.PRODUCTS, demo.TAX, demo.METHODS, demo.people())
+    return lambda: open_trial(folder, demo.PRODUCTS, demo.TAX, demo.people())
 
 
 def till_for(arguments: list[str]) -> Till | None:

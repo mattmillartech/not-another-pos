@@ -20,9 +20,10 @@ from ..devices import BarcodeScanner, DeviceError, DrawerDevice, Patience, Recei
 from ..domain.access import Person, usable
 from ..domain.catalog_csv import ImportMode, PresetName, parse_csv_bytes, validate_import
 from ..domain.discount import CODE, Discount, code_in
+from ..domain.methods import OtherMethod
 from ..domain.money import ONE, line_total, money, parse_decimal, quantity_text
 from ..domain.receipt import ReceiptLine, format_receipt_line
-from ..domain.refunds import CARDS, Method
+from ..domain.refunds import CARDS, INVOICE, Method
 from ..domain.sale import (
     CUSTOM_LABEL,
     MAX_CUSTOM,
@@ -52,6 +53,9 @@ from ..services.day_close import DayCloseService, DaySummary
 from ..services.refunds import RefundDesk
 from ..services.till import Resumed, SaveFailed, Till, open_demo
 from .importing import CatalogImportDesk, write_catalog_file, write_errors_file, write_template_file
+from .invoicing import Invoicing
+from .methods import SettingUpMethods
+from .paying import Paying
 from .paying_out import PayingOut, demo_payees
 from .reporting import Reporting
 from .worker import TillSnapshot, TillWorker, WorkerTillProxy, snapshot_sale, snapshot_till
@@ -65,7 +69,8 @@ NOTICE_ROWS = 6  # things listed on one page about a resumed basket
 FAVOURITES = "Favourites"  # the tab that shows every product
 TABS = 5  # category buttons on the sale screen, Favourites and More included
 ADMIN_ROWS = 8  # products on one page of the admin list
-ADMIN_SCREENS = ("admin", "settings", "refund", "close", "import", "payouts", "reports")  # need the admin passcode
+# Those that need the admin passcode.
+ADMIN_SCREENS = ("admin", "settings", "methods", "refund", "invoices", "close", "import", "payouts", "reports")
 SCALE_POLL = 250  # milliseconds between looks at the scale while something is weighed
 PRINTER_FAILED = "The receipt did not print. The sale is saved."
 PRINTER_WAIT = 5.0  # seconds before the clerk is told that the printer does not answer
@@ -161,7 +166,7 @@ def demo_till(drawer: DrawerDevice | None = None) -> Till:
     return till
 
 
-class Controller(PayingOut, Reporting, QObject):
+class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObject):
     changed = Signal()
     weighingChanged = Signal()  # apart from `changed`, so a moving scale does not redraw the cart
     _request_open = Signal()
@@ -276,7 +281,7 @@ class Controller(PayingOut, Reporting, QObject):
         self._voided: set[int] = set()  # card payments the clerk says were voided on the terminal
         self._reversal = ""  # one id per reversal, so a retry cannot record it twice
         self._reversal_page = 0
-        self._vouchers = 1
+        self._reset_paying()
         self._saved: dict[str, Any] = {}
         self._message = ""
         self._admin = "jam" if "jam" in self.products else next(iter(self.products))
@@ -284,6 +289,8 @@ class Controller(PayingOut, Reporting, QObject):
         self._desk = self._new_desk()
         self._importer = CatalogImportDesk()
         self._start_paying_out(demo.CASH_STEP)
+        self._start_invoicing(demo.CASH_STEP)
+        self._new_methods()
         self._new_reports()
         self._bg = _BgBridge(self)
         self._bg.done.connect(self._on_bg_done)
@@ -302,6 +309,7 @@ class Controller(PayingOut, Reporting, QObject):
         self._attaching = ""  # a scanned code waiting for the product it belongs to
         self._attach_picked = False  # and whether that product has been picked
         self._receiving = False
+        self._marking = False  # which methods may pay for a product is being chosen
         self._correcting = False
         self._correction_reason = ""
         self._recorded = False  # the sale on screen is saved, so its cash is already in the day's total
@@ -369,6 +377,8 @@ class Controller(PayingOut, Reporting, QObject):
         self._proxy = WorkerTillProxy(
             lambda: self.products,
             lambda: self._people,
+            lambda: self._others,
+            lambda: self._payment_methods,
             lambda: self._saves,
             lambda: self._has_drawer,
             lambda: self._opens_drawer,
@@ -442,11 +452,22 @@ class Controller(PayingOut, Reporting, QObject):
         return self.till.codes
 
     @property
-    def _methods(self) -> dict[str, Method]:
+    def _others(self) -> dict[str, OtherMethod]:
+        if self._snapshot is not None:
+            return self._snapshot.others
+        assert self.till is not None
+        return self.till.others
+
+    @property
+    def _payment_methods(self) -> dict[str, Method]:
         if self._snapshot is not None:
             return self._snapshot.methods
         assert self.till is not None
         return self.till.methods
+
+    @property
+    def _for_marked(self) -> dict[str, str]:
+        return {key: method.name for key, method in self._others.items() if method.restricted and method.active}
 
     @property
     def _weigh_settings(self) -> WeighSettings:
@@ -548,12 +569,11 @@ class Controller(PayingOut, Reporting, QObject):
         return [person.name for person in self._people.values() if not person.admin]
 
     def _new_sale(self) -> Sale:
-        return Sale(cash_step=demo.CASH_STEP, tax=self.tax, methods=self._methods)
+        return Sale(cash_step=demo.CASH_STEP, tax=self.tax, methods=self._payment_methods)
 
     def _new_desk(self) -> RefundDesk:
-        names = {"Voucher": (demo.VOUCHER_NAME, demo.VOUCHER_VALUE)}
         source: Any = self._proxy if self._proxy is not None else self.till
-        return RefundDesk(source, demo.CASH_STEP, names)
+        return RefundDesk(source, demo.CASH_STEP)
 
     def _on_sale_saved(self, number: int, snapshot: TillSnapshot) -> None:
         self._snapshot = snapshot
@@ -987,7 +1007,7 @@ class Controller(PayingOut, Reporting, QObject):
         self._naming, self._new_name, self._new_barcode = None, "", ""
         self._attaching, self._attach_picked = "", False
         self._receiving, self._correcting, self._correction_reason = False, False, ""
-        self._drawer_action = None
+        self._drawer_action, self._marking = None, False
         self._lock = Lock("admin", then=self._screen)
         self._emit()
 
@@ -1043,7 +1063,7 @@ class Controller(PayingOut, Reporting, QObject):
             "shift": naming.shift,
             "hint": "Scan it, or type it here." if naming.purpose == "barcode" and self.scanner is not None else "",
             "message": naming.message,
-            "admin": naming.purpose not in ("custom", "note", "search")
+            "admin": naming.purpose not in ("custom", "note", "search", "invoice")
             and (naming.purpose != "drawer_reason" or self._elevated),
         }
 
@@ -1300,6 +1320,8 @@ class Controller(PayingOut, Reporting, QObject):
             "close": self._close_view() if self._screen == "close" else {},
             "payouts": self._payouts_view() if self._screen == "payouts" else {},
             "reports": self._reports_view() if self._screen == "reports" else {},
+            "invoices": self._invoices_view() if self._screen == "invoices" else {},
+            "methods": self._methods_view() if self._screen == "methods" else {},
         }
 
     def _unfinished_view(self) -> dict[str, Any]:
@@ -1617,9 +1639,16 @@ class Controller(PayingOut, Reporting, QObject):
                 todo = f"Void {money(payment.applied)} on the card terminal"
             elif payment.rules and payment.rules.denomination:
                 count = payment.received // payment.rules.denomination
-                todo = f"Give back {count} \u00d7 {money(payment.rules.denomination)} {demo.VOUCHER_NAME}"
-            else:
+                name = self._method_name(payment.method)
+                todo = f"Give back {count} \u00d7 {money(payment.rules.denomination)} {name}"
+            elif payment.method == INVOICE:
+                todo = f"Nothing to give back: no invoice to {payment.customer} is made"
+            elif payment.method == "Cash":
                 todo = f"Give back {money(payment.applied)}"
+            else:
+                todo = f"Give back {money(payment.received)}"
+            if payment.cash < 0:  # only on a paid sale that a restart brought back
+                todo = f"{todo} and take back {money(payment.change)} change"
             rows.append(
                 {"index": index, "method": self._method_name(payment.method), "todo": todo,
                  "card": index in cards, "voided": index in self._voided}
@@ -1632,9 +1661,9 @@ class Controller(PayingOut, Reporting, QObject):
             "ready": cards <= self._voided,
         }
 
-    @staticmethod
-    def _method_name(method: str) -> str:
-        return demo.VOUCHER_NAME if method == "Voucher" else method
+    def _method_name(self, method: str) -> str:
+        other = self._others.get(method)
+        return other.name if other else method
 
     def _lock_reason(self) -> str:
         """Why the basket cannot be changed while paying."""
@@ -1645,7 +1674,7 @@ class Controller(PayingOut, Reporting, QObject):
             how = "Settle the card payment, then use" if sale.pending else "Use"
             if sale.expected == sale.total:
                 return (
-                    f"The {demo.VOUCHER_NAME} payment covers more than the marked items on this sale come to now."
+                    f"The {self._method_name(sale.overpaid_by)} payment covers more than the marked items on this sale come to now."
                     f" It cannot be finished. {how} Reverse payment and ring it up again."
                 )
             return (
@@ -1677,8 +1706,7 @@ class Controller(PayingOut, Reporting, QObject):
         change = max(received - sale.cash_due, 0) if self._unsaved is None else self._unsaved
         rounded = sale.cash_due != sale.due
         cash_view = self._pay == "cash"
-        face = self._vouchers * demo.VOUCHER_VALUE
-        applied = min(face, sale.voucher_due)
+        found = self._in_use()
         items = self._item_count()
         return {
             "unsaved": self._unsaved is not None,
@@ -1709,10 +1737,10 @@ class Controller(PayingOut, Reporting, QObject):
             "payments": [{"method": self._method_name(p.method), "amount": money(p.applied)} for p in sale.payments],
             "earlier": max(len(sale.payments) - RECORDED_ROWS, 0),
             "earlierTotal": money(sum(p.applied for p in sale.payments[:-RECORDED_ROWS])),
-            "cards": [{"name": name, "ready": name in demo.CARDS_TAKEN} for name in CARDS],
+            "cards": list(CARDS),
             "splitAmount": money(self._split()),
             "stagedCard": self._staged_card,
-            "canStageCard": sale.due > 0 and sale.pending is None and self._unsaved is None and not sale.mismatch,
+            "canStageCard": self._can_stage,
             "locked": sale.frozen,
             "lockReason": self._lock_reason(),
             "canReverse": sale.reversible,
@@ -1720,14 +1748,11 @@ class Controller(PayingOut, Reporting, QObject):
             "reversal": self._reversal_view(),
             "hasPending": sale.pending is not None,
             "pendingMethod": self._method_name(sale.pending.method) if sale.pending else "",
-            "voucherName": demo.VOUCHER_NAME,
-            "voucherValue": money(demo.VOUCHER_VALUE),
-            "voucherCount": self._vouchers,
-            "voucherEligible": money(sale.voucher_due),
-            "voucherApplied": money(applied),
-            "voucherUnused": money(face - applied),
-            "voucherRemaining": money(sale.due - applied),
-            "canVoucher": applied > 0 and not sale.mismatch,
+            "others": [{"key": method.key, "name": method.name} for method in found],
+            "othersText": found[0].name if len(found) == 1 else f"{len(found)} more ways" if found else "None set up",
+            "other": self._other_view(),
+            "invoice": self._invoice_view(),
+            "hasInvoice": sale.invoice is not None,
             "canAdmin": sale.frozen and sale.pending is None and self._unsaved is None,
             "pending": money(sale.pending.applied if sale.pending else 0),
         }
@@ -1761,8 +1786,9 @@ class Controller(PayingOut, Reporting, QObject):
             "unit": p.unit,
             "tareText": f"{quantity_text(p.tare)} {p.unit}" if p.tare else "none",
             "editingTare": self._editing_tare,
-            "voucherOk": p.voucher_ok,
-            "voucherName": demo.VOUCHER_NAME,
+            "marking": self._marking,
+            "marks": [{"key": k, "name": name, "on": k in p.eligible} for k, name in self._for_marked.items()],
+            "marksText": self._marks_text(p),
             "hidden": p.hidden,
             "page": self._admin_page,
             "pages": pages,
@@ -1775,6 +1801,13 @@ class Controller(PayingOut, Reporting, QObject):
             "counted": p.stock is not None,
             "stock": "" if p.stock is None else quantity_text(p.stock),
         }
+
+    def _marks_text(self, product: Product) -> str:
+        methods = self._for_marked
+        on = sum(key in product.eligible for key in methods)
+        if len(methods) == 1:
+            return f"{next(iter(methods.values()))}: {'yes' if on else 'no'}"
+        return f"Vouchers: {on} of {len(methods)}" if methods else "No vouchers set up"
 
     def _tax_text(self) -> str:
         sale = self.sale
@@ -1804,8 +1837,7 @@ class Controller(PayingOut, Reporting, QObject):
 
     def _day(self) -> DaySummary:
         """The day so far. Cash taken for the sale on screen is in the drawer before that sale is saved."""
-        taken = 0 if self._recorded else sum(p.applied for p in self.sale.payments if p.method == "Cash")
-        return self._day_close.summary(taken)
+        return self._day_close.summary(0 if self._recorded else self.sale.cash_taken)
 
     def _unfinished(self) -> bool:
         """Whether a checkout has taken money, or may have, that no saved sale has yet."""
@@ -1827,6 +1859,8 @@ class Controller(PayingOut, Reporting, QObject):
             "refunds": money(day.totals.cash_refunds),
             "payouts": money(day.payouts),
             "drops": money(day.totals.drops),
+            "invoiceCash": money(day.totals.invoice_cash) if day.totals.invoice_cash else "",
+            "invoicesPaid": ", ".join(f"{way} {money(paid)}" for way, paid in day.totals.invoices_by_way),
             "expected": money(day.expected),
             "byMethod": [
                 {
@@ -1971,7 +2005,8 @@ class Controller(PayingOut, Reporting, QObject):
         self._pay, self._pricing, self._editing_tare = "card" if self.sale.pending else "cash", False, False
         self._staged_card, self._reversing = "", False
         self._parked_open, self._confirm_discard, self._note_for = False, None, None
-        self._notice, self._short = [], set()
+        self._notice, self._short, self._marking = [], set(), False
+        self._reset_paying()
         if screen == "reports" and self._screen != "reports":
             self._new_reports()  # before the passcode, so that an old report never comes back as today's
         if screen not in ADMIN_SCREENS:
@@ -1983,6 +2018,10 @@ class Controller(PayingOut, Reporting, QObject):
             self._desk = self._new_desk()
         if screen == "payouts" and self._screen != "payouts":
             self._new_payouts()
+        if screen == "invoices" and self._screen != "invoices":
+            self._new_invoices()
+        if screen == "methods" and self._screen != "methods":
+            self._new_methods()
         if screen == "import" and self._screen != "import" and not self._importer.busy:
             self._importer.reset()
         self._admin_notice = ""
@@ -2845,23 +2884,25 @@ class Controller(PayingOut, Reporting, QObject):
         return list(dict.fromkeys(first + notes)), short
 
     def _take_marks(self) -> list[str]:
-        """Before any payment, let vouchers pay for what is marked for them now. Returns what changed."""
+        """Before any payment, let each method for marked products pay for what is marked for it now. Returns what changed."""
         if self.sale.frozen:
             return []
-        changed: dict[bool, dict[str, None]] = {False: {}, True: {}}
+        methods = self._for_marked
+        changed: dict[tuple[str, bool], dict[str, None]] = {(key, ok): {} for key in methods for ok in (False, True)}
         for index, line in enumerate(self.sale.lines):
             now = None if line.custom else self.products.get(line.product.key)
-            if now is not None and now.voucher_ok != line.product.voucher_ok:
-                marked = replace(line.product, voucher_ok=now.voucher_ok)
+            if now is not None and now.eligible != line.product.eligible:
+                for key in methods.keys() & (now.eligible ^ line.product.eligible):
+                    changed[key, key in now.eligible][line.product.name] = None
+                marked = replace(line.product, eligible=now.eligible)
                 self.sale.lines[index] = replace(line, product=marked)
-                changed[now.voucher_ok][line.product.name] = None
         notes = []
-        for ok, found in changed.items():
+        for (key, ok), found in changed.items():
             names = list(found)
             if names:
                 more = f" and {len(names) - 2} more" if len(names) > 2 else ""
                 can = "can now" if ok else "can no longer"
-                notes.append(f"{demo.VOUCHER_NAME} {can} pay for {', '.join(names[:2])}{more}.")
+                notes.append(f"{methods[key]} {can} pay for {', '.join(names[:2])}{more}.")
         return notes
 
     @Slot(int)
@@ -2975,54 +3016,12 @@ class Controller(PayingOut, Reporting, QObject):
                 self._entry = ""
             self.startCard()
             return
+        if mode not in ("cash", "others"):
+            return
         self._pay = mode
         self._staged_card, self._reversing, self._entry = "", False, ""  # an amount is typed for one mode alone
-        self._vouchers = 1
+        self._reset_paying()
         self._emit()
-
-    @Slot(str)
-    def stageCard(self, method: str) -> None:
-        if self._saving:
-            return
-        if self.sale.pending:
-            self._emit("Settle the card payment first.")
-            return
-        if method not in demo.CARDS_TAKEN or self._unsaved is not None or self.sale.due <= 0:
-            return
-        if self._pay != "others":
-            self._pay, self._entry = "others", ""
-        self._staged_card = method
-        self._reversing = False
-        self._emit()
-
-    @Slot()
-    def cancelCard(self) -> None:
-        if not self._saving and self._staged_card:
-            self._staged_card = ""
-            self._emit()
-
-    @Slot()
-    def startCard(self) -> None:
-        if self._saving:
-            return
-        if self.sale.pending:
-            self._emit("Settle the card payment first.")
-            return
-        if self._unsaved is not None or self.sale.due <= 0 or self.sale.mismatch:
-            return
-        method, amount = self._staged_card or demo.CARDS_TAKEN[0], self._split()
-
-        def done() -> None:
-            self._pay = "card"
-            self._staged_card, self._reversing, self._entry = "", False, ""
-            self._vouchers = 1
-            self._emit()
-
-        self._run_pay_step(
-            lambda: self.sale.start_card(method, amount),
-            done,
-            lambda problem: self._emit(f"Card payment not started, because it could not be saved: {problem}"),
-        )
 
     @Slot()
     def startReverse(self) -> None:
@@ -3061,7 +3060,7 @@ class Controller(PayingOut, Reporting, QObject):
 
     def _reversed(self, payments: list[Payment], problem: str) -> None:
         """The till has recorded the reversal and taken the payments off the sale."""
-        cash_back = any(p.applied for p in payments if p.method == "Cash")
+        cash_back = any(p.cash for p in payments)
         if cash_back:
             self._drawer_activity += 1
         self._reversing, self._staged_card, self._entry = False, "", ""
@@ -3123,28 +3122,6 @@ class Controller(PayingOut, Reporting, QObject):
             lambda: self.sale.settle_card(result == "approved"),
             done,
             lambda problem: self._emit(f"Not recorded, so the payment stays pending. Try again: {problem}"),
-        )
-
-    @Slot(int)
-    def voucherStep(self, by: int) -> None:
-        self._vouchers = max(1, min(self._vouchers + by, 20))
-        self._emit()
-
-    @Slot()
-    def acceptVouchers(self) -> None:
-        if self._saving or not self._pay_view()["canVoucher"]:
-            return
-        self._reversing, self._staged_card = False, ""
-        face_value = self._vouchers * demo.VOUCHER_VALUE
-
-        def done() -> None:
-            self._pay, self._entry = "cash", ""
-            self._finish_or_stay(0)
-
-        self._run_pay_step(
-            lambda: self.sale.pay_vouchers(face_value),
-            done,
-            lambda problem: self._emit(f"Vouchers not recorded. Hand them back or try again: {problem}"),
         )
 
     # ----- scanner, receipt printer -----
@@ -3227,7 +3204,13 @@ class Controller(PayingOut, Reporting, QObject):
             receipt.append(f"Tax, included above  {money(sale.tax_total)}")
         if sale.rounding:
             receipt.append(f"Cash rounding  {money(sale.rounding)}")
-        receipt += [f"{self._method_name(p.method)}  {money(p.received or p.applied)}" for p in sale.payments]
+        for payment in sale.payments:
+            name = self._method_name(payment.method)
+            if payment.method == INVOICE:
+                name = f"Invoice to {payment.customer}, not paid yet"
+            receipt.append(f"{name}  {money(payment.received or payment.applied)}")
+            if payment.note:
+                receipt.append(payment.note)
         if change:
             receipt.append(f"Change  {money(change)}")
         return tuple(receipt)
@@ -3261,10 +3244,12 @@ class Controller(PayingOut, Reporting, QObject):
         lines = self._receipt_lines()
         self._last_receipt = self._receipt(number, lines, change)
         more = len(lines) - RECEIPT_ROWS
+        bill = self.sale.invoice
         self._saved = {
             "receipt": str(number),
             "total": money(self.sale.total),
             "change": money(change),
+            "invoice": f"{money(bill.applied)} on an invoice to {bill.customer}, not paid yet" if bill else "",
             "lines": lines[:RECEIPT_ROWS],
             "more": f"and {more} more {'line' if more == 1 else 'lines'}" if more > 0 else "",
             "drawerAlert": drawer_alert,  # before the receipt: the clerk owes change
@@ -3434,6 +3419,7 @@ class Controller(PayingOut, Reporting, QObject):
             self._naming = Naming("new")
             self._pricing, self._editing_tare, self._receiving, self._correcting = False, False, False, False
             self._entry, self._new_name, self._new_barcode, self._correction_reason = "", "", "", ""
+            self._marking = False
             self._emit()
 
     @Slot()
@@ -3630,8 +3616,28 @@ class Controller(PayingOut, Reporting, QObject):
         )
 
     @Slot()
-    def toggleVoucherOk(self) -> None:
-        self._change_product(voucher_ok=not self.products[self._admin].voucher_ok)
+    def openMarks(self) -> None:
+        """Say which vouchers may pay for this product: at once when there is one sort, or in a list of them."""
+        if self._saving:
+            return
+        methods = list(self._for_marked)
+        if len(methods) == 1:
+            self.markProduct(methods[0])
+        elif methods and self._elevated and self._screen == "admin":
+            self._marking = True
+            self._emit()
+
+    @Slot()
+    def closeMarks(self) -> None:
+        if self._saving:
+            return
+        self._marking = False
+        self._emit()
+
+    @Slot(str)
+    def markProduct(self, method: str) -> None:
+        if not self._saving and method in self._for_marked:
+            self._change_product(eligible=self.products[self._admin].eligible ^ {method})
 
     @Slot()
     def toggleHidden(self) -> None:
@@ -4224,7 +4230,7 @@ class Controller(PayingOut, Reporting, QObject):
         if not self._elevated or self._screen not in ("admin", "import"):
             return
         folder = self._importer.folder
-        snapshot = list(self.products.values())
+        snapshot, methods = list(self.products.values()), self._for_marked
         if self._screen == "import":
             self._importer.busy, self._importer.busy_text = True, "Exporting catalogue..."
             self._importer.error, self._importer.notice = "", ""
@@ -4248,7 +4254,7 @@ class Controller(PayingOut, Reporting, QObject):
                 self._admin_notice = f"Saved {dest.name} in {dest.parent.name or dest.parent}"
                 self._emit()
 
-        self._run_off_thread(lambda: write_catalog_file(folder, snapshot), done)
+        self._run_off_thread(lambda: write_catalog_file(folder, snapshot, methods), done)
 
     @Slot(str)
     def importBrowse(self, folder_path: str) -> None:
@@ -4336,14 +4342,14 @@ class Controller(PayingOut, Reporting, QObject):
         existing = dict(self.products)
         tax_keys = tuple(r.key for r in self.tax.rates)
         mode = self._importer.mode
-        source = self._importer.source
+        source, methods = self._importer.source, self._for_marked
         self._importer.busy = True
         self._importer.busy_text = "Validating rows..."
         self._importer.error = ""
         self._emit()
 
         def work() -> Any:
-            return validate_import(parsed, mapping, existing, tax_keys, mode=mode, source=source)
+            return validate_import(parsed, mapping, existing, tax_keys, mode=mode, source=source, methods=methods)
 
         def done(result: Any, error: Exception | None) -> None:
             self._importer.busy = False

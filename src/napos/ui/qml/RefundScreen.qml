@@ -168,7 +168,7 @@ Item {
                 Btn { width: 192; height: 48; size: 16; selected: screen.r.choice === index; text: modelData; onTapped: app.refundChoose(index) }
             }
         }
-        Btn { width: 392; height: 48; visible: !!screen.r.cardPaid; selected: !!screen.r.cashInstead; text: screen.r.cashInstead ? "Card money as cash: yes" : "Card money as cash: no"; onTapped: app.refundCashInstead() }
+        Btn { width: 392; height: 48; visible: !!screen.r.cardPaid; selected: !!screen.r.cashInstead; text: screen.r.cashInsteadText || ""; onTapped: app.refundCashInstead() }
         Label { color: "#4a545e"; text: "Customer keeps " + (screen.r.keep || "") + " of goods" }
     }
     Grid {

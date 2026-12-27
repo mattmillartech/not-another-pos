@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from random import Random
@@ -14,10 +15,13 @@ from trial import open_past_setup
 
 from napos import demo
 from napos.data import database
+from napos.data.invoices import InvoiceStore
 from napos.data.keys import create_key
 from napos.data.reports import Reach, ReportStore
-from napos.data.store import Store
+from napos.data.store import Handover, Store
 from napos.domain.discount import Discount
+from napos.domain.invoices import WAYS
+from napos.domain.methods import OtherMethod
 from napos.domain.payouts import CASH, OTHER, Order, Payee, PayeeKind, Rate
 from napos.domain.refunds import RefundBlocked
 from napos.domain.reports import (
@@ -40,12 +44,12 @@ from napos.domain.reports import (
 from napos.domain.sale import Sale
 from napos.domain.tax import TaxSettings
 from napos.services.access import hash_passcode
+from napos.services.invoices import InvoiceService
 from napos.services.payouts import PayoutService
 from napos.services.reports import ReportDesk
 from napos.services.till import SaveFailed, Till, open_demo
 from napos.ui.importing import write_report_file
 
-NAMES = {"Voucher": demo.VOUCHER_NAME}
 NOON = datetime(2026, 3, 11, 12, 0)  # a Wednesday, by this computer's clock
 
 
@@ -74,7 +78,7 @@ def till(clock: Clock) -> Iterator[Till]:
 
 @pytest.fixture
 def desk(till: Till, clock: Clock) -> ReportDesk:
-    return ReportDesk(till, lambda: clock.at, lambda method: NAMES.get(method, method))
+    return ReportDesk(till, lambda: clock.at, till.method_name)
 
 
 def ring(till: Till, name: str, sale: Sale, clerk: str = "Alex") -> int:
@@ -88,9 +92,18 @@ def new_sale(till: Till, *keys: str, step: int = 5) -> Sale:
     return sale
 
 
-def give_back(till: Till, request: str, number: int, back: list[int], cash_instead: bool = False, way: int = 0) -> None:
+def pay_with(sale: Sale, method: str, amount: int) -> None:
+    if method == "Invoice":
+        sale.pay_invoice(amount, "Maple Hall")
+    else:
+        sale.pay_exact(method, amount)
+
+
+def give_back(
+    till: Till, request: str, number: int, back: list[int], cash_instead: bool = False, way: int = 0
+) -> Handover:
     quote = till.quotes(number, back, 5, cash_instead)[way]
-    till.refund(request, number, "Riley", "Changed their mind", quote, frozenset(), 5, cash_instead)
+    return till.refund(request, number, "Riley", "Changed their mind", quote, frozenset(), 5, cash_instead)
 
 
 def made(desk: ReportDesk, group: str, period: str = "close", back: int = 0, only: str = "") -> Table:
@@ -151,11 +164,11 @@ def test_a_layout_names_only_what_the_till_can_report() -> None:
 def test_every_way_of_paying_is_kept_apart_and_refunds_go_where_they_went(till: Till, desk: ReportDesk) -> None:
     for number, method in enumerate(("Debit", "Credit", "Invoice")):
         sale = new_sale(till, "bread")
-        sale.pay_exact(method, sale.due)
+        pay_with(sale, method, sale.due)
         ring(till, method, sale)
         assert number + 1 == till.sale_count()
     split = new_sale(till, "bread", "bread", "coffee")  # $15.75, $13.00 of it for vouchers
-    split.pay_vouchers(1500)
+    split.pay_other("Voucher", 1500)
     split.pay_cash(1000)
     ring(till, "split", split, "Sam")
     odd = new_sale(till, "cookie")
@@ -267,11 +280,11 @@ def test_periods_take_in_whole_days_and_refunds_count_when_they_are_made(
 
 def test_vouchers_to_claim_are_those_taken_less_those_given_back(till: Till, desk: ReportDesk, clock: Clock) -> None:
     sale = new_sale(till, "bread", "bread", "bread")  # $19.50
-    sale.pay_vouchers(1500)
+    sale.pay_other("Voucher", 1500)
     sale.pay_cash(sale.cash_due)
     first = ring(till, "a", sale)
     sale = new_sale(till, "jam")  # $7.99, so $2.01 of the vouchers is not used
-    sale.pay_vouchers(1000)
+    sale.pay_other("Voucher", 1000)
     ring(till, "b", sale)
     clock.at += timedelta(hours=1)
     give_back(till, "r", first, [2000])
@@ -401,8 +414,7 @@ def test_sales_from_before_reports_get_the_category_their_product_has(
     with monkeypatch.context() as old:
         old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:15])
         db = database.connect(tmp_path / "till.db", key)
-        store = Store(db)
-        store.initialise(demo.PRODUCTS, demo.TAX)
+        db.execute("INSERT INTO product (key, name, price, category) VALUES ('bread', 'Bread loaf', 650, 'Food')")
         db.execute("INSERT INTO sale (id, checkout, at, clerk, total, rounding) VALUES (1, 'a', ?, 'Alex', 950, 0)",
                    (Clock()(),))  # fmt: skip
         for position, (product, price) in enumerate((("bread", 650), ("", 300))):
@@ -426,13 +438,14 @@ def cash_paid(every: Table) -> int:
 
 
 def random_sale(till: Till, chance: Random) -> Sale:
+    """Any basket. The product is as the till has it, so its marks are too."""
     settings = TaxSettings(chance.random() < 0.7, chance.random() < 0.5, demo.TAX.rates, "standard")
     sale = Sale(cash_step=5, tax=settings, methods=till.methods)
     for _ in range(chance.randint(1, 5)):
         if chance.random() < 0.15:
             sale.add_custom(chance.randint(1, 5000), chance.choice(("", "Gift wrap", "=1+1")))
             continue
-        product = chance.choice(demo.PRODUCTS)
+        product = till.products[chance.choice(demo.PRODUCTS).key]
         if product.weighed:
             tare = chance.choice((0, 0, 35))
             sale.add_weighed(
@@ -451,12 +464,33 @@ def random_sale(till: Till, chance: Random) -> Sale:
     return sale
 
 
+OTHERS = (
+    OtherMethod("gift", "Gift certificate", same_form=True, change=True),
+    OtherMethod("coupon", "Paper coupon", face=200, change=True),
+    OtherMethod("tokens", "Market token", face=100, restricted=True, same_form=True),
+    OtherMethod("meal", "Meal card", restricted=True, same_form=True),
+    OtherMethod("link", "Pay link"),
+)
+
+
+def pay_other_ways(sale: Sale, chance: Random) -> None:
+    for method in ("Voucher", *(other.key for other in OTHERS)):
+        most = sale.due_for(method)
+        if not most or sale.refuses(method) or chance.random() > 0.3:
+            continue
+        rules = sale.rules_for(method)
+        if rules.denomination:
+            sale.pay_other(method, rules.denomination * chance.randint(1, -(-most // rules.denomination)))
+        else:
+            more = chance.randint(0, 900) if rules.change else 0
+            sale.pay_other(method, chance.choice((most + more, chance.randint(1, most))))
+
+
 def pay_somehow(sale: Sale, chance: Random) -> None:
-    if sale.voucher_due > 0 and chance.random() < 0.6:
-        sale.pay_vouchers(500 * chance.randint(1, max(1, -(-sale.voucher_due // 500))))
+    pay_other_ways(sale, chance)
     for method in ("Debit", "Credit", "Invoice"):
         if sale.due > 0 and chance.random() < 0.3:
-            sale.pay_exact(method, chance.choice((sale.due, chance.randint(1, sale.due))))
+            pay_with(sale, method, chance.choice((sale.due, chance.randint(1, sale.due))))
     if sale.due > 0:
         sale.pay_cash(sale.cash_due + chance.choice((0, 0, 500)) if sale.cash_due else 0)
 
@@ -466,14 +500,20 @@ def test_random_days_add_up_to_what_the_day_close_counted(
     till: Till, desk: ReportDesk, clock: Clock, seed: int
 ) -> None:
     chance = Random(seed)
-    service = PayoutService(till, 5)
+    for method in OTHERS:
+        till.put_method(method)
+    for product in list(till.products.values()):
+        marks = {key for key in ("Voucher", "tokens", "meal") if chance.random() < 0.6}
+        till.put_product(replace(product, eligible=frozenset(marks)))
+    service, invoices = PayoutService(till, 5), InvoiceService(till, 5)
+    in_drawer = 0  # counted by hand here, from what the clerk takes and gives
     payee = service.put_payee(Payee(0, service.put_kind(PayeeKind(0, "Staff")), "Robin"))
     rate = service.put_rate(Rate(0, "hour", 1725))
     assert rate
     clock.at = datetime(2026, 2, 26, 9, 0)
     closed = []
-    refunds = reversals = 0
-    for step in range(170):
+    refunds = reversals = paid_invoices = 0
+    for step in range(200):
         clock.at += timedelta(minutes=chance.randint(0, 90))
         if chance.random() < 0.03:
             clock.at -= timedelta(hours=3)  # somebody set the clock back
@@ -485,6 +525,8 @@ def test_random_days_add_up_to_what_the_day_close_counted(
                 till.reverse_payments(str(step), str(step), "Sam", sale, frozenset(), "1234", 0.0)
                 reversals += 1
             pay_somehow(sale, chance)
+            for payment in sale.payments:
+                in_drawer += (payment.received if payment.method == "Cash" else 0) - payment.change
             ring(till, str(step), sale, chance.choice(demo.CLERKS))
         elif what < 0.88:
             number = chance.randint(1, till.sale_count())
@@ -497,33 +539,50 @@ def test_random_days_add_up_to_what_the_day_close_counted(
                 ways = len(till.quotes(number, back, 5, instead))
             except RefundBlocked:
                 continue
-            give_back(till, f"r{step}", number, back, instead, chance.randrange(ways))
+            in_drawer -= give_back(till, f"r{step}", number, back, instead, chance.randrange(ways)).cash
             refunds += 1
-        elif what < 0.95:
+        elif what < 0.93:
+            owed = InvoiceStore(till.store).invoices(True, 50)
+            if owed:
+                invoice, way = chance.choice(owed), chance.choice(WAYS)
+                assert invoices.mark_paid(f"i{step}", invoice, way, "", "Alex", "1234", 0.0)[0]
+                in_drawer += invoices.to_take(invoice, way) if way == "Cash" else 0
+                paid_invoices += 1
+                if chance.random() < 0.25:
+                    now = InvoiceStore(till.store).invoice(invoice.number)
+                    assert invoices.undo_paid(f"n{step}", now, "Not paid after all", "Alex", "1234", 0.0)[0]
+                    in_drawer -= invoices.to_take(invoice, way) if way == "Cash" else 0
+        elif what < 0.96:
             order = Order(payee, chance.randint(100, 20000), chance.choice((CASH, OTHER)))
             paid = service.pay(f"p{step}", order, "Alex", "1234", 0.0)[0]
-            if paid and chance.random() < 0.3:
+            assert paid
+            in_drawer -= paid.paid if paid.source == CASH else 0
+            if chance.random() < 0.3:
                 service.reverse(f"u{step}", paid.id, "Alex", "Paid twice", "1234", 0.0)
+                in_drawer += paid.paid if paid.source == CASH else 0
         else:
             day = till.day_totals()
             till.close_day("Admin", day, 0, 0)
             closed.append(day)
     closed.append(till.day_totals())
-    assert refunds > 15 and reversals and len(closed) > 2
+    assert refunds > 15 and reversals and len(closed) > 2 and paid_invoices > 2
+    assert in_drawer == sum(day.cash_sales + day.invoice_cash - day.cash_refunds - day.payouts for day in closed)
 
     whole = {group: [0] * len(COLUMNS) for group in GROUPS[SALES] if group != "method"}
     paid_out = 0
     for back, day in enumerate(reversed(closed)):
         ways = made(desk, "method", back=back)
         assert not ways.problem, (seed, back)
-        taken = {row[0]: row[2] for row in ways.rows if row[1]}
+        taken = {row[0]: row[2] for row in ways.rows if row[2]}
         given = {row[0]: row[3] for row in ways.rows if row[3]}
-        assert taken == {NAMES.get(method, method): amount for method, amount in day.sales_by_method}
-        assert given == {NAMES.get(method, method): amount for method, amount in day.refunds_by_method}
+        assert taken == {till.method_name(method): amount for method, amount in day.sales_by_method if amount}
+        assert given == {till.method_name(method): amount for method, amount in day.refunds_by_method}
+        came_in = [(label, amount) for label, amount in ways.lines if label.startswith("Invoice money")]
+        assert came_in == [(f"Invoice money, {way.lower()}", amount) for way, amount in day.invoices_by_way]
         lines = dict(ways.lines)
         kept = lines["Taken less given back"]
         assert kept == sum(taken.values()) - sum(given.values()) == ways.total[4]
-        assert kept == sum(amount for label, amount in ways.lines if label != "Taken less given back")
+        assert 2 * kept == sum(amount for _, amount in ways.lines) - sum(amount for _, amount in came_in)
         for group, sums in whole.items():
             table = made(desk, group, back=back)
             total = column(table, "Total")
