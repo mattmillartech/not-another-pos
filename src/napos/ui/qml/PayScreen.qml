@@ -52,8 +52,8 @@ Item {
             Label { y: 360; font.pixelSize: 36; text: p.received }
             Label { x: 240; y: 336; text: p.part ? "Part payment" : "Change" }
             Label { x: 240; y: 360; font.pixelSize: 36; font.bold: true; text: p.part ? p.received : p.change }
-            Btn { y: 440; width: 224; height: 72; size: 22; text: "Other methods"; onTapped: app.payMode("others") }
-            Btn { x: 240; y: 440; width: 328; height: 72; primary: true; size: 24; text: p.nothingDue ? "Finish: nothing to pay" : "Accept cash"; enabled: p.canAccept; onTapped: app.acceptCash() }
+            Btn { y: 440; width: 224; height: 72; size: 22; text: "Other methods"; enabled: !v.saving; onTapped: app.payMode("others") }
+            Btn { x: 240; y: 440; width: 328; height: 72; primary: true; size: 24; text: p.nothingDue ? "Finish: nothing to pay" : "Accept cash"; enabled: p.canAccept && !v.saving; onTapped: app.acceptCash() }
         }
 
         Item {
@@ -80,9 +80,9 @@ Item {
             Row {
                 y: 150
                 spacing: 8
-                Btn { width: 192; height: 88; size: 24; primary: true; text: "Approved"; onTapped: app.cardResult("approved") }
-                Btn { width: 192; height: 88; size: 24; text: "Not approved"; onTapped: app.cardResult("declined") }
-                Btn { width: 192; height: 88; size: 24; text: "Not sure"; onTapped: app.cardResult("unsure") }
+                Btn { width: 192; height: 88; size: 24; primary: true; text: "Approved"; enabled: !v.saving; onTapped: app.cardResult("approved") }
+                Btn { width: 192; height: 88; size: 24; text: "Not approved"; enabled: !v.saving; onTapped: app.cardResult("declined") }
+                Btn { width: 192; height: 88; size: 24; text: "Not sure"; enabled: !v.saving; onTapped: app.cardResult("unsure") }
             }
         }
 
@@ -105,8 +105,8 @@ Item {
                 Label { text: "Given up, no change: " + p.voucherUnused }
                 Label { font.bold: true; font.pixelSize: 32; text: p.voucherRemaining + " remaining" }
             }
-            Btn { y: 300; width: 200; height: 72; text: "Back"; onTapped: app.payMode("others") }
-            Btn { x: 208; y: 300; width: 280; height: 72; primary: true; size: 22; text: "Accept " + p.voucherApplied + " in vouchers"; enabled: p.canVoucher; onTapped: app.acceptVouchers() }
+            Btn { y: 300; width: 200; height: 72; text: "Back"; enabled: !v.saving; onTapped: app.payMode("others") }
+            Btn { x: 208; y: 300; width: 280; height: 72; primary: true; size: 22; text: "Accept " + p.voucherApplied + " in vouchers"; enabled: p.canVoucher && !v.saving; onTapped: app.acceptVouchers() }
         }
     }
 
@@ -118,6 +118,7 @@ Item {
         width: 600
         height: 88
         visible: p.unsaved
+        enabled: !v.saving
         primary: true
         size: 24
         text: "Paid but not saved. Give " + p.change + " change. Try saving again"

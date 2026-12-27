@@ -27,10 +27,10 @@ Rectangle {
     }
     Row {
         x: 16; y: 660; spacing: 12
-        Btn { width: 160; height: 80; text: "Cancel"; onTapped: app.nameCancel() }
+        Btn { width: 160; height: 80; enabled: !app.view.saving; text: "Cancel"; onTapped: app.nameCancel() }
         Btn { width: 160; height: 80; selected: !!screen.n.shift; text: "Shift"; onTapped: app.nameShift() }
         Btn { width: 300; height: 80; text: "Space"; onTapped: app.nameKey(" ") }
         Btn { width: 160; height: 80; size: 26; text: "\u232b"; onTapped: app.nameBack() }
-        Btn { width: 164; height: 80; primary: true; size: 24; text: "OK"; onTapped: app.nameOk() }
+        Btn { width: 164; height: 80; primary: true; size: 24; enabled: !app.view.saving; text: "OK"; onTapped: app.nameOk() }
     }
 }

@@ -2,22 +2,26 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from time import time
+from typing import Any
 from uuid import uuid4
 
-from PySide6.QtCore import Property, QCoreApplication, QObject, QTimer, Signal, Slot
+from PySide6.QtCore import Property, QCoreApplication, QObject, Qt, QThread, QTimer, Signal, Slot
 
 from .. import demo
-from ..domain.access import usable
+from ..domain.access import Person, usable
 from ..domain.discount import Discount
 from ..domain.money import ONE, line_total, money, parse_decimal, quantity_text
+from ..domain.refunds import Method
 from ..domain.sale import Product, Sale
 from ..domain.tax import NO_TAX, TaxRate, TaxSettings
 from ..services.access import check, hash_passcode
 from ..services.till import SaveFailed, Till, open_demo
 from .refunding import RefundDesk
+from .worker import TillSnapshot, TillWorker, WorkerTillProxy, snapshot_sale
 
 PAGE = 16  # product tiles on one page
 ROWS = 4  # cart rows on one page
@@ -69,14 +73,38 @@ def demo_till() -> Till:
 
 class Controller(QObject):
     changed = Signal()
+    _request_open = Signal()
+    _request_complete = Signal(str, str, object)
+    _request_put_product = Signal(object)
+    _request_receive = Signal(str, int)
+    _request_correct_stock = Signal(str, int)
+    _request_set_tax = Signal(object)
+    _request_put_code = Signal(str, object)
+    _request_keep = Signal(object)
+    _request_try_code = Signal(str, float)
+    _request_refund = Signal(str, int, str, str, object, object, int, bool)
+    _request_read = Signal(object, object, object)
+    _request_shutdown = Signal()
 
-    def __init__(self, till: Till | None = None) -> None:
+    def __init__(self, till: Till | Callable[[], Till] | None = None) -> None:
         super().__init__()
-        self.till = till or demo_till()
+        self._thread: QThread | None = None
+        self._worker: TillWorker | None = None
+        self._snapshot: TillSnapshot | None = None
+        self._proxy: WorkerTillProxy | None = None
+        self._saving = False
+        self._on_success: Callable[[TillSnapshot], None] | None = None
+        self._on_error: Callable[[str], None] | None = None
+        self._pending_change = 0
+        if callable(till):
+            self.till: Till | None = None
+            self._start_worker(till)
+        else:
+            self.till = till or demo_till()
         self.now: Callable[[], float] = time
         self._lock: Lock | None = None
         self._elevated = False  # the admin passcode has been given
-        self._demo_hint = not self.till.saves  # until the demo's admin passcode is changed
+        self._demo_hint = not self._saves  # until the demo's admin passcode is changed
         self._idle = QTimer(self)
         self._idle.setSingleShot(True)
         self._idle.setInterval(IDLE_SECONDS * 1000)
@@ -114,29 +142,175 @@ class Controller(QObject):
         self._count_at = 0
         self._undo: tuple | None = None  # the lines and discount before the last removal
 
+    def _start_worker(self, open_till: Callable[[], Till]) -> None:
+        thread = QThread()
+        worker = TillWorker(open_till)
+        worker.moveToThread(thread)
+        queued = Qt.ConnectionType.QueuedConnection
+        self._request_open.connect(worker.open, queued)
+        self._request_complete.connect(worker.complete, queued)
+        self._request_put_product.connect(worker.put_product, queued)
+        self._request_receive.connect(worker.receive, queued)
+        self._request_correct_stock.connect(worker.correct_stock, queued)
+        self._request_set_tax.connect(worker.set_tax, queued)
+        self._request_put_code.connect(worker.put_code, queued)
+        self._request_keep.connect(worker.keep, queued)
+        self._request_try_code.connect(worker.try_code, queued)
+        self._request_refund.connect(worker.refund, queued)
+        self._request_read.connect(worker.run_read, queued)
+        self._request_shutdown.connect(worker.shutdown, queued)
+        worker.saleSaved.connect(self._on_sale_saved, queued)
+        worker.writeSucceeded.connect(self._on_write_succeeded, queued)
+        worker.writeFailed.connect(self._on_write_failed, queued)
+        self._thread = thread
+        self._worker = worker
+        thread.start()
+        self._request_open.emit()
+        worker._opened.wait()
+        if worker._open_error is not None:
+            error = worker._open_error
+            self.close()
+            raise error
+        assert worker._open_snapshot is not None
+        self._snapshot = worker._open_snapshot
+        self._proxy = WorkerTillProxy(lambda: self.products, self._worker_read)
+
+    def _worker_read(self, call: Callable[[Till], Any]) -> Any:
+        assert self._worker is not None
+        box: list[Any] = []
+        done = threading.Event()
+        self._request_read.emit(call, box, done)
+        done.wait()
+        ok, value = box[0]
+        if not ok:
+            raise value
+        return value
+
+    @Slot()
+    def close(self) -> None:
+        """Finish any queued database writes and shut down the writer QThread cleanly."""
+        if self._thread is None:
+            return
+        thread = self._thread
+        self._thread = None
+        if thread.isRunning():
+            self._request_shutdown.emit()
+            thread.wait()
+        self._worker = None
+        self._proxy = None
+
     @property
     def products(self) -> dict[str, Product]:
+        if self._snapshot is not None:
+            return self._snapshot.products
+        assert self.till is not None
         return self.till.products
 
     @property
     def tax(self) -> TaxSettings:
+        if self._snapshot is not None:
+            return self._snapshot.tax
+        assert self.till is not None
         return self.till.tax
 
+    @property
+    def _saves(self) -> bool:
+        if self._snapshot is not None:
+            return self._snapshot.saves
+        assert self.till is not None
+        return self.till.saves
+
+    @property
+    def _people(self) -> dict[str, Person]:
+        if self._snapshot is not None:
+            return self._snapshot.people
+        assert self.till is not None
+        return self.till.people
+
+    @property
+    def _codes(self) -> dict[str, Discount]:
+        if self._snapshot is not None:
+            return self._snapshot.codes
+        assert self.till is not None
+        return self.till.codes
+
+    @property
+    def _methods(self) -> dict[str, Method]:
+        if self._snapshot is not None:
+            return self._snapshot.methods
+        assert self.till is not None
+        return self.till.methods
+
+    def _admins(self) -> list[Person]:
+        return [person for person in self._people.values() if person.admin]
+
+    def _clerks(self) -> list[str]:
+        return [person.name for person in self._people.values() if not person.admin]
+
     def _new_sale(self) -> Sale:
-        return Sale(cash_step=demo.CASH_STEP, tax=self.till.tax, methods=self.till.methods)
+        return Sale(cash_step=demo.CASH_STEP, tax=self.tax, methods=self._methods)
 
     def _new_desk(self) -> RefundDesk:
         names = {"Voucher": (demo.VOUCHER_NAME, demo.VOUCHER_VALUE)}
-        return RefundDesk(self.till, demo.CASH_STEP, names)
+        source: Any = self._proxy if self._proxy is not None else self.till
+        return RefundDesk(source, demo.CASH_STEP, names)
 
-    def _save(self, write: Callable[[], None]) -> bool:
-        """Write a change, telling the clerk if it could not be saved."""
-        try:
-            write()
-        except SaveFailed as error:
+    @Slot(int, object)
+    def _on_sale_saved(self, number: int, snapshot: TillSnapshot) -> None:
+        self._snapshot = snapshot
+        self._saving = False
+        self._on_success = None
+        self._on_error = None
+        self._unsaved = None
+        self._saved = {"receipt": str(number), "total": money(self.sale.total), "change": money(self._pending_change)}
+        self._screen = "saved"
+        self._emit()
+
+    @Slot(object)
+    def _on_write_succeeded(self, snapshot: TillSnapshot) -> None:
+        self._snapshot = snapshot
+        on_success = self._on_success
+        self._on_success = None
+        self._on_error = None
+        self._saving = False
+        if on_success is not None:
+            on_success(snapshot)
+
+    @Slot(str)
+    def _on_write_failed(self, error: str) -> None:
+        on_error = self._on_error
+        self._on_success = None
+        self._on_error = None
+        self._saving = False
+        if on_error is not None:
+            on_error(error)
+        else:
             self._emit(f"Not saved: {error}")
-            return False
-        return True
+
+    def _run_write(
+        self,
+        sync_call: Callable[[], Any],
+        async_emit: Callable[[], None],
+        on_success: Callable[[Any], None],
+        on_error: Callable[[str], None] | None = None,
+    ) -> None:
+        """Run a database write asynchronously on TillWorker when active, or inline in demo/sync mode."""
+        if self._worker is None:
+            try:
+                result = sync_call()
+            except SaveFailed as error:
+                if on_error is not None:
+                    on_error(str(error))
+                else:
+                    self._emit(f"Not saved: {error}")
+                return
+            on_success(result)
+            return
+        self._saving = True
+        self._on_success = lambda snapshot: on_success(snapshot.result)
+        self._on_error = on_error or (lambda error: self._emit(f"Not saved: {error}"))
+        self._emit()
+        async_emit()
 
     def _emit(self, message: str = "") -> None:
         self._message = message
@@ -178,7 +352,7 @@ class Controller(QObject):
 
     @Slot()
     def lockCancel(self) -> None:
-        if self._lock is None:
+        if self._saving or self._lock is None:
             return
         self._lock = None
         self._new_code = None
@@ -189,7 +363,7 @@ class Controller(QObject):
     @Slot()
     def lockOk(self) -> None:
         lock = self._lock
-        if lock is None or not lock.entry:
+        if self._saving or lock is None or not lock.entry:
             return
         code, lock.entry = lock.entry, ""
         if lock.kind == "set":
@@ -200,43 +374,60 @@ class Controller(QObject):
     def _set_passcode(self, lock: Lock, code: str) -> None:
         if not usable(code):
             lock.message = "Use 4 to 8 digits."
-        elif not lock.first:
+            self._emit()
+            return
+        if not lock.first:
             lock.first = code
-        elif code != lock.first:
+            self._emit()
+            return
+        if code != lock.first:
             lock.first, lock.message = "", "They did not match. Start again."
-        else:
-            person = replace(self.till.people[lock.name], passcode=hash_passcode(code), failures=0, locked_until=0.0)
-            if not self._save(lambda: self.till.keep([person])):
-                lock.first, lock.message = "", "Not saved. Try again."
-            else:
-                self._lock = None
-                if person.admin:
-                    self._demo_hint = False
-                self._open(lock.then)
-                return
-        self._emit()
+            self._emit()
+            return
+        person = replace(self._people[lock.name], passcode=hash_passcode(code), failures=0, locked_until=0.0)
+
+        def done(_: Any) -> None:
+            self._lock = None
+            if person.admin:
+                self._demo_hint = False
+            self._open(lock.then)
+
+        def failed(error: str) -> None:
+            lock.first, lock.message = "", "Not saved. Try again."
+            self._emit(f"Not saved: {error}")
+
+        self._run_write(
+            lambda: self.till.keep([person]),  # type: ignore[union-attr]
+            lambda: self._request_keep.emit([person]),
+            done,
+            failed,
+        )
 
     def _try_passcode(self, lock: Lock, code: str) -> None:
-        people = self.till.admins() if lock.kind == "admin" else [self.till.people[lock.name]]
+        people = [replace(p) for p in (self._admins() if lock.kind == "admin" else [self._people[lock.name]])]
         result = check(people, code, self.now())
+
+        def finish(unsaved: str) -> None:
+            if result.person:
+                self._lock = None
+                if lock.kind == "clerk":
+                    self._clerk = result.person.name
+                self._open(lock.then, unsaved)
+                return
+            if result.wait:
+                lock.message = f"Too many wrong tries. Wait {result.wait} seconds."
+            else:
+                lock.message = "Wrong passcode."
+            lock.message = f"{lock.message} {unsaved}".strip()
+            self._emit()
+
         # The count of wrong tries must survive a restart.
-        unsaved = ""
-        try:
-            self.till.keep(people)
-        except SaveFailed as error:
-            unsaved = f"Not saved: {error}"
-        if result.person:
-            self._lock = None
-            if lock.kind == "clerk":
-                self._clerk = result.person.name
-            self._open(lock.then, unsaved)
-            return
-        if result.wait:
-            lock.message = f"Too many wrong tries. Wait {result.wait} seconds."
-        else:
-            lock.message = "Wrong passcode."
-        lock.message = f"{lock.message} {unsaved}".strip()
-        self._emit()
+        self._run_write(
+            lambda: self.till.keep(people),  # type: ignore[union-attr]
+            lambda: self._request_keep.emit(people),
+            lambda _: finish(""),
+            lambda error: finish(f"Not saved: {error}"),
+        )
 
     def _open(self, screen: str, message: str = "") -> None:
         """Go where the passcode was asked for. An empty screen stays where it is."""
@@ -251,6 +442,8 @@ class Controller(QObject):
     @Slot()
     def idle(self) -> None:
         """Lock an admin screen or panel nobody has touched for a while."""
+        if self._saving:
+            return
         if self._discounting == "admin":
             self._discounting, self._entry = "", ""
             self._emit()
@@ -264,18 +457,23 @@ class Controller(QObject):
 
     @Slot(str)
     def choosePasscode(self, name: str) -> None:
-        if self._elevated and name in self.till.people:
+        if not self._saving and self._elevated and name in self._people:
             self._lock = Lock("set", name)
             self._emit()
 
     @Slot(str)
     def removePasscode(self, name: str) -> None:
-        person = self.till.people.get(name)
+        if self._saving:
+            return
+        person = self._people.get(name)
         if not self._elevated or person is None or person.admin:
             return  # the admin always has one
         cleared = replace(person, passcode="", failures=0, locked_until=0.0)
-        if self._save(lambda: self.till.keep([cleared])):
-            self._emit()
+        self._run_write(
+            lambda: self.till.keep([cleared]),  # type: ignore[union-attr]
+            lambda: self._request_keep.emit([cleared]),
+            lambda _: self._emit(),
+        )
 
     # ----- what the screens read -----
 
@@ -317,7 +515,7 @@ class Controller(QObject):
         view = {
             "mode": self._discounting,
             "current": self._discount_text(),
-            "hint": f"Demo code: {demo.DISCOUNT_CODE}" if not self.till.saves and self._discounting == "code" else "",
+            "hint": f"Demo code: {demo.DISCOUNT_CODE}" if not self._saves and self._discounting == "code" else "",
             "byAmount": self._by_amount,
             "preview": "",
         }
@@ -344,15 +542,16 @@ class Controller(QObject):
         first = max(end - ROWS, 0)
         return {
             "screen": self._screen,
+            "saving": self._saving,
             "shop": demo.SHOP,
-            "saves": self.till.saves,
-            "banner": "TRIAL: saved on this computer" if self.till.saves else "DEMO: nothing is saved",
+            "saves": self._saves,
+            "banner": "TRIAL: saved on this computer" if self._saves else "DEMO: nothing is saved",
             "clerk": self._clerk,
-            "clerks": self.till.clerks(),
+            "clerks": self._clerks(),
             "lock": self._lock_view(),
             "naming": self._naming_view(),
             "people": [
-                {"name": p.name, "set": bool(p.passcode), "admin": p.admin} for p in self.till.people.values()
+                {"name": p.name, "set": bool(p.passcode), "admin": p.admin} for p in self._people.values()
             ],
             "message": self._message,
             "categories": demo.CATEGORIES,
@@ -376,7 +575,7 @@ class Controller(QObject):
             "discountText": self._discount_text(),
             "codes": [
                 {"code": code, "off": money(d.amount) if d.amount else _percent(d.points)}
-                for code, d in self.till.codes.items()
+                for code, d in self._codes.items()
             ],
             "newCode": self._new_code_view(),
             "entry": self._entry,
@@ -573,7 +772,9 @@ class Controller(QObject):
 
     @Slot(str)
     def start(self, clerk: str) -> None:
-        person = self.till.people.get(clerk)
+        if self._saving:
+            return
+        person = self._people.get(clerk)
         if person is None or person.admin:
             return
         if person.passcode:
@@ -584,9 +785,11 @@ class Controller(QObject):
 
     @Slot(str)
     def go(self, screen: str) -> None:
+        if self._saving:
+            return
         if screen == "pay" and not self.sale.lines:
             return
-        if self.till.saves and screen == "close":
+        if self._saves and screen == "close":
             return  # this screen still shows made-up figures
         if self._unsaved is not None and screen != "pay":
             self._emit("Save this sale first.")
@@ -651,20 +854,29 @@ class Controller(QObject):
 
     @Slot()
     def applyCode(self) -> None:
-        if self._discounting != "code" or not self._can_edit() or not self._entry:
+        if self._saving or self._discounting != "code" or not self._can_edit() or not self._entry:
             return
         code, self._entry = self._entry, ""
-        discount, wait = self.till.try_code(code, self.now())
-        if wait:
-            self._emit(f"Too many wrong codes. Wait {wait} seconds.")
-            return
-        if discount is None:
-            self._emit("No discount has that code.")
-            return
-        self.sale.set_discount(discount)
-        self._undo = None  # an older basket would bring its older discount
-        self._discounting = ""
-        self._emit()
+        now = self.now()
+
+        def done(outcome: tuple[Discount | None, int]) -> None:
+            discount, wait = outcome
+            if wait:
+                self._emit(f"Too many wrong codes. Wait {wait} seconds.")
+                return
+            if discount is None:
+                self._emit("No discount has that code.")
+                return
+            self.sale.set_discount(discount)
+            self._undo = None  # an older basket would bring its older discount
+            self._discounting = ""
+            self._emit()
+
+        self._run_write(
+            lambda: self.till.try_code(code, now),  # type: ignore[union-attr]
+            lambda: self._request_try_code.emit(code, now),
+            done,
+        )
 
     @Slot(bool)
     def discountByAmount(self, by_amount: bool) -> None:
@@ -690,7 +902,7 @@ class Controller(QObject):
 
     def _ask_admin(self, then: str) -> None:
         """Ask for the admin passcode, or on first set-up have one chosen."""
-        admins = self.till.admins()
+        admins = self._admins()
         if any(person.passcode for person in admins):
             self._lock = Lock("admin", then=then)
         else:
@@ -859,6 +1071,8 @@ class Controller(QObject):
 
     @Slot(str)
     def payMode(self, mode: str) -> None:
+        if self._saving:
+            return
         if self.sale.pending:
             self._emit("Settle the card payment first.")
             return
@@ -874,13 +1088,15 @@ class Controller(QObject):
 
     @Slot(int)
     def quickCash(self, cents: int) -> None:
+        if self._saving:
+            return
         value = cents or self.sale.cash_due
         self._entry = f"{value // 100}.{value % 100:02d}"
         self._emit()
 
     @Slot()
     def acceptCash(self) -> None:
-        if not self._pay_view()["canAccept"]:
+        if self._saving or not self._pay_view()["canAccept"]:
             return
         if self.sale.total == 0:  # discounted to nothing: saved with no payment
             self._finish_or_stay(0)
@@ -892,7 +1108,7 @@ class Controller(QObject):
 
     @Slot(str)
     def cardResult(self, result: str) -> None:
-        if self.sale.pending is None:
+        if self._saving or self.sale.pending is None:
             return
         if result == "approved":
             self.sale.settle_card(True)
@@ -912,7 +1128,7 @@ class Controller(QObject):
 
     @Slot()
     def acceptVouchers(self) -> None:
-        if not self._pay_view()["canVoucher"]:
+        if self._saving or not self._pay_view()["canVoucher"]:
             return
         self.sale.pay_vouchers(self._vouchers * demo.VOUCHER_VALUE)
         self._pay, self._entry = "cash", ""
@@ -922,24 +1138,40 @@ class Controller(QObject):
         if not self.sale.complete:
             self._emit()
             return
-        try:
-            number = self.till.complete(self._checkout, self._clerk, self.sale)
-        except SaveFailed as error:  # the paid sale stays on screen
+        if self._worker is None:
+            assert self.till is not None
+            try:
+                number = self.till.complete(self._checkout, self._clerk, self.sale)
+            except SaveFailed as error:  # the paid sale stays on screen
+                self._unsaved = change
+                self._emit(f"Not saved: {error}")
+                return
+            self._unsaved = None
+            self._saved = {"receipt": str(number), "total": money(self.sale.total), "change": money(change)}
+            self._screen = "saved"
+            self._emit()
+            return
+        self._saving = True
+        self._pending_change = change
+
+        def failed(error: str) -> None:
             self._unsaved = change
             self._emit(f"Not saved: {error}")
-            return
-        self._unsaved = None
-        self._saved = {"receipt": str(number), "total": money(self.sale.total), "change": money(change)}
-        self._screen = "saved"
+
+        self._on_success = None
+        self._on_error = failed
         self._emit()
+        self._request_complete.emit(self._checkout, self._clerk, snapshot_sale(self.sale))
 
     @Slot()
     def saveAgain(self) -> None:
-        if self._unsaved is not None:
+        if not self._saving and self._unsaved is not None:
             self._finish_or_stay(self._unsaved)
 
     @Slot()
     def newSale(self) -> None:
+        if self._saving:
+            return
         self.sale = self._new_sale()
         self._checkout = uuid4().hex
         self._allowed, self._ask = set(), None
@@ -951,6 +1183,8 @@ class Controller(QObject):
 
     @Slot(str)
     def pick(self, key: str) -> None:
+        if self._saving:
+            return
         self._admin, self._pricing, self._entry = key, False, ""
         self._new_name, self._correcting = "", False
         self._emit()
@@ -963,48 +1197,60 @@ class Controller(QObject):
 
     @Slot()
     def editPrice(self) -> None:
+        if self._saving:
+            return
         self._pricing, self._entry, self._correcting = True, "", False
         self._emit()
 
     @Slot()
     def savePrice(self) -> None:
         typed = self._typed_cents()
-        if not self._elevated or not self._pricing or not typed:
+        if self._saving or not self._elevated or not self._pricing or not typed:
             return
         if self._new_name:
             category = self._category if self._category in demo.CATEGORIES[1:] else demo.CATEGORIES[1]
             changed = Product(uuid4().hex[:8], self._new_name, typed, category)
         else:
             changed = replace(self.products[self._admin], price=typed)
-        if self._save(lambda: self.till.put_product(changed)):
+
+        def done(_: Any) -> None:
             self._admin, self._new_name = changed.key, ""
             self._admin_page = list(self.products).index(changed.key) // ADMIN_ROWS
             self._pricing, self._entry = False, ""
             self._emit()
 
+        self._run_write(
+            lambda: self.till.put_product(changed),  # type: ignore[union-attr]
+            lambda: self._request_put_product.emit(changed),
+            done,
+        )
+
     @Slot()
     def cycleTax(self) -> None:
         """Default, then no tax, then each rate in turn."""
-        if not self._elevated:
+        if self._saving or not self._elevated:
             return
         p = self.products[self._admin]
         choices = ["", NO_TAX, *(r.key for r in self.tax.rates)]
         changed = replace(p, tax=choices[(choices.index(p.tax) + 1) % len(choices)])
-        if self._save(lambda: self.till.put_product(changed)):
-            self._emit()
+        self._run_write(
+            lambda: self.till.put_product(changed),  # type: ignore[union-attr]
+            lambda: self._request_put_product.emit(changed),
+            lambda _: self._emit(),
+        )
 
     # ----- product names and details -----
 
     @Slot()
     def newProduct(self) -> None:
-        if self._elevated and self._screen == "admin":
+        if not self._saving and self._elevated and self._screen == "admin":
             self._naming = Naming("new")
             self._pricing, self._correcting, self._entry, self._new_name = False, False, "", ""
             self._emit()
 
     @Slot()
     def renameProduct(self) -> None:
-        if self._elevated and self._screen == "admin":
+        if not self._saving and self._elevated and self._screen == "admin":
             self._naming = Naming("rename", self.products[self._admin].name)
             self._emit()
 
@@ -1030,39 +1276,62 @@ class Controller(QObject):
 
     @Slot()
     def nameCancel(self) -> None:
+        if self._saving:
+            return
         self._naming = None
         self._emit()
 
     @Slot()
     def nameOk(self) -> None:
         naming = self._naming
-        if naming is None or not self._elevated:
+        if self._saving or naming is None or not self._elevated:
             return
         name = " ".join(naming.text.split())
         if not name:
             naming.message = "Type a name."
-        elif any(p.name.casefold() == name.casefold() and (naming.purpose == "new" or p.key != self._admin)
-                 for p in self.products.values()):  # fmt: skip
+            self._emit()
+            return
+        if any(p.name.casefold() == name.casefold() and (naming.purpose == "new" or p.key != self._admin)
+               for p in self.products.values()):  # fmt: skip
             naming.message = f"There is already a product called {name}."
-        elif naming.purpose == "new":
+            self._emit()
+            return
+        if naming.purpose == "new":
             self._naming, self._new_name, self._pricing, self._entry = None, name, True, ""
-        else:
-            changed = replace(self.products[self._admin], name=name)
-            if self._save(lambda: self.till.put_product(changed)):
-                self._naming = None
-            else:
-                naming.message = self._message
-        self._emit()
+            self._emit()
+            return
+        changed = replace(self.products[self._admin], name=name)
+
+        def done(_: Any) -> None:
+            self._naming = None
+            self._emit()
+
+        def failed(error: str) -> None:
+            message = f"Not saved: {error}"
+            naming.message = message
+            self._emit(message)
+
+        self._run_write(
+            lambda: self.till.put_product(changed),  # type: ignore[union-attr]
+            lambda: self._request_put_product.emit(changed),
+            done,
+            failed,
+        )
 
     def _change_product(self, **changes: object) -> None:
-        if not self._elevated or self._screen != "admin":
+        if self._saving or not self._elevated or self._screen != "admin":
             return
         changed = replace(self.products[self._admin], **changes)  # type: ignore[arg-type]
-        if self._save(lambda: self.till.put_product(changed)):
-            self._emit()
+        self._run_write(
+            lambda: self.till.put_product(changed),  # type: ignore[union-attr]
+            lambda: self._request_put_product.emit(changed),
+            lambda _: self._emit(),
+        )
 
     @Slot()
     def cycleCategory(self) -> None:
+        if self._saving:
+            return
         choices = demo.CATEGORIES[1:]
         current = self.products[self._admin].category
         at = choices.index(current) + 1 if current in choices else 0
@@ -1070,6 +1339,8 @@ class Controller(QObject):
 
     @Slot()
     def toggleWeighed(self) -> None:
+        if self._saving:
+            return
         product = self.products[self._admin]
         if product.stock is not None:  # a count of pieces is not a count of kilograms
             self._emit("Turn Count stock off first, then count again in the new unit.")
@@ -1086,13 +1357,13 @@ class Controller(QObject):
 
     @Slot()
     def startCorrection(self) -> None:
-        if self._elevated and self.products[self._admin].stock is not None:
+        if not self._saving and self._elevated and self.products[self._admin].stock is not None:
             self._correcting, self._pricing, self._entry, self._new_name = True, False, "", ""
             self._emit()
 
     @Slot()
     def saveCorrection(self) -> None:
-        if not self._elevated or not self._correcting:
+        if self._saving or not self._elevated or not self._correcting:
             return
         try:
             counted = parse_decimal(self._entry, 3)
@@ -1103,26 +1374,36 @@ class Controller(QObject):
         if counted % ONE and not product.weighed and not (product.stock or 0) % ONE:
             self._emit("Count whole items.")
             return
-        if self._save(lambda: self.till.correct_stock(self._admin, counted)):
+        key = self._admin
+
+        def done(_: Any) -> None:
             self._correcting, self._entry = False, ""
             self._emit()
+
+        self._run_write(
+            lambda: self.till.correct_stock(key, counted),  # type: ignore[union-attr]
+            lambda: self._request_correct_stock.emit(key, counted),
+            done,
+        )
 
     # ----- discount codes -----
 
     @Slot()
     def startCode(self) -> None:
-        if self._elevated and len(self.till.codes) < 4:
+        if not self._saving and self._elevated and len(self._codes) < 4:
             self._new_code, self._by_amount, self._entry, self._rate = "", False, "", None
             self._emit()
 
     @Slot()
     def cancelCode(self) -> None:
+        if self._saving:
+            return
         self._new_code, self._entry = None, ""
         self._emit()
 
     @Slot()
     def saveCode(self) -> None:
-        if not self._elevated or self._new_code is None:
+        if self._saving or not self._elevated or self._new_code is None:
             return
         if not self._new_code:
             typed = self._entry
@@ -1138,24 +1419,43 @@ class Controller(QObject):
             return
         code = self._new_code
         saved = replace(discount, label=f"Code {code}")
-        if self._save(lambda: self.till.put_code(code, saved)):
+
+        def done(_: Any) -> None:
             self._new_code, self._entry = None, ""
             self._emit()
 
+        self._run_write(
+            lambda: self.till.put_code(code, saved),  # type: ignore[union-attr]
+            lambda: self._request_put_code.emit(code, saved),
+            done,
+        )
+
     @Slot(str)
     def removeCode(self, code: str) -> None:
-        if self._elevated and self._save(lambda: self.till.put_code(code, None)):
-            self._emit()
+        if self._saving or not self._elevated:
+            return
+        self._run_write(
+            lambda: self.till.put_code(code, None),  # type: ignore[union-attr]
+            lambda: self._request_put_code.emit(code, None),
+            lambda _: self._emit(),
+        )
 
     # ----- tax settings -----
 
     def _set_tax(self, **changes: object) -> None:
-        if not self._elevated:
+        if self._saving or not self._elevated:
             return
         settings = replace(self.tax, **changes)  # type: ignore[arg-type]
-        if self._save(lambda: self.till.set_tax(settings)):
+
+        def done(_: Any) -> None:
             self.sale.tax = self.tax  # lines already in the basket keep their rate
             self._emit()
+
+        self._run_write(
+            lambda: self.till.set_tax(settings),  # type: ignore[union-attr]
+            lambda: self._request_set_tax.emit(settings),
+            done,
+        )
 
     @Slot()
     def toggleTax(self) -> None:
@@ -1171,20 +1471,22 @@ class Controller(QObject):
 
     @Slot(str)
     def editRate(self, key: str) -> None:
+        if self._saving:
+            return
         self._rate, self._entry, self._new_code = key, "", None
         self._emit()
 
     @Slot()
     def saveRate(self) -> None:
         typed = self._typed_cents()  # two decimals of a percent are hundredths of it
-        if self._rate is None or typed is None or typed > 10000:
+        if self._saving or self._rate is None or typed is None or typed > 10000:
             return
         key, self._rate, self._entry = self._rate, None, ""
         self._set_tax(rates=tuple(replace(r, points=typed) if r.key == key else r for r in self.tax.rates))
 
     @Slot()
     def addRate(self) -> None:
-        if not self._elevated:
+        if self._saving or not self._elevated:
             return
         number = len(self.tax.rates) + 1
         if number > 5:
@@ -1195,23 +1497,32 @@ class Controller(QObject):
 
     @Slot()
     def toggleCounted(self) -> None:
-        if not self._elevated:
+        if self._saving or not self._elevated:
             return
         p = self.products[self._admin]
         changed = replace(p, stock=0 if p.stock is None else None)
-        if self._save(lambda: self.till.put_product(changed)):
-            self._emit()
+        self._run_write(
+            lambda: self.till.put_product(changed),  # type: ignore[union-attr]
+            lambda: self._request_put_product.emit(changed),
+            lambda _: self._emit(),
+        )
 
     @Slot(int)
     def receive(self, units: int) -> None:
-        if self._elevated and self._save(lambda: self.till.receive(self._admin, units)):
-            self._emit()
+        if self._saving or not self._elevated:
+            return
+        key = self._admin
+        self._run_write(
+            lambda: self.till.receive(key, units),  # type: ignore[union-attr]
+            lambda: self._request_receive.emit(key, units),
+            lambda _: self._emit(),
+        )
 
     # ----- past sales and refunds -----
 
     def _desk_does(self, act: Callable[[], str | None]) -> None:
         """Run one action on the Sales screen, which needs the admin passcode."""
-        if self._elevated and self._screen == "refund":
+        if not self._saving and self._elevated and self._screen == "refund":
             self._emit(act() or "")
 
     @Slot(int)
@@ -1292,14 +1603,44 @@ class Controller(QObject):
 
     @Slot()
     def refundConfirm(self) -> None:
-        def act() -> str:
-            saved = self._desk.done
-            problem = self._desk.confirm(self._clerk or demo.ADMIN)
-            if saved is None and self._desk.done is not None:
-                self._cash_moves -= self._desk.done.cash  # it left the drawer
-            return problem
+        if self._saving or not self._elevated or self._screen != "refund":
+            return
+        if self._worker is None:
+            def act() -> str:
+                saved = self._desk.done
+                problem = self._desk.confirm(self._clerk or demo.ADMIN)
+                if saved is None and self._desk.done is not None:
+                    self._cash_moves -= self._desk.done.cash  # it left the drawer
+                return problem
 
-        self._desk_does(act)
+            self._desk_does(act)
+            return
+        desk = self._desk
+        quote, problem = desk._quote()
+        if not desk.reviewing or quote is None or desk.number is None or desk.done is not None:
+            self._emit(problem)
+            return
+        clerk = self._clerk or demo.ADMIN
+        number = desk.number
+        request = desk.request
+        reason = desk.reason
+        restock = frozenset(desk.restock)
+        cash_step = desk.cash_step
+        cash_instead = desk.cash_instead
+
+        def done(handover: Any) -> None:
+            desk.done = handover
+            desk._made = quote
+            self._cash_moves -= handover.cash
+            self._emit()
+
+        self._run_write(
+            lambda: None,
+            lambda: self._request_refund.emit(
+                request, number, clerk, reason, quote, restock, cash_step, cash_instead
+            ),
+            done,
+        )
 
     @Slot()
     def saveCount(self) -> None:

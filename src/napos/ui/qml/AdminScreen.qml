@@ -4,7 +4,7 @@ Item {
     property var v: app.view
     property var a: v.admin
     Header { title: "ADMIN  \u00b7  Products"; admin: true }
-    Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: app.go("sell") }
+    Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; enabled: !v.saving; onTapped: app.go("sell") }
     Row {
         x: 8
         y: 64
@@ -15,7 +15,7 @@ Item {
                 width: 195
                 text: modelData === "Reports" ? "Close day" : modelData
                 selected: modelData === "Products"
-                enabled: modelData !== "Payouts" && !(v.saves && modelData === "Reports")
+                enabled: !v.saving && modelData !== "Payouts" && !(v.saves && modelData === "Reports")
                 onTapped: {
                     if (modelData === "Reports") app.go("close")
                     if (modelData === "Sales") app.go("refund")
@@ -56,7 +56,7 @@ Item {
         property bool busy: a.pricing || a.correcting
         id: detail
         Label { width: 344; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight; font.pixelSize: 26; font.bold: true; text: a.newName ? "New: " + a.newName : a.name }
-        Btn { x: 360; width: 120; height: 56; visible: !detail.busy; text: "Rename"; onTapped: app.renameProduct() }
+        Btn { x: 360; width: 120; height: 56; visible: !detail.busy; enabled: !v.saving; text: "Rename"; onTapped: app.renameProduct() }
 
         Column {
             y: 76
@@ -64,30 +64,30 @@ Item {
             visible: !detail.busy
             Row {
                 spacing: 8
-                Btn { width: 232; height: 64; size: 24; text: a.price; onTapped: app.editPrice() }
-                Btn { width: 240; height: 64; enabled: a.taxOn; text: a.taxOn ? a.taxChoice : "Tax is off"; onTapped: app.cycleTax() }
+                Btn { width: 232; height: 64; size: 24; enabled: !v.saving; text: a.price; onTapped: app.editPrice() }
+                Btn { width: 240; height: 64; enabled: a.taxOn && !v.saving; text: a.taxOn ? a.taxChoice : "Tax is off"; onTapped: app.cycleTax() }
             }
             Row {
                 spacing: 8
-                Btn { width: 232; height: 64; text: "Category: " + a.category; onTapped: app.cycleCategory() }
-                Btn { width: 240; height: 64; selected: a.weighed; text: a.weighed ? "Sold by weight: yes" : "Sold by weight: no"; onTapped: app.toggleWeighed() }
+                Btn { width: 232; height: 64; enabled: !v.saving; text: "Category: " + a.category; onTapped: app.cycleCategory() }
+                Btn { width: 240; height: 64; enabled: !v.saving; selected: a.weighed; text: a.weighed ? "Sold by weight: yes" : "Sold by weight: no"; onTapped: app.toggleWeighed() }
             }
             Row {
                 spacing: 8
-                Btn { width: 232; height: 64; selected: a.voucherOk; text: a.voucherName + (a.voucherOk ? ": yes" : ": no"); onTapped: app.toggleVoucherOk() }
-                Btn { width: 240; height: 64; selected: a.hidden; text: a.hidden ? "Hidden from sale screen" : "On the sale screen"; onTapped: app.toggleHidden() }
+                Btn { width: 232; height: 64; enabled: !v.saving; selected: a.voucherOk; text: a.voucherName + (a.voucherOk ? ": yes" : ": no"); onTapped: app.toggleVoucherOk() }
+                Btn { width: 240; height: 64; enabled: !v.saving; selected: a.hidden; text: a.hidden ? "Hidden from sale screen" : "On the sale screen"; onTapped: app.toggleHidden() }
             }
-            Btn { width: 232; height: 64; selected: a.counted; text: a.counted ? "Count stock: on" : "Count stock: off"; onTapped: app.toggleCounted() }
+            Btn { width: 232; height: 64; enabled: !v.saving; selected: a.counted; text: a.counted ? "Count stock: on" : "Count stock: off"; onTapped: app.toggleCounted() }
             Label { visible: a.counted; font.pixelSize: 26; text: "In stock: " + a.stock }
             Row {
                 spacing: 8
                 visible: a.counted
-                Btn { width: 152; height: 64; text: "Receive 1"; onTapped: app.receive(1) }
-                Btn { width: 152; height: 64; text: "Receive 12"; onTapped: app.receive(12) }
-                Btn { width: 152; height: 64; text: "Correct"; onTapped: app.startCorrection() }
+                Btn { width: 152; height: 64; enabled: !v.saving; text: "Receive 1"; onTapped: app.receive(1) }
+                Btn { width: 152; height: 64; enabled: !v.saving; text: "Receive 12"; onTapped: app.receive(12) }
+                Btn { width: 152; height: 64; enabled: !v.saving; text: "Correct"; onTapped: app.startCorrection() }
             }
         }
-        Btn { y: 560; width: 232; height: 64; primary: true; visible: !detail.busy; text: "New product"; onTapped: app.newProduct() }
+        Btn { y: 560; width: 232; height: 64; primary: true; visible: !detail.busy; enabled: !v.saving; text: "New product"; onTapped: app.newProduct() }
         Label { x: 244; y: 560; width: 236; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
 
         Item {
@@ -95,8 +95,8 @@ Item {
             visible: detail.busy
             Label { font.pixelSize: 36; text: a.correcting ? "Counted " + (v.entry || "0") : "Price $" + (v.entry || "0") }
             Keypad { y: 56; keyHeight: 64 }
-            Btn { y: 352; width: 328; height: 64; primary: true; text: a.correcting ? "Save count" : "Save price"; enabled: v.entry !== ""; onTapped: a.correcting ? app.saveCorrection() : app.savePrice() }
-            Btn { x: 336; y: 352; width: 128; height: 64; text: "Cancel"; onTapped: app.pick(a.key) }
+            Btn { y: 352; width: 328; height: 64; primary: true; text: a.correcting ? "Save count" : "Save price"; enabled: v.entry !== "" && !v.saving; onTapped: a.correcting ? app.saveCorrection() : app.savePrice() }
+            Btn { x: 336; y: 352; width: 128; height: 64; enabled: !v.saving; text: "Cancel"; onTapped: app.pick(a.key) }
         }
     }
 }

@@ -7,10 +7,11 @@ Item {
     property string mode: r.mode || ""
     property bool typing: !!(r.typing && r.typing.name)
     Header { title: screen.r.title || "Sales"; admin: true }
-    Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: app.go("sell") }
+    Btn { x: 848; y: 4; width: 168; height: 48; enabled: !screen.v.saving; text: "Back to sales"; onTapped: app.go("sell") }
     Btn {
         x: 696; y: 4; width: 144; height: 48
         visible: screen.mode !== "list"
+        enabled: !screen.v.saving
         text: screen.mode === "review" ? "Change" : "Sales list"
         onTapped: app.refundBack()
     }
@@ -113,7 +114,7 @@ Item {
         Label { x: 16; y: 592; width: 580; text: screen.mode === "review" ? "Reason: " + screen.r.reason : "" }
         Label { x: 16; y: 626; width: 580; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
         // Not where Review was, so a double tap cannot save a refund unread.
-        Btn { x: 8; y: 688; width: 600; height: 72; primary: true; size: 22; text: "Confirm refund"; onTapped: app.refundConfirm() }
+        Btn { x: 8; y: 688; width: 600; height: 72; primary: true; size: 22; enabled: !screen.v.saving; text: "Confirm refund"; onTapped: app.refundConfirm() }
     }
 
     // ----- what goes back to the customer -----

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import QUrl
@@ -21,7 +22,7 @@ from .ui.controller import Controller
 from .ui.window import make_view
 
 
-def till_for(arguments: list[str]) -> Till | None:
+def till_for(arguments: list[str]) -> Callable[[], Till] | None:
     parser = argparse.ArgumentParser(prog="napos", description="Not Another POS")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--demo", action="store_true", help="made-up products, nothing saved")
@@ -29,7 +30,8 @@ def till_for(arguments: list[str]) -> Till | None:
     chosen = parser.parse_args(arguments)
     if chosen.demo:
         return None
-    return open_trial(chosen.trial, demo.PRODUCTS, demo.TAX, demo.METHODS, show_recovery, demo.people())
+    folder = chosen.trial
+    return lambda: open_trial(folder, demo.PRODUCTS, demo.TAX, demo.METHODS, show_recovery, demo.people())
 
 
 def show_recovery(recovery: str) -> None:
@@ -38,13 +40,15 @@ def show_recovery(recovery: str) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    till = till_for(sys.argv[1:] if argv is None else argv)
+    open_till = till_for(sys.argv[1:] if argv is None else argv)
     app = QGuiApplication(sys.argv[:1])
-    controller = Controller(till)
+    controller = Controller(open_till)
+    app.aboutToQuit.connect(controller.close)
     view = make_view(controller)
     view.show()
     code = app.exec()
     view.setSource(QUrl())  # take the screens down while what they read still exists
+    controller.close()
     return code
 
 

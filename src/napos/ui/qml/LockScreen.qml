@@ -22,12 +22,13 @@ Rectangle {
                     height: 72
                     size: 26
                     primary: modelData === "OK"
+                    enabled: modelData !== "OK" || !app.view.saving
                     text: modelData === "back" ? "\u232b" : modelData
                     onTapped: modelData === "back" ? app.lockBack() : modelData === "OK" ? app.lockOk() : app.lockKey(modelData)
                 }
             }
         }
-        Btn { width: 328; height: 64; text: "Cancel"; onTapped: app.lockCancel() }
+        Btn { width: 328; height: 64; enabled: !app.view.saving; text: "Cancel"; onTapped: app.lockCancel() }
         Label { width: 328; horizontalAlignment: Text.AlignHCenter; color: "#a3261b"; font.bold: true; wrapMode: Text.WordWrap; text: l.message || app.view.message }
     }
 }

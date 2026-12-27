@@ -17,6 +17,6 @@ Rectangle {
     Label {
         anchors.centerIn: parent
         color: "#ffd76a"
-        text: app.view.banner
+        text: app.view.saving ? "Saving..." : app.view.banner
     }
 }
