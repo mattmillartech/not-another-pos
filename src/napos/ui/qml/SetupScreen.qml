@@ -72,22 +72,13 @@ Item {
             font.pixelSize: 32
             text: setup.s.dots || ""
         }
-        Grid {
+        Keypad {
             anchors.horizontalCenter: parent.horizontalCenter
-            columns: 3
-            spacing: 8
-            Repeater {
-                model: ["7", "8", "9", "4", "5", "6", "1", "2", "3", "back", "0", "OK"]
-                Btn {
-                    width: 104
-                    height: 72
-                    size: 26
-                    primary: modelData === "OK"
-                    enabled: modelData !== "OK" || !!setup.s.canSubmit
-                    text: modelData === "back" ? "\u232b" : modelData
-                    onTapped: modelData === "back" ? app.setupBack() : modelData === "OK" ? app.setupOk() : app.setupKey(modelData)
-                }
-            }
+            bottomLeftKey: "back"
+            bottomRightKey: "OK"
+            bottomRightPrimary: true
+            bottomRightEnabled: !!setup.s.canSubmit
+            keyHandler: function(k) { k === "back" ? app.setupBack() : k === "OK" ? app.setupOk() : app.setupKey(k) }
         }
         Label {
             width: 360
