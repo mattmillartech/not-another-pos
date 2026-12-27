@@ -335,6 +335,9 @@ def test_pictured_tile_keeps_long_price_and_stock_inside_it(shop: Shop, tmp_path
     )
     shop.app.till.put_product(product)
     shop.app.changed.emit()
+    for _ in range(shop.app.view["pages"] - 1):
+        shop.app.turnPage(1)  # the new product is last
+    QTest.qWait(30)
 
     name = shop.read(product.name)
     price = shop.read("$99.99 / kg")
@@ -343,7 +346,7 @@ def test_pictured_tile_keeps_long_price_and_stock_inside_it(shop: Shop, tmp_path
     for words in (price, stock):
         assert middle - 72 <= words.at.left() < words.at.right() <= middle + 72
         assert words.size >= 12
-    assert name.at.bottom() <= price.at.top() and price.at.bottom() <= stock.at.top()
+    assert stock.at.bottom() <= name.at.top() and name.at.bottom() <= price.at.top()  # stock is on the picture
 
 
 def test_one_name_for_the_other_payment_methods(shop: Shop) -> None:
