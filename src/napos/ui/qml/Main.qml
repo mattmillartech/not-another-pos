@@ -28,5 +28,9 @@ Rectangle {
                 }
             }
         }
+        Loader {
+            anchors.fill: parent
+            source: app.view.lock.title ? "LockScreen.qml" : ""
+        }
     }
 }

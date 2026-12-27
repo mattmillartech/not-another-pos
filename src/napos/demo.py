@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from .domain.access import Person
 from .domain.refunds import Method
 from .domain.sale import Product
 from .domain.tax import TaxRate, TaxSettings
 
 SHOP = "Demo Stall"
 CLERKS = ["Alex", "Sam", "Riley"]
+ADMIN = "Admin"
+ADMIN_PASSCODE = "1234"  # the demo only; a trial asks for its own
 CATEGORIES = ["Favourites", "Food", "Drinks", "By weight", "Gifts"]
 CASH_STEP = 5
 VOUCHER_NAME = "Town voucher"
@@ -34,3 +37,8 @@ PRODUCTS = [
     Product("jam", "Jam", 799, "Food", stock=17000, voucher_ok=True),
     Product("bag", "Cloth bag", 350, "Gifts"),
 ]
+
+
+def people() -> list[Person]:
+    """The made-up clerks and the admin, none with a passcode yet."""
+    return [*(Person(name) for name in CLERKS), Person(ADMIN, admin=True)]

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from sqlcipher3 import dbapi2 as sqlcipher
 
-from napos.data.database import WrongKey, backup, connect
+from napos.data.database import MIGRATIONS, WrongKey, backup, connect
 from napos.data.keys import create_key, key_from_recovery, read_key, recovery_text
 from napos.data.store import Back, Handover, Quote, RefundChanged, Store
 from napos.domain.refunds import Choice, Method
@@ -121,7 +121,7 @@ def test_backup_reads_back_with_its_schema_version(tmp_path: Path, store: Store,
     backup(store.db, tmp_path / "copy.db", key)
     copy = connect(tmp_path / "copy.db", key)
     assert copy.execute("SELECT count(*) FROM sale").fetchone()[0] == 1
-    assert copy.execute("PRAGMA user_version").fetchone()[0] == 1
+    assert copy.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS)
     with pytest.raises(FileExistsError):
         backup(store.db, tmp_path / "copy.db", key)
 

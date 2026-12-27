@@ -17,6 +17,7 @@ from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 from ..data.database import connect
 from ..data.keys import create_key, read_key, recovery_text
 from ..data.store import Store
+from ..domain.access import Person
 from ..domain.money import ONE
 from ..domain.refunds import Method
 from ..domain.sale import Product, Sale
@@ -41,7 +42,14 @@ def _writing() -> Iterator[None]:
 class Till:
     saves = False
 
-    def __init__(self, products: Iterable[Product], tax: TaxSettings, methods: dict[str, Method]) -> None:
+    def __init__(
+        self,
+        products: Iterable[Product],
+        tax: TaxSettings,
+        methods: dict[str, Method],
+        people: Iterable[Person] = (),
+    ) -> None:
+        self.people = {person.name: person for person in people}
         self.products = {product.key: product for product in products}
         self.tax = tax
         self.methods = methods
@@ -67,12 +75,23 @@ class Till:
     def set_tax(self, settings: TaxSettings) -> None:
         self.tax = settings
 
+    def admins(self) -> list[Person]:
+        return [person for person in self.people.values() if person.admin]
+
+    def clerks(self) -> list[str]:
+        return [person.name for person in self.people.values() if not person.admin]
+
+    def keep(self, people: Iterable[Person]) -> None:
+        """Save changes to these people."""
+        for person in people:
+            self.people[person.name] = person
+
 
 class SavedTill(Till):
     saves = True
 
     def __init__(self, store: Store, methods: dict[str, Method]) -> None:
-        super().__init__(store.products(), store.tax_settings(), methods)
+        super().__init__(store.products(), store.tax_settings(), methods, store.people())
         self.store = store
 
     def _reload(self) -> None:
@@ -108,6 +127,12 @@ class SavedTill(Till):
             self.store.put_tax_settings(settings)
         self.tax = settings
 
+    def keep(self, people: Iterable[Person]) -> None:
+        changed = list(people)
+        with _writing():
+            self.store.put_people(changed)
+        super().keep(changed)
+
 
 def open_trial(
     folder: Path,
@@ -115,6 +140,7 @@ def open_trial(
     tax: TaxSettings,
     methods: dict[str, Method],
     show_recovery: Callable[[str], None],
+    people: Iterable[Person] = (),
 ) -> SavedTill:
     """Open the trial database in `folder`, filling a new one with sample products.
 
@@ -137,4 +163,6 @@ def open_trial(
     if not store.initialised():
         show_recovery(recovery_text(key))
         store.initialise(products, tax)
+    if not store.people():  # also a database from before there were passcodes
+        store.put_people(people)
     return SavedTill(store, methods)

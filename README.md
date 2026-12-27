@@ -10,7 +10,7 @@ A free and open-source point of sale for small shops and market stalls.
 
 ## Status
 
-Early, and not ready for real selling. The screens can be tried with made-up products, and a trial mode saves sales in an encrypted database. See [the design](docs/design.md), [the screens](docs/UI.md) and [the runbook](docs/RUNBOOK.md).
+Early, and not ready for real selling yet. The screens can be tried with made-up products, and a trial mode saves sales in an encrypted database. See [the design](docs/design.md), [the screens](docs/UI.md) and [the runbook](docs/RUNBOOK.md).
 
 ## Try the screens
 
@@ -19,7 +19,7 @@ With [uv](https://docs.astral.sh/uv/) installed:
     uv run napos --demo          # nothing is saved
     uv run napos --trial DIR     # sales are saved, encrypted, in DIR
 
-Both use made-up products. There are no passcodes yet, and in a trial the refund and day-close screens are off. The pictures in [docs/screens](docs/screens) are of it.
+Both use made-up products. The demo's admin passcode is 1234; a new trial asks you to choose one. In a trial the refund and day-close screens are off. The pictures in [docs/screens](docs/screens) are of it.
 
 ## Licence
 

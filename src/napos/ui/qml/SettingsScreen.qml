@@ -3,7 +3,7 @@ import QtQuick
 Item {
     property var v: app.view
     property var t: v.taxSettings
-    Header { title: "ADMIN  \u00b7  Sales tax"; admin: true }
+    Header { title: "ADMIN  \u00b7  Settings"; admin: true }
     Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: app.go("sell") }
     Column {
         x: 16
@@ -26,6 +26,22 @@ Item {
             visible: t.enabled
             Btn { width: 276; height: 64; text: "Add a rate"; enabled: t.rates.length < 5; onTapped: app.addRate() }
             Btn { width: 276; height: 64; selected: t.noDefault; text: "No default rate"; onTapped: app.defaultRate("") }
+        }
+    }
+    Column {
+        x: 600
+        y: 80
+        spacing: 8
+        visible: !(t.enabled && t.editing !== "")
+        Label { text: "Passcodes" }
+        Repeater {
+            model: v.people
+            Row {
+                spacing: 8
+                Label { width: 100; height: 56; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; text: modelData.name }
+                Btn { width: 140; text: modelData.set ? "Change" : "Set"; onTapped: app.choosePasscode(modelData.name) }
+                Btn { width: 140; text: "Remove"; visible: !modelData.admin; enabled: modelData.set; onTapped: app.removePasscode(modelData.name) }
+            }
         }
     }
     Item {

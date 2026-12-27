@@ -3,20 +3,25 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from time import time
 from uuid import uuid4
 
-from PySide6.QtCore import Property, QObject, Signal, Slot
+from PySide6.QtCore import Property, QCoreApplication, QObject, QTimer, Signal, Slot
 
 from .. import demo
+from ..domain.access import Person, usable
 from ..domain.money import ONE, line_total, money, parse_decimal, quantity_text, round_cash
 from ..domain.sale import Product, Sale
 from ..domain.tax import NO_TAX, TaxRate, TaxSettings
+from ..services.access import check, hash_passcode
 from ..services.till import SaveFailed, Till
 
 PAGE = 16  # product tiles on one page
 ROWS = 4  # cart rows on one page
 ADMIN_ROWS = 8  # products on one page of the admin list
+ADMIN_SCREENS = ("admin", "settings", "refund", "close")  # need the admin passcode
+IDLE_SECONDS = 120  # an unattended admin screen locks after this
 
 
 def _percent(points: int) -> str:
@@ -24,12 +29,39 @@ def _percent(points: int) -> str:
     return f"{whole}.{part:02d}".rstrip("0").rstrip(".") + "%"
 
 
+@dataclass
+class Lock:
+    """A passcode being asked for or set."""
+
+    kind: str  # "clerk", "admin" or "set"
+    name: str = ""
+    then: str = ""  # the screen to open once it is right
+    entry: str = ""
+    first: str = ""  # when setting: the first typing, to compare the second with
+    message: str = ""
+
+
+def demo_till() -> Till:
+    people = demo.people()
+    for person in people:
+        if person.admin:
+            person.passcode = hash_passcode(demo.ADMIN_PASSCODE)
+    return Till(demo.PRODUCTS, demo.TAX, demo.METHODS, people)
+
+
 class Controller(QObject):
     changed = Signal()
 
     def __init__(self, till: Till | None = None) -> None:
         super().__init__()
-        self.till = till or Till(demo.PRODUCTS, demo.TAX, demo.METHODS)
+        self.till = till or demo_till()
+        self.now: Callable[[], float] = time
+        self._lock: Lock | None = None
+        self._elevated = False  # the admin passcode has been given
+        self._idle = QTimer(self)
+        self._idle.setSingleShot(True)
+        self._idle.setInterval(IDLE_SECONDS * 1000)
+        self._idle.timeout.connect(self.idle)
         self.sale = self._new_sale()
         self._checkout = uuid4().hex
         self._unsaved: int | None = None  # change owed on a paid sale that did not save
@@ -79,7 +111,131 @@ class Controller(QObject):
 
     def _emit(self, message: str = "") -> None:
         self._message = message
+        if QCoreApplication.instance() is not None:
+            if self._elevated:
+                self._idle.start()  # every action puts the lock off again
+            else:
+                self._idle.stop()
         self.changed.emit()
+
+    # ----- passcodes -----
+
+    def _lock_view(self) -> dict:
+        lock = self._lock
+        if lock is None:
+            return {}
+        if lock.kind == "set":
+            title = f"Choose a passcode for {lock.name}" if not lock.first else "Type it again"
+            hint = "4 to 8 digits."
+        else:
+            title = f"{lock.name}'s passcode" if lock.kind == "clerk" else "Admin passcode"
+            demo_hint = lock.kind == "admin" and not self.till.saves
+            hint = f"Demo passcode: {demo.ADMIN_PASSCODE}" if demo_hint else ""
+        # Only the number of digits typed ever reaches the screen.
+        return {"title": title, "hint": hint, "dots": "\u25cf " * len(lock.entry), "message": lock.message}
+
+    @Slot(str)
+    def lockKey(self, digit: str) -> None:
+        if self._lock and digit in "0123456789" and len(digit) == 1 and len(self._lock.entry) < 8:
+            self._lock.entry += digit
+            self._lock.message = ""
+            self._emit()
+
+    @Slot()
+    def lockBack(self) -> None:
+        if self._lock:
+            self._lock.entry = self._lock.entry[:-1]
+            self._emit()
+
+    @Slot()
+    def lockCancel(self) -> None:
+        if self._lock is None:
+            return
+        self._lock = None
+        if self._screen in ADMIN_SCREENS and not self._elevated:
+            self._screen = "sell"  # the screen had locked itself
+        self._emit()
+
+    @Slot()
+    def lockOk(self) -> None:
+        lock = self._lock
+        if lock is None or not lock.entry:
+            return
+        code, lock.entry = lock.entry, ""
+        if lock.kind == "set":
+            self._set_passcode(lock, code)
+        else:
+            self._try_passcode(lock, code)
+
+    def _set_passcode(self, lock: Lock, code: str) -> None:
+        if not usable(code):
+            lock.message = "Use 4 to 8 digits."
+        elif not lock.first:
+            lock.first = code
+        elif code != lock.first:
+            lock.first, lock.message = "", "They did not match. Start again."
+        else:
+            person = replace(self.till.people[lock.name], passcode=hash_passcode(code), failures=0, locked_until=0.0)
+            if not self._save(lambda: self.till.keep([person])):
+                lock.first, lock.message = "", "Not saved. Try again."
+            else:
+                self._lock = None
+                self._open(lock.then, person)
+                return
+        self._emit()
+
+    def _try_passcode(self, lock: Lock, code: str) -> None:
+        people = self.till.admins() if lock.kind == "admin" else [self.till.people[lock.name]]
+        result = check(people, code, self.now())
+        # The count of wrong tries must survive a restart.
+        try:
+            self.till.keep(people)
+        except SaveFailed as error:
+            self._message = f"Not saved: {error}"
+        if result.person:
+            self._lock = None
+            self._open(lock.then, result.person)
+            return
+        if result.wait:
+            lock.message = f"Too many wrong tries. Wait {result.wait} seconds."
+        else:
+            lock.message = "Wrong passcode."
+        self._emit(self._message)
+
+    def _open(self, screen: str, person: Person) -> None:
+        """Go where the passcode was asked for."""
+        if screen in ADMIN_SCREENS:
+            self._elevated = True
+        elif not person.admin:
+            self._clerk = person.name
+        if screen:
+            self._screen = screen
+        self._emit()
+
+    @Slot()
+    def idle(self) -> None:
+        """Lock an admin screen nobody has touched for a while."""
+        if not self._elevated:
+            return
+        self._elevated = False
+        self._pricing, self._entry, self._rate = False, "", None
+        self._lock = Lock("admin", then=self._screen)
+        self._emit()
+
+    @Slot(str)
+    def choosePasscode(self, name: str) -> None:
+        if self._elevated and name in self.till.people:
+            self._lock = Lock("set", name)
+            self._emit()
+
+    @Slot(str)
+    def removePasscode(self, name: str) -> None:
+        person = self.till.people.get(name)
+        if not self._elevated or person is None or person.admin:
+            return  # the admin always has one
+        cleared = replace(person, passcode="", failures=0, locked_until=0.0)
+        if self._save(lambda: self.till.keep([cleared])):
+            self._emit()
 
     # ----- what the screens read -----
 
@@ -101,7 +257,11 @@ class Controller(QObject):
             "saves": self.till.saves,
             "banner": "TRIAL: saved on this computer" if self.till.saves else "DEMO: nothing is saved",
             "clerk": self._clerk,
-            "clerks": demo.CLERKS,
+            "clerks": self.till.clerks(),
+            "lock": self._lock_view(),
+            "people": [
+                {"name": p.name, "set": bool(p.passcode), "admin": p.admin} for p in self.till.people.values()
+            ],
             "message": self._message,
             "categories": demo.CATEGORIES,
             "category": self._category,
@@ -300,7 +460,13 @@ class Controller(QObject):
 
     @Slot(str)
     def start(self, clerk: str) -> None:
-        self._clerk, self._screen = clerk, "sell"
+        person = self.till.people.get(clerk)
+        if person is None or person.admin:
+            return
+        if person.passcode:
+            self._lock = Lock("clerk", clerk, then="sell")
+        else:
+            self._clerk, self._screen = clerk, "sell"
         self._emit()
 
     @Slot(str)
@@ -315,9 +481,20 @@ class Controller(QObject):
         if self.sale.pending and screen != "pay":
             self._emit("Settle the card payment first.")
             return
-        self._screen, self._entry, self._weigh, self._line = screen, "", None, None
+        self._entry, self._weigh, self._line = "", None, None
         self._ask, self._rate = None, None
         self._pay, self._pricing = "card" if self.sale.pending else "cash", False
+        if screen not in ADMIN_SCREENS:
+            self._elevated = False  # leaving the admin screens locks them
+        elif not self._elevated:
+            admins = self.till.admins()
+            if any(person.passcode for person in admins):
+                self._lock = Lock("admin", then=screen)
+            else:  # first set-up: choose the admin passcode
+                self._lock = Lock("set", admins[0].name, then=screen)
+            self._emit()
+            return
+        self._screen = screen
         self._emit()
 
     @Slot(str)
@@ -590,7 +767,7 @@ class Controller(QObject):
     @Slot()
     def savePrice(self) -> None:
         typed = self._typed_cents()
-        if not self._pricing or not typed:
+        if not self._elevated or not self._pricing or not typed:
             return
         changed = replace(self.products[self._admin], price=typed)
         if self._save(lambda: self.till.put_product(changed)):
@@ -600,6 +777,8 @@ class Controller(QObject):
     @Slot()
     def cycleTax(self) -> None:
         """Default, then no tax, then each rate in turn."""
+        if not self._elevated:
+            return
         p = self.products[self._admin]
         choices = ["", NO_TAX, *(r.key for r in self.tax.rates)]
         changed = replace(p, tax=choices[(choices.index(p.tax) + 1) % len(choices)])
@@ -609,6 +788,8 @@ class Controller(QObject):
     # ----- tax settings -----
 
     def _set_tax(self, **changes: object) -> None:
+        if not self._elevated:
+            return
         settings = replace(self.tax, **changes)  # type: ignore[arg-type]
         if self._save(lambda: self.till.set_tax(settings)):
             self.sale.tax = self.tax  # lines already in the basket keep their rate
@@ -641,6 +822,8 @@ class Controller(QObject):
 
     @Slot()
     def addRate(self) -> None:
+        if not self._elevated:
+            return
         number = len(self.tax.rates) + 1
         if number > 5:
             return
@@ -650,6 +833,8 @@ class Controller(QObject):
 
     @Slot()
     def toggleCounted(self) -> None:
+        if not self._elevated:
+            return
         p = self.products[self._admin]
         changed = replace(p, stock=0 if p.stock is None else None)
         if self._save(lambda: self.till.put_product(changed)):
@@ -657,7 +842,7 @@ class Controller(QObject):
 
     @Slot(int)
     def receive(self, units: int) -> None:
-        if self._save(lambda: self.till.receive(self._admin, units)):
+        if self._elevated and self._save(lambda: self.till.receive(self._admin, units)):
             self._emit()
 
     @Slot(int, int)

@@ -7,14 +7,30 @@ import pytest
 from sqlcipher3 import dbapi2 as sqlcipher
 
 from napos import demo
+from napos.data import database
+from napos.data.keys import create_key
+from napos.data.store import Store
 from napos.services.till import SavedTill, open_trial
 from napos.ui.controller import Controller
 
 
 def open_in(folder: Path) -> tuple[SavedTill, list[str]]:
     shown: list[str] = []
-    till = open_trial(folder, demo.PRODUCTS, demo.TAX, demo.METHODS, shown.append)
+    till = open_trial(folder, demo.PRODUCTS, demo.TAX, demo.METHODS, shown.append, demo.people())
     return till, shown
+
+
+def enter(controller: Controller, code: str = "1234") -> None:
+    for digit in code:
+        controller.lockKey(digit)
+    controller.lockOk()
+
+
+def admin(controller: Controller, screen: str = "admin") -> None:
+    """Open an admin screen, giving the passcode (or choosing it) when asked."""
+    controller.go(screen)
+    while controller.view["lock"]:
+        enter(controller)
 
 
 def sell(controller: Controller, *keys: str) -> None:
@@ -33,13 +49,13 @@ def test_sales_stock_prices_and_tax_survive_a_restart(tmp_path: Path) -> None:
     sell(controller, "bread", "coffee")
     assert controller.view["screen"] == "saved" and controller.view["saved"]["receipt"] == "1"
     controller.newSale()
-    controller.go("admin")
+    admin(controller)
     controller.pick("coffee")
     controller.editPrice()
     for pressed in "3.10":
         controller.key(pressed)
     controller.savePrice()
-    controller.go("settings")
+    admin(controller, "settings")
     controller.toggleTax()
     till.store.db.close()
 
@@ -90,7 +106,7 @@ def test_an_admin_change_that_cannot_be_saved_says_so(tmp_path: Path) -> None:
     till.store.db.execute("CREATE TRIGGER fail BEFORE UPDATE ON product BEGIN SELECT RAISE(ABORT, 'disk full'); END")
     controller = Controller(till)
     controller.start("Alex")
-    controller.go("admin")
+    admin(controller)
     controller.pick("coffee")
     controller.toggleCounted()
     assert "disk full" in controller.view["message"] and not controller.view["admin"]["counted"]
@@ -112,7 +128,7 @@ def test_an_interrupted_first_start_is_finished_on_the_next(tmp_path: Path) -> N
     broken = [*demo.PRODUCTS, replace(demo.PRODUCTS[0], key="bad", tax="no-such-rate")]
     shown: list[str] = []
     with pytest.raises(ValueError):
-        open_trial(tmp_path, broken, demo.TAX, demo.METHODS, shown.append)
+        open_trial(tmp_path, broken, demo.TAX, demo.METHODS, shown.append, demo.people())
     till, again = open_in(tmp_path)
     assert shown == again and len(again) == 1
     assert len(till.products) == len(demo.PRODUCTS) and till.products["bread"].stock == 8000
@@ -122,7 +138,7 @@ def test_counting_switched_on_again_starts_from_nothing(tmp_path: Path) -> None:
     till, _ = open_in(tmp_path)
     controller = Controller(till)
     controller.start("Alex")
-    controller.go("admin")
+    admin(controller)
     controller.pick("bread")
     controller.toggleCounted()
     controller.toggleCounted()
@@ -149,3 +165,57 @@ def test_stock_received_is_not_reported_unsaved_when_only_the_reread_fails(tmp_p
     till.receive("bread", 12)  # no SaveFailed: it was written
     till.store.products = real  # type: ignore[method-assign]
     assert till.store.stock("bread") == 20000
+
+
+def test_a_new_trial_asks_for_an_admin_passcode_and_keeps_it(tmp_path: Path) -> None:
+    till, _ = open_in(tmp_path)
+    controller = Controller(till)
+    controller.start("Alex")
+    controller.go("admin")
+    assert controller.view["lock"]["title"] == "Choose a passcode for Admin"
+    enter(controller, "12")
+    assert controller.view["lock"]["message"] == "Use 4 to 8 digits."
+    enter(controller, "4821")
+    enter(controller, "4822")
+    assert "did not match" in controller.view["lock"]["message"]
+    enter(controller, "4821")
+    enter(controller, "4821")
+    assert controller.view["screen"] == "admin"
+    till.store.db.close()
+
+    again, _ = open_in(tmp_path)
+    assert b"4821" not in again.people["Admin"].passcode.encode()
+    assert again.people["Admin"].passcode.startswith("$argon2id$")
+    controller = Controller(again)
+    controller.start("Alex")
+    controller.go("admin")
+    enter(controller, "4821")
+    assert controller.view["screen"] == "admin"
+
+
+def test_the_count_of_wrong_tries_survives_a_restart(tmp_path: Path) -> None:
+    till, _ = open_in(tmp_path)
+    controller = Controller(till)
+    controller.now = lambda: 1000.0
+    controller.start("Alex")
+    admin(controller)
+    controller.go("sell")
+    controller.go("admin")
+    for _attempt in range(5):
+        enter(controller, "0000")
+    till.store.db.close()
+    again, _ = open_in(tmp_path)
+    assert (again.people["Admin"].failures, again.people["Admin"].locked_until) == (5, 1030.0)
+
+
+def test_a_database_from_before_passcodes_is_upgraded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with monkeypatch.context() as old:
+        old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:1])
+        key = create_key(tmp_path / "till.key")
+        store = Store(database.connect(tmp_path / "till.db", key))
+        store.initialise(demo.PRODUCTS, demo.TAX)
+        store.db.close()
+    till, _ = open_in(tmp_path)
+    assert till.clerks() == demo.CLERKS and till.admins()[0].passcode == ""
+    assert len(till.products) == len(demo.PRODUCTS)
+    assert list(tmp_path.glob("till.db.before-2-from-1*"))

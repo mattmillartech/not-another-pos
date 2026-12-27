@@ -17,6 +17,19 @@ from napos.ui.window import make_view
 MESSAGES: list[str] = []
 
 
+def enter(controller: Controller, code: str = "1234") -> None:
+    for digit in code:
+        controller.lockKey(digit)
+    controller.lockOk()
+
+
+def admin(controller: Controller, screen: str = "admin") -> None:
+    """Open an admin screen, giving the passcode (or choosing it) when asked."""
+    controller.go(screen)
+    while controller.view["lock"]:
+        enter(controller)
+
+
 @pytest.fixture(scope="module")
 def app() -> QGuiApplication:
     qInstallMessageHandler(lambda kind, context, text: MESSAGES.append(text))
@@ -61,8 +74,8 @@ def test_a_cash_sale_by_touch(screen) -> None:
 def test_every_screen_loads(screen) -> None:
     controller, _, _ = screen
     controller.start("Alex")
-    for name in ("sell", "admin", "refund", "close", "sell"):
-        controller.go(name)
+    for name in ("start", "sell", "admin", "refund", "close", "sell"):
+        admin(controller, name)
         QTest.qWait(30)
     controller.tap("cheese")
     for pressed in "0.35":
@@ -101,7 +114,7 @@ def test_new_price_leaves_the_basket_line_alone(screen) -> None:
     controller, _, _ = screen
     controller.start("Alex")
     controller.tap("coffee")
-    controller.go("admin")
+    admin(controller)
     controller.pick("coffee")
     controller.editPrice()
     for pressed in "3.00":
@@ -181,7 +194,7 @@ def test_undo_never_reverts_a_later_change(screen) -> None:
 def test_refunding_everything_leaves_nothing_kept(screen) -> None:
     controller, _, _ = screen
     controller.start("Alex")
-    controller.go("refund")
+    admin(controller, "refund")
     controller.refundAll(True)
     assert controller.view["refund"]["keep"] == "$0.00"
 
@@ -189,7 +202,7 @@ def test_refunding_everything_leaves_nothing_kept(screen) -> None:
 def test_every_product_can_be_reached_in_admin(screen) -> None:
     controller, _, _ = screen
     controller.start("Alex")
-    controller.go("admin")
+    admin(controller)
     names = [row["name"] for row in controller.view["admin"]["list"]]
     controller.turnAdmin(1)
     names += [row["name"] for row in controller.view["admin"]["list"]]
@@ -256,13 +269,13 @@ def test_tax_is_switched_on_for_the_till_and_set_per_item(screen) -> None:
     controller.tap("coffee")
     assert controller.view["total"] == "$2.75"
     controller.clear()
-    controller.go("settings")
+    admin(controller, "settings")
     controller.toggleTax()
     controller.go("sell")
     controller.tap("coffee")
     assert controller.view["total"] == "$3.03" and controller.view["taxText"] == "$0.28 tax in total"
     controller.clear()
-    controller.go("admin")
+    admin(controller)
     controller.pick("coffee")
     controller.cycleTax()
     controller.go("sell")
@@ -273,10 +286,119 @@ def test_tax_is_switched_on_for_the_till_and_set_per_item(screen) -> None:
 def test_a_rate_can_be_typed(screen) -> None:
     controller, _, _ = screen
     controller.start("Alex")
-    controller.go("settings")
+    admin(controller, "settings")
     controller.toggleTax()
     controller.editRate("standard")
     for pressed in "7.25":
         controller.key(pressed)
     controller.saveRate()
     assert controller.view["taxSettings"]["rates"][0]["percent"] == "7.25%"
+
+
+def test_admin_opens_only_with_the_passcode_and_locks_on_the_way_out(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("coffee")
+    controller.go("admin")
+    assert controller.view["screen"] == "sell" and controller.view["lock"]["title"] == "Admin passcode"
+    enter(controller, "0000")
+    assert controller.view["lock"]["message"] == "Wrong passcode." and controller.view["screen"] == "sell"
+    enter(controller)
+    assert controller.view["screen"] == "admin" and controller.view["clerk"] == "Alex"
+    controller.go("settings")
+    assert controller.view["screen"] == "settings"  # no second passcode inside admin
+    controller.go("sell")
+    assert controller.view["total"] == "$2.75"
+    controller.go("admin")
+    assert controller.view["lock"]
+
+
+def test_the_lock_screen_is_worked_by_touch(screen) -> None:
+    controller, _, tap = screen
+    controller.start("Alex")
+    controller.go("admin")
+    QTest.qWait(50)
+    tap(956, 28)  # where Admin or Back would be: covered by the lock screen
+    assert controller.view["lock"] and controller.view["screen"] == "sell"
+
+
+def test_the_passcode_is_never_shown(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.go("admin")
+    controller.lockKey("5")
+    controller.lockKey("6")
+    assert controller.view["lock"]["dots"].split() == ["\u25cf", "\u25cf"]
+    assert controller.view["entry"] == "" and "56" not in str(controller.view["lock"])
+
+
+def test_nothing_is_changed_without_the_passcode(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.pick("coffee")
+    controller.editPrice()
+    for pressed in "1.00":
+        controller.key(pressed)
+    controller.savePrice()
+    controller.toggleTax()
+    controller.toggleCounted()
+    controller.choosePasscode("Admin")
+    assert controller.products["coffee"].price == 275 and not controller.tax.enabled
+    assert controller.products["coffee"].stock is None and not controller.view["lock"]
+
+
+def test_wrong_tries_make_the_next_one_wait(screen) -> None:
+    controller, _, _ = screen
+    now = [1000.0]
+    controller.now = lambda: now[0]
+    controller.start("Alex")
+    controller.go("admin")
+    for _attempt in range(5):
+        enter(controller, "0000")
+    assert "Wait 30 seconds" in controller.view["lock"]["message"]
+    enter(controller)  # right, but too soon
+    assert controller.view["screen"] == "sell"
+    controller.lockCancel()
+    controller.go("admin")
+    enter(controller)
+    assert controller.view["screen"] == "sell"
+    now[0] += 31
+    enter(controller)
+    assert controller.view["screen"] == "admin"
+
+
+def test_an_unattended_admin_screen_locks(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller)
+    controller.editPrice()
+    controller.idle()
+    assert controller.view["lock"]["title"] == "Admin passcode" and not controller.view["admin"]["pricing"]
+    controller.lockCancel()
+    assert controller.view["screen"] == "sell"
+    admin(controller)
+    controller.idle()
+    enter(controller)
+    assert controller.view["screen"] == "admin" and not controller.view["lock"]
+
+
+def test_a_clerk_with_a_passcode_needs_it(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "settings")
+    controller.choosePasscode("Sam")
+    enter(controller, "7788")
+    enter(controller, "7788")
+    controller.go("start")
+    controller.start("Sam")
+    assert controller.view["screen"] == "start" and controller.view["lock"]["title"] == "Sam's passcode"
+    enter(controller, "1234")  # the admin's is not Sam's
+    assert controller.view["screen"] == "start"
+    enter(controller, "7788")
+    assert controller.view["screen"] == "sell" and controller.view["clerk"] == "Sam"
+    admin(controller, "settings")
+    controller.removePasscode("Sam")
+    controller.removePasscode("Admin")
+    assert {p["name"]: p["set"] for p in controller.view["people"]} == {
+        "Alex": False, "Sam": False, "Riley": False, "Admin": True
+    }

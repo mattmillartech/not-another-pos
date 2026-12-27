@@ -114,6 +114,16 @@ MIGRATIONS = (
     );
     CREATE INDEX stock_by_product ON stock_movement(product_key);
     """,
+    # 2: people and their passcodes
+    """
+    CREATE TABLE person (
+        name TEXT PRIMARY KEY,
+        admin INTEGER NOT NULL DEFAULT 0,
+        passcode TEXT NOT NULL DEFAULT '',
+        failures INTEGER NOT NULL DEFAULT 0,
+        locked_until REAL NOT NULL DEFAULT 0
+    );
+    """,
 )
 
 

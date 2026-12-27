@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from ..domain.access import Person
 from ..domain.money import round_cash
 from ..domain.refunds import CARDS, INVOICE, Choice, Method, MethodReturn, Plan, Refunded, SoldLine, Tender, plan_refund
 from ..domain.refunds import CASH as CASH_KEY
@@ -73,6 +74,19 @@ class Store:
         """Add or change a product. Stock is changed only by movements."""
         with transaction(self.db):
             self._put_product(product)
+
+    def people(self) -> list[Person]:
+        rows = self.db.execute("SELECT name, admin, passcode, failures, locked_until FROM person ORDER BY rowid")
+        return [Person(name, bool(admin), passcode, failures, until) for name, admin, passcode, failures, until in rows]
+
+    def put_people(self, people: Iterable[Person]) -> None:
+        with transaction(self.db):
+            for person in people:
+                self.db.execute(
+                    "INSERT INTO person VALUES (?, ?, ?, ?, ?) ON CONFLICT(name) DO UPDATE SET admin = excluded.admin,"
+                    " passcode = excluded.passcode, failures = excluded.failures, locked_until = excluded.locked_until",
+                    (person.name, person.admin, person.passcode, person.failures, person.locked_until),
+                )
 
     def initialised(self) -> bool:
         return self.db.execute("SELECT 1 FROM setting WHERE name = 'setup.done'").fetchone() is not None
