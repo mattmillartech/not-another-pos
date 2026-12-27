@@ -74,15 +74,15 @@ Item {
                         width: 144; height: 110; radius: 8
                         color: area.pressed ? "#d5dbe1" : "white"
                         border.color: "#8b949e"
-                        // With a picture: picture, one line of name, then price and stock together.
+                        // Give the price and stock each the full tile width.
                         Image {
-                            x: 4; y: 4; width: 136; height: 60
+                            x: 4; y: 4; width: 136; height: 46
                             source: modelData.picture || ""
                             fillMode: Image.PreserveAspectFit
                         }
                         Text {
                             textFormat: Text.PlainText
-                            x: 6; y: modelData.picture ? 65 : 6
+                            x: 6; y: modelData.picture ? 51 : 6
                             width: 132; height: modelData.picture ? 20 : 54
                             text: modelData.name
                             font.pixelSize: modelData.picture ? 15 : 18
@@ -95,13 +95,20 @@ Item {
                         }
                         Label { visible: !modelData.picture; y: 62; width: 144; horizontalAlignment: Text.AlignHCenter; text: modelData.price }
                         Label { visible: !modelData.picture; y: 86; width: 144; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 16; color: modelData.left === "0 left" ? "#a3261b" : "#4a545e"; text: modelData.left }
-                        Row {
+                        Label {
                             visible: !!modelData.picture
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            y: 86
-                            spacing: 8
-                            Label { id: cost; font.pixelSize: 16; text: modelData.price }
-                            Label { anchors.baseline: cost.baseline; visible: !!modelData.left; font.pixelSize: 13; color: modelData.left === "0 left" ? "#a3261b" : "#4a545e"; text: modelData.left }
+                            x: 6; y: 71; width: 132; height: 19
+                            horizontalAlignment: Text.AlignHCenter
+                            font.pixelSize: 16; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 12
+                            text: modelData.price
+                        }
+                        Label {
+                            visible: !!modelData.picture && !!modelData.left
+                            x: 6; y: 91; width: 132; height: 16
+                            horizontalAlignment: Text.AlignHCenter
+                            font.pixelSize: 13; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 12
+                            color: modelData.left === "0 left" ? "#a3261b" : "#4a545e"
+                            text: modelData.left
                         }
                         MouseArea { id: area; anchors.fill: parent; onClicked: app.tap(modelData.key) }
                     }
