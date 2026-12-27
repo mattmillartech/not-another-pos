@@ -17,7 +17,7 @@ from .. import demo
 from ..data.store import MAX_DRAWER_CASH
 from ..domain.access import usable
 from ..domain.catalog_csv import ImportMode, PresetName, parse_csv_bytes, validate_import
-from ..domain.discount import CODE, Discount
+from ..domain.discount import CODE, Discount, code_in
 from ..domain.money import ONE, line_total, money, parse_decimal, quantity_text
 from ..domain.receipt import ReceiptLine, format_receipt_line
 from ..domain.refunds import CARDS
@@ -426,8 +426,9 @@ class Controller(QObject):
     def _unlocked(self, lock: Lock, by: str, message: str = "") -> None:
         """Do what the passcode was asked for."""
         if lock.act:
+            self._message = ""
             lock.act(by)
-            self._emit(message)
+            self._emit(" ".join(part for part in (self._message, message) if part))
         else:
             self._approver = by
             self._open(lock.then, message)
@@ -1615,8 +1616,11 @@ class Controller(QObject):
         self._emit()
 
     def _clear_admin_discount(self) -> str:
-        """Clear an active admin discount when the basket changes."""
-        if self.sale.discount is not None and self.sale.discount.label == "Admin":
+        """Take off a discount on the sale that an admin, not a code, allowed: it was for the basket as it was.
+
+        Returns what to tell the clerk. Undo of a removal brings that basket and its discount back together.
+        """
+        if self.sale.discount is not None and not code_in(self.sale.discount.label):
             self.sale.set_discount(None)
             return "Admin discount cleared. Ask an admin to approve again."
         return ""

@@ -966,6 +966,81 @@ def test_pr1_coffee_admin_discount_cannot_expand_to_ten_pies(screen) -> None:
     assert controller.view["total"] == "$165.00"
 
 
+def test_a_held_admin_discount_stays_with_its_basket_and_goes_with_the_next_edit(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    discounted(controller, "5", "0")
+    controller.holdCart()
+    controller.resumeParked(controller.till.parked[0].id)
+    assert controller.view["total"] == "$3.25"  # the same basket, for the same clerk
+    controller.tap("coffee")
+    assert controller.sale.discount is None and "Admin discount cleared" in controller.view["message"]
+
+
+def test_a_part_paid_sale_keeps_its_admin_discount_until_it_is_reversed_and_edited(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    discounted(controller, "5", "0")
+    controller.go("pay")
+    controller.key("1")
+    controller.acceptCash()
+    controller.tap("coffee")
+    controller.step(0, 1)
+    controller.remove(0)
+    assert controller.sale.discount is not None and controller.sale.total == 325 and len(controller.sale.lines) == 1
+    controller.startReverse()
+    controller.confirmReverse()
+    enter(controller)
+    assert controller.view["screen"] == "sell" and controller.view["total"] == "$3.25"
+    controller.step(0, 1)
+    assert controller.sale.discount is None and controller.view["total"] == "$13.00"
+
+
+def test_raising_a_set_price_still_says_that_the_admin_discount_is_gone(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    line_discount(controller, 0, "override", "4")
+    discounted(controller, "5", "0")
+    assert controller.view["total"] == "$2.00"
+    controller.step(0, 1)
+    assert controller.view["lock"]["title"] and controller.sale.discount is not None
+    enter(controller)
+    assert controller.sale.discount is None and controller.view["total"] == "$8.00"
+    assert "Admin discount cleared" in controller.view["message"]
+
+
+@pytest.mark.parametrize("panel", ["quantity", "custom"])
+def test_the_cleared_discount_is_said_while_another_panel_is_open(screen, panel: str) -> None:
+    controller, view, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    discounted(controller, "5", "0")
+    if panel == "quantity":
+        controller.typeQuantity(0)
+    else:
+        controller.openCustomAmount()
+        enter(controller)
+    controller.step(0, 1)
+    QTest.qWait(30)
+    shown = [text for text in visible_texts(view) if "Admin discount cleared" in text]
+    assert len(shown) == 1
+
+
+def visible_texts(view) -> list[str]:
+    found, items = [], [view.rootObject()]
+    while items:
+        item = items.pop()
+        if item.isVisible():
+            items += item.childItems()
+            text = item.property("text")
+            if isinstance(text, str):
+                found.append(text)
+    return found
+
+
 def type_name(controller: Controller, name: str) -> None:
     for letter in name:
         controller.nameKey(letter.lower())

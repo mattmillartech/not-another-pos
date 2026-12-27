@@ -145,6 +145,7 @@ Item {
             Keypad { x: 0; y: 200 }
             Btn { y: 536; width: 160; height: 72; text: "Cancel"; onTapped: app.cancelEntry() }
             Btn { x: 168; y: 536; width: 160; height: 72; primary: true; text: w.action || "Add"; enabled: !!w.valid; onTapped: app.acceptEntry() }
+            Label { y: 624; width: 592; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
             Label { x: 340; y: 212; width: 252; wrapMode: Text.WordWrap; color: "#4a545e"; visible: !!w.discount; text: "Line discount: " + (w.discount || "") }
             Btn { x: 340; y: 536; width: 252; height: 72; visible: !!w.replacing; text: "Discount item"; onTapped: app.openLineDiscount() }
         }
@@ -312,6 +313,7 @@ Item {
             Btn { width: 160; height: 72; text: "Cancel"; onTapped: app.cancelCustomAmount() }
             Btn { width: 240; height: 72; primary: true; text: customPanel.c.action || "Add"; enabled: !!customPanel.c.valid; onTapped: app.acceptCustomAmount() }
         }
+        Label { y: 608; width: 592; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
     }
 
     Item {
