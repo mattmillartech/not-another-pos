@@ -169,13 +169,13 @@ class CatalogImportDesk:
         self.mode = mode
         self.dry_run = None
 
-    def cycle_column(self, field_name: str) -> None:
+    def cycle_column(self, field_name: str, by: int = 1) -> None:
         if self.parsed is None or field_name not in CANONICAL_HEADERS:
             return
         options = ["", *self.parsed.headers]
         current = self.mapping.get(field_name, "")
         idx = options.index(current) if current in options else 0
-        self.mapping[field_name] = options[(idx + 1) % len(options)]
+        self.mapping[field_name] = options[(idx + by) % len(options)]
         self.preset = "custom"
         self.dry_run = None
 

@@ -35,6 +35,7 @@ Item {
                 model: v.categories
                 Btn { width: 113; height: 56; size: 17; text: modelData; selected: v.category === modelData; onTapped: app.category(modelData) }
             }
+            Btn { visible: v.moreCategories !== ""; width: 113; height: 56; size: 17; text: v.moreCategories; onTapped: app.turnCategories(1) }
         }
         Item {
             width: 600

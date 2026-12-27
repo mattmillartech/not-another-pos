@@ -42,7 +42,9 @@ ROWS = 4  # cart rows on one page
 REVERSAL_ROWS = 5  # payments on one page of the reversal panel
 RECORDED_ROWS = 4  # payments shown one by one in the payment summary
 PARKED_ROWS = 4  # parked baskets on one page
-NOTICE_ROWS = 6  # things listed about a resumed basket
+NOTICE_ROWS = 6  # things listed on one page about a resumed basket
+FAVOURITES = "Favourites"  # the tab that shows every product
+TABS = 5  # category buttons on the sale screen, Favourites and More included
 ADMIN_ROWS = 8  # products on one page of the admin list
 ADMIN_SCREENS = ("admin", "settings", "refund", "close", "import")  # need the admin passcode
 SCALE_POLL = 250  # milliseconds between looks at the scale while something is weighed
@@ -152,9 +154,12 @@ class Controller(QObject):
         self._settling = ""  # the admin finishing it in place of its clerk
         self._screen = "start"
         self._rate: str | None = None  # tax rate whose percentage is being typed
+        self._rate_added = False  # it was added just now, so Cancel takes it away again
         self._clerk = ""
         self._owner = ""  # the clerk whose basket is on screen, also after a switch of clerks
-        self._category = "Favourites"
+        self._category = FAVOURITES
+        self._tab_page = 0  # which category buttons are shown
+        self._known_categories: list[str] = []  # those the Category button in Admin has gone through
         self._page = 0
         self._cart_back = 0  # how many lines before the newest the cart view ends
         self._entry = ""
@@ -706,8 +711,9 @@ class Controller(QObject):
             "people": [{"name": p.name, "set": bool(p.passcode), "admin": p.admin} for p in self.till.people.values()],
             "message": self._message,
             "adminNotice": self._admin_notice,
-            "categories": demo.CATEGORIES,
-            "category": self._category,
+            "categories": self._tabs_shown(),
+            "moreCategories": f"More ({self._tab_page_now() + 1}/{self._tab_pages()})" if self._tab_pages() > 1 else "",
+            "category": self._tab,
             "page": page,
             "pages": pages,
             "tiles": [self._tile(p) for p in shown[page * PAGE : (page + 1) * PAGE]],
@@ -772,13 +778,35 @@ class Controller(QObject):
             "todo": f"Settle it before selling again: {who}.",
         }
 
+    def _categories(self) -> list[str]:
+        """The categories of the products on sale, each a tab on the sale screen beside Favourites."""
+        found = dict.fromkeys(p.category for p in self.products.values() if not p.hidden)
+        return [category for category in found if category and category != FAVOURITES]
+
+    def _tab_pages(self) -> int:
+        count = len(self._categories())
+        return 1 if count < TABS else (count - 1) // (TABS - 2) + 1
+
+    def _tab_page_now(self) -> int:
+        return min(self._tab_page, self._tab_pages() - 1)  # a category goes with its last product
+
+    def _tabs_shown(self) -> list[str]:
+        """Favourites and the categories beside it: all of them, or one page when More is needed."""
+        categories = self._categories()
+        if self._tab_pages() > 1:
+            first = self._tab_page_now() * (TABS - 2)
+            categories = categories[first : first + TABS - 2]
+        return [FAVOURITES, *categories]
+
+    @property
+    def _tab(self) -> str:
+        """The chosen tab, or Favourites once the category has no products on sale."""
+        return self._category if self._category in self._categories() else FAVOURITES
+
     def _shown(self) -> list[Product]:
         """The products on the chosen tab of the sale screen."""
-        return [
-            p
-            for p in self.products.values()
-            if not p.hidden and (self._category == "Favourites" or p.category == self._category)
-        ]
+        tab = self._tab
+        return [p for p in self.products.values() if not p.hidden and tab in (FAVOURITES, p.category)]
 
     def _pages(self) -> int:
         return max((len(self._shown()) - 1) // PAGE + 1, 1)
@@ -1387,6 +1415,12 @@ class Controller(QObject):
     @Slot(str)
     def category(self, name: str) -> None:
         self._category, self._page = name, 0
+        self._emit()
+
+    @Slot(int)
+    def turnCategories(self, by: int) -> None:
+        """Show more category buttons, and after the last of them the first again."""
+        self._tab_page = (self._tab_page_now() + by) % self._tab_pages()
         self._emit()
 
     @Slot(int)
@@ -2159,12 +2193,12 @@ class Controller(QObject):
             self._emit("Settle the card payment first.")
             return
         if mode == "card":
+            if self._pay != "others":
+                self._entry = ""
             self.startCard()
             return
         self._pay = mode
-        self._staged_card, self._reversing = "", False
-        if mode != "others":
-            self._entry = ""
+        self._staged_card, self._reversing, self._entry = "", False, ""  # an amount is typed for one mode alone
         self._vouchers = 1
         self._emit()
 
@@ -2175,7 +2209,8 @@ class Controller(QObject):
             return
         if method not in demo.CARDS_TAKEN or self._unsaved is not None or self.sale.due <= 0:
             return
-        self._pay = "others"
+        if self._pay != "others":
+            self._pay, self._entry = "others", ""
         self._staged_card = method
         self._reversing = False
         self._emit()
@@ -2410,7 +2445,7 @@ class Controller(QObject):
         if not self._elevated or not self._pricing or not typed:
             return
         if self._new_name:
-            category = self._category if self._category in demo.CATEGORIES[1:] else demo.CATEGORIES[1]
+            category = self._tab if self._tab != FAVOURITES else next(iter(self._categories()), "Food")
             changed = Product(uuid4().hex[:8], self._new_name, typed, category)
         else:
             changed = replace(self.products[self._admin], price=typed)
@@ -2538,10 +2573,16 @@ class Controller(QObject):
 
     @Slot()
     def cycleCategory(self) -> None:
-        choices = demo.CATEGORIES[1:]
+        """The next category that products have, hidden ones too.
+
+        They keep their order and stay on offer when their last product moves on, so that going round finds each one.
+        """
+        found = (p.category for p in self.products.values() if p.category)
+        self._known_categories = choices = list(dict.fromkeys([*self._known_categories, *found]))
         current = self.products[self._admin].category
         at = choices.index(current) + 1 if current in choices else 0
-        self._change_product(category=choices[at % len(choices)])
+        if choices:
+            self._change_product(category=choices[at % len(choices)])
 
     @Slot()
     def toggleWeighed(self) -> None:
@@ -2672,13 +2713,26 @@ class Controller(QObject):
 
     @Slot(str)
     def editRate(self, key: str) -> None:
-        self._rate, self._entry, self._new_code = key, "", None
+        self._rate, self._rate_added, self._entry, self._new_code = key, False, "", None
         self._emit()
+
+    @Slot()
+    def cancelRate(self) -> None:
+        """Leave the rate as it was. One added just now goes again, unless it is the default already."""
+        key, added = self._rate, self._rate_added
+        self._rate, self._rate_added, self._entry = None, False, ""
+        if added and key != self.tax.default:
+            self._set_tax(rates=tuple(r for r in self.tax.rates if r.key != key))
+        else:
+            self._emit()
 
     @Slot()
     def saveRate(self) -> None:
         typed = self._typed_cents()  # two decimals of a percent are hundredths of it
-        if self._rate is None or typed is None or typed > 10000:
+        if self._rate is None:
+            return
+        if typed is None or typed > 10000:
+            self._emit("Type a percentage from 0 to 100, such as 7.25.")
             return
         key, self._rate, self._entry = self._rate, None, ""
         self._set_tax(rates=tuple(replace(r, points=typed) if r.key == key else r for r in self.tax.rates))
@@ -2691,7 +2745,7 @@ class Controller(QObject):
         if number > 5:
             return
         rate = TaxRate(f"rate{number}", f"Rate {number}", 0)
-        self._rate, self._entry, self._new_code = rate.key, "", None
+        self._rate, self._rate_added, self._entry, self._new_code = rate.key, True, "", None
         self._set_tax(rates=(*self.tax.rates, rate))
 
     @Slot()
@@ -2965,7 +3019,7 @@ class Controller(QObject):
         folder = self._importer.folder
         snapshot = list(self.products.values())
         if self._screen == "import":
-            self._importer.busy, self._importer.busy_text = True, "Exporting catalog..."
+            self._importer.busy, self._importer.busy_text = True, "Exporting catalogue..."
             self._importer.error, self._importer.notice = "", ""
             self._emit()
 
@@ -2973,10 +3027,10 @@ class Controller(QObject):
             self._importer.busy = False
             if error is not None:
                 if self._screen == "import":
-                    self._importer.error = f"Could not export catalog: {error}"
+                    self._importer.error = f"Could not export catalogue: {error}"
                     self._emit()
                 else:
-                    self._emit(f"Could not export catalog: {error}")
+                    self._emit(f"Could not export catalogue: {error}")
                 return
             dest: Path = result
             self._importer.refresh_entries()
@@ -3058,6 +3112,12 @@ class Controller(QObject):
     def importCycleColumn(self, field_name: str) -> None:
         if self._elevated and self._screen == "import" and not self._importer.busy:
             self._importer.cycle_column(field_name)
+            self._emit()
+
+    @Slot(str)
+    def importCycleColumnBack(self, field_name: str) -> None:
+        if self._elevated and self._screen == "import" and not self._importer.busy:
+            self._importer.cycle_column(field_name, -1)
             self._emit()
 
     @Slot()

@@ -2349,3 +2349,186 @@ def test_names_are_never_read_as_markup() -> None:
     for path in QML.parent.glob("*.qml"):
         source = path.read_text(encoding="utf-8")
         assert len(re.findall(r"\bText \{", source)) == source.count("textFormat: Text.PlainText"), path.name
+
+
+def test_exact_cash_does_not_become_the_split_amount(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.sale.add_custom(1732, "Basket")
+    controller.go("pay")
+    for mode in ("others", "voucher", "others"):
+        controller.quickCash(0)
+        controller.payMode(mode)
+        assert controller.view["entry"] == ""
+    controller.stageCard("Debit")
+    assert controller.view["pay"]["splitAmount"] == "$17.32"
+    controller.startCard()
+    assert controller.view["pay"]["pending"] == "$17.32"
+    controller.cardResult("declined")
+    controller.quickCash(0)
+    controller.stageCard("Debit")
+    assert controller.view["pay"]["splitAmount"] == "$17.32"
+
+
+def test_the_important_lines_of_a_resume_notice_come_first_and_the_rest_are_paged(screen) -> None:
+    controller, view, _ = screen
+    controller.start("Alex")
+    keys = ("bread", "pie", "honey", "jam", "juice", "candle", "soap", "tea")
+    for key in keys:
+        controller.tap(key)
+    controller.holdCart()
+    for key in keys:
+        controller.till.put_product(replace(controller.products[key], price=99999))
+    controller.till.correct_stock("candle", 0)
+    controller.tap("coffee")
+    controller.resumeParked(1)
+    notice = controller.view["notice"]
+    assert "Hold #2" in notice["lines"][0] and "Not enough Candle" in notice["lines"][1]
+    assert (notice["page"], notice["pages"]) == (0, 2) and "more" not in notice["lines"][-1]
+    before = {text: spot for text, *spot in labels(view.rootObject())}["Next"]
+    seen = notice["lines"]
+    controller.turnNotice(1)
+    controller.turnNotice(1)
+    QTest.qWait(30)
+    assert {text: spot for text, *spot in labels(view.rootObject())}["Next"] == before
+    seen = seen + controller.view["notice"]["lines"]
+    assert len(seen) == 10 and controller.view["notice"]["page"] == 1
+    controller.answerNotice(True)
+    assert not controller.view["notice"]
+
+
+def test_categories_come_from_the_products(screen) -> None:
+    controller, _, tap = screen
+    controller.start("Alex")
+    assert controller.view["categories"] == ["Favourites", "Food", "Drinks", "By weight", "Gifts"]
+    assert not controller.view["moreCategories"]
+    controller.till.put_product(replace(controller.products["tea"], category="Herbs & teas"))
+    controller.till.put_product(replace(controller.products["coffee"], category="Hot drinks"))
+    controller.till.put_product(replace(controller.products["soap"], category="Unused", hidden=True))
+    controller.turnCategories(0)
+    QTest.qWait(30)
+    assert controller.view["categories"] == ["Favourites", "Food", "Hot drinks", "Drinks"]
+    assert controller.view["moreCategories"] == "More (1/2)"
+    tap(560, 156)  # More
+    assert controller.view["categories"] == ["Favourites", "By weight", "Gifts", "Herbs & teas"]
+    tap(438, 156)
+    assert [tile["name"] for tile in controller.view["tiles"]] == ["Tea tin"]
+    tap(560, 156)
+    assert controller.view["categories"][1] == "Food"
+
+    # A tab goes with its last product, and the screen falls back to Favourites.
+    controller.till.put_product(replace(controller.products["tea"], category="Gifts"))
+    controller.closeParked()
+    assert controller.view["category"] == "Favourites" and len(controller.view["tiles"]) == 15
+
+
+def test_changing_a_category_goes_through_the_products_own_and_back(screen) -> None:
+    controller, _, _ = screen
+    for key, product in list(controller.products.items()):
+        controller.till.put_product(replace(product, category="Herbs" if key == "tea" else "Preserves"))
+    admin(controller)
+    controller.pick("tea")
+    controller.cycleCategory()
+    assert controller.view["admin"]["category"] == "Preserves"
+    controller.cycleCategory()
+    assert controller.view["admin"]["category"] == "Herbs"
+    controller.newProduct()
+    for pressed in "dill":
+        controller.nameKey(pressed)
+    controller.nameOk()
+    controller.key("2")
+    controller.savePrice()
+    assert controller.view["admin"]["category"] in ("Herbs", "Preserves")
+
+
+def test_a_long_payment_message_shows_two_lines_clear_of_the_buttons(screen) -> None:
+    controller, view, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.go("pay")
+    for _ in range(4):
+        controller.quickCash(5)
+        controller.acceptCash()
+    message = "Cash not recorded. Hand it back or try again: the disk is full and nothing more can be written to it"
+    controller._emit(message)
+    QTest.qWait(30)
+    spots = {text: spot for text, *spot in labels(view.rootObject())}
+    _, top, _, bottom = spots[message]
+    assert bottom - top > 30 and bottom <= 64 + 184.5
+    taken = next(spot for text, spot in spots.items() if text.startswith("Taken: "))
+    assert taken[3] <= top + 0.5
+    assert max(spot[3] for spot in spots.values()) <= 768.5
+
+
+def test_a_tax_rate_can_be_cancelled_and_a_wrong_one_says_why(screen) -> None:
+    controller, _, tap = screen
+    admin(controller, "settings")
+    controller.toggleTax()
+    controller.editRate("standard")
+    for wrong in ("101", "."):
+        for pressed in wrong:
+            controller.key(pressed)
+        controller.saveRate()
+        assert "0 to 100" in controller.view["message"]
+        assert controller.view["taxSettings"]["editing"] == "Standard"
+        for _ in wrong:
+            controller.key("back")
+    controller.key("9")
+    tap(700, 572)  # Cancel
+    assert controller.view["taxSettings"]["editing"] == "" and controller.view["entry"] == ""
+    assert controller.tax.rates[0].points == 1000
+    controller.addRate()
+    controller.cancelRate()
+    assert len(controller.tax.rates) == 2
+
+
+def test_a_column_can_be_stepped_back(screen, tmp_path) -> None:
+    controller, _, tap = screen
+    (tmp_path / "items.csv").write_text("name,price,kind\nJam,5.00,Food\n", encoding="utf-8")
+    controller.set_import_folder(tmp_path)
+    admin(controller, "import")
+    controller.importSelectFile(str(tmp_path / "items.csv"))
+    wait_idle(controller)
+
+    def column() -> str:
+        return next(row["column"] for row in controller.view["importing"]["mapRows"] if row["field"] == "name")
+
+    assert column() == "name"
+    controller.importCycleColumn("name")
+    assert column() == "price"
+    controller.importCycleColumnBack("name")
+    assert column() == "name"
+    row = next(i for i, r in enumerate(controller.view["importing"]["mapRows"]) if r["field"] == "name")
+    QTest.qWait(30)
+    for _ in range(2):
+        tap(300, 248 + row * 72)  # the < beside the column
+    assert column() == "kind"
+
+
+def test_a_saved_error_report_is_not_shown_as_an_error(screen, tmp_path) -> None:
+    controller, view, _ = screen
+    (tmp_path / "bad.csv").write_text("key,name,price\na,Jam,nonsense\n", encoding="utf-8")
+    controller.set_import_folder(tmp_path)
+    admin(controller, "import")
+    controller.importSelectFile(str(tmp_path / "bad.csv"))
+    wait_idle(controller)
+    controller.importRunPreview()
+    wait_idle(controller)
+    controller.importExportErrors()
+    wait_idle(controller)
+    QTest.qWait(30)
+
+    def find(item):
+        text = item.property("text")
+        if item.isVisible() and isinstance(text, str) and text.startswith("Saved error report"):
+            return item
+        return next((found for child in item.childItems() if (found := find(child))), None)
+
+    assert find(view.rootObject()).property("color").name() == "#14633f"
+
+
+def test_screens_say_catalogue() -> None:
+    root = Path(__file__).parents[1] / "src/napos"
+    for path in (*root.glob("ui/*.py"), *root.glob("ui/qml/*.qml"), *root.glob("domain/*.py")):
+        for text in re.findall(r'"([^"\n]*)"', path.read_text(encoding="utf-8")):
+            assert text.endswith(".csv") or not re.search(r"\bcatalogs?\b", text, re.IGNORECASE), f"{path.name}: {text}"
