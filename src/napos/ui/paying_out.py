@@ -52,7 +52,7 @@ class PayingOut:
             then: str,
             message: str = "",
             act: Callable[[str], None] | None = None,
-            record: Callable[[str], tuple[Attempt, str]] | None = None,
+            record: Callable[[tuple[Attempt, str]], tuple[Attempt, str]] | None = None,
         ) -> None: ...
 
     def _start_paying_out(self, cash_step: int) -> None:
@@ -179,9 +179,9 @@ class PayingOut:
         if self._elevated and self._screen == "payouts" and (question := self._payouts.question()):
             self._ask_admin("", question, record=self._record_payout)
 
-    def _record_payout(self, code: str) -> tuple[Attempt, str]:
+    def _record_payout(self, verified: tuple[Attempt, str]) -> tuple[Attempt, str]:
         clerk = self._clerk or self.till.admins()[0].name
-        attempt, problem = self._payouts.confirm(clerk, code, self.now())
+        attempt, problem = self._payouts.confirm(clerk, "", self.now(), verified=verified)
         made = self._payouts.done
         if made is not None:
             self._entry = ""

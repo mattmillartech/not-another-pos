@@ -1,11 +1,24 @@
 """A trial till for tests."""
 
+import time
 from dataclasses import replace
 from pathlib import Path
+
+from PySide6.QtCore import QCoreApplication
 
 from napos import demo
 from napos.devices import DrawerDevice
 from napos.services.till import Till, open_trial
+from napos.ui.controller import Controller
+
+
+def wait_for_passcode(controller: Controller, timeout: float = 5.0) -> None:
+    """Process Qt events until any pending off-thread passcode job finishes."""
+    deadline = time.monotonic() + timeout
+    while controller._setup_busy or (controller._lock is not None and controller._lock.busy):
+        assert time.monotonic() < deadline, "off-thread passcode job did not finish in time"
+        QCoreApplication.processEvents()
+        time.sleep(0.005)
 
 
 def add_demo_voucher(till: Till) -> None:

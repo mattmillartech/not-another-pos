@@ -135,6 +135,7 @@ class Shop:
         for digit in demo.ADMIN_PASSCODE:
             self.app.lockKey(digit)
         self.app.lockOk()
+        self.wait(lambda: not (self.app._lock and self.app._lock.busy))
 
     def admin(self, screen: str = "admin") -> None:
         self.app.go(screen)
@@ -188,6 +189,7 @@ def setting_up_and_unfinished(folder: Path) -> None:
                 for digit in demo.ADMIN_PASSCODE:
                     app.setupKey(digit)
                 app.setupOk()
+            shop.wait(lambda: not app._setup_busy)
             app.start("Alex")
             for key in ("bread", "pie", "coffee"):
                 app.tap(key)
@@ -209,6 +211,7 @@ def devices(folder: Path) -> None:
             for digit in demo.ADMIN_PASSCODE:
                 app.setupKey(digit)
             app.setupOk()
+        shop.wait(lambda: not app._setup_busy)
         app.start("Alex")
         shop.admin("settings")
         app.go("devices")

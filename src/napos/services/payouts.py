@@ -110,12 +110,25 @@ class PayoutService:
 
     # ----- paying -----
 
-    def _approve(self, clerk: str, code: str, now: float) -> tuple[Attempt, str]:
+    def _approve(
+        self, clerk: str, code: str, now: float, *, verified: tuple[Attempt, str] | None = None
+    ) -> tuple[Attempt, str]:
         if clerk not in self.till.people:
             raise ValueError("that is not a clerk on this till")
+        if verified is not None:
+            return verified
         return self.till.try_passcode(self.till.admins(), code, now)
 
-    def pay(self, request: str, order: Order, clerk: str, code: str, now: float) -> tuple[Payout | None, Attempt, str]:
+    def pay(
+        self,
+        request: str,
+        order: Order,
+        clerk: str,
+        code: str,
+        now: float,
+        *,
+        verified: tuple[Attempt, str] | None = None,
+    ) -> tuple[Payout | None, Attempt, str]:
         """Record one payout, with the stock received for it, then open the drawer if it is paid in cash.
 
         Without the right admin passcode there is no payout and nothing is written or opened. The
@@ -123,7 +136,7 @@ class PayoutService:
         """
         order = replace(order, note=tidy(order.note))
         paid = check_order(order, self.cash_step)
-        attempt, problem = self._approve(clerk, code, now)
+        attempt, problem = self._approve(clerk, code, now, verified=verified)
         if attempt.person is None:
             return None, attempt, problem
         with writing():
@@ -133,13 +146,21 @@ class PayoutService:
         return payout, attempt, problem
 
     def reverse(
-        self, request: str, number: int, clerk: str, reason: str, code: str, now: float
+        self,
+        request: str,
+        number: int,
+        clerk: str,
+        reason: str,
+        code: str,
+        now: float,
+        *,
+        verified: tuple[Attempt, str] | None = None,
     ) -> tuple[Payout | None, Attempt, str]:
         """Undo a payout with a linked entry, on the same terms as `pay`. The stock it brought stays."""
         reason = tidy(reason)
         if not reason or len(reason) > NOTE_LENGTH:
             raise ValueError("a reversal needs a reason")
-        attempt, problem = self._approve(clerk, code, now)
+        attempt, problem = self._approve(clerk, code, now, verified=verified)
         if attempt.person is None:
             return None, attempt, problem
         with writing():
@@ -405,16 +426,20 @@ class PayoutDesk:
         paid = paid_out(order.amount, order.source, self.service.cash_step)
         return f"Pay {money(paid)} to {self.service.payees[order.payee_id].name}"
 
-    def confirm(self, clerk: str, code: str, now: float) -> tuple[Attempt, str]:
+    def confirm(
+        self, clerk: str, code: str, now: float, *, verified: tuple[Attempt, str] | None = None
+    ) -> tuple[Attempt, str]:
         """Record what `question` named, with the passcode typed for it."""
         if not self.question():
             raise ValueError("there is nothing to record")
         if self.reversing and self.looking is not None:
-            made, attempt, problem = self.service.reverse(self._undo, self.looking, clerk, self.reason, code, now)
+            made, attempt, problem = self.service.reverse(
+                self._undo, self.looking, clerk, self.reason, code, now, verified=verified
+            )
         else:
             order, _ = self._order()
             assert order
-            made, attempt, problem = self.service.pay(self.request, order, clerk, code, now)
+            made, attempt, problem = self.service.pay(self.request, order, clerk, code, now, verified=verified)
         if made is None:
             return attempt, problem
         self.done, self.trouble = made, problem

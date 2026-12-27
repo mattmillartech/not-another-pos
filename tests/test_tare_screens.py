@@ -12,6 +12,7 @@ os.environ.setdefault("QT_QUICK_BACKEND", "software")
 from PySide6.QtCore import qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
+from trial import wait_for_passcode
 
 from napos.domain.scale import ScaleSimulator, WeighSettings
 from napos.ui.controller import Controller
@@ -24,6 +25,7 @@ def enter_passcode(controller: Controller, code: str = "1234") -> None:
     for digit in code:
         controller.lockKey(digit)
     controller.lockOk()
+    wait_for_passcode(controller)
 
 
 def open_admin(controller: Controller, screen: str = "admin") -> None:

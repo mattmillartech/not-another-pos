@@ -16,6 +16,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlExpression, qmlContext
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
+from trial import wait_for_passcode
 
 from napos.domain.invoices import CUSTOMER_LENGTH, WAYS
 from napos.domain.methods import OtherMethod
@@ -108,6 +109,7 @@ class Shop:
         for digit in "1234" if self.app.view["lock"] else "":
             self.app.lockKey(digit)
         self.app.lockOk()
+        wait_for_passcode(self.app)
         return self.app.view.get(screen, {})
 
 
@@ -240,6 +242,7 @@ def test_the_payee_is_whole_in_the_totals(shop: Shop) -> None:
     for digit in "1234":
         app.lockKey(digit)
     app.lockOk()
+    wait_for_passcode(app)
     app.payoutDone()
     app.payoutTab("history")
     shop.clear()
@@ -318,6 +321,7 @@ def test_a_long_customer_is_whole_on_every_invoice_screen(shop: Shop) -> None:
         for digit in "1234":
             app.lockKey(digit)
         app.lockOk()
+        wait_for_passcode(app)
         shop.read(customer)
         shop.clear()
         app.invoiceDone()
@@ -379,10 +383,12 @@ def test_much_change_for_a_certificate_waits_for_the_admin(shop: Shop) -> None:
     app.acceptOther()
     app.lockKey("9")
     app.lockOk()
+    wait_for_passcode(app)
     assert app.view["lock"]["message"] == "Wrong passcode." and not app.sale.payments
     for digit in "1234":
         app.lockKey(digit)
     app.lockOk()
+    wait_for_passcode(app)
     assert not app.view["lock"] and app.view["screen"] == "saved" and app.view["saved"]["change"] == "$147.25"
     app.newSale()
     app.tap("coffee")

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from sqlcipher3 import dbapi2 as sqlcipher
-from trial import open_past_setup
+from trial import open_past_setup, wait_for_passcode
 
 from napos import __main__ as start
 from napos import demo
@@ -26,6 +26,7 @@ def enter(controller: Controller, code: str = "1234") -> None:
     for digit in code:
         controller.lockKey(digit)
     controller.lockOk()
+    wait_for_passcode(controller)
 
 
 def admin(controller: Controller, screen: str = "admin") -> None:

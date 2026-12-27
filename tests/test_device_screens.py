@@ -17,7 +17,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt, qInstallMessage
 from PySide6.QtGui import QGuiApplication, QKeyEvent
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
-from trial import open_past_setup
+from trial import open_past_setup, wait_for_passcode
 
 from napos import demo
 from napos.__main__ import controller_for
@@ -235,6 +235,7 @@ def test_a_scan_reaches_no_field_panel_or_locked_screen(app: QGuiApplication) ->
         for digit in demo.ADMIN_PASSCODE:
             controller.lockKey(digit)
         controller.lockOk()
+        wait_for_passcode(controller)
         assert controller.view["custom"]["open"]
         nothing_from_a_scan()
         controller.editCustomLabel()
@@ -357,6 +358,7 @@ def test_a_new_till_is_set_up_and_a_day_closed_by_touch(app: QGuiApplication, tm
             for _ in range(4):
                 tap(690, 405)  # 1
             tap(920, 485)  # OK
+        wait_for_passcode(controller)
         assert controller.view["screen"] == "start" and not till.needs_setup
         tap(512, 270)  # first clerk
         scanner.scan("777888999")
@@ -367,6 +369,7 @@ def test_a_new_till_is_set_up_and_a_day_closed_by_touch(app: QGuiApplication, tm
         for _ in range(4):
             controller.lockKey("1")
         controller.lockOk()
+        wait_for_passcode(controller)
         assert controller.view["screen"] == "close"
         tap(780, 410)  # 0
         tap(780, 484)  # Save count
@@ -392,6 +395,7 @@ def test_a_drawer_that_stays_shut_is_said_on_the_saved_refund(app: QGuiApplicati
         for digit in demo.ADMIN_PASSCODE:
             controller.lockKey(digit)
         controller.lockOk()
+        wait_for_passcode(controller)
         controller.refundOpen(1)
         controller.refundAll(True)
         controller.refundReason("Damaged or spoiled")
@@ -426,6 +430,7 @@ def unlock(controller: Controller) -> None:
     for digit in demo.ADMIN_PASSCODE:
         controller.lockKey(digit)
     controller.lockOk()
+    wait_for_passcode(controller)
 
 
 def test_a_scan_that_adds_nothing_is_said_on_every_selling_screen(app: QGuiApplication) -> None:
