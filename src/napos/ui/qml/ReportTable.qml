@@ -73,15 +73,18 @@ Item {
     Line { x: 8; y: 552; strong: true; row: screen.r.total || ({}) }
 
     Grid {
-        x: 12; y: 602; columns: 3; columnSpacing: 20; rowSpacing: 1
+        id: sums
+        property int count: (screen.r.lines || []).length
+        property int lineHeight: Math.min(21, Math.floor(92 / Math.ceil(Math.max(sums.count, 1) / sums.columns)) - 1)
+        x: 12; y: 602; columns: sums.count > 12 ? 4 : 3; columnSpacing: 20; rowSpacing: 1
         Repeater {
             model: screen.r.lines || []
             Item {
                 id: summaryLine
                 required property var modelData
-                width: 320; height: 21
-                Label { width: 226; font.pixelSize: 15; color: "#4a545e"; text: summaryLine.modelData.label }
-                Label { x: 230; width: 90; horizontalAlignment: Text.AlignRight; font.pixelSize: 15; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 10; text: summaryLine.modelData.amount }
+                width: sums.columns === 4 ? 235 : 320; height: sums.lineHeight
+                Label { width: summaryLine.width - 94; font.pixelSize: Math.min(15, sums.lineHeight - 3); fontSizeMode: Text.HorizontalFit; minimumPixelSize: 10; color: "#4a545e"; text: summaryLine.modelData.label }
+                Label { x: summaryLine.width - 90; width: 90; horizontalAlignment: Text.AlignRight; font.pixelSize: Math.min(15, sums.lineHeight - 3); fontSizeMode: Text.HorizontalFit; minimumPixelSize: 10; text: summaryLine.modelData.amount }
             }
         }
     }

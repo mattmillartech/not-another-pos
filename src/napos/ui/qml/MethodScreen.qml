@@ -1,0 +1,73 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+
+// The ways of paying the owner sets up beside cash, cards and invoices, and the rules of each.
+Item {
+    id: screen
+    required property var app
+    property var v: screen.app.view
+    property var m: screen.v.methods
+    property var one: screen.m.one || ({})
+    property bool picked: !!screen.one.name && !screen.m.pricing
+    Header { app: screen.app; title: "ADMIN  \u00b7  Other payment methods"; admin: true; bannerCenter: 590; bannerRight: 688 }
+    Btn { x: 696; y: 4; width: 144; height: 48; text: "Settings"; onTapped: screen.app.go("settings") }
+    Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: screen.app.go("sell") }
+    Label { x: 16; y: 72; width: 480; wrapMode: Text.WordWrap; color: "#4a545e"; text: "Vouchers, certificates and any other way of paying. Each is kept apart in the reports." }
+    Column {
+        x: 8; y: 128; spacing: 8
+        Repeater {
+            model: screen.m.rows || []
+            Rectangle {
+                id: methodRow
+                required property var modelData
+                width: 500; height: 62; radius: 8
+                color: methodRow.modelData.on ? "#1f3b57" : "white"
+                border.color: methodRow.modelData.on ? color : "#8b949e"
+                Label { x: 12; y: 8; width: 476; font.pixelSize: 20; font.bold: true; color: methodRow.modelData.on ? "white" : "#16202a"; text: methodRow.modelData.name }
+                Label { x: 12; y: 36; width: 476; font.pixelSize: 16; color: methodRow.modelData.on ? "white" : "#4a545e"; text: methodRow.modelData.detail }
+                MouseArea { anchors.fill: parent; onClicked: screen.app.methodPick(methodRow.modelData.key) }
+            }
+        }
+    }
+    Label { x: 16; y: 144; width: 480; visible: (screen.m.rows || []).length === 0; text: "None yet." }
+    Pager {
+        x: 8; y: 696; buttonWidth: 160; labelWidth: 164; barHeight: 64
+        page: screen.m.page || 0
+        pages: screen.m.pages || 1
+        onTurned: function(delta) { screen.app.methodTurn(delta) }
+    }
+
+    Column {
+        x: 532; y: 72; width: 480; spacing: 8
+        visible: screen.picked
+        Row {
+            spacing: 8
+            Label { width: 344; height: 48; verticalAlignment: Text.AlignVCenter; font.pixelSize: 24; font.bold: true; text: screen.one.name || "" }
+            Btn { width: 128; height: 48; text: "Rename"; onTapped: screen.app.methodRename() }
+        }
+        Row {
+            spacing: 8
+            Btn { width: 236; height: 60; selected: !!screen.one.face; text: screen.one.face ? "Vouchers of " + screen.one.face : "Vouchers of one value"; onTapped: screen.app.methodTypeFace() }
+            Btn { width: 236; height: 60; selected: !screen.one.face; text: "Any amount"; onTapped: screen.app.methodAnyAmount() }
+        }
+        Btn { width: 480; height: 60; selected: !!screen.one.restricted; text: screen.one.restricted ? "Pays only for marked products: yes" : "Pays only for marked products: no"; onTapped: screen.app.methodToggle("restricted") }
+        Label { width: 480; visible: !!screen.one.marked; font.pixelSize: 16; wrapMode: Text.WordWrap; color: "#4a545e"; text: screen.one.marked || "" }
+        Btn { width: 480; height: 60; enabled: !screen.one.formFixed; selected: !!screen.one.sameForm; text: screen.one.sameForm ? "Refunded only in this method: yes" : "Refunded only in this method: no, as cash"; onTapped: screen.app.methodToggle("same_form") }
+        Label { width: 480; visible: !!screen.one.formFixed; font.pixelSize: 16; wrapMode: Text.WordWrap; color: "#4a545e"; text: screen.one.formFixed || "" }
+        Btn { width: 480; height: 60; enabled: !screen.one.changeBarred; selected: !!screen.one.change; text: screen.one.change ? "Gives change in cash: yes" : "Gives change in cash: no"; onTapped: screen.app.methodToggle("change") }
+        Label { width: 480; visible: !!screen.one.changeBarred; font.pixelSize: 16; wrapMode: Text.WordWrap; color: "#4a545e"; text: screen.one.changeBarred || "" }
+        Btn { width: 480; height: 60; primary: !screen.one.active; text: screen.one.active ? "In use. Tap to switch it off" : "Off. Tap to use it"; onTapped: screen.app.methodToggle("active") }
+        Label { width: 480; font.pixelSize: 16; wrapMode: Text.WordWrap; color: "#4a545e"; text: "Sales already made keep the rules they were made with." }
+    }
+    Item {
+        x: 532; y: 72
+        visible: !!screen.m.pricing
+        Label { width: 480; font.pixelSize: 24; font.bold: true; text: "What one " + (screen.one.name || "") + " is worth" }
+        Label { y: 40; font.pixelSize: 40; text: "$" + (screen.v.entry || "0") }
+        Keypad { app: screen.app; y: 100; keyHeight: 64 }
+        Btn { y: 396; width: 328; height: 64; primary: true; text: "Save the value"; enabled: screen.v.entry !== ""; onTapped: screen.app.methodSaveFace() }
+        Btn { x: 336; y: 396; width: 128; height: 64; text: "Cancel"; onTapped: screen.app.methodPick(screen.v.methods.key) }
+    }
+    Label { x: 532; y: 632; width: 480; height: 56; verticalAlignment: Text.AlignBottom; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
+    Btn { x: 532; y: 696; width: 480; height: 64; primary: !screen.picked; visible: !screen.m.pricing; text: "New way of paying"; onTapped: screen.app.methodAdd() }
+}

@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 Item {
@@ -5,6 +6,9 @@ Item {
     required property var app
     property var v: screen.app.view
     property var c: screen.v.close
+    property int ways: (screen.c.byMethod || []).length + (screen.c.invoicesPaid ? 2 : 0)  // the rows get closer as they get more
+    property int rowHeight: screen.ways <= 4 ? 28 : screen.ways <= 8 ? 20 : 15
+    property int rowSize: screen.ways <= 4 ? 18 : screen.ways <= 8 ? 16 : 13
     Header { app: screen.app; title: "ADMIN  \u00b7  Close day"; admin: true }
     Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: screen.app.go("sell") }
 
@@ -15,32 +19,39 @@ Item {
         spacing: 6
 
         Label { font.pixelSize: 16; color: "#4a545e"; text: screen.c.since || "" }
-        Repeater {
-            model: [{ "method": "", "sales": "Sales", "refunds": "Refunds" }].concat(screen.c.byMethod || [], [{ "method": "Total", "sales": screen.c.totalSales, "refunds": screen.c.totalRefunds }])
-            Item {
-                id: methodRow
-                required property var modelData
-                property bool strong: methodRow.modelData.method === "" || methodRow.modelData.method === "Total"
-                width: 560
-                height: 22
-                Label { width: 250; font.pixelSize: 18; font.bold: methodRow.strong; text: methodRow.modelData.method }
-                Label { x: 260; width: 140; horizontalAlignment: Text.AlignRight; font.pixelSize: 18; font.bold: methodRow.strong; text: methodRow.modelData.sales || "" }
-                Label { x: 420; width: 140; horizontalAlignment: Text.AlignRight; font.pixelSize: 18; font.bold: methodRow.strong; text: methodRow.modelData.refunds || "" }
+        Column {
+            spacing: 0
+            Repeater {
+                model: [{ "method": "", "sales": "Sales", "refunds": "Refunds" }].concat(screen.c.byMethod || [], [{ "method": "Total", "sales": screen.c.totalSales, "refunds": screen.c.totalRefunds }])
+                Item {
+                    id: methodRow
+                    required property var modelData
+                    property bool strong: methodRow.modelData.method === "" || methodRow.modelData.method === "Total"
+                    width: 560
+                    height: screen.rowHeight
+                    Label { width: 250; font.pixelSize: screen.rowSize; font.bold: methodRow.strong; text: methodRow.modelData.method }
+                    Label { x: 260; width: 140; horizontalAlignment: Text.AlignRight; font.pixelSize: screen.rowSize; font.bold: methodRow.strong; text: methodRow.modelData.sales || "" }
+                    Label { x: 420; width: 140; horizontalAlignment: Text.AlignRight; font.pixelSize: screen.rowSize; font.bold: methodRow.strong; text: methodRow.modelData.refunds || "" }
+                }
             }
         }
+        Label { visible: !!screen.c.invoicesPaid; width: 560; wrapMode: Text.WordWrap; font.pixelSize: 16; color: "#4a545e"; text: "Besides that, invoices paid: " + (screen.c.invoicesPaid || "") }
 
         Rectangle { width: 560; height: 1; color: "#c3cad1" }
 
         Label { font.pixelSize: 18; font.bold: true; color: "#4a545e"; text: "Cash drawer" }
-        Repeater {
-            model: [["Opening float", screen.c.float], ["Cash sales", screen.c.sales], ["Float top-ups", screen.c.topUps], ["Cash refunds", screen.c.refunds], ["Cash payouts", screen.c.payouts], ["Cash drops", screen.c.drops]]
-            Item {
-                id: line
-                required property var modelData
-                width: 560
-                height: 22
-                Label { font.pixelSize: 18; text: line.modelData[0] }
-                Label { x: 360; width: 200; horizontalAlignment: Text.AlignRight; font.pixelSize: 18; text: line.modelData[1] || "" }
+        Column {
+            spacing: 0
+            Repeater {
+                model: [["Opening float", screen.c.float], ["Cash sales", screen.c.sales]].concat(screen.c.invoiceCash ? [["Invoices paid in cash", screen.c.invoiceCash]] : [], [["Float top-ups", screen.c.topUps], ["Cash refunds", screen.c.refunds], ["Cash payouts", screen.c.payouts], ["Cash drops", screen.c.drops]])
+                Item {
+                    id: line
+                    required property var modelData
+                    width: 560
+                    height: screen.rowHeight
+                    Label { font.pixelSize: screen.rowSize; text: line.modelData[0] }
+                    Label { x: 360; width: 200; horizontalAlignment: Text.AlignRight; font.pixelSize: screen.rowSize; text: line.modelData[1] || "" }
+                }
             }
         }
         Label { font.pixelSize: 26; font.bold: true; text: "Expected in drawer   " + (screen.c.expected || "") }

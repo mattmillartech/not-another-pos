@@ -13,15 +13,16 @@ Item {
         y: 64
         spacing: 8
         Repeater {
-            model: ["Products", "Sales", "Payouts", "Reports", "Settings"]
+            model: ["Products", "Sales", "Invoices", "Payouts", "Reports", "Settings"]
             Btn {
                 required property var modelData
-                width: 195
+                width: 161
                 text: modelData
                 selected: modelData === "Products"
                 onTapped: {
                     if (modelData === "Reports") screen.app.go("reports")
                     if (modelData === "Sales") screen.app.go("refund")
+                    if (modelData === "Invoices") screen.app.go("invoices")
                     if (modelData === "Payouts") screen.app.go("payouts")
                     if (modelData === "Settings") screen.app.go("settings")
                 }
@@ -60,7 +61,7 @@ Item {
         y: 128
         width: 480
         height: 630
-        property bool busy: screen.a.pricing || screen.a.receiving || screen.a.correcting || !!screen.a.editingTare || !!screen.a.attaching
+        property bool busy: screen.a.pricing || screen.a.receiving || screen.a.correcting || !!screen.a.editingTare || !!screen.a.attaching || !!screen.a.marking
         id: detail
         Label {
             width: 344
@@ -89,7 +90,7 @@ Item {
             }
             Row {
                 spacing: 8
-                Btn { width: 232; height: 54; selected: screen.a.voucherOk; text: screen.a.voucherName + (screen.a.voucherOk ? ": yes" : ": no"); onTapped: screen.app.toggleVoucherOk() }
+                Btn { width: 232; height: 54; enabled: screen.a.marks.length > 0; selected: screen.a.marks.some(function(mark) { return mark.on }); text: screen.a.marksText; onTapped: screen.app.openMarks() }
                 Btn { width: 240; height: 54; selected: screen.a.hidden; text: screen.a.hidden ? "Hidden from sale screen" : "On the sale screen"; onTapped: screen.app.toggleHidden() }
             }
             Row {
@@ -139,11 +140,24 @@ Item {
             Message { app: screen.app; width: 480 }
         }
 
+        Column {
+            y: 64
+            spacing: 8
+            visible: !!screen.a.marking
+            Label { width: 480; wrapMode: Text.WordWrap; text: "Which of these may pay for it? Tap another product to go on to it." }
+            Repeater {
+                model: screen.a.marking ? screen.a.marks : []
+                Btn { required property var modelData; width: 480; height: 48; selected: modelData.on; text: modelData.name + (modelData.on ? ": yes" : ": no"); onTapped: screen.app.markProduct(modelData.key) }
+            }
+            Btn { width: 480; height: 56; primary: true; text: "Done"; onTapped: screen.app.closeMarks() }
+            Label { width: 480; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
+        }
+
         Item {
             y: 64
             width: 480
             height: 560
-            visible: detail.busy && !screen.a.correcting && !screen.a.attaching
+            visible: detail.busy && !screen.a.correcting && !screen.a.attaching && !screen.a.marking
             Label {
                 font.pixelSize: 30
                 text: screen.a.editingTare

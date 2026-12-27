@@ -14,6 +14,7 @@ Item {
         spacing: 12
         Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: 36; text: "Sale " + (screen.v.saved.receipt || "") + " done" }
         Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: 24; text: "Total " + (screen.v.saved.total || "") }
+        Label { visible: !!screen.v.saved.invoice; width: 960; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 22; font.bold: true; text: screen.v.saved.invoice || "" }
         Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: 60; font.bold: true; text: "Change " + (screen.v.saved.change || "") }
         Rectangle {
             anchors.horizontalCenter: parent.horizontalCenter

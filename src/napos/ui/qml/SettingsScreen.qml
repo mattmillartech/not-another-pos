@@ -6,7 +6,8 @@ Item {
     required property var app
     property var v: screen.app.view
     property var t: screen.v.taxSettings
-    Header { app: screen.app; title: "ADMIN  \u00b7  Settings"; admin: true }
+    Header { app: screen.app; title: "ADMIN  \u00b7  Settings"; admin: true; bannerRight: 632 }
+    Btn { x: 640; y: 4; width: 200; height: 48; size: 16; text: "Other payment methods"; onTapped: screen.app.go("methods") }
     Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: screen.app.go("sell") }
     Column {
         x: 16
