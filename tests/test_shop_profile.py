@@ -6,6 +6,7 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+from trial import wait_for_passcode
 
 from napos import demo
 from napos.__main__ import till_for
@@ -37,12 +38,14 @@ def _type_setup_code(controller: Controller, code: str) -> None:
     for digit in code:
         controller.setupKey(digit)
     controller.setupOk()
+    wait_for_passcode(controller)
 
 
 def _type_lock(controller: Controller, code: str) -> None:
     for digit in code:
         controller.lockKey(digit)
     controller.lockOk()
+    wait_for_passcode(controller)
 
 
 def _type_name(controller: Controller, text: str) -> None:

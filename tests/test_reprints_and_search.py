@@ -15,6 +15,7 @@ os.environ.setdefault("QT_QUICK_BACKEND", "software")
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
 from test_screen_fit import Shop
+from trial import wait_for_passcode
 
 from napos.devices import CashDrawerSimulator, ReceiptPrinterSimulator
 from napos.devices.printer import REPRINT_MARKER
@@ -39,6 +40,7 @@ def _unlock(app: Controller, screen: str) -> None:
         for digit in "1234":
             app.lockKey(digit)
         app.lockOk()
+        wait_for_passcode(app)
 
 
 def _type_name(app: Controller, text: str) -> None:

@@ -16,6 +16,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlExpression, qmlContext
 from PySide6.QtQuick import QQuickItem, QQuickView
 from PySide6.QtTest import QTest
+from trial import wait_for_passcode
 
 from napos.__main__ import till_for
 from napos.ui import importing, reporting
@@ -67,6 +68,7 @@ def _enter_lock(controller: Controller, code: str = "1234") -> None:
     for digit in code:
         controller.lockKey(digit)
     controller.lockOk()
+    wait_for_passcode(controller)
 
 
 def _assert_no_text_overlap(view: QQuickView) -> None:
@@ -121,10 +123,12 @@ def test_setup_ok_enabled_before_recovery_confirmation_shows_reminder(app: QGuiA
 
         controller.setupToggleConfirm()
         controller.setupOk()
+        wait_for_passcode(controller)
         assert controller.view["setup"]["confirming"] is True
         for digit in "1234":
             controller.setupKey(digit)
         controller.setupOk()
+        wait_for_passcode(controller)
         assert till.needs_setup is False
         assert controller.view["screen"] == "start"
     finally:

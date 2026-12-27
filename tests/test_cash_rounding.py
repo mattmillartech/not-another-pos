@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
+from trial import wait_for_passcode
 
 from napos import demo
 from napos.data.database import connect
@@ -25,6 +26,7 @@ def _unlock_admin(app: Controller, code: str = "1234") -> None:
         for digit in code:
             app.lockKey(digit)
         app.lockOk()
+        wait_for_passcode(app)
     assert app.view["screen"] == "settings" and not app.view["lock"]
 
 
