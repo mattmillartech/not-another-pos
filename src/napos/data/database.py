@@ -9,6 +9,7 @@ import secrets
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -556,6 +557,18 @@ class WrongKey(Exception):
     pass
 
 
+@dataclass(frozen=True)
+class BackupInfo:
+    """Summary of a verified encrypted backup file."""
+
+    version: int
+    sales: int
+
+
+SQLITE_MAGIC = b"SQLite format 3\x00"
+REQUIRED_TABLES = frozenset({"product", "sale", "setting"})
+
+
 def connect(path: Path, key: bytes) -> Connection:
     """Open the database, creating it if needed, and apply any migrations."""
     connection = sqlcipher.connect(str(path), isolation_level=None)
@@ -640,15 +653,19 @@ def _clear_partials(folder: Path, name: str) -> None:
         logging.getLogger(__name__).warning("a half copy could not be removed: %s", error)
 
 
-def backup(connection: Connection, destination: Path, key: bytes, replace: bool = False) -> None:
+def backup(connection: Connection | Path, destination: Path, key: bytes, replace: bool = False) -> None:
     """Write a consistent, encrypted copy and check that it reads back.
 
     The copy is made on a connection of its own, so a failure cannot leave the
-    till's connection with a half-written database attached to it.
+    till's connection with a half-written database attached to it. Passing a
+    `Path` is safe from a worker thread.
     """
     if destination.exists() and not replace:
         raise FileExistsError(destination)
-    source = next(row[2] for row in connection.execute("PRAGMA database_list").fetchall() if row[1] == "main")
+    if isinstance(connection, Path):
+        source = str(connection)
+    else:
+        source = next(row[2] for row in connection.execute("PRAGMA database_list").fetchall() if row[1] == "main")
     # Written beside the destination and renamed, so a half copy never takes its name.
     _clear_partials(destination.parent, re.escape(destination.name))
     partial = destination.with_name(f"{destination.name}.partial-{secrets.token_hex(4)}")
@@ -685,3 +702,40 @@ def backup(connection: Connection, destination: Path, key: bytes, replace: bool 
         sync_folder(destination.parent)
     finally:
         partial.unlink(missing_ok=True)
+
+
+def verify_backup(source: Path, key: bytes) -> BackupInfo:
+    """Verify an encrypted backup file read-only before restoring or recovering from it."""
+    if not source.is_file():
+        raise ValueError("The selected backup file could not be found.")
+    size = source.stat().st_size
+    if size == 0:
+        raise ValueError("The selected backup file is empty.")
+    with source.open("rb") as file:
+        header = file.read(len(SQLITE_MAGIC))
+    if header == SQLITE_MAGIC:
+        raise ValueError("This file is not encrypted and cannot be restored.")
+    check = sqlcipher.connect(f"file:{quote(str(source))}?mode=ro", isolation_level=None, uri=True)
+    try:
+        check.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
+        if not check.execute("PRAGMA cipher_version").fetchone():
+            raise RuntimeError("this database library cannot encrypt")
+        try:
+            tables = {row[0] for row in check.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()}
+        except sqlcipher.DatabaseError as error:
+            if "file is not a database" in str(error):
+                raise WrongKey("This backup cannot be opened with this key (wrong key or corrupt file).") from error
+            raise ValueError(f"This backup could not be read: {error}") from error
+        version = int(check.execute("PRAGMA user_version").fetchone()[0])
+        if version <= 0 or not REQUIRED_TABLES <= tables:
+            raise ValueError("This file is not a valid Not Another POS backup.")
+        if version > len(MIGRATIONS):
+            raise ValueError("This backup was made by a newer version of Not Another POS.")
+        integrity = check.execute("PRAGMA integrity_check").fetchone()
+        if not integrity or integrity[0] != "ok":
+            raise ValueError("Integrity check failed: this backup is corrupt.")
+        if check.execute("PRAGMA foreign_key_check").fetchall():
+            raise ValueError("Foreign key check failed: this backup has broken references.")
+        return BackupInfo(version=version, sales=_sales_in(check))
+    finally:
+        check.close()

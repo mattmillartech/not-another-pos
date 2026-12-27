@@ -27,6 +27,7 @@ Rectangle {
         anchors.verticalCenter: parent.verticalCenter
         fontSizeMode: Text.HorizontalFit
         minimumPixelSize: 12
+        font.bold: !!app.view.backupOverdue
         color: "#ffd76a"
         text: app.view.banner
     }

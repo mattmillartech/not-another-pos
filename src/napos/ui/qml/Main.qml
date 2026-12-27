@@ -17,6 +17,7 @@ Rectangle {
             anchors.fill: parent
             source: {
                 switch (app.view.screen) {
+                case "recovery": return "RecoveryScreen.qml"
                 case "setup": return "SetupScreen.qml"
                 case "start": return "StartScreen.qml"
                 case "pay": return "PayScreen.qml"
@@ -30,6 +31,7 @@ Rectangle {
                 case "invoices": return "InvoiceScreen.qml"
                 case "methods": return "MethodScreen.qml"
                 case "settings": return "SettingsScreen.qml"
+                case "backup": return "BackupScreen.qml"
                 case "devices": return "DevicesScreen.qml"
                 default: return "SellScreen.qml"
                 }

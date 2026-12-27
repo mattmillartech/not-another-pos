@@ -15,7 +15,7 @@ import sys
 import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 if __name__ == "__main__":  # before Qt is loaded
@@ -35,7 +35,7 @@ from napos.devices.hardware import Devices, Hardware
 from napos.devices.printer import EscposPrinter
 from napos.domain.devices import DeviceSettings
 from napos.domain.scale import ScaleReading
-from napos.services.till import Till, open_trial
+from napos.services.till import RecoveryNeeded, Till, open_trial
 from napos.ui import importing
 from napos.ui.controller import Controller
 from napos.ui.window import make_view
@@ -663,6 +663,51 @@ def reporting(folder: Path) -> None:
         shop.picture("54-payouts-report")
 
 
+def backup_and_recovery(folder: Path) -> None:
+    with tempfile.TemporaryDirectory() as data:
+        trial_dir = Path(data) / "till"
+        with trial_shop(folder, trial_dir) as shop:
+            app = shop.app
+            app.setupToggleConfirm()
+            for _ in range(2):
+                for digit in demo.ADMIN_PASSCODE:
+                    app.setupKey(digit)
+                app.setupOk()
+            # Simulate a verified backup 36 hours before OPENED so the overdue banner matches the mockup
+            last = (OPENED - timedelta(hours=36)).astimezone().isoformat(timespec="seconds")
+            app.till.record_backup(last)
+            app.till.set_backup_folder("/media/shop-usb/backups")
+            app.start("Alex")
+            app.tap("bread")
+            app.tap("coffee")
+            shop.picture("71-sell-backup-overdue")
+            shop.admin("backup")
+            shop.picture("72-backup")
+        # Startup Recovery screen when till.key is missing (deterministic path for reproducible screenshots)
+        display_dir = Path("/var/lib/napos/till")
+        recovery = RecoveryNeeded(
+            display_dir,
+            "missing_key",
+            f"{display_dir / 'till.db'} has no key file beside it. Restore till.key from the recovery key.",
+        )
+        ctrl = controller_for(None, MadeUpHardware(), recovery=recovery)
+        ctrl.now = OPENED.timestamp
+        view = make_view(ctrl)
+        view.show()
+        try:
+            for ch in "4A9F82C1":
+                ctrl.recoveryKey(ch)
+            for _ in range(5):
+                QCoreApplication.processEvents()
+            image = view.grabWindow()
+            if (image.width(), image.height()) != (1024, 768) or not image.save(str(folder / "73-recovery.png")):
+                raise RuntimeError("73-recovery could not be saved")
+        finally:
+            view.setSource(QUrl())
+            view.close()
+            ctrl.close()
+
+
 def make(folder: Path) -> list[str]:
     """Write every picture in the folder, remove any that is no longer made, and say which there are."""
     folder.mkdir(parents=True, exist_ok=True)
@@ -672,6 +717,7 @@ def make(folder: Path) -> list[str]:
             for scenes in (
                 setting_up_and_unfinished,
                 devices,
+                backup_and_recovery,
                 selling,
                 paying,
                 administration,

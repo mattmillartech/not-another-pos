@@ -21,7 +21,7 @@ from . import demo
 from .data.lock import TillInUse
 from .devices import CashDrawerSimulator, KeyboardScanner, ReceiptPrinterSimulator
 from .devices.hardware import Hardware
-from .services.till import Till, open_trial
+from .services.till import RecoveryNeeded, Till, open_trial
 from .ui.controller import Controller, demo_till
 from .ui.window import make_view
 
@@ -62,12 +62,16 @@ def show_problem(message: str) -> None:
     del app
 
 
-def controller_for(till: Till | None, hardware: Hardware | None = None) -> Controller:
+def controller_for(
+    till: Till | None, hardware: Hardware | None = None, recovery: RecoveryNeeded | None = None
+) -> Controller:
     """The screens with their devices. Only the demo has simulated ones.
 
     A trial uses this computer's printer, drawer and scale, as set up under Admin >
     Settings, and none until then. The scanner is real in both.
     """
+    if recovery is not None:
+        return Controller(scanner=KeyboardScanner(), hardware=hardware or Hardware(), recovery=recovery)
     if till is None:
         return Controller(
             demo_till(CashDrawerSimulator()), printer=ReceiptPrinterSimulator(), scanner=KeyboardScanner()
@@ -76,8 +80,12 @@ def controller_for(till: Till | None, hardware: Hardware | None = None) -> Contr
 
 
 def main(argv: list[str] | None = None) -> int:
+    recovery: RecoveryNeeded | None = None
+    till: Till | None = None
     try:
         till = till_for(sys.argv[1:] if argv is None else argv)
+    except RecoveryNeeded as error:
+        recovery = error
     except TillInUse as error:  # nothing is wrong, so no trace of the program either
         if in_terminal(sys.stderr):
             print(error, file=sys.stderr)
@@ -88,8 +96,8 @@ def main(argv: list[str] | None = None) -> int:
         if not in_terminal(sys.stderr):
             show_problem(str(error))
         raise
-    app = QGuiApplication(sys.argv[:1])
-    controller = controller_for(till)
+    app = QGuiApplication.instance() or QGuiApplication(sys.argv[:1])
+    controller = controller_for(till, recovery=recovery)
     app.aboutToQuit.connect(controller.close)
     view = make_view(controller)
     view.showMaximized()  # a till's own screen is no bigger than 1024x768, and the pictures scale to fit

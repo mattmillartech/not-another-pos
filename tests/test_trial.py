@@ -644,18 +644,18 @@ def test_reversed_payments_still_belong_to_a_sale_that_was_parked(tmp_path: Path
     ).fetchone() == (1,)
 
 
-def test_a_missing_key_is_reported_in_a_window_when_there_is_no_terminal(
+def test_a_missing_key_opens_recovery_and_corrupt_key_is_reported_without_terminal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     till, _ = open_past_setup(tmp_path)
     till.close()
-    (tmp_path / "till.key").unlink()
+    (tmp_path / "till.key").write_bytes(b"short")
     said: list[str] = []
     monkeypatch.setattr(start, "show_problem", said.append)
     monkeypatch.setattr(sys, "stderr", None)
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(ValueError):
         start.main(["--trial", str(tmp_path)])
-    assert "Restore till.key" in said[0]
+    assert "not a database key" in said[0]
 
 
 def test_the_null_device_is_not_a_terminal() -> None:

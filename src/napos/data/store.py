@@ -494,6 +494,52 @@ class Store:
                 ("1" if required else "0",),
             )
 
+    # ----- backup settings -----
+
+    def last_backup_at(self) -> str:
+        """ISO-8601 UTC timestamp of the last verified backup, or empty if none has succeeded."""
+        row = self.db.execute("SELECT value FROM setting WHERE name = 'last_backup_at'").fetchone()
+        return str(row[0]) if row else ""
+
+    def put_last_backup_at(self, at: str) -> None:
+        with transaction(self.db):
+            self.db.execute(
+                "INSERT INTO setting VALUES ('last_backup_at', ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+                (at,),
+            )
+
+    def backup_folder(self) -> str:
+        row = self.db.execute("SELECT value FROM setting WHERE name = 'backup.folder'").fetchone()
+        return str(row[0]) if row else ""
+
+    def put_backup_folder(self, folder: str) -> None:
+        with transaction(self.db):
+            self.db.execute(
+                "INSERT INTO setting VALUES ('backup.folder', ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+                (folder,),
+            )
+
+    def backup_interval_hours(self) -> int:
+        """Hours between backup reminders; defaults to 24."""
+        row = self.db.execute("SELECT value FROM setting WHERE name = 'backup.interval_hours'").fetchone()
+        if not row:
+            return 24
+        try:
+            hours = int(row[0])
+        except ValueError:
+            return 24
+        return hours if hours > 0 else 24
+
+    def put_backup_interval_hours(self, hours: int) -> None:
+        if hours <= 0:
+            raise ValueError("backup interval must be positive")
+        with transaction(self.db):
+            self.db.execute(
+                "INSERT INTO setting VALUES ('backup.interval_hours', ?)"
+                " ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+                (str(hours),),
+            )
+
     def stock(self, key: str) -> int:
         row = self.db.execute("SELECT coalesce(sum(quantity), 0) FROM stock_movement WHERE product_key = ?", (key,))
         return int(row.fetchone()[0])

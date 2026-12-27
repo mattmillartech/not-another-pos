@@ -3,10 +3,11 @@ import QtQuick
 Item {
     property var v: app.view
     property var t: v.taxSettings
-    Header { title: "ADMIN  \u00b7  Settings"; admin: true; bannerRight: 536 }
-    Btn { x: 544; y: 4; width: 88; height: 48; text: "Admin"; onTapped: app.go("admin") }
-    Btn { x: 640; y: 4; width: 200; height: 48; size: 16; text: "Other payment methods"; onTapped: app.go("methods") }
-    Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: app.go("sell") }
+    Header { title: "ADMIN  \u00b7  Settings"; admin: true; bannerRight: 440 }
+    Btn { x: 448; y: 4; width: 76; height: 48; size: 16; text: "Admin"; onTapped: app.go("admin") }
+    Btn { x: 532; y: 4; width: 148; height: 48; size: 16; text: "Backup & restore"; onTapped: app.go("backup") }
+    Btn { x: 688; y: 4; width: 184; height: 48; size: 16; text: "Other payment methods"; onTapped: app.go("methods") }
+    Btn { x: 880; y: 4; width: 136; height: 48; size: 16; text: "Back to sales"; onTapped: app.go("sell") }
     Column {
         x: 16
         y: 68

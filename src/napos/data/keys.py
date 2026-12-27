@@ -31,9 +31,10 @@ def sync_folder(folder: Path) -> None:
         os.close(handle)
 
 
-def create_key(path: Path) -> bytes:
-    """Make a new key file. Fails if one is already there."""
-    key = secrets.token_bytes(LENGTH)
+def write_key(path: Path, key: bytes) -> None:
+    """Write a 32-byte key file with owner-only permissions. Fails if one is already there."""
+    if len(key) != LENGTH:
+        raise ValueError("a database key must be 32 bytes")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)  # Windows must not translate bytes
     handle = os.open(path, flags, 0o600)
     try:
@@ -46,6 +47,12 @@ def create_key(path: Path) -> bytes:
         path.unlink(missing_ok=True)
         raise
     sync_folder(path.parent)
+
+
+def create_key(path: Path) -> bytes:
+    """Make a new key file. Fails if one is already there."""
+    key = secrets.token_bytes(LENGTH)
+    write_key(path, key)
     return key
 
 

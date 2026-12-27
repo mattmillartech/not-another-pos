@@ -8,13 +8,14 @@ import secrets
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
 
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
-from ..data.database import connect
-from ..data.keys import create_key, read_key, recovery_text, sync_folder
+from ..data.database import BackupInfo, WrongKey, backup, connect, verify_backup
+from ..data.keys import create_key, key_from_recovery, read_key, recovery_text, sync_folder, write_key
 from ..data.lock import FolderLock
 from ..data.permissions import try_to_restrict
 from ..data.store import (
@@ -49,6 +50,15 @@ class SaveFailed(Exception):
     """Nothing was written. The message says why."""
 
 
+class RecoveryNeeded(FileNotFoundError):
+    """The trial folder is missing till.key or till.db and needs recovery before opening."""
+
+    def __init__(self, folder: Path, kind: str, message: str) -> None:
+        super().__init__(message)
+        self.folder = folder
+        self.kind = kind  # "missing_key" | "missing_db" | "corrupt_db"
+
+
 @dataclass(frozen=True)
 class Resumed:
     """A parked basket taken back to the sale screen."""
@@ -80,10 +90,13 @@ class Till:
         drawer: DrawerDevice | None = None,
         recovery_key: str = "",
         lock: FolderLock | None = None,
+        folder: Path | None = None,
+        key: bytes | None = None,
     ) -> None:
         self.store = store
         self._lock = lock  # held for as long as the till is open
-        self.others = {method.key: method for method in store.methods()}  # those switched off too
+        self._folder = folder
+        self._key = key
         self.saves = saves
         self._drawer = drawer  # opens the cash drawer; None when the till cannot
         self.drawer_simulated = drawer_simulated(drawer)
@@ -91,6 +104,12 @@ class Till:
         self._opened_for = 0  # the last sale the drawer was opened for
         self._opened_refund = ""  # and the last refund
         self.recovery_key = recovery_key  # only until the first setup is finished
+        self._load_from_store()
+
+    def _load_from_store(self) -> None:
+        """Load or reload all in-memory till state from `self.store`."""
+        store = self.store
+        self.others = {method.key: method for method in store.methods()}  # those switched off too
         self.tax = store.tax_settings()
         self.weigh = store.weigh_settings()
         self.devices = store.device_settings()
@@ -101,6 +120,9 @@ class Till:
         self._code_tries = store.code_tries()
         self.custom_passcode = store.custom_amount_passcode()
         self.drawer_passcode = store.drawer_passcode()
+        self.last_backup_at = store.last_backup_at()
+        self.backup_folder = store.backup_folder()
+        self.backup_interval_hours = store.backup_interval_hours()
         self._day = store.day_totals()
         self._day_stale = False  # something may have been saved since it was read
         # The checkout that was being paid when the till stopped, until it is back on screen.
@@ -403,6 +425,111 @@ class Till:
             self.store.put_device_settings(settings)
         self.devices = settings
 
+    # ----- backup, restore and key verification -----
+
+    def set_backup_folder(self, folder: str) -> None:
+        with writing():
+            self.store.put_backup_folder(folder)
+        self.backup_folder = folder
+
+    def set_backup_interval_hours(self, hours: int) -> None:
+        with writing():
+            self.store.put_backup_interval_hours(hours)
+        self.backup_interval_hours = hours
+
+    def export_backup(self, folder: Path) -> Path:
+        """Write a verified encrypted backup into `folder`. Safe to run off the UI thread.
+
+        Never copies `till.key` and never touches `self.store.db`.
+        """
+        if not self.saves or self._folder is None or self._key is None:
+            raise SaveFailed("Backups are disabled in demo mode.")
+        if not folder.is_dir():
+            raise SaveFailed(f"Backup folder not found: {folder}")
+        stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+        destination = folder / f"till-backup-{stamp}.db"
+        if destination.exists():
+            destination = folder / f"till-backup-{stamp}-{secrets.token_hex(2)}.db"
+        try:
+            backup(self._folder / DATABASE, destination, self._key)
+        except (sqlcipher.Error, OSError, RuntimeError, ValueError) as error:
+            raise SaveFailed(str(error)) from error
+        return destination
+
+    def record_backup(self, at: str | None = None) -> str:
+        """Record `last_backup_at` in the setting table on the main thread."""
+        stamp = at or self.store.clock()
+        with writing():
+            self.store.put_last_backup_at(stamp)
+        self.last_backup_at = stamp
+        return stamp
+
+    def backup_to(self, folder: Path) -> Path:
+        """Run a verified encrypted backup and record `last_backup_at`."""
+        destination = self.export_backup(folder)
+        self.record_backup()
+        return destination
+
+    def verify_backup_file(self, source: Path) -> BackupInfo:
+        """Verify an encrypted backup file against this till's key. Safe to run off the UI thread."""
+        if not self.saves or self._key is None:
+            raise SaveFailed("Restore is disabled in demo mode.")
+        try:
+            return verify_backup(source, self._key)
+        except (WrongKey, ValueError, RuntimeError, OSError, sqlcipher.Error) as error:
+            raise SaveFailed(str(error)) from error
+
+    def verify_recovery_key(self, text: str) -> bool:
+        """Return whether the 64-hex recovery key matches this till's active key without exposing it."""
+        if not self.saves or self._key is None:
+            raise ValueError("Recovery key check is only available in trial mode.")
+        candidate = key_from_recovery(text)
+        return secrets.compare_digest(candidate, self._key)
+
+    def has_pending_checkouts(self) -> bool:
+        """Whether any unfinished checkout row exists in the database."""
+        return bool(self.store.pending_checkouts())
+
+    def restore_from(self, source: Path, code: str, now: float) -> tuple[Attempt, str]:
+        """Verify `source`, check the admin passcode, save a safety copy, swap atomically, and reload."""
+        if not self.saves or self._folder is None or self._key is None:
+            raise SaveFailed("Restore is disabled in demo mode.")
+        if self.has_pending_checkouts():
+            raise SaveFailed("Cannot restore while an unfinished checkout exists.")
+        attempt, problem = self.try_passcode(self.admins(), code, now)
+        if attempt.person is None:
+            return attempt, problem
+        self.verify_backup_file(source)
+        db_path = self._folder / DATABASE
+        stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+        safety = self._folder / f"{DATABASE}.before-restore-{stamp}"
+        try:
+            backup(self.store.db, safety, self._key, replace=True)
+        except (sqlcipher.Error, OSError, RuntimeError, ValueError) as error:
+            raise SaveFailed(f"Could not save safety copy before restore: {error}") from error
+        staged = _stage_file(source, self._folder, f"{DATABASE}.restore-{secrets.token_hex(4)}")
+        clock = self.store.clock
+        try:
+            self.store.db.close()
+            _remove_wal_files(db_path)
+            staged.replace(db_path)
+            sync_folder(self._folder)
+            self.store = Store(connect(db_path, self._key), clock=clock)
+        except BaseException as error:
+            staged.unlink(missing_ok=True)
+            # Roll back to safety copy so the till is never left unusable.
+            try:
+                rollback = _stage_file(safety, self._folder, f"{DATABASE}.rollback-{secrets.token_hex(4)}")
+                _remove_wal_files(db_path)
+                rollback.replace(db_path)
+                sync_folder(self._folder)
+                self.store = Store(connect(db_path, self._key), clock=clock)
+            except BaseException:
+                logging.getLogger(__name__).exception("failed to reopen safety copy after failed restore")
+            raise SaveFailed(f"Restore failed: {error}") from error
+        self._load_from_store()
+        return attempt, problem
+
     # ----- cash drawer -----
 
     def use_drawer(self, drawer: DrawerDevice | None) -> None:
@@ -656,11 +783,19 @@ def _open_locked(
     key_file, database = folder / KEY, folder / DATABASE
     if database.exists() and not database.stat().st_size and database.with_name(f"{DATABASE}-wal").exists():
         # A first start never gets this far. Opening it would delete the sales still in the other file.
-        raise FileNotFoundError(f"{database} is empty but {DATABASE}-wal is not. Restore {DATABASE} from a backup.")
+        raise RecoveryNeeded(
+            folder,
+            "corrupt_db",
+            f"{database} is empty but {DATABASE}-wal is not. Restore {DATABASE} from a backup.",
+        )
     if key_file.exists():
         if not database.exists():
             # Never start a second, empty ledger beside an old key.
-            raise FileNotFoundError(f"{database} is missing. Restore it, or remove {KEY} to start a new trial.")
+            raise RecoveryNeeded(
+                folder,
+                "missing_db",
+                f"{database} is missing. Restore it, or remove {KEY} to start a new trial.",
+            )
         if not key_file.stat().st_size and not database.stat().st_size:
             key_file.unlink()  # stopped before the first key was written, so nothing needs it
             key = create_key(key_file)
@@ -668,7 +803,11 @@ def _open_locked(
             key = read_key(key_file)
     elif database.exists():
         if database.stat().st_size > 0:
-            raise FileNotFoundError(f"{database} has no key file beside it. Restore {KEY} from the recovery key.")
+            raise RecoveryNeeded(
+                folder,
+                "missing_key",
+                f"{database} has no key file beside it. Restore {KEY} from the recovery key.",
+            )
         key = create_key(key_file)  # an interrupted first start: nothing was written with a key yet
         try_to_restrict(database)
     else:
@@ -688,7 +827,67 @@ def _open_locked(
         if not store.people():  # also a database from before there were passcodes
             store.put_people(people)
         recovery = "" if store.recovery_confirmed() else recovery_text(key)
-        return Till(store, drawer=drawer, recovery_key=recovery, lock=lock)
+        return Till(store, drawer=drawer, recovery_key=recovery, lock=lock, folder=folder, key=key)
     except BaseException:
         store.db.close()
         raise
+
+
+def _stage_file(source: Path, folder: Path, name: str) -> Path:
+    """Copy `source` into `folder/name` with 0o600 permissions and fsync so `replace()` is atomic."""
+    staged = folder / name
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    handle = os.open(staged, flags, 0o600)
+    try:
+        with os.fdopen(handle, "wb") as out, source.open("rb") as inp:
+            try_to_restrict(staged)
+            while chunk := inp.read(65536):
+                out.write(chunk)
+            out.flush()
+            os.fsync(out.fileno())
+    except BaseException:
+        staged.unlink(missing_ok=True)
+        raise
+    return staged
+
+
+def _remove_wal_files(db_path: Path) -> None:
+    for suffix in ("-wal", "-shm"):
+        db_path.with_name(f"{db_path.name}{suffix}").unlink(missing_ok=True)
+
+
+def recover_key_file(folder: Path, text: str) -> None:
+    """Recreate `folder/till.key` from the 64-hex recovery key after verifying it opens `till.db`."""
+    key = key_from_recovery(text)
+    db_path = folder / DATABASE
+    if not db_path.exists():
+        raise ValueError(f"{db_path} is missing.")
+    verify_backup(db_path, key)
+    lock = FolderLock(folder)
+    try:
+        write_key(folder / KEY, key)
+    finally:
+        lock.release()
+
+
+def recover_database_file(folder: Path, source: Path) -> BackupInfo:
+    """Verify `source` against `folder/till.key` and atomically restore it as `folder/till.db`."""
+    key_file = folder / KEY
+    if not key_file.exists():
+        raise ValueError(f"{key_file} is missing. Recover the key file first.")
+    key = read_key(key_file)
+    info = verify_backup(source, key)
+    db_path = folder / DATABASE
+    lock = FolderLock(folder)
+    try:
+        staged = _stage_file(source, folder, f"{DATABASE}.recover-{secrets.token_hex(4)}")
+        try:
+            _remove_wal_files(db_path)
+            staged.replace(db_path)
+            sync_folder(folder)
+        except BaseException:
+            staged.unlink(missing_ok=True)
+            raise
+    finally:
+        lock.release()
+    return info

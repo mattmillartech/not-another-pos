@@ -41,7 +41,8 @@ from ..services.access import Attempt, hash_passcode
 from ..services.catalog import filter_products
 from ..services.day_close import DayCloseService, DaySummary
 from ..services.refunds import RefundDesk
-from ..services.till import Resumed, SaveFailed, Till, open_demo
+from ..services.till import RecoveryNeeded, Resumed, SaveFailed, Till, open_demo
+from .backup import BackingUp
 from .devices import TEST_SLIP, after, devices_view, scale_line
 from .importing import CatalogImportDesk, write_catalog_file, write_errors_file, write_template_file
 from .invoicing import Invoicing
@@ -63,6 +64,7 @@ ADMIN_ROWS = 8  # products on one page of the admin list
 ADMIN_SCREENS = (
     "admin",
     "settings",
+    "backup",
     "devices",
     "methods",
     "refund",
@@ -168,7 +170,7 @@ def demo_till(drawer: DrawerDevice | None = None) -> Till:
     return till
 
 
-class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObject):
+class Controller(BackingUp, Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObject):
     changed = Signal()
     weighingChanged = Signal()  # apart from `changed`, so a moving scale does not redraw the cart
 
@@ -179,6 +181,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         printer: ReceiptPrinter | None = None,
         scanner: BarcodeScanner | None = None,
         hardware: Hardware | None = None,
+        recovery: RecoveryNeeded | None = None,
     ) -> None:
         super().__init__()
         self.till = till or demo_till()
@@ -188,7 +191,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._devices: Devices | None = None
         self._found_printers: list[str] = []
         self._found_ports: list[str] = []
-        if hardware is not None:
+        if hardware is not None and recovery is None:
             self._open_devices()
         self._simulated = self.till.drawer_simulated or (self.printer is not None and self.printer.status().simulated)
         self._test_print: object | None = None
@@ -216,7 +219,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._kept = True  # and whether at least its payments are saved, for a restart
         self._restored = False  # the sale on screen was being paid when the till last stopped
         self._settling = ""  # the admin finishing it in place of its clerk
-        self._screen = "setup" if self.till.needs_setup else "start"
+        self._screen = "recovery" if recovery is not None else "setup" if self.till.needs_setup else "start"
         self._setup_confirmed = False
         self._setup_first = ""
         self._setup_entry = ""
@@ -265,6 +268,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._start_invoicing(demo.CASH_STEP)
         self._new_methods()
         self._new_reports()
+        self._new_backup()
+        self._new_recovery(recovery)
         self._bg = _BgBridge(self)
         self._bg.done.connect(self._on_bg_done)
         self._bg_seq = 0
@@ -310,6 +315,42 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
 
     def _new_sale(self) -> Sale:
         return Sale(cash_step=demo.CASH_STEP, tax=self.till.tax, methods=self.till.methods)
+
+    def _reload_after_restore(self) -> None:
+        """Refresh controller state after replacing the live database with a verified backup."""
+        self.sale = self._new_sale()
+        self._checkout = uuid4().hex
+        self._unsaved = None
+        self._kept = True
+        self._restored = False
+        self._settling = ""
+        self._undo = None
+        self._active = None
+        self._admin = "jam" if "jam" in self.products else next(iter(self.products))
+        self._admin_page = 0
+        self._desk = self._new_desk()
+        self._day_close = DayCloseService(self.till)
+        self._start_paying_out(demo.CASH_STEP)
+        self._start_invoicing(demo.CASH_STEP)
+        self._new_methods()
+        self._new_reports()
+
+    def _adopt_recovered_till(self, till: Till) -> None:
+        """Replace the placeholder till once startup recovery succeeds, then open Setup or Start."""
+        old = self.till
+        self.till = till
+        old.close()
+        self._recovery = None
+        self._recovery_entry = ""
+        self._recovery_candidate = None
+        self._recovery_error = ""
+        self._demo_hint = not self.till.saves
+        if self.hardware is not None:
+            self._open_devices()
+        self._reload_after_restore()
+        self._new_backup()
+        self._screen = "setup" if self.till.needs_setup else "start"
+        self._emit()
 
     def _new_desk(self) -> RefundDesk:
         return RefundDesk(self.till, demo.CASH_STEP)
@@ -631,7 +672,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             if self._naming and self._naming.purpose == "custom":
                 self._naming = None
             self._emit()
-        if not self._elevated:
+        if not self._elevated or self._backup_busy:
             return
         self._elevated = False
         self._pricing, self._editing_tare, self._entry, self._rate, self._new_code = False, False, "", None, None
@@ -880,12 +921,16 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         count = len(sale.lines)
         end = max(count - self._cart_back, min(ROWS, count))
         first = max(end - ROWS, 0)
+        banner, backup_overdue = self._backup_banner()
         return {
             "screen": self._screen,
             "setup": self._setup_view(),
             "shop": demo.SHOP,
             "saves": self.till.saves,
-            "banner": "TRIAL: saved on this computer" if self.till.saves else "DEMO: nothing is saved",
+            "banner": banner,
+            "backupOverdue": backup_overdue,
+            "backup": self._backup_view() if self._screen == "backup" else {},
+            "recovery": self._recovery_view() if self._screen == "recovery" else {},
             "clerk": self._seller,
             "unfinished": self._unfinished_view(),
             "clerks": self.till.clerks(),
@@ -1595,9 +1640,13 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
 
     @Slot(str)
     def go(self, screen: str) -> None:
-        if self.till.needs_setup:
+        if self._screen == "recovery" or self.till.needs_setup:
             return
-        if (self._screen == "import" and self._importer.busy) or (self._screen == "reports" and self._report_busy):
+        if (
+            (self._screen == "import" and self._importer.busy)
+            or (self._screen == "reports" and self._report_busy)
+            or (self._screen == "backup" and self._backup_busy)
+        ):
             return  # a file is being read or written; it takes a moment
         if screen == "pay" and not self.sale.lines:
             return
@@ -1650,6 +1699,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             self._new_invoices()
         if screen == "methods" and self._screen != "methods":
             self._new_methods()
+        if screen == "backup" and self._screen != "backup" and not self._backup_busy:
+            self._new_backup()
         if screen == "import" and self._screen != "import" and not self._importer.busy:
             self._importer.reset()
         self._admin_notice = ""
