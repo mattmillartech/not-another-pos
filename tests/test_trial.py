@@ -1,16 +1,20 @@
 """The screens on a real encrypted database: what is sold stays sold."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from sqlcipher3 import dbapi2 as sqlcipher
 
 from napos import demo
 from napos.services.till import SavedTill, open_trial
 from napos.ui.controller import Controller
 
 
-def open_in(folder: Path) -> tuple[SavedTill, str | None]:
-    return open_trial(folder, demo.PRODUCTS, demo.TAX, demo.METHODS)
+def open_in(folder: Path) -> tuple[SavedTill, list[str]]:
+    shown: list[str] = []
+    till = open_trial(folder, demo.PRODUCTS, demo.TAX, demo.METHODS, shown.append)
+    return till, shown
 
 
 def sell(controller: Controller, *keys: str) -> None:
@@ -23,7 +27,7 @@ def sell(controller: Controller, *keys: str) -> None:
 
 def test_sales_stock_prices_and_tax_survive_a_restart(tmp_path: Path) -> None:
     till, recovery = open_in(tmp_path)
-    assert recovery
+    assert len(recovery) == 1
     controller = Controller(till)
     controller.start("Alex")
     sell(controller, "bread", "coffee")
@@ -40,7 +44,7 @@ def test_sales_stock_prices_and_tax_survive_a_restart(tmp_path: Path) -> None:
     till.store.db.close()
 
     again, recovery = open_in(tmp_path)
-    assert recovery is None
+    assert recovery == []
     assert again.products["bread"].stock == 7000
     assert again.products["coffee"].price == 310
     assert again.tax.enabled
@@ -90,3 +94,58 @@ def test_an_admin_change_that_cannot_be_saved_says_so(tmp_path: Path) -> None:
     controller.pick("coffee")
     controller.toggleCounted()
     assert "disk full" in controller.view["message"] and not controller.view["admin"]["counted"]
+
+
+def test_change_owed_stays_on_screen_when_a_cash_sale_cannot_be_saved(tmp_path: Path) -> None:
+    till, _ = open_in(tmp_path)
+    till.store.db.execute("CREATE TRIGGER fail BEFORE INSERT ON sale BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+    controller = Controller(till)
+    controller.start("Alex")
+    controller.tap("coffee")
+    controller.go("pay")
+    controller.quickCash(2000)
+    controller.acceptCash()
+    assert controller.view["pay"]["change"] == "$17.25"
+
+
+def test_an_interrupted_first_start_is_finished_on_the_next(tmp_path: Path) -> None:
+    broken = [*demo.PRODUCTS, replace(demo.PRODUCTS[0], key="bad", tax="no-such-rate")]
+    shown: list[str] = []
+    with pytest.raises(ValueError):
+        open_trial(tmp_path, broken, demo.TAX, demo.METHODS, shown.append)
+    till, again = open_in(tmp_path)
+    assert shown == again and len(again) == 1
+    assert len(till.products) == len(demo.PRODUCTS) and till.products["bread"].stock == 8000
+
+
+def test_counting_switched_on_again_starts_from_nothing(tmp_path: Path) -> None:
+    till, _ = open_in(tmp_path)
+    controller = Controller(till)
+    controller.start("Alex")
+    controller.go("admin")
+    controller.pick("bread")
+    controller.toggleCounted()
+    controller.toggleCounted()
+    assert till.products["bread"].stock == 0
+
+
+def test_a_missing_database_is_not_replaced_by_an_empty_one(tmp_path: Path) -> None:
+    till, _ = open_in(tmp_path)
+    till.store.db.close()
+    (tmp_path / "till.db").rename(tmp_path / "moved.db")
+    with pytest.raises(FileNotFoundError):
+        open_in(tmp_path)
+    assert not (tmp_path / "till.db").exists()
+
+
+def test_stock_received_is_not_reported_unsaved_when_only_the_reread_fails(tmp_path: Path) -> None:
+    till, _ = open_in(tmp_path)
+    real = till.store.products
+
+    def fail() -> list[object]:
+        raise sqlcipher.OperationalError("busy")
+
+    till.store.products = fail  # type: ignore[assignment,method-assign]
+    till.receive("bread", 12)  # no SaveFailed: it was written
+    till.store.products = real  # type: ignore[method-assign]
+    assert till.store.stock("bread") == 20000

@@ -28,11 +28,12 @@ def till_for(arguments: list[str]) -> Till | None:
     chosen = parser.parse_args(arguments)
     if chosen.demo:
         return None
-    till, recovery = open_trial(chosen.trial, demo.PRODUCTS, demo.TAX, demo.METHODS)
-    if recovery:
-        print("Write this recovery key down and keep it away from this computer:", file=sys.stderr)
-        print(f"  {recovery}", file=sys.stderr)
-    return till
+    return open_trial(chosen.trial, demo.PRODUCTS, demo.TAX, demo.METHODS, show_recovery)
+
+
+def show_recovery(recovery: str) -> None:
+    print("Write this recovery key down and keep it away from this computer:", file=sys.stderr)
+    print(f"  {recovery}", file=sys.stderr, flush=True)
 
 
 def main(argv: list[str] | None = None) -> int:

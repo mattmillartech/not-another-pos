@@ -185,7 +185,8 @@ class Controller(QObject):
         sale = self.sale
         typed = self._typed_cents()
         received = typed if typed is not None else 0
-        change = max(received - sale.cash_due, 0)
+        # A paid sale that would not save still owes its change.
+        change = max(received - sale.cash_due, 0) if self._unsaved is None else self._unsaved
         rounded = sale.cash_due != sale.due
         cash_view = self._pay == "cash"
         face = self._vouchers * demo.VOUCHER_VALUE

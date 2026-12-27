@@ -6,7 +6,8 @@ encrypted database.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+import logging
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -75,24 +76,32 @@ class SavedTill(Till):
         self.store = store
 
     def _reload(self) -> None:
-        self.products = {product.key: product for product in self.store.products()}
+        """Read the products again after a write.
+
+        A failure here is not a failed write: the change is saved, and saying
+        otherwise would have the clerk enter it twice.
+        """
+        try:
+            self.products = {product.key: product for product in self.store.products()}
+        except sqlcipher.Error:
+            logging.getLogger(__name__).exception("saved, but the products could not be read again")
 
     def complete(self, checkout: str, clerk: str, sale: Sale) -> int:
         with _writing():
             number = self.store.save_sale(checkout, clerk, sale)
-            self._reload()
+        self._reload()
         return number
 
     def put_product(self, product: Product) -> None:
         with _writing():
             self.store.put_product(product)
-            self._reload()
+        self._reload()
 
     def receive(self, key: str, units: int) -> None:
         if self.products[key].stock is not None:
             with _writing():
                 self.store.move_stock(key, "received", units * ONE)
-                self._reload()
+            self._reload()
 
     def set_tax(self, settings: TaxSettings) -> None:
         with _writing():
@@ -101,28 +110,31 @@ class SavedTill(Till):
 
 
 def open_trial(
-    folder: Path, products: Iterable[Product], tax: TaxSettings, methods: dict[str, Method]
-) -> tuple[SavedTill, str | None]:
+    folder: Path,
+    products: Iterable[Product],
+    tax: TaxSettings,
+    methods: dict[str, Method],
+    show_recovery: Callable[[str], None],
+) -> SavedTill:
     """Open the trial database in `folder`, filling a new one with sample products.
 
-    Also returns the recovery key when this call made the key, so that it can be
-    shown once.
+    `show_recovery` is given the recovery key before anything is filled, and
+    again on each start until the first setup has finished.
     """
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     key_file, database = folder / KEY, folder / DATABASE
-    recovery = None
     if key_file.exists():
+        if not database.exists():
+            # Never start a second, empty ledger beside an old key.
+            raise FileNotFoundError(f"{database} is missing. Restore it, or remove {KEY} to start a new trial.")
         key = read_key(key_file)
     elif database.exists():
-        raise FileNotFoundError(f"{database} has no key file beside it; restore {KEY} from the recovery key")
+        raise FileNotFoundError(f"{database} has no key file beside it. Restore {KEY} from the recovery key.")
     else:
         key = create_key(key_file)
-        recovery = recovery_text(key)
+        database.touch(mode=0o600)
     store = Store(connect(database, key))
-    if not store.products():
-        store.put_tax_settings(tax)
-        for product in products:
-            store.put_product(product)
-            if product.stock:
-                store.move_stock(product.key, "received", product.stock)
-    return SavedTill(store, methods), recovery
+    if not store.initialised():
+        show_recovery(recovery_text(key))
+        store.initialise(products, tax)
+    return SavedTill(store, methods)

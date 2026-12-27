@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -74,7 +74,19 @@ class Store:
         with transaction(self.db):
             self._put_product(product)
 
+    def initialised(self) -> bool:
+        return self.db.execute("SELECT 1 FROM setting WHERE name = 'setup.done'").fetchone() is not None
+
+    def initialise(self, products: Iterable[Product], tax: TaxSettings) -> None:
+        """Fill a new database with its first products and settings, all or nothing."""
+        with transaction(self.db):
+            self._put_tax_settings(tax)
+            for product in products:
+                self._put_product(product)
+            self.db.execute("INSERT INTO setting VALUES ('setup.done', '1')")
+
     def _put_product(self, product: Product) -> None:
+        was_counted = self._counted(product.key)
         known = "SELECT 1 FROM tax_rate WHERE key = ?"
         if product.tax not in ("", "none") and not self.db.execute(known, (product.tax,)).fetchone():
             raise ValueError(f"there is no tax rate called {product.tax!r}")
@@ -96,6 +108,12 @@ class Store:
                 product.tax,
             ),
         )
+        # Counting starts, or starts again, from the count given now: sales made
+        # while it was off left no movement.
+        if product.stock is not None and not was_counted:
+            opening = product.stock - self.stock(product.key)
+            if opening:
+                self._movement(product.key, "corrected", opening, None, "opening count")
 
     def products(self) -> list[Product]:
         rows = self.db.execute(
@@ -112,8 +130,11 @@ class Store:
 
     def put_tax_settings(self, settings: TaxSettings) -> None:
         """Replace the till's tax settings. Saved sales keep the tax they were made with."""
-        keys = {rate.key for rate in settings.rates}
         with transaction(self.db):
+            self._put_tax_settings(settings)
+
+    def _put_tax_settings(self, settings: TaxSettings) -> None:
+            keys = {rate.key for rate in settings.rates}
             used = self.db.execute("SELECT DISTINCT tax FROM product WHERE tax NOT IN ('', 'none')").fetchall()
             missing = {row[0] for row in used} | ({settings.default} - {""})
             if missing - keys:

@@ -120,7 +120,7 @@ Item {
         visible: p.unsaved
         primary: true
         size: 24
-        text: "Paid but not saved. Try saving again"
+        text: "Paid but not saved. Give " + p.change + " change. Try saving again"
         onTapped: app.saveAgain()
     }
 }
