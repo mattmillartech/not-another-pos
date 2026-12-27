@@ -16,9 +16,6 @@ from ..services.day_close import DaySummary
 from ..services.payouts import PayoutDesk, PayoutService
 from ..services.till import SaveFailed, Till
 
-if TYPE_CHECKING:
-    from .controller import Naming
-
 
 def demo_payees(till: Till) -> None:
     """Give the demo its invented payees and rates."""
@@ -42,10 +39,28 @@ class PayingOut:
         _screen: str
         _elevated: bool
         _clerk: str
-        _naming: Naming | None
         _drawer_activity: int
 
         def _emit(self, message: str = "") -> None: ...
+        def _open_naming(
+            self,
+            purpose: str,
+            text: str = "",
+            *,
+            title: str = "",
+            hint: str = "",
+            done: Callable[[str], str] | None = None,
+        ) -> None: ...
+        def _run_action(
+            self,
+            screen: str,
+            act: Callable[[], str | None],
+            *,
+            allow: bool = True,
+            save_prefix: str = "Not saved: ",
+            before: Callable[[], None] | None = None,
+            after: Callable[[], None] | None = None,
+        ) -> None: ...
         def _day(self) -> DaySummary: ...
         def _ask_admin(
             self,
@@ -72,26 +87,25 @@ class PayingOut:
                 view["warning"] = f"That is more than the {money(max(expected, 0))} expected in the drawer."
         return view
 
+    def _sync_payout_before(self) -> None:
+        self._payouts.typed = self._entry
+
+    def _sync_payout_after(self) -> None:
+        self._entry = self._payouts.typed
+
     def _payout_does(self, act: Callable[[], str | None]) -> None:
         """Run one action on the Payouts screen, which needs the admin passcode."""
-        if not self._elevated or self._screen != "payouts":
-            return
-        self._payouts.typed = self._entry
-        try:
-            problem = act() or ""
-        except SaveFailed as error:
-            problem = f"Not saved: {error}"
-        except ValueError as error:
-            problem = str(error)
-        self._entry = self._payouts.typed
-        self._emit(problem)
+        self._run_action(
+            "payouts",
+            act,
+            before=self._sync_payout_before,
+            after=self._sync_payout_after,
+        )
 
     def _payout_types(
         self, title: str, text: str, done: Callable[[str], str | None], unit: bool = False, hint: str = ""
     ) -> None:
         """Open the on-screen keyboard. `done` takes what was typed, and says what is wrong with it."""
-        from .controller import Naming
-
         if not self._elevated or self._screen != "payouts":
             return
 
@@ -104,8 +118,7 @@ class PayingOut:
             self._entry = self._payouts.typed
             return problem
 
-        self._naming = Naming("unit" if unit else "payout", text, title=title, hint=hint, done=take)
-        self._emit()
+        self._open_naming("unit" if unit else "payout", text, title=title, hint=hint, done=take)
 
     @Slot(str)
     def payoutTab(self, tab: str) -> None:

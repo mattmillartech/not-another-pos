@@ -11,9 +11,6 @@ from ..domain.sale import Sale
 from ..services.methods import MethodDesk
 from ..services.till import SaveFailed, Till
 
-if TYPE_CHECKING:
-    from .controller import Naming
-
 
 class SettingUpMethods:
     """The part of the controller behind MethodScreen.qml."""
@@ -24,9 +21,27 @@ class SettingUpMethods:
         _screen: str
         _elevated: bool
         _entry: str
-        _naming: Naming | None
 
         def _emit(self, message: str = "") -> None: ...
+        def _open_naming(
+            self,
+            purpose: str,
+            text: str = "",
+            *,
+            title: str = "",
+            hint: str = "",
+            done: Callable[[str], str] | None = None,
+        ) -> None: ...
+        def _run_action(
+            self,
+            screen: str,
+            act: Callable[[], str | None],
+            *,
+            allow: bool = True,
+            save_prefix: str = "Not saved: ",
+            before: Callable[[], None] | None = None,
+            after: Callable[[], None] | None = None,
+        ) -> None: ...
 
     def _new_methods(self) -> None:
         self._methods = MethodDesk(self.till)
@@ -34,6 +49,9 @@ class SettingUpMethods:
 
     def _methods_view(self) -> dict[str, Any]:
         return self._methods.view()
+
+    def _sync_methods(self) -> None:
+        self.sale.methods = self.till.methods  # what has been paid on it keeps the rules it had
 
     def _change_method(self, act: Callable[[], None]) -> str:
         """Run one change, and say what is wrong with it, if anything."""
@@ -44,23 +62,19 @@ class SettingUpMethods:
         except ValueError as error:
             return str(error)
         finally:
-            self.sale.methods = self.till.methods  # what has been paid on it keeps the rules it had
+            self._sync_methods()
         return ""
 
     def _method_does(self, act: Callable[[], None]) -> None:
-        if self._elevated and self._screen == "methods":
-            self._emit(self._change_method(act))
+        self._run_action("methods", act, after=self._sync_methods)
 
     def _method_types(self, title: str, text: str, done: Callable[[str], None]) -> None:
-        from .controller import Naming
-
         if self._elevated and self._screen == "methods":
 
             def take(name: str) -> str:
                 return self._change_method(lambda: done(name))
 
-            self._naming = Naming("method", text, title=title, done=take)
-            self._emit()
+            self._open_naming("method", text, title=title, done=take)
 
     @Slot(int)
     def methodTurn(self, by: int) -> None:
