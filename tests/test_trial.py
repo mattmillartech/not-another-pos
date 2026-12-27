@@ -157,13 +157,16 @@ def test_stock_received_is_not_reported_unsaved_when_only_the_reread_fails(tmp_p
     till, _ = open_in(tmp_path)
     real = till.store.products
 
-    def fail() -> list[object]:
+    def fail(keys: object = None) -> list[object]:
         raise sqlcipher.OperationalError("busy")
 
     till.store.products = fail  # type: ignore[assignment,method-assign]
     till.receive("bread", 12)  # no SaveFailed: it was written
     till.store.products = real  # type: ignore[method-assign]
     assert till.store.stock("bread") == 20000
+    assert till.products["bread"].stock != 20000
+    till.put_product(till.products["coffee"])  # the next write reads the missed product too
+    assert till.products["bread"].stock == 20000
 
 
 def test_a_new_trial_asks_for_an_admin_passcode_and_keeps_it(tmp_path: Path) -> None:
@@ -219,6 +222,13 @@ def test_a_database_from_before_passcodes_is_upgraded(tmp_path: Path, monkeypatc
     assert till.clerks() == demo.CLERKS and till.admins()[0].passcode == ""
     assert list(till.products) == ["tea"] and not till.products["tea"].hidden
     assert list(tmp_path.glob(f"till.db.before-{len(database.MIGRATIONS)}-from-1*"))
+    plan = " ".join(
+        row[3]
+        for row in till.store.db.execute(
+            "EXPLAIN QUERY PLAN SELECT coalesce(sum(quantity), 0) FROM stock_movement WHERE product_key = ?", ("tea",)
+        ).fetchall()
+    )
+    assert "USING COVERING INDEX stock_by_product" in plan
 
 
 def test_a_count_that_cannot_be_saved_is_said_on_the_lock_screen(tmp_path: Path) -> None:
@@ -269,7 +279,7 @@ def test_stock_and_new_products_stay_right_when_the_reread_fails(tmp_path: Path)
     till, _ = open_in(tmp_path)
     real = till.store.products
 
-    def fail() -> list[object]:
+    def fail(keys: object = None) -> list[object]:
         raise sqlcipher.OperationalError("busy")
 
     till.store.products = fail  # type: ignore[assignment,method-assign]
@@ -289,6 +299,72 @@ def test_stock_and_new_products_stay_right_when_the_reread_fails(tmp_path: Path)
     controller.key("2")
     controller.savePrice()
     assert controller.view["admin"]["name"] == "Plum"
+
+
+def test_post_write_refreshes_only_affected_products_and_preserves_order(tmp_path: Path) -> None:
+    till, _ = open_in(tmp_path)
+    original_order = list(till.products)
+    calls: list[tuple[str, ...] | None] = []
+    real = till.store.products
+
+    def spy(keys: object = None) -> list[object]:
+        calls.append(None if keys is None else tuple(keys))  # type: ignore[arg-type]
+        return real(keys)  # type: ignore[arg-type,return-value]
+
+    till.store.products = spy  # type: ignore[assignment,method-assign]
+
+    # Selling only an uncounted item skips the reload completely.
+    controller = Controller(till)
+    controller.start("Alex")
+    sell(controller, "coffee")
+    assert calls == []
+
+    # Selling a counted + uncounted basket reloads only the counted product key.
+    controller.newSale()
+    sell(controller, "bread", "coffee")
+    assert calls == [("bread",)]
+    assert till.products["bread"].stock == 7000
+    assert list(till.products) == original_order
+
+    # Editing an existing product refreshes only that key and keeps insertion order.
+    calls.clear()
+    till.put_product(replace(till.products["coffee"], price=315))
+    assert calls == [("coffee",)]
+    assert till.products["coffee"].price == 315
+    assert list(till.products) == original_order
+
+    # Adding a new product refreshes only that key and appends it at the end.
+    calls.clear()
+    plum = replace(till.products["coffee"], key="plum", name="Plum", price=200)
+    till.put_product(plum)
+    assert calls == [("plum",)]
+    assert list(till.products) == [*original_order, "plum"]
+
+    # Receiving stock and correcting stock refresh only that key.
+    calls.clear()
+    till.receive("bread", 5)
+    assert calls == [("bread",)]
+    assert till.products["bread"].stock == 12000
+
+    calls.clear()
+    till.correct_stock("bread", 9000)
+    assert calls == [("bread",)]
+    assert till.products["bread"].stock == 9000
+
+    # Refunding without restock skips reload; refunding with restock refreshes only the restocked counted key.
+    calls.clear()
+    quote = till.quotes(2, [1000, 0], demo.CASH_STEP, False)[0]
+    till.refund("r1", 2, "Alex", "returned", quote, frozenset(), demo.CASH_STEP, False)
+    assert calls == []
+
+    # A second sale to test restocking on refund.
+    controller.newSale()
+    sell(controller, "bread")
+    calls.clear()
+    quote = till.quotes(3, [1000], demo.CASH_STEP, False)[0]
+    till.refund("r2", 3, "Alex", "returned", quote, frozenset({0}), demo.CASH_STEP, False)
+    assert calls == [("bread",)]
+    assert till.products["bread"].stock == 9000
 
 
 def test_parked_carts_survive_trial_restart_with_snapshots_and_off_thread_io(tmp_path: Path) -> None:

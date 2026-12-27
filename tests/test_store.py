@@ -259,6 +259,52 @@ def test_a_missing_database_is_not_backed_up_as_empty(tmp_path: Path, store: Sto
     assert (tmp_path / "copy.db").read_bytes() == good and not (tmp_path / "till.db").exists()
 
 
+def test_products_can_be_loaded_by_key_and_uncounted_items_skip_stock(store: Store) -> None:
+    honey = Product("honey", "Honey", 950, "Food", stock=3000)
+    store.put_product(honey)
+    # Turn bread off counting after it already has stock movements; its stock must read back as None.
+    store.put_product(replace(BREAD, stock=None))
+
+    assert [p.key for p in store.products()] == ["bread", "soap", "honey"]
+    assert [p.stock for p in store.products()] == [None, None, 3000]
+    assert store.products([]) == []
+
+    subset = store.products(["honey", "bread", "honey", "missing"])
+    assert [(p.key, p.stock) for p in subset] == [("bread", None), ("honey", 3000)]
+
+
+def test_stock_queries_use_the_covering_index(store: Store) -> None:
+    products_plan = " ".join(
+        row[3]
+        for row in store.db.execute(
+            "EXPLAIN QUERY PLAN SELECT p.key, p.name, p.price, p.category, p.weighed, p.unit, p.counted, p.voucher_ok,"
+            " p.tax, p.hidden, CASE WHEN p.counted"
+            " THEN (SELECT coalesce(sum(quantity), 0) FROM stock_movement m WHERE m.product_key = p.key)"
+            " ELSE NULL END FROM product p ORDER BY p.rowid"
+        ).fetchall()
+    )
+    filtered_plan = " ".join(
+        row[3]
+        for row in store.db.execute(
+            "EXPLAIN QUERY PLAN SELECT p.key, p.name, p.price, p.category, p.weighed, p.unit, p.counted, p.voucher_ok,"
+            " p.tax, p.hidden, CASE WHEN p.counted"
+            " THEN (SELECT coalesce(sum(quantity), 0) FROM stock_movement m WHERE m.product_key = p.key)"
+            " ELSE NULL END FROM product p WHERE p.key IN (?) ORDER BY p.rowid",
+            ("bread",),
+        ).fetchall()
+    )
+    stock_plan = " ".join(
+        row[3]
+        for row in store.db.execute(
+            "EXPLAIN QUERY PLAN SELECT coalesce(sum(quantity), 0) FROM stock_movement WHERE product_key = ?",
+            ("bread",),
+        ).fetchall()
+    )
+    assert "USING COVERING INDEX stock_by_product" in products_plan
+    assert "USING COVERING INDEX stock_by_product" in filtered_plan
+    assert "USING COVERING INDEX stock_by_product" in stock_plan
+
+
 def test_parked_cart_round_trip_and_ledger_isolation(store: Store) -> None:
     from napos.domain.discount import Discount
 
@@ -324,17 +370,17 @@ def test_empty_and_frozen_baskets_cannot_be_parked(store: Store) -> None:
         store.park_cart("Alex", pending)
 
 
-def test_migration_5_upgrades_v4_database_with_backup(tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_migration_6_upgrades_v5_database_with_backup(tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch) -> None:
     from napos.data import database
 
     with monkeypatch.context() as old:
-        old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:4])
-        db = database.connect(tmp_path / "v4.db", key)
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
+        old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:5])
+        db = database.connect(tmp_path / "v5.db", key)
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 5
         db.close()
-    upgraded = Store(connect(tmp_path / "v4.db", key))
+    upgraded = Store(connect(tmp_path / "v5.db", key))
     assert upgraded.db.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS)
-    assert list(tmp_path.glob(f"v4.db.before-{len(MIGRATIONS)}-from-4*"))
+    assert list(tmp_path.glob(f"v5.db.before-{len(MIGRATIONS)}-from-5*"))
     sale = Sale()
     sale.add(SOAP)
     assert upgraded.park_cart("Alex", sale).id == 1

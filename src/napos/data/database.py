@@ -137,7 +137,12 @@ MIGRATIONS = (
     """,
     # 4: products taken off the sale screen
     "ALTER TABLE product ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;",
-    # 5: parked carts, isolated from sales, payments and stock movements
+    # 5: cover stock sums in the movement index
+    """
+    DROP INDEX IF EXISTS stock_by_product;
+    CREATE INDEX stock_by_product ON stock_movement(product_key, quantity);
+    """,
+    # 6: parked carts, isolated from sales, payments and stock movements
     """
     CREATE TABLE parked_cart (
         id INTEGER PRIMARY KEY AUTOINCREMENT,

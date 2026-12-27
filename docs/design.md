@@ -36,7 +36,7 @@ Qt 6 with QML screens, and Python (PySide6) for the logic.
 
 - Pricing, rounding, refunds and reports live in plain Python modules that do not import Qt, so they can be tested alone.
 - Scale, printer, drawer and database work runs off the screen thread.
-- Linux is the first target. Windows is wanted too.
+- Linux is the first target, on Ubuntu 24.04 LTS, Arch Linux and Fedora. Windows 10 and Windows 11 are targets too.
 - The main alternative considered was C# with Avalonia. It checks more at compile time, but Qt is the stronger fit for a Linux-first touch till.
 - Qt Virtual Keyboard is offered under GPL-3.0, which suits this project's licence.
 
@@ -93,4 +93,4 @@ Selling by weight may require an approved and inspected scale where you trade.
 ## Not decided
 
 - How it is packaged and updated.
-- Which Linux distribution is supported first.
+- Which Linux distribution goes on the till first. Ubuntu, Arch and Fedora are all supported.

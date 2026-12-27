@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
 from time import time
+from typing import Any
 from uuid import uuid4
 
 from PySide6.QtCore import Property, QCoreApplication, QObject, QTimer, Signal, Slot
@@ -14,7 +15,7 @@ from .. import demo
 from ..domain.access import usable
 from ..domain.discount import Discount
 from ..domain.money import ONE, line_total, money, parse_decimal, quantity_text
-from ..domain.sale import ParkedCart, Product, Sale
+from ..domain.sale import Line, ParkedCart, Product, Sale
 from ..domain.tax import NO_TAX, TaxRate, TaxSettings
 from ..services.access import check, hash_passcode
 from ..services.till import SaveFailed, Till, open_demo
@@ -100,7 +101,7 @@ class Controller(QObject):
         self._allowed: set[str] = set()  # items already allowed past their count in this sale
         self._pay = "cash"
         self._vouchers = 1
-        self._saved: dict = {}
+        self._saved: dict[str, str] = {}
         self._message = ""
         self._admin = "jam" if "jam" in self.products else next(iter(self.products))
         self._admin_page = 0
@@ -114,7 +115,7 @@ class Controller(QObject):
         self._cash_moves = 0
         self._counted: int | None = None
         self._count_at = 0
-        self._undo: tuple | None = None  # the lines and discount before the last removal
+        self._undo: tuple[list[Line], Discount | None] | None = None  # the lines and discount before the last removal
         self._parked_open = False
         self._parked_page = 0
         self._confirm_discard: int | None = None
@@ -155,7 +156,7 @@ class Controller(QObject):
 
     # ----- passcodes -----
 
-    def _lock_view(self) -> dict:
+    def _lock_view(self) -> dict[str, Any]:
         lock = self._lock
         if lock is None:
             return {}
@@ -285,7 +286,7 @@ class Controller(QObject):
 
     # ----- what the screens read -----
 
-    def _naming_view(self) -> dict:
+    def _naming_view(self) -> dict[str, Any]:
         naming = self._naming
         if naming is None:
             return {}
@@ -323,7 +324,7 @@ class Controller(QObject):
         except ValueError:
             return None
 
-    def _discount_view(self) -> dict:
+    def _discount_view(self) -> dict[str, Any]:
         if not self._discounting:
             return {}
         sale = self.sale
@@ -340,15 +341,15 @@ class Controller(QObject):
             view["preview"] = f"{money(sale.total)} becomes {money(after)}"
         return view
 
-    def _new_code_view(self) -> dict:
+    def _new_code_view(self) -> dict[str, Any]:
         if self._new_code is None:
             return {}
         if not self._new_code:
             return {"code": "", "title": "New code, 3 to 8 digits"}
         return {"code": self._new_code, "title": f"Code {self._new_code} takes off", "byAmount": self._by_amount}
 
-    @Property("QVariantMap", notify=changed)
-    def view(self) -> dict:
+    @Property("QVariantMap", notify=changed)  # type: ignore[arg-type]  # PySide6 stubs omit str type names
+    def view(self) -> dict[str, Any]:
         sale = self.sale
         shown, pages = self._shown(), self._pages()
         page = min(self._page, pages - 1)  # products can be hidden or moved away
@@ -424,7 +425,7 @@ class Controller(QObject):
             return ""
         return quantity_text(max(product.stock - self.sale.in_basket(product.key), 0)) + " left"
 
-    def _tile(self, p: Product) -> dict:
+    def _tile(self, p: Product) -> dict[str, Any]:
         price = money(p.price) + (f" / {p.unit}" if p.weighed else "")
         return {"key": p.key, "name": p.name, "price": price, "left": self._left(p)}
 
@@ -435,11 +436,11 @@ class Controller(QObject):
     def _parked_pages(self) -> int:
         return max((len(self.till.parked) - 1) // PARKED_ROWS + 1, 1)
 
-    def _parked_view(self) -> list[dict]:
+    def _parked_view(self) -> list[dict[str, Any]]:
         pages = self._parked_pages()
         page = min(self._parked_page, pages - 1)
         shown = self.till.parked[page * PARKED_ROWS : (page + 1) * PARKED_ROWS]
-        rows = []
+        rows: list[dict[str, Any]] = []
         for cart in shown:
             when = datetime.fromisoformat(cart.at).astimezone().strftime("%b %d, %H:%M")
             items = f"{cart.item_count} item" if cart.item_count == 1 else f"{cart.item_count} items"
@@ -463,7 +464,7 @@ class Controller(QObject):
             )
         return rows
 
-    def _row(self, index: int) -> dict:
+    def _row(self, index: int) -> dict[str, Any]:
         line = self.sale.lines[index]
         unit = f" {line.product.unit}" if line.product.weighed else ""
         removed = " · Removed from catalogue" if self._product_removed(line.product.key) else ""
@@ -478,7 +479,7 @@ class Controller(QObject):
             "total": money(line.shelf_total),
         }
 
-    def _entry_view(self) -> dict:
+    def _entry_view(self) -> dict[str, Any]:
         """The keypad panel: a weight for a new line, or a new quantity for an old one."""
         if self._line is not None:
             product = self.sale.lines[self._line].product
@@ -507,7 +508,7 @@ class Controller(QObject):
         except ValueError:
             return None
 
-    def _pay_view(self) -> dict:
+    def _pay_view(self) -> dict[str, Any]:
         sale = self.sale
         typed = self._typed_cents()
         received = typed if typed is not None else 0
@@ -552,7 +553,7 @@ class Controller(QObject):
             "pending": money(sale.pending.applied if sale.pending else 0),
         }
 
-    def _admin_view(self) -> dict:
+    def _admin_view(self) -> dict[str, Any]:
         p = self.products[self._admin]
         every = list(self.products.values())
         pages = (len(every) - 1) // ADMIN_ROWS + 1
@@ -595,7 +596,7 @@ class Controller(QObject):
         name = next((r.name + " " + _percent(r.points) for r in self.tax.rates if r.key == key), "none")
         return name if choice else f"default ({name})"
 
-    def _tax_view(self) -> dict:
+    def _tax_view(self) -> dict[str, Any]:
         return {
             "enabled": self.tax.enabled,
             "included": self.tax.included,
@@ -607,7 +608,7 @@ class Controller(QObject):
             ],
         }
 
-    def _close_view(self) -> dict:
+    def _close_view(self) -> dict[str, Any]:
         float_cents, sales, payouts = 15000, 42635 + self._cash_moves, 6000
         expected = float_cents + sales - payouts
         counted = self._counted
@@ -901,7 +902,7 @@ class Controller(QObject):
         self.sale.discount, self._discounting = None, ""
         self._emit()
 
-    def _basket(self) -> tuple:
+    def _basket(self) -> tuple[list[Line], Discount | None]:
         return [replace(line) for line in self.sale.lines], self.sale.discount
 
     @Slot()
