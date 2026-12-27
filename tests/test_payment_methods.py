@@ -452,12 +452,13 @@ def test_invoice_queries_drive_from_invoice_table_and_use_composite_index(till: 
 
     for owed in (True, False):
         list_plan = plan_for(lambda owed=owed: book.invoices(owed, 8))
-        assert "MATERIALIZE base" in list_plan
+        assert "MATERIALIZE page" in list_plan
+        assert "CO-ROUTINE base" in list_plan
         assert "SCAN v" in list_plan
         assert not any(step == "SCAN s" or step.startswith("SCAN s ") for step in list_plan)
         assert any("SEARCH s USING INTEGER PRIMARY KEY" in step for step in list_plan)
         assert any("invoice_payment_by_invoice_reverses" in step for step in list_plan)
-        # Once inside MATERIALIZE base for returned, once in the outer query for refunded on paginated rows.
+        # Returned amounts are computed during page selection. Refunded status is computed only for the page.
         assert sum("SEARCH r USING COVERING INDEX refund_by_sale" in step for step in list_plan) == 2
 
     one_plan = plan_for(lambda: book.invoice(number))

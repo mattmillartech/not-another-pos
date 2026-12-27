@@ -661,15 +661,19 @@ def _clear_partials(folder: Path, name: str) -> None:
         logging.getLogger(__name__).warning("a half copy could not be removed: %s", error)
 
 
-def backup(connection: Connection, destination: Path, key: bytes, replace: bool = False) -> None:
+def backup(connection: Connection | Path, destination: Path, key: bytes, replace: bool = False) -> None:
     """Write a consistent, encrypted copy and check that it reads back.
 
     The copy is made on a connection of its own, so a failure cannot leave the
-    till's connection with a half-written database attached to it.
+    till's connection with a half-written database attached to it. A path can
+    be used for a closed till without creating or migrating the source.
     """
     if destination.exists() and not replace:
         raise FileExistsError(destination)
-    source = next(row[2] for row in connection.execute("PRAGMA database_list").fetchall() if row[1] == "main")
+    if isinstance(connection, Path):
+        source = str(connection)
+    else:
+        source = next(row[2] for row in connection.execute("PRAGMA database_list").fetchall() if row[1] == "main")
     # Written beside the destination and renamed, so a half copy never takes its name.
     _clear_partials(destination.parent, re.escape(destination.name))
     partial = destination.with_name(f"{destination.name}.partial-{secrets.token_hex(4)}")
