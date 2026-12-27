@@ -1,3 +1,4 @@
+import os
 import sqlite3
 import stat
 from dataclasses import replace
@@ -54,7 +55,8 @@ def paid_sale() -> Sale:
 
 def test_key_file_is_private_and_never_overwritten(tmp_path: Path, key: bytes) -> None:
     path = tmp_path / "till.key"
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    if os.name != "nt":  # Windows has no file modes; the folder's permissions decide who reads it
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert read_key(path) == key == key_from_recovery(recovery_text(key))
     with pytest.raises(FileExistsError):
         create_key(path)
@@ -246,6 +248,7 @@ def test_the_till_keeps_saving_after_a_failed_backup(tmp_path: Path, store: Stor
     assert not list(tmp_path.glob("*.partial-*"))
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows will not rename a database that is open")
 def test_a_missing_database_is_not_backed_up_as_empty(tmp_path: Path, store: Store, key: bytes) -> None:
     store.save_sale("c1", "Alex", paid_sale())
     backup(store.db, tmp_path / "copy.db", key)
