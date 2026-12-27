@@ -26,3 +26,19 @@ jobs:
       - run: uv run --locked pytest
         env:
           QT_QPA_PLATFORM: offscreen
+
+  arch:
+    name: test (arch)
+    runs-on: ubuntu-24.04
+    container: archlinux:latest
+    steps:
+      - name: Display libraries
+        run: pacman -Syu --noconfirm --needed git libglvnd libxkbcommon fontconfig dbus glib2
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.3.2
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - run: uv run --locked pytest
+        env:
+          QT_QPA_PLATFORM: offscreen

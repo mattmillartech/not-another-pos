@@ -1,6 +1,6 @@
 # Not Another POS runbook
 
-How the till is built, installed and run, following [the design](design.md). The screens are in [UI.md](UI.md). Commands and checks below are targets for the build, not all of which exist yet. The first trial will test Ubuntu 24.04 LTS and a self-contained .deb. Keep Windows possible.
+How the till is built, installed and run, following [the design](design.md). The screens are in [UI.md](UI.md). Commands and checks below are targets for the build, not all of which exist yet. Ubuntu 24.04 LTS and Arch Linux are both targets: the tests run on each, and packaging is to give a self-contained .deb for Ubuntu and a PKGBUILD for Arch. The first trial on the till will use Ubuntu. Keep Windows possible.
 
 ## Ground rules
 
