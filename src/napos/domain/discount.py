@@ -24,6 +24,13 @@ class Discount:
 
 
 CODE = "Code "  # starts the label of a discount that a code allowed
+STAFF = "Staff: "  # followed by the clerk's name in the saved discount label
+PERCENT_POINTS = 10000  # a full percentage, in hundredths of a percent
+DEFAULT_STAFF_LIMIT = 1000  # 10% on a till with no saved setting
+
+
+def admin_discount_label(label: str) -> bool:
+    return not label.startswith((CODE, STAFF))
 
 
 def code_in(label: str) -> str:
