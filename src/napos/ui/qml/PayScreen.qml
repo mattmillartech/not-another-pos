@@ -11,10 +11,9 @@ Item {
         width: 600
         height: 696
 
-        Label { font.pixelSize: 24; text: "Still to pay" }
+        Label { font.pixelSize: 24; text: p.headline }
         Label { y: 30; font.pixelSize: 48; font.bold: true; text: p.due }
-        Label { x: 260; y: 32; font.pixelSize: 24; text: p.rounded ? "Cash due " + p.cashDue : "" }
-        Label { x: 260; y: 62; color: "#4a545e"; text: p.rounded }
+        Label { x: 260; y: 52; color: "#4a545e"; text: p.rounded }
         Column {
             y: 96
             spacing: 2
@@ -102,10 +101,10 @@ Item {
                 Label { text: "Goods these may pay for: " + p.voucherEligible }
                 Label { text: "Pays: " + p.voucherApplied }
                 Label { text: "Given up, no change: " + p.voucherUnused }
-                Label { font.bold: true; text: "Left to pay after: " + p.voucherRemaining }
+                Label { font.bold: true; font.pixelSize: 32; text: p.voucherRemaining + " remaining" }
             }
             Btn { y: 300; width: 200; height: 72; text: "Back"; onTapped: app.payMode("others") }
-            Btn { x: 208; y: 300; width: 280; height: 72; primary: true; text: "Accept"; enabled: p.canVoucher; onTapped: app.acceptVouchers() }
+            Btn { x: 208; y: 300; width: 280; height: 72; primary: true; size: 22; text: "Accept " + p.voucherApplied + " in vouchers"; enabled: p.canVoucher; onTapped: app.acceptVouchers() }
         }
     }
 

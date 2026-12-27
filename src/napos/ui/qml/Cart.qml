@@ -55,7 +55,8 @@ Item {
             Item {
                 width: 400
                 height: 64
-                Label { x: 8; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 24; text: "Total" }
+                Label { x: 8; y: v.lines ? 8 : 18; font.pixelSize: 24; text: "Total" }
+                Label { x: 8; y: 40; font.pixelSize: 15; color: "#4a545e"; text: v.lines }
                 Label { anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 36; font.bold: true; text: v.total }
             }
             Row {
@@ -66,10 +67,10 @@ Item {
             Btn {
                 width: 400
                 height: 64
-                primary: true
+                primary: v.screen !== "pay"
                 size: 24
                 text: v.screen === "pay" ? "Back to the sale" : "Pay " + v.total
-                enabled: v.count > 0
+                enabled: v.count > 0 && !v.entering
                 onTapped: app.go(v.screen === "pay" ? "sell" : "pay")
             }
         }

@@ -81,6 +81,8 @@ class Controller(QObject):
             "cartAfter": end < count,
             "canUndo": self._undo is not None and self._can_edit(),
             "count": len(sale.lines),
+            "lines": f"Lines {first + 1}-{end} of {count}" if count > ROWS else "",
+            "entering": bool(self._weigh) or self._line is not None,
             "total": money(sale.total),
             "totalCents": sale.total,
             "frozen": not self._can_edit(),
@@ -134,7 +136,7 @@ class Controller(QObject):
             "price": money(product.price) + (f" / {product.unit}" if product.weighed else " each"),
             "unit": product.unit,
             "help": "Type the new quantity." if replacing and not product.weighed else "No scale is set up. Type the weight.",
-            "action": "Replace" if replacing else "Add",
+            "action": ("Replace " if replacing else "Add ") + money(line_total(product.price, quantity)),
             "total": money(line_total(product.price, quantity)),
             "valid": quantity > 0,
         }
@@ -151,14 +153,15 @@ class Controller(QObject):
         received = typed if typed is not None else 0
         change = max(received - sale.cash_due, 0)
         rounded = sale.cash_due != sale.due
+        cash_view = self._pay == "cash"
         face = self._vouchers * demo.VOUCHER_VALUE
         applied = min(face, sale.voucher_due)
         return {
             "mode": self._pay,
             "total": money(sale.total),
-            "due": money(sale.due),
-            "cashDue": money(sale.cash_due),
-            "rounded": f"rounded from {money(sale.due)}" if rounded else "",
+            "headline": "Cash due" if rounded and cash_view else "Still to pay",
+            "due": money(sale.cash_due if rounded and cash_view else sale.due),
+            "rounded": f"{money(sale.due)} before rounding" if rounded and cash_view else "",
             "received": money(received),
             "change": money(change),
             "hint": f"Cash must be a multiple of {money(sale.cash_step)}" if received % sale.cash_step else "",
@@ -215,6 +218,7 @@ class Controller(QObject):
         float_cents, sales, payouts = 15000, 42635 + self._cash_moves, 6000
         expected = float_cents + sales - payouts
         counted = self._counted
+        stale = counted is not None and self._count_at != self._cash_moves
         typed = self._typed_cents()
         return {
             "float": money(float_cents),
@@ -222,8 +226,9 @@ class Controller(QObject):
             "payouts": money(payouts),
             "expected": money(expected),
             "counted": "" if counted is None else money(counted),
-            "difference": "" if counted is None else money(counted - expected),
-            "stale": counted is not None and self._count_at != self._cash_moves,
+            "countedLabel": "Previous count" if stale else "Counted",
+            "difference": "" if counted is None or stale else money(counted - expected),
+            "stale": stale,
             "canSave": typed is not None,
         }
 

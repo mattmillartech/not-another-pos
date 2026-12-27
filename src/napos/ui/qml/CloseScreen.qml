@@ -13,8 +13,8 @@ Item {
         Label { font.pixelSize: 24; text: "Cash sales   " + c.sales }
         Label { font.pixelSize: 24; text: "Cash payouts   " + c.payouts }
         Label { font.pixelSize: 32; font.bold: true; text: "Expected in drawer   " + c.expected }
-        Label { visible: c.counted !== ""; font.pixelSize: 24; text: "Counted   " + c.counted }
-        Label { visible: c.counted !== ""; font.pixelSize: 24; text: "Difference   " + c.difference }
+        Label { visible: c.counted !== ""; font.pixelSize: 24; text: c.countedLabel + "   " + c.counted }
+        Label { visible: c.difference !== ""; font.pixelSize: 24; text: "Difference   " + c.difference }
         Label { visible: c.stale; width: 540; wrapMode: Text.WordWrap; font.pixelSize: 24; font.bold: true; color: "#a3261b"; text: "The drawer changed after this count. Count again." }
     }
     Label { x: 620; y: 100; text: "Type the counted cash" }
