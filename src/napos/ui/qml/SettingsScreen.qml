@@ -83,16 +83,22 @@ Item {
         spacing: 8
         visible: codes.visible
         Btn {
-            width: 194; height: 56; size: 16
+            width: 127; height: 64; size: 16
             selected: !!v.customPasscode
             text: v.customPasscode ? "Custom amount passcode: yes" : "Custom amount passcode: no"
             onTapped: app.toggleCustomPasscode()
         }
         Btn {
-            width: 194; height: 56; size: 16
+            width: 127; height: 64; size: 16
             selected: !!v.drawerPasscode
             text: v.drawerPasscode ? "Cash drawer passcode: yes" : "Cash drawer passcode: no"
             onTapped: app.toggleDrawerPasscode()
+        }
+        Btn {
+            width: 126; height: 64; size: 16
+            selected: (v.cashStep || 1) > 1
+            text: (v.cashStep || 1) > 1 ? "Cash rounding: " + v.cashStep + " cents" : "Cash rounding: off"
+            onTapped: app.cycleCashStep()
         }
     }
     Item {

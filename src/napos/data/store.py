@@ -11,7 +11,7 @@ from ..domain.access import Person
 from ..domain.devices import DeviceSettings
 from ..domain.discount import CODE, Discount
 from ..domain.methods import OtherMethod
-from ..domain.money import round_cash
+from ..domain.money import CASH_STEPS, round_cash
 from ..domain.refunds import CARDS, INVOICE, Choice, Method, MethodReturn, Plan, Refunded, SoldLine, Tender, plan_refund
 from ..domain.refunds import CASH as CASH_KEY
 from ..domain.sale import Line, ParkedCart, Payment, PendingCheckout, Product, Sale
@@ -492,6 +492,25 @@ class Store:
                 "INSERT INTO setting VALUES ('custom_amount.passcode', ?)"
                 " ON CONFLICT(name) DO UPDATE SET value = excluded.value",
                 ("1" if required else "0",),
+            )
+
+    def cash_step(self) -> int:
+        """Cash rounding step in cents (1 means no rounding). Defaults to 1 when absent."""
+        row = self.db.execute("SELECT value FROM setting WHERE name = 'cash.step'").fetchone()
+        if row is None:
+            return 1
+        step = int(row[0])
+        if step not in CASH_STEPS:
+            raise ValueError(f"unsupported cash step: {step}")
+        return step
+
+    def put_cash_step(self, step: int) -> None:
+        if isinstance(step, bool) or step not in CASH_STEPS:
+            raise ValueError(f"cash step must be one of {CASH_STEPS}")
+        with transaction(self.db):
+            self.db.execute(
+                "INSERT INTO setting VALUES ('cash.step', ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+                (str(step),),
             )
 
     def stock(self, key: str) -> int:
