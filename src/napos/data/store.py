@@ -783,6 +783,25 @@ class Store:
             return method
         return CASH_KEY
 
+    @staticmethod
+    def _taken(context: _RefundContext) -> int:
+        """The money taken for the sale. An invoice, or a method given back in its own form, is not money."""
+        return sum(t.applied for t in context.past.tenders if t.method.key != INVOICE and not t.method.held)
+
+    def _to_cards(self, context: _RefundContext, choice: Choice, cash_instead_of_card: bool) -> dict[int, int]:
+        """What goes back on each card payment, by its position on the sale.
+
+        Card money given as cash before may have been rounded up. That came out of what was
+        taken too, so a card gets no more than is left of it.
+        """
+        left = max(self._taken(context) - context.cards_before - context.paid_before, 0)
+        amounts = {}
+        for part in choice.money_parts:
+            if self._given_by(part.key, cash_instead_of_card) in CARDS:
+                amounts[part.payment] = min(part.amount, left)
+                left -= amounts[part.payment]
+        return amounts
+
     def _hand(self, context: _RefundContext, choice: Choice, cash_step: int, cash_instead_of_card: bool) -> Handover:
         tenders = context.past.tenders
 
@@ -792,20 +811,20 @@ class Store:
             originally = sum(applied for p, applied in mine if method not in CARDS or p == position)
             return Back(method, amount, position, originally)
 
+        cash_now = sum(
+            part.amount for part in choice.money_parts if self._given_by(part.key, cash_instead_of_card) == CASH_KEY
+        )
+        to_cards = self._to_cards(context, choice, cash_instead_of_card)
+        other = [
+            back(part.key, amount, part.payment)
+            for part in choice.money_parts
+            if self._given_by(part.key, cash_instead_of_card) != CASH_KEY
+            and (amount := to_cards.get(part.payment, 0) if part.key in CARDS else part.amount)
+        ]
         # The most cash this sale may give back in all: the money taken for it that has not gone back on
-        # a card, rounded down to a coin. An invoice, and a method given back in its own form, is not money taken.
-        taken = sum(t.applied for t in tenders if t.method.key != INVOICE and not t.method.held)
-        on_cards = context.cards_before
-        cash_now = 0
-        other: list[Back] = []
-        for part in choice.money_parts:
-            by = self._given_by(part.key, cash_instead_of_card)
-            if by == CASH_KEY:
-                cash_now += part.amount
-            else:
-                other.append(back(by, part.amount, part.payment))
-                on_cards += part.amount if by in CARDS else 0
-        most = (taken - on_cards) // cash_step * cash_step
+        # a card, rounded down to a coin.
+        on_cards = context.cards_before + sum(to_cards.values())
+        most = (self._taken(context) - on_cards) // cash_step * cash_step
         other += [back(part.key, part.amount, 0) for part in choice.methods if part.amount and not part.vouchers]
         # Rounded on the running total for the sale, less what has already been handed over.
         cash = 0
@@ -871,12 +890,14 @@ class Store:
                 key = past.keys[position]
                 if position in restock and self._moves(key, past.weighed(position), past.units[position]):
                     self._movement(key, "returned", quantity, number)
+            to_cards = self._to_cards(context, confirmed.choice, cash_instead_of_card)
             rows = [(part, 1, part.key) for part in confirmed.choice.methods]
             rows += [(part, 0, self._given_by(part.key, cash_instead_of_card)) for part in confirmed.choice.money_parts]
             for part, held, by in rows:
+                amount = to_cards.get(part.payment, 0) if by in CARDS and not held else part.amount
                 self.db.execute(
                     "INSERT INTO refund_method VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (refund_id, part.key, held, part.amount, part.vouchers, part.forfeited, by, part.payment),
+                    (refund_id, part.key, held, amount, part.vouchers, part.forfeited, by, part.payment),
                 )
         return handover
 

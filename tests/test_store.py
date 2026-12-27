@@ -6,6 +6,7 @@ import subprocess
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
+from random import Random
 from threading import Thread
 from typing import Any
 
@@ -1064,6 +1065,60 @@ def test_multi_method_prior_refund_does_not_double_count_paid_cash(store: Store)
     second = refund(store, "mm-r2", number, [0, 1000], cash_step=5)
     third = refund(store, "mm-r3", number, [0, 1000], cash_step=5)
     assert first.cash + second.cash + third.cash == 830
+
+
+def test_a_refund_never_gives_back_more_than_was_paid(store: Store) -> None:
+    number = debit_sale(store, 501, 3)  # $15.03 on one card
+    first = refund(store, "r1", number, [1000], cash_step=5, cash_instead_of_card=True)
+    second = refund(store, "r2", number, [2000], cash_step=5)
+    assert first.cash == 500 and [back.amount for back in second.other] == [1002]
+
+    number = store.save_sale("c2", "Alex", card_sale(503, 502))
+    first = refund(store, "r3", number, [1000, 0], cash_step=5, cash_instead_of_card=True)
+    second = refund(store, "r4", number, [0, 1000], cash_step=5)
+    assert first.cash == 505  # rounded up, so there is less left for the card
+    assert [back.amount for back in second.other] == [500]
+    refunds = dict(store.day_totals().refunds_by_method)
+    assert refunds == {"Cash": 1005, "Debit": 1502}  # what the terminal was told, not the value of the goods
+
+
+def card_sale(*prices: int, cards: int = 1, cash: bool = False) -> Sale:
+    sale = Sale(cash_step=5)
+    for number, price in enumerate(prices):
+        sale.add(Product(f"p{number}", f"Item {number}", price, "Food"))
+    share = sale.total // (cards + cash)
+    for _ in range(cards - (not cash)):
+        sale.pay_exact("Debit", share)
+    if cash:
+        sale.pay_cash(sale.cash_due)
+    else:
+        sale.pay_exact("Debit", sale.due)
+    return sale
+
+
+def test_no_order_of_refunds_gives_back_more_than_was_paid(store: Store) -> None:
+    chance = Random(7)
+    for trial in range(60):
+        prices = [chance.randint(1, 400) for _ in range(3)]
+        for number in range(3):
+            store.put_product(Product(f"p{number}", f"Item {number}", 100, "Food"))
+        sale = card_sale(*prices, cards=chance.randint(1, 2), cash=chance.random() < 0.5)
+        paid = sum(payment.applied for payment in sale.payments)
+        number = store.save_sale(f"any{trial}", "Alex", sale)
+        given = 0
+        for step, line in enumerate(chance.sample(range(3), 3)):
+            back = refund(
+                store,
+                f"any{trial}-{step}",
+                number,
+                [1000 if at == line else 0 for at in range(3)],
+                cash_step=5,
+                cash_instead_of_card=chance.random() < 0.5,
+            )
+            given += back.cash + sum(part.amount for part in back.other)
+            assert all(part.amount > 0 for part in back.other)
+            assert given <= paid, (trial, prices)
+        assert paid - given < 10, (trial, prices)  # nor much less: only what a coin cannot give
 
 
 def test_a_backup_in_progress_is_private_and_a_stale_one_is_removed(
