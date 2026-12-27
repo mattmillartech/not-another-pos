@@ -36,6 +36,7 @@ from ..domain.methods import MAX_ACTIVE, OtherMethod
 from ..domain.refunds import CARDS, Method
 from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale
 from ..domain.scale import WeighSettings
+from ..domain.shop import ShopProfile
 from ..domain.tax import TaxSettings
 from .access import Attempt, check, hash_passcode
 
@@ -94,6 +95,7 @@ class Till:
         self.tax = store.tax_settings()
         self.weigh = store.weigh_settings()
         self.devices = store.device_settings()
+        self.shop_profile = store.shop_profile()
         self.people = {person.name: person for person in store.people()}
         self.products = {product.key: product for product in store.products()}
         self._stale: set[str] = set()  # products whose last read failed
@@ -121,19 +123,25 @@ class Till:
         """Whether the owner has yet to write down the recovery key and choose the admin passcode."""
         return bool(self.recovery_key)
 
-    def complete_setup(self, code: str) -> None:
-        """Save the first admin passcode, and that the recovery key is written down. It is never shown again."""
+    def complete_setup(self, code: str, shop: ShopProfile | None = None) -> None:
+        """Save the first admin passcode, optional shop profile, and that the recovery key is written down."""
         if not self.needs_setup:
             raise ValueError("the first setup is finished")
         if not usable(code):
             raise ValueError("Use 4 to 8 digits.")
+        clean_shop: ShopProfile | None = None
+        if shop is not None:
+            shop.check()
+            clean_shop = shop.normalized()
         admins = self.admins()
         if not admins:
             raise ValueError("there is no admin account to configure")
         admin = replace(admins[0], passcode=hash_passcode(code), failures=0, locked_until=0.0)
         with writing():
-            self.store.finish_setup(admin)
+            self.store.finish_setup(admin, clean_shop)
         self.people[admin.name] = admin
+        if clean_shop is not None:
+            self.shop_profile = clean_shop
         self.recovery_key = ""
 
     # ----- ways of paying the owner sets up -----
@@ -403,6 +411,13 @@ class Till:
             self.store.put_device_settings(settings)
         self.devices = settings
 
+    def set_shop_profile(self, profile: ShopProfile) -> None:
+        profile.check()
+        clean = profile.normalized()
+        with writing():
+            self.store.put_shop_profile(clean)
+        self.shop_profile = clean
+
     # ----- cash drawer -----
 
     def use_drawer(self, drawer: DrawerDevice | None) -> None:
@@ -610,10 +625,12 @@ def open_demo(
     methods: Iterable[OtherMethod],
     people: Iterable[Person],
     drawer: DrawerDevice | None = None,
+    shop: ShopProfile | None = None,
 ) -> Till:
     """A till whose database is in memory and is gone when it closes."""
     store = Store(connect(Path(":memory:"), secrets.token_bytes(32)))
     store.initialise(products, tax)
+    store.put_shop_profile(shop or ShopProfile(name="Demo Stall", cash_step=5))
     store.put_people(people)
     for method in methods:
         store.put_method(method)

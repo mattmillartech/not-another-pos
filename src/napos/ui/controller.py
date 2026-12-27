@@ -24,7 +24,7 @@ from ..domain.catalog_csv import ImportMode, PresetName, parse_csv_bytes, valida
 from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS
 from ..domain.discount import CODE, Discount, code_in
 from ..domain.money import ONE, line_total, money, parse_decimal, quantity_text
-from ..domain.receipt import ReceiptLine, format_receipt_line
+from ..domain.receipt import ReceiptLine, format_receipt, format_receipt_line, sample_receipt
 from ..domain.refunds import CARDS, INVOICE
 from ..domain.sale import CUSTOM_LABEL, MAX_CUSTOM, Line, Payment, Product, Sale, item_count, scanned
 from ..domain.scale import (
@@ -36,6 +36,7 @@ from ..domain.scale import (
     check_reading,
     tare_source_label,
 )
+from ..domain.shop import CASH_STEPS, ShopProfile
 from ..domain.tax import NO_TAX, TaxRate, TaxSettings, tax_on
 from ..services.access import Attempt, hash_passcode
 from ..services.catalog import filter_products
@@ -63,6 +64,7 @@ ADMIN_ROWS = 8  # products on one page of the admin list
 ADMIN_SCREENS = (
     "admin",
     "settings",
+    "shop",
     "devices",
     "methods",
     "refund",
@@ -162,7 +164,14 @@ def demo_till(drawer: DrawerDevice | None = None) -> Till:
     for person in people:
         if person.admin:
             person.passcode = hash_passcode(demo.ADMIN_PASSCODE)
-    till = open_demo(demo.PRODUCTS, demo.TAX, demo.METHODS, people, drawer=drawer)
+    till = open_demo(
+        demo.PRODUCTS,
+        demo.TAX,
+        demo.METHODS,
+        people,
+        drawer=drawer,
+        shop=ShopProfile(name=demo.SHOP, cash_step=demo.CASH_STEP),
+    )
     till.put_code(demo.DISCOUNT_CODE, Discount(CODE + demo.DISCOUNT_CODE, points=1000))
     demo_payees(till)
     return till
@@ -221,6 +230,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._setup_first = ""
         self._setup_entry = ""
         self._setup_message = ""
+        self._setup_shop_name = self.till.shop_profile.name
+        self._setup_cash_step = self.till.shop_profile.cash_step
         self._rate: str | None = None  # tax rate whose percentage is being typed
         self._rate_added = False  # it was added just now, so Cancel takes it away again
         self._clerk = ""
@@ -261,8 +272,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._admin_page = 0
         self._desk = self._new_desk()
         self._importer = CatalogImportDesk()
-        self._start_paying_out(demo.CASH_STEP)
-        self._start_invoicing(demo.CASH_STEP)
+        self._start_paying_out(self.till.shop_profile.cash_step)
+        self._start_invoicing(self.till.shop_profile.cash_step)
         self._new_methods()
         self._new_reports()
         self._bg = _BgBridge(self)
@@ -309,10 +320,19 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         return self.till.tax
 
     def _new_sale(self) -> Sale:
-        return Sale(cash_step=demo.CASH_STEP, tax=self.till.tax, methods=self.till.methods)
+        return Sale(cash_step=self.till.shop_profile.cash_step, tax=self.till.tax, methods=self.till.methods)
 
     def _new_desk(self) -> RefundDesk:
-        return RefundDesk(self.till, demo.CASH_STEP)
+        return RefundDesk(self.till, self.till.shop_profile.cash_step)
+
+    def _apply_cash_step(self) -> None:
+        """Refresh services and any empty sale after cash rounding changes; leave active checkouts untouched."""
+        step = self.till.shop_profile.cash_step
+        self._desk = self._new_desk()
+        self._start_paying_out(step)
+        self._start_invoicing(step)
+        if not self.sale.lines and not self.sale.payments and self.sale.pending is None and not self._restored:
+            self.sale = self._new_sale()
 
     def _save(self, write: Callable[[], None]) -> bool:
         """Write a change, telling the clerk if it could not be saved."""
@@ -324,7 +344,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         return True
 
     def _emit(self, message: str = "") -> None:
-        if self._screen != "devices" or not self._elevated:
+        if self._screen not in ("devices", "shop") or not self._elevated:
             self._test_print = None
         self._message = message
         if message:
@@ -381,6 +401,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             "recoveryKey": "\n".join("   ".join(groups[at : at + 4]) for at in range(0, len(groups), 4)),
             "confirmed": self._setup_confirmed,
             "confirming": bool(self._setup_first),
+            "shopName": self._setup_shop_name,
+            "cashStep": self._setup_cash_step,
             "prompt": "Type the admin passcode again"
             if self._setup_first
             else "Choose an admin passcode (4 to 8 digits)",
@@ -388,6 +410,33 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             "canSubmit": self._setup_confirmed and len(self._setup_entry) > 0,
             "message": self._setup_message,
         }
+
+    @Slot()
+    def setupEditShopName(self) -> None:
+        if not self.till.needs_setup:
+            return
+
+        def done(text: str) -> str:
+            self._setup_shop_name = text
+            self._setup_message = ""
+            return ""
+
+        self._naming = Naming(
+            "setup_shop_name",
+            self._setup_shop_name,
+            title="Shop name",
+            hint="Shown on the till screens and printed receipts.",
+            done=done,
+        )
+        self._emit()
+
+    @Slot(int)
+    def setupCashStep(self, step: int) -> None:
+        if not self.till.needs_setup or step not in CASH_STEPS:
+            return
+        self._setup_cash_step = step
+        self._setup_message = ""
+        self._emit()
 
     @Slot()
     def setupToggleConfirm(self) -> None:
@@ -434,8 +483,13 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             self._setup_message = "They did not match. Start again."
             self._emit()
             return
+        profile = replace(
+            self.till.shop_profile,
+            name=self._setup_shop_name,
+            cash_step=self._setup_cash_step,
+        )
         try:
-            self.till.complete_setup(code)
+            self.till.complete_setup(code, shop=profile)
         except (SaveFailed, ValueError) as error:
             self._setup_first = ""
             self._setup_message = f"Not saved: {error}"
@@ -444,6 +498,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._setup_confirmed = False
         self._setup_first = ""
         self._setup_message = ""
+        self._apply_cash_step()
         self._screen = "start"
         self._emit()
 
@@ -691,7 +746,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             if naming.purpose == "barcode" and self.scanner is not None
             else naming.hint,
             "message": naming.message,
-            "admin": naming.purpose not in ("custom", "note", "search", "invoice")
+            "admin": naming.purpose not in ("custom", "note", "search", "invoice", "setup_shop_name")
             and (naming.purpose != "drawer_reason" or self._elevated),
         }
 
@@ -883,7 +938,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         return {
             "screen": self._screen,
             "setup": self._setup_view(),
-            "shop": demo.SHOP,
+            "shop": self.till.shop_profile.name or "Not Another POS",
             "saves": self.till.saves,
             "banner": "TRIAL: saved on this computer" if self.till.saves else "DEMO: nothing is saved",
             "clerk": self._seller,
@@ -951,6 +1006,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             "reports": self._reports_view() if self._screen == "reports" else {},
             "invoices": self._invoices_view() if self._screen == "invoices" else {},
             "methods": self._methods_view() if self._screen == "methods" else {},
+            "shopSettings": self._shop_view() if self._screen == "shop" else {},
             "hasHardware": self.hardware is not None,
             "devices": devices_view(self.till.devices, self.till.weigh.unit) if self._screen == "devices" else {},
         }
@@ -2738,6 +2794,123 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._emit()
         self._run_off_thread(lambda: self._send_receipt(printer, TEST_SLIP), done)
 
+    # ----- shop & receipts -----
+
+    def _shop_preview_lines(self) -> tuple[str, ...]:
+        when = datetime.fromtimestamp(self.now()).strftime("%Y-%m-%d %H:%M")
+        clerk = self._seller or next(iter(self.till.clerks()), "Alex")
+        return sample_receipt(self.till.shop_profile, when=when, clerk=clerk)
+
+    def _shop_view(self) -> dict[str, Any]:
+        profile = self.till.shop_profile
+        headers = profile.header_lines
+        return {
+            "name": profile.name,
+            "headerLine1": headers[0] if len(headers) > 0 else "",
+            "headerLine2": headers[1] if len(headers) > 1 else "",
+            "footer": profile.receipt_footer,
+            "cashStep": profile.cash_step,
+            "preview": "\n".join(self._shop_preview_lines()),
+            "hasPrinter": self.printer is not None,
+            "printing": self._test_print is not None and self._screen == "shop",
+        }
+
+    def _save_shop_profile(self, profile: ShopProfile) -> str:
+        before_step = self.till.shop_profile.cash_step
+        try:
+            self.till.set_shop_profile(profile)
+        except (SaveFailed, ValueError) as error:
+            return f"Not saved: {error}"
+        if self.till.shop_profile.cash_step != before_step:
+            self._apply_cash_step()
+        return ""
+
+    @Slot()
+    def editShopName(self) -> None:
+        if not (self._elevated and self._screen == "shop"):
+            return
+
+        def done(text: str) -> str:
+            if not text:
+                return "Type a shop name."
+            return self._save_shop_profile(replace(self.till.shop_profile, name=text))
+
+        self._naming = Naming(
+            "shop_profile",
+            self.till.shop_profile.name,
+            title="Shop name",
+            hint="Shown on the till screens and printed receipts.",
+            done=done,
+        )
+        self._emit()
+
+    @Slot(int)
+    def editReceiptHeader(self, line_index: int) -> None:
+        if not (self._elevated and self._screen == "shop") or line_index not in (0, 1):
+            return
+        headers = list(self.till.shop_profile.header_lines)
+        while len(headers) < 2:
+            headers.append("")
+
+        def done(text: str) -> str:
+            updated = list(headers)
+            updated[line_index] = text
+            header = "\n".join(line for line in updated if line)
+            return self._save_shop_profile(replace(self.till.shop_profile, receipt_header=header))
+
+        self._naming = Naming(
+            "shop_profile",
+            headers[line_index],
+            title="Receipt header" if line_index == 0 else "Receipt header (line 2)",
+            hint="Optional address, phone number, or tax ID. Leave blank to remove.",
+            done=done,
+        )
+        self._emit()
+
+    @Slot()
+    def editReceiptFooter(self) -> None:
+        if not (self._elevated and self._screen == "shop"):
+            return
+
+        def done(text: str) -> str:
+            return self._save_shop_profile(replace(self.till.shop_profile, receipt_footer=text))
+
+        self._naming = Naming(
+            "shop_profile",
+            self.till.shop_profile.receipt_footer,
+            title="Receipt footer",
+            hint="Optional return policy or thank-you note. Leave blank to remove.",
+            done=done,
+        )
+        self._emit()
+
+    @Slot(int)
+    def setCashStep(self, step: int) -> None:
+        if not (self._elevated and self._screen == "shop") or step not in CASH_STEPS:
+            return
+        problem = self._save_shop_profile(replace(self.till.shop_profile, cash_step=step))
+        self._emit(problem)
+
+    @Slot()
+    def printTestReceipt(self) -> None:
+        printer = self.printer
+        if not (self._elevated and self._screen == "shop") or printer is None or self._test_print is not None:
+            return
+        lines = self._shop_preview_lines()
+        request = self._test_print = object()
+
+        def done(_result: Any, error: Exception | None) -> None:
+            if self._test_print is not request:
+                return
+            self._test_print = None
+            if error is None:
+                self._emit(Good("Test receipt sent to printer."))
+            else:
+                self._emit(str(error) if isinstance(error, DeviceError) else "The test receipt did not print.")
+
+        self._emit()
+        self._run_off_thread(lambda: self._send_receipt(printer, lines), done)
+
     # ----- scanner, receipt printer -----
 
     def _scan_active(self) -> bool:
@@ -2809,25 +2982,27 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         """The whole receipt for the sale on screen, for the printer."""
         sale = self.sale
         when = datetime.fromtimestamp(self.now()).strftime("%Y-%m-%d %H:%M")
-        receipt = ["TRIAL: not a real sale"] if self.hardware is not None else []
-        receipt += [demo.SHOP, f"Receipt #{number}  \u00b7  {self._seller}", when, *lines]
-        if (saved := sale.shelf_total - sale.subtotal + sale.discount_total) > 0:
-            receipt.append(f"Discounts, taken off above  {money(saved)}")
-        receipt.append(f"Total  {money(sale.total)}")
-        if sale.tax_total:
-            receipt.append(f"Tax, included above  {money(sale.tax_total)}")
-        if sale.rounding:
-            receipt.append(f"Cash rounding  {money(sale.rounding)}")
+        prefix = ("TRIAL: not a real sale",) if self.hardware is not None else ()
+        payments: list[tuple[str, int, str]] = []
         for payment in sale.payments:
             name = self._method_name(payment.method)
             if payment.method == INVOICE:
                 name = f"Invoice to {payment.customer}, not paid yet"
-            receipt.append(f"{name}  {money(payment.received or payment.applied)}")
-            if payment.note:
-                receipt.append(payment.note)
-        if change:
-            receipt.append(f"Change  {money(change)}")
-        return tuple(receipt)
+            payments.append((name, payment.received or payment.applied, payment.note))
+        return format_receipt(
+            self.till.shop_profile,
+            number=number,
+            clerk=self._seller,
+            when=when,
+            lines=lines,
+            total=sale.total,
+            payments=payments,
+            discounts=sale.shelf_total - sale.subtotal + sale.discount_total,
+            tax_total=sale.tax_total,
+            rounding=sale.rounding,
+            change=change,
+            prefix=prefix,
+        )
 
     def _send_receipt(self, printer: ReceiptPrinter, lines: tuple[str, ...], *, reprint: bool = False) -> None:
         if not isinstance(printer, EscposPrinter):

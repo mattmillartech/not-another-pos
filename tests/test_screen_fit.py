@@ -393,3 +393,35 @@ def test_much_change_for_a_certificate_waits_for_the_admin(shop: Shop) -> None:
     assert not other["ready"] and other["problem"] == "It gives $10,000.00 in change at most."
     app.acceptOther()
     assert not app.view["lock"] and not app.sale.payments
+
+
+def test_settings_and_shop_screen_fit(shop: Shop) -> None:
+    app = shop.app
+    shop.admin("settings")
+    shop.read("Shop & receipts")
+    shop.read("Other payment methods")
+    shop.clear()
+
+    shop.tap("Shop & receipts")
+    assert app.view["screen"] == "shop"
+    shop.read("ADMIN  \u00b7  Shop & receipts")
+    shop.read("Shop name")
+    shop.read("Receipt header")
+    shop.read("Receipt footer")
+    shop.read("Live receipt preview")
+    shop.read("Print test receipt")
+    shop.clear()
+
+    app.editShopName()
+    while app.view["naming"]["text"]:
+        app.nameBack()
+    shop.write("maple street bakery")
+    app.editReceiptHeader(0)
+    shop.write("142 maple st")
+    app.editReceiptHeader(1)
+    shop.write("(555) 014-2890")
+    app.editReceiptFooter()
+    shop.write("returns within 14 days with receipt")
+    app.setCashStep(1)
+    shop.read("Maple street bakery")
+    shop.clear()

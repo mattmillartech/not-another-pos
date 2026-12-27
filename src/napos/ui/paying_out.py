@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
 def demo_payees(till: Till) -> None:
     """Give the demo its invented payees and rates."""
-    service = PayoutService(till, demo.CASH_STEP)
+    service = PayoutService(till, till.shop_profile.cash_step)
     kinds = {}
     for kind, names in demo.PAYEES.items():
         kinds[kind] = service.put_kind(PayeeKind(0, kind, kind == demo.SUPPLIERS))
