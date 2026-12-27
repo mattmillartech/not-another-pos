@@ -17,12 +17,12 @@ Item {
             Btn {
                 required property var modelData
                 width: 195
-                text: modelData === "Reports" ? "Close day" : modelData
+                text: modelData
                 selected: modelData === "Products"
-                enabled: modelData !== "Payouts"
                 onTapped: {
-                    if (modelData === "Reports") screen.app.go("close")
+                    if (modelData === "Reports") screen.app.go("reports")
                     if (modelData === "Sales") screen.app.go("refund")
+                    if (modelData === "Payouts") screen.app.go("payouts")
                     if (modelData === "Settings") screen.app.go("settings")
                 }
             }

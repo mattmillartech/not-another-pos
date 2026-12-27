@@ -351,6 +351,103 @@ MIGRATIONS = (
     BEGIN SELECT RAISE(ABORT, 'closed days are never replaced'); END;
     INSERT INTO setting SELECT 'setup.recovery_confirmed', '1' FROM setting WHERE name = 'setup.done';
     """,
+    # 15: payouts. Kinds, payees and rates are the owner's to change. A payout copies the names and the
+    # rate it was made with, and is only ever added: a wrong one is reversed by a second row with the
+    # opposite amounts. Stock a payout paid for is linked to it.
+    """
+    CREATE TABLE payee_kind (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL CHECK (name <> ''),
+        brings_stock INTEGER NOT NULL DEFAULT 0,
+        active INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE TABLE payee (
+        id INTEGER PRIMARY KEY,
+        kind_id INTEGER NOT NULL REFERENCES payee_kind(id),
+        name TEXT NOT NULL CHECK (name <> ''),
+        active INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE TABLE payout_rate (
+        id INTEGER PRIMARY KEY,
+        kind_id INTEGER REFERENCES payee_kind(id),
+        unit TEXT NOT NULL CHECK (unit <> ''),
+        cents INTEGER NOT NULL CHECK (typeof(cents) = 'integer' AND cents > 0),
+        active INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE TABLE payout (
+        id INTEGER PRIMARY KEY,
+        request TEXT NOT NULL UNIQUE,
+        at TEXT NOT NULL,
+        payee_id INTEGER NOT NULL REFERENCES payee(id),
+        payee TEXT NOT NULL CHECK (payee <> ''),
+        kind TEXT NOT NULL CHECK (kind <> ''),
+        rate INTEGER CHECK (rate IS NULL OR (typeof(rate) = 'integer' AND rate > 0)),
+        unit TEXT NOT NULL,
+        quantity INTEGER CHECK (quantity IS NULL OR (typeof(quantity) = 'integer' AND quantity > 0)),
+        amount INTEGER NOT NULL CHECK (typeof(amount) = 'integer'),
+        paid INTEGER NOT NULL CHECK (typeof(paid) = 'integer'),
+        source TEXT NOT NULL CHECK (source IN ('cash', 'other')),
+        note TEXT NOT NULL,
+        clerk TEXT NOT NULL CHECK (clerk <> ''),
+        authorised_by TEXT NOT NULL CHECK (authorised_by <> ''),
+        reverses INTEGER UNIQUE REFERENCES payout(id),
+        CHECK ((rate IS NULL) = (quantity IS NULL) AND (rate IS NULL) = (unit = '')),
+        CHECK (rate IS NULL OR abs(amount) = (rate * quantity + 500) / 1000),
+        CHECK (source = 'cash' OR paid = amount),
+        CHECK ((reverses IS NULL AND amount > 0 AND paid > 0) OR (reverses IS NOT NULL AND amount < 0 AND paid < 0))
+    );
+    CREATE TRIGGER payout_no_update BEFORE UPDATE ON payout
+    BEGIN SELECT RAISE(ABORT, 'payouts are never changed'); END;
+    CREATE TRIGGER payout_no_delete BEFORE DELETE ON payout
+    BEGIN SELECT RAISE(ABORT, 'payouts are never deleted'); END;
+    CREATE TRIGGER payout_no_replace BEFORE INSERT ON payout
+    WHEN EXISTS (
+        SELECT 1 FROM payout WHERE id = NEW.id OR request = NEW.request OR reverses = NEW.reverses
+    )
+    BEGIN SELECT RAISE(ABORT, 'payouts are never replaced, and reversed only once'); END;
+    CREATE TRIGGER payout_reversal_is_exact BEFORE INSERT ON payout
+    WHEN NEW.reverses IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM payout WHERE id = NEW.reverses AND reverses IS NULL AND payee_id = NEW.payee_id
+        AND amount = -NEW.amount AND paid = -NEW.paid AND source = NEW.source
+    )
+    BEGIN SELECT RAISE(ABORT, 'a reversal must undo one whole payout'); END;
+    CREATE TABLE payout_receipt (
+        payout_id INTEGER NOT NULL REFERENCES payout(id),
+        movement_id INTEGER NOT NULL REFERENCES stock_movement(id),
+        PRIMARY KEY (payout_id, movement_id)
+    );
+    CREATE INDEX payout_by_movement ON payout_receipt(movement_id);
+    CREATE TRIGGER payout_receipt_no_update BEFORE UPDATE ON payout_receipt
+    BEGIN SELECT RAISE(ABORT, 'payouts are never changed'); END;
+    CREATE TRIGGER payout_receipt_no_delete BEFORE DELETE ON payout_receipt
+    BEGIN SELECT RAISE(ABORT, 'payouts are never deleted'); END;
+    CREATE TRIGGER payout_receipt_paid_once BEFORE INSERT ON payout_receipt
+    WHEN NOT EXISTS (SELECT 1 FROM stock_movement WHERE id = NEW.movement_id AND kind = 'received')
+    OR EXISTS (
+        SELECT 1 FROM payout_receipt r WHERE r.movement_id = NEW.movement_id
+        AND NOT EXISTS (SELECT 1 FROM payout p WHERE p.reverses = r.payout_id)
+    )
+    BEGIN SELECT RAISE(ABORT, 'only stock received and not paid for yet can go with a payout'); END;
+    ALTER TABLE day_close ADD COLUMN payouts INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE day_close ADD COLUMN last_payout INTEGER NOT NULL DEFAULT 0;
+    """,
+    # 16: reports. A sale line keeps the category it was sold in; one sold before this gets the category its
+    # product has now, the nearest there is. Report layouts are the owner's to change.
+    """
+    ALTER TABLE sale_line ADD COLUMN category TEXT NOT NULL DEFAULT '';
+    UPDATE sale_line SET category =
+        coalesce((SELECT category FROM product WHERE product.key = sale_line.product_key), '');
+    CREATE TABLE report_layout (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL CHECK (name <> ''),
+        report TEXT NOT NULL,
+        grouping TEXT NOT NULL,
+        columns TEXT NOT NULL,
+        period TEXT NOT NULL,
+        first_day TEXT NOT NULL,
+        last_day TEXT NOT NULL
+    );
+    """,
 )
 
 

@@ -17,6 +17,8 @@ Rectangle {
     Component { id: importScreen; ImportScreen { app: root.app } }
     Component { id: refundScreen; RefundScreen { app: root.app } }
     Component { id: closeScreen; CloseScreen { app: root.app } }
+    Component { id: payoutScreen; PayoutScreen { app: root.app } }
+    Component { id: reportScreen; ReportScreen { app: root.app } }
     Component { id: settingsScreen; SettingsScreen { app: root.app } }
     Component { id: drawerScreen; DrawerScreen { app: root.app } }
     Component { id: lockScreen; LockScreen { app: root.app } }
@@ -42,6 +44,8 @@ Rectangle {
                 case "import": return importScreen
                 case "refund": return refundScreen
                 case "close": return closeScreen
+                case "payouts": return payoutScreen
+                case "reports": return reportScreen
                 case "settings": return settingsScreen
                 default: return sellScreen
                 }

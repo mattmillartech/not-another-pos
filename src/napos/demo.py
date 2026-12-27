@@ -44,6 +44,16 @@ PRODUCTS = [
 # Invented barcodes, too short to be real ones, to try a scanner with.
 PRODUCTS = [replace(product, barcode=f"0001{number:03d}") for number, product in enumerate(PRODUCTS, start=1)]
 
+# Invented payees and rates to try payouts with. A trial starts with none: its owner sets them up.
+PAYEES = {
+    "Pickers": ["Ash", "Jules", "Wren"],
+    "Staff": ["Alex", "Riley", "Sam"],
+    "Labourers": ["Kit"],
+    "Suppliers": ["Example Honey", "Made-up Preserves"],
+}
+SUPPLIERS = "Suppliers"  # the kind that brings stock
+RATES = [("hour", 1725, None), ("quart", 125, "Pickers"), ("flat", 900, "Pickers"), ("load", 4000, "Labourers")]
+
 
 def people() -> list[Person]:
     """The made-up clerks and the admin, none with a passcode yet."""

@@ -56,7 +56,8 @@ class Resumed:
 
 
 @contextmanager
-def _writing() -> Iterator[None]:
+def writing() -> Iterator[None]:
+    """Turn whatever stops a write into SaveFailed."""
     try:
         yield
     except (sqlcipher.Error, OSError, ValueError) as error:
@@ -127,7 +128,7 @@ class Till:
         if not admins:
             raise ValueError("there is no admin account to configure")
         admin = replace(admins[0], passcode=hash_passcode(code), failures=0, locked_until=0.0)
-        with _writing():
+        with writing():
             self.store.finish_setup(admin)
         self.people[admin.name] = admin
         self.recovery_key = ""
@@ -136,7 +137,7 @@ class Till:
 
     def save_pending(self, checkout: str, clerk: str, sale: Sale, active: int | None = None) -> None:
         """Keep the payments of the sale on screen, so that a crash cannot lose them."""
-        with _writing():
+        with writing():
             self.store.save_pending(checkout, clerk, sale, active)
 
     def restore_pending(self) -> PendingCheckout:
@@ -157,7 +158,7 @@ class Till:
 
     def park(self, clerk: str, sale: Sale, checkout: str, active: int | None = None) -> ParkedCart:
         """Set an unpaid basket aside. `active` is the parked cart it was resumed from, if any."""
-        with _writing():
+        with writing():
             cart = self.store.park_cart(clerk, sale, checkout, active)
         self.parked = [cart, *self.parked]
         return cart
@@ -201,7 +202,7 @@ class Till:
             if attempt.person is None:
                 return None, attempt, problem
             by = attempt.person.name
-        with _writing():
+        with writing():
             cart, held = self.store.resume_cart(parked_id, (clerk, *current) if current else None)
         rest = [other for other in self.parked if other.id != parked_id]
         self.parked = [held, *rest] if held else rest
@@ -209,13 +210,13 @@ class Till:
         return Resumed(cart, held, tuple(gone)), attempt, problem
 
     def discard_parked(self, parked_id: int) -> None:
-        with _writing():
+        with writing():
             self.store.discard_parked_cart(parked_id)
         self.parked = [cart for cart in self.parked if cart.id != parked_id]
 
     def set_parked_note(self, parked_id: int, note: str) -> None:
         clean = " ".join(note.split())
-        with _writing():
+        with writing():
             self.store.update_parked_note(parked_id, clean)
         self.parked = [replace(cart, note=clean) if cart.id == parked_id else cart for cart in self.parked]
 
@@ -242,7 +243,7 @@ class Till:
 
     def put_code(self, code: str, discount: Discount | None) -> None:
         """Add or change a discount code; None removes it."""
-        with _writing():
+        with writing():
             if discount:
                 self.store.put_discount_code(code, discount)
             else:
@@ -279,7 +280,7 @@ class Till:
 
     def complete(self, checkout: str, clerk: str, sale: Sale, active: int | None = None) -> int:
         """Record a paid sale and return its receipt number. `active` is the parked cart it came from."""
-        with _writing():
+        with writing():
             number = self.store.save_sale(checkout, clerk, sale, active)
         self._day_stale = True
         counted = [
@@ -306,7 +307,7 @@ class Till:
         attempt, problem = self.try_passcode(self.admins(), code, now)
         if attempt.person:
             cash = sum(payment.applied for payment in sale.payments if payment.method == CASH)
-            with _writing():
+            with writing():
                 self.store.save_reversal(request, checkout, clerk, attempt.person.name, sale)
             sale.reverse_payments()
             if cash:
@@ -314,7 +315,7 @@ class Till:
         return attempt, problem
 
     def put_product(self, product: Product) -> None:
-        with _writing():
+        with writing():
             self.store.put_product(product)
         self.products[product.key] = product  # still right if the read below fails
         self._reload((product.key,))
@@ -324,7 +325,7 @@ class Till:
     ) -> tuple[int, int]:
         """Add or change products, all or none. `counts` corrects the stock of products already counted."""
         batch = list(products)
-        with _writing():
+        with writing():
             result = self.store.import_products(batch, counts, add_only=add_only)
         for product in batch:
             self.products[product.key] = product  # still right if the read below fails
@@ -336,28 +337,28 @@ class Till:
         if quantity <= 0:
             raise ValueError("received quantity must be above zero")
         if self.products[key].stock is not None:
-            with _writing():
+            with writing():
                 self.store.move_stock(key, "received", quantity, note)
             self._reload((key,))
 
     def correct_stock(self, key: str, counted: int, reason: str) -> None:
         """Set a counted product's stock to what was counted on the shelf."""
-        with _writing():
+        with writing():
             self.store.correct_stock(key, counted, reason)
         self._reload((key,))
 
     def set_tax(self, settings: TaxSettings) -> None:
-        with _writing():
+        with writing():
             self.store.put_tax_settings(settings)
         self.tax = settings
 
     def set_custom_passcode(self, required: bool) -> None:
-        with _writing():
+        with writing():
             self.store.put_custom_amount_passcode(required)
         self.custom_passcode = required
 
     def set_weigh(self, settings: WeighSettings) -> None:
-        with _writing():
+        with writing():
             self.store.put_weigh_settings(settings)
         self.weigh = settings
 
@@ -384,6 +385,15 @@ class Till:
             return f"The drawer did not open, so use its key. ({error})"
         return ""
 
+    def saved(self, keys: Iterable[str] = (), cash: bool = False) -> str:
+        """Take in what another service has just saved: the day, and these products' counts.
+
+        Opens the drawer once when cash moves, and says what went wrong with that, if anything.
+        """
+        self._day_stale = True
+        self._reload(tuple(keys))
+        return self._pulse() if cash else ""
+
     def open_for_sale(self, number: int) -> str:
         """Open the drawer once for a saved sale that took cash. Says what went wrong, if anything."""
         if self._drawer is None or number <= self._opened_for:
@@ -408,7 +418,7 @@ class Till:
         """Switch the passcode for drawer events on or off, which itself needs the admin passcode."""
         attempt, problem = self.try_passcode(self.admins(), code, now)
         if attempt.person:
-            with _writing():
+            with writing():
                 self.store.put_drawer_passcode(required)
             self.drawer_passcode = required
         return attempt, problem
@@ -432,7 +442,7 @@ class Till:
             if attempt.person is None:
                 return None, attempt, problem
             by = attempt.person.name
-        with _writing():
+        with writing():
             event, new = self.store.save_drawer_event(request, kind, cents, clerk, reason, by)
         self._day_stale = True
         if new:
@@ -454,7 +464,7 @@ class Till:
     def close_day(self, admin: str, confirmed: DayTotals, expected: int, counted: int) -> DayClose:
         """Close the day whose totals the admin was shown. What was counted is the next day's float."""
         self._day_stale = True  # also when it fails, so that the screen shows what is there
-        with _writing():
+        with writing():
             return self.store.close_day(admin, confirmed, expected, counted)
 
     # ----- people -----
@@ -480,7 +490,7 @@ class Till:
     def keep(self, people: Iterable[Person]) -> None:
         """Save changes to these people."""
         changed = list(people)
-        with _writing():
+        with writing():
             self.store.put_people(changed)
         for person in changed:
             self.people[person.name] = person
@@ -513,7 +523,7 @@ class Till:
         cash_step: int,
         cash_instead: bool,
     ) -> Handover:
-        with _writing():
+        with writing():
             handover = self.store.save_refund(
                 request, number, clerk, reason, confirmed, restock, cash_step, cash_instead
             )

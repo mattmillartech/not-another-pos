@@ -52,71 +52,14 @@ Item {
         visible: screen.imp.step === "files"
         x: 0; y: 120; width: 1024; height: 648
 
-        Item {
-            x: 8; y: 0; width: 600; height: 640
-            Row {
-                spacing: 8
-                Btn { width: 88; height: 48; text: "Up"; enabled: screen.imp.canUp && !screen.imp.busy; onTapped: screen.app.importUp() }
-                Repeater {
-                    model: screen.imp.roots || []
-                    Btn {
-                        required property var modelData
-                        width: 162
-                        height: 48
-                        size: 16
-                        selected: screen.imp.folder === modelData.path
-                        text: modelData.label
-                        enabled: !screen.imp.busy
-                        onTapped: screen.app.importBrowse(modelData.path)
-                    }
-                }
-            }
-            Label {
-                y: 56
-                width: 600
-                height: 32
-                verticalAlignment: Text.AlignVCenter
-                font.pixelSize: 16
-                color: "#374151"
-                elide: Text.ElideLeft
-                text: "Folder: " + (screen.imp.folder || "")
-            }
-            Column {
-                y: 96
-                spacing: 8
-                Repeater {
-                    model: screen.imp.entries || []
-                    Btn {
-                        required property var modelData
-                        width: 600
-                        height: 64
-                        size: 18
-                        text: modelData.isDir ? ("[Folder]  " + modelData.name) : modelData.name
-                        enabled: !screen.imp.busy
-                        onTapped: screen.app.importSelectFile(modelData.path)
-                    }
-                }
-            }
-            Label {
-                visible: (screen.imp.entries || []).length === 0
-                y: 120
-                width: 600
-                wrapMode: Text.WordWrap
-                color: "#4a5568"
-                text: "No CSV files or folders here. Tap Export starter template to create a sample file, or choose another folder."
-            }
-            Row {
-                y: 576
-                spacing: 8
-                Btn { width: 160; height: 64; text: "Previous"; enabled: screen.imp.filePage > 0 && !screen.imp.busy; onTapped: screen.app.importTurn(-1) }
-                Label {
-                    width: 264; height: 64
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                    text: "Page " + ((screen.imp.filePage || 0) + 1) + " of " + (screen.imp.filePages || 1)
-                }
-                Btn { width: 160; height: 64; text: "Next"; enabled: (screen.imp.filePage || 0) + 1 < (screen.imp.filePages || 1) && !screen.imp.busy; onTapped: screen.app.importTurn(1) }
-            }
+        FolderList {
+            x: 8
+            f: screen.imp
+            empty: "No CSV files or folders here. Tap Export starter template to create a sample file, or choose another folder."
+            onUp: screen.app.importUp()
+            onPicked: function(path) { screen.app.importSelectFile(path) }
+            onRoot: function(path) { screen.app.importBrowse(path) }
+            onTurned: function(delta) { screen.app.importTurn(delta) }
         }
 
         Item {
