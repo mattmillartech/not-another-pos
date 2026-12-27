@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from time import monotonic
+from typing import Literal
 
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication, QKeyEvent
@@ -11,6 +12,8 @@ from PySide6.QtQuick import QQuickView
 
 from ..devices import KeyboardScanner
 from .controller import Controller
+
+RunMode = Literal["demo", "trial"]
 
 QML = Path(__file__).parent / "qml" / "Main.qml"
 FONTS = Path(__file__).parent / "fonts"
@@ -47,10 +50,11 @@ class TillView(QQuickView):
         super().keyPressEvent(event)
 
 
-def make_view(controller: Controller) -> QQuickView:
+def make_view(controller: Controller, mode: RunMode | None = None) -> QQuickView:
     use_bundled_font()
+    resolved_mode: RunMode = mode if mode is not None else ("trial" if controller.till.saves else "demo")
     view = TillView(controller)
-    view.setTitle(f"Not Another POS ({'trial' if controller.till.saves else 'demo'})")
+    view.setTitle(f"Not Another POS ({resolved_mode})")
     view.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
     view.rootContext().setContextProperty("app", controller)
     view.setSource(QUrl.fromLocalFile(str(QML)))

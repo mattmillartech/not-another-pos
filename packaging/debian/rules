@@ -1,0 +1,11 @@
+#!/usr/bin/make -f
+# Starter Debian rules for building not-another-pos from pyproject.toml.
+export PYBUILD_NAME=not-another-pos
+
+%:
+	dh $@ --buildsystem=pybuild
+
+override_dh_auto_install:
+	dh_auto_install
+	install -Dm644 packaging/debian/napos-kiosk.service \
+		debian/not-another-pos/usr/lib/systemd/user/napos-kiosk.service
