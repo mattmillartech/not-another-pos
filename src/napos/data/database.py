@@ -431,6 +431,23 @@ MIGRATIONS = (
     ALTER TABLE day_close ADD COLUMN payouts INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE day_close ADD COLUMN last_payout INTEGER NOT NULL DEFAULT 0;
     """,
+    # 16: reports. A sale line keeps the category it was sold in; one sold before this gets the category its
+    # product has now, the nearest there is. Report layouts are the owner's to change.
+    """
+    ALTER TABLE sale_line ADD COLUMN category TEXT NOT NULL DEFAULT '';
+    UPDATE sale_line SET category =
+        coalesce((SELECT category FROM product WHERE product.key = sale_line.product_key), '');
+    CREATE TABLE report_layout (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL CHECK (name <> ''),
+        report TEXT NOT NULL,
+        grouping TEXT NOT NULL,
+        columns TEXT NOT NULL,
+        period TEXT NOT NULL,
+        first_day TEXT NOT NULL,
+        last_day TEXT NOT NULL
+    );
+    """,
 )
 
 

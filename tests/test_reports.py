@@ -1,0 +1,560 @@
+"""Sales, voucher and payout reports: what they add up to, and that it is what the day close counted."""
+
+from __future__ import annotations
+
+import csv
+import io
+from collections.abc import Iterator
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from random import Random
+
+import pytest
+from trial import open_past_setup
+
+from napos import demo
+from napos.data import database
+from napos.data.keys import create_key
+from napos.data.reports import Reach, ReportStore
+from napos.data.store import Store
+from napos.domain.discount import Discount
+from napos.domain.payouts import CASH, OTHER, Order, Payee, PayeeKind, Rate
+from napos.domain.refunds import RefundBlocked
+from napos.domain.reports import (
+    COLUMNS,
+    GROUPS,
+    SALES,
+    Layout,
+    Payments,
+    Table,
+    Way,
+    dates,
+    export_csv,
+    quantities_text,
+    returned,
+    sales_table,
+    shown,
+    sold,
+    step_date,
+)
+from napos.domain.sale import Sale
+from napos.domain.tax import TaxSettings
+from napos.services.access import hash_passcode
+from napos.services.payouts import PayoutService
+from napos.services.reports import ReportDesk
+from napos.services.till import SaveFailed, Till, open_demo
+from napos.ui.importing import write_report_file
+
+NAMES = {"Voucher": demo.VOUCHER_NAME}
+NOON = datetime(2026, 3, 11, 12, 0)  # a Wednesday, by this computer's clock
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.at = NOON
+
+    def __call__(self) -> str:
+        return self.at.astimezone(UTC).isoformat(timespec="seconds")
+
+
+@pytest.fixture
+def clock() -> Clock:
+    return Clock()
+
+
+@pytest.fixture
+def till(clock: Clock) -> Iterator[Till]:
+    people = demo.people()
+    people[-1].passcode = hash_passcode("1234")
+    till = open_demo(demo.PRODUCTS, demo.TAX, demo.METHODS, people)
+    till.store.clock = clock
+    yield till
+    till.close()
+
+
+@pytest.fixture
+def desk(till: Till, clock: Clock) -> ReportDesk:
+    return ReportDesk(till, lambda: clock.at, lambda method: NAMES.get(method, method))
+
+
+def ring(till: Till, name: str, sale: Sale, clerk: str = "Alex") -> int:
+    return till.complete(name, clerk, sale)
+
+
+def new_sale(till: Till, *keys: str, step: int = 5) -> Sale:
+    sale = Sale(cash_step=step, tax=till.tax, methods=till.methods)
+    for key in keys:
+        sale.add(till.products[key])
+    return sale
+
+
+def give_back(till: Till, request: str, number: int, back: list[int], cash_instead: bool = False, way: int = 0) -> None:
+    quote = till.quotes(number, back, 5, cash_instead)[way]
+    till.refund(request, number, "Riley", "Changed their mind", quote, frozenset(), 5, cash_instead)
+
+
+def made(desk: ReportDesk, group: str, period: str = "close", back: int = 0, only: str = "") -> Table:
+    desk.change()
+    desk.choose_report(next(report for report, groups in GROUPS.items() if group in groups))
+    desk.choose_group(group)
+    if only:
+        desk.columns = set(only.split())
+    desk.choose_period(period)
+    desk.look_back(back)
+    desk.show()
+    assert desk.table
+    return desk.table
+
+
+def column(table: Table, title: str) -> int:
+    return [c.title for c in table.columns].index(title)
+
+
+def by_name(table: Table, title: str) -> dict:
+    return {row[0]: row[column(table, title)] for row in table.rows}
+
+
+def test_a_line_splits_into_gross_discount_and_tax_to_the_cent() -> None:
+    day = date(2026, 3, 11)
+    who = (day, "Alex", "pie", "Pie", "Food", "", False, 1000)
+    added = sold(*who, 1000, 990, 90, 1000, False)
+    assert (added.gross, added.discounts, added.net, added.tax, added.total) == (1000, 100, 900, 90, 990)
+    inside = sold(*who, 1100, 1100, 100, 1000, True)  # the same tax, inside the price
+    assert (inside.gross, inside.discounts, inside.net, inside.total) == (1000, 0, 1000, 1100)
+    raised = sold(*who, 1000, 1200, 0, 0, False)  # the admin set a higher price
+    assert (raised.discounts, raised.net) == (-200, 1200)
+    back = returned(*who, 990, 90)
+    assert (back.quantity, back.refunds, back.net, back.tax, back.total) == (-1000, 900, -900, -90, -990)
+    for shelf in range(1, 400):
+        for points in (500, 725, 1300):
+            line = sold(*who, shelf, shelf * 9 // 10, shelf // 20, points, True)
+            assert line.total == shelf * 9 // 10
+
+
+def test_dates_are_named_and_stepped() -> None:
+    assert dates(date(2026, 3, 1), date(2026, 3, 14)).label == "Mar 1 to Mar 14, 2026"
+    assert dates(date(2025, 12, 30), date(2026, 1, 2)).label == "Dec 30, 2025 to Jan 2, 2026"
+    assert dates(date(2026, 3, 1), date(2026, 3, 1)).label == "Sun, Mar 1, 2026"
+    with pytest.raises(ValueError):
+        dates(date(2026, 3, 2), date(2026, 3, 1))
+    assert step_date(date(2026, 3, 31), "month", -1) == date(2026, 2, 28)
+    assert step_date(date(2026, 12, 31), "month", 2) == date(2027, 2, 28)
+    assert step_date(date(2026, 1, 1), "day", -1) == date(2025, 12, 31)
+
+
+def test_a_layout_names_only_what_the_till_can_report() -> None:
+    for bad in ({"report": "stock"}, {"group": "payee"}, {"columns": ("profit",)}, {"period": "dates"}):
+        with pytest.raises(ValueError):
+            Layout(**bad)  # type: ignore[arg-type]
+
+
+def test_every_way_of_paying_is_kept_apart_and_refunds_go_where_they_went(till: Till, desk: ReportDesk) -> None:
+    for number, method in enumerate(("Debit", "Credit", "Invoice")):
+        sale = new_sale(till, "bread")
+        sale.pay_exact(method, sale.due)
+        ring(till, method, sale)
+        assert number + 1 == till.sale_count()
+    split = new_sale(till, "bread", "bread", "coffee")  # $15.75, $13.00 of it for vouchers
+    split.pay_vouchers(1500)
+    split.pay_cash(1000)
+    ring(till, "split", split, "Sam")
+    odd = new_sale(till, "cookie")
+    odd.set_quantity(0, 1010)  # $1.77 is $1.75 in cash
+    odd.pay_cash(200)
+    ring(till, "odd", odd, "Sam")
+    give_back(till, "r1", 1, [1000], cash_instead=True)  # debit, given back as cash
+    give_back(till, "r2", 2, [1000])
+    table = made(desk, "method")
+    assert [row[:5] for row in table.rows] == [
+        ("Cash", 2, 275 + 175, 650, -200),
+        ("Debit", 1, 650, 0, 650),
+        ("Credit", 1, 650, 650, 0),
+        ("Town voucher", 1, 1300, 0, 1300),
+        ("Invoice", 1, 650, 0, 650),
+    ]
+    day = till.day_totals()
+    assert table.total == ("Total", 6, sum(dict(day.sales_by_method).values()), 1300, 2400)
+    assert dict(table.lines) == {
+        "Total of the goods, tax included": 2402,
+        "Cash rounding": -2,
+        "Taken less given back": 2400,
+    }
+    clerks = made(desk, "clerk")
+    assert by_name(clerks, "Total") == {"Alex": 1950, "Riley": -1300, "Sam": 1752}  # whoever gave it back
+    assert ("Of that, Town voucher", 1300) in clerks.lines
+
+
+def test_typed_and_scale_weights_and_custom_amounts_are_told_apart(till: Till, desk: ReportDesk) -> None:
+    sale = new_sale(till, "bread")
+    sale.add_weighed(till.products["cheese"], 400, typed_weight=True)
+    sale.add_weighed(till.products["cheese"], 1100, 100, "scale")
+    sale.add_weighed(till.products["nuts"], 250)
+    sale.add_custom(450, "Gift wrap")
+    sale.add_custom(100)
+    sale.pay_exact("Debit", sale.due)
+    number = ring(till, "a", sale)
+    give_back(till, "r", number, [0, 100, 0, 0, 0, 0])
+    table = made(desk, "product", only="total")  # the weights are shown whatever is chosen
+    typed, scale = column(table, "Typed weight"), column(table, "Scale weight")
+    rows = {row[0]: row for row in table.rows}
+    assert (rows["Cheese"][typed], rows["Cheese"][scale]) == ({"kg": 300}, {"kg": 1000})
+    assert rows["Roasted nuts"][scale] == {"kg": 250} and rows["Bread loaf"][typed] == {}
+    assert {"Custom amount: Gift wrap", "Custom amount"} <= set(rows)
+    view = desk.view()
+    assert next(r["below"] for r in view["rows"] if r["name"] == "Cheese") == "Typed 0.3 kg   Scale 1 kg"
+    table = made(desk, "category", only="quantity total")
+    assert by_name(table, "Quantity") == {"By weight": {"kg": 1550}, "Custom amounts": {"": 2000}, "Food": {"": 1000}}
+    assert quantities_text(table.total[1]) == "3 + 1.55 kg"
+    head, *rest = csv.reader(io.StringIO(export_csv(table)))
+    assert head[:5] == ["Category", "Quantity (pieces)", "Quantity (kg)", "Total", "Typed weight (kg)"]
+    assert rest[0][:3] == ["By weight", "", "1.55"] and rest[1][:3] == ["Custom amounts", "2", ""]
+
+
+def test_a_sale_keeps_the_category_and_a_renamed_product_has_one_row(till: Till, desk: ReportDesk) -> None:
+    from dataclasses import replace
+
+    for number, (name, category) in enumerate((("Coffee", "Drinks"), ("Filter coffee", "Hot"))):
+        till.put_product(replace(till.products["coffee"], name=name, category=category))
+        sale = new_sale(till, "coffee")
+        sale.pay_exact("Debit", sale.due)
+        ring(till, str(number), sale)
+    assert by_name(made(desk, "product"), "Quantity") == {"Filter coffee": {"": 2000}}
+    assert by_name(made(desk, "category"), "Total") == {"Drinks": 275, "Hot": 275}
+
+
+def test_periods_take_in_whole_days_and_refunds_count_when_they_are_made(
+    till: Till, desk: ReportDesk, clock: Clock
+) -> None:
+    whens = {
+        "month before": datetime(2026, 2, 28, 23, 59, 59),
+        "month": datetime(2026, 3, 1, 0, 0),
+        "week before": datetime(2026, 3, 8, 23, 59, 59),
+        "week": datetime(2026, 3, 9, 0, 0),
+        "yesterday": datetime(2026, 3, 10, 23, 59, 59),
+        "today": datetime(2026, 3, 11, 0, 0),
+    }
+    for name, at in whens.items():
+        clock.at = at
+        sale = new_sale(till, "bread")
+        sale.pay_exact("Debit", 650)
+        ring(till, name, sale)
+    clock.at = NOON
+    give_back(till, "r", 1, [1000])
+    counts = {
+        period: made(desk, "day", period).total[column(desk.table, "Total")] / 650  # type: ignore[arg-type]
+        for period in ("today", "yesterday", "week", "last_week", "month", "last_month", "close")
+    }
+    assert counts == {
+        "today": 0, "yesterday": 1, "week": 2, "last_week": 1, "month": 4, "last_month": 1, "close": 5,
+    }  # fmt: skip
+    days = made(desk, "day", "last_month")
+    assert [row[0] for row in days.rows] == [date(2026, 2, 28)] and shown(
+        days.rows[0][0], "date"
+    ) == "Sat, Feb 28, 2026"
+    desk.change()
+    desk.choose_period("dates")
+    assert desk.first == desk.last == NOON.date()
+    desk.step("first", "month", -1)
+    desk.step("last", "day", 1)  # there are no sales tomorrow
+    assert (desk.first, desk.last) == (date(2026, 2, 11), NOON.date())
+    desk.step("last", "month", -2)
+    assert desk.first == desk.last == date(2026, 1, 11)
+    desk.step("first", "month", 1)
+    desk.step("last", "day", 17)
+    desk.show()
+    assert desk.label == "Feb 11 to Feb 28, 2026" and desk.table and len(desk.table.rows) == 1
+
+
+def test_vouchers_to_claim_are_those_taken_less_those_given_back(till: Till, desk: ReportDesk, clock: Clock) -> None:
+    sale = new_sale(till, "bread", "bread", "bread")  # $19.50
+    sale.pay_vouchers(1500)
+    sale.pay_cash(sale.cash_due)
+    first = ring(till, "a", sale)
+    sale = new_sale(till, "jam")  # $7.99, so $2.01 of the vouchers is not used
+    sale.pay_vouchers(1000)
+    ring(till, "b", sale)
+    clock.at += timedelta(hours=1)
+    give_back(till, "r", first, [2000])
+    table = made(desk, "payment")
+    face, used = column(table, "Face value"), column(table, "Used")
+    assert [(row[1], row[2], row[face], row[used]) for row in table.rows] == [
+        (1, 3, 1500, 1500), (2, 2, 1000, 799), (1, -2, -1000, -1000),
+    ]  # fmt: skip
+    assert table.total[2] == 3 and (table.total[face], table.total[used]) == (1500, 1299)
+    assert table.lines == (("Town voucher, 3 \u00d7 $5.00", 1500),)
+    assert [row[column(table, "Entry")] for row in table.rows] == ["Taken", "Taken", "Given back"]
+    kept = {row[0]: row[4] for row in made(desk, "method").rows}
+    assert kept["Town voucher"] == 1299  # the day close counts what vouchers paid for, not their face value
+
+
+def test_payouts_are_reported_by_payee_and_one_by_one(till: Till, desk: ReportDesk) -> None:
+    service = PayoutService(till, 5)
+    kind = service.put_kind(PayeeKind(0, "Pickers"))
+    ash, jules = (service.put_payee(Payee(0, kind, name)) for name in ("Ash", "Jules"))
+    hours = Order(ash, 12938, CASH, "=note", 1725, "hour", 7500)
+    for number, order in enumerate((hours, Order(ash, 5000, OTHER), Order(jules, 2000, CASH))):
+        assert service.pay(str(number), order, "Alex", "1234", 0.0)[0]
+    assert service.reverse("undo", 3, "Alex", "Paid twice", "1234", 0.0)[0]
+    table = made(desk, "payee")
+    assert table.rows == (("Ash", "Pickers", 12940, 5000, 17940), ("Jules", "Pickers", 0, 0, 0))
+    assert dict(table.lines) == {"Before cash rounding": 17938, "Cash rounding": 2}
+    assert table.total[2] == till.day_totals().payouts
+    every = made(desk, "payout")
+    assert [row[1] for row in every.rows] == [1, 2, 3, 4] and every.rows[3][-1] == 3
+    rows = list(csv.DictReader(io.StringIO(desk.export()[1].split("\r\n\r\n")[0])))
+    assert (rows[0]["Rate"], rows[0]["Quantity"], rows[0]["Before rounding"]) == ("17.25", "7.5", "129.38")
+    assert (rows[0]["Note"], rows[3]["Cash drawer"], rows[4]["Payee"]) == ("'=note", "-20.00", "Total")
+
+
+def test_the_file_is_safe_in_a_spreadsheet_and_replaces_nothing(tmp_path: Path) -> None:
+    day = date(2026, 3, 11)
+    entries = [
+        sold(day, "Alex", "x", '=HYPERLINK("http://x")', "+Food", "", False, 1000, 500, 500, 0, 0, False),
+        returned(day, "Alex", "y", "Caf\u00e9, large", "Food", "", False, 1000, 700, 0),
+    ]
+    table = sales_table("product", tuple(COLUMNS), entries, Payments((Way("Cash", 1, 500, 700),), 500, 0, 700, 700))
+    text = export_csv(table, [("Period", "@today")])
+    rows = list(csv.reader(io.StringIO(text)))
+    assert rows[0] == ["Product", *COLUMNS.values()]
+    assert rows[1][0] == '\'=HYPERLINK("http://x")' and rows[-1] == ["Period", "'@today"]
+    assert rows[2] == [
+        "Caf\u00e9, large",
+        "-1",
+        "0.00",
+        "0.00",
+        "7.00",
+        "-7.00",
+        "0.00",
+        "-7.00",
+    ]  # numbers stay numbers
+    first = write_report_file(tmp_path, "sales.csv", text)
+    second = write_report_file(tmp_path, "sales.csv", text)
+    assert (first.name, second.name) == ("sales.csv", "sales-2.csv")
+    assert first.read_bytes().startswith(b"\xef\xbb\xbf") and first.read_text(encoding="utf-8-sig", newline="") == text
+    with pytest.raises(OSError):
+        write_report_file(tmp_path / "gone", "sales.csv", text)
+
+
+def test_records_that_disagree_are_never_reported_as_right(till: Till, desk: ReportDesk) -> None:
+    sale = new_sale(till, "bread")
+    sale.pay_exact("Debit", 650)
+    ring(till, "a", sale)
+    assert not made(desk, "product").problem
+    till.store.db.execute("UPDATE sale_line SET net = net - 1")
+    assert "$0.01" in made(desk, "product").problem
+    till.store.db.execute("DROP TABLE refund")
+    desk.change()
+    with pytest.raises(ValueError, match="could not be made"):
+        desk.show()
+    assert desk.table is None
+
+
+def test_layouts_are_saved_picked_changed_and_deleted(tmp_path: Path) -> None:
+    till, _ = open_past_setup(tmp_path)
+    desk = ReportDesk(till, lambda: NOON)
+    desk.choose_group("category")
+    for name in ("quantity", "gross", "discounts", "refunds", "net", "tax"):
+        assert desk.toggle_column(name) == ""
+    assert "at least one" in desk.toggle_column("total")
+    desk.choose_period("dates")
+    desk.step("first", "day", -3)
+    assert desk.save_as("  Month   end ") == "" and not desk.changed
+    assert "already" in desk.save_as("month END") and desk.save_as("") == "Type a name."
+    till.close()
+
+    till, _ = open_past_setup(tmp_path)
+    desk = ReportDesk(till, lambda: NOON + timedelta(days=30))
+    saved = desk.view()["layouts"]
+    assert [layout["name"] for layout in saved] == ["Month end"]
+    desk.pick_layout(saved[0]["id"])
+    assert (desk.group, desk.columns, desk.period) == ("category", {"total"}, "dates")
+    assert (desk.first, desk.last) == (NOON.date() - timedelta(days=3), NOON.date())
+    desk.choose_period("month")
+    assert desk.changed
+    desk.save_changes()
+    assert not desk.changed and ReportStore(till.store).layouts()[0].period == "month"
+    desk.choose_group("method")  # none of its columns was chosen
+    assert [c["key"] for c in desk.view()["columns"] if c["on"]] == ["quantity", "gross", "refunds", "net"]
+    desk.choose_report("vouchers")
+    assert desk.view()["layouts"] == []  # each report has its own
+    desk.choose_report("sales")
+    desk.pick_layout(saved[0]["id"])
+    desk.remove_layout()  # not asked for yet
+    assert desk.layouts
+    desk.ask_remove()
+    desk.keep_layout()
+    desk.remove_layout()
+    assert desk.layouts
+    till.store.db.execute("CREATE TRIGGER full BEFORE INSERT ON report_layout BEGIN SELECT RAISE(ABORT, 'full'); END")
+    with pytest.raises(SaveFailed):
+        desk.save_as("Another")
+    desk.ask_remove()
+    desk.remove_layout()
+    assert not desk.layouts and desk.view()["layout"] == ""
+    till.close()
+
+
+def test_sales_from_before_reports_get_the_category_their_product_has(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key = create_key(tmp_path / "till.key")
+    with monkeypatch.context() as old:
+        old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:15])
+        db = database.connect(tmp_path / "till.db", key)
+        store = Store(db)
+        store.initialise(demo.PRODUCTS, demo.TAX)
+        db.execute("INSERT INTO sale (id, checkout, at, clerk, total, rounding) VALUES (1, 'a', ?, 'Alex', 950, 0)",
+                   (Clock()(),))  # fmt: skip
+        for position, (product, price) in enumerate((("bread", 650), ("", 300))):
+            db.execute(
+                "INSERT INTO sale_line (sale_id, position, product_key, name, price, unit, quantity, net, typed_weight,"
+                " voucher_ok, tax_points, tax, tax_included) VALUES (1, ?, ?, 'Loaf', ?, '', 1000, ?, 0, 0, 0, 0, 0)",
+                (position, product, price, price),
+            )
+        db.execute("INSERT INTO payment VALUES (1, 0, 'Cash', 950, 950, 0, 0, 0, 0)")
+        db.close()
+    db = database.connect(tmp_path / "till.db", key)
+    assert [entry.category for entry in ReportStore(Store(db)).entries(Reach())] == ["Food", ""]
+    db.close()
+
+
+def cash_paid(every: Table) -> int:
+    return sum(row[column(every, "Cash drawer")] or 0 for row in every.rows)
+
+
+# ----- against the day close, with sales nobody would think of -----
+
+
+def random_sale(till: Till, chance: Random) -> Sale:
+    settings = TaxSettings(chance.random() < 0.7, chance.random() < 0.5, demo.TAX.rates, "standard")
+    sale = Sale(cash_step=5, tax=settings, methods=till.methods)
+    for _ in range(chance.randint(1, 5)):
+        if chance.random() < 0.15:
+            sale.add_custom(chance.randint(1, 5000), chance.choice(("", "Gift wrap", "=1+1")))
+            continue
+        product = chance.choice(demo.PRODUCTS)
+        if product.weighed:
+            tare = chance.choice((0, 0, 35))
+            sale.add_weighed(
+                product, chance.randint(40, 2500), tare, "manual" if tare else "", chance.random() < 0.5
+            )  # fmt: skip
+        else:
+            sale.add(product, chance.choice((1000, 1000, 2000, 3000, 1500)))
+    for index in range(len(sale.lines)):
+        if chance.random() < 0.3:
+            kind = chance.choice(("amount", "percent", "override"))
+            most = {"amount": 900, "percent": 10000, "override": 3000}[kind]
+            sale.set_line_discount(index, kind, chance.randint(1, most), "Admin")
+    if chance.random() < 0.3:
+        by = {"points": chance.randint(1, 9000)} if chance.random() < 0.5 else {"amount": chance.randint(1, 1500)}
+        sale.set_discount(Discount("Admin", **by))
+    return sale
+
+
+def pay_somehow(sale: Sale, chance: Random) -> None:
+    if sale.voucher_due > 0 and chance.random() < 0.6:
+        sale.pay_vouchers(500 * chance.randint(1, max(1, -(-sale.voucher_due // 500))))
+    for method in ("Debit", "Credit", "Invoice"):
+        if sale.due > 0 and chance.random() < 0.3:
+            sale.pay_exact(method, chance.choice((sale.due, chance.randint(1, sale.due))))
+    if sale.due > 0:
+        sale.pay_cash(sale.cash_due + chance.choice((0, 0, 500)) if sale.cash_due else 0)
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_random_days_add_up_to_what_the_day_close_counted(
+    till: Till, desk: ReportDesk, clock: Clock, seed: int
+) -> None:
+    chance = Random(seed)
+    service = PayoutService(till, 5)
+    payee = service.put_payee(Payee(0, service.put_kind(PayeeKind(0, "Staff")), "Robin"))
+    rate = service.put_rate(Rate(0, "hour", 1725))
+    assert rate
+    clock.at = datetime(2026, 2, 26, 9, 0)
+    closed = []
+    refunds = reversals = 0
+    for step in range(170):
+        clock.at += timedelta(minutes=chance.randint(0, 90))
+        if chance.random() < 0.03:
+            clock.at -= timedelta(hours=3)  # somebody set the clock back
+        what = chance.random()
+        if what < 0.62 or not till.sale_count():
+            sale = random_sale(till, chance)
+            if chance.random() < 0.08 and sale.due > 5:
+                sale.pay_cash(5)
+                till.reverse_payments(str(step), str(step), "Sam", sale, frozenset(), "1234", 0.0)
+                reversals += 1
+            pay_somehow(sale, chance)
+            ring(till, str(step), sale, chance.choice(demo.CLERKS))
+        elif what < 0.88:
+            number = chance.randint(1, till.sale_count())
+            left = [line.quantity - line.returned for line in till.past_sale(number).lines]
+            back = [chance.choice((0, some, some // 2 // 10 * 10)) for some in left]
+            if not any(back):
+                continue
+            instead = chance.random() < 0.3
+            try:
+                ways = len(till.quotes(number, back, 5, instead))
+            except RefundBlocked:
+                continue
+            give_back(till, f"r{step}", number, back, instead, chance.randrange(ways))
+            refunds += 1
+        elif what < 0.95:
+            order = Order(payee, chance.randint(100, 20000), chance.choice((CASH, OTHER)))
+            paid = service.pay(f"p{step}", order, "Alex", "1234", 0.0)[0]
+            if paid and chance.random() < 0.3:
+                service.reverse(f"u{step}", paid.id, "Alex", "Paid twice", "1234", 0.0)
+        else:
+            day = till.day_totals()
+            till.close_day("Admin", day, 0, 0)
+            closed.append(day)
+    closed.append(till.day_totals())
+    assert refunds > 15 and reversals and len(closed) > 2
+
+    whole = {group: [0] * len(COLUMNS) for group in GROUPS[SALES] if group != "method"}
+    paid_out = 0
+    for back, day in enumerate(reversed(closed)):
+        ways = made(desk, "method", back=back)
+        assert not ways.problem, (seed, back)
+        taken = {row[0]: row[2] for row in ways.rows if row[1]}
+        given = {row[0]: row[3] for row in ways.rows if row[3]}
+        assert taken == {NAMES.get(method, method): amount for method, amount in day.sales_by_method}
+        assert given == {NAMES.get(method, method): amount for method, amount in day.refunds_by_method}
+        lines = dict(ways.lines)
+        kept = lines["Taken less given back"]
+        assert kept == sum(taken.values()) - sum(given.values()) == ways.total[4]
+        assert kept == sum(amount for label, amount in ways.lines if label != "Taken less given back")
+        for group, sums in whole.items():
+            table = made(desk, group, back=back)
+            total = column(table, "Total")
+            for at in range(2, total + 1):  # each money column is the sum of its rows
+                assert table.total[at] == sum(row[at] for row in table.rows)
+                sums[at - 2] += table.total[at]
+            _, _, gross, off, returns, net, tax, all_in, *_ = table.total
+            assert net == gross - off - returns and all_in == net + tax == lines["Total of the goods, tax included"]
+            if group == "product":
+                for row in table.rows:
+                    if weighed := row[1].get("kg"):
+                        assert weighed == row[-2].get("kg", 0) + row[-1].get("kg", 0)
+        payouts = made(desk, "payee", back=back)
+        assert payouts.total[2] == day.payouts == cash_paid(made(desk, "payout", back=back))
+        paid_out += payouts.total[4]
+
+    # The same records by the calendar: every one is in one day, whatever the closes did.
+    first = date(2026, 2, 20)
+    desk.change()
+    for group, sums in whole.items():
+        desk.choose_report("sales")
+        desk.choose_group(group)
+        desk.choose_period("dates")
+        desk.first, desk.last = first, clock.at.date() + timedelta(days=1)
+        desk.show()
+        assert desk.table and list(desk.table.total[2:8]) == sums[:6]
+        if group == "day":
+            for row in desk.table.rows:
+                desk.change()
+                desk.first = desk.last = row[0]
+                desk.show()
+                assert desk.table and [found[:8] for found in desk.table.rows] == [row[:8]]
+        desk.change()
+    assert paid_out == till.store.db.execute("SELECT coalesce(sum(paid), 0) FROM payout").fetchone()[0]

@@ -511,12 +511,12 @@ class Store:
                     "INSERT INTO sale_line (sale_id, position, product_key, name, price, unit, quantity, net,"
                     " typed_weight, voucher_ok, tax_points, tax, tax_included, discount,"
                     " discount_kind, discount_value, discount_cents, discount_label,"
-                    " gross_weight, tare_weight, tare_source)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " gross_weight, tare_weight, tare_source, category)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (number, position, p.key, p.name, p.price, p.unit, line.quantity, line.gross,
                      line.typed_weight, p.voucher_ok, line.tax_points, line.tax, line.tax_included, line.off,
                      line.discount_kind, line.discount_value, line.discount_cents, line.discount_label,
-                     line.gross_weight, line.tare_weight, line.tare_source),
+                     line.gross_weight, line.tare_weight, line.tare_source, "" if line.custom else p.category),
                 )  # fmt: skip
                 if self._moves(p.key, p.weighed, p.unit):
                     self._movement(p.key, "sold", -line.quantity, number)
