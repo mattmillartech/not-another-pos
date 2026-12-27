@@ -312,6 +312,10 @@ def test_device_file_open_errors_are_classified(
         (lambda: OSError(errno.ENODEV, "No such device"), ("not found", "unplugged")),
         (lambda: OSError(errno.EIO, "Input/output error"), ("not found", "unplugged")),
         (lambda: OSError(errno.EBUSY, "Resource busy"), ("Another program",)),
+        (
+            lambda: serial.SerialException("could not open port 'COM3': FileNotFoundError(2, 'Missing', None, 2)"),
+            ("not found", "unplugged"),
+        ),
         (lambda: serial.SerialException("port locked"), ("Another program",)),
     ],
 )
