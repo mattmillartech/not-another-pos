@@ -154,8 +154,8 @@ class SerialScale:
 
 
 def list_serial_ports() -> list[str]:
-    def number(name: str) -> tuple[str, int]:
+    def number(name: str) -> tuple[str, int, str]:
         head = name.rstrip("0123456789")
-        return head, int(name[len(head) :] or 0)
+        return head, int(name[len(head) :] or 0), name
 
-    return sorted((port.device for port in list_ports.comports()), key=number)
+    return sorted({port.device for port in list_ports.comports(include_links=True)}, key=number)

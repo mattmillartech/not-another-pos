@@ -7,11 +7,11 @@ confirm withdrawal, tell the caller that the job may still run.
 from __future__ import annotations
 
 import errno
-import glob
 import os
 import select
 import sys
 import threading
+from pathlib import Path
 from time import monotonic, sleep
 from typing import Protocol
 
@@ -281,6 +281,43 @@ def transport_for(name: str) -> Transport:
     return DeviceFile(name)
 
 
+_DEV_DIR = Path("/dev")
+
+
+def _linux_printers(dev_dir: Path) -> list[str]:
+    usb_dir = dev_dir / "usb"
+    found: set[str] = set()
+    targets: set[str] = set()
+    try:
+        with os.scandir(usb_dir) as entries:
+            for entry in entries:
+                try:
+                    if not entry.name.startswith("lp") or entry.is_symlink() or entry.is_dir(follow_symlinks=False):
+                        continue
+                except OSError:
+                    continue
+                found.add(entry.path)
+                targets.add(os.path.realpath(entry.path))
+    except OSError:
+        return []
+    if not targets:
+        return []
+    for directory in (dev_dir, usb_dir):
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    try:
+                        if not entry.is_symlink():
+                            continue
+                    except OSError:
+                        continue
+                    if os.path.realpath(entry.path) in targets:
+                        found.add(entry.path)
+        except OSError:
+            continue
+    return sorted(found)
+
+
 def list_printers() -> list[str]:
     """What this computer could send a receipt to."""
     if sys.platform == "win32":
@@ -294,4 +331,4 @@ def list_printers() -> list[str]:
             return []
         found = (_PrinterInfo * count.value).from_buffer(buffer)
         return sorted(str(printer.name) for printer in found)
-    return sorted(glob.glob("/dev/usb/lp*"))
+    return _linux_printers(_DEV_DIR)
