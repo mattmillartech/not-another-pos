@@ -11,8 +11,11 @@ Item {
         x: 16
         y: 68
         spacing: 8
-        Btn { width: 560; height: 56; selected: t.enabled; text: t.enabled ? "Charge sales tax: yes" : "Charge sales tax: no"; onTapped: app.toggleTax() }
-        Btn { width: 560; height: 56; visible: t.enabled; text: t.included ? "Shelf prices include tax" : "Tax is added to shelf prices"; onTapped: app.toggleTaxIncluded() }
+        Row {
+            spacing: 8
+            Btn { width: t.enabled ? 276 : 560; height: 56; selected: t.enabled; text: t.enabled ? "Charge sales tax: yes" : "Charge sales tax: no"; onTapped: app.toggleTax() }
+            Btn { width: 276; height: 56; size: 16; visible: t.enabled; text: t.included ? "Shelf prices include tax" : "Tax is added to shelf prices"; onTapped: app.toggleTaxIncluded() }
+        }
         Label { visible: t.enabled; text: "Rates (tap a percentage to change it)" }
         Repeater {
             model: t.enabled ? t.rates : []
