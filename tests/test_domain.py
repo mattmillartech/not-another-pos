@@ -1,6 +1,7 @@
 import pytest
 
 from napos.domain.money import line_total, parse_decimal, quantity_text, round_cash
+from napos.domain.refunds import Method
 from napos.domain.sale import Product, Sale
 
 BREAD = Product("bread", "Bread", 650, "Food", voucher_ok=True)
@@ -47,7 +48,8 @@ def test_part_cash_then_exact_rest() -> None:
 
 
 def test_vouchers_pay_only_eligible_goods_and_give_no_change() -> None:
-    sale = Sale(cash_step=5)
+    voucher = Method("Voucher", denomination=500, restricted=True, same_form=True)
+    sale = Sale(cash_step=5, methods={"Voucher": voucher})
     sale.add(BREAD)
     sale.add(SOAP)
     payment = sale.pay_vouchers(1000)
@@ -114,3 +116,14 @@ def test_a_pending_card_payment_freezes_everything() -> None:
 def test_negative_quantities_keep_their_value() -> None:
     assert quantity_text(-500) == "-0.5"
     assert quantity_text(-2000) == "-2"
+
+
+def test_a_method_is_checked_before_money_is_taken() -> None:
+    sale = Sale()
+    sale.add(SOAP)
+    for attempt in (lambda: sale.pay_exact("Cheque", 599), lambda: sale.start_card("Cheque", 599)):
+        with pytest.raises(ValueError, match="not set up"):
+            attempt()
+    with pytest.raises(ValueError, match="not set up"):
+        sale.pay_vouchers(500)
+    assert sale.payments == [] and sale.pending is None

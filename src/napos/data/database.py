@@ -5,7 +5,6 @@ from __future__ import annotations
 import secrets
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +12,8 @@ from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
 Connection = Any  # sqlcipher3 ships no type information
 
+# A migration is never edited once a version has been released. Nothing has been
+# released yet, so the first one is still being written.
 MIGRATIONS = (
     # 1: catalogue, sales, refunds and stock
     """
@@ -80,7 +81,8 @@ MIGRATIONS = (
         clerk TEXT NOT NULL,
         reason TEXT NOT NULL,
         money INTEGER NOT NULL,
-        money_paid INTEGER NOT NULL
+        money_paid INTEGER NOT NULL,
+        handover TEXT NOT NULL
     );
     CREATE TABLE refund_line (
         refund_id INTEGER NOT NULL REFERENCES refund(id),
@@ -97,7 +99,8 @@ MIGRATIONS = (
         amount INTEGER NOT NULL,
         vouchers INTEGER NOT NULL,
         forfeited INTEGER NOT NULL,
-        given_by TEXT NOT NULL
+        given_by TEXT NOT NULL,
+        payment INTEGER NOT NULL
     );
     CREATE TABLE stock_movement (
         id INTEGER PRIMARY KEY,
@@ -147,8 +150,8 @@ def _migrate(connection: Connection, path: Path, key: bytes) -> None:
     if version > len(MIGRATIONS):
         raise RuntimeError("this database was made by a newer version")
     if 0 < version < len(MIGRATIONS):
-        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
-        backup(connection, path.with_name(f"{path.name}.before-{len(MIGRATIONS)}-{stamp}"), key)
+        # One copy per step, refreshed on each try, so a failing upgrade cannot fill the disk.
+        backup(connection, path.with_name(f"{path.name}.before-{len(MIGRATIONS)}-from-{version}"), key, replace=True)
     for number in range(version, len(MIGRATIONS)):
         with transaction(connection):
             for statement in MIGRATIONS[number].split(";"):
@@ -171,20 +174,28 @@ def transaction(connection: Connection) -> Iterator[None]:
         raise
 
 
-def backup(connection: Connection, destination: Path, key: bytes) -> None:
-    """Write a consistent, encrypted copy and check that it reads back."""
-    if destination.exists():
+def backup(connection: Connection, destination: Path, key: bytes, replace: bool = False) -> None:
+    """Write a consistent, encrypted copy and check that it reads back.
+
+    The copy is made on a connection of its own, so a failure cannot leave the
+    till's connection with a half-written database attached to it.
+    """
+    if destination.exists() and not replace:
         raise FileExistsError(destination)
-    version = connection.execute("PRAGMA user_version").fetchone()[0]
+    source = next(row[2] for row in connection.execute("PRAGMA database_list").fetchall() if row[1] == "main")
     # Written beside the destination and renamed, so a half copy never takes its name.
     partial = destination.with_name(f"{destination.name}.partial-{secrets.token_hex(4)}")
     try:
-        connection.execute(f"ATTACH DATABASE ? AS copy KEY \"x'{key.hex()}'\"", (str(partial),))
+        reader = sqlcipher.connect(source, isolation_level=None)
         try:
-            connection.execute("SELECT sqlcipher_export('copy')").fetchone()
-            connection.execute(f"PRAGMA copy.user_version = {version}")
+            reader.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
+            version = reader.execute("PRAGMA user_version").fetchone()[0]
+            reader.execute(f"ATTACH DATABASE ? AS copy KEY \"x'{key.hex()}'\"", (str(partial),))
+            reader.execute("SELECT sqlcipher_export('copy')").fetchone()
+            reader.execute(f"PRAGMA copy.user_version = {version}")
+            reader.execute("DETACH DATABASE copy")
         finally:
-            connection.execute("DETACH DATABASE copy")
+            reader.close()
         check = sqlcipher.connect(str(partial))
         try:
             check.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
@@ -192,6 +203,6 @@ def backup(connection: Connection, destination: Path, key: bytes) -> None:
                 raise RuntimeError("the backup does not read back")
         finally:
             check.close()
-        partial.rename(destination)
+        partial.replace(destination)
     finally:
         partial.unlink(missing_ok=True)

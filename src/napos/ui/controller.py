@@ -29,7 +29,7 @@ class Controller(QObject):
         super().__init__()
         self.products: dict[str, Product] = {p.key: p for p in demo.PRODUCTS}
         self.tax = demo.TAX
-        self.sale = Sale(cash_step=demo.CASH_STEP, tax=self.tax)
+        self.sale = Sale(cash_step=demo.CASH_STEP, tax=self.tax, methods=demo.METHODS)
         self._screen = "start"
         self._rate: str | None = None  # tax rate whose percentage is being typed
         self._clerk = ""
@@ -524,7 +524,7 @@ class Controller(QObject):
 
     @Slot()
     def newSale(self) -> None:
-        self.sale = Sale(cash_step=demo.CASH_STEP, tax=self.tax)
+        self.sale = Sale(cash_step=demo.CASH_STEP, tax=self.tax, methods=demo.METHODS)
         self._allowed, self._ask = set(), None
         self._screen, self._entry, self._undo, self._cart_back = "sell", "", None, 0
         self._line, self._weigh = None, None

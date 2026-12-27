@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from .money import ONE, line_total, round_cash
+from .refunds import CARDS, CASH, INVOICE, Method
 from .tax import TaxSettings, tax_on
 
 
@@ -49,6 +50,7 @@ class Payment:
     method: str
     applied: int  # cents of the sale this payment covers
     received: int = 0  # cash handed over, or face value of vouchers
+    rules: Method | None = None  # the method's rules when the payment was taken
 
     @property
     def change(self) -> int:
@@ -68,6 +70,7 @@ class Sale:
     payments: list[Payment] = field(default_factory=list)
     rounding: int = 0  # cash rounding applied to this sale, may be negative
     pending: Payment | None = None  # a card payment whose outcome is not known yet
+    methods: dict[str, Method] = field(default_factory=dict)  # the till's configured methods
 
     @property
     def total(self) -> int:
@@ -108,6 +111,14 @@ class Sale:
     def _editable(self) -> None:
         if self.frozen:
             raise ValueError("the basket is frozen once a payment is taken or pending")
+
+    def rules_for(self, method: str) -> Method:
+        """The method's rules, checked before any money is taken."""
+        if method in self.methods:
+            return self.methods[method]
+        if method in (CASH, INVOICE, *CARDS):
+            return Method(method)
+        raise ValueError(f"payment method {method!r} is not set up")
 
     def _no_pending(self) -> None:
         if self.pending is not None:
@@ -151,11 +162,12 @@ class Sale:
         owed = self.cash_due
         if self.due <= 0 or received % self.cash_step or received < 0 or (received == 0 and owed > 0):
             raise ValueError("not an amount of cash that can be taken")
+        rules = self.rules_for(CASH)
         if received >= owed:
             self.rounding += owed - self.due
-            payment = Payment("Cash", owed, received)
+            payment = Payment(CASH, owed, received, rules)
         else:
-            payment = Payment("Cash", received, received)
+            payment = Payment(CASH, received, received, rules)
         self.payments.append(payment)
         return payment
 
@@ -164,7 +176,7 @@ class Sale:
         self._no_pending()
         if not 0 < amount <= self.due:
             raise ValueError("amount must be above zero and no more than the amount due")
-        payment = Payment(method, amount, amount)
+        payment = Payment(method, amount, amount, self.rules_for(method))
         self.payments.append(payment)
         return payment
 
@@ -173,7 +185,7 @@ class Sale:
         self._no_pending()
         if not 0 < amount <= self.due:
             raise ValueError("amount must be above zero and no more than the amount due")
-        self.pending = Payment(method, amount, amount)
+        self.pending = Payment(method, amount, amount, self.rules_for(method))
 
     def settle_card(self, approved: bool) -> None:
         if self.pending is None:
@@ -184,9 +196,12 @@ class Sale:
 
     def pay_vouchers(self, face_value: int) -> Payment:
         self._no_pending()
+        rules = self.rules_for("Voucher")
+        if not rules.denomination or face_value % rules.denomination:
+            raise ValueError("vouchers are taken whole")
         applied = min(face_value, self.voucher_due)
         if face_value <= 0 or applied <= 0:
             raise ValueError("vouchers cannot cover anything on this sale")
-        payment = Payment("Voucher", applied, face_value)
+        payment = Payment("Voucher", applied, face_value, rules)
         self.payments.append(payment)
         return payment

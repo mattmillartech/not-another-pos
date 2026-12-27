@@ -8,13 +8,13 @@ from sqlcipher3 import dbapi2 as sqlcipher
 
 from napos.data.database import WrongKey, backup, connect
 from napos.data.keys import create_key, key_from_recovery, read_key, recovery_text
-from napos.data.store import CASH, Handover, RefundChanged, Store
+from napos.data.store import Handover, Quote, RefundChanged, Store
 from napos.domain.refunds import Choice, Method
 from napos.domain.sale import Product, Sale
 from napos.domain.tax import TaxRate, TaxSettings
 
 VOUCHER = Method("Voucher", denomination=500, restricted=True, same_form=True)
-METHODS = {m.key: m for m in (CASH, VOUCHER)}
+METHODS = {VOUCHER.key: VOUCHER}
 BREAD = Product("bread", "Bread", 650, "Food", stock=0, voucher_ok=True)
 SOAP = Product("soap", "Soap", 599, "Gifts")
 
@@ -35,12 +35,16 @@ def store(tmp_path: Path, key: bytes) -> Store:
 
 def refund(store: Store, request: str, number: int, quantities: list[int], **options: object) -> Handover:
     found = store.db.execute("SELECT 1 FROM refund WHERE request = ?", (request,)).fetchone()
-    choice = Choice(0) if found else store.plan(number, quantities).choices[0]
-    return store.save_refund(request, number, "Alex", "returned", quantities, choice, **options)  # type: ignore[arg-type]
+    restock = options.pop("restock", frozenset())
+    if found:
+        quote = Quote(tuple(quantities), Choice(0), Handover(0, (), 0, 0))
+    else:
+        quote = store.quotes(number, quantities, **options)[0]  # type: ignore[arg-type]
+    return store.save_refund(request, number, "Alex", "returned", quote, restock=restock, **options)  # type: ignore[arg-type]
 
 
 def paid_sale() -> Sale:
-    sale = Sale(cash_step=5)
+    sale = Sale(cash_step=5, methods=METHODS)
     sale.add(BREAD, 2000)
     sale.add(SOAP)
     sale.pay_vouchers(500)
@@ -57,7 +61,7 @@ def test_key_file_is_private_and_never_overwritten(tmp_path: Path, key: bytes) -
 
 
 def test_the_file_on_disk_is_encrypted(tmp_path: Path, store: Store, key: bytes) -> None:
-    store.save_sale("c1", "Alex", paid_sale(), METHODS)
+    store.save_sale("c1", "Alex", paid_sale())
     store.db.close()
     raw = (tmp_path / "till.db").read_bytes()
     assert not raw.startswith(b"SQLite format 3") and b"Bread" not in raw and b"Alex" not in raw
@@ -68,8 +72,8 @@ def test_the_file_on_disk_is_encrypted(tmp_path: Path, store: Store, key: bytes)
 
 
 def test_a_sale_is_saved_once_with_its_stock(store: Store) -> None:
-    first = store.save_sale("c1", "Alex", paid_sale(), METHODS)
-    again = store.save_sale("c1", "Alex", paid_sale(), METHODS)
+    first = store.save_sale("c1", "Alex", paid_sale())
+    again = store.save_sale("c1", "Alex", paid_sale())
     assert first == again
     assert store.stock("bread") == 6000
     assert store.db.execute("SELECT count(*) FROM payment").fetchone()[0] == 2
@@ -79,7 +83,7 @@ def test_a_sale_is_saved_once_with_its_stock(store: Store) -> None:
 def test_a_failed_save_writes_nothing(store: Store) -> None:
     store.db.execute("CREATE TRIGGER fail BEFORE INSERT ON payment BEGIN SELECT RAISE(ABORT, 'disk'); END")
     with pytest.raises(Exception, match="disk"):
-        store.save_sale("c1", "Alex", paid_sale(), METHODS)
+        store.save_sale("c1", "Alex", paid_sale())
     assert store.db.execute("SELECT count(*) FROM sale").fetchone()[0] == 0
     assert store.stock("bread") == 8000
 
@@ -88,11 +92,11 @@ def test_an_unpaid_sale_is_not_saved(store: Store) -> None:
     sale = Sale()
     sale.add(SOAP)
     with pytest.raises(ValueError):
-        store.save_sale("c1", "Alex", sale, METHODS)
+        store.save_sale("c1", "Alex", sale)
 
 
 def test_refund_restocks_only_when_asked_and_cannot_be_repeated(store: Store) -> None:
-    number = store.save_sale("c1", "Alex", paid_sale(), METHODS)
+    number = store.save_sale("c1", "Alex", paid_sale())
     paid = refund(store, "r1", number, [1000, 0], cash_step=5)
     assert refund(store, "r1", number, [1000, 0], cash_step=5) == paid
     assert store.stock("bread") == 6000
@@ -101,17 +105,17 @@ def test_refund_restocks_only_when_asked_and_cannot_be_repeated(store: Store) ->
     with pytest.raises(ValueError):
         refund(store, "r3", number, [1000, 0])
     with pytest.raises(ValueError):
-        store.save_refund("r4", number, "Alex", " ", [0, 1000], store.plan(number, [0, 1000]).choices[0])
+        store.save_refund("r4", number, "Alex", " ", store.quotes(number, [0, 1000])[0])
 
 
 def test_returning_everything_gives_everything_back(store: Store) -> None:
-    number = store.save_sale("c1", "Alex", paid_sale(), METHODS)
+    number = store.save_sale("c1", "Alex", paid_sale())
     back = refund(store, "r1", number, [2000, 1000], cash_step=5)
     assert (back.cash, back.vouchers, back.other) == (1400, 1, ())  # 18.99 less one 5.00 voucher, rounded
 
 
 def test_backup_reads_back_with_its_schema_version(tmp_path: Path, store: Store, key: bytes) -> None:
-    store.save_sale("c1", "Alex", paid_sale(), METHODS)
+    store.save_sale("c1", "Alex", paid_sale())
     backup(store.db, tmp_path / "copy.db", key)
     copy = connect(tmp_path / "copy.db", key)
     assert copy.execute("SELECT count(*) FROM sale").fetchone()[0] == 1
@@ -127,7 +131,7 @@ def test_tax_settings_are_kept_and_a_full_return_reverses_every_cent(store: Stor
     sale = Sale(tax=settings)
     sale.add(SOAP, 3000)  # 17.97 plus 1.30 tax
     sale.pay_exact("Debit", sale.total)
-    number = store.save_sale("t1", "Alex", sale, METHODS)
+    number = store.save_sale("t1", "Alex", sale)
     for request in ("r1", "r2", "r3"):
         refund(store, request, number, [1000])
     assert store.db.execute("SELECT sum(amount), sum(tax) FROM refund_line").fetchone() == (1927, 130)
@@ -144,7 +148,7 @@ def debit_sale(store: Store, price: int, count: int = 1) -> int:
     sale = Sale(cash_step=5)
     sale.add(replace(SOAP, price=price), count * 1000)
     sale.pay_exact("Debit", sale.total)
-    return store.save_sale(f"d{price}-{count}", "Alex", sale, METHODS)
+    return store.save_sale(f"d{price}-{count}", "Alex", sale)
 
 
 def test_a_card_refund_is_not_rounded(store: Store) -> None:
@@ -163,23 +167,17 @@ def test_returning_one_at_a_time_never_pays_out_more_than_was_taken(store: Store
     sale = Sale(cash_step=5)
     sale.add(replace(SOAP, price=33), 4000)  # 1.32, taken as 1.30
     sale.pay_cash(130)
-    number = store.save_sale("c1", "Alex", sale, METHODS)
+    number = store.save_sale("c1", "Alex", sale)
     paid = [refund(store, f"r{i}", number, [1000], cash_step=5).cash for i in range(4)]
     assert sum(paid) == 130 and all(amount in (30, 35) for amount in paid)
 
 
-def test_a_method_that_is_not_set_up_saves_nothing(store: Store) -> None:
-    with pytest.raises(ValueError, match="not set up"):
-        store.save_sale("c1", "Alex", paid_sale(), {})
-    assert store.db.execute("SELECT count(*) FROM sale").fetchone()[0] == 0
-
-
 def test_a_refund_that_changed_since_it_was_shown_is_not_saved(store: Store) -> None:
-    number = store.save_sale("c1", "Alex", paid_sale(), METHODS)
-    shown = store.plan(number, [1000, 0]).choices[0]
+    number = store.save_sale("c1", "Alex", paid_sale())
+    shown = store.quotes(number, [1000, 0])[0]
     refund(store, "r1", number, [1000, 0])  # the voucher must now come back with the next loaf
     with pytest.raises(RefundChanged):
-        store.save_refund("r2", number, "Alex", "returned", [1000, 0], shown)
+        store.save_refund("r2", number, "Alex", "returned", shown)
     assert store.db.execute("SELECT count(*) FROM refund").fetchone()[0] == 1
 
 
@@ -188,7 +186,7 @@ def test_a_free_item_can_be_returned_to_stock(store: Store) -> None:
     sale.add(replace(BREAD, price=0))
     sale.add(SOAP)
     sale.pay_exact("Debit", sale.total)
-    number = store.save_sale("c1", "Alex", sale, METHODS)
+    number = store.save_sale("c1", "Alex", sale)
     refund(store, "r1", number, [1000, 0], restock=frozenset({0}))
     assert store.stock("bread") == 8000
 
@@ -205,9 +203,44 @@ def test_a_locked_database_is_not_called_a_wrong_key(tmp_path: Path, store: Stor
         connect(tmp_path / "till.db", key)
 
 
-def test_a_failed_backup_leaves_nothing_behind(tmp_path: Path, store: Store, key: bytes) -> None:
-    store.db.execute("BEGIN")  # an export cannot detach inside an open transaction
-    with pytest.raises(sqlcipher.OperationalError):
-        backup(store.db, tmp_path / "copy.db", key)
+def test_the_cash_shown_is_the_cash_handed_over(store: Store) -> None:
+    sale = Sale(cash_step=5)
+    sale.add(replace(SOAP, price=33), 4000)
+    sale.pay_cash(130)
+    number = store.save_sale("c1", "Alex", sale)
+    for index in range(4):
+        shown = store.quotes(number, [1000], cash_step=5)[0]
+        back = store.save_refund(f"r{index}", number, "Alex", "returned", shown, cash_step=5)
+        assert back == shown.handover
+        assert store.save_refund(f"r{index}", number, "Alex", "returned", shown, cash_step=5) == back
+
+
+def test_goods_already_returned_by_someone_else_say_the_sale_changed(store: Store) -> None:
+    number = store.save_sale("c1", "Alex", paid_sale())
+    shown = store.quotes(number, [0, 1000])[0]
+    refund(store, "r1", number, [0, 1000])
+    with pytest.raises(RefundChanged):
+        store.save_refund("r2", number, "Alex", "returned", shown)
+
+
+def test_two_debit_cards_are_listed_separately(store: Store) -> None:
+    sale = Sale()
+    sale.add(replace(SOAP, price=1000))
+    sale.pay_exact("Debit", 500)
+    sale.pay_exact("Debit", 500)
+    number = store.save_sale("c1", "Alex", sale)
+    assert refund(store, "r1", number, [1000]).other == (("Debit", 500), ("Debit", 500))
+
+
+def test_the_till_keeps_saving_after_a_failed_backup(tmp_path: Path, store: Store, key: bytes) -> None:
+    cursor = store.db.execute("SELECT key FROM product")
+    cursor.fetchone()
+    store.db.execute("BEGIN")
+    backup(store.db, tmp_path / "during.db", key)
     store.db.execute("ROLLBACK")
-    assert not list(tmp_path.glob("copy.db*"))
+    with pytest.raises(sqlcipher.OperationalError):
+        backup(store.db, tmp_path / "no-such-folder" / "copy.db", key)
+    store.put_product(SOAP)
+    store.save_sale("c9", "Alex", paid_sale())
+    backup(store.db, tmp_path / "after.db", key)
+    assert not list(tmp_path.glob("*.partial-*"))

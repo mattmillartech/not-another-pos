@@ -21,6 +21,7 @@ from dataclasses import dataclass
 
 CASH = "Cash"
 INVOICE = "Invoice"  # money not yet received: a return reduces what is owed
+CARDS = ("Debit", "Credit")  # given back on the card; anything else of this kind is given back as cash
 
 
 @dataclass(frozen=True)
@@ -51,6 +52,7 @@ class Tender:
     method: Method
     applied: int
     vouchers: int = 0
+    payment: int = 0  # which payment on the sale, so two cards are not treated as one
 
 
 @dataclass(frozen=True)
@@ -59,15 +61,19 @@ class MethodReturn:
     amount: int  # cents of the sale this settles
     vouchers: int = 0
     forfeited: int = 0  # cents the customer chose to give up
+    payment: int = 0  # for card money, the payment it goes back to
 
 
 @dataclass(frozen=True)
 class Refunded:
     """A refund already made against the sale."""
 
-    money: int
+    money_parts: tuple[MethodReturn, ...] = ()  # money given back, by the payment it came from
     methods: tuple[MethodReturn, ...] = ()  # held methods
-    money_parts: tuple[MethodReturn, ...] = ()  # `money`, by the method that paid it
+
+    @property
+    def money(self) -> int:
+        return sum(part.amount for part in self.money_parts)
 
 
 @dataclass(frozen=True)
@@ -127,26 +133,33 @@ def plan_refund(
     amount = sum(amounts)
     kept_goods = sum(line.net - line.returned_amount - back for line, back in zip(lines, amounts))
 
-    # Money that can still be given back, by the method that paid it.
-    paid: dict[str, int] = {}
+    # Money that can still be given back. Each card payment is kept apart.
+    paid: dict[tuple[str, int], int] = {}
+
+    def slot(key: str, payment: int) -> tuple[str, int]:
+        return (key, payment if key in CARDS else 0)
+
     for tender in tenders:
         if not tender.method.held:
-            paid[tender.method.key] = paid.get(tender.method.key, 0) + tender.applied
+            found = slot(tender.method.key, tender.payment)
+            paid[found] = paid.get(found, 0) + tender.applied
     if rounding:
-        paid[CASH] = paid.get(CASH, 0) - rounding
+        paid[(CASH, 0)] = paid.get((CASH, 0), 0) - rounding
     for refund in past:
         for part in refund.money_parts:
-            paid[part.key] = paid.get(part.key, 0) - part.amount
-    order = sorted(paid, key=lambda key: 0 if key == INVOICE else 2 if key == CASH else 1)
-    money_left = sum(max(0, paid[key]) for key in order)
+            found = slot(part.key, part.payment)
+            paid[found] = paid.get(found, 0) - part.amount
+    # Invoice first, then cards, then everything that is handed back as cash.
+    order = sorted(paid, key=lambda s: (0 if s[0] == INVOICE else 1 if s[0] in CARDS else 2, s[0] == CASH, s[1]))
+    money_left = sum(max(0, paid[found]) for found in order)
 
     def by_method(money: int) -> tuple[MethodReturn, ...]:
         parts = []
-        for key in order:
-            take = max(0, min(paid[key], money))
+        for found in order:
+            take = max(0, min(paid[found], money))
             money -= take
             if take:
-                parts.append(MethodReturn(key, take))
+                parts.append(MethodReturn(found[0], take, payment=found[1]))
         return tuple(parts)
 
     held: list[tuple[Method, int, int, int]] = []  # method, still applied, must return, vouchers left

@@ -79,7 +79,7 @@ def test_any_run_of_returns_keeps_the_rules(seed: int) -> None:
                 continue
             plan = plan_refund(lines, tenders, quantities, past)
             choice = rng.choice(plan.choices)
-            past.append(Refunded(choice.money, choice.methods, choice.money_parts))
+            past.append(Refunded(choice.money_parts, choice.methods))
             assert sum(p.amount for p in choice.money_parts) == choice.money
             lines = [
                 SoldLine(s.net, s.quantity, s.eligible, s.returned + q, s.returned_amount + back)
@@ -107,5 +107,17 @@ def test_an_invoice_is_reduced_before_any_cash_leaves() -> None:
     first = plan_refund(lines, tenders, [1000, 0]).choices[0]
     assert [(p.key, p.amount) for p in first.money_parts] == [("Invoice", 500)]
     lines[0] = SoldLine(500, 1000, returned=1000, returned_amount=500)
-    then = plan_refund(lines, tenders, [0, 1000], [Refunded(500, (), first.money_parts)]).choices[0]
+    then = plan_refund(lines, tenders, [0, 1000], [Refunded(first.money_parts)]).choices[0]
     assert [(p.key, p.amount) for p in then.money_parts] == [("Invoice", 100), ("Cash", 400)]
+
+
+def test_two_cards_are_refunded_separately() -> None:
+    tenders = [Tender(Method("Debit"), 500, payment=0), Tender(Method("Debit"), 500, payment=1)]
+    choice = plan_refund([SoldLine(1000, 1000)], tenders, [1000]).choices[0]
+    assert [(p.key, p.amount, p.payment) for p in choice.money_parts] == [("Debit", 500, 0), ("Debit", 500, 1)]
+
+
+def test_a_card_is_refunded_before_anything_handed_back_as_cash() -> None:
+    tenders = [Tender(Method("Cheque"), 500, payment=0), Tender(Method("Debit"), 500, payment=1)]
+    choice = plan_refund([SoldLine(1000, 2000)], tenders, [1000]).choices[0]
+    assert [(p.key, p.amount) for p in choice.money_parts] == [("Debit", 500)]

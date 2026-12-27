@@ -2,21 +2,17 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from ..domain.money import round_cash
+from ..domain.refunds import CARDS, INVOICE, Choice, Method, MethodReturn, Plan, Refunded, SoldLine, Tender, plan_refund
 from ..domain.refunds import CASH as CASH_KEY
-from ..domain.refunds import INVOICE, Choice, Method, MethodReturn, Plan, Refunded, SoldLine, Tender, plan_refund
 from ..domain.sale import Product, Sale
 from ..domain.tax import TaxRate, TaxSettings
 from .database import Connection, transaction
-
-CASH = Method(CASH_KEY)
-CARDS = ("Debit", "Credit")
-# Methods with no rules of their own. Anything else must be configured.
-PLAIN = frozenset({CASH_KEY, INVOICE, *CARDS})
 
 
 class RefundChanged(ValueError):
@@ -28,9 +24,18 @@ class Handover:
     """What the clerk hands back or keys in for one refund."""
 
     cash: int  # already rounded
-    other: tuple[tuple[str, int], ...]  # per method: card refunds, invoice reduction, gift value
+    other: tuple[tuple[str, int], ...]  # card refunds (one per card), invoice reduction, gift value
     vouchers: int
     forfeited: int
+
+
+@dataclass(frozen=True)
+class Quote:
+    """One way to make a refund, exactly as the clerk is shown and confirms it."""
+
+    quantities: tuple[int, ...]
+    choice: Choice
+    handover: Handover
 
 
 def _now() -> str:
@@ -147,7 +152,7 @@ class Store:
 
     # ----- sales -----
 
-    def save_sale(self, checkout: str, clerk: str, sale: Sale, methods: dict[str, Method]) -> int:
+    def save_sale(self, checkout: str, clerk: str, sale: Sale) -> int:
         """Save a completed sale once and return its receipt number.
 
         Saving the same checkout again returns the first receipt number and
@@ -173,12 +178,9 @@ class Store:
                 if self._counted(p.key):
                     self._movement(p.key, "sold", -line.quantity, number)
             for position, payment in enumerate(sale.payments):
-                method = methods.get(payment.method)
-                if method is None:
-                    if payment.method not in PLAIN:
-                        # Guessing would drop its limits for good, so nothing is saved.
-                        raise ValueError(f"payment method {payment.method!r} is not set up")
-                    method = Method(payment.method)
+                method = payment.rules
+                if method is None:  # every payment taken by Sale carries its rules
+                    raise ValueError("a payment has no method rules")
                 count = payment.received // method.denomination if method.denomination else 0
                 self.db.execute(
                     "INSERT INTO payment VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -197,13 +199,13 @@ class Store:
             (number,),
         ).fetchall()
         tender_rows = self.db.execute(
-            "SELECT method, applied, vouchers, denomination, restricted, same_form FROM payment"
+            "SELECT method, applied, vouchers, denomination, restricted, same_form, position FROM payment"
             " WHERE sale_id = ? ORDER BY position",
             (number,),
         ).fetchall()
         tenders = [
-            Tender(Method(key, denomination, bool(restricted), bool(same_form)), applied, vouchers)
-            for key, applied, vouchers, denomination, restricted, same_form in tender_rows
+            Tender(Method(key, denomination, bool(restricted), bool(same_form)), applied, vouchers, position)
+            for key, applied, vouchers, denomination, restricted, same_form, position in tender_rows
         ]
         marked = frozenset(t.method.key for t in tenders if t.method.restricted)
         lines = []
@@ -215,15 +217,16 @@ class Store:
             ).fetchone()
             lines.append(SoldLine(net, quantity, marked if voucher_ok else frozenset(), returned, amount))
         refunds = []
-        for refund_id, money in self.db.execute(
-            "SELECT id, money FROM refund WHERE sale_id = ? ORDER BY id", (number,)
+        for (refund_id,) in self.db.execute(
+            "SELECT id FROM refund WHERE sale_id = ? ORDER BY id", (number,)
         ).fetchall():
             parts: dict[int, list[MethodReturn]] = {0: [], 1: []}
-            for method, held, amount_back, vouchers, forfeited in self.db.execute(
-                "SELECT method, held, amount, vouchers, forfeited FROM refund_method WHERE refund_id = ?", (refund_id,)
+            for method, held, amount_back, vouchers, forfeited, payment in self.db.execute(
+                "SELECT method, held, amount, vouchers, forfeited, payment FROM refund_method WHERE refund_id = ?",
+                (refund_id,),
             ).fetchall():
-                parts[held].append(MethodReturn(method, amount_back, vouchers, forfeited))
-            refunds.append(Refunded(money, tuple(parts[1]), tuple(parts[0])))
+                parts[held].append(MethodReturn(method, amount_back, vouchers, forfeited, payment))
+            refunds.append(Refunded(tuple(parts[0]), tuple(parts[1])))
         return PastSale(lines, [r[2] for r in rows], [r[1] for r in rows], tenders, refunds, sale[0])
 
     # ----- refunds -----
@@ -245,58 +248,87 @@ class Store:
         past = self.past_sale(number)
         return plan_refund(past.lines, past.tenders, quantities, past.refunds, past.rounding)
 
+    def quotes(
+        self, number: int, quantities: list[int], cash_step: int = 1, cash_instead_of_card: bool = False
+    ) -> list[Quote]:
+        """What would be handed back, for the review screen. The usual way first."""
+        return [
+            Quote(tuple(quantities), choice, self._hand(number, choice, cash_step, cash_instead_of_card))
+            for choice in self.plan(number, quantities).choices
+        ]
+
+    @staticmethod
+    def _given_by(method: str, cash_instead_of_card: bool) -> str:
+        if method == INVOICE or (method in CARDS and not cash_instead_of_card):
+            return method
+        return CASH_KEY
+
+    def _hand(self, number: int, choice: Choice, cash_step: int, cash_instead_of_card: bool) -> Handover:
+        cash_before, paid_before = self.db.execute(
+            "SELECT coalesce(sum(m.amount), 0),"
+            " (SELECT coalesce(sum(money_paid), 0) FROM refund WHERE sale_id = ?)"
+            " FROM refund_method m JOIN refund r ON r.id = m.refund_id"
+            " WHERE r.sale_id = ? AND m.held = 0 AND m.given_by = ?",
+            (number, number, CASH_KEY),
+        ).fetchone()
+        cash_now = 0
+        other: list[tuple[str, int]] = []
+        for part in choice.money_parts:
+            by = self._given_by(part.key, cash_instead_of_card)
+            if by == CASH_KEY:
+                cash_now += part.amount
+            else:
+                other.append((by, part.amount))
+        other += [(part.key, part.amount) for part in choice.methods if part.amount and not part.vouchers]
+        # Rounded on the running total for the sale, less what has already been handed over.
+        cash = max(0, round_cash(cash_before + cash_now, cash_step) - paid_before) if cash_now else 0
+        return Handover(cash, tuple(other), choice.vouchers, choice.forfeited)
+
     def save_refund(
         self,
         request: str,
         number: int,
         clerk: str,
         reason: str,
-        quantities: list[int],
-        confirmed: Choice,
+        confirmed: Quote,
         restock: frozenset[int] = frozenset(),
         cash_step: int = 1,
         cash_instead_of_card: bool = False,
     ) -> Handover:
-        """Save the refund the clerk confirmed and return what to hand back.
+        """Save the refund the clerk confirmed and return what was handed back.
 
-        The plan is worked out again inside the write. If it no longer offers what
-        was confirmed, nothing is saved. Repeating a request writes nothing.
-        Cash is rounded on the running total for the sale, so that returning
-        goods one at a time never pays out more than returning them together.
+        The quote is worked out again inside the write. If it is no longer the
+        same, nothing is saved. Repeating a request writes nothing.
         """
         if not reason.strip():
             raise ValueError("a refund needs a reason")
+        quantities = list(confirmed.quantities)
         with transaction(self.db):
-            found = self.db.execute("SELECT id FROM refund WHERE request = ?", (request,)).fetchone()
+            found = self.db.execute("SELECT handover FROM refund WHERE request = ?", (request,)).fetchone()
             if found:
-                return self._handover(found[0])
+                return _handover_from(found[0])
             if not any(quantities):
                 raise ValueError("nothing is being returned")
             past = self.past_sale(number)
-            plan = plan_refund(past.lines, past.tenders, quantities, past.refunds, past.rounding)
-            if confirmed not in plan.choices:
+            sold = [line.quantity for line in past.lines]
+            if len(quantities) != len(sold) or any(not 0 <= q <= s for q, s in zip(quantities, sold)):
+                raise ValueError("those quantities are not on this sale")
+            try:
+                plan = plan_refund(past.lines, past.tenders, quantities, past.refunds, past.rounding)
+            except ValueError as error:  # it could be quoted before, so something has changed since
+                raise RefundChanged("this sale has changed; look at the refund again") from error
+            if confirmed.choice not in plan.choices:
                 raise RefundChanged("this sale has changed; look at the refund again")
-
-            def given_by(method: str) -> str:
-                if method == INVOICE or (method in CARDS and not cash_instead_of_card):
-                    return method
-                return CASH_KEY
-
-            cash_before, paid_before = self.db.execute(
-                "SELECT coalesce(sum(m.amount), 0),"
-                " (SELECT coalesce(sum(money_paid), 0) FROM refund WHERE sale_id = ?)"
-                " FROM refund_method m JOIN refund r ON r.id = m.refund_id"
-                " WHERE r.sale_id = ? AND m.held = 0 AND m.given_by = ?",
-                (number, number, CASH_KEY),
-            ).fetchone()
-            cash_now = sum(part.amount for part in confirmed.money_parts if given_by(part.key) == CASH_KEY)
-            paid = max(0, round_cash(cash_before + cash_now, cash_step) - paid_before) if cash_now else 0
+            handover = self._hand(number, confirmed.choice, cash_step, cash_instead_of_card)
+            if handover != confirmed.handover:
+                raise RefundChanged("the amounts have changed; look at the refund again")
 
             refund_id = self.db.execute(
-                "INSERT INTO refund (request, sale_id, at, clerk, reason, money, money_paid)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (request, number, self.clock(), clerk, reason, confirmed.money, paid),
-            ).lastrowid
+                "INSERT INTO refund (request, sale_id, at, clerk, reason, money, money_paid, handover)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (request, number, self.clock(), clerk, reason, confirmed.choice.money, handover.cash,
+                 _handover_text(handover)),
+            ).lastrowid  # fmt: skip
             for position, (quantity, amount) in enumerate(zip(quantities, plan.line_amounts)):
                 if not quantity:
                     continue
@@ -306,25 +338,20 @@ class Store:
                 )
                 if position in restock and self._counted(past.keys[position]):
                     self._movement(past.keys[position], "returned", quantity, number)
-            rows = [(part, 1, part.key) for part in confirmed.methods]
-            rows += [(part, 0, given_by(part.key)) for part in confirmed.money_parts]
+            rows = [(part, 1, part.key) for part in confirmed.choice.methods]
+            rows += [(part, 0, self._given_by(part.key, cash_instead_of_card)) for part in confirmed.choice.money_parts]
             for part, held, by in rows:
                 self.db.execute(
-                    "INSERT INTO refund_method VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (refund_id, part.key, held, part.amount, part.vouchers, part.forfeited, by),
+                    "INSERT INTO refund_method VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (refund_id, part.key, held, part.amount, part.vouchers, part.forfeited, by, part.payment),
                 )
-            return self._handover(refund_id)
+        return handover
 
-    def _handover(self, refund_id: int) -> Handover:
-        cash = self.db.execute("SELECT money_paid FROM refund WHERE id = ?", (refund_id,)).fetchone()[0]
-        other = self.db.execute(
-            "SELECT given_by, sum(amount) FROM refund_method"
-            " WHERE refund_id = ? AND given_by != ? AND vouchers = 0 AND amount > 0"
-            " GROUP BY given_by ORDER BY given_by",
-            (refund_id, CASH_KEY),
-        ).fetchall()
-        vouchers, forfeited = self.db.execute(
-            "SELECT coalesce(sum(vouchers), 0), coalesce(sum(forfeited), 0) FROM refund_method WHERE refund_id = ?",
-            (refund_id,),
-        ).fetchone()
-        return Handover(cash, tuple((by, amount) for by, amount in other), vouchers, forfeited)
+
+def _handover_text(handover: Handover) -> str:
+    return json.dumps([handover.cash, handover.other, handover.vouchers, handover.forfeited])
+
+
+def _handover_from(text: str) -> Handover:
+    cash, other, vouchers, forfeited = json.loads(text)
+    return Handover(cash, tuple((method, amount) for method, amount in other), vouchers, forfeited)
