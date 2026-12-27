@@ -10,6 +10,7 @@ are removed from the folder.
 
 from __future__ import annotations
 
+import base64
 import gc
 import os
 import sys
@@ -30,6 +31,7 @@ from PySide6.QtQuick import QQuickView
 
 from napos import demo
 from napos.__main__ import controller_for
+from napos.agent.server import Connector
 from napos.data.keys import recovery_text
 from napos.devices import KeyboardScanner
 from napos.devices.hardware import Devices, Hardware
@@ -100,6 +102,7 @@ class Shop:
     def close(self) -> None:
         self.view.setSource(QUrl())
         self.view.close()
+        self.app.close()
         self.app.till.close()
 
     def wait(self, done: Callable[[], bool] = lambda: True) -> None:
@@ -219,6 +222,50 @@ def devices(folder: Path) -> None:
         app.nextScalePort()
         app.toggleWeightUnit()
         shop.picture("70-devices")
+
+
+def agent_proposals(folder: Path) -> None:
+    """Show a review using a generated fixture image and the real file exchange."""
+    with tempfile.TemporaryDirectory() as data:
+        root = Path(data)
+        till = controller_module.demo_till()
+        exchange = root / "exchange"
+        till.agent_dir = exchange
+        shop = Shop(folder, till)
+        try:
+            app = shop.app
+            app.start("Alex")
+            shop.admin("agent")
+            app.toggleAgent()
+            app.askAgentPictures()
+            image = QImage(480, 360, QImage.Format.Format_RGB32)
+            image.fill(QColor("#f4f1ea"))
+            painter = QPainter(image)
+            painter.setBrush(QColor("#b58b5b"))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawEllipse(100, 75, 280, 210)
+            painter.end()
+            path = root / "sample.png"
+            if not image.save(str(path)):
+                raise RuntimeError("Could not make the sample proposal picture")
+            connector = Connector(exchange)
+            connector.propose(
+                "picture",
+                "pie",
+                "Sample picture for the catalogue.",
+                {"image_base64": base64.b64encode(path.read_bytes()).decode("ascii")},
+                request_id=str(connector.get_request()["id"]),
+            )
+            app.pollAgent()
+
+            def preview_ready() -> bool:
+                pixel = shop.view.grabWindow().pixelColor(390, 380)
+                return pixel.isValid() and pixel.red() > pixel.blue() + 40  # the centre of the brown fixture
+
+            shop.wait(preview_ready)
+            shop.picture("75-agent-proposal")
+        finally:
+            shop.close()
 
 
 def product_pictures(folder: Path) -> None:
@@ -716,9 +763,9 @@ def backup_and_recovery(folder: Path) -> None:
             app.start("Alex")
             app.tap("bread")
             app.tap("coffee")
-            shop.picture("75-sell-backup-overdue")
+            shop.picture("76-sell-backup-overdue")
             shop.admin("backup")
-            shop.picture("76-backup")
+            shop.picture("77-backup")
         # Startup Recovery screen when till.key is missing (deterministic path for reproducible screenshots)
         display_dir = Path("/var/lib/napos/till")
         recovery = RecoveryNeeded(
@@ -736,8 +783,8 @@ def backup_and_recovery(folder: Path) -> None:
             for _ in range(5):
                 QCoreApplication.processEvents()
             image = view.grabWindow()
-            if (image.width(), image.height()) != (1024, 768) or not image.save(str(folder / "77-recovery.png")):
-                raise RuntimeError("77-recovery could not be saved")
+            if (image.width(), image.height()) != (1024, 768) or not image.save(str(folder / "78-recovery.png")):
+                raise RuntimeError("78-recovery could not be saved")
         finally:
             view.setSource(QUrl())
             view.close()
@@ -756,6 +803,7 @@ def make(folder: Path) -> list[str]:
                 backup_and_recovery,
                 selling,
                 product_pictures,
+                agent_proposals,
                 paying,
                 administration,
                 paying_out,
