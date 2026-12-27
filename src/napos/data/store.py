@@ -139,6 +139,7 @@ class LedgerPosition:
     last_event: int
     last_payout: int
     last_invoice_payment: int
+    last_payment_reversal: int = 0
 
 
 @dataclass(frozen=True)
@@ -167,6 +168,7 @@ class DayTotals:
     last_payout: int = 0  # counts the payouts not made in cash too
     invoices_by_way: tuple[tuple[str, int], ...] = ()  # invoices paid, less what was undone; no sale is in it twice
     last_invoice_payment: int = 0
+    last_payment_reversal: int = 0
 
     @property
     def invoice_cash(self) -> int:
@@ -189,6 +191,7 @@ class DayTotals:
             self.last_event,
             self.last_payout,
             self.last_invoice_payment,
+            self.last_payment_reversal,
         )
 
 
@@ -916,6 +919,7 @@ class Store:
             last("payout", payout),
             tuple((way, int(amount)) for way, amount in invoices),
             last("invoice_payment", invoice),
+            last("payment_reversal", 0),
         )
 
     def drawer_count(self) -> DrawerCount | None:
@@ -933,6 +937,7 @@ class Store:
                 int(data["last_event"]),
                 int(data["last_payout"]),
                 int(data["last_invoice_payment"]),
+                int(data.get("last_payment_reversal", 0)),
             ),
         )
 
@@ -949,6 +954,7 @@ class Store:
                 "last_event": count.position.last_event,
                 "last_payout": count.position.last_payout,
                 "last_invoice_payment": count.position.last_invoice_payment,
+                "last_payment_reversal": count.position.last_payment_reversal,
             }
         )
         with transaction(self.db):
