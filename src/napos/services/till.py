@@ -50,6 +50,7 @@ class Till:
         self.tax = store.tax_settings()
         self.people = {person.name: person for person in store.people()}
         self.products = {product.key: product for product in store.products()}
+        self._stale: set[str] = set()  # products whose last read failed
         self.codes = store.discount_codes()
         self._code_tries = store.code_tries()
 
@@ -93,17 +94,21 @@ class Till:
         otherwise would have the clerk enter it twice.
         """
         if keys is not None:
-            wanted = tuple(dict.fromkeys(keys))
+            # A product whose read failed last time is read again with these.
+            wanted = tuple(dict.fromkeys((*self._stale, *keys)))
             if not wanted:
                 return
             try:
                 for product in self.store.products(wanted):
                     self.products[product.key] = product
+                self._stale.clear()
             except sqlcipher.Error:
+                self._stale.update(wanted)
                 logging.getLogger(__name__).exception("saved, but the products could not be read again")
             return
         try:
             self.products = {product.key: product for product in self.store.products()}
+            self._stale.clear()
         except sqlcipher.Error:
             logging.getLogger(__name__).exception("saved, but the products could not be read again")
 

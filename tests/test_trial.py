@@ -164,6 +164,9 @@ def test_stock_received_is_not_reported_unsaved_when_only_the_reread_fails(tmp_p
     till.receive("bread", 12)  # no SaveFailed: it was written
     till.store.products = real  # type: ignore[method-assign]
     assert till.store.stock("bread") == 20000
+    assert till.products["bread"].stock != 20000
+    till.put_product(till.products["coffee"])  # the next write reads the missed product too
+    assert till.products["bread"].stock == 20000
 
 
 def test_a_new_trial_asks_for_an_admin_passcode_and_keeps_it(tmp_path: Path) -> None:
