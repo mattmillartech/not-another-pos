@@ -107,6 +107,7 @@ class Till:
     def put_product(self, product: Product) -> None:
         with _writing():
             self.store.put_product(product)
+        self.products[product.key] = product  # still right if the read below fails
         self._reload()
 
     def receive(self, key: str, units: int) -> None:
@@ -117,11 +118,9 @@ class Till:
 
     def correct_stock(self, key: str, counted: int) -> None:
         """Set a counted product's stock to what was counted on the shelf."""
-        stock = self.products[key].stock
-        if stock is not None and counted != stock:
-            with _writing():
-                self.store.move_stock(key, "corrected", counted - stock, "counted")
-            self._reload()
+        with _writing():
+            self.store.correct_stock(key, counted)
+        self._reload()
 
     def set_tax(self, settings: TaxSettings) -> None:
         with _writing():

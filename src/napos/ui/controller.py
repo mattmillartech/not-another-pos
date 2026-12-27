@@ -337,12 +337,8 @@ class Controller(QObject):
     @Property("QVariantMap", notify=changed)
     def view(self) -> dict:
         sale = self.sale
-        shown = [
-            p
-            for p in self.products.values()
-            if not p.hidden and (self._category == "Favourites" or p.category == self._category)
-        ]
-        pages = max((len(shown) - 1) // PAGE + 1, 1)
+        shown, pages = self._shown(), self._pages()
+        page = min(self._page, pages - 1)  # products can be hidden or moved away
         count = len(sale.lines)
         end = max(count - self._cart_back, min(ROWS, count))
         first = max(end - ROWS, 0)
@@ -361,9 +357,9 @@ class Controller(QObject):
             "message": self._message,
             "categories": demo.CATEGORIES,
             "category": self._category,
-            "page": self._page,
+            "page": page,
             "pages": pages,
-            "tiles": [self._tile(p) for p in shown[self._page * PAGE : (self._page + 1) * PAGE]],
+            "tiles": [self._tile(p) for p in shown[page * PAGE : (page + 1) * PAGE]],
             "cart": [self._row(i) for i in range(first, end)],
             "cartBefore": first > 0,
             "cartAfter": end < count,
@@ -392,6 +388,17 @@ class Controller(QObject):
             "refund": self._desk.view() if self._screen == "refund" else {},
             "close": self._close_view(),
         }
+
+    def _shown(self) -> list[Product]:
+        """The products on the chosen tab of the sale screen."""
+        return [
+            p
+            for p in self.products.values()
+            if not p.hidden and (self._category == "Favourites" or p.category == self._category)
+        ]
+
+    def _pages(self) -> int:
+        return max((len(self._shown()) - 1) // PAGE + 1, 1)
 
     def _left(self, product: Product) -> str:
         if product.stock is None:
@@ -613,7 +620,7 @@ class Controller(QObject):
 
     @Slot(int)
     def turnPage(self, by: int) -> None:
-        self._page = max(self._page + by, 0)
+        self._page = max(min(self._page, self._pages() - 1) + by, 0)
         self._emit()
 
     @Slot(int)
@@ -1012,7 +1019,7 @@ class Controller(QObject):
     @Slot()
     def nameBack(self) -> None:
         if self._naming:
-            self._naming.text = self._naming.text[:-1]
+            self._naming.text, self._naming.message = self._naming.text[:-1], ""
             self._emit()
 
     @Slot()
@@ -1063,8 +1070,11 @@ class Controller(QObject):
 
     @Slot()
     def toggleWeighed(self) -> None:
-        weighed = not self.products[self._admin].weighed
-        self._change_product(weighed=weighed, unit="kg" if weighed else "")
+        product = self.products[self._admin]
+        if product.stock is not None:  # a count of pieces is not a count of kilograms
+            self._emit("Turn Count stock off first, then count again in the new unit.")
+            return
+        self._change_product(weighed=not product.weighed, unit="" if product.weighed else "kg")
 
     @Slot()
     def toggleVoucherOk(self) -> None:
@@ -1087,6 +1097,11 @@ class Controller(QObject):
         try:
             counted = parse_decimal(self._entry, 3)
         except ValueError:
+            return
+        product = self.products[self._admin]
+        # Pieces are whole unless parts of one have already been sold.
+        if counted % ONE and not product.weighed and not (product.stock or 0) % ONE:
+            self._emit("Count whole items.")
             return
         if self._save(lambda: self.till.correct_stock(self._admin, counted)):
             self._correcting, self._entry = False, ""

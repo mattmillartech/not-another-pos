@@ -263,3 +263,29 @@ def test_sitting_out_the_longest_wait_does_not_give_a_new_set_of_tries(tmp_path:
         now += 901
     till.try_code("000", now)
     assert till.try_code("000", now + 1)[1] > 800
+
+
+def test_stock_and_new_products_stay_right_when_the_reread_fails(tmp_path: Path) -> None:
+    till, _ = open_in(tmp_path)
+    real = till.store.products
+
+    def fail() -> list[object]:
+        raise sqlcipher.OperationalError("busy")
+
+    till.store.products = fail  # type: ignore[assignment,method-assign]
+    till.receive("bread", 2)  # saved, but the screen still shows 8
+    assert till.products["bread"].stock == 8000
+    till.correct_stock("bread", 5000)
+    assert till.store.stock("bread") == 5000
+    till.store.products = real  # type: ignore[method-assign]
+    till.store.products = fail  # type: ignore[assignment,method-assign]
+    controller = Controller(till)
+    controller.start("Alex")
+    admin(controller)
+    controller.newProduct()
+    for letter in "plum":
+        controller.nameKey(letter)
+    controller.nameOk()
+    controller.key("2")
+    controller.savePrice()
+    assert controller.view["admin"]["name"] == "Plum"

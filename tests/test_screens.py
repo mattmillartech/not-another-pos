@@ -835,6 +835,7 @@ def test_product_details_are_changed_with_a_tap(screen) -> None:
     admin(controller)
     controller.pick("cookie")
     controller.cycleCategory()
+    controller.toggleCounted()  # a counted item cannot change between pieces and weight
     controller.toggleWeighed()
     controller.toggleVoucherOk()
     p = controller.products["cookie"]
@@ -854,3 +855,47 @@ def test_stock_is_corrected_to_what_is_on_the_shelf(screen) -> None:
         controller.key(pressed)
     controller.saveCorrection()
     assert controller.view["admin"]["stock"] == "5" and controller.products["bread"].stock == 5000
+
+
+def test_a_changed_product_does_not_join_the_old_basket_line(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    admin(controller)
+    controller.pick("bread")
+    controller.toggleVoucherOk()
+    controller.go("sell")
+    controller.tap("bread")
+    assert [row["quantity"] for row in controller.view["cart"]] == ["1", "1"]
+
+
+def test_hiding_the_only_product_on_a_page_shows_the_page_before(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller)
+    controller.newProduct()
+    type_name(controller, "plum")
+    controller.key("2")
+    controller.savePrice()
+    key = controller.view["admin"]["key"]
+    controller.go("sell")
+    controller.turnPage(1)
+    admin(controller)
+    controller.pick(key)
+    controller.toggleHidden()
+    controller.go("sell")
+    assert controller.view["page"] == 0 and len(controller.view["tiles"]) == 16
+
+
+def test_counted_pieces_are_not_turned_into_kilograms_or_halves(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller)
+    controller.pick("bread")
+    controller.toggleWeighed()
+    assert not controller.products["bread"].weighed and "Count stock off" in controller.view["message"]
+    controller.startCorrection()
+    for pressed in "1.5":
+        controller.key(pressed)
+    controller.saveCorrection()
+    assert controller.products["bread"].stock == 8000 and controller.view["message"] == "Count whole items."

@@ -169,9 +169,9 @@ class Sale:
         new = Line(product, quantity, typed_weight, rate.points if rate else 0, bool(rate) and self.tax.included)
         if not product.weighed:
             for line in self.lines:
-                # A changed price or tax applies to new lines only.
-                same = (line.product.key, line.product.price, line.tax_points, line.tax_included)
-                if same == (product.key, product.price, new.tax_points, new.tax_included):
+                # A change to the product or its tax applies to new lines only.
+                same = replace(line.product, stock=None) == replace(product, stock=None)
+                if same and (line.tax_points, line.tax_included) == (new.tax_points, new.tax_included):
                     line.quantity += quantity
                     return
         self.lines.append(new)

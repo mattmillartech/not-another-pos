@@ -221,6 +221,13 @@ class Store:
             raise ValueError("the sign does not match the kind of movement")
         self._movement(key, kind, quantity, None, note)
 
+    def correct_stock(self, key: str, counted: int) -> None:
+        """Bring a counted product's stock to what was counted on the shelf."""
+        with transaction(self.db):
+            difference = counted - self.stock(key)
+            if difference and self._counted(key):
+                self._movement(key, "corrected", difference, None, "counted")
+
     def _movement(self, key: str, kind: str, quantity: int, sale_id: int | None, note: str = "") -> None:
         self.db.execute(
             "INSERT INTO stock_movement (product_key, at, kind, quantity, sale_id, note) VALUES (?, ?, ?, ?, ?, ?)",
