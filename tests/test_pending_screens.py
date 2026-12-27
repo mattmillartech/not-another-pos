@@ -317,6 +317,23 @@ def test_a_total_that_changed_is_said_and_only_a_reversal_goes_on(shop: Shop) ->
     assert controller.view["saved"]["total"] == "$6.50"
 
 
+def test_vouchers_that_now_cover_too_much_say_so_with_the_same_total(shop: Shop) -> None:
+    controller = shop.alex()
+    controller.tap("bread")
+    controller.tap("coffee")
+    controller.go("pay")
+    controller.payMode("voucher")
+    controller.acceptVouchers()
+    assert controller.sale.paid == 500
+    shop.till.store.db.execute("UPDATE pending_payment SET applied = applied + 151")
+    controller = shop.crash()
+    shop.alex()
+    reason = controller.view["pay"]["lockReason"]
+    assert "Town voucher payment covers more" in reason and "Reverse payment" in reason and "adds up" not in reason
+    cash(controller, 0)
+    assert shop.count("sale") == 0 and controller.view["pay"]["canReverse"]
+
+
 def test_a_resumed_basket_being_paid_comes_back_once(shop: Shop) -> None:
     controller = shop.alex()
     controller.tap("bread")

@@ -238,8 +238,25 @@ class Sale:
 
     @property
     def mismatch(self) -> bool:
-        """A restored checkout no longer adds up to what it did when money was taken for it."""
-        return self.expected is not None and self.expected != self.total
+        """A restored checkout no longer adds up to what it did when money was taken for it.
+
+        Either its total has moved, or its vouchers now cover more than the marked goods. The second can
+        happen with the same total, when a discount is shared over the lines differently than it was then.
+        """
+        return self.expected is not None and (self.expected != self.total or self.overpaid_by_vouchers)
+
+    @property
+    def _eligible(self) -> int:
+        return sum(line.gross for line in self.priced() if line.product.voucher_ok)
+
+    @property
+    def _restricted_paid(self) -> int:
+        return sum(p.applied for p in self.payments if p.rules and p.rules.restricted)
+
+    @property
+    def overpaid_by_vouchers(self) -> bool:
+        """Payments for marked products only have paid for something else."""
+        return self._restricted_paid > self._eligible
 
     @property
     def frozen(self) -> bool:
@@ -263,9 +280,7 @@ class Sale:
     @property
     def voucher_due(self) -> int:
         """The most that vouchers may still cover: unpaid eligible goods only."""
-        eligible = sum(line.gross for line in self.priced() if line.product.voucher_ok)
-        used = sum(p.applied for p in self.payments if p.rules and p.rules.restricted)
-        return max(min(eligible - used, self.due), 0)
+        return max(min(self._eligible - self._restricted_paid, self.due), 0)
 
     def _editable(self) -> None:
         if self.frozen:
