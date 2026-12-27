@@ -32,6 +32,7 @@ Rectangle {
                 case "methods": return "MethodScreen.qml"
                 case "staff": return "StaffScreen.qml"
                 case "settings": return "SettingsScreen.qml"
+                case "shop": return "ShopScreen.qml"
                 case "devices": return "DevicesScreen.qml"
                 default: return "SellScreen.qml"
                 }

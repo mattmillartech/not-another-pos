@@ -9,7 +9,8 @@ Item {
         adminNav: true
         actions: [
             Btn { width: 80; height: 48; text: "Staff"; onTapped: app.go("staff") },
-            Btn { width: 200; height: 48; size: 16; text: "Other payment methods"; onTapped: app.go("methods") }
+            Btn { width: 148; height: 48; size: 16; text: "Shop & receipts"; onTapped: app.go("shop") },
+            Btn { width: 184; height: 48; size: 15; text: "Other payment methods"; onTapped: app.go("methods") }
         ]
     }
     Column {

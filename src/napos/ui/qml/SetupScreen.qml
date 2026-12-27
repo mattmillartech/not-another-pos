@@ -4,7 +4,7 @@ Item {
     id: setup
     property var v: app.view
     property var s: v.setup
-    Header { title: v.shop + "  \u00b7  Setup" }
+    Header { title: setup.s.shopName ? setup.s.shopName + "  \u00b7  Setup" : "Setup" }
 
     Column {
         x: 32
@@ -44,11 +44,42 @@ Item {
             text: setup.s.confirmed ? "\u2713 I have recorded the recovery key" : "I have recorded the recovery key"
             onTapped: app.setupToggleConfirm()
         }
-        Label {
+        Column {
             width: 556
-            wrapMode: Text.WordWrap
-            color: "#4a545e"
-            text: "Press this once the key is on paper, then choose the admin passcode on the right."
+            spacing: 10
+            Label { font.pixelSize: 18; font.bold: true; text: "Shop name & cash rounding" }
+            Rectangle {
+                width: 556
+                height: 56
+                radius: 8
+                color: setupShopArea.pressed ? "#d5dbe1" : "#ffffff"
+                border.color: "#8b949e"
+                Label { x: 16; width: 140; anchors.verticalCenter: parent.verticalCenter; color: "#4a545e"; text: "Shop name" }
+                Label {
+                    x: 164
+                    width: 376
+                    anchors.verticalCenter: parent.verticalCenter
+                    horizontalAlignment: Text.AlignRight
+                    elide: Text.ElideRight
+                    font.bold: !!setup.s.shopName
+                    color: setup.s.shopName ? "#16202a" : "#606060"
+                    text: setup.s.shopName || "Tap to set"
+                }
+                MouseArea { id: setupShopArea; anchors.fill: parent; onClicked: app.setupEditShopName() }
+            }
+            Row {
+                spacing: 11
+                Btn { width: 178; height: 52; selected: setup.s.cashStep === 1; text: "Off (1\u00a2)"; onTapped: app.setupCashStep(1) }
+                Btn { width: 178; height: 52; selected: setup.s.cashStep === 5; text: "5\u00a2"; onTapped: app.setupCashStep(5) }
+                Btn { width: 178; height: 52; selected: setup.s.cashStep === 10; text: "10\u00a2"; onTapped: app.setupCashStep(10) }
+            }
+            Label {
+                width: 556
+                wrapMode: Text.WordWrap
+                font.pixelSize: 14
+                color: "#4a545e"
+                text: "Confirm the recovery key, set your shop details if you wish, then choose the admin passcode on the right."
+            }
         }
     }
 

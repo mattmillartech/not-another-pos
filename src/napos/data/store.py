@@ -16,6 +16,7 @@ from ..domain.refunds import CARDS, INVOICE, Choice, Method, MethodReturn, Plan,
 from ..domain.refunds import CASH as CASH_KEY
 from ..domain.sale import Line, ParkedCart, Payment, PendingCheckout, Product, Sale
 from ..domain.scale import WeighSettings
+from ..domain.shop import ShopProfile
 from ..domain.tax import TaxRate, TaxSettings
 from .database import Connection, transaction
 
@@ -336,10 +337,14 @@ class Store:
         ).fetchone()
         return found is not None
 
-    def finish_setup(self, admin: Person) -> None:
-        """Save the admin's first passcode and that the recovery key is written down, both or neither."""
+    def finish_setup(self, admin: Person, shop: ShopProfile | None = None) -> None:
+        """Save the admin's first passcode, optional shop profile, and that the recovery key is written down."""
+        if shop is not None:
+            shop.check()
         with transaction(self.db):
             self._put_person(admin)
+            if shop is not None:
+                self._put_shop_profile(shop)
             self.db.execute("INSERT INTO setting VALUES ('setup.recovery_confirmed', '1') ON CONFLICT(name) DO NOTHING")
 
     def initialise(self, products: Iterable[Product], tax: TaxSettings) -> None:
@@ -470,6 +475,33 @@ class Store:
                 (method.key, method.name, method.face, method.restricted, method.same_form, method.change,
                  method.active),
             )  # fmt: skip
+
+    # ----- shop profile -----
+
+    def _put_shop_profile(self, profile: ShopProfile) -> None:
+        clean = profile.normalized()
+        clean.check()
+        for name, value in (
+            ("shop.name", clean.name),
+            ("shop.receipt_header", clean.receipt_header),
+            ("shop.receipt_footer", clean.receipt_footer),
+            ("cash.step", str(clean.cash_step)),
+        ):
+            self.db.execute("INSERT OR REPLACE INTO setting VALUES (?, ?)", (name, value))
+
+    def put_shop_profile(self, profile: ShopProfile) -> None:
+        profile.check()
+        with transaction(self.db):
+            self._put_shop_profile(profile)
+
+    def shop_profile(self) -> ShopProfile:
+        values = dict(self.db.execute("SELECT name, value FROM setting WHERE name LIKE 'shop.%'").fetchall())
+        return ShopProfile(
+            name=values.get("shop.name", ""),
+            receipt_header=values.get("shop.receipt_header", ""),
+            receipt_footer=values.get("shop.receipt_footer", ""),
+            cash_step=self.cash_step(),
+        ).normalized()
 
     # ----- weighing settings -----
 

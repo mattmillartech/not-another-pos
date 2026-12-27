@@ -38,6 +38,7 @@ from ..domain.methods import MAX_ACTIVE, OtherMethod
 from ..domain.refunds import CARDS, Method
 from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale
 from ..domain.scale import WeighSettings
+from ..domain.shop import ShopProfile
 from ..domain.tax import TaxSettings
 from .access import Attempt, check, hash_passcode
 
@@ -97,6 +98,7 @@ class Till:
         self.tax = store.tax_settings()
         self.weigh = store.weigh_settings()
         self.devices = store.device_settings()
+        self.shop_profile = store.shop_profile()
         self.people = {person.name: person for person in store.people()}
         self.products = {product.key: product for product in store.products()}
         self._stale: set[str] = set()  # products whose last read failed
@@ -105,7 +107,6 @@ class Till:
         self.custom_passcode = store.custom_amount_passcode()
         self.staff_discount_limit = store.staff_discount_limit()
         self.drawer_passcode = store.drawer_passcode()
-        self.cash_step = store.cash_step()
         self._day = store.day_totals()
         self._day_stale = False  # something may have been saved since it was read
         # The checkout that was being paid when the till stopped, until it is back on screen.
@@ -126,19 +127,25 @@ class Till:
         """Whether the owner has yet to write down the recovery key and choose the admin passcode."""
         return bool(self.recovery_key)
 
-    def complete_setup(self, code: str) -> None:
-        """Save the first admin passcode, and that the recovery key is written down. It is never shown again."""
+    def complete_setup(self, code: str, shop: ShopProfile | None = None) -> None:
+        """Save the first admin passcode, optional shop profile, and that the recovery key is written down."""
         if not self.needs_setup:
             raise ValueError("the first setup is finished")
         if not usable(code):
             raise ValueError("Use 4 to 8 digits.")
+        clean_shop: ShopProfile | None = None
+        if shop is not None:
+            shop.check()
+            clean_shop = shop.normalized()
         admins = self.admins()
         if not admins:
             raise ValueError("there is no admin account to configure")
         admin = replace(admins[0], passcode=hash_passcode(code), failures=0, locked_until=0.0)
         with writing():
-            self.store.finish_setup(admin)
+            self.store.finish_setup(admin, clean_shop)
         self.people[admin.name] = admin
+        if clean_shop is not None:
+            self.shop_profile = clean_shop
         self.recovery_key = ""
 
     # ----- ways of paying the owner sets up -----
@@ -407,10 +414,14 @@ class Till:
             self.store.put_custom_amount_passcode(required)
         self.custom_passcode = required
 
+    @property
+    def cash_step(self) -> int:
+        return self.shop_profile.cash_step
+
     def set_cash_step(self, step: int) -> None:
         with writing():
             self.store.put_cash_step(step)
-        self.cash_step = step
+        self.shop_profile = replace(self.shop_profile, cash_step=step)
 
     def set_weigh(self, settings: WeighSettings) -> None:
         with writing():
@@ -421,6 +432,13 @@ class Till:
         with writing():
             self.store.put_device_settings(settings)
         self.devices = settings
+
+    def set_shop_profile(self, profile: ShopProfile) -> None:
+        profile.check()
+        clean = profile.normalized()
+        with writing():
+            self.store.put_shop_profile(clean)
+        self.shop_profile = clean
 
     # ----- cash drawer -----
 
@@ -719,14 +737,15 @@ def open_demo(
     people: Iterable[Person],
     drawer: CashDrawer | None = None,
     cash_step: int = demo.CASH_STEP,
+    shop: ShopProfile | None = None,
 ) -> Till:
     """A till whose database is in memory and is gone when it closes."""
     store = Store(connect(Path(":memory:"), secrets.token_bytes(32)))
     store.initialise(products, tax)
+    store.put_shop_profile(shop or ShopProfile(name=demo.SHOP, cash_step=cash_step))
     store.put_people(people)
     for method in methods:
         store.put_method(method)
-    store.put_cash_step(cash_step)
     return Till(store, saves=False, drawer=drawer)
 
 
