@@ -12,8 +12,12 @@ dependencies = [
     "sqlcipher3==0.7.0",
 ]
 
+[project.optional-dependencies]
+agent = ["mcp>=2.4.1,<3"]
+
 [project.scripts]
 napos = "napos.__main__:main"
+napos-mcp = "napos.agent.server:main"
 
 [dependency-groups]
 dev = [

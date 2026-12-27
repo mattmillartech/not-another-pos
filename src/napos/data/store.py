@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 
 from ..domain.access import Person
 from ..domain.devices import DeviceSettings
-from ..domain.discount import CODE, Discount
+from ..domain.discount import CODE, DEFAULT_STAFF_LIMIT, PERCENT_POINTS, Discount
 from ..domain.methods import OtherMethod
 from ..domain.money import round_cash
 from ..domain.receipt import ReceiptLine
@@ -219,6 +219,36 @@ def check_drawer_event(kind: str, cents: int, reason: str) -> str:
     return cleaned
 
 
+@dataclass(frozen=True)
+class CatalogDecision:
+    proposal_id: str
+    epoch: str
+    kind: str
+    product_key: str
+
+
+def _audit_product(
+    name: str,
+    price: int,
+    category: str,
+    weighed: int,
+    unit: str,
+    hidden: int,
+    has_picture: int,
+) -> str:
+    return json.dumps(
+        {
+            "name": name,
+            "price_cents": price,
+            "category": category,
+            "weighed": bool(weighed),
+            "unit": unit,
+            "hidden": bool(hidden),
+            "has_picture": bool(has_picture),
+        }
+    )
+
+
 class Store:
     def __init__(self, connection: Connection, clock: Callable[[], str] = _now) -> None:
         self.db = connection
@@ -226,10 +256,72 @@ class Store:
 
     # ----- catalogue and stock -----
 
-    def put_product(self, product: Product) -> None:
-        """Add or change a product. Stock is changed only by movements."""
+    def put_product(self, product: Product, *, actor: str = "", proposal: CatalogDecision | None = None) -> None:
+        """Add or change a product, with any audit entry in the same transaction."""
         with transaction(self.db):
+            before = None
+            if actor:
+                before = self.db.execute(
+                    "SELECT name, price, category, weighed, unit, hidden, length(picture) > 0"
+                    " FROM product WHERE key = ?",
+                    (product.key,),
+                ).fetchone()
             self._put_product(product)
+            if actor:
+                after = _audit_product(
+                    product.name,
+                    product.price,
+                    product.category,
+                    product.weighed,
+                    product.unit,
+                    product.hidden,
+                    bool(product.picture),
+                )
+                self._catalog_audit(
+                    actor, product.key, proposal, "approved", _audit_product(*before) if before else None, after
+                )
+
+    def reject_product_proposal(self, actor: str, proposal: CatalogDecision) -> None:
+        with transaction(self.db):
+            self._catalog_audit(actor, proposal.product_key, proposal, "rejected")
+
+    def _catalog_audit(
+        self,
+        actor: str,
+        key: str,
+        proposal: CatalogDecision | None,
+        decision: str,
+        before: str | None = None,
+        after: str | None = None,
+    ) -> None:
+        self.db.execute(
+            "INSERT INTO catalog_audit (at, actor, product_key, kind, decision, proposal_id, epoch, before, after)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                self.clock(),
+                actor,
+                key,
+                proposal.kind if proposal else "manual price",
+                decision,
+                proposal.proposal_id if proposal else None,
+                proposal.epoch if proposal else None,
+                before,
+                after,
+            ),
+        )
+
+    def proposal_decided(self, proposal_id: str) -> bool:
+        return (
+            self.db.execute("SELECT 1 FROM catalog_audit WHERE proposal_id = ?", (proposal_id,)).fetchone() is not None
+        )
+
+    def proposal_results(self, epoch: str, limit: int) -> list[dict[str, str]]:
+        rows = self.db.execute(
+            "SELECT proposal_id, product_key, kind, decision FROM catalog_audit"
+            " WHERE epoch = ? ORDER BY id DESC LIMIT ?",
+            (epoch, limit),
+        )
+        return [{"id": id_, "product_key": key, "kind": kind, "status": status} for id_, key, kind, status in rows]
 
     def import_products(
         self, products: Iterable[Product], counts: Mapping[str, int] | None = None, *, add_only: bool = False
@@ -335,12 +427,12 @@ class Store:
             raise ValueError(f"there is no tax rate called {product.tax!r}")
         self.db.execute(
             "INSERT INTO product (key, name, price, category, weighed, unit, counted, eligible, tax, hidden, tare,"
-            " barcode, code)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET name = excluded.name,"
+            " barcode, code, picture)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET name = excluded.name,"
             " price = excluded.price, category = excluded.category, weighed = excluded.weighed,"
             " unit = excluded.unit, counted = excluded.counted, eligible = excluded.eligible,"
             " tax = excluded.tax, hidden = excluded.hidden, tare = excluded.tare,"
-            " barcode = excluded.barcode, code = excluded.code",
+            " barcode = excluded.barcode, code = excluded.code, picture = excluded.picture",
             (
                 product.key,
                 product.name,
@@ -355,6 +447,7 @@ class Store:
                 product.tare,
                 product.barcode,
                 product.code,
+                product.picture,
             ),
         )
         # Counting starts, or starts again, from the count given now: sales made
@@ -375,7 +468,7 @@ class Store:
             params = wanted
         rows = self.db.execute(
             "SELECT p.key, p.name, p.price, p.category, p.weighed, p.unit, p.counted, p.eligible, p.tax, p.hidden,"
-            " p.tare, p.barcode, p.code,"
+            " p.tare, p.barcode, p.code, p.picture,"
             " CASE WHEN p.counted"
             " THEN (SELECT coalesce(sum(quantity), 0) FROM stock_movement m WHERE m.product_key = p.key)"
             " ELSE NULL END"
@@ -397,6 +490,7 @@ class Store:
                 int(tare),
                 barcode,
                 code,
+                picture,
             )
             for (
                 key,
@@ -412,6 +506,7 @@ class Store:
                 tare,
                 barcode,
                 code,
+                picture,
                 count,
             ) in rows
         ]
@@ -510,6 +605,26 @@ class Store:
             default=values.get("tax.default", ""),
         )
 
+    def staff_discount_limit(self) -> int:
+        row = self.db.execute("SELECT value FROM setting WHERE name = 'staff_discount.limit'").fetchone()
+        return int(row[0]) if row is not None else DEFAULT_STAFF_LIMIT
+
+    def _check_staff_discounts(self, sale: Sale) -> None:
+        if not sale.staff_discounts_fit(self.staff_discount_limit()):
+            raise ValueError("Staff discounts exceed the current limit.")
+
+    def put_staff_discount_limit(self, limit: int) -> None:
+        if not 0 <= limit <= PERCENT_POINTS:
+            raise ValueError("the staff discount limit must be from 0 to 100 percent")
+        with transaction(self.db):
+            if self.db.execute("SELECT 1 FROM pending_checkout LIMIT 1").fetchone():
+                raise ValueError("Finish or reverse the unfinished checkout first.")
+            self.db.execute(
+                "INSERT INTO setting VALUES ('staff_discount.limit', ?)"
+                " ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+                (str(limit),),
+            )
+
     def custom_amount_passcode(self) -> bool:
         """Whether custom amounts need the admin passcode. They do until the owner switches it off."""
         row = self.db.execute("SELECT value FROM setting WHERE name = 'custom_amount.passcode'").fetchone()
@@ -595,6 +710,7 @@ class Store:
             found = self.db.execute("SELECT id FROM sale WHERE checkout = ?", (checkout,)).fetchone()
             if found:
                 return int(found[0])
+            self._check_staff_discounts(sale)
             number = self.db.execute(
                 "INSERT INTO sale (checkout, at, clerk, total, rounding, discount, discount_label)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -1236,6 +1352,7 @@ class Store:
             self._drop_pending(checkout)
             if not sale.frozen:
                 return
+            self._check_staff_discounts(sale)
             off = sale.discount
             self.db.execute(
                 "INSERT INTO pending_checkout (checkout, at, clerk, parked_id, total, rounding, cash_step,"
