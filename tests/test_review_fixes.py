@@ -1,0 +1,499 @@
+"""Regression tests for faults found by reviewing the merged branches."""
+
+from __future__ import annotations
+
+import os
+import secrets
+from collections.abc import Iterator
+from dataclasses import replace
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest
+from PySide6.QtCore import QCoreApplication, QEvent, Qt, QUrl
+from PySide6.QtGui import QGuiApplication, QKeyEvent
+from PySide6.QtQuick import QQuickView
+from PySide6.QtTest import QTest
+from test_hardware_screens import MadeUp, until
+from trial import add_demo_voucher, open_past_setup
+from ui_helpers import admin, enter, sell
+
+from napos import demo
+from napos.data import database
+from napos.data.database import MIGRATIONS, connect
+from napos.data.invoices import InvoiceStore
+from napos.data.store import Store
+from napos.devices import KeyboardScanner, ReceiptPrinterSimulator
+from napos.domain.money import round_cash
+from napos.domain.sale import Product, Sale
+from napos.services.methods import MethodDesk
+from napos.ui.controller import Controller
+from napos.ui.window import make_view
+
+
+@pytest.fixture(scope="module")
+def app() -> QGuiApplication:
+    return QGuiApplication.instance() or QGuiApplication([])  # type: ignore[return-value]
+
+
+# ----- devices -----
+
+
+def test_a_till_with_hardware_starts_and_reopening_keeps_the_drawer(tmp_path: Path, app: QGuiApplication) -> None:
+    till, _ = open_past_setup(tmp_path)
+    hardware = MadeUp()
+    controller = Controller(till=till, hardware=hardware)
+    try:
+        admin(controller, "devices")
+        controller.nextPrinter()  # opens the devices again
+        controller.toggleDrawerPluggedIn()  # and again
+        controller.go("sell")
+        if controller.view["screen"] == "start":
+            controller.start(controller.view["clerks"][0])
+        sell(controller, "coffee")
+        until(lambda: len(hardware.sink.sent) == 2)  # the drawer pulse and the receipt
+    finally:
+        controller.close()
+        till.close()
+
+
+# ----- the database -----
+
+
+def old_database(folder: Path, version: int, set_up: bool) -> tuple[Path, bytes]:
+    path, key = folder / "till.db", secrets.token_bytes(32)
+    with pytest.MonkeyPatch.context() as old:
+        old.setattr(database, "MIGRATIONS", MIGRATIONS[:version])
+        db = connect(path, key)
+    if set_up:
+        db.execute("INSERT INTO setting VALUES ('setup.done', '1')")
+        db.execute(
+            "INSERT INTO sale (checkout, at, clerk, total, rounding) VALUES ('c', '2026-01-02T03:04:05', 'Alex', 5, 0)"
+        )
+    db.close()
+    return path, key
+
+
+@pytest.mark.parametrize("version", [19, 24])
+def test_an_upgraded_till_goes_on_rounding_to_five_cents(tmp_path: Path, version: int) -> None:
+    path, key = old_database(tmp_path, version, set_up=True)
+    store = Store(connect(path, key))
+    assert store.cash_step() == 5
+    assert store.db.execute("SELECT cash_step FROM sale").fetchone()[0] == 5
+    store.db.close()
+
+
+def test_a_new_till_does_not_round(tmp_path: Path) -> None:
+    store = Store(connect(tmp_path / "till.db", secrets.token_bytes(32)))
+    assert store.cash_step() == 1
+    store.db.close()
+
+
+def schema(db: database.Connection) -> list[tuple[str, str]]:
+    return db.execute("SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name").fetchall()
+
+
+@pytest.mark.parametrize(("version", "edited"), [(19, False), (24, False), (20, False), (20, True)])
+def test_every_way_to_the_newest_schema_gives_the_same_one(tmp_path: Path, version: int, edited: bool) -> None:
+    """Migration 20 was once edited to drop an index itself, so some databases at 20 have lost it already."""
+    fresh = connect(tmp_path / "fresh.db", secrets.token_bytes(32))
+    path, key = old_database(tmp_path, version, set_up=False)
+    if edited:
+        with pytest.MonkeyPatch.context() as old:
+            old.setattr(database, "MIGRATIONS", MIGRATIONS[:20])
+            db = connect(path, key)
+        db.execute("DROP INDEX invoice_payment_by_invoice")
+        db.close()
+    upgraded = connect(path, key)
+    assert schema(upgraded) == schema(fresh)
+    assert "invoice_payment_by_invoice" not in [name for name, _ in schema(fresh)]
+    upgraded.close()
+    fresh.close()
+
+
+@pytest.mark.parametrize(("sold_at", "now"), [(1, 5), (1, 10), (5, 1)])
+def test_a_refund_rounds_as_its_sale_did(app: QGuiApplication, sold_at: int, now: int) -> None:
+    controller = Controller()
+    controller.till.put_product(Product("thing", "Thing", 102, "Food"))
+    controller.till.set_cash_step(sold_at)
+    controller._apply_cash_step()
+    controller.start("Alex")
+    controller.tap("thing")
+    paid = controller.sale.cash_due
+    controller.go("pay")
+    controller.quickCash(0)
+    controller.acceptCash()
+    controller.till.set_cash_step(now)
+    controller._apply_cash_step()
+    desk = controller._desk
+    desk.open(1)
+    desk.everything(True)
+    desk.reason = "returned"
+    desk.review()
+    desk.confirm("Alex")
+    assert desk.done is not None and desk.done.cash == paid
+
+
+# ----- a renamed cashier -----
+
+
+def test_held_baskets_follow_a_renamed_cashier(tmp_path: Path, app: QGuiApplication) -> None:
+    till, _ = open_past_setup(tmp_path)
+    till.add_clerk("Robin")
+    controller = Controller(till=till)
+    controller.start("Robin")
+    controller.tap("coffee")
+    controller.holdCart()
+    till.rename_clerk("Robin", "Jo")
+    assert [cart.clerk for cart in till.parked] == ["Jo"]
+    assert [cart.clerk for cart in till.store.parked_carts()] == ["Jo"]
+    controller.close()
+    till.close()
+
+
+def test_the_basket_left_on_screen_follows_a_rename(tmp_path: Path, app: QGuiApplication) -> None:
+    till, _ = open_past_setup(tmp_path)
+    till.add_clerk("Robin")
+    controller = Controller(till=till)
+    controller.start("Robin")
+    controller.tap("coffee")
+    controller.go("start")
+    admin(controller, "staff")
+    controller.staffPick("Robin")
+    controller.staffRename()
+    controller.nameClear()
+    for char in "Jo":
+        controller.nameKey(char)
+    controller.nameOk()
+    assert controller._owner == "Jo"
+    controller.close()
+    till.close()
+
+
+# ----- the sale screen and admin -----
+
+
+def test_new_rounding_applies_to_an_unpaid_basket(app: QGuiApplication) -> None:
+    controller = Controller()
+    controller.start("Alex")
+    controller.tap("coffee")
+    controller.till.set_cash_step(10)
+    controller._apply_cash_step()
+    assert controller.sale.cash_step == 10 and len(controller.sale.lines) == 1
+
+
+def test_a_till_that_started_empty_can_edit_what_was_imported(tmp_path: Path, app: QGuiApplication) -> None:
+    till, _ = open_past_setup(tmp_path)
+    till.products = {}
+    controller = Controller(till=till)
+    admin(controller, "admin")
+    controller.renameProduct()  # nothing to rename yet
+    assert not controller.view["naming"]
+    till.put_product(Product("thing", "Thing", 100, "Food"))
+    controller.clearSearch()  # any redraw
+    controller.renameProduct()
+    assert controller.view["naming"]["text"] == "Thing"
+    controller.close()
+    till.close()
+
+
+def test_no_category_may_be_called_favourites(app: QGuiApplication) -> None:
+    controller = Controller()
+    admin(controller, "admin")
+    controller.pick("coffee")
+    controller.newCategory()
+    for char in "favourites":
+        controller.nameKey(char)
+    controller.nameOk()
+    assert controller.view["naming"]["message"]
+    assert controller.products["coffee"].category != "favourites"
+
+
+@pytest.mark.parametrize(
+    ("name", "size", "shown"),
+    [
+        ("T-Shirt", "S", "T-Shirt (S)"),
+        ("Kid's Cap", "S", "Kid's Cap (S)"),
+        ("Cup 500 ml", "500 ml", "Cup 500 ml"),
+        ("Large Cup", "large", "Large Cup"),
+        ("Cup (L)", "L", "Cup (L)"),
+    ],
+)
+def test_a_size_is_left_off_only_when_the_name_has_it_as_words(name: str, size: str, shown: str) -> None:
+    assert Product("p", name, 1, "Food", size_label=size).display_name == shown
+
+
+def test_a_held_sized_product_stays_one_line(tmp_path: Path, app: QGuiApplication) -> None:
+    till, _ = open_past_setup(tmp_path)
+    shirt = Product("shirt", "Shirt", 100, "Food", group_name="Shirts", size_label="S")
+    till.put_product(shirt)
+    sale = Sale(tax=till.tax, methods=till.methods)
+    sale.add(shirt)
+    held = till.park("Alex", sale, "c1")
+    resumed = till.store.parked_carts()[0].sale
+    resumed.tax = till.tax
+    resumed.add(till.products["shirt"])
+    assert held.id and [line.quantity for line in resumed.lines] == [2000]
+    till.close()
+
+
+def test_a_method_with_nothing_marked_is_switched_off(tmp_path: Path, app: QGuiApplication) -> None:
+    till, _ = open_past_setup(tmp_path)
+    add_demo_voucher(till)
+    marked = [p.key for p in till.products.values() if "Voucher" in p.eligible]
+    till.set_eligible(marked[:-1], "Voucher", False)
+    assert till.others["Voucher"].active
+    till.put_product(replace(till.products[marked[-1]], eligible=frozenset()))
+    assert not till.others["Voucher"].active
+    till.close()
+
+
+def test_the_admin_is_told_a_method_was_switched_off(app: QGuiApplication) -> None:
+    controller = Controller()
+    controller.start("Alex")
+    admin(controller, "admin")
+    *others, last = [p.key for p in controller.products.values() if "Voucher" in p.eligible]
+    controller.till.set_eligible(others, "Voucher", False)
+    controller.pick(last)
+    controller.markProduct("Voucher")
+    assert "is now switched off" in controller.view["message"]
+    assert not controller.till.others["Voucher"].active and "Voucher" not in controller.sale.methods
+
+
+def test_owed_in_all_ignores_the_search(app: QGuiApplication) -> None:
+    controller = Controller()
+    controller.start("Alex")
+    controller.tap("coffee")
+    controller.go("pay")
+    controller.payMode("others")
+    controller.payInvoice()
+    controller.invoiceTypeCustomer()
+    for char in "Abc":
+        controller.nameKey(char)
+    controller.nameOk()
+    controller.acceptInvoice()
+    controller.newSale()
+    admin(controller, "invoices")
+    total = controller.view["invoices"]["totalOwed"]
+    controller.invoicesSearch()
+    for char in "zzz":
+        controller.nameKey(char)
+    controller.nameOk()
+    assert controller.view["invoices"]["rows"] == []
+    assert controller.view["invoices"]["totalOwed"] == total != "$0.00"
+
+
+# ----- the scanner and physical keys -----
+
+
+@pytest.fixture
+def scanning(app: QGuiApplication) -> Iterator[tuple[Controller, QQuickView]]:
+    controller = Controller(scanner=KeyboardScanner())
+    view = make_view(controller)
+    try:
+        yield controller, view
+    finally:
+        view.setSource(QUrl())
+        view.close()
+
+
+_AT = [100_000]
+
+
+def press(view: QQuickView, text: str, gap: int) -> None:
+    for char in text:
+        _AT[0] += gap
+        ends = {"\r": Qt.Key.Key_Return, "\t": Qt.Key.Key_Tab, "\n": Qt.Key.Key_Return}
+        key = ends.get(char) or Qt.Key(ord(char.upper()))
+        event = QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier, char)
+        event.setTimestamp(_AT[0])
+        QCoreApplication.sendEvent(view, event)
+
+
+def scan(view: QQuickView, code: str = "0001005") -> None:
+    _AT[0] += 1000
+    press(view, code + "\r", 10)
+
+
+def test_a_scan_types_nothing_into_cash_received(scanning: tuple[Controller, QQuickView]) -> None:
+    controller, view = scanning
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.go("pay")
+    press(view, "2", 200)
+    scan(view)
+    assert controller.view["entry"] == "2"
+    assert controller.view["screen"] == "pay" and not controller.sale.payments
+    assert controller.view["message"].startswith("Not added")
+
+
+def test_a_scan_neither_types_nor_submits_a_passcode(scanning: tuple[Controller, QQuickView]) -> None:
+    controller, view = scanning
+    controller.start("Alex")
+    controller.go("admin")
+    press(view, "12", 200)
+    scan(view)
+    assert controller._lock is not None and controller._lock.entry == "12" and not controller._lock.busy
+
+
+def test_a_scan_neither_types_nor_submits_a_name(scanning: tuple[Controller, QQuickView]) -> None:
+    controller, view = scanning
+    admin(controller, "admin")
+    controller.pick("coffee")
+    controller.renameProduct()
+    scan(view)
+    assert controller.view["naming"]["text"] == "Coffee"
+
+
+def test_a_scan_finds_the_product_on_admin_products(scanning: tuple[Controller, QQuickView]) -> None:
+    controller, view = scanning
+    controller.start("Alex")
+    controller.go("admin")
+    enter(controller, demo.ADMIN_PASSCODE)
+    scan(view)
+    assert controller._admin == "coffee"
+
+
+def test_a_day_can_be_counted_and_closed_after_a_reversal(app: QGuiApplication) -> None:
+    controller = Controller()
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.go("pay")
+    controller.key("1")
+    controller.acceptCash()
+    controller.go("sell")
+    controller.startReverse()
+    controller.confirmReverse()
+    enter(controller, demo.ADMIN_PASSCODE)
+    assert not controller.sale.payments
+    controller.clear()
+    controller.clear()
+    admin(controller, "close")
+    controller.key("0")
+    controller.saveCount()
+    controller.finishDay()
+    controller.confirmClose()
+    assert controller.view["screen"] == "close_done"
+
+
+def test_a_z_report_is_headed_with_the_shop_profile_name(app: QGuiApplication) -> None:
+    controller = Controller()
+    controller.till.set_shop_profile(replace(controller.till.shop_profile, name="Corner Example"))
+    controller.start("Alex")
+    sell(controller, "coffee", new_sale=True)
+    admin(controller, "close")
+    for char in "2.75":
+        controller.key(char)
+    controller.saveCount()
+    controller.finishDay()
+    controller.confirmClose()
+    assert "Corner Example" in "\n".join(controller._last_z_report)
+
+
+def test_mark_products_tells_sizes_apart(tmp_path: Path, app: QGuiApplication) -> None:
+    till, _ = open_past_setup(tmp_path)
+    for size in ("S", "L"):
+        till.put_product(Product(f"tee-{size}", "Tee", 100, "Kit", group_name="Tees", size_label=size))
+    desk = MethodDesk(till)
+    desk.pick("Voucher")
+    desk.open_marking()
+    names: list[str] = []
+    for _ in range(desk.view()["markPages"]):
+        names += [row["name"] for row in desk.view()["markProducts"]]
+        desk.turn_products(1)
+    assert "Tee (S)" in names and "Tee (L)" in names
+    till.close()
+
+
+def shown(view: QQuickView) -> list[str]:
+    found, items = [], [view.rootObject()]
+    while items:
+        item = items.pop()
+        if item.isVisible():
+            items += item.childItems()
+            if isinstance(item.property("text"), str):
+                found.append(item.property("text"))
+    return found
+
+
+def test_a_reprint_is_one_at_a_time_and_hides_no_later_error(app: QGuiApplication) -> None:
+    printer = ReceiptPrinterSimulator(connected=True)
+    controller = Controller(printer=printer)
+    controller.start("Alex")
+    sell(controller, "coffee", new_sale=True)
+    sell(controller, "bread", new_sale=True)
+    view = make_view(controller)
+    try:
+        admin(controller, "refund")
+        controller.refundOpen(1)
+        controller.refundReprint()
+        until(lambda: not controller.view["refund"]["printing"])
+        QTest.qWait(30)
+        assert "Receipt reprinted." in shown(view)
+        controller._emit("Something else went wrong.")
+        QTest.qWait(30)
+        assert "Something else went wrong." in shown(view)
+        controller._past_reprint = {**controller._past_reprint, "printing": True}
+        controller.refundBack()
+        controller.refundOpen(2)
+        assert controller.view["refund"]["printing"]  # its button waits for the other one
+    finally:
+        view.setSource(QUrl())
+        view.close()
+
+
+def test_entering_a_quantity_disarms_clear(app: QGuiApplication) -> None:
+    controller = Controller()
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.typeQuantity(0)
+    controller._confirm_clear = True
+    controller.key("2")
+    controller.acceptEntry()
+    assert not controller.view["confirmClear"]
+
+
+@pytest.mark.parametrize(("sold_at", "paid_at"), [(1, 5), (5, 10), (5, 1), (10, 1)])
+@pytest.mark.parametrize("parts", [1, 2])
+def test_a_cash_paid_invoice_refunds_what_was_taken(sold_at: int, paid_at: int, parts: int) -> None:
+    store = Store(connect(Path(":memory:"), secrets.token_bytes(32)))
+    product = Product("thing", "Thing", 103, "Food")
+    store.put_product(product)
+    sale = Sale(cash_step=sold_at)
+    sale.add(product, 2000)
+    sale.pay_invoice(sale.due, "Abc")
+    number = store.save_sale("c1", "Alex", sale)
+    paid = round_cash(206, paid_at)
+    InvoiceStore(store).mark_paid("p1", number, "Cash", 206, paid, "", "Alex", "Admin")
+    given = 0
+    for index in range(parts):
+        quote = store.quotes(number, [2000 // parts])[0]
+        given += store.save_refund(f"r{index}", number, "Alex", "back", quote).cash
+    assert given == paid
+    store.db.close()
+
+
+@pytest.mark.parametrize("ends", ["\r\n", "\t\r"])
+@pytest.mark.parametrize("field", ["lock", "name", "barcode"])
+def test_a_scanner_that_sends_two_ends_confirms_nothing(
+    scanning: tuple[Controller, QQuickView], field: str, ends: str
+) -> None:
+    controller, view = scanning
+    if field == "lock":
+        controller.start("Alex")
+        controller.go("admin")
+        press(view, "12", 200)
+    else:
+        admin(controller, "admin")
+        controller.pick("coffee")
+        if field == "name":
+            controller.renameProduct()
+        else:
+            controller.editBarcode()
+    _AT[0] += 1000
+    press(view, "0001005" + ends, 10)
+    if field == "lock":
+        assert controller._lock is not None and controller._lock.entry == "12" and not controller._lock.busy
+    else:
+        assert controller.view["naming"], "still open, so nothing was saved"

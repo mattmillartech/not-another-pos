@@ -350,3 +350,8 @@ def test_mapping_a_column_by_hand_keeps_the_rules_of_the_file() -> None:
     text = SHOPIFY + "tee,Farm Tee,Gifts,Size,Small,,20.00,true,,,active\ntee,,,,Large,,22.00,true,,,\n"
     result = dry_run(text, {}, mapping={"category": ""}, source="shopify")
     assert [p.key for p in result.new_products] == ["tee-small", "tee-large"]
+
+
+def test_favourites_is_refused_as_a_category() -> None:
+    result = dry_run("key,name,price,category\nk1,Item,5.00,FAVOURITES\n", {})
+    assert not result.can_commit

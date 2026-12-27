@@ -355,3 +355,10 @@ def test_payout_and_unpaid_receipt_queries_use_indexes(till: Till, service: Payo
     assert not any(line.startswith("SCAN ") or "TEMP B-TREE FOR ORDER BY" in line for line in receipt_lines), (
         receipt_lines
     )
+
+
+def test_a_renamed_payees_older_payouts_are_still_found(service: PayoutService) -> None:
+    pay(service, HOUR)
+    service.put_payee(replace(service.payees[1], name="Jo"))
+    assert [payout.payee for payout in service.book.between((0, 2**40), 9, payee="Jo")] == ["Robin"]
+    assert service.book.count((0, 2**40), payee="Robin") == 1
