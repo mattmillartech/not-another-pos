@@ -40,6 +40,7 @@ from ..services.day_close import DayCloseService, DaySummary
 from ..services.refunds import RefundDesk
 from ..services.till import Resumed, SaveFailed, Till, open_demo
 from .importing import CatalogImportDesk, write_catalog_file, write_errors_file, write_template_file
+from .paying_out import PayingOut, demo_payees
 
 PAGE = 16  # product tiles on one page
 ROWS = 4  # cart rows on one page
@@ -50,7 +51,7 @@ NOTICE_ROWS = 6  # things listed on one page about a resumed basket
 FAVOURITES = "Favourites"  # the tab that shows every product
 TABS = 5  # category buttons on the sale screen, Favourites and More included
 ADMIN_ROWS = 8  # products on one page of the admin list
-ADMIN_SCREENS = ("admin", "settings", "refund", "close", "import")  # need the admin passcode
+ADMIN_SCREENS = ("admin", "settings", "refund", "close", "import", "payouts")  # need the admin passcode
 SCALE_POLL = 250  # milliseconds between looks at the scale while something is weighed
 PRINTER_FAILED = "The receipt did not print. The sale is saved."
 PRINTER_WAIT = 5.0  # seconds before the clerk is told that the printer does not answer
@@ -91,6 +92,7 @@ class Lock:
     act: Callable[[str], None] | None = None  # done once it is right, given who allowed it, in place of `then`
     instead: Callable[[], None] | None = None  # done when it is cancelled
     cancel: str = ""  # what the Cancel button says when it does that
+    record: Callable[[str], tuple[Attempt, str]] | None = None  # the till checks the passcode as it does this
 
 
 @dataclass
@@ -101,6 +103,8 @@ class Naming:
     text: str = ""
     shift: bool = False
     message: str = ""
+    title: str = ""
+    done: Callable[[str], str] | None = None  # takes the text on OK, and says what is wrong with it, if anything
 
 
 DRAWER_TITLES = {
@@ -139,10 +143,11 @@ def demo_till(drawer: DrawerDevice | None = None) -> Till:
             person.passcode = hash_passcode(demo.ADMIN_PASSCODE)
     till = open_demo(demo.PRODUCTS, demo.TAX, demo.METHODS, people, drawer=drawer)
     till.put_code(demo.DISCOUNT_CODE, Discount(CODE + demo.DISCOUNT_CODE, points=1000))
+    demo_payees(till)
     return till
 
 
-class Controller(QObject):
+class Controller(PayingOut, QObject):
     changed = Signal()
     weighingChanged = Signal()  # apart from `changed`, so a moving scale does not redraw the cart
 
@@ -226,6 +231,7 @@ class Controller(QObject):
         self._admin_page = 0
         self._desk = self._new_desk()
         self._importer = CatalogImportDesk()
+        self._start_paying_out(demo.CASH_STEP)
         self._bg = _BgBridge(self)
         self._bg.done.connect(self._on_bg_done)
         self._bg_seq = 0
@@ -475,7 +481,8 @@ class Controller(QObject):
                 self._lock = None
                 if person.admin:
                     self._demo_hint = False
-                if lock.then in ("reverse", "drawer", "drawer_passcode", "resume"):  # the till checks these itself
+                # The till checks these itself.
+                if lock.record or lock.then in ("reverse", "drawer", "drawer_passcode", "resume"):
                     self._try_passcode(lock, code)
                 else:
                     self._unlocked(lock, lock.name)
@@ -518,6 +525,17 @@ class Controller(QObject):
                 self._lock = None
                 if self._drawer_action:
                     self._drawer_action.message = f"Not recorded: {error}"
+                self._emit(f"Not saved: {error}")
+                return
+            if result.person:
+                self._lock = None
+                self._emit(unsaved)
+                return
+        elif lock.record:
+            try:
+                result, unsaved = lock.record(code)
+            except (SaveFailed, ValueError) as error:
+                self._lock = None
                 self._emit(f"Not saved: {error}")
                 return
             if result.person:
@@ -609,7 +627,9 @@ class Controller(QObject):
         naming = self._naming
         if naming is None:
             return {}
-        if naming.purpose == "custom":
+        if naming.title:
+            title = naming.title
+        elif naming.purpose == "custom":
             title = "Label for custom amount"
         elif naming.purpose == "drawer_reason":
             title = "Reason for drawer action"
@@ -629,7 +649,7 @@ class Controller(QObject):
             "title": title,
             "text": naming.text,
             # A capital starts each name; Shift gives one anywhere else.
-            "upper": naming.shift or (not naming.text and naming.purpose not in ("search", "barcode")),
+            "upper": naming.shift or (not naming.text and naming.purpose not in ("search", "barcode", "unit")),
             "shift": naming.shift,
             "hint": "Scan it, or type it here." if naming.purpose == "barcode" and self.scanner is not None else "",
             "message": naming.message,
@@ -889,6 +909,7 @@ class Controller(QObject):
             "importing": self._importer.view() if self._screen == "import" else {},
             "refund": self._desk.view() if self._screen == "refund" else {},
             "close": self._close_view() if self._screen == "close" else {},
+            "payouts": self._payouts_view() if self._screen == "payouts" else {},
         }
 
     def _unfinished_view(self) -> dict[str, Any]:
@@ -1562,6 +1583,8 @@ class Controller(QObject):
             return
         if screen == "refund" and self._screen != "refund":
             self._desk = self._new_desk()
+        if screen == "payouts" and self._screen != "payouts":
+            self._new_payouts()
         if screen == "import" and self._screen != "import" and not self._importer.busy:
             self._importer.reset()
         self._admin_notice = ""
@@ -1783,13 +1806,19 @@ class Controller(QObject):
         self._discounting, self._entry = "", ""
         self._emit()
 
-    def _ask_admin(self, then: str, message: str = "", act: Callable[[str], None] | None = None) -> None:
+    def _ask_admin(
+        self,
+        then: str,
+        message: str = "",
+        act: Callable[[str], None] | None = None,
+        record: Callable[[str], tuple[Attempt, str]] | None = None,
+    ) -> None:
         """Ask for the admin passcode, or on first set-up have one chosen."""
         admins = self.till.admins()
         if any(person.passcode for person in admins):
-            self._lock = Lock("admin", then=then, message=message, act=act)
+            self._lock = Lock("admin", then=then, message=message, act=act, record=record)
         else:
-            self._lock = Lock("set", admins[0].name, then=then, message=message, act=act)
+            self._lock = Lock("set", admins[0].name, then=then, message=message, act=act, record=record)
         self._emit()
 
     def _can_edit(self) -> bool:
@@ -1935,6 +1964,7 @@ class Controller(QObject):
                 self._weigh
                 or self._line is not None
                 or self._screen == "refund"
+                or (self._screen == "payouts" and self._payouts.wants_quantity)
                 or self._correcting
                 or self._receiving
                 or self._editing_tare
@@ -2892,6 +2922,12 @@ class Controller(QObject):
         if naming is None:
             return
         name = " ".join(naming.text.split())
+        if naming.done:
+            naming.message = naming.done(name)
+            if not naming.message:
+                self._naming = None
+            self._emit()
+            return
         if naming.purpose == "custom":
             self._custom_label = name
             self._naming = None

@@ -15,10 +15,10 @@ Item {
                 width: 195
                 text: modelData === "Reports" ? "Close day" : modelData
                 selected: modelData === "Products"
-                enabled: modelData !== "Payouts"
                 onTapped: {
                     if (modelData === "Reports") app.go("close")
                     if (modelData === "Sales") app.go("refund")
+                    if (modelData === "Payouts") app.go("payouts")
                     if (modelData === "Settings") app.go("settings")
                 }
             }
