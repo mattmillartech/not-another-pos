@@ -13,6 +13,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt, QUrl
 from PySide6.QtGui import QGuiApplication, QKeyEvent
 from PySide6.QtQuick import QQuickItem, QQuickView
 from PySide6.QtTest import QTest
+from trial import wait_for_passcode
 
 from napos import demo
 from napos.devices import KeyboardScanner
@@ -85,6 +86,7 @@ def _unlock(controller: Controller) -> None:
     for digit in demo.ADMIN_PASSCODE:
         controller.lockKey(digit)
     controller.lockOk()
+    wait_for_passcode(controller)
 
 
 def _items(root: QQuickItem) -> list[QQuickItem]:

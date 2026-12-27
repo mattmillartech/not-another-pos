@@ -15,6 +15,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlExpression, qmlContext
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
+from trial import wait_for_passcode
 
 from napos import demo
 from napos.data import database
@@ -342,6 +343,7 @@ def test_admin_can_set_and_clear_group_and_size() -> None:
     for digit in demo.ADMIN_PASSCODE:
         app.lockKey(digit)
     app.lockOk()
+    wait_for_passcode(app)
     assert app.view["screen"] == "admin"
 
     app.pick("bread")
@@ -438,6 +440,7 @@ def test_size_picker_and_admin_group_controls_fit_without_overlap() -> None:
         for digit in demo.ADMIN_PASSCODE:
             app.lockKey(digit)
         app.lockOk()
+        wait_for_passcode(app)
         app.pick("cheese")
         check_no_overlap(view)
     finally:
