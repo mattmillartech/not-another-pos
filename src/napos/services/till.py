@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import secrets
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
@@ -12,7 +13,7 @@ from pathlib import Path
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
 from ..data.database import connect
-from ..data.keys import create_key, read_key, recovery_text
+from ..data.keys import create_key, read_key, recovery_text, sync_folder
 from ..data.permissions import try_to_restrict
 from ..data.store import CashDrawerEvent, DrawerDay, Handover, PastSale, Quote, Store, check_drawer_event
 from ..domain.access import MAX_WAIT, Person, wait_after
@@ -476,10 +477,18 @@ def open_trial(
             raise FileNotFoundError(f"{database} is missing. Restore it, or remove {KEY} to start a new trial.")
         key = read_key(key_file)
     elif database.exists():
-        raise FileNotFoundError(f"{database} has no key file beside it. Restore {KEY} from the recovery key.")
-    else:
+        if database.stat().st_size > 0:
+            raise FileNotFoundError(f"{database} has no key file beside it. Restore {KEY} from the recovery key.")
         key = create_key(key_file)
-        database.touch(mode=0o600)
+    else:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        handle = os.open(database, flags, 0o600)
+        try:
+            os.fsync(handle)
+        finally:
+            os.close(handle)
+        sync_folder(folder)
+        key = create_key(key_file)
         try_to_restrict(database)
     store = Store(connect(database, key))
     try:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import secrets
 import sqlite3
 from collections.abc import Iterator
@@ -12,6 +13,7 @@ from urllib.parse import quote
 
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
+from .keys import sync_folder
 from .permissions import try_to_restrict
 
 Connection = Any  # sqlcipher3 ships no type information
@@ -423,10 +425,15 @@ def backup(connection: Connection, destination: Path, key: bytes, replace: bool 
             check.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
             if check.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise RuntimeError("the backup does not read back")
+            if check.execute("PRAGMA foreign_key_check").fetchall():
+                raise RuntimeError("the backup has broken foreign keys")
             if _sales_in(check) < sales or check.execute("PRAGMA user_version").fetchone()[0] != version:
                 raise RuntimeError("the backup is missing data")
         finally:
             check.close()
+        with partial.open("r+b") as file:
+            os.fsync(file.fileno())
         partial.replace(destination)
+        sync_folder(destination.parent)
     finally:
         partial.unlink(missing_ok=True)
