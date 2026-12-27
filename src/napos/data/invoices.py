@@ -49,15 +49,17 @@ COUNTS = f"""
 
 
 def _invoices_sql(where: str) -> str:
+    # OFFSET prevents SQLite from flattening the ordered base into the filter and
+    # evaluating returned twice. The page consumes the base as a stream.
     return f"""
-        WITH base AS MATERIALIZED (
+        WITH base AS (
             SELECT v.sale_id AS number, v.amount, {_returned("v.sale_id")} AS returned, i.id AS payment
             FROM invoice v
             LEFT JOIN invoice_payment i ON i.invoice_id = v.sale_id AND {STANDING}
-            ORDER BY v.sale_id DESC
+            ORDER BY v.sale_id DESC LIMIT -1 OFFSET 0
         ),
-        page AS (
-            SELECT number, returned, payment FROM base WHERE {where} ORDER BY number DESC LIMIT ? OFFSET ?
+        page AS MATERIALIZED (
+            SELECT number, returned, payment FROM base WHERE {where} LIMIT ? OFFSET ?
         )
         SELECT v.sale_id AS number, s.at, s.clerk, v.customer, v.note, v.amount, b.returned,
             i.id AS payment, i.at AS paid_at, i.way, i.amount AS settled, i.paid, i.note AS paid_note,
