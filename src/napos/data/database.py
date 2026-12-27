@@ -551,7 +551,23 @@ MIGRATIONS = (
     """,
     # 19: optional small catalogue pictures, included automatically in database backups
     "ALTER TABLE product ADD COLUMN picture BLOB NOT NULL DEFAULT X'';",
-    # 20: optional parent group name and size label on each product row so multi-size items share one sell tile.
+    # 20: manual price edits and authenticated decisions on agent proposals.
+    """
+    CREATE TABLE catalog_audit (
+        id INTEGER PRIMARY KEY,
+        at TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        product_key TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        decision TEXT NOT NULL,
+        proposal_id TEXT UNIQUE,
+        epoch TEXT,
+        before TEXT,
+        after TEXT
+    );
+    CREATE INDEX catalog_audit_epoch ON catalog_audit(epoch, id);
+    """,
+    # 21: optional parent group name and size label on each product row so multi-size items share one sell tile.
     """
     ALTER TABLE product ADD COLUMN group_name TEXT NOT NULL DEFAULT '';
     ALTER TABLE product ADD COLUMN size_label TEXT NOT NULL DEFAULT '';
