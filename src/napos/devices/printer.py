@@ -87,12 +87,12 @@ class EscposPrinter:
     def status(self) -> DeviceStatus:
         return DeviceStatus(self._name, connected=self.connected, message=self._problem)
 
-    def print_receipt(self, lines: Sequence[str], *, reprint: bool = False) -> None:
+    def print_receipt(self, lines: Sequence[str], *, reprint: bool = False, deadline: float | None = None) -> None:
         output = list(lines)
         if reprint and (not output or "REPRINT" not in output[0].upper()):
             output.insert(0, REPRINT_MARKER)
         try:
-            self._transport.send(escpos.receipt(output, self._columns))
+            self._transport.send(escpos.receipt(output, self._columns), deadline=deadline)
         except DeviceError as error:
             self._problem = str(error)
             raise

@@ -8,7 +8,7 @@ from ..domain.devices import DeviceSettings
 from .drawer import PrinterDrawer
 from .printer import EscposPrinter
 from .serial_scale import SerialScale, list_serial_ports
-from .transport import list_printers, transport_for
+from .transport import Transport, list_printers, transport_for
 
 
 @dataclass(frozen=True)
@@ -25,6 +25,9 @@ class Devices:
 class Hardware:
     """This computer's ports and printers. A test or a picture stands a made-up one in its place."""
 
+    def __init__(self) -> None:
+        self._transports: dict[str, Transport] = {}
+
     def printers(self) -> list[str]:
         return list_printers()
 
@@ -34,7 +37,9 @@ class Hardware:
     def open(self, settings: DeviceSettings) -> Devices:
         printer = drawer = None
         if settings.printer:
-            transport = transport_for(settings.printer)  # shared, so a receipt and a pulse never run together
+            if settings.printer not in self._transports:
+                self._transports[settings.printer] = transport_for(settings.printer)
+            transport = self._transports[settings.printer]
             printer = EscposPrinter(transport, settings.columns)
             drawer = PrinterDrawer(transport) if settings.drawer else None
         scale = SerialScale(settings.scale_port, settings.scale_baud) if settings.scale_port else None

@@ -9,6 +9,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
+from time import monotonic
 
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
@@ -26,8 +27,8 @@ from ..data.store import (
     Store,
     check_drawer_event,
 )
-from ..devices.base import Patience
-from ..devices.drawer import DrawerDevice, drawer_connected, drawer_simulated, open_cash_drawer
+from ..devices.base import DeviceError, Patience
+from ..devices.drawer import DrawerDevice, PrinterDrawer, drawer_connected, drawer_simulated, open_cash_drawer
 from ..domain.access import MAX_WAIT, Person, usable, wait_after
 from ..domain.devices import DeviceSettings
 from ..domain.discount import Discount
@@ -342,8 +343,11 @@ class Till:
             with writing():
                 self.store.save_reversal(request, checkout, clerk, attempt.person.name, sale)
             sale.reverse_payments()
+            if problem:
+                problem = f"Passcode attempt count not saved. {problem.removeprefix('Not saved: ')}"
             if cash:
-                problem = f"{problem} {self._pulse()}".strip()
+                drawer_problem = self._pulse(include_details=not problem)
+                problem = "\n".join(filter(None, (drawer_problem, problem)))
         return attempt, problem
 
     def put_product(self, product: Product) -> None:
@@ -416,16 +420,27 @@ class Till:
     def opens_drawer(self) -> bool:
         return drawer_connected(self._drawer)
 
-    def _pulse(self) -> str:
+    def _pulse(self, *, include_details: bool = True) -> str:
         """Open the drawer once and say what went wrong. The caller has saved the reason first."""
         drawer = self._drawer
         if drawer is None:
             return ""
+        deadline = monotonic() + DRAWER_WAIT
         try:
-            self._drawer_call.call(lambda: open_cash_drawer(drawer))
+            self._drawer_call.call(lambda: open_cash_drawer(drawer, deadline=deadline), deadline=deadline)
         except Exception as error:  # noqa: BLE001 - the record stands, whatever the hardware does
-            logging.getLogger(__name__).warning("the drawer did not open: %s", type(error).__name__)
-            return f"The drawer did not open, so use its key. ({error})"
+            code = error.code if isinstance(error, DeviceError) else type(error).__name__
+            logging.getLogger(__name__).warning("drawer pulse error: %s", code)
+            if isinstance(drawer, PrinterDrawer) and code in (
+                "timeout",
+                "busy",
+                "printer_status_unknown",
+                "printer_cancel_unconfirmed",
+            ):
+                message = "Drawer pulse unconfirmed. Check queue before using key."
+            else:
+                message = "The drawer did not open, so use its key."
+            return f"{message} ({error})" if include_details else message
         return ""
 
     def saved(self, keys: Iterable[str] = (), cash: bool = False) -> str:

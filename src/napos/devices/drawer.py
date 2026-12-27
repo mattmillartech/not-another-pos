@@ -26,9 +26,11 @@ class CashDrawer(Protocol):
 DrawerDevice = CashDrawer | Callable[[], None]
 
 
-def open_cash_drawer(drawer: DrawerDevice) -> None:
+def open_cash_drawer(drawer: DrawerDevice, *, deadline: float | None = None) -> None:
     """Open a cash drawer via either a `CashDrawer` protocol object or a plain callable."""
-    if callable(drawer):
+    if isinstance(drawer, PrinterDrawer):
+        drawer.open(deadline=deadline)
+    elif callable(drawer):
         drawer()
     else:
         drawer.open()
@@ -92,9 +94,9 @@ class PrinterDrawer:
     def status(self) -> DeviceStatus:
         return DeviceStatus("Cash drawer", connected=self.connected, message=self._problem)
 
-    def open(self) -> None:
+    def open(self, *, deadline: float | None = None) -> None:
         try:
-            self._transport.send(KICK_DRAWER)
+            self._transport.send(KICK_DRAWER, deadline=deadline)
         except DeviceError as error:
             self._problem = str(error)
             raise

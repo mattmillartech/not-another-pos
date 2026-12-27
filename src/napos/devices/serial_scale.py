@@ -42,7 +42,10 @@ def reading_of(frame: bytes, at: float) -> ScaleReading | None:
     if sign == "F":
         return ScaleReading(weight=0, unit=unit, stable=False, at=at, overloaded=True)
     try:
-        weight = int(Decimal(digits.decode("ascii").strip()).scaleb(3))
+        value = Decimal(digits.decode("ascii").strip())
+        if not value.is_finite():
+            return None
+        weight = int(value.scaleb(3))
     except (InvalidOperation, ValueError, UnicodeDecodeError):
         return None
     return ScaleReading(weight=-weight if sign == "-" else weight, unit=unit, stable=status == "S", at=at)

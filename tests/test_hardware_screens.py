@@ -17,6 +17,7 @@ from napos.devices.drawer import PrinterDrawer
 from napos.devices.hardware import Devices, Hardware
 from napos.devices.printer import EscposPrinter
 from napos.domain.devices import DeviceSettings
+from napos.domain.sale import Payment
 from napos.domain.scale import ScaleReading
 from napos.ui.controller import Controller
 
@@ -25,7 +26,7 @@ class Sink:
     def __init__(self) -> None:
         self.sent: list[bytes] = []
 
-    def send(self, data: bytes) -> None:
+    def send(self, data: bytes, *, deadline: float | None = None) -> None:
         self.sent.append(data)
 
 
@@ -167,4 +168,52 @@ def test_a_sale_reaches_a_device_file(tmp_path: Path, app: QCoreApplication) -> 
     sell(controller, "coffee")
     until(lambda: port.read_bytes().endswith(escpos.FEED_AND_CUT))
     assert port.read_bytes().startswith(escpos.KICK_DRAWER + escpos.RESET)
+    controller.close()
+
+
+@pytest.mark.parametrize("change", ["leave", "return", "printer", "paper"])
+def test_test_print_feedback_is_ignored_when_its_context_changes(
+    tmp_path: Path, app: QCoreApplication, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    controller = open_app(tmp_path, MadeUp())
+    admin(controller, "devices")
+    controller.nextPrinter()
+    callbacks = []
+    monkeypatch.setattr(controller, "_run_off_thread", lambda work, done: callbacks.append(done))
+    controller.testPrinter()
+    if change == "printer":
+        controller.nextPrinter()
+        controller.nextPrinter()  # restore the original selection
+    elif change == "paper":
+        controller.togglePaper()
+    else:
+        controller.go("sell")
+        if change == "return":
+            admin(controller, "devices")
+    controller._emit("A newer message")
+    callbacks[0](None, None)
+    assert controller.view["message"] == "A newer message"
+    controller.close()
+
+
+@pytest.mark.parametrize("has_drawer", [True, False])
+def test_a_cash_reversal_keeps_the_result_and_drawer_guidance(
+    tmp_path: Path, app: QCoreApplication, has_drawer: bool
+) -> None:
+    controller = open_app(tmp_path, MadeUp())
+    passcode = "Passcode attempt count not saved."
+    if has_drawer:
+        controller.till.use_drawer(PrinterDrawer(Sink()))
+        guidance = "Drawer pulse unconfirmed. Check queue before using key."
+        problem = f"{guidance}\n{passcode}"
+    else:
+        guidance = "Open the drawer with its key."
+        problem = passcode
+    controller._reversed([Payment("Cash", 500, 500)], problem)
+    assert controller.view["message"].splitlines() == [
+        "Payments reversed. The basket is unlocked.",
+        guidance,
+        passcode,
+    ]
+    controller.till.close()
     controller.close()

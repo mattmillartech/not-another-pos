@@ -8,7 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
-from time import time
+from time import monotonic, time
 from typing import Any
 from uuid import uuid4
 
@@ -18,6 +18,7 @@ from .. import demo
 from ..data.store import MAX_DRAWER_CASH
 from ..devices import BarcodeScanner, DeviceError, DrawerDevice, Patience, ReceiptPrinter
 from ..devices.hardware import Devices, Hardware
+from ..devices.printer import EscposPrinter
 from ..domain.access import usable
 from ..domain.catalog_csv import ImportMode, PresetName, parse_csv_bytes, validate_import
 from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS
@@ -190,6 +191,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         if hardware is not None:
             self._open_devices()
         self._simulated = self.till.drawer_simulated or (self.printer is not None and self.printer.status().simulated)
+        self._test_print: object | None = None
         self._printer_call = Patience("printer", PRINTER_WAIT)
         self.scanner = scanner
         self._last_receipt: tuple[str, ...] = ()
@@ -322,6 +324,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         return True
 
     def _emit(self, message: str = "") -> None:
+        if self._screen != "devices" or not self._elevated:
+            self._test_print = None
         self._message = message
         if message:
             self._admin_notice = ""
@@ -2596,9 +2600,10 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._pay, self._undo, self._screen = "cash", None, "sell" if self._clerk else "start"
         self._restored, self._settling = False, ""
         done = "Payments reversed. The basket is unlocked."
-        if cash_back and not self.till.opens_drawer:
-            done = f"{done} Open the drawer with its key."
-        self._emit(f"{done} {problem}" if problem else Good(done))
+        key = "Open the drawer with its key." if cash_back and not self.till.has_drawer else ""
+        details = "\n".join(filter(None, (key, problem)))
+        message = f"{done}\n{details}" if details else done
+        self._emit(message if problem else Good(message))
 
     @Slot(int)
     def quickCash(self, cents: int) -> None:
@@ -2676,8 +2681,12 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
     def _set_devices(self, **changes: Any) -> None:
         if not (self._elevated and self._screen == "devices"):
             return
-        settings = replace(self.till.devices, **changes)
+        before = self.till.devices
+        settings = replace(before, **changes)
+        printer_changed = (settings.printer, settings.columns) != (before.printer, before.columns)
         if self._save(lambda: self.till.set_devices(settings)):
+            if printer_changed:
+                self._test_print = None
             self._open_devices()
             self._emit()
 
@@ -2715,14 +2724,19 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         if not (self._elevated and self._screen == "devices") or printer is None:
             return
 
+        request = self._test_print = object()
+
         def done(_result: Any, error: Exception | None) -> None:
+            if self._test_print is not request:
+                return
+            self._test_print = None
             if error is None:
                 self._emit(Good("Sent to the printer. Check the paper."))
             else:
                 self._emit(str(error) if isinstance(error, DeviceError) else "The test slip did not print.")
 
         self._emit()
-        self._run_off_thread(lambda: self._printer_call.call(lambda: printer.print_receipt(TEST_SLIP)), done)
+        self._run_off_thread(lambda: self._send_receipt(printer, TEST_SLIP), done)
 
     # ----- scanner, receipt printer -----
 
@@ -2815,6 +2829,23 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             receipt.append(f"Change  {money(change)}")
         return tuple(receipt)
 
+    def _send_receipt(self, printer: ReceiptPrinter, lines: tuple[str, ...], *, reprint: bool = False) -> None:
+        if not isinstance(printer, EscposPrinter):
+            self._printer_call.call(lambda: printer.print_receipt(lines, reprint=reprint))
+            return
+        deadline = monotonic() + PRINTER_WAIT
+        try:
+            self._printer_call.call(
+                lambda: printer.print_receipt(lines, reprint=reprint, deadline=deadline), deadline=deadline
+            )
+        except DeviceError as error:
+            if error.code == "timeout":
+                raise DeviceError(
+                    "The printer did not answer. Check the printer and its queue before retrying.",
+                    code="printer_status_unknown",
+                ) from error
+            raise
+
     def _print(self, reprint: bool) -> None:
         """Print the last receipt away from the screen thread. The sale is saved whatever happens."""
         printer, receipt, number = self.printer, self._last_receipt, self._saved["receipt"]
@@ -2823,7 +2854,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._saved = {**self._saved, "printing": True, "printerAlert": "", "reprintStatus": ""}
 
         def done(_: Any, error: Exception | None) -> None:
-            problem = ""
+            problem = code = ""
             if error is not None:
                 code = error.code if isinstance(error, DeviceError) else type(error).__name__
                 logging.getLogger(__name__).warning("the receipt did not print: %s", code)
@@ -2833,11 +2864,12 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
                 self._saved = {**self._saved, "printing": False, "printerAlert": problem, "reprintStatus": printed}
                 self._emit(self._message)
             elif problem and self._scan_active() and not self._message:
-                self._emit(f"The receipt for sale {number} did not print. The sale is saved.")
+                if code in ("printer_status_unknown", "printer_cancel_unconfirmed"):
+                    self._emit(f"Receipt {number} unconfirmed. Check the printer and its queue.")
+                else:
+                    self._emit(f"The receipt for sale {number} did not print. The sale is saved.")
 
-        self._run_off_thread(
-            lambda: self._printer_call.call(lambda: printer.print_receipt(receipt, reprint=reprint)), done
-        )
+        self._run_off_thread(lambda: self._send_receipt(printer, receipt, reprint=reprint), done)
 
     def _finish_or_stay(self, change: int) -> None:
         if not self.sale.complete:

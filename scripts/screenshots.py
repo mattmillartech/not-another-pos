@@ -79,7 +79,7 @@ class MadeUpHardware(Hardware):
 
 
 class Nowhere:
-    def send(self, data: bytes) -> None:
+    def send(self, data: bytes, *, deadline: float | None = None) -> None:
         pass
 
 

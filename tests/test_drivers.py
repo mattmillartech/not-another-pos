@@ -11,7 +11,8 @@ from pathlib import Path
 import pytest
 import serial
 
-from napos.devices import DeviceError, escpos
+from napos import demo
+from napos.devices import DeviceError, escpos, transport
 from napos.devices.drawer import PrinterDrawer
 from napos.devices.hardware import Hardware
 from napos.devices.printer import EscposPrinter
@@ -19,6 +20,7 @@ from napos.devices.serial_scale import SerialScale, reading_of, take_frames
 from napos.devices.transport import DeviceFile, transport_for
 from napos.domain.devices import DeviceSettings
 from napos.domain.scale import check_reading
+from napos.services import till
 
 
 def frame(weight: str = "01.250", status: str = "S", sign: str = " ", unit: str = "kg") -> bytes:
@@ -31,7 +33,7 @@ class Sink:
         self.sent: list[bytes] = []
         self.fail = fail
 
-    def send(self, data: bytes) -> None:
+    def send(self, data: bytes, *, deadline: float | None = None) -> None:
         if self.fail:
             raise DeviceError("The printer did not take the job.", code="printer_failed")
         self.sent.append(data)
@@ -184,3 +186,89 @@ def test_a_till_with_nothing_set_up_has_no_devices() -> None:
 
 def test_a_drawer_needs_a_printer() -> None:
     assert Hardware().open(DeviceSettings(drawer=True)).drawer is None
+
+
+def test_non_finite_frames_do_not_prevent_later_readings() -> None:
+    for weight in ("   Inf", "  -Inf", "   NaN"):
+        assert reading_of(frame(weight), 0) is None
+        reading, _ = take_frames(frame(weight) + frame("00.750"), 0)
+        assert reading is not None and reading.weight == 750
+
+
+def test_hardware_reuses_transport_for_a_printer_across_settings_changes(monkeypatch: pytest.MonkeyPatch) -> None:
+    made: list[Sink] = []
+
+    def make_transport(name: str) -> Sink:
+        sink = Sink()
+        made.append(sink)
+        return sink
+
+    monkeypatch.setattr("napos.devices.hardware.transport_for", make_transport)
+    hardware = Hardware()
+    first = hardware.open(DeviceSettings(printer="printer", drawer=True))
+    second = hardware.open(DeviceSettings(printer="printer", drawer=True, scale_baud=2400))
+    assert first.printer is not None and second.drawer is not None
+    first.printer.print_receipt(["first"])
+    second.drawer.open()
+    assert len(made) == 1 and len(made[0].sent) == 2
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the Linux driver accepts USB writes asynchronously")
+@pytest.mark.parametrize("finishes", [True, False])
+def test_device_file_waits_for_the_final_transfer_or_closes_it_on_timeout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, finishes: bool
+) -> None:
+    events: list[str] = []
+    waits = 0
+    path = tmp_path / "lp0"
+    path.touch()
+    close_device = transport.os.close
+
+    def write(number: int, data: bytes) -> int:
+        events.append("submit" if data else "complete")
+        return len(data)
+
+    def select(read: list[int], write: list[int], error: list[int], timeout: float) -> tuple:
+        nonlocal waits
+        waits += 1
+        events.append("wait")
+        return [], write if waits == 1 or finishes else [], []
+
+    def close(number: int) -> None:
+        events.append("close")
+        close_device(number)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(transport.os, "write", write)
+        patch.setattr(transport.os, "close", close)
+        patch.setattr(transport.select, "select", select)
+        if finishes:
+            DeviceFile(str(path)).send(b"receipt")
+        else:
+            with pytest.raises(DeviceError, match="did not confirm delivery") as failure:
+                DeviceFile(str(path)).send(b"receipt")
+            assert failure.value.code == "printer_status_unknown"
+    assert events == ["wait", "submit", "wait", *(["complete"] if finishes else []), "close"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a device file stands for a shared printer")
+def test_the_till_drops_a_drawer_pulse_waiting_behind_a_receipt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    path = tmp_path / "lp0"
+    path.touch()
+    shared = DeviceFile(str(path))
+    monkeypatch.setattr(till, "DRAWER_WAIT", 0.05)
+    desk = till.open_demo(demo.PRODUCTS, demo.TAX, [], demo.people(), drawer=PrinterDrawer(shared))
+    try:
+        with shared._one_at_a_time:
+            warning = desk.saved(cash=True)
+            assert warning and path.read_bytes() == b""
+        running = desk._drawer_call._running
+        assert running is not None
+        running.join(5)
+        assert not running.is_alive() and path.read_bytes() == b""
+        assert desk.saved(cash=True) == ""
+        assert path.read_bytes() == escpos.KICK_DRAWER
+    finally:
+        desk.close()
