@@ -15,7 +15,7 @@ from sqlcipher3 import dbapi2 as sqlcipher
 
 from napos.data import keys, permissions
 from napos.data.database import MIGRATIONS, WrongKey, backup, connect
-from napos.data.keys import create_key, key_from_recovery, read_key, recovery_text
+from napos.data.keys import create_key, key_from_recovery, read_key, recovery_text, restore_key
 from napos.data.permissions import restrict_dir, restrict_file, try_to_restrict
 from napos.data.store import (
     MAX_DRAWER_CASH,
@@ -254,6 +254,75 @@ def test_a_key_that_cannot_be_made_private_is_not_left_behind(tmp_path: Path, mo
     with pytest.raises(OSError):
         create_key(tmp_path / "till.key")
     assert not (tmp_path / "till.key").exists()
+
+
+def test_restore_key_restricts_before_writing_and_reopens_database(
+    tmp_path: Path, store: Store, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store.save_sale("c1", "Alex", paid_sale())
+    store.db.close()
+    key_path = tmp_path / "till.key"
+    recovery = recovery_text(key)
+    key_path.unlink()
+
+    sizes_at_restrict: list[int] = []
+    real_restrict = keys.restrict_file
+
+    def track_restrict(path: Path) -> None:
+        sizes_at_restrict.append(path.stat().st_size)
+        real_restrict(path)
+
+    monkeypatch.setattr(keys, "restrict_file", track_restrict)
+
+    restored = restore_key(key_path, recovery)
+
+    assert restored == key
+    assert sizes_at_restrict == [0]
+    assert read_key(key_path) == key
+    if os.name != "nt":
+        assert stat.S_IMODE(key_path.stat().st_mode) == 0o600
+
+    reopened = connect(tmp_path / "till.db", read_key(key_path))
+    try:
+        assert reopened.execute("SELECT count(*) FROM sale").fetchone()[0] == 1
+    finally:
+        reopened.close()
+
+
+def test_restore_key_applies_windows_acls_before_writing(tmp_path: Path, windows_tools: list[list[str]]) -> None:
+    key = bytes(range(32))
+    key_path = tmp_path / "till.key"
+
+    restored = restore_key(key_path, recovery_text(key))
+
+    assert restored == key
+    assert read_key(key_path) == key
+    who = ("*S-1-5-21-1-2-3-1001", "*S-1-5-18", "*S-1-5-32-544")
+    assert windows_tools == [[str(key_path), "/inheritance:r", "/grant:r", *(f"{account}:(F)" for account in who)]]
+
+
+def test_restore_key_refuses_to_overwrite_existing_file(tmp_path: Path, key: bytes) -> None:
+    key_path = tmp_path / "till.key"
+    other = bytes(range(32))
+    with pytest.raises(FileExistsError):
+        restore_key(key_path, recovery_text(other))
+    assert read_key(key_path) == key
+
+
+def test_restore_key_unlinks_file_when_restrict_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    key_path = tmp_path / "till.key"
+    monkeypatch.setattr(keys, "restrict_file", refuse)
+    with pytest.raises(OSError):
+        restore_key(key_path, recovery_text(bytes(range(32))))
+    assert not key_path.exists()
+
+
+@pytest.mark.parametrize("bad_text", ["", "not-hex", "AA BB CC", "00" * 31, "00" * 33])
+def test_restore_key_rejects_invalid_recovery_text(tmp_path: Path, bad_text: str) -> None:
+    key_path = tmp_path / "till.key"
+    with pytest.raises(ValueError):
+        restore_key(key_path, bad_text)
+    assert not key_path.exists()
 
 
 def test_a_backup_to_a_disk_without_permissions_is_still_made(
