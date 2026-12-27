@@ -19,7 +19,8 @@ Status: proposed. No code has been written against it yet.
 - A defined method can have fixed voucher values, give no change, require refunds in the same form, apply only to some products, and produce a claim sheet. Government voucher programmes are one use.
 - Discounts, allowed by an admin passcode or a separate discount code.
 - Refunds and payment corrections, made against the original sale. Returned items are picked with plus and minus buttons.
-- A refund gives money back first. A method that must be refunded in its own form comes into it only once the money paid is used up, in whole vouchers, with money making up the rest. The clerk can give one voucher fewer and the money instead, if the customer prefers.
+- A refund gives money back first, with one limit that comes before it: a method that pays only for marked products can never be left paying for more than the marked products the customer keeps. Its vouchers go back whole, and never so many that the goods kept would be underpaid. The clerk can give one voucher fewer and the money instead, where that leaves the limit intact.
+- A method limited to marked products is always refunded in its own form. Each sale line keeps which methods could pay for it at the time of sale.
 - Payouts to workers and suppliers.
 - Reports you can lay out yourself and export. There is no accounting integration.
 - Control of the cash drawer.
