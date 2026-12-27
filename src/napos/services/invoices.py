@@ -254,6 +254,8 @@ class InvoiceDesk:
     def view(self) -> dict[str, Any]:
         bounds = self._bounds()
         owed, total, others = self.service.book.counts(query=self.query, bounds=bounds)
+        if self.query or bounds is not None:
+            total = self.service.book.counts()[1]  # what is owed in all, whatever is listed
         pages = max(((owed if self.owed else others) - 1) // ROWS + 1, 1)
         self.page = max(0, min(self.page, pages - 1))
         found = (

@@ -133,7 +133,7 @@ Item {
         Label {
             x: 8; y: 704; width: 600; wrapMode: Text.WordWrap; font.bold: true
             color: (!screen.r.printerAlert && !screen.v.message && !!screen.r.reprintStatus) ? "#1f5c24" : "#a3261b"
-            text: screen.r.printerAlert || screen.r.reprintStatus || screen.v.message || ""
+            text: screen.r.printerAlert || screen.v.message || screen.r.reprintStatus || ""
         }
     }
 

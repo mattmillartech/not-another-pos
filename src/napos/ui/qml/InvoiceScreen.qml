@@ -108,7 +108,7 @@ Item {
     Label {
         x: 624; y: 688; width: 392; visible: screen.mode === "list"; wrapMode: Text.WordWrap; font.bold: true
         color: (!screen.i.printerAlert && !screen.v.message && !!screen.i.reprintStatus) ? "#1f5c24" : "#a3261b"
-        text: screen.i.printerAlert || screen.i.reprintStatus || screen.v.message || ""
+        text: screen.i.printerAlert || screen.v.message || screen.i.reprintStatus || ""
     }
 
     // ----- how it was paid -----

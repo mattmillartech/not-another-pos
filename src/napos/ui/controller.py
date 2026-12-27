@@ -3858,10 +3858,18 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         )
         return {
             "canReprint": self.printer is not None and number is not None,
-            "printing": bool(self._past_reprint.get("printing")) if same else False,
+            # One at a time, whichever sale it is for.
+            "printing": bool(self._past_reprint.get("printing")),
             "printerAlert": str(self._past_reprint.get("printerAlert", "")) if same else "",
             "reprintStatus": str(self._past_reprint.get("reprintStatus", "")) if same else "",
         }
+
+    def _showing_past_sale(self, screen: str, number: int) -> bool:
+        if self._screen != screen:
+            return False
+        if screen == "refund":
+            return self._desk.number == number
+        return self._invoices.one is not None and self._invoices.one.number == number
 
     def _reprint_past(self, number: int, screen: str) -> None:
         """Rebuild and reprint a saved sale receipt off-thread. Never opens the drawer or alters records."""
@@ -3885,7 +3893,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         }
 
         def done(_: Any, error: Exception | None) -> None:
-            problem = ""
+            problem = code = ""
             if error is not None:
                 code = error.code if isinstance(error, DeviceError) else type(error).__name__
                 logging.getLogger(__name__).warning("the past receipt did not print: %s", code)
@@ -3899,7 +3907,13 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
                     "printerAlert": problem,
                     "reprintStatus": "" if problem else "Receipt reprinted.",
                 }
-                self._emit(self._message)
+                message = self._message
+                if problem and not self._showing_past_sale(screen, number):
+                    if code in ("printer_status_unknown", "printer_cancel_unconfirmed"):
+                        message = f"Receipt {number} unconfirmed. Check the printer and its queue."
+                    else:
+                        message = f"The receipt for sale {number} did not print. The sale is saved."
+                self._emit(message)
 
         self._emit()
         self._run_off_thread(lambda: self._send_receipt(printer, receipt, reprint=True), done)

@@ -162,8 +162,11 @@ class PayoutStore:
         clauses = [IN_PERIOD]
         params: list[object] = [*bounds]
         if cleaned := payee.strip():
-            clauses.append("p.payee LIKE ? ESCAPE '\\'")
-            params.append(self._like(cleaned))
+            # By the name on the payout, or by the payee's name now, which finds what they were paid under others.
+            clauses.append(
+                "(p.payee LIKE ? ESCAPE '\\' OR p.payee_id IN (SELECT id FROM payee WHERE name LIKE ? ESCAPE '\\'))"
+            )
+            params += [self._like(cleaned)] * 2
         if kind:
             clauses.append("p.kind = ?")
             params.append(kind)
