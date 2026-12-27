@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import logging
+import os
+import re
 import secrets
 import sqlite3
 from collections.abc import Iterator
@@ -11,6 +14,9 @@ from typing import Any
 from urllib.parse import quote
 
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
+
+from .keys import sync_folder
+from .permissions import try_to_restrict
 
 Connection = Any  # sqlcipher3 ships no type information
 
@@ -312,6 +318,39 @@ MIGRATIONS = (
         PRIMARY KEY (checkout, position)
     );
     """,
+    # 13: index refund lookups by sale and refund methods by refund
+    """
+    CREATE INDEX refund_by_sale ON refund(sale_id);
+    CREATE INDEX refund_method_by_refund ON refund_method(refund_id);
+    """,
+    # 14: closed days. Each keeps the last sale, refund and drawer event it took in, so the next day
+    # starts right after them whatever the clock says; rows are only ever added. A till set up before
+    # has shown its recovery key already.
+    """
+    CREATE TABLE day_close (
+        id INTEGER PRIMARY KEY,
+        at TEXT NOT NULL,
+        closed_by TEXT NOT NULL CHECK (closed_by <> ''),
+        opening_float INTEGER NOT NULL,
+        cash_sales INTEGER NOT NULL,
+        cash_refunds INTEGER NOT NULL,
+        top_ups INTEGER NOT NULL,
+        drops INTEGER NOT NULL,
+        expected INTEGER NOT NULL,
+        counted INTEGER NOT NULL CHECK (counted >= 0),
+        last_sale INTEGER NOT NULL,
+        last_refund INTEGER NOT NULL,
+        last_event INTEGER NOT NULL
+    );
+    CREATE TRIGGER day_close_no_update BEFORE UPDATE ON day_close
+    BEGIN SELECT RAISE(ABORT, 'closed days are never changed'); END;
+    CREATE TRIGGER day_close_no_delete BEFORE DELETE ON day_close
+    BEGIN SELECT RAISE(ABORT, 'closed days are never deleted'); END;
+    CREATE TRIGGER day_close_no_replace BEFORE INSERT ON day_close
+    WHEN EXISTS (SELECT 1 FROM day_close WHERE id = NEW.id)
+    BEGIN SELECT RAISE(ABORT, 'closed days are never replaced'); END;
+    INSERT INTO setting SELECT 'setup.recovery_confirmed', '1' FROM setting WHERE name = 'setup.done';
+    """,
 )
 
 
@@ -349,6 +388,7 @@ def _migrate(connection: Connection, path: Path, key: bytes) -> None:
     if version > len(MIGRATIONS):
         raise RuntimeError("this database was made by a newer version")
     if 0 < version < len(MIGRATIONS):
+        _clear_partials(path.parent, rf"{re.escape(path.name)}\.before-\d+-from-\d+")
         # One copy per step, refreshed on each try, so a failing upgrade cannot fill the disk.
         backup(connection, path.with_name(f"{path.name}.before-{len(MIGRATIONS)}-from-{version}"), key, replace=True)
     for number in range(version, len(MIGRATIONS)):
@@ -391,6 +431,17 @@ def _sales_in(connection: Connection) -> int:
     return int(connection.execute("SELECT count(*) FROM sale").fetchone()[0])
 
 
+def _clear_partials(folder: Path, name: str) -> None:
+    """Remove half copies that a crash or a power cut left behind. `name` is a pattern for the finished one."""
+    left = re.compile(rf"{name}\.partial-[0-9a-f]{{8}}(-journal|-wal|-shm)?")
+    try:
+        for path in folder.iterdir():
+            if left.fullmatch(path.name):
+                path.unlink()
+    except OSError as error:  # it only costs space; the backup itself says if the folder is no good
+        logging.getLogger(__name__).warning("a half copy could not be removed: %s", error)
+
+
 def backup(connection: Connection, destination: Path, key: bytes, replace: bool = False) -> None:
     """Write a consistent, encrypted copy and check that it reads back.
 
@@ -401,8 +452,12 @@ def backup(connection: Connection, destination: Path, key: bytes, replace: bool 
         raise FileExistsError(destination)
     source = next(row[2] for row in connection.execute("PRAGMA database_list").fetchall() if row[1] == "main")
     # Written beside the destination and renamed, so a half copy never takes its name.
+    _clear_partials(destination.parent, re.escape(destination.name))
     partial = destination.with_name(f"{destination.name}.partial-{secrets.token_hex(4)}")
     try:
+        # Private from the start, and not only once it is whole. The library then writes into it.
+        os.close(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        try_to_restrict(partial)  # encrypted, and often on a USB stick
         # mode=rw: a database that has been moved or unmounted is an error, not a new empty one.
         reader = sqlcipher.connect(f"file:{quote(source)}?mode=rw", isolation_level=None, uri=True)
         try:
@@ -420,10 +475,15 @@ def backup(connection: Connection, destination: Path, key: bytes, replace: bool 
             check.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
             if check.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise RuntimeError("the backup does not read back")
+            if check.execute("PRAGMA foreign_key_check").fetchall():
+                raise RuntimeError("the backup has broken foreign keys")
             if _sales_in(check) < sales or check.execute("PRAGMA user_version").fetchone()[0] != version:
                 raise RuntimeError("the backup is missing data")
         finally:
             check.close()
+        with partial.open("r+b") as file:
+            os.fsync(file.fileno())
         partial.replace(destination)
+        sync_folder(destination.parent)
     finally:
         partial.unlink(missing_ok=True)

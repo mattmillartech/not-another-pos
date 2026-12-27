@@ -6,18 +6,18 @@ from pathlib import Path
 
 import pytest
 from sqlcipher3 import dbapi2 as sqlcipher
+from trial import open_past_setup
 
-from napos import demo
 from napos.domain.discount import Discount
 from napos.domain.sale import Sale
 from napos.domain.tax import TaxRate, TaxSettings
-from napos.services.till import Till, open_trial
+from napos.services.till import Till
 
 TAX = TaxSettings(enabled=True, included=False, rates=(TaxRate("r", "Rate", 1300),), default="r")
 
 
 def open_in(folder: Path) -> Till:
-    return open_trial(folder, demo.PRODUCTS, demo.TAX, demo.METHODS, lambda _: None, demo.people())
+    return open_past_setup(folder)[0]
 
 
 def full_basket(till: Till) -> Sale:
@@ -42,7 +42,7 @@ def test_everything_about_a_pending_checkout_comes_back(tmp_path: Path) -> None:
     sale.pay_cash(700)
     sale.start_card("Debit", 250)
     till.save_pending("c1", "Alex", sale)
-    till.store.db.close()
+    till.close()
 
     again = open_in(tmp_path)
     pending = again.restore_pending()
@@ -56,7 +56,7 @@ def test_everything_about_a_pending_checkout_comes_back(tmp_path: Path) -> None:
     )  # fmt: skip
     assert back.expected == back.total == sale.total and not back.mismatch and back.due == sale.due
     assert again.store.sale_count() == 0 and again.products["honey"].stock == 5000  # stock has not moved
-    again.store.db.close()
+    again.close()
 
 
 def test_a_saved_or_reversed_checkout_is_not_kept(tmp_path: Path) -> None:
@@ -95,7 +95,7 @@ def test_a_failed_step_keeps_the_checkout(tmp_path: Path, step: str) -> None:
     with pytest.raises(sqlcipher.Error, match="disk"):
         act()
     assert [pending.checkout for pending in till.store.pending_checkouts()] == ["c1"]
-    till.store.db.close()
+    till.close()
 
 
 def test_taken_payments_are_never_dropped_without_a_reversal(tmp_path: Path) -> None:
@@ -108,7 +108,7 @@ def test_taken_payments_are_never_dropped_without_a_reversal(tmp_path: Path) -> 
     with pytest.raises(ValueError, match="reverse"):
         till.store.save_pending("c1", "Alex", full_basket(till))
     assert till.store.pending_checkouts()[0].sale.paid == 500
-    till.store.db.close()
+    till.close()
 
 
 def test_a_declined_card_with_nothing_else_paid_leaves_nothing(tmp_path: Path) -> None:
@@ -119,7 +119,7 @@ def test_a_declined_card_with_nothing_else_paid_leaves_nothing(tmp_path: Path) -
     sale.settle_card(False)
     till.save_pending("c1", "Alex", sale)
     assert till.store.pending_checkouts() == []
-    till.store.db.close()
+    till.close()
 
 
 def test_a_total_that_no_longer_matches_cannot_be_completed(tmp_path: Path) -> None:
@@ -136,4 +136,4 @@ def test_a_total_that_no_longer_matches_cannot_be_completed(tmp_path: Path) -> N
     assert till.store.pending_checkouts()[0].sale.mismatch
     back.reverse_payments()
     assert not back.mismatch
-    till.store.db.close()
+    till.close()

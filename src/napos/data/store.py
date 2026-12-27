@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime
 
 from ..domain.access import Person
 from ..domain.discount import CODE, Discount
@@ -80,6 +80,18 @@ class PastSale:
         return self.gross_weights[position] > 0
 
 
+@dataclass(frozen=True)
+class _RefundContext:
+    """A saved sale with what its earlier refunds did, read in one go."""
+
+    past: PastSale
+    line_tax: tuple[int, ...]
+    tax_returned: tuple[int, ...]
+    cash_before: int  # given back as cash, before rounding
+    cards_before: int  # given back on a card
+    paid_before: int  # cash handed over, after rounding
+
+
 DRAWER_EVENT_KINDS = ("no_sale", "cash_drop", "float_top_up")
 MAX_DRAWER_CASH = 1_000_000  # cents: the most one cash drop or float top-up may be
 
@@ -98,15 +110,41 @@ class CashDrawerEvent:
 
 
 @dataclass(frozen=True)
-class DrawerDay:
-    """What moved the cash in the drawer since the day began. Every amount is zero or more."""
+class DayTotals:
+    """What the till saved since the last close, or since its first sale before there is one."""
 
-    since: str
-    sales: int  # after rounding and change, from saved sales
-    refunds: int
+    since: str  # when that close was; empty before the first
+    opening_float: int  # what was counted in the drawer then
+    sales_by_method: tuple[tuple[str, int], ...]  # after rounding and change
+    refunds_by_method: tuple[tuple[str, int], ...]  # by how it was given back
     top_ups: int
     drops: int
     events: int  # how many drawer events, no-sales included
+    last_sale: int  # the last of each kind counted here
+    last_refund: int
+    last_event: int
+
+    @property
+    def cash_sales(self) -> int:
+        return dict(self.sales_by_method).get(CASH_KEY, 0)
+
+    @property
+    def cash_refunds(self) -> int:
+        return dict(self.refunds_by_method).get(CASH_KEY, 0)
+
+
+@dataclass(frozen=True)
+class DayClose:
+    """A closed day, as it was recorded."""
+
+    at: str
+    closed_by: str
+    expected: int
+    counted: int
+
+    @property
+    def difference(self) -> int:
+        return self.counted - self.expected
 
 
 def check_drawer_event(kind: str, cents: int, reason: str) -> str:
@@ -199,14 +237,34 @@ class Store:
     def put_people(self, people: Iterable[Person]) -> None:
         with transaction(self.db):
             for person in people:
-                self.db.execute(
-                    "INSERT INTO person VALUES (?, ?, ?, ?, ?) ON CONFLICT(name) DO UPDATE SET admin = excluded.admin,"
-                    " passcode = excluded.passcode, failures = excluded.failures, locked_until = excluded.locked_until",
-                    (person.name, person.admin, person.passcode, person.failures, person.locked_until),
-                )
+                self._put_person(person)
+
+    def _put_person(self, person: Person) -> None:
+        self.db.execute(
+            "INSERT INTO person VALUES (?, ?, ?, ?, ?) ON CONFLICT(name) DO UPDATE SET admin = excluded.admin,"
+            " passcode = excluded.passcode, failures = excluded.failures, locked_until = excluded.locked_until",
+            (person.name, person.admin, person.passcode, person.failures, person.locked_until),
+        )
 
     def initialised(self) -> bool:
         return self.db.execute("SELECT 1 FROM setting WHERE name = 'setup.done'").fetchone() is not None
+
+    def recovery_confirmed(self) -> bool:
+        """Whether the owner has said that the recovery key is written down, and an admin has a passcode.
+
+        A till upgraded from before there were passcodes may have the first without the second.
+        """
+        found = self.db.execute(
+            "SELECT 1 FROM setting WHERE name = 'setup.recovery_confirmed'"
+            " AND EXISTS (SELECT 1 FROM person WHERE admin AND passcode <> '')"
+        ).fetchone()
+        return found is not None
+
+    def finish_setup(self, admin: Person) -> None:
+        """Save the admin's first passcode and that the recovery key is written down, both or neither."""
+        with transaction(self.db):
+            self._put_person(admin)
+            self.db.execute("INSERT INTO setting VALUES ('setup.recovery_confirmed', '1') ON CONFLICT(name) DO NOTHING")
 
     def initialise(self, products: Iterable[Product], tax: TaxSettings) -> None:
         """Fill a new database with its first products and settings, all or nothing."""
@@ -379,10 +437,13 @@ class Store:
             raise ValueError("the sign does not match the kind of movement")
         self._movement(key, kind, quantity, None, note)
 
-    def correct_stock(self, key: str, counted: int) -> None:
+    def correct_stock(self, key: str, counted: int, note: str) -> None:
         """Bring a counted product's stock to what was counted on the shelf."""
+        cleaned = " ".join(note.split())
+        if not cleaned:
+            raise ValueError("a stock correction needs a reason")
         with transaction(self.db):
-            self._correct(key, counted, "counted")
+            self._correct(key, counted, cleaned)
 
     def _correct(self, key: str, counted: int, note: str) -> None:
         difference = counted - self.stock(key)
@@ -489,6 +550,13 @@ class Store:
     def sale_count(self) -> int:
         return int(self.db.execute("SELECT count(*) FROM sale").fetchone()[0])
 
+    def took_cash(self, number: int) -> bool:
+        """Whether cash was handed over for this saved sale."""
+        found = self.db.execute(
+            "SELECT 1 FROM payment WHERE sale_id = ? AND method = 'Cash' AND received > 0", (number,)
+        ).fetchone()
+        return found is not None
+
     def recent_sales(self, limit: int, offset: int = 0) -> list[tuple[int, str, str, int, int]]:
         """Newest first: receipt number, time, clerk, total and how many refunds it has."""
         rows = self.db.execute(
@@ -498,13 +566,13 @@ class Store:
         ).fetchall()
         return [(int(n), at, clerk, int(total), int(refunds)) for n, at, clerk, total, refunds in rows]
 
-    def past_sale(self, number: int) -> PastSale:
+    def _load_past_sale(self, number: int) -> _RefundContext:
         sale = self.db.execute("SELECT rounding FROM sale WHERE id = ?", (number,)).fetchone()
         if not sale:
             raise KeyError(number)
         rows = self.db.execute(
             "SELECT position, product_key, name, net, quantity, voucher_ok, unit, gross_weight, tare_weight,"
-            " tare_source FROM sale_line WHERE sale_id = ? ORDER BY position",
+            " tare_source, tax FROM sale_line WHERE sale_id = ? ORDER BY position",
             (number,),
         ).fetchall()
         tender_rows = self.db.execute(
@@ -517,26 +585,42 @@ class Store:
             for key, applied, vouchers, denomination, restricted, same_form, position in tender_rows
         ]
         marked = frozenset(t.method.key for t in tenders if t.method.restricted)
+        returned_by_pos = {
+            int(position): (int(returned), int(amount), int(tax))
+            for position, returned, amount, tax in self.db.execute(
+                "SELECT l.position, coalesce(sum(l.quantity), 0), coalesce(sum(l.amount), 0), coalesce(sum(l.tax), 0)"
+                " FROM refund r JOIN refund_line l ON l.refund_id = r.id"
+                " WHERE r.sale_id = ? GROUP BY l.position",
+                (number,),
+            ).fetchall()
+        }
         lines = []
-        for position, _, _, net, quantity, voucher_ok, _, _, _, _ in rows:
-            returned, amount = self.db.execute(
-                "SELECT coalesce(sum(l.quantity), 0), coalesce(sum(l.amount), 0) FROM refund_line l"
-                " JOIN refund r ON r.id = l.refund_id WHERE r.sale_id = ? AND l.position = ?",
-                (number, position),
-            ).fetchone()
+        line_tax = []
+        tax_returned = []
+        for position, _, _, net, quantity, voucher_ok, _, _, _, _, tax in rows:
+            returned, amount, already_tax = returned_by_pos.get(position, (0, 0, 0))
             lines.append(SoldLine(net, quantity, marked if voucher_ok else frozenset(), returned, amount))
-        refunds = []
-        for (refund_id,) in self.db.execute(
-            "SELECT id FROM refund WHERE sale_id = ? ORDER BY id", (number,)
+            line_tax.append(int(tax))
+            tax_returned.append(already_tax)
+        by_refund: dict[int, dict[int, list[MethodReturn]]] = {}
+        cash_before = cards_before = paid_before = 0
+        for refund_id, money_paid, method, held, amount_back, vouchers, forfeited, given_by, payment in self.db.execute(
+            "SELECT r.id, r.money_paid, m.method, m.held, m.amount, m.vouchers, m.forfeited, m.given_by, m.payment"
+            " FROM refund r LEFT JOIN refund_method m ON m.refund_id = r.id"
+            " WHERE r.sale_id = ? ORDER BY r.id, m.rowid",
+            (number,),
         ).fetchall():
-            parts: dict[int, list[MethodReturn]] = {0: [], 1: []}
-            for method, held, amount_back, vouchers, forfeited, payment in self.db.execute(
-                "SELECT method, held, amount, vouchers, forfeited, payment FROM refund_method WHERE refund_id = ?",
-                (refund_id,),
-            ).fetchall():
-                parts[held].append(MethodReturn(method, amount_back, vouchers, forfeited, payment))
-            refunds.append(Refunded(tuple(parts[0]), tuple(parts[1])))
-        return PastSale(
+            if refund_id not in by_refund:
+                by_refund[refund_id] = {0: [], 1: []}
+                paid_before += int(money_paid)
+            if method is not None:
+                by_refund[refund_id][held].append(MethodReturn(method, amount_back, vouchers, forfeited, payment))
+                if held == 0 and given_by == CASH_KEY:
+                    cash_before += int(amount_back)
+                elif held == 0 and given_by != INVOICE:
+                    cards_before += int(amount_back)
+        refunds = [Refunded(tuple(parts[0]), tuple(parts[1])) for parts in by_refund.values()]
+        past = PastSale(
             lines,
             [r[2] for r in rows],
             [r[1] for r in rows],
@@ -548,6 +632,10 @@ class Store:
             tare_weights=[int(r[8]) for r in rows],
             tare_sources=[r[9] for r in rows],
         )
+        return _RefundContext(past, tuple(line_tax), tuple(tax_returned), cash_before, cards_before, paid_before)
+
+    def past_sale(self, number: int) -> PastSale:
+        return self._load_past_sale(number).past
 
     # ----- cash drawer -----
 
@@ -590,45 +678,86 @@ class Store:
             ).lastrowid
         return CashDrawerEvent(int(number), at, kind, signed, clerk, cleaned, authorised_by), True
 
-    def day_start(self) -> str:
-        """When the trading day began, written the way times are saved.
+    # ----- the day -----
 
-        Closing a day is not built yet, so there is never an earlier close to
-        count from, and the day begins at midnight on this computer's clock.
+    def day_totals(self) -> DayTotals:
+        """Every sale, refund and drawer event saved since the last close.
+
+        They are found by number, not by time: a sale in the same second as a close, or
+        one saved after the clock was set back, is counted in exactly one day.
         """
-        today = datetime.fromisoformat(self.clock()).astimezone().date()
-        midnight = datetime.combine(today, time.min).astimezone()  # its own offset, also when the clocks change
-        return midnight.astimezone(UTC).isoformat(timespec="seconds")
-
-    def drawer_day(self, since: str) -> DrawerDay:
-        """The cash moved by saved sales, refunds and drawer events since then."""
+        closed = self.db.execute(
+            "SELECT at, counted, last_sale, last_refund, last_event FROM day_close ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        since, opening, sale, refund, event = closed or ("", 0, 0, 0, 0)
         sales = self.db.execute(
-            "SELECT coalesce(sum(p.applied), 0) FROM sale s JOIN payment p ON p.sale_id = s.id"
-            " WHERE s.at >= ? AND p.method = ?",
-            (since, CASH_KEY),
+            "SELECT method, sum(applied) FROM payment WHERE sale_id > ? GROUP BY method ORDER BY min(rowid)", (sale,)
+        ).fetchall()
+        cash_back = self.db.execute(
+            "SELECT coalesce(sum(money_paid), 0) FROM refund WHERE id > ?", (refund,)
         ).fetchone()[0]
-        refunds = self.db.execute("SELECT coalesce(sum(money_paid), 0) FROM refund WHERE at >= ?", (since,)).fetchone()[
-            0
-        ]
+        # Cash is what was handed over, after rounding, so its unrounded parts are left out here.
+        others = self.db.execute(
+            "SELECT CASE WHEN held THEN method ELSE given_by END AS way, sum(amount) FROM refund_method"
+            " WHERE refund_id > ? AND (held OR given_by <> ?) GROUP BY way HAVING sum(amount) > 0"
+            " ORDER BY min(rowid)",
+            (refund, CASH_KEY),
+        ).fetchall()
+        refunds = [(CASH_KEY, cash_back)] if cash_back else []
         top_ups, drops, events = self.db.execute(
             "SELECT coalesce(sum(max(amount, 0)), 0), coalesce(sum(max(-amount, 0)), 0), count(*)"
-            " FROM cash_drawer_event WHERE at >= ?",
-            (since,),
+            " FROM cash_drawer_event WHERE id > ?",
+            (event,),
         ).fetchone()
-        return DrawerDay(since, int(sales), int(refunds), int(top_ups), int(drops), int(events))
+
+        def last(table: str, before: int) -> int:
+            return int(self.db.execute(f"SELECT max(coalesce(max(id), 0), ?) FROM {table}", (before,)).fetchone()[0])
+
+        return DayTotals(
+            since,
+            opening,
+            tuple((method, int(amount)) for method, amount in sales),
+            tuple((method, int(amount)) for method, amount in [*refunds, *others]),
+            int(top_ups),
+            int(drops),
+            int(events),
+            last("sale", sale),
+            last("refund", refund),
+            last("cash_drawer_event", event),
+        )
+
+    def close_day(self, closed_by: str, confirmed: DayTotals, expected: int, counted: int) -> DayClose:
+        """Record the close of the day that was on screen, with what was counted in the drawer.
+
+        If anything has been saved since those totals were read, nothing is closed. Nor
+        is it while a checkout holds money that no sale has yet: that cash would be in
+        the count of one day and in the sales of the next.
+        """
+        if type(counted) is not int or counted < 0:
+            raise ValueError("counted cash cannot be negative")
+        if not closed_by:
+            raise ValueError("a close needs the admin who made it")
+        with transaction(self.db):
+            if self.db.execute("SELECT 1 FROM pending_checkout").fetchone():
+                raise ValueError("a checkout that has taken money is not finished; settle it first")
+            if self.day_totals() != confirmed:
+                raise ValueError("something was saved since the count; count again")
+            at = self.clock()
+            self.db.execute(
+                "INSERT INTO day_close (at, closed_by, opening_float, cash_sales, cash_refunds, top_ups, drops,"
+                " expected, counted, last_sale, last_refund, last_event)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (at, closed_by, confirmed.opening_float, confirmed.cash_sales, confirmed.cash_refunds,
+                 confirmed.top_ups, confirmed.drops, expected, counted, confirmed.last_sale, confirmed.last_refund,
+                 confirmed.last_event),
+            )  # fmt: skip
+        return DayClose(at, closed_by, expected, counted)
 
     # ----- refunds -----
 
-    def _tax_back(self, number: int, position: int, line: SoldLine, quantity: int) -> int:
+    @staticmethod
+    def _tax_back(tax: int, already: int, line: SoldLine, quantity: int) -> int:
         """Tax reversed with this return, cumulatively so a full return reverses every cent."""
-        tax = self.db.execute(
-            "SELECT tax FROM sale_line WHERE sale_id = ? AND position = ?", (number, position)
-        ).fetchone()[0]
-        already = self.db.execute(
-            "SELECT coalesce(sum(l.tax), 0) FROM refund_line l JOIN refund r ON r.id = l.refund_id"
-            " WHERE r.sale_id = ? AND l.position = ?",
-            (number, position),
-        ).fetchone()[0]
         after = line.returned + quantity
         return int((tax * after * 2 + line.quantity) // (line.quantity * 2) - already)
 
@@ -640,9 +769,12 @@ class Store:
         self, number: int, quantities: list[int], cash_step: int = 1, cash_instead_of_card: bool = False
     ) -> list[Quote]:
         """What would be handed back, for the review screen. The usual way first."""
+        context = self._load_past_sale(number)
+        past = context.past
+        plan = plan_refund(past.lines, past.tenders, quantities, past.refunds, past.rounding)
         return [
-            Quote(tuple(quantities), choice, self._hand(number, choice, cash_step, cash_instead_of_card))
-            for choice in self.plan(number, quantities).choices
+            Quote(tuple(quantities), choice, self._hand(context, choice, cash_step, cash_instead_of_card))
+            for choice in plan.choices
         ]
 
     @staticmethod
@@ -651,51 +783,53 @@ class Store:
             return method
         return CASH_KEY
 
-    def _hand(self, number: int, choice: Choice, cash_step: int, cash_instead_of_card: bool) -> Handover:
-        cash_before, paid_before = self.db.execute(
-            "SELECT coalesce(sum(m.amount), 0),"
-            " (SELECT coalesce(sum(money_paid), 0) FROM refund WHERE sale_id = ?)"
-            " FROM refund_method m JOIN refund r ON r.id = m.refund_id"
-            " WHERE r.sale_id = ? AND m.held = 0 AND m.given_by = ?",
-            (number, number, CASH_KEY),
-        ).fetchone()
-        tenders = self.db.execute(
-            "SELECT position, method, applied FROM payment WHERE sale_id = ? ORDER BY position", (number,)
-        ).fetchall()
+    @staticmethod
+    def _taken(context: _RefundContext) -> int:
+        """The money taken for the sale. An invoice, or a method given back in its own form, is not money."""
+        return sum(t.applied for t in context.past.tenders if t.method.key != INVOICE and not t.method.held)
+
+    def _to_cards(self, context: _RefundContext, choice: Choice, cash_instead_of_card: bool) -> dict[int, int]:
+        """What goes back on each card payment, by its position on the sale.
+
+        Card money given as cash before may have been rounded up. That came out of what was
+        taken too, so a card gets no more than is left of it.
+        """
+        left = max(self._taken(context) - context.cards_before - context.paid_before, 0)
+        amounts = {}
+        for part in choice.money_parts:
+            if self._given_by(part.key, cash_instead_of_card) in CARDS:
+                amounts[part.payment] = min(part.amount, left)
+                left -= amounts[part.payment]
+        return amounts
+
+    def _hand(self, context: _RefundContext, choice: Choice, cash_step: int, cash_instead_of_card: bool) -> Handover:
+        tenders = context.past.tenders
 
         def back(method: str, amount: int, payment: int) -> Back:
-            mine = [(position, applied) for position, key, applied in tenders if key == method]
+            mine = [(tender.payment, tender.applied) for tender in tenders if tender.method.key == method]
             position = payment if method in CARDS else mine[0][0]
             originally = sum(applied for p, applied in mine if method not in CARDS or p == position)
             return Back(method, amount, position, originally)
 
+        cash_now = sum(
+            part.amount for part in choice.money_parts if self._given_by(part.key, cash_instead_of_card) == CASH_KEY
+        )
+        to_cards = self._to_cards(context, choice, cash_instead_of_card)
+        other = [
+            back(part.key, amount, part.payment)
+            for part in choice.money_parts
+            if self._given_by(part.key, cash_instead_of_card) != CASH_KEY
+            and (amount := to_cards.get(part.payment, 0) if part.key in CARDS else part.amount)
+        ]
         # The most cash this sale may give back in all: the money taken for it that has not gone back on
-        # a card, rounded down to a coin. An invoice, and a method given back in its own form, is not money taken.
-        taken = self.db.execute(
-            "SELECT coalesce(sum(applied), 0) FROM payment"
-            " WHERE sale_id = ? AND method <> ? AND NOT restricted AND NOT same_form",
-            (number, INVOICE),
-        ).fetchone()[0]
-        on_cards = self.db.execute(
-            "SELECT coalesce(sum(m.amount), 0) FROM refund_method m JOIN refund r ON r.id = m.refund_id"
-            " WHERE r.sale_id = ? AND m.held = 0 AND m.given_by NOT IN (?, ?)",
-            (number, CASH_KEY, INVOICE),
-        ).fetchone()[0]
-        cash_now = 0
-        other: list[Back] = []
-        for part in choice.money_parts:
-            by = self._given_by(part.key, cash_instead_of_card)
-            if by == CASH_KEY:
-                cash_now += part.amount
-            else:
-                other.append(back(by, part.amount, part.payment))
-                on_cards += part.amount if by in CARDS else 0
-        most = (taken - on_cards) // cash_step * cash_step
+        # a card, rounded down to a coin.
+        on_cards = context.cards_before + sum(to_cards.values())
+        most = (self._taken(context) - on_cards) // cash_step * cash_step
         other += [back(part.key, part.amount, 0) for part in choice.methods if part.amount and not part.vouchers]
         # Rounded on the running total for the sale, less what has already been handed over.
         cash = 0
         if cash_now:
-            cash = max(0, min(round_cash(cash_before + cash_now, cash_step), most) - paid_before)
+            cash = max(0, min(round_cash(context.cash_before + cash_now, cash_step), most) - context.paid_before)
         return Handover(cash, tuple(other), choice.vouchers, choice.forfeited)
 
     def save_refund(
@@ -723,7 +857,8 @@ class Store:
                 return _handover_from(found[0])
             if not any(quantities):
                 raise ValueError("nothing is being returned")
-            past = self.past_sale(number)
+            context = self._load_past_sale(number)
+            past = context.past
             sold = [line.quantity for line in past.lines]
             if len(quantities) != len(sold) or any(not 0 <= q <= s for q, s in zip(quantities, sold)):
                 raise ValueError("those quantities are not on this sale")
@@ -733,7 +868,7 @@ class Store:
                 raise RefundChanged("this sale has changed; look at the refund again") from error
             if confirmed.choice not in plan.choices:
                 raise RefundChanged("this sale has changed; look at the refund again")
-            handover = self._hand(number, confirmed.choice, cash_step, cash_instead_of_card)
+            handover = self._hand(context, confirmed.choice, cash_step, cash_instead_of_card)
             if handover != confirmed.handover:
                 raise RefundChanged("the amounts have changed; look at the refund again")
 
@@ -746,19 +881,23 @@ class Store:
             for position, (quantity, amount) in enumerate(zip(quantities, plan.line_amounts)):
                 if not quantity:
                     continue
-                tax = self._tax_back(number, position, past.lines[position], quantity)
+                tax = self._tax_back(
+                    context.line_tax[position], context.tax_returned[position], past.lines[position], quantity
+                )
                 self.db.execute(
                     "INSERT INTO refund_line VALUES (?, ?, ?, ?, ?)", (refund_id, position, quantity, amount, tax)
                 )
                 key = past.keys[position]
                 if position in restock and self._moves(key, past.weighed(position), past.units[position]):
                     self._movement(key, "returned", quantity, number)
+            to_cards = self._to_cards(context, confirmed.choice, cash_instead_of_card)
             rows = [(part, 1, part.key) for part in confirmed.choice.methods]
             rows += [(part, 0, self._given_by(part.key, cash_instead_of_card)) for part in confirmed.choice.money_parts]
             for part, held, by in rows:
+                amount = to_cards.get(part.payment, 0) if by in CARDS and not held else part.amount
                 self.db.execute(
                     "INSERT INTO refund_method VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (refund_id, part.key, held, part.amount, part.vouchers, part.forfeited, by, part.payment),
+                    (refund_id, part.key, held, amount, part.vouchers, part.forfeited, by, part.payment),
                 )
         return handover
 
