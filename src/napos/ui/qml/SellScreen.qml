@@ -80,16 +80,34 @@ Item {
         width: 600
         height: 696
         visible: !!d.mode
-        Label { width: 600; font.pixelSize: 28; font.bold: true; text: off.d.mode === "admin" ? "Discount on this sale" : "Discount code" }
+        Label { width: 600; font.pixelSize: 28; font.bold: true; text: off.d.title || "" }
         Label { y: 40; width: 600; color: "#4a545e"; text: off.d.current ? "Now " + off.d.current : (off.d.hint || "") }
         Row {
             y: 80
             spacing: 8
-            visible: off.d.mode === "admin"
+            visible: off.d.mode === "admin" && !off.d.line
             Btn { width: 160; selected: !off.d.byAmount; text: "Percent"; onTapped: app.discountByAmount(false) }
             Btn { width: 160; selected: !!off.d.byAmount; text: "Amount"; onTapped: app.discountByAmount(true) }
         }
-        Label { y: 144; font.pixelSize: 48; text: off.d.mode !== "admin" ? (v.entry || "-") : off.d.byAmount ? "$" + (v.entry || "0") : (v.entry || "0") + "%" }
+        Row {
+            y: 80
+            spacing: 8
+            visible: off.d.mode === "admin" && !!off.d.line
+            Btn { width: 192; selected: off.d.kind === "percent"; text: "Percent off"; onTapped: app.discountKind("percent") }
+            Btn { width: 192; selected: off.d.kind === "amount"; text: "Amount off"; onTapped: app.discountKind("amount") }
+            Btn { width: 192; selected: off.d.kind === "override"; text: "Set price"; onTapped: app.discountKind("override") }
+        }
+        Label {
+            y: 144
+            font.pixelSize: 48
+            text: off.d.mode !== "admin"
+                ? (v.entry || "-")
+                : off.d.kind === "override"
+                    ? "$" + (v.entry || "0") + (off.d.unit || "")
+                    : off.d.byAmount
+                        ? "$" + (v.entry || "0")
+                        : (v.entry || "0") + "%"
+        }
         Keypad { y: 224 }
         Label { x: 340; y: 236; width: 250; wrapMode: Text.WordWrap; font.pixelSize: 24; text: off.d.preview || "" }
         Row {
@@ -115,8 +133,10 @@ Item {
         Label { y: 120; font.pixelSize: 48; text: (v.entry || "0") + " " + (v.weigh.unit || "") }
         Label { x: 340; y: 132; font.pixelSize: 36; text: v.weigh.total || "" }
         Keypad { x: 0; y: 200 }
+        Label { x: 340; y: 212; width: 252; wrapMode: Text.WordWrap; color: "#4a545e"; visible: !!v.weigh.discount; text: "Line discount: " + (v.weigh.discount || "") }
         Btn { y: 536; width: 160; height: 72; text: "Cancel"; onTapped: app.cancelEntry() }
         Btn { x: 168; y: 536; width: 160; height: 72; primary: true; text: v.weigh.action || "Add"; enabled: !!v.weigh.valid; onTapped: app.acceptEntry() }
+        Btn { x: 340; y: 536; width: 252; height: 72; visible: !!v.weigh.replacing; text: "Discount item"; onTapped: app.openLineDiscount() }
     }
 
     Item {

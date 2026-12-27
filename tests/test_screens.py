@@ -1382,3 +1382,82 @@ def test_refunding_custom_amount_never_prompts_restock(screen) -> None:
     controller.refundConfirm()
     assert controller.view["refund"]["mode"] == "done"
     assert controller.view["refund"]["gives"] == [{"label": "Cash", "amount": "$9.00"}]
+
+
+def test_per_line_discount_with_code_and_undo(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")  # $6.50
+    controller.tap("soap")  # $5.99
+    controller.typeQuantity(0)
+    assert controller.view["weigh"]["replacing"]
+    controller.openLineDiscount()
+    assert controller.view["discount"]["mode"] == "code" and controller.view["discount"]["line"]
+    for digit in "555":  # 10% demo code
+        controller.key(digit)
+    controller.applyCode()
+    assert controller.view["cart"][0]["total"] == "$5.85"
+    assert "10% off" in controller.view["cart"][0]["detail"]
+    assert controller.view["cart"][1]["total"] == "$5.99"
+    assert controller.view["total"] == "$11.84"
+    assert controller.products["bread"].price == 650
+
+    # Undo restores the line's previous state
+    assert controller.view["canUndo"]
+    controller.undo()
+    assert controller.view["cart"][0]["total"] == "$6.50"
+    assert "off" not in controller.view["cart"][0]["detail"]
+    assert controller.view["total"] == "$12.49"
+
+
+def test_per_line_admin_discount_modes_preview_with_tax_and_passcode_gating(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "settings")
+    controller.toggleTax()  # 10% tax added
+    controller.go("sell")
+    controller.tap("bread")  # $6.50 + $0.65 tax = $7.15
+    controller.typeQuantity(0)
+    controller.openLineDiscount()
+    controller.adminDiscount()
+    assert controller.view["lock"]["title"] == "Admin passcode"
+    enter(controller)
+    # Clerk stays signed in, basket stays intact, admin screens stay locked
+    assert controller.view["screen"] == "sell" and controller.view["clerk"] == "Alex"
+    assert controller.view["discount"]["mode"] == "admin" and controller.view["discount"]["line"]
+
+    # Amount off preview shows updated line total and tax
+    controller.discountKind("amount")
+    for ch in "1.50":
+        controller.key(ch)
+    assert "$6.50 becomes $5.00" in controller.view["discount"]["preview"]
+    assert "$0.50 tax" in controller.view["discount"]["preview"]
+    controller.applyDiscount()
+    assert controller.view["cart"][0]["total"] == "$5.00"
+    assert "$1.50 off" in controller.view["cart"][0]["detail"]
+    assert controller.view["total"] == "$5.50"
+
+    # Set price override (including $0.00 free item and custom price)
+    controller.typeQuantity(0)
+    assert controller.view["weigh"]["discount"] == "$1.50 off"
+    controller.openLineDiscount()
+    controller.adminDiscount()
+    enter(controller)
+    controller.discountKind("override")
+    for ch in "4.00":
+        controller.key(ch)
+    assert "$5.00 becomes $4.00" in controller.view["discount"]["preview"]
+    controller.applyDiscount()
+    assert controller.view["cart"][0]["total"] == "$4.00"
+    assert "Set $4.00" in controller.view["cart"][0]["detail"]
+    assert controller.view["total"] == "$4.40"
+    assert controller.products["bread"].price == 650
+
+    # Newly tapped bread does NOT merge into the discounted line
+    controller.tap("bread")
+    assert len(controller.view["cart"]) == 2
+    assert [row["total"] for row in controller.view["cart"]] == ["$4.00", "$6.50"]
+
+    # Admin screens are still gated after giving a line discount
+    controller.go("admin")
+    assert controller.view["lock"]

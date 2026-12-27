@@ -170,6 +170,12 @@ MIGRATIONS = (
     )
     BEGIN SELECT RAISE(ABORT, 'payment reversals are never replaced'); END;
     """,
+    # 7: per-line discounts and price overrides
+    """
+    ALTER TABLE sale_line ADD COLUMN discount_kind TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sale_line ADD COLUMN discount_value INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE sale_line ADD COLUMN discount_cents INTEGER NOT NULL DEFAULT 0;
+    """,
 )
 
 
