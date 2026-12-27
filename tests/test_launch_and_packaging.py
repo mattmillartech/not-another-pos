@@ -108,7 +108,7 @@ def test_main_qml_keeps_scale_one_at_1024x768(qt_app: QGuiApplication) -> None:
 @pytest.mark.parametrize(
     ("extra_args", "expected_method"),
     [
-        ([], "show"),
+        ([], "showMaximized"),
         (["--fullscreen"], "showFullScreen"),
     ],
 )
@@ -123,10 +123,16 @@ def test_main_dispatches_show_vs_show_fullscreen(
     calls: list[str] = []
     seen_modes: list[str | None] = []
     opened_tills: list[object] = []
+    quit_callbacks: list[object] = []
+
+    class FakeSignal:
+        def connect(self, callback: object) -> None:
+            quit_callbacks.append(callback)
 
     class FakeApp:
         def __init__(self, argv: list[str]) -> None:
             self.argv = argv
+            self.aboutToQuit = FakeSignal()
 
         def exec(self) -> int:
             calls.append("exec")
@@ -135,6 +141,9 @@ def test_main_dispatches_show_vs_show_fullscreen(
     class FakeView:
         def show(self) -> None:
             calls.append("show")
+
+        def showMaximized(self) -> None:
+            calls.append("showMaximized")
 
         def showFullScreen(self) -> None:
             calls.append("showFullScreen")
@@ -169,6 +178,7 @@ def test_main_dispatches_show_vs_show_fullscreen(
 
     assert code == 0
     assert seen_modes == [mode]
+    assert len(quit_callbacks) == 1
     assert calls == [expected_method, "exec", "setSource:"]
 
 
