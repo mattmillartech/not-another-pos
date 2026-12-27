@@ -6,6 +6,7 @@ import logging
 import threading
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -193,6 +194,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         hardware: Hardware | None = None,
     ) -> None:
         super().__init__()
+        self._drawer_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="drawer")
         self.till = till or demo_till()
         self.scale = scale
         self.printer = printer
@@ -297,7 +299,6 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._bg = _BgBridge(self)
         self._bg.done.connect(self._on_bg_done)
         self._bg_seq = 0
-        self._drawer_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="drawer")
         self._bg_callbacks: dict[int, Callable[[Any, Exception | None], None]] = {}
         self._admin_notice = ""  # non-error status message on Admin Products (e.g. export saved)
         self._discounting = ""  # "", "staff", "code" or "admin"
@@ -3386,7 +3387,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     def _open_devices(self) -> None:
         """Set up the printer, drawer and scale as the settings say, letting go of the ones before."""
         assert self.hardware is not None
-        self.close()
+        self._release_devices()
         self._devices = self.hardware.open(self.till.devices)
         self.printer, self.scale = self._devices.printer, self._devices.scale
         self.till.use_drawer(self._devices.drawer)
@@ -3397,9 +3398,15 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._poll.stop()
 
     def close(self) -> None:
-        """Finish submitted drawer work before giving the ports back."""
+        """Finish submitted drawer work and give the ports back, for good."""
         self._drawer_executor.shutdown()
+        self._release_devices()
+
+    def _release_devices(self) -> None:
         if self._devices is not None:
+            with suppress(RuntimeError):  # shut down already, which waited for them
+                # One worker, so the pulses submitted before this are done once it is.
+                self._drawer_executor.submit(lambda: None).result()
             self._devices.close()
             self._devices = None
 
