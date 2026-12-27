@@ -3587,9 +3587,9 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         typed = self._typed_cents()
         if typed is None or not self._elevated or self._screen != "close":
             return
-        self._day_close.save_count(typed, self._drawer_activity)
-        self._entry = ""
-        self._emit()
+        if self._save(lambda: self._day_close.save_count(typed, self._drawer_activity)):
+            self._entry = ""
+            self._emit()
 
     @Slot()
     def finishDay(self) -> None:

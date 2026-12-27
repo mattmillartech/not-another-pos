@@ -153,7 +153,10 @@ def test_cash_payouts_are_in_the_close_and_make_a_count_stale(screen) -> None:
     controller.go("payouts")
     pay(controller, "Kit", "20", source="other")
     enter(controller)
-    assert not close()["stale"] and close()["payouts"] == "$60.00"  # the drawer was not touched
+    assert close()["stale"] and close()["payouts"] == "$60.00"  # ledger moved, drawer cash unchanged
+    press(controller, "516.35")
+    controller.saveCount()
+    assert not close()["stale"]
     controller.go("payouts")
     pay(controller, "Kit", "20")
     enter(controller)

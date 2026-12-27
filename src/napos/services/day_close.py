@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ..data.store import DayClose, DayTotals
+from ..data.store import DayClose, DayTotals, DrawerCount, LedgerPosition
 from ..domain.refunds import CASH
 from .till import Till
 
@@ -45,8 +45,10 @@ class DayCloseService:
 
     def __init__(self, till: Till) -> None:
         self.till = till
-        self.counted: int | None = None
-        self._counted_at: tuple[int, str] = (0, "")
+        saved = till.drawer_count()
+        self.counted: int | None = saved.counted if saved is not None else None
+        self._counted_activity: int = 0
+        self._counted_position: LedgerPosition | None = saved.position if saved is not None else None
 
     def summary(self, unsaved_cash: int = 0) -> DaySummary:
         """The day so far. `unsaved_cash` is in the drawer for a sale that is not finished."""
@@ -57,14 +59,20 @@ class DayCloseService:
         others = tuple((method, amount) for method, amount in day.sales_by_method if method != CASH)
         return DaySummary(day, opening, ((CASH, cash), *others) if cash else others, cash, payouts + day.payouts)
 
-    def _now(self, activity: int) -> tuple[int, str]:
-        return activity, self.till.day_totals().since
+    def _position(self) -> LedgerPosition:
+        return self.till.day_totals().position
 
     def save_count(self, cents: int, activity: int) -> None:
-        self.counted, self._counted_at = cents, self._now(activity)
+        position = self._position()
+        self.till.save_drawer_count(DrawerCount(cents, position))
+        self.counted = cents
+        self._counted_activity = activity
+        self._counted_position = position
 
     def is_stale(self, activity: int) -> bool:
-        return self.counted is not None and self._counted_at != self._now(activity)
+        if self.counted is None:
+            return False
+        return self._counted_activity != activity or self._counted_position != self._position()
 
     def blocked(self, activity: int, unfinished: bool) -> str:
         """Why the day cannot be closed, or nothing when it can. `unfinished`: a checkout has taken money."""
@@ -79,9 +87,13 @@ class DayCloseService:
     def finish(self, admin: str, activity: int, unfinished: bool) -> DayClose:
         """Record the close. The next day starts with what was counted in the drawer."""
         problem = self.blocked(activity, unfinished)
-        if problem or self.counted is None:
+        if problem or self.counted is None or self._counted_position is None:
             raise ValueError(problem)
         summary = self.summary()
+        if summary.totals.position != self._counted_position:
+            raise ValueError("The drawer changed after this count. Count again.")
         closed = self.till.close_day(admin, summary.totals, summary.expected, self.counted)
         self.counted = None
+        self._counted_activity = 0
+        self._counted_position = None
         return closed

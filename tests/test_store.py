@@ -21,7 +21,9 @@ from napos.data.store import (
     MAX_DRAWER_CASH,
     Back,
     CashDrawerEvent,
+    DrawerCount,
     Handover,
+    LedgerPosition,
     Quote,
     RefundChanged,
     Store,
@@ -1163,3 +1165,30 @@ def test_copies_left_by_an_interrupted_upgrade_are_removed(
     connect(tmp_path / "till.db", key).close()
     assert not left.exists() and kept.exists()
     assert (tmp_path / f"till.db.before-{len(MIGRATIONS)}-from-4").exists()
+
+
+def test_drawer_count_persists_with_ledger_position_and_clears_atomically_on_close(store: Store) -> None:
+    assert store.drawer_count() is None
+    with pytest.raises(ValueError, match="negative"):
+        store.put_drawer_count(DrawerCount(-1, LedgerPosition("", 0, 0, 0, 0, 0)))
+
+    totals = store.day_totals()
+    saved = DrawerCount(15000, totals.position)
+    store.put_drawer_count(saved)
+    assert store.drawer_count() == saved
+
+    updated = DrawerCount(17500, LedgerPosition("2026-01-01T00:00:00+00:00", 1, 2, 3, 4, 5))
+    store.put_drawer_count(updated)
+    assert store.drawer_count() == updated
+
+    # A failed close_day must not remove the persisted count.
+    store.save_sale("c1", "Alex", paid_sale())
+    with pytest.raises(ValueError, match="count again"):
+        store.close_day("Admin", totals, 0, 17500)
+    assert store.drawer_count() == updated
+
+    # A successful close_day deletes the persisted count in the same transaction.
+    current = store.day_totals()
+    store.put_drawer_count(DrawerCount(17500, current.position))
+    store.close_day("Admin", current, current.cash_sales, 17500)
+    assert store.drawer_count() is None
