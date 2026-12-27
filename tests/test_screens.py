@@ -2895,3 +2895,45 @@ def test_refund_pagers_turn_pages_by_touch(screen) -> None:
     controller.refundConfirm()
     QTest.qWait(50)
     assert controller.view["refund"]["mode"] == "done"
+
+
+def test_every_discount_choice_and_its_keypad_answer_to_touch(screen) -> None:
+    controller, _, tap = screen
+    controller.start("Alex")
+    controller.tap("bread")
+
+    # The whole sale: Percent and Amount, then a key on the keypad.
+    controller.openDiscount()
+    tap(60, 324)
+    assert controller.view["entry"] == "7"  # the code
+    controller.adminDiscount()
+    enter(controller)
+    tap(256, 172)
+    tap(60, 324)
+    assert controller.view["discount"]["byAmount"] and controller.view["entry"] == "7"
+    tap(88, 172)
+    assert not controller.view["discount"]["byAmount"] and controller.view["entry"] == ""
+    controller.closeDiscount()
+
+    # One line: Percent off, Amount off and Set price.
+    controller.typeQuantity(0)
+    controller.openLineDiscount()
+    controller.adminDiscount()
+    enter(controller)
+    for x, kind in ((504, "override"), (304, "amount"), (104, "percent")):
+        tap(x, 172)
+        tap(60, 324)
+        assert controller.view["discount"]["kind"] == kind and controller.view["entry"] == "7"
+    controller.closeDiscount()
+
+    # A new code in Settings has its keypad a little higher.
+    admin(controller, "settings")
+    controller.startCode()
+    for _ in range(3):
+        tap(670, 287)
+    controller.saveCode()
+    tap(868, 140)
+    tap(670, 287)
+    assert controller.view["newCode"]["byAmount"] and controller.view["entry"] == "7"
+    tap(700, 140)
+    assert not controller.view["newCode"]["byAmount"] and controller.view["entry"] == ""
