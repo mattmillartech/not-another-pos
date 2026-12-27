@@ -241,11 +241,7 @@ class Controller(QObject):
         if message:
             self._admin_notice = ""
         if QCoreApplication.instance() is not None:
-            if (
-                self._elevated
-                or self._discounting == "admin"
-                or (self._custom and self.till.custom_passcode)
-            ):
+            if self._elevated or self._discounting == "admin" or (self._custom and self.till.custom_passcode):
                 self._idle.start()  # every action puts the lock off again
             else:
                 self._idle.stop()
@@ -389,9 +385,7 @@ class Controller(QObject):
                 if lock.then == "drawer":
                     result, unsaved = self._record_drawer(code)
                 else:
-                    result, unsaved = self.till.set_drawer_passcode(
-                        not self.till.drawer_passcode, code, self.now()
-                    )
+                    result, unsaved = self.till.set_drawer_passcode(not self.till.drawer_passcode, code, self.now())
             except (SaveFailed, ValueError) as error:
                 self._lock = None
                 if self._drawer_action:
@@ -703,9 +697,7 @@ class Controller(QObject):
             "naming": self._naming_view(),
             "drawer": self._drawer_view(),
             "drawerPasscode": self.till.drawer_passcode,
-            "people": [
-                {"name": p.name, "set": bool(p.passcode), "admin": p.admin} for p in self.till.people.values()
-            ],
+            "people": [{"name": p.name, "set": bool(p.passcode), "admin": p.admin} for p in self.till.people.values()],
             "message": self._message,
             "adminNotice": self._admin_notice,
             "categories": demo.CATEGORIES,
@@ -765,7 +757,9 @@ class Controller(QObject):
         parts = [f"{money(sale.paid)} taken of {money(sale.expected or 0)}"]
         if sale.pending:
             parts.append(f"{money(sale.pending.applied)} {sale.pending.method} not settled")
-        who = f"tap {pending.clerk}, or have the admin do it" if pending.clerk in self.till.clerks() else "ask the admin"
+        who = (
+            f"tap {pending.clerk}, or have the admin do it" if pending.clerk in self.till.clerks() else "ask the admin"
+        )
         return {
             "clerk": pending.clerk,
             "text": ", ".join(parts),
@@ -934,7 +928,9 @@ class Controller(QObject):
                 except ValueError:
                     gross = 0
                 if gross <= 0:
-                    blocked = "Type a gross weight above the tare." if self._tare_weight > 0 else "Type a weight above zero."
+                    blocked = (
+                        "Type a gross weight above the tare." if self._tare_weight > 0 else "Type a weight above zero."
+                    )
 
         net = max(gross - self._tare_weight, 0)
         if not blocked and not self._entering_tare and gross <= self._tare_weight:
@@ -1127,9 +1123,7 @@ class Controller(QObject):
                 and (received > 0 or sale.cash_due == 0)
             ),
             "part": 0 < received < sale.cash_due,
-            "payments": [
-                {"method": self._method_name(p.method), "amount": money(p.applied)} for p in sale.payments
-            ],
+            "payments": [{"method": self._method_name(p.method), "amount": money(p.applied)} for p in sale.payments],
             "earlier": max(len(sale.payments) - RECORDED_ROWS, 0),
             "earlierTotal": money(sum(p.applied for p in sale.payments[:-RECORDED_ROWS])),
             "cards": [{"name": name, "ready": name in demo.CARDS_TAKEN} for name in CARDS],
@@ -1162,7 +1156,12 @@ class Controller(QObject):
         shown = every[self._admin_page * ADMIN_ROWS : (self._admin_page + 1) * ADMIN_ROWS]
         return {
             "list": [
-                {"key": q.key, "name": q.name + (" (hidden)" if q.hidden else ""), "price": money(q.price), "on": q.key == p.key}
+                {
+                    "key": q.key,
+                    "name": q.name + (" (hidden)" if q.hidden else ""),
+                    "price": money(q.price),
+                    "on": q.key == p.key,
+                }
                 for q in shown
             ],
             "newName": self._new_name,
@@ -1566,6 +1565,7 @@ class Controller(QObject):
             self._weigh_by("scale" if self._scale_connected() else "manual")
             self._emit()
             return
+
         def add() -> None:
             self.sale.add(product)
             self._undo = None
@@ -1602,27 +1602,21 @@ class Controller(QObject):
             self._entry = self._entry[:-1]
         else:
             candidate = self._entry + pressed
-            typing_code = (
-                self._drawer_action is None
-                and (
-                    (self._discounting == "code" and self._screen == "sell")
-                    or (self._new_code == "" and self._screen == "settings")
-                )
+            typing_code = self._drawer_action is None and (
+                (self._discounting == "code" and self._screen == "sell")
+                or (self._new_code == "" and self._screen == "settings")
             )
             if typing_code:  # a code is plain digits
                 if pressed.isdigit() and len(candidate) <= 8:
                     self._entry = candidate
                     self._emit()
                 return
-            quantity = (
-                self._drawer_action is None
-                and (
-                    self._weigh
-                    or self._line is not None
-                    or self._screen == "refund"
-                    or self._correcting
-                    or self._editing_tare
-                )
+            quantity = self._drawer_action is None and (
+                self._weigh
+                or self._line is not None
+                or self._screen == "refund"
+                or self._correcting
+                or self._editing_tare
             )
             places = 3 if quantity else 2
             try:
@@ -1994,7 +1988,9 @@ class Controller(QObject):
             rate = self.tax.rate_for(now.tax if now else line.product.tax)
             if (line.tax_points, line.tax_included) != ((rate.points, self.tax.included) if rate else (0, False)):
                 old = _percent(line.tax_points) + (" included" if line.tax_included else " added")
-                notes.append(f"The tax on {name} has changed. This basket keeps {old if line.tax_points else 'no tax'}.")
+                notes.append(
+                    f"The tax on {name} has changed. This basket keeps {old if line.tax_points else 'no tax'}."
+                )
             wanted = self.sale.in_basket(line.product.key)
             if now is not None and now.stock is not None and wanted > now.stock and now.key not in short:
                 short.add(now.key)
@@ -2301,7 +2297,13 @@ class Controller(QObject):
     @Slot()
     def editTare(self) -> None:
         if self._elevated and self.products[self._admin].weighed:
-            self._editing_tare, self._pricing, self._correcting, self._entry, self._new_name = True, False, False, "", ""
+            self._editing_tare, self._pricing, self._correcting, self._entry, self._new_name = (
+                True,
+                False,
+                False,
+                "",
+                "",
+            )
             self._emit()
 
     @Slot()
@@ -2350,7 +2352,13 @@ class Controller(QObject):
     def newProduct(self) -> None:
         if self._elevated and self._screen == "admin":
             self._naming = Naming("new")
-            self._pricing, self._editing_tare, self._correcting, self._entry, self._new_name = False, False, False, "", ""
+            self._pricing, self._editing_tare, self._correcting, self._entry, self._new_name = (
+                False,
+                False,
+                False,
+                "",
+                "",
+            )
             self._emit()
 
     @Slot()
@@ -2473,7 +2481,13 @@ class Controller(QObject):
     @Slot()
     def startCorrection(self) -> None:
         if self._elevated and self.products[self._admin].stock is not None:
-            self._correcting, self._pricing, self._editing_tare, self._entry, self._new_name = True, False, False, "", ""
+            self._correcting, self._pricing, self._editing_tare, self._entry, self._new_name = (
+                True,
+                False,
+                False,
+                "",
+                "",
+            )
             self._emit()
 
     @Slot()
@@ -2745,7 +2759,9 @@ class Controller(QObject):
     def drawerTypeReason(self) -> None:
         action = self._drawer_action
         if action and not action.done:
-            self._naming = Naming("drawer_reason", "" if action.reason in DRAWER_REASONS[action.kind] else action.reason)
+            self._naming = Naming(
+                "drawer_reason", "" if action.reason in DRAWER_REASONS[action.kind] else action.reason
+            )
             self._emit()
 
     @Slot()

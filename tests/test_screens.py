@@ -493,7 +493,10 @@ def test_a_clerk_with_a_passcode_needs_it(screen) -> None:
     controller.removePasscode("Sam")
     controller.removePasscode("Admin")
     assert {p["name"]: p["set"] for p in controller.view["people"]} == {
-        "Alex": False, "Sam": False, "Riley": False, "Admin": True
+        "Alex": False,
+        "Sam": False,
+        "Riley": False,
+        "Admin": True,
     }
 
 
@@ -2281,7 +2284,9 @@ def test_a_partial_import_and_later_edits_keep_everything_else(screen, tmp_path)
     before = replace(controller.products["cheese"], tare=50, tax="reduced", barcode="501", code="C1")
     controller.till.put_product(before)
     admin(controller, "import")
-    imp = preview_file(controller, tmp_path / "prices.csv", "key,name,price\ncheese,Cheese,20.00\nbread,Bread loaf,6.50\n")
+    imp = preview_file(
+        controller, tmp_path / "prices.csv", "key,name,price\ncheese,Cheese,20.00\nbread,Bread loaf,6.50\n"
+    )
     assert (imp["updateCount"], imp["unchangedCount"], imp["stockCount"]) == (1, 1, 0)
     controller.importCommit()
     after = replace(before, price=2000)

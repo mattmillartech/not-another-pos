@@ -115,7 +115,9 @@ class CatalogImportDesk:
             self._entries_cache = []
             self.error = f"Cannot open folder: {err}"
             return
-        dirs = sorted((p for p in items if kinds[p] == "dir" and not p.name.startswith(".")), key=lambda p: p.name.casefold())
+        dirs = sorted(
+            (p for p in items if kinds[p] == "dir" and not p.name.startswith(".")), key=lambda p: p.name.casefold()
+        )
         csvs = sorted(
             (p for p in items if kinds[p] == "file" and p.suffix.casefold() == ".csv" and not p.name.startswith(".")),
             key=lambda p: p.name.casefold(),

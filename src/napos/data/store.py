@@ -283,7 +283,20 @@ class Store:
                 code,
             )
             for (
-                key, name, price, category, weighed, unit, counted, voucher, tax, hidden, tare, barcode, code, count,
+                key,
+                name,
+                price,
+                category,
+                weighed,
+                unit,
+                counted,
+                voucher,
+                tax,
+                hidden,
+                tare,
+                barcode,
+                code,
+                count,
             ) in rows
         ]
 
@@ -312,20 +325,20 @@ class Store:
             self._put_tax_settings(settings)
 
     def _put_tax_settings(self, settings: TaxSettings) -> None:
-            keys = {rate.key for rate in settings.rates}
-            used = self.db.execute("SELECT DISTINCT tax FROM product WHERE tax NOT IN ('', 'none')").fetchall()
-            missing = {row[0] for row in used} | ({settings.default} - {""})
-            if missing - keys:
-                raise ValueError(f"tax rates still in use: {sorted(missing - keys)}")
-            self.db.execute("DELETE FROM tax_rate")
-            for rate in settings.rates:
-                self.db.execute("INSERT INTO tax_rate VALUES (?, ?, ?)", (rate.key, rate.name, rate.points))
-            for name, value in (
-                ("tax.enabled", str(int(settings.enabled))),
-                ("tax.included", str(int(settings.included))),
-                ("tax.default", settings.default),
-            ):
-                self.db.execute("INSERT OR REPLACE INTO setting VALUES (?, ?)", (name, value))
+        keys = {rate.key for rate in settings.rates}
+        used = self.db.execute("SELECT DISTINCT tax FROM product WHERE tax NOT IN ('', 'none')").fetchall()
+        missing = {row[0] for row in used} | ({settings.default} - {""})
+        if missing - keys:
+            raise ValueError(f"tax rates still in use: {sorted(missing - keys)}")
+        self.db.execute("DELETE FROM tax_rate")
+        for rate in settings.rates:
+            self.db.execute("INSERT INTO tax_rate VALUES (?, ?, ?)", (rate.key, rate.name, rate.points))
+        for name, value in (
+            ("tax.enabled", str(int(settings.enabled))),
+            ("tax.included", str(int(settings.included))),
+            ("tax.default", settings.default),
+        ):
+            self.db.execute("INSERT OR REPLACE INTO setting VALUES (?, ?)", (name, value))
 
     def tax_settings(self) -> TaxSettings:
         values = dict(self.db.execute("SELECT name, value FROM setting WHERE name LIKE 'tax.%'").fetchall())
@@ -551,9 +564,7 @@ class Store:
         signed = -cents if kind == "cash_drop" else cents
         columns = "id, at, kind, amount, clerk, reason, authorised_by"
         with transaction(self.db):
-            found = self.db.execute(
-                f"SELECT {columns} FROM cash_drawer_event WHERE request = ?", (request,)
-            ).fetchone()
+            found = self.db.execute(f"SELECT {columns} FROM cash_drawer_event WHERE request = ?", (request,)).fetchone()
             if found:
                 event = CashDrawerEvent(*found)
                 if (event.kind, event.amount, event.clerk, event.reason) != (kind, signed, clerk, cleaned):
@@ -584,9 +595,9 @@ class Store:
             " WHERE s.at >= ? AND p.method = ?",
             (since, CASH_KEY),
         ).fetchone()[0]
-        refunds = self.db.execute(
-            "SELECT coalesce(sum(money_paid), 0) FROM refund WHERE at >= ?", (since,)
-        ).fetchone()[0]
+        refunds = self.db.execute("SELECT coalesce(sum(money_paid), 0) FROM refund WHERE at >= ?", (since,)).fetchone()[
+            0
+        ]
         top_ups, drops, events = self.db.execute(
             "SELECT coalesce(sum(max(amount, 0)), 0), coalesce(sum(max(-amount, 0)), 0), count(*)"
             " FROM cash_drawer_event WHERE at >= ?",
@@ -776,9 +787,12 @@ class Store:
             if self.db.execute("SELECT 1 FROM sale WHERE checkout = ?", (checkout,)).fetchone():
                 self._drop_pending(checkout)
                 return
-            if not sale.payments and self.db.execute(
-                "SELECT 1 FROM pending_payment WHERE checkout = ? AND settled", (checkout,)
-            ).fetchone():
+            if (
+                not sale.payments
+                and self.db.execute(
+                    "SELECT 1 FROM pending_payment WHERE checkout = ? AND settled", (checkout,)
+                ).fetchone()
+            ):
                 raise ValueError("this checkout has payments; reverse them first")
             self._drop_pending(checkout)
             if not sale.frozen:

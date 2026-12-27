@@ -14,11 +14,12 @@ Start with Python 3.12, one exact PySide6 release, sqlcipher3 and argon2-cffi. C
 
     uv sync --locked
     uv run --locked ruff check .
+    uv run --locked ruff format --check .
     uv run --locked mypy src/napos
     QT_QPA_PLATFORM=offscreen uv run --locked pytest
     uv run --locked napos --demo
 
-The demo keeps everything in memory. `napos --trial DIR` saves sales, products and tax in an encrypted database in DIR, with made-up products; device simulators are not built yet. The demo's admin passcode is 1234. A new trial asks you to choose one. Admin screens lock after two minutes without a touch, and five wrong passcodes in a row make the next try wait. On every PR run the first four steps on Ubuntu 24.04 in GitHub Actions and build the package from packaging/. Test pure rules with pytest, services with fakes, migrations and recovery with real temporary encrypted files, controllers and loaded QML with pytest-qt. Verify the packaged driver reports a cipher version, opens the fixture with the right key and rejects schema reads with a wrong key or plain SQLite. Test the packaged text keyboard and real touch separately.
+Optionally run `pre-commit install` to check formatting and basic file hygiene locally before committing. The demo keeps everything in memory. `napos --trial DIR` saves sales, products and tax in an encrypted database in DIR, with made-up products; device simulators are not built yet. The demo's admin passcode is 1234. A new trial asks you to choose one. Admin screens lock after two minutes without a touch, and five wrong passcodes in a row make the next try wait. On every PR run the first five steps on Ubuntu 24.04 in GitHub Actions and build the package from packaging/. Test pure rules with pytest, services with fakes, migrations and recovery with real temporary encrypted files, controllers and loaded QML with pytest-qt. Verify the packaged driver reports a cipher version, opens the fixture with the right key and rejects schema reads with a wrong key or plain SQLite. Test the packaged text keyboard and real touch separately.
 
 ## Ledger and recovery
 
