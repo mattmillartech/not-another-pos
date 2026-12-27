@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import threading
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from time import monotonic
@@ -606,6 +607,15 @@ def test_a_cash_refund_without_a_drawer_says_to_open_it_with_the_key(app: QGuiAp
         till.close()
 
 
+class BlockingDrawer(CashDrawerSimulator):
+    def __init__(self, pulse: Callable[[], object]) -> None:
+        super().__init__()
+        self._pulse = pulse
+
+    def open(self) -> None:
+        self._pulse()
+
+
 def test_drawer_pulses_run_off_the_qt_thread_across_all_cash_workflows(
     app: QGuiApplication, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -617,7 +627,7 @@ def test_drawer_pulses_run_off_the_qt_thread_across_all_cash_workflows(
         pulse_threads.append(threading.current_thread())
         gate.wait(5)
 
-    controller = Controller(demo_till(slow_drawer))
+    controller = Controller(demo_till(BlockingDrawer(slow_drawer)))
     controller.start("Alex")
 
     def run_and_release(label: str, action) -> None:
@@ -669,6 +679,7 @@ def test_drawer_pulses_run_off_the_qt_thread_across_all_cash_workflows(
     for digit in demo.ADMIN_PASSCODE:
         controller.lockKey(digit)
     run_and_release("payment reversal", controller.lockOk)
+    controller.clear()
     controller.clear()
 
     # 5. Cash payout & 6. Cash payout reversal
@@ -734,7 +745,7 @@ def test_stalled_drawer_new_sale_preserves_state_and_surfaces_fallback_alert(
 ) -> None:
     monkeypatch.setattr("napos.services.till.DRAWER_WAIT", 0.15)
     stuck = threading.Event()
-    controller = Controller(demo_till(lambda: stuck.wait(10) and None))
+    controller = Controller(demo_till(BlockingDrawer(lambda: stuck.wait(10))))
     view = _mount(controller)
     try:
         controller.start("Alex")
