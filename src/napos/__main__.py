@@ -18,6 +18,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from . import demo
+from .data.lock import TillInUse
 from .devices import CashDrawerSimulator, KeyboardScanner, ReceiptPrinterSimulator
 from .services.till import Till, open_trial
 from .ui.controller import Controller, demo_till
@@ -76,6 +77,12 @@ def controller_for(till: Till | None) -> Controller:
 def main(argv: list[str] | None = None) -> int:
     try:
         till = till_for(sys.argv[1:] if argv is None else argv)
+    except TillInUse as error:  # nothing is wrong, so no trace of the program either
+        if in_terminal(sys.stderr):
+            print(error, file=sys.stderr)
+        else:
+            show_problem(str(error))
+        return 1
     except Exception as error:
         if not in_terminal(sys.stderr):
             show_problem(str(error))

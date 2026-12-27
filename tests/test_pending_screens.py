@@ -53,7 +53,7 @@ class Shop:
         return self.controller
 
     def crash(self) -> Controller:
-        self.till.store.db.close()
+        self.till.close()
         return self.open()
 
     def enter(self, code: str) -> None:
@@ -74,7 +74,7 @@ class Shop:
 def shop(tmp_path: Path):
     shop = Shop(tmp_path)
     yield shop
-    shop.till.store.db.close()
+    shop.till.close()
 
 
 def cash(controller: Controller, cents: int) -> None:

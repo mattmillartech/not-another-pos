@@ -2,6 +2,7 @@
 
 import os
 import stat
+import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -14,7 +15,9 @@ from napos import __main__ as start
 from napos import demo
 from napos.data import database
 from napos.data.keys import create_key, read_key, recovery_text
+from napos.data.lock import TillInUse
 from napos.domain.sale import Sale
+from napos.services.access import hash_passcode
 from napos.services.till import open_trial
 from napos.ui.controller import Controller
 
@@ -56,7 +59,7 @@ def test_sales_stock_prices_and_tax_survive_a_restart(tmp_path: Path) -> None:
     controller.savePrice()
     admin(controller, "settings")
     controller.toggleTax()
-    till.store.db.close()
+    till.close()
 
     again, recovery = open_past_setup(tmp_path)
     assert recovery == []
@@ -97,7 +100,7 @@ def test_close_day_is_enabled_in_a_trial_with_real_totals(tmp_path: Path) -> Non
 
 def test_a_database_without_its_key_is_not_given_a_new_one(tmp_path: Path) -> None:
     till, _ = open_past_setup(tmp_path)
-    till.store.db.close()
+    till.close()
     (tmp_path / "till.key").unlink()
     with pytest.raises(FileNotFoundError):
         open_past_setup(tmp_path)
@@ -149,7 +152,7 @@ def test_counting_switched_on_again_starts_from_nothing(tmp_path: Path) -> None:
 
 def test_a_missing_database_is_not_replaced_by_an_empty_one(tmp_path: Path) -> None:
     till, _ = open_past_setup(tmp_path)
-    till.store.db.close()
+    till.close()
     (tmp_path / "till.db").rename(tmp_path / "moved.db")
     with pytest.raises(FileNotFoundError):
         open_past_setup(tmp_path)
@@ -185,7 +188,7 @@ def test_open_trial_creates_and_syncs_database_before_key(tmp_path: Path, monkey
     monkeypatch.setattr(till_module, "create_key", track_create_key)
 
     till, recovery = open_past_setup(tmp_path)
-    till.store.db.close()
+    till.close()
 
     assert len(recovery) == 1
     key_index = events.index("create_key")
@@ -201,12 +204,13 @@ def test_open_trial_recovers_from_empty_database_without_key(tmp_path: Path) -> 
     assert (tmp_path / "till.key").exists()
     assert len(recovery) == 1
     assert len(till.products) == len(demo.PRODUCTS)
-    till.store.db.close()
+    till.keep([replace(till.admins()[0], passcode=hash_passcode("4821"))])
+    till.close()
 
     again, again_recovery = open_past_setup(tmp_path)
     assert again_recovery == []
     assert len(again.products) == len(demo.PRODUCTS)
-    again.store.db.close()
+    again.close()
 
 
 def test_stock_received_is_not_reported_unsaved_when_only_the_reread_fails(tmp_path: Path) -> None:
@@ -239,7 +243,7 @@ def test_a_new_trial_asks_for_an_admin_passcode_and_keeps_it(tmp_path: Path) -> 
     enter(controller, "4821")
     enter(controller, "4821")
     assert controller.view["screen"] == "admin"
-    till.store.db.close()
+    till.close()
 
     again, _ = open_past_setup(tmp_path)
     assert b"4821" not in again.people["Admin"].passcode.encode()
@@ -261,7 +265,7 @@ def test_the_count_of_wrong_tries_survives_a_restart(tmp_path: Path) -> None:
     controller.go("admin")
     for _attempt in range(5):
         enter(controller, "0000")
-    till.store.db.close()
+    till.close()
     again, _ = open_past_setup(tmp_path)
     assert (again.people["Admin"].failures, again.people["Admin"].locked_until) == (5, 1030.0)
 
@@ -356,7 +360,7 @@ def test_wrong_discount_codes_are_still_counted_after_a_restart(tmp_path: Path) 
     till, _ = open_past_setup(tmp_path)
     for _attempt in range(5):
         till.try_code("000", 100.0)
-    till.store.db.close()
+    till.close()
     again, _ = open_past_setup(tmp_path)
     assert again.try_code("000", 101.0)[1] == 30
 
@@ -480,7 +484,7 @@ def test_the_till_itself_refuses_a_reversal_without_the_passcode_or_the_void(tmp
     assert till.store.db.execute(count).fetchone()[0] == 0
     attempt, _ = till.reverse_payments("v1", "c1", "Alex", sale, frozenset({0}), "1234", 1000.0)
     assert attempt.person and sale.payments == []
-    till.store.db.close()
+    till.close()
     again, _ = open_past_setup(tmp_path)
     assert again.store.db.execute(count).fetchone()[0] == 1
 
@@ -499,7 +503,7 @@ def test_the_drawers_cash_is_right_after_a_restart(tmp_path: Path) -> None:
     while controller.view["lock"]:  # chosen, typed again, and that same typing allows the top-up
         enter(controller)
     assert "Float Top-Up of $100.00" in controller.view["drawer"]["done"]
-    till.store.db.close()
+    till.close()
 
     again, _ = open_past_setup(tmp_path)
     controller = Controller(again)
@@ -549,7 +553,7 @@ def test_parked_carts_survive_a_restart_as_they_were(tmp_path: Path) -> None:
         controller.key(ch)
     controller.savePrice()
     controller.toggleHidden()
-    till.store.db.close()
+    till.close()
 
     # Restart from encrypted SQLCipher database
     reopened, recovery = open_past_setup(tmp_path)
@@ -582,7 +586,7 @@ def test_parked_carts_survive_a_restart_as_they_were(tmp_path: Path) -> None:
     assert "Removed from catalogue" in c2.view["cart"][0]["detail"]
     told = " ".join(c2.view["notice"]["lines"])
     assert "removed from the catalogue" in told and "Coffee is $4.00 now. This basket keeps $2.75." in told
-    reopened.store.db.close()
+    reopened.close()
 
 
 def test_a_resumed_basket_comes_back_after_a_crash(tmp_path: Path) -> None:
@@ -594,7 +598,7 @@ def test_a_resumed_basket_comes_back_after_a_crash(tmp_path: Path) -> None:
     controller.tap("coffee")
     controller.resumeParked(1)  # the coffee is held as 2
     assert [cart.id for cart in till.parked] == [2]
-    till.store.db.close()  # the till stops with the first basket on screen
+    till.close()  # the till stops with the first basket on screen
 
     again, _ = open_past_setup(tmp_path)
     controller = Controller(again)
@@ -609,7 +613,7 @@ def test_a_resumed_basket_comes_back_after_a_crash(tmp_path: Path) -> None:
     controller.go("pay")
     controller.quickCash(0)
     controller.acceptCash()
-    again.store.db.close()
+    again.close()
 
     last, _ = open_past_setup(tmp_path)
     assert [cart.id for cart in last.parked] == [2] and last.sale_count() == 1
@@ -644,7 +648,7 @@ def test_a_missing_key_is_reported_in_a_window_when_there_is_no_terminal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     till, _ = open_past_setup(tmp_path)
-    till.store.db.close()
+    till.close()
     (tmp_path / "till.key").unlink()
     said: list[str] = []
     monkeypatch.setattr(start, "show_problem", said.append)
@@ -671,7 +675,7 @@ def test_open_trial_restricts_existing_folder_key_and_database(tmp_path: Path) -
             assert stat.S_IMODE((folder / "till.key").stat().st_mode) == 0o600
             assert stat.S_IMODE((folder / "till.db").stat().st_mode) == 0o600
     finally:
-        till.store.db.close()
+        till.close()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits are not enforced on Windows")
@@ -682,7 +686,7 @@ def test_a_folder_already_in_use_keeps_its_permissions(tmp_path: Path) -> None:
     os.chmod(folder, 0o775)
     for _ in range(2):
         till, _ = open_past_setup(folder)
-        till.store.db.close()
+        till.close()
         assert stat.S_IMODE(folder.stat().st_mode) == 0o775
         assert stat.S_IMODE((folder / "till.key").stat().st_mode) == 0o600
 
@@ -690,7 +694,7 @@ def test_a_folder_already_in_use_keeps_its_permissions(tmp_path: Path) -> None:
 @pytest.mark.parametrize("with_key", [True, False])
 def test_an_emptied_database_does_not_cost_the_sales_beside_it(tmp_path: Path, with_key: bool) -> None:
     till, _ = open_past_setup(tmp_path)
-    till.store.db.close()
+    till.close()
     (tmp_path / "till.db").write_bytes(b"")
     (tmp_path / "till.db-wal").write_bytes(b"sales")
     if not with_key:
@@ -699,3 +703,93 @@ def test_an_emptied_database_does_not_cost_the_sales_beside_it(tmp_path: Path, w
         open_past_setup(tmp_path)
     assert (tmp_path / "till.db-wal").read_bytes() == b"sales"
     assert (tmp_path / "till.key").exists() == with_key
+
+
+def test_a_kill_before_the_key_was_written_is_finished_on_the_next_start(tmp_path: Path) -> None:
+    (tmp_path / "till.db").touch()
+    (tmp_path / "till.key").touch()
+    till, shown = open_past_setup(tmp_path)
+    assert shown == [recovery_text(read_key(tmp_path / "till.key"))]
+    if os.name != "nt":
+        assert stat.S_IMODE((tmp_path / "till.key").stat().st_mode) == 0o600
+    till.close()
+
+
+def test_a_key_is_never_replaced_beside_a_database_with_content(tmp_path: Path) -> None:
+    till, _ = open_past_setup(tmp_path)
+    till.close()
+    saved = (tmp_path / "till.db").read_bytes()
+    (tmp_path / "till.key").write_bytes(b"")
+    with pytest.raises(ValueError, match="not a database key"):
+        open_past_setup(tmp_path)
+    assert (tmp_path / "till.key").read_bytes() == b"" and (tmp_path / "till.db").read_bytes() == saved
+    # Nor is one that is only cut short, even while the database is empty.
+    (tmp_path / "till.db").write_bytes(b"")
+    (tmp_path / "till.key").write_bytes(b"half a key")
+    with pytest.raises(ValueError, match="not a database key"):
+        open_past_setup(tmp_path)
+    assert (tmp_path / "till.key").read_bytes() == b"half a key"
+
+
+HOLD = """
+import sys, time
+from pathlib import Path
+from napos import demo
+from napos.services.till import open_trial
+till = open_trial(Path(sys.argv[1]), demo.PRODUCTS, demo.TAX, demo.METHODS, demo.people())
+print("open", flush=True)
+time.sleep(60)
+"""
+
+
+def test_one_folder_is_open_in_one_till_at_a_time(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    other = subprocess.Popen([sys.executable, "-c", HOLD, str(tmp_path)], stdout=subprocess.PIPE, text=True)
+    try:
+        assert other.stdout and other.stdout.readline().strip() == "open"
+        with pytest.raises(TillInUse, match="already open"):
+            open_past_setup(tmp_path)
+    finally:
+        other.kill()  # as a crash would: nothing is tidied up
+        other.communicate()
+    till, _ = open_past_setup(tmp_path)
+    with pytest.raises(TillInUse):  # also within one program
+        open_past_setup(tmp_path)
+    till.close()
+    open_past_setup(tmp_path)[0].close()
+
+
+def test_a_second_copy_says_so_instead_of_starting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    till, _ = open_past_setup(tmp_path)
+    said: list[str] = []
+    monkeypatch.setattr(start, "show_problem", said.append)
+    assert start.main(["--trial", str(tmp_path)]) == 1
+    assert "already open" in said[0]
+    till.close()
+
+
+def test_a_start_that_fails_lets_go_of_the_folder(tmp_path: Path) -> None:
+    broken = [replace(demo.PRODUCTS[0], tax="no-such-rate")]
+    with pytest.raises(ValueError):
+        open_trial(tmp_path, broken, demo.TAX, demo.METHODS, demo.people())
+    open_past_setup(tmp_path)[0].close()
+
+
+def test_an_upgraded_till_without_an_admin_passcode_goes_through_setup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Otherwise whoever taps Admin first chooses the passcode."""
+    with monkeypatch.context() as old:
+        old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:13])
+        db = database.connect(tmp_path / "till.db", create_key(tmp_path / "till.key"))
+        db.execute("INSERT INTO setting VALUES ('setup.done', '1')")
+        db.execute("INSERT INTO person (name, admin) VALUES ('Admin', 1), ('Alex', 0)")
+        db.execute("INSERT INTO product (key, name, price, category) VALUES ('tea', 'Tea', 250, 'Drinks')")
+        db.close()
+    till = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.METHODS, demo.people())
+    assert till.needs_setup and till.recovery_key
+    assert Controller(till).view["screen"] == "setup"
+    till.complete_setup("4821")
+    till.close()
+    again = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.METHODS, demo.people())
+    assert not again.needs_setup and again.admins()[0].passcode
+    again.close()

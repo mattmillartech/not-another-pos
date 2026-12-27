@@ -19,7 +19,7 @@ from napos.domain.sale import Product, Sale
 from napos.services.catalog import filter_products
 from napos.services.day_close import DayCloseService
 from napos.services.refunds import RefundDesk
-from napos.services.till import Till, open_trial
+from napos.services.till import Till
 from napos.ui.controller import Controller
 
 
@@ -90,6 +90,7 @@ def test_products_are_found_by_name_barcode_and_code() -> None:
 def test_a_count_holds_until_the_drawer_moves_and_the_next_day_starts_with_it(tmp_path: Path) -> None:
     till, _ = open_past_setup(tmp_path)
     till.store.save_drawer_event("float", "float_top_up", 10000, "Alex", "Opening float", "Admin")
+    till.close()
     till = open_past_setup(tmp_path)[0]
     sale = Sale(cash_step=demo.CASH_STEP, tax=till.tax, methods=till.methods)
     sale.add(till.products["bread"])  # $6.50
@@ -133,6 +134,7 @@ def test_an_older_till_gets_the_day_close_and_never_shows_its_key_again(
         old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:13])
         db = database.connect(tmp_path / "till.db", create_key(tmp_path / "till.key"))
         db.execute("INSERT INTO setting VALUES ('setup.done', '1')")
+        db.execute("INSERT INTO person (name, admin, passcode) VALUES ('Admin', 1, 'chosen before')")
         db.close()
     till = till_for(["--trial", str(tmp_path)])
     assert till and not till.needs_setup and till.recovery_key == ""
@@ -151,7 +153,7 @@ def test_first_run_trial_shows_recovery_key_setup_screen_and_persists_passcode(
     assert till.needs_setup and till.recovery_key != ""
 
     key = recovery_text(read_key(tmp_path / "till.key"))
-    till.store.db.close()  # the till is closed before anyone says the key is written down
+    till.close()  # the till is closed before anyone says the key is written down
 
     till = till_for(["--trial", str(tmp_path)])
     assert isinstance(till, Till)
@@ -184,7 +186,7 @@ def test_first_run_trial_shows_recovery_key_setup_screen_and_persists_passcode(
     assert controller.view["setup"] == {} and till.recovery_key == ""
     with pytest.raises(ValueError, match="finished"):
         till.complete_setup("9999")  # it is no way to change the passcode later
-    till.store.db.close()
+    till.close()
 
     # Restart opens straight on start screen, no setup prompt
     again = till_for(["--trial", str(tmp_path)])
@@ -301,7 +303,7 @@ def test_barcode_scan_unknown_code_and_admin_stock_flows_persist(tmp_path: Path)
     assert len(controller.sale.lines) == 2
 
     # Persist across restart
-    till.store.db.close()
+    till.close()
     again = till_for(["--trial", str(tmp_path)])
     assert isinstance(again, Till)
     assert again.products[created_key].name == "Organic oat milk"
@@ -390,9 +392,8 @@ def test_trial_close_day_full_flow_with_stale_warning_and_finish(tmp_path: Path)
 @pytest.fixture
 def shop(tmp_path: Path) -> tuple[Controller, CashDrawerSimulator, Path]:
     """A trial past its setup, with a drawer connected and Alex signed in."""
-    open_past_setup(tmp_path)[0].store.db.close()
     drawer = CashDrawerSimulator()
-    till = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.METHODS, demo.people(), drawer=drawer)
+    till, _ = open_past_setup(tmp_path, drawer)
     controller = Controller(till, scanner=BarcodeScannerSimulator())
     controller.start("Alex")
     return controller, drawer, tmp_path
@@ -429,7 +430,7 @@ def test_a_part_paid_sale_blocks_the_close_and_is_counted_once(shop) -> None:
     assert "Not closed" in controller.view["message"] and controller.view["screen"] == "close"
 
     # Nor after a restart, before the checkout is settled.
-    controller.till.store.db.close()
+    controller.till.close()
     till, _ = open_past_setup(folder)
     controller = Controller(till)
     _admin(controller, "close")

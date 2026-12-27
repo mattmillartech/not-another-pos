@@ -335,7 +335,7 @@ def test_only_the_demo_simulates_devices_and_it_says_so(app: QGuiApplication, tm
         assert trial.printer is None and not till.opens_drawer
         assert not (shown["simulated"] or shown["canReprint"] or shown["printerAlert"] or shown["drawerAlert"])
     finally:
-        till.store.db.close()
+        till.close()
 
 
 def test_a_new_till_is_set_up_and_a_day_closed_by_touch(app: QGuiApplication, tmp_path: Path) -> None:

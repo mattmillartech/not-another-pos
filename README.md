@@ -27,9 +27,9 @@ With [uv](https://docs.astral.sh/uv/) installed:
 
 Both use made-up products. The demo's admin passcode is 1234; a new trial asks you to choose one. Refunds are under Admin, then Sales. In a trial the day-close screen is off. The pictures in [docs/screens](docs/screens) are of it.
 
-`napos --trial DIR` creates both `till.db` and `till.key` in `DIR`. Never copy `till.key` into database backups. The till limits both files to its own account, and `DIR` too when it was new or empty; a folder already in use keeps its permissions. On Windows 10 and Windows 11 the system and administrators keep access, and `DIR` still belongs inside the user's private profile folder. A disk that cannot hold permissions, such as a FAT USB stick, is refused for a new `till.key` but works for backups, which are encrypted.
+`napos --trial DIR` creates both `till.db` and `till.key` in `DIR`. Never copy `till.key` into database backups. The till limits both files to its own account, and `DIR` too when it was new or empty; a folder already in use keeps its permissions. Only one till can have `DIR` open at a time. On Windows 10 and Windows 11 the system and administrators keep access, and `DIR` still belongs inside the user's private profile folder. A disk that cannot hold permissions, such as a FAT USB stick, is refused for a new `till.key` but works for backups, which are encrypted.
 
-The first start of a trial shows a 64-digit recovery key on its setup screen. Write it down, store it away from the till, and choose the admin passcode. The key is shown again at each start until both are done, and never after that. It is not printed or logged. If `till.key` is lost, see [docs/RUNBOOK.md](docs/RUNBOOK.md) for recovery steps.
+The first start of a trial shows a 64-digit recovery key on its setup screen. Write it down, store it away from the till, and choose the admin passcode. The key is shown again at each start until both are done, and never after that. A till that was upgraded with no admin passcode goes through the same setup. It is not printed or logged. If `till.key` is lost, see [docs/RUNBOOK.md](docs/RUNBOOK.md) for recovery steps.
 
 ## Licence
 

@@ -444,7 +444,7 @@ def test_the_till_keeps_saving_after_a_failed_backup(tmp_path: Path, store: Stor
     store.db.execute("BEGIN")
     backup(store.db, tmp_path / "during.db", key)
     store.db.execute("ROLLBACK")
-    with pytest.raises(sqlcipher.OperationalError):
+    with pytest.raises(FileNotFoundError):
         backup(store.db, tmp_path / "no-such-folder" / "copy.db", key)
     store.put_product(SOAP)
     store.save_sale("c9", "Alex", paid_sale())
@@ -1064,3 +1064,46 @@ def test_multi_method_prior_refund_does_not_double_count_paid_cash(store: Store)
     second = refund(store, "mm-r2", number, [0, 1000], cash_step=5)
     third = refund(store, "mm-r3", number, [0, 1000], cash_step=5)
     assert first.cash + second.cash + third.cash == 830
+
+
+def test_a_backup_in_progress_is_private_and_a_stale_one_is_removed(
+    tmp_path: Path, store: Store, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from napos.data import database
+
+    stale = [tmp_path / f"copy.db.partial-0011aabb{end}" for end in ("", "-journal")]
+    others = [tmp_path / "copy.db.partial-notes.txt", tmp_path / "another.db.partial-0011aabb"]
+    for path in (*stale, *others):
+        path.write_bytes(b"x")
+    modes: list[int] = []
+    real = database.sqlcipher.connect
+
+    def spy(name: str, **options: object) -> object:
+        modes.extend(stat.S_IMODE(p.stat().st_mode) for p in tmp_path.glob("copy.db.partial-????????"))
+        return real(name, **options)
+
+    monkeypatch.setattr(database.sqlcipher, "connect", spy)
+    mask = os.umask(0o022)
+    try:
+        backup(store.db, tmp_path / "copy.db", key)
+    finally:
+        os.umask(mask)
+    assert not any(path.exists() for path in stale) and all(path.exists() for path in others)
+    assert modes and (os.name == "nt" or set(modes) == {0o600})
+
+
+def test_copies_left_by_an_interrupted_upgrade_are_removed(
+    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from napos.data import database
+
+    with monkeypatch.context() as old:
+        old.setattr(database, "MIGRATIONS", MIGRATIONS[:4])
+        connect(tmp_path / "till.db", key).close()
+    left = tmp_path / "till.db.before-9-from-4.partial-0011aabb"  # by the version before this one
+    kept = tmp_path / "till.db.before-9-from-4"
+    left.write_bytes(b"x")
+    kept.write_bytes(b"x")
+    connect(tmp_path / "till.db", key).close()
+    assert not left.exists() and kept.exists()
+    assert (tmp_path / f"till.db.before-{len(MIGRATIONS)}-from-4").exists()

@@ -14,6 +14,7 @@ from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
 from ..data.database import connect
 from ..data.keys import create_key, read_key, recovery_text, sync_folder
+from ..data.lock import FolderLock
 from ..data.permissions import try_to_restrict
 from ..data.store import (
     CashDrawerEvent,
@@ -75,8 +76,10 @@ class Till:
         saves: bool = True,
         drawer: DrawerDevice | None = None,
         recovery_key: str = "",
+        lock: FolderLock | None = None,
     ) -> None:
         self.store = store
+        self._lock = lock  # held for as long as the till is open
         self.methods = methods
         self.saves = saves
         self._drawer = drawer  # opens the cash drawer; None when the till cannot
@@ -102,6 +105,12 @@ class Till:
         paying = self.pending.parked_id if self.pending else None
         # all but the one on the sale screen, or in the unfinished checkout
         self.parked = [cart for cart in store.parked_carts() if cart.id != paying]
+
+    def close(self) -> None:
+        """Close the database and let another copy of the till open its folder."""
+        self.store.db.close()
+        if self._lock:
+            self._lock.release()
 
     @property
     def needs_setup(self) -> bool:
@@ -548,10 +557,28 @@ def open_trial(
 
     Until its first setup is finished the till holds the recovery key for the setup
     screen, so one that was closed too early shows it again. It is written nowhere.
+    Only one copy of the till can have a folder open: another raises TillInUse.
     """
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     if not any(folder.iterdir()):  # one in use already may be shared, or somebody's home
         try_to_restrict(folder)
+    lock = FolderLock(folder)
+    try:
+        return _open_locked(folder, lock, products, tax, methods, people, drawer)
+    except BaseException:
+        lock.release()
+        raise
+
+
+def _open_locked(
+    folder: Path,
+    lock: FolderLock,
+    products: Iterable[Product],
+    tax: TaxSettings,
+    methods: dict[str, Method],
+    people: Iterable[Person],
+    drawer: DrawerDevice | None,
+) -> Till:
     key_file, database = folder / KEY, folder / DATABASE
     if database.exists() and not database.stat().st_size and database.with_name(f"{DATABASE}-wal").exists():
         # A first start never gets this far. Opening it would delete the sales still in the other file.
@@ -560,7 +587,11 @@ def open_trial(
         if not database.exists():
             # Never start a second, empty ledger beside an old key.
             raise FileNotFoundError(f"{database} is missing. Restore it, or remove {KEY} to start a new trial.")
-        key = read_key(key_file)
+        if not key_file.stat().st_size and not database.stat().st_size:
+            key_file.unlink()  # stopped before the first key was written, so nothing needs it
+            key = create_key(key_file)
+        else:
+            key = read_key(key_file)
     elif database.exists():
         if database.stat().st_size > 0:
             raise FileNotFoundError(f"{database} has no key file beside it. Restore {KEY} from the recovery key.")
@@ -583,7 +614,7 @@ def open_trial(
         if not store.people():  # also a database from before there were passcodes
             store.put_people(people)
         recovery = "" if store.recovery_confirmed() else recovery_text(key)
-        return Till(store, methods, drawer=drawer, recovery_key=recovery)
+        return Till(store, methods, drawer=drawer, recovery_key=recovery, lock=lock)
     except BaseException:
         store.db.close()
         raise

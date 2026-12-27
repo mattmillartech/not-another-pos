@@ -250,8 +250,15 @@ class Store:
         return self.db.execute("SELECT 1 FROM setting WHERE name = 'setup.done'").fetchone() is not None
 
     def recovery_confirmed(self) -> bool:
-        """Whether the owner has said that the recovery key is written down."""
-        return self.db.execute("SELECT 1 FROM setting WHERE name = 'setup.recovery_confirmed'").fetchone() is not None
+        """Whether the owner has said that the recovery key is written down, and an admin has a passcode.
+
+        A till upgraded from before there were passcodes may have the first without the second.
+        """
+        found = self.db.execute(
+            "SELECT 1 FROM setting WHERE name = 'setup.recovery_confirmed'"
+            " AND EXISTS (SELECT 1 FROM person WHERE admin AND passcode <> '')"
+        ).fetchone()
+        return found is not None
 
     def finish_setup(self, admin: Person) -> None:
         """Save the admin's first passcode and that the recovery key is written down, both or neither."""
