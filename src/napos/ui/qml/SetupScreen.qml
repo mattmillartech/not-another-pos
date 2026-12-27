@@ -1,0 +1,102 @@
+import QtQuick
+
+Item {
+    id: setup
+    property var v: app.view
+    property var s: v.setup
+    Header { title: v.shop + "  \u00b7  Setup" }
+
+    Column {
+        x: 32
+        y: 80
+        width: 556
+        spacing: 16
+        Label { font.pixelSize: 28; font.bold: true; text: "Write down your recovery key" }
+        Label {
+            width: 556
+            wrapMode: Text.WordWrap
+            color: "#4a545e"
+            text: "Keep this key away from this computer. You need it to restore the encrypted database if this till fails."
+        }
+        Rectangle {
+            width: 556
+            height: 152
+            radius: 8
+            color: "white"
+            border.color: "#1f3b57"
+            border.width: 2
+            Label {
+                anchors.fill: parent
+                anchors.margins: 16
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                wrapMode: Text.WordWrap
+                font.family: "monospace"
+                font.pixelSize: 24
+                font.bold: true
+                text: setup.s.recoveryKey || ""
+            }
+        }
+        Btn {
+            width: 556
+            height: 72
+            size: 20
+            selected: !!setup.s.confirmed
+            text: setup.s.confirmed ? "\u2713 I have recorded the recovery key" : "I have recorded the recovery key"
+            onTapped: app.setupToggleConfirm()
+        }
+        Label {
+            width: 556
+            wrapMode: Text.WordWrap
+            color: "#4a545e"
+            text: "Confirm the recovery key and create an admin passcode on the right before opening the till."
+        }
+    }
+
+    Column {
+        x: 628
+        y: 80
+        width: 360
+        spacing: 12
+        Label {
+            width: 360
+            horizontalAlignment: Text.AlignHCenter
+            font.pixelSize: 24
+            font.bold: true
+            wrapMode: Text.WordWrap
+            text: setup.s.prompt || "Choose an admin passcode"
+        }
+        Label {
+            width: 360
+            height: 44
+            horizontalAlignment: Text.AlignHCenter
+            font.pixelSize: 32
+            text: setup.s.dots || ""
+        }
+        Grid {
+            anchors.horizontalCenter: parent.horizontalCenter
+            columns: 3
+            spacing: 8
+            Repeater {
+                model: ["7", "8", "9", "4", "5", "6", "1", "2", "3", "back", "0", "OK"]
+                Btn {
+                    width: 104
+                    height: 72
+                    size: 26
+                    primary: modelData === "OK"
+                    enabled: modelData !== "OK" || !!setup.s.canSubmit
+                    text: modelData === "back" ? "\u232b" : modelData
+                    onTapped: modelData === "back" ? app.setupBack() : modelData === "OK" ? app.setupOk() : app.setupKey(modelData)
+                }
+            }
+        }
+        Label {
+            width: 360
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.WordWrap
+            color: "#a3261b"
+            font.bold: true
+            text: setup.s.message || ""
+        }
+    }
+}

@@ -83,13 +83,17 @@ def test_a_sale_that_cannot_be_saved_stays_on_screen(tmp_path: Path) -> None:
     assert till.store.db.execute("SELECT count(*) FROM sale").fetchone()[0] == 1
 
 
-def test_screens_with_made_up_figures_are_closed_in_a_trial(tmp_path: Path) -> None:
+def test_close_day_is_enabled_in_a_trial_with_real_totals(tmp_path: Path) -> None:
     till, _ = open_in(tmp_path)
     controller = Controller(till)
     controller.start("Alex")
-    for screen in ("close",):
-        controller.go(screen)
-        assert controller.view["screen"] == "sell"
+    sell(controller, "coffee")
+    controller.newSale()
+    admin(controller, "close")
+    assert controller.view["screen"] == "close"
+    assert controller.view["close"]["sales"] == "$2.75"
+    assert controller.view["close"]["expected"] == "$2.75"
+    assert not controller.view["close"]["canFinish"]
 
 
 def test_a_database_without_its_key_is_not_given_a_new_one(tmp_path: Path) -> None:

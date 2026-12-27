@@ -312,6 +312,21 @@ MIGRATIONS = (
         PRIMARY KEY (checkout, position)
     );
     """,
+    # 13: trading day sessions for opening float and end-of-day closure
+    """
+    CREATE TABLE trading_day (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        opened_at TEXT NOT NULL,
+        opened_by TEXT NOT NULL DEFAULT '',
+        opening_float INTEGER NOT NULL DEFAULT 0 CHECK (opening_float >= 0),
+        closed_at TEXT NOT NULL DEFAULT '',
+        closed_by TEXT NOT NULL DEFAULT '',
+        expected_cash INTEGER NOT NULL DEFAULT 0,
+        counted_cash INTEGER,
+        difference INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX trading_day_open ON trading_day(closed_at);
+    """,
 )
 
 

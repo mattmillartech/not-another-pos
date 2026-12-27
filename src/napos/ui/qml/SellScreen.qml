@@ -1,8 +1,28 @@
 import QtQuick
 
 Item {
+    id: sell
     property var v: app.view
     property var w: app.weighing  // follows the scale without redrawing the rest
+    property bool searchReady: !v.weigh.name && !v.discount.mode && !v.custom.open && !v.parkedOpen && !v.lock.title && !v.naming.title && !v.drawer.kind && v.ask === "" && !v.notice.title
+    onSearchReadyChanged: {
+        if (searchReady) searchInput.forceActiveFocus()
+    }
+    Component.onCompleted: {
+        if (searchReady) searchInput.forceActiveFocus()
+    }
+    Connections {
+        target: app
+        function onChanged() {
+            if (!app || !app.view) return
+            if (searchInput.text !== app.view.search) {
+                searchInput.text = app.view.search || ""
+            }
+            if (sell.searchReady && !searchInput.activeFocus) {
+                searchInput.forceActiveFocus()
+            }
+        }
+    }
     Header { title: v.shop + "  \u00b7  " + v.clerk; bannerCenter: 452 }
     Btn { x: 592; y: 4; width: 112; height: 48; size: 17; primary: v.parkedOpen; text: v.parkedCount > 0 ? "Parked (" + v.parkedCount + ")" : "Parked"; onTapped: app.toggleParked() }
     Btn { x: 712; y: 4; width: 84; height: 48; size: 17; text: "Drawer"; onTapped: app.openDrawer("no_sale") }
@@ -17,8 +37,46 @@ Item {
         Row {
             spacing: 8
             Rectangle {
-                width: 408; height: 56; radius: 8; color: "white"; border.color: "#8b949e"
-                Label { x: 16; anchors.verticalCenter: parent.verticalCenter; color: "#5b6670"; text: "Search or scan" }
+                width: 408; height: 56; radius: 8; color: "white"
+                border.color: searchInput.activeFocus ? "#1f3b57" : "#8b949e"
+                border.width: searchInput.activeFocus ? 2 : 1
+                Label {
+                    x: 16
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: "#5b6670"
+                    visible: searchInput.text === ""
+                    text: "Search or scan"
+                }
+                TextInput {
+                    id: searchInput
+                    x: 16
+                    y: 0
+                    width: v.search ? 336 : 376
+                    height: 56
+                    verticalAlignment: TextInput.AlignVCenter
+                    font.pixelSize: 20
+                    color: "#16202a"
+                    clip: true
+                    enabled: sell.searchReady
+                    focus: sell.searchReady
+                    text: v.search || ""
+                    onTextEdited: app.setSearch(text)
+                    Keys.onReturnPressed: app.submitScan(text)
+                    Keys.onEnterPressed: app.submitScan(text)
+                }
+                Btn {
+                    x: 356
+                    y: 4
+                    width: 48
+                    height: 48
+                    size: 22
+                    visible: !!v.search
+                    text: "\u00d7"
+                    onTapped: {
+                        app.clearSearch()
+                        if (sell.searchReady) searchInput.forceActiveFocus()
+                    }
+                }
             }
             Btn {
                 width: 184
@@ -33,7 +91,13 @@ Item {
             spacing: 8
             Repeater {
                 model: v.categories
-                Btn { width: 113; height: 56; size: 17; text: modelData; selected: v.category === modelData; onTapped: app.category(modelData) }
+                Btn {
+                    width: 113; height: 56; size: 17; text: modelData
+                    selected: !v.search && v.category === modelData
+                    onTapped: {
+                        app.category(modelData)
+                    }
+                }
             }
         }
         Item {
@@ -42,6 +106,7 @@ Item {
             Grid {
                 columns: 4
                 spacing: 8
+                visible: !v.unknownCode
                 Repeater {
                     model: v.tiles
                     Rectangle {
@@ -62,7 +127,62 @@ Item {
                         }
                         Label { y: 62; width: 144; horizontalAlignment: Text.AlignHCenter; text: modelData.price }
                         Label { y: 86; width: 144; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 16; color: modelData.left === "0 left" ? "#a3261b" : "#4a545e"; text: modelData.left }
-                        MouseArea { id: area; anchors.fill: parent; onClicked: app.tap(modelData.key) }
+                        MouseArea {
+                            id: area
+                            anchors.fill: parent
+                            onClicked: app.tap(modelData.key)
+                        }
+                    }
+                }
+            }
+            Label {
+                anchors.centerIn: parent
+                visible: !v.unknownCode && v.tiles.length === 0
+                color: "#5b6670"
+                font.pixelSize: 22
+                text: "No matching products"
+            }
+            Rectangle {
+                anchors.centerIn: parent
+                width: 560
+                height: 220
+                radius: 10
+                color: "white"
+                border.color: "#1f3b57"
+                border.width: 2
+                visible: !!v.unknownCode
+                Column {
+                    anchors.fill: parent
+                    anchors.margins: 20
+                    spacing: 16
+                    Label {
+                        width: 520
+                        font.pixelSize: 24
+                        font.bold: true
+                        elide: Text.ElideRight
+                        text: "Unknown code: " + (v.unknownCode || "")
+                    }
+                    Label {
+                        width: 520
+                        wrapMode: Text.WordWrap
+                        color: "#4a545e"
+                        text: "No product matches this barcode or lookup code. Add it in Admin or dismiss to continue selling."
+                    }
+                    Row {
+                        spacing: 12
+                        Btn {
+                            width: 254
+                            height: 64
+                            primary: true
+                            text: "Add product"
+                            onTapped: app.addUnknownProduct()
+                        }
+                        Btn {
+                            width: 254
+                            height: 64
+                            text: "Dismiss"
+                            onTapped: app.dismissUnknownCode()
+                        }
                     }
                 }
             }

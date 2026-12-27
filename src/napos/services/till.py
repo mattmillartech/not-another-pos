@@ -13,15 +13,25 @@ from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
 from ..data.database import connect
 from ..data.keys import create_key, read_key, recovery_text
-from ..data.store import CashDrawerEvent, DrawerDay, Handover, PastSale, Quote, Store, check_drawer_event
-from ..domain.access import MAX_WAIT, Person, wait_after
+from ..data.store import (
+    CashDrawerEvent,
+    DayTotals,
+    DrawerDay,
+    Handover,
+    PastSale,
+    Quote,
+    Store,
+    TradingDay,
+    check_drawer_event,
+)
+from ..domain.access import MAX_WAIT, Person, usable, wait_after
 from ..domain.discount import Discount
 from ..domain.money import ONE
 from ..domain.refunds import CARDS, Method
 from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale
 from ..domain.scale import WeighSettings
 from ..domain.tax import TaxSettings
-from .access import Attempt, check
+from .access import Attempt, check, hash_passcode
 
 DATABASE = "till.db"
 KEY = "till.key"
@@ -61,11 +71,13 @@ class Till:
         methods: dict[str, Method],
         saves: bool = True,
         drawer: Callable[[], None] | None = None,
+        recovery_key: str = "",
     ) -> None:
         self.store = store
         self.methods = methods
         self.saves = saves
         self._drawer = drawer  # opens the cash drawer; None when the till cannot
+        self.recovery_key = recovery_key  # non-empty until first-run setup is confirmed in the GUI
         self.tax = store.tax_settings()
         self.weigh = store.weigh_settings()
         self.people = {person.name: person for person in store.people()}
@@ -75,7 +87,9 @@ class Till:
         self._code_tries = store.code_tries()
         self.custom_passcode = store.custom_amount_passcode()
         self.drawer_passcode = store.drawer_passcode()
-        self._day = store.drawer_day(store.day_start())
+        since = store.day_start()
+        self._day = store.drawer_day(since)
+        self._totals = store.day_totals(since)
         self._day_stale = False  # something may have moved cash since it was read
         # The checkout that was being paid when the till stopped, until it is back on screen.
         # Only one is ever on screen, so there is at most one; any other waits for the next start.
@@ -83,6 +97,25 @@ class Till:
         paying = self.pending.parked_id if self.pending else None
         # all but the one on the sale screen, or in the unfinished checkout
         self.parked = [cart for cart in store.parked_carts() if cart.id != paying]
+
+    @property
+    def needs_setup(self) -> bool:
+        """True on a fresh trial till until the operator confirms the recovery key and sets an admin passcode."""
+        return bool(self.recovery_key)
+
+    def complete_setup(self, code: str) -> None:
+        """Save the initial admin passcode and mark the recovery key as confirmed."""
+        if not usable(code):
+            raise ValueError("Use 4 to 8 digits.")
+        admins = self.admins()
+        if not admins:
+            raise ValueError("there is no admin account to configure")
+        admin = replace(admins[0], passcode=hash_passcode(code), failures=0, locked_until=0.0)
+        with _writing():
+            self.store.put_people([admin])
+            self.store.confirm_recovery()
+        self.people[admin.name] = admin
+        self.recovery_key = ""
 
     # ----- checkouts that have taken money -----
 
@@ -272,16 +305,22 @@ class Till:
         self._reload()
         return result
 
-    def receive(self, key: str, units: int) -> None:
+    def receive_stock(self, key: str, quantity: int, note: str = "") -> None:
+        """Record arbitrary or fractional received stock (in thousandths)."""
+        if quantity <= 0:
+            raise ValueError("received quantity must be above zero")
         if self.products[key].stock is not None:
             with _writing():
-                self.store.move_stock(key, "received", units * ONE)
+                self.store.move_stock(key, "received", quantity, note)
             self._reload((key,))
 
-    def correct_stock(self, key: str, counted: int) -> None:
+    def receive(self, key: str, units: int) -> None:
+        self.receive_stock(key, units * ONE)
+
+    def correct_stock(self, key: str, counted: int, reason: str = "counted") -> None:
         """Set a counted product's stock to what was counted on the shelf."""
         with _writing():
-            self.store.correct_stock(key, counted)
+            self.store.correct_stock(key, counted, reason)
         self._reload((key,))
 
     def set_tax(self, settings: TaxSettings) -> None:
@@ -350,10 +389,35 @@ class Till:
             since = self.store.day_start()
             if self._day_stale or since != self._day.since:
                 self._day = self.store.drawer_day(since)
+                self._totals = self.store.day_totals(since)
                 self._day_stale = False
         except sqlcipher.Error:
             logging.getLogger(__name__).exception("the day's cash could not be read again")
         return self._day
+
+    def day_totals(self) -> DayTotals:
+        """All persisted payment-method totals, refunds, and drawer cash since the day began."""
+        try:
+            since = self.store.day_start()
+            if self._day_stale or since != self._totals.since:
+                self._day = self.store.drawer_day(since)
+                self._totals = self.store.day_totals(since)
+                self._day_stale = False
+        except sqlcipher.Error:
+            logging.getLogger(__name__).exception("the day's totals could not be read again")
+        return self._totals
+
+    def open_day(self, opening_float: int = 0, opened_by: str = "") -> TradingDay:
+        with _writing():
+            day = self.store.open_day(opening_float, opened_by)
+        self._day_stale = True
+        return day
+
+    def close_day(self, closed_by: str, expected_cash: int, counted_cash: int) -> TradingDay:
+        with _writing():
+            closed = self.store.close_day(closed_by, expected_cash, counted_cash)
+        self._day_stale = True
+        return closed
 
     # ----- people -----
 
@@ -449,13 +513,13 @@ def open_trial(
     products: Iterable[Product],
     tax: TaxSettings,
     methods: dict[str, Method],
-    show_recovery: Callable[[str], None],
+    show_recovery: Callable[[str], None] | None = None,
     people: Iterable[Person] = (),
 ) -> Till:
     """Open the trial database in `folder`, filling a new one with sample products.
 
-    `show_recovery` is given the recovery key before anything is filled, and
-    again on each start until the first setup has finished.
+    When `show_recovery` is omitted, the recovery key is attached to the returned
+    `Till` so the GUI displays it on the interactive setup screen until confirmed.
     """
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     key_file, database = folder / KEY, folder / DATABASE
@@ -471,8 +535,10 @@ def open_trial(
         database.touch(mode=0o600)
     store = Store(connect(database, key))
     if not store.initialised():
-        show_recovery(recovery_text(key))
+        if show_recovery is not None:
+            show_recovery(recovery_text(key))
         store.initialise(products, tax)
     if not store.people():  # also a database from before there were passcodes
         store.put_people(people)
-    return Till(store, methods)
+    recovery = recovery_text(key) if show_recovery is None and not store.recovery_confirmed() else ""
+    return Till(store, methods, recovery_key=recovery)

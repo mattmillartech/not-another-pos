@@ -861,6 +861,10 @@ def test_stock_is_corrected_to_what_is_on_the_shelf(screen) -> None:
     for pressed in "5":
         controller.key(pressed)
     controller.saveCorrection()
+    assert controller.view["message"] == "Choose or type a reason."
+    assert controller.products["bread"].stock == 8000
+    controller.setCorrectionReason("Stock count")
+    controller.saveCorrection()
     assert controller.view["admin"]["stock"] == "5" and controller.products["bread"].stock == 5000
 
 
