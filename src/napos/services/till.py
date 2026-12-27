@@ -120,10 +120,18 @@ class Till:
                 return cart
         raise ValueError("that parked basket is no longer there")
 
-    def resume_needs_admin(self, parked_id: int, clerk: str) -> bool:
-        """What an admin allowed one clerk is allowed again before another clerk sells it."""
+    def admin_reason(self, owner: str, clerk: str, sale: Sale) -> str:
+        """What an admin allowed the owner of a basket, and must allow again before another clerk sells it."""
+        if owner == clerk:
+            return ""
+        if sale.admin_allowed:
+            return "a discount"
+        return "a custom amount" if self.custom_passcode and any(line.custom for line in sale.lines) else ""
+
+    def resume_needs_admin(self, parked_id: int, clerk: str) -> str:
+        """Why resuming this basket needs the admin passcode, or nothing when it does not."""
         cart = self.parked_cart(parked_id)
-        return cart.clerk != clerk and cart.admin_allowed
+        return self.admin_reason(cart.clerk, clerk, cart.sale)
 
     def resume(
         self,
