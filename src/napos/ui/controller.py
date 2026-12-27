@@ -870,7 +870,6 @@ class Controller(QObject):
                 "manualWeightAdmin": self.till.weigh.manual_weight_admin,
                 "manualTareAdmin": self.till.weigh.manual_tare_admin,
             },
-            "totalCents": sale.total,
             "frozen": not self._can_edit(),
             "discount": self._discount_view(),
             "discountText": self._discount_text(),
