@@ -7,6 +7,7 @@ from dataclasses import dataclass, field, replace
 from .discount import Discount, shares
 from .money import ONE, line_total, round_cash
 from .refunds import CARDS, CASH, INVOICE, Method
+from .scale import TARE_SOURCES
 from .tax import TaxSettings, tax_on
 
 
@@ -22,16 +23,39 @@ class Product:
     voucher_ok: bool = False
     tax: str = ""  # empty for the till's default, "none", or a rate key
     hidden: bool = False  # kept for past sales, but not offered on the sale screen
+    tare: int = 0  # default container tare in thousandths of `unit`
+
+    def __post_init__(self) -> None:
+        if self.tare < 0:
+            raise ValueError("tare weight cannot be negative")
+        if self.tare > 0 and not self.weighed:
+            raise ValueError("only weighed products can have a default tare weight")
 
 
 @dataclass
 class Line:
     product: Product
-    quantity: int
+    quantity: int  # billed quantity; for weighed lines this is the net weight
     typed_weight: bool = False
     tax_points: int = 0  # the rate when the line was added
     tax_included: bool = False
     off: int = 0  # its share of a discount on the sale
+    gross_weight: int = 0  # thousandths; for weighed lines equals quantity + tare_weight
+    tare_weight: int = 0  # thousandths
+    tare_source: str = ""  # "", "preset", "scale", or "manual"
+
+    def __post_init__(self) -> None:
+        if self.tare_weight < 0:
+            raise ValueError("tare weight cannot be negative")
+        if self.tare_source not in TARE_SOURCES:
+            raise ValueError(f"unknown tare source: {self.tare_source!r}")
+        if self.product.weighed:
+            if self.gross_weight == 0:
+                self.gross_weight = self.quantity + self.tare_weight
+            elif self.gross_weight != self.quantity + self.tare_weight:
+                raise ValueError("gross weight must equal net weight plus tare weight")
+        elif self.tare_weight or self.gross_weight or self.tare_source:
+            raise ValueError("non-weighed lines cannot have tare or gross weight")
 
     @property
     def shelf_total(self) -> int:
@@ -161,12 +185,36 @@ class Sale:
         if self.pending is not None:
             raise ValueError("settle the pending card payment first")
 
-    def add(self, product: Product, quantity: int = ONE, typed_weight: bool = False) -> None:
+    def add(
+        self,
+        product: Product,
+        quantity: int = ONE,
+        typed_weight: bool = False,
+        tare_weight: int = 0,
+        tare_source: str = "",
+    ) -> None:
         self._editable()
         if quantity <= 0:
             raise ValueError("quantity must be above zero")
+        if tare_weight < 0:
+            raise ValueError("tare weight cannot be negative")
+        if tare_weight > 0 and not product.weighed:
+            raise ValueError("only weighed products can have a tare weight")
+        if tare_weight > 0 and not tare_source:
+            raise ValueError("a non-zero tare weight needs a tare source")
+        source = tare_source if tare_weight > 0 else ""
         rate = self.tax.rate_for(product.tax)
-        new = Line(product, quantity, typed_weight, rate.points if rate else 0, bool(rate) and self.tax.included)
+        gross_weight = quantity + tare_weight if product.weighed else 0
+        new = Line(
+            product,
+            quantity,
+            typed_weight,
+            rate.points if rate else 0,
+            bool(rate) and self.tax.included,
+            gross_weight=gross_weight,
+            tare_weight=tare_weight,
+            tare_source=source,
+        )
         if not product.weighed:
             for line in self.lines:
                 # A change to the product or its tax applies to new lines only.
@@ -176,11 +224,56 @@ class Sale:
                     return
         self.lines.append(new)
 
-    def set_quantity(self, index: int, quantity: int) -> None:
+    def add_weighed(
+        self,
+        product: Product,
+        gross_weight: int,
+        tare_weight: int = 0,
+        tare_source: str = "",
+        typed_weight: bool = False,
+    ) -> None:
+        """Add a weighed item billed strictly on net weight (gross minus tare)."""
+        if not product.weighed:
+            raise ValueError("product is not sold by weight")
+        if gross_weight <= 0:
+            raise ValueError("gross weight must be above zero")
+        if tare_weight < 0:
+            raise ValueError("tare weight cannot be negative")
+        net = gross_weight - tare_weight
+        if net <= 0:
+            raise ValueError("net weight must be above zero")
+        self.add(product, net, typed_weight=typed_weight, tare_weight=tare_weight, tare_source=tare_source)
+
+    def set_quantity(
+        self,
+        index: int,
+        quantity: int,
+        *,
+        tare_weight: int | None = None,
+        tare_source: str | None = None,
+        typed_weight: bool | None = None,
+    ) -> None:
         self._editable()
         if quantity <= 0:
             raise ValueError("quantity must be above zero")
-        self.lines[index].quantity = quantity
+        line = self.lines[index]
+        if line.product.weighed:
+            new_tare = line.tare_weight if tare_weight is None else tare_weight
+            if new_tare < 0:
+                raise ValueError("tare weight cannot be negative")
+            new_source = line.tare_source if tare_source is None else tare_source
+            if new_tare > 0 and not new_source:
+                raise ValueError("a non-zero tare weight needs a tare source")
+            if new_source not in TARE_SOURCES:
+                raise ValueError(f"unknown tare source: {new_source!r}")
+            line.quantity = quantity
+            line.tare_weight = new_tare
+            line.tare_source = new_source if new_tare > 0 else ""
+            line.gross_weight = quantity + new_tare
+            if typed_weight is not None:
+                line.typed_weight = typed_weight
+        else:
+            line.quantity = quantity
 
     def remove(self, index: int) -> None:
         self._editable()

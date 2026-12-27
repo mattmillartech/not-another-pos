@@ -9,23 +9,40 @@ Item {
         x: 16
         y: 80
         spacing: 8
-        Btn { width: 560; height: 64; selected: t.enabled; text: t.enabled ? "Charge sales tax: yes" : "Charge sales tax: no"; onTapped: app.toggleTax() }
-        Btn { width: 560; height: 64; visible: t.enabled; text: t.included ? "Shelf prices include tax" : "Tax is added to shelf prices"; onTapped: app.toggleTaxIncluded() }
+        Btn { width: 560; height: 56; selected: t.enabled; text: t.enabled ? "Charge sales tax: yes" : "Charge sales tax: no"; onTapped: app.toggleTax() }
+        Btn { width: 560; height: 56; visible: t.enabled; text: t.included ? "Shelf prices include tax" : "Tax is added to shelf prices"; onTapped: app.toggleTaxIncluded() }
         Label { visible: t.enabled; text: "Rates (tap a percentage to change it)" }
         Repeater {
             model: t.enabled ? t.rates : []
             Row {
                 spacing: 8
-                Label { width: 160; height: 64; verticalAlignment: Text.AlignVCenter; text: modelData.name }
-                Btn { width: 140; height: 64; size: 22; text: modelData.percent; onTapped: app.editRate(modelData.key) }
-                Btn { width: 244; height: 64; selected: modelData.isDefault; text: modelData.isDefault ? "Default for items" : "Make default"; onTapped: app.defaultRate(modelData.key) }
+                Label { width: 160; height: 52; verticalAlignment: Text.AlignVCenter; text: modelData.name }
+                Btn { width: 140; height: 52; size: 22; text: modelData.percent; onTapped: app.editRate(modelData.key) }
+                Btn { width: 244; height: 52; selected: modelData.isDefault; text: modelData.isDefault ? "Default for items" : "Make default"; onTapped: app.defaultRate(modelData.key) }
             }
         }
         Row {
             spacing: 8
             visible: t.enabled
-            Btn { width: 276; height: 64; text: "Add a rate"; enabled: t.rates.length < 5; onTapped: app.addRate() }
-            Btn { width: 276; height: 64; selected: t.noDefault; text: "No default rate"; onTapped: app.defaultRate("") }
+            Btn { width: 276; height: 56; text: "Add a rate"; enabled: t.rates.length < 5; onTapped: app.addRate() }
+            Btn { width: 276; height: 56; selected: t.noDefault; text: "No default rate"; onTapped: app.defaultRate("") }
+        }
+        Item { width: 1; height: 8 }
+        Label { text: "Weighing (when a scale is connected)" }
+        Row {
+            spacing: 8
+            Btn {
+                width: 276; height: 56; size: 16
+                selected: !!(v.weighSettings && v.weighSettings.manualWeightAdmin)
+                text: (v.weighSettings && v.weighSettings.manualWeightAdmin) ? "Type weight: admin" : "Type weight: anyone"
+                onTapped: app.toggleManualWeightAdmin()
+            }
+            Btn {
+                width: 276; height: 56; size: 16
+                selected: !!(v.weighSettings && v.weighSettings.manualTareAdmin)
+                text: (v.weighSettings && v.weighSettings.manualTareAdmin) ? "Type tare: admin" : "Type tare: anyone"
+                onTapped: app.toggleManualTareAdmin()
+            }
         }
     }
     Column {
