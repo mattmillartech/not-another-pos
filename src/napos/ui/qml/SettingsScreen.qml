@@ -97,15 +97,13 @@ Item {
         y: 80
         visible: !!v.newCode.title
         Label { width: 380; wrapMode: Text.WordWrap; text: v.newCode.title || "" }
-        Row {
+        DiscountEntry {
             y: 32
-            spacing: 8
-            visible: !!v.newCode.code
-            Btn { width: 160; selected: !v.newCode.byAmount; text: "Percent"; onTapped: app.discountByAmount(false) }
-            Btn { width: 160; selected: !!v.newCode.byAmount; text: "Amount"; onTapped: app.discountByAmount(true) }
+            keypadY: 140
+            enteringValue: !!v.newCode.code
+            byAmount: !!v.newCode.byAmount
+            entry: v.entry || ""
         }
-        Label { y: 96; font.pixelSize: 48; text: !v.newCode.code ? (v.entry || "-") : v.newCode.byAmount ? "$" + (v.entry || "0") : (v.entry || "0") + "%" }
-        Keypad { y: 172 }
         Row {
             y: 508
             spacing: 8
