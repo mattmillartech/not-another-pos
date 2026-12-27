@@ -137,6 +137,11 @@ MIGRATIONS = (
     """,
     # 4: products taken off the sale screen
     "ALTER TABLE product ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;",
+    # 5: optional barcode and short lookup code
+    """
+    ALTER TABLE product ADD COLUMN barcode TEXT NOT NULL DEFAULT '';
+    ALTER TABLE product ADD COLUMN code TEXT NOT NULL DEFAULT '';
+    """,
 )
 
 
@@ -146,7 +151,7 @@ class WrongKey(Exception):
 
 def connect(path: Path, key: bytes) -> Connection:
     """Open the database, creating it if needed, and apply any migrations."""
-    connection = sqlcipher.connect(str(path), isolation_level=None)
+    connection = sqlcipher.connect(str(path), isolation_level=None, check_same_thread=False)
     try:
         # A raw key: the hex form skips key stretching, which random bytes do not need.
         connection.execute(f"PRAGMA key = \"x'{key.hex()}'\"")

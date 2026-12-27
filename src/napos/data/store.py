@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -68,13 +69,33 @@ class Store:
     def __init__(self, connection: Connection, clock: Callable[[], str] = _now) -> None:
         self.db = connection
         self.clock = clock
+        self._lock = threading.RLock()
 
     # ----- catalogue and stock -----
 
     def put_product(self, product: Product) -> None:
         """Add or change a product. Stock is changed only by movements."""
-        with transaction(self.db):
+        with self._lock, transaction(self.db):
             self._put_product(product)
+
+    def import_products(self, products: Iterable[Product], *, add_only: bool = False) -> tuple[int, int]:
+        """Atomically import validated products in a single transaction.
+
+        Returns (added_count, updated_count). Never deletes products or modifies sales.
+        """
+        added = 0
+        updated = 0
+        with self._lock, transaction(self.db):
+            for product in products:
+                exists = self.db.execute("SELECT 1 FROM product WHERE key = ?", (product.key,)).fetchone() is not None
+                if exists and add_only:
+                    raise ValueError(f"product key {product.key!r} already exists")
+                self._put_product(product)
+                if exists:
+                    updated += 1
+                else:
+                    added += 1
+        return added, updated
 
     def code_tries(self) -> tuple[int, float, float]:
         """Wrong discount codes so far, when the next may be tried, and when the last was."""
@@ -137,11 +158,11 @@ class Store:
         if product.tax not in ("", "none") and not self.db.execute(known, (product.tax,)).fetchone():
             raise ValueError(f"there is no tax rate called {product.tax!r}")
         self.db.execute(
-            "INSERT INTO product (key, name, price, category, weighed, unit, counted, voucher_ok, tax, hidden)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET name = excluded.name,"
-            " price = excluded.price, category = excluded.category, weighed = excluded.weighed,"
+            "INSERT INTO product (key, name, price, category, weighed, unit, counted, voucher_ok, tax, hidden,"
+            " barcode, code) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET"
+            " name = excluded.name, price = excluded.price, category = excluded.category, weighed = excluded.weighed,"
             " unit = excluded.unit, counted = excluded.counted, voucher_ok = excluded.voucher_ok,"
-            " tax = excluded.tax, hidden = excluded.hidden",
+            " tax = excluded.tax, hidden = excluded.hidden, barcode = excluded.barcode, code = excluded.code",
             (
                 product.key,
                 product.name,
@@ -153,6 +174,8 @@ class Store:
                 product.voucher_ok,
                 product.tax,
                 product.hidden,
+                product.barcode,
+                product.code,
             ),
         )
         # Counting starts, or starts again, from the count given now: sales made
@@ -163,17 +186,29 @@ class Store:
                 self._movement(product.key, "corrected", opening, None, "opening count")
 
     def products(self) -> list[Product]:
-        rows = self.db.execute(
-            "SELECT p.key, p.name, p.price, p.category, p.weighed, p.unit, p.counted, p.voucher_ok, p.tax, p.hidden,"
-            " (SELECT coalesce(sum(quantity), 0) FROM stock_movement m WHERE m.product_key = p.key)"
-            " FROM product p ORDER BY p.rowid"
-        ).fetchall()
+        with self._lock:
+            rows = self.db.execute(
+                "SELECT p.key, p.name, p.price, p.category, p.weighed, p.unit, p.counted, p.voucher_ok, p.tax,"
+                " p.hidden, p.barcode, p.code,"
+                " (SELECT coalesce(sum(quantity), 0) FROM stock_movement m WHERE m.product_key = p.key)"
+                " FROM product p ORDER BY p.rowid"
+            ).fetchall()
         return [
             Product(
-                key, name, price, category, bool(weighed), unit, count if counted else None, bool(voucher), tax,
+                key,
+                name,
+                price,
+                category,
+                bool(weighed),
+                unit,
+                count if counted else None,
+                bool(voucher),
+                tax,
                 bool(hidden),
+                barcode,
+                code,
             )
-            for key, name, price, category, weighed, unit, counted, voucher, tax, hidden, count in rows
+            for key, name, price, category, weighed, unit, counted, voucher, tax, hidden, barcode, code, count in rows
         ]
 
     # ----- tax -----

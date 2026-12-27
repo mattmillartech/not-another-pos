@@ -87,8 +87,16 @@ Item {
                 Btn { width: 152; height: 64; text: "Correct"; onTapped: app.startCorrection() }
             }
         }
+        Row {
+            y: 484
+            spacing: 8
+            visible: !detail.busy
+            Btn { width: 156; height: 64; text: "Import CSV"; onTapped: app.go("import") }
+            Btn { width: 156; height: 64; text: "Export template"; onTapped: app.exportTemplate() }
+            Btn { width: 152; height: 64; text: "Export CSV"; onTapped: app.exportCatalog() }
+        }
         Btn { y: 560; width: 232; height: 64; primary: true; visible: !detail.busy; text: "New product"; onTapped: app.newProduct() }
-        Label { x: 244; y: 560; width: 236; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
+        Label { x: 244; y: 560; width: 236; wrapMode: Text.WordWrap; color: v.message ? "#a3261b" : "#14633f"; font.bold: true; text: v.message || v.notice }
 
         Item {
             y: 76

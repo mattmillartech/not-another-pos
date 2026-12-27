@@ -22,6 +22,8 @@ class Product:
     voucher_ok: bool = False
     tax: str = ""  # empty for the till's default, "none", or a rate key
     hidden: bool = False  # kept for past sales, but not offered on the sale screen
+    barcode: str = ""  # optional EAN/UPC/GTIN barcode
+    code: str = ""  # optional short lookup code
 
 
 @dataclass

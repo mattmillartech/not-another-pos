@@ -2,28 +2,39 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from pathlib import Path
 from time import time
+from typing import Any
 from uuid import uuid4
 
 from PySide6.QtCore import Property, QCoreApplication, QObject, QTimer, Signal, Slot
 
 from .. import demo
 from ..domain.access import usable
+from ..domain.catalog_csv import ImportMode, PresetName, parse_csv_bytes, validate_import
 from ..domain.discount import Discount
 from ..domain.money import ONE, line_total, money, parse_decimal, quantity_text
 from ..domain.sale import Product, Sale
 from ..domain.tax import NO_TAX, TaxRate, TaxSettings
 from ..services.access import check, hash_passcode
 from ..services.till import SaveFailed, Till, open_demo
+from .importing import CatalogImportDesk, write_catalog_file, write_errors_file, write_template_file
 from .refunding import RefundDesk
 
 PAGE = 16  # product tiles on one page
 ROWS = 4  # cart rows on one page
 ADMIN_ROWS = 8  # products on one page of the admin list
-ADMIN_SCREENS = ("admin", "settings", "refund", "close")  # need the admin passcode
+ADMIN_SCREENS = ("admin", "settings", "refund", "close", "import")  # need the admin passcode
 IDLE_SECONDS = 120  # an unattended admin screen locks after this
+
+
+class _BgBridge(QObject):
+    """Delivers off-UI-thread task results back onto the Qt main thread."""
+
+    done = Signal(int, object, object)
 
 
 def _percent(points: int) -> str:
@@ -103,6 +114,12 @@ class Controller(QObject):
         self._admin = "jam" if "jam" in self.products else next(iter(self.products))
         self._admin_page = 0
         self._desk = self._new_desk()
+        self._importer = CatalogImportDesk()
+        self._bg = _BgBridge(self)
+        self._bg.done.connect(self._on_bg_done)
+        self._bg_seq = 0
+        self._bg_callbacks: dict[int, Callable[[Any, Exception | None], None]] = {}
+        self._notice = ""  # non-error status message on Admin Products (e.g. export saved)
         self._discounting = ""  # "", "code" or "admin": which discount panel is open
         self._by_amount = False  # the admin's discount is an amount, not a percentage
         self._new_code: str | None = None  # in Settings: "" while the code is typed, then the code
@@ -140,12 +157,42 @@ class Controller(QObject):
 
     def _emit(self, message: str = "") -> None:
         self._message = message
+        if message:
+            self._notice = ""
         if QCoreApplication.instance() is not None:
             if self._elevated or self._discounting == "admin":
                 self._idle.start()  # every action puts the lock off again
             else:
                 self._idle.stop()
         self.changed.emit()
+
+    def _run_off_thread(
+        self,
+        work: Callable[[], Any],
+        on_done: Callable[[Any, Exception | None], None],
+    ) -> None:
+        """Run file I/O, CSV parsing, validation, or SQLCipher writes off the Qt UI thread."""
+        self._bg_seq += 1
+        job_id = self._bg_seq
+        self._bg_callbacks[job_id] = on_done
+
+        def runner() -> None:
+            try:
+                result = work()
+                error: Exception | None = None
+            except Exception as exc:  # noqa: BLE001
+                result = None
+                error = exc
+            self._bg.done.emit(job_id, result, error)
+
+        threading.Thread(target=runner, daemon=True).start()
+
+    @Slot(int, object, object)
+    def _on_bg_done(self, job_id: int, result: Any, error: Any) -> None:
+        callback = self._bg_callbacks.pop(job_id, None)
+        if callback is None or job_id != self._bg_seq:
+            return
+        callback(result, error)
 
     # ----- passcodes -----
 
@@ -257,6 +304,8 @@ class Controller(QObject):
         if not self._elevated:
             return
         self._elevated = False
+        self._bg_seq += 1  # ignore any in-flight background UI job after lock
+        self._importer.busy = False
         self._pricing, self._entry, self._rate, self._new_code = False, "", None, None
         self._naming, self._new_name, self._correcting = None, "", False
         self._lock = Lock("admin", then=self._screen)
@@ -355,6 +404,7 @@ class Controller(QObject):
                 {"name": p.name, "set": bool(p.passcode), "admin": p.admin} for p in self.till.people.values()
             ],
             "message": self._message,
+            "notice": self._notice,
             "categories": demo.CATEGORIES,
             "category": self._category,
             "page": page,
@@ -385,6 +435,7 @@ class Controller(QObject):
             "pay": self._pay_view(),
             "saved": self._saved,
             "admin": self._admin_view(),
+            "importing": self._importer.view() if self._screen == "import" else {},
             "refund": self._desk.view() if self._screen == "refund" else {},
             "close": self._close_view(),
         }
@@ -610,6 +661,9 @@ class Controller(QObject):
             return
         if screen == "refund" and self._screen != "refund":
             self._desk = self._new_desk()
+        if screen == "import" and self._screen != "import":
+            self._importer.reset()
+        self._notice = ""
         self._screen = screen
         self._emit()
 
@@ -1308,3 +1362,236 @@ class Controller(QObject):
             return
         self._counted, self._count_at, self._entry = typed, self._cash_moves, ""
         self._emit()
+
+    # ----- CSV catalog import and export -----
+
+    def set_import_folder(self, folder: Path) -> None:
+        """Set the starting folder for CSV import/export (used by tests and configuration)."""
+        self._importer.default_folder = folder.resolve()
+        self._importer.browse(folder)
+
+    @Slot()
+    def exportTemplate(self) -> None:
+        if not self._elevated or self._screen not in ("admin", "import"):
+            return
+        folder = self._importer.folder
+        if self._screen == "import":
+            self._importer.busy, self._importer.busy_text = True, "Exporting template..."
+            self._importer.error, self._importer.notice = "", ""
+            self._emit()
+
+        def done(result: Any, error: Exception | None) -> None:
+            self._importer.busy = False
+            if error is not None:
+                if self._screen == "import":
+                    self._importer.error = f"Could not export template: {error}"
+                    self._emit()
+                else:
+                    self._emit(f"Could not export template: {error}")
+                return
+            dest: Path = result
+            self._importer.refresh_entries()
+            if self._screen == "import":
+                self._importer.notice = f"Saved template: {dest.name}"
+                self._emit()
+            else:
+                self._notice = f"Saved template to {dest.name}"
+                self._emit()
+
+        self._run_off_thread(lambda: write_template_file(folder), done)
+
+    @Slot()
+    def exportCatalog(self) -> None:
+        if not self._elevated or self._screen not in ("admin", "import"):
+            return
+        folder = self._importer.folder
+        snapshot = list(self.products.values())
+        if self._screen == "import":
+            self._importer.busy, self._importer.busy_text = True, "Exporting catalog..."
+            self._importer.error, self._importer.notice = "", ""
+            self._emit()
+
+        def done(result: Any, error: Exception | None) -> None:
+            self._importer.busy = False
+            if error is not None:
+                if self._screen == "import":
+                    self._importer.error = f"Could not export catalog: {error}"
+                    self._emit()
+                else:
+                    self._emit(f"Could not export catalog: {error}")
+                return
+            dest: Path = result
+            self._importer.refresh_entries()
+            if self._screen == "import":
+                self._importer.notice = f"Exported {len(snapshot)} products to {dest.name}"
+                self._emit()
+            else:
+                self._notice = f"Exported catalog to {dest.name}"
+                self._emit()
+
+        self._run_off_thread(lambda: write_catalog_file(folder, snapshot), done)
+
+    @Slot(str)
+    def importBrowse(self, folder_path: str) -> None:
+        if self._elevated and self._screen == "import" and not self._importer.busy:
+            self._importer.browse(Path(folder_path))
+            self._emit()
+
+    @Slot()
+    def importUp(self) -> None:
+        if self._elevated and self._screen == "import" and not self._importer.busy:
+            self._importer.go_up()
+            self._emit()
+
+    @Slot(str)
+    def importSelectFile(self, file_path: str) -> None:
+        if not self._elevated or self._screen != "import" or self._importer.busy:
+            return
+        path = Path(file_path)
+        if path.is_dir():
+            self._importer.browse(path)
+            self._emit()
+            return
+        self._importer.busy = True
+        self._importer.busy_text = f"Reading {path.name}..."
+        self._importer.error = ""
+        self._importer.notice = ""
+        self._emit()
+
+        def work() -> Any:
+            return parse_csv_bytes(path.read_bytes())
+
+        def done(result: Any, error: Exception | None) -> None:
+            self._importer.busy = False
+            if error is not None:
+                self._importer.error = str(error)
+            else:
+                self._importer.set_parsed(path, result)
+            self._emit()
+
+        self._run_off_thread(work, done)
+
+    @Slot(int)
+    def importTurn(self, by: int) -> None:
+        if self._elevated and self._screen == "import" and not self._importer.busy:
+            self._importer.turn(by)
+            self._emit()
+
+    @Slot(str)
+    def importSetMode(self, mode: str) -> None:
+        if self._elevated and self._screen == "import" and not self._importer.busy and mode in ("upsert", "add_only"):
+            typed_mode: ImportMode = "add_only" if mode == "add_only" else "upsert"
+            self._importer.set_mode(typed_mode)
+            self._emit()
+
+    @Slot(str)
+    def importSetPreset(self, preset: str) -> None:
+        if (
+            self._elevated
+            and self._screen == "import"
+            and not self._importer.busy
+            and preset in ("native", "square", "shopify", "custom")
+        ):
+            typed_preset: PresetName = preset  # type: ignore[assignment]
+            self._importer.set_preset(typed_preset)
+            self._emit()
+
+    @Slot(str)
+    def importCycleColumn(self, field_name: str) -> None:
+        if self._elevated and self._screen == "import" and not self._importer.busy:
+            self._importer.cycle_column(field_name)
+            self._emit()
+
+    @Slot()
+    def importRunPreview(self) -> None:
+        if not self._elevated or self._screen != "import" or self._importer.busy or self._importer.parsed is None:
+            return
+        parsed = self._importer.parsed
+        mapping = dict(self._importer.mapping)
+        existing = dict(self.products)
+        tax_keys = tuple(r.key for r in self.tax.rates)
+        mode = self._importer.mode
+        self._importer.busy = True
+        self._importer.busy_text = "Validating rows..."
+        self._importer.error = ""
+        self._emit()
+
+        def work() -> Any:
+            return validate_import(parsed, mapping, existing, tax_keys, mode=mode)
+
+        def done(result: Any, error: Exception | None) -> None:
+            self._importer.busy = False
+            if error is not None:
+                self._importer.error = str(error)
+            else:
+                self._importer.set_dry_run(result)
+            self._emit()
+
+        self._run_off_thread(work, done)
+
+    @Slot(str)
+    def importSetFilter(self, mode: str) -> None:
+        if self._elevated and self._screen == "import" and not self._importer.busy:
+            self._importer.set_filter(mode)
+            self._emit()
+
+    @Slot()
+    def importExportErrors(self) -> None:
+        if not self._elevated or self._screen != "import" or self._importer.busy:
+            return
+        dry = self._importer.dry_run
+        if dry is None or not dry.errors:
+            return
+        folder = self._importer.folder
+        self._importer.busy = True
+        self._importer.busy_text = "Saving error report..."
+        self._importer.error = ""
+        self._emit()
+
+        def done(result: Any, error: Exception | None) -> None:
+            self._importer.busy = False
+            if error is not None:
+                self._importer.error = f"Could not save error report: {error}"
+            else:
+                dest: Path = result
+                self._importer.notice = f"Saved error report: {dest.name}"
+            self._emit()
+
+        self._run_off_thread(lambda: write_errors_file(folder, dry), done)
+
+    @Slot()
+    def importCommit(self) -> None:
+        if not self._elevated or self._screen != "import" or self._importer.busy:
+            return
+        dry = self._importer.dry_run
+        if dry is None or not dry.can_commit:
+            return
+        batch = dry.commit_products
+        add_only = self._importer.mode == "add_only"
+        self._importer.busy = True
+        self._importer.busy_text = f"Importing {len(batch)} products..."
+        self._importer.error = ""
+        self._emit()
+
+        def work() -> Any:
+            return self.till.import_products(batch, add_only=add_only)
+
+        def done(result: Any, error: Exception | None) -> None:
+            self._importer.busy = False
+            if error is not None:
+                self._importer.error = f"Import rolled back: {error}"
+            else:
+                added, updated = result
+                self._importer.set_done(added, updated)
+            self._emit()
+
+        self._run_off_thread(work, done)
+
+    @Slot()
+    def importBack(self) -> None:
+        if not self._elevated or self._screen != "import" or self._importer.busy:
+            return
+        if not self._importer.back_step():
+            self.go("admin")
+        else:
+            self._emit()
