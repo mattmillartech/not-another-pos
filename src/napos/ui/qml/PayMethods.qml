@@ -1,6 +1,6 @@
 import QtQuick
 
-// What opens from Other methods: the ways of paying the owner set up, an invoice, and a card that is an exception.
+// What opens from Other payment methods: the ways of paying the owner set up, an invoice, and a card that is an exception.
 // Every button that takes something is where none was on the panel before it, so a double tap takes nothing.
 Item {
     id: screen
@@ -31,7 +31,7 @@ Item {
     // ----- which of the methods the owner set up -----
     Item {
         visible: screen.p.mode === "pick"
-        Label { font.pixelSize: 24; font.bold: true; text: "Which way of paying?" }
+        Label { font.pixelSize: 24; font.bold: true; text: "Which payment method?" }
         Grid {
             y: 44; columns: 2; spacing: 8
             Repeater {
@@ -50,7 +50,7 @@ Item {
             y: 44; spacing: 8
             Btn { width: 88; height: 72; size: 28; text: "\u2212"; onTapped: app.voucherStep(-1) }
             Label { width: 120; height: 72; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; font.pixelSize: 36; font.bold: true; text: screen.o.count || "" }
-            Btn { width: 88; height: 72; size: 28; text: "+"; onTapped: app.voucherStep(1) }
+            Btn { width: 88; height: 72; size: 28; text: "+"; enabled: !!screen.o.canMore; onTapped: app.voucherStep(1) }
         }
     }
 
