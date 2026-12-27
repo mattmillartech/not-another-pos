@@ -3,6 +3,7 @@ import QtQuick
 Item {
     id: root
     property bool enteringValue: false
+    property bool chooseKind: true
     property bool byAmount: false
     property bool line: false
     property string kind: ""
@@ -12,13 +13,13 @@ Item {
 
     Row {
         spacing: 8
-        visible: root.enteringValue && !root.line
+        visible: root.enteringValue && root.chooseKind && !root.line
         Btn { width: 160; selected: !root.byAmount; text: "Percent"; onTapped: app.discountByAmount(false) }
         Btn { width: 160; selected: root.byAmount; text: "Amount"; onTapped: app.discountByAmount(true) }
     }
     Row {
         spacing: 8
-        visible: root.enteringValue && root.line
+        visible: root.enteringValue && root.chooseKind && root.line
         Btn { width: 192; selected: root.kind === "percent"; text: "Percent off"; onTapped: app.discountKind("percent") }
         Btn { width: 192; selected: root.kind === "amount"; text: "Amount off"; onTapped: app.discountKind("amount") }
         Btn { width: 192; selected: root.kind === "override"; text: "Set price"; onTapped: app.discountKind("override") }

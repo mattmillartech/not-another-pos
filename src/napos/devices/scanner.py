@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Protocol, runtime_checkable
 
-from .base import DeviceError, DeviceStatus
+from .base import DeviceError, DeviceStatus, _SimulatedDevice
 
 UNPLUGGED_SCANNER_HINT = "Barcode scanner is unplugged. Tap items to sell."
 
@@ -24,7 +24,26 @@ class BarcodeScanner(Protocol):
     def unsubscribe(self, listener: Callable[[str], None]) -> None: ...
 
 
-class KeyboardScanner:
+class _ScannerListeners:
+    """Shared listener subscription and delivery helper for barcode scanners."""
+
+    def __init__(self) -> None:
+        self._listeners: list[Callable[[str], None]] = []
+
+    def subscribe(self, listener: Callable[[str], None]) -> None:
+        if listener not in self._listeners:
+            self._listeners.append(listener)
+
+    def unsubscribe(self, listener: Callable[[str], None]) -> None:
+        if listener in self._listeners:
+            self._listeners.remove(listener)
+
+    def _notify(self, code: str) -> None:
+        for listener in list(self._listeners):
+            listener(code)
+
+
+class KeyboardScanner(_ScannerListeners):
     """Finds scans among key presses: a USB scanner types the code, then Enter or Tab.
 
     A scan is told from typing by its speed alone. Every key has to follow the one
@@ -38,7 +57,7 @@ class KeyboardScanner:
     LONGEST = 64
 
     def __init__(self) -> None:
-        self._listeners: list[Callable[[str], None]] = []
+        super().__init__()
         self._typed = ""
         self._last = 0
         self._spoilt = False
@@ -49,14 +68,6 @@ class KeyboardScanner:
 
     def status(self) -> DeviceStatus:
         return DeviceStatus(name="Keyboard barcode scanner", connected=True)
-
-    def subscribe(self, listener: Callable[[str], None]) -> None:
-        if listener not in self._listeners:
-            self._listeners.append(listener)
-
-    def unsubscribe(self, listener: Callable[[str], None]) -> None:
-        if listener in self._listeners:
-            self._listeners.remove(listener)
 
     def key(self, text: str, at: int, repeated: bool = False) -> None:
         """One key press: what it types, and when in milliseconds. `repeated` is a key held down."""
@@ -69,46 +80,25 @@ class KeyboardScanner:
             code, spoilt = self._typed.strip(), self._spoilt
             self._typed, self._spoilt = "", False
             if not spoilt and self.SHORTEST <= len(code) <= self.LONGEST:
-                for listener in list(self._listeners):
-                    listener(code)
+                self._notify(code)
         elif repeated or not text.isprintable() or len(self._typed) >= self.LONGEST:
             self._spoilt = True
         else:
             self._typed += text
 
 
-class BarcodeScannerSimulator:
+class BarcodeScannerSimulator(_SimulatedDevice, _ScannerListeners):
     """In-memory barcode scanner simulator for tests and demo/trial runs."""
 
     def __init__(self, connected: bool = True, name: str = "Simulated barcode scanner") -> None:
-        self._connected = connected
-        self._name = name
-        self._listeners: list[Callable[[str], None]] = []
+        _SimulatedDevice.__init__(self, connected=connected, name=name)
+        _ScannerListeners.__init__(self)
         self.scans: list[str] = []
-
-    @property
-    def connected(self) -> bool:
-        return self._connected
-
-    @connected.setter
-    def connected(self, value: bool) -> None:
-        self._connected = value
-
-    def set_connected(self, connected: bool) -> None:
-        self._connected = connected
 
     def status(self) -> DeviceStatus:
         if self._connected:
             return DeviceStatus(name=self._name, connected=True)
         return DeviceStatus(name=self._name, connected=False, message=UNPLUGGED_SCANNER_HINT)
-
-    def subscribe(self, listener: Callable[[str], None]) -> None:
-        if listener not in self._listeners:
-            self._listeners.append(listener)
-
-    def unsubscribe(self, listener: Callable[[str], None]) -> None:
-        if listener in self._listeners:
-            self._listeners.remove(listener)
 
     def scan(self, barcode: str) -> str:
         """Deliver one scanned barcode to all subscribed listeners."""
@@ -118,6 +108,5 @@ class BarcodeScannerSimulator:
         if not cleaned:
             raise DeviceError("Empty barcode scan.", code="scanner_empty")
         self.scans.append(cleaned)
-        for listener in list(self._listeners):
-            listener(cleaned)
+        self._notify(cleaned)
         return cleaned
