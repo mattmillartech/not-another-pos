@@ -3623,9 +3623,14 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
                 (self._pricing or self._receiving or self._correcting or self._editing_tare)
                 and not self._attaching
                 and not self._marking
+                and not self._picture_for
             )
         if screen == "settings":
-            return self._new_code is not None or (self.till.tax.enabled and self._rate is not None)
+            return (
+                self._new_code is not None
+                or self._editing_staff_limit
+                or (self.till.tax.enabled and self._rate is not None)
+            )
         if screen == "refund":
             return self._desk.past is None or self._desk.number is None or self._desk.typing is not None
         if screen == "payouts":
