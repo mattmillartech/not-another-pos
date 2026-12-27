@@ -248,3 +248,35 @@ def test_nothing_changes_while_sell_anyway_is_asked(screen) -> None:
     assert [row["name"] for row in controller.view["cart"]] == ["Bread loaf"]
     controller.answer(True)
     assert [row["name"] for row in controller.view["cart"]] == ["Bread loaf", "Cookie"]
+
+
+def test_tax_is_switched_on_for_the_till_and_set_per_item(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("coffee")
+    assert controller.view["total"] == "$2.75"
+    controller.clear()
+    controller.go("settings")
+    controller.toggleTax()
+    controller.go("sell")
+    controller.tap("coffee")
+    assert controller.view["total"] == "$3.03" and controller.view["taxText"] == "$0.28 tax in total"
+    controller.clear()
+    controller.go("admin")
+    controller.pick("coffee")
+    controller.cycleTax()
+    controller.go("sell")
+    controller.tap("coffee")
+    assert controller.view["total"] == "$2.75" and controller.view["taxText"] == ""
+
+
+def test_a_rate_can_be_typed(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.go("settings")
+    controller.toggleTax()
+    controller.editRate("standard")
+    for pressed in "7.25":
+        controller.key(pressed)
+    controller.saveRate()
+    assert controller.view["taxSettings"]["rates"][0]["percent"] == "7.25%"

@@ -15,10 +15,11 @@ Item {
                 width: 195
                 text: modelData === "Reports" ? "Close day" : modelData
                 selected: modelData === "Products"
-                enabled: modelData === "Products" || modelData === "Reports" || modelData === "Sales"
+                enabled: modelData !== "Payouts"
                 onTapped: {
                     if (modelData === "Reports") app.go("close")
                     if (modelData === "Sales") app.go("refund")
+                    if (modelData === "Settings") app.go("settings")
                 }
             }
         }
@@ -55,7 +56,7 @@ Item {
         Label { width: 480; wrapMode: Text.WordWrap; font.pixelSize: 28; font.bold: true; text: a.name }
         Label { y: 90; text: "Price" }
         Btn { y: 116; width: 200; height: 64; size: 24; text: a.price; selected: a.pricing; onTapped: app.editPrice() }
-        Label { x: 216; y: 136; visible: !a.pricing; color: "#4a545e"; text: "Tap to change" }
+        Btn { x: 216; y: 116; width: 264; height: 64; visible: !a.pricing; enabled: a.taxOn; text: a.taxOn ? a.taxChoice : "Tax is off"; onTapped: app.cycleTax() }
         Item {
             y: 196
             visible: a.pricing

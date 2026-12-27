@@ -1,5 +1,6 @@
 import sqlite3
 import stat
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ from napos.data.keys import create_key, key_from_recovery, read_key, recovery_te
 from napos.data.store import CASH, Store
 from napos.domain.refunds import Method
 from napos.domain.sale import Product, Sale
+from napos.domain.tax import TaxRate, TaxSettings
 
 VOUCHER = Method("Voucher", denomination=500, restricted=True, same_form=True)
 METHODS = {m.key: m for m in (CASH, VOUCHER)}
@@ -112,3 +114,23 @@ def test_backup_reads_back_with_its_schema_version(tmp_path: Path, store: Store,
     assert copy.execute("PRAGMA user_version").fetchone()[0] == 1
     with pytest.raises(FileExistsError):
         backup(store.db, tmp_path / "copy.db", key)
+
+
+def test_tax_settings_are_kept_and_a_full_return_reverses_every_cent(store: Store) -> None:
+    settings = TaxSettings(True, False, (TaxRate("standard", "Standard", 725),), "standard")
+    store.put_tax_settings(settings)
+    assert store.tax_settings() == settings
+    sale = Sale(tax=settings)
+    sale.add(SOAP, 3000)  # 17.97 plus 1.30 tax
+    sale.pay_exact("Debit", sale.total)
+    number = store.save_sale("t1", "Alex", sale, METHODS)
+    for request in ("r1", "r2", "r3"):
+        store.save_refund(request, number, "Alex", "returned", [1000], 0)
+    assert store.db.execute("SELECT sum(amount), sum(tax) FROM refund_line").fetchone() == (1927, 130)
+
+
+def test_a_tax_rate_in_use_cannot_be_removed(store: Store) -> None:
+    store.put_tax_settings(TaxSettings(True, False, (TaxRate("low", "Low", 500),), ""))
+    store.put_product(replace(SOAP, tax="low"))
+    with pytest.raises(ValueError):
+        store.put_tax_settings(TaxSettings(True, False, (), ""))

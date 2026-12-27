@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from ..domain.money import round_cash
 from ..domain.refunds import Method, MethodReturn, Plan, Refunded, SoldLine, Tender, plan_refund
 from ..domain.sale import Product, Sale
+from ..domain.tax import TaxRate, TaxSettings
 from .database import Connection, transaction
 
 CASH = Method("Cash")
@@ -38,10 +39,11 @@ class Store:
     def put_product(self, product: Product) -> None:
         """Add or change a product. Stock is changed only by movements."""
         self.db.execute(
-            "INSERT INTO product (key, name, price, category, weighed, unit, counted, voucher_ok)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET name = excluded.name,"
+            "INSERT INTO product (key, name, price, category, weighed, unit, counted, voucher_ok, tax)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET name = excluded.name,"
             " price = excluded.price, category = excluded.category, weighed = excluded.weighed,"
-            " unit = excluded.unit, counted = excluded.counted, voucher_ok = excluded.voucher_ok",
+            " unit = excluded.unit, counted = excluded.counted, voucher_ok = excluded.voucher_ok,"
+            " tax = excluded.tax",
             (
                 product.key,
                 product.name,
@@ -51,19 +53,50 @@ class Store:
                 product.unit,
                 product.stock is not None,
                 product.voucher_ok,
+                product.tax,
             ),
         )
 
     def products(self) -> list[Product]:
         rows = self.db.execute(
-            "SELECT p.key, p.name, p.price, p.category, p.weighed, p.unit, p.counted, p.voucher_ok,"
+            "SELECT p.key, p.name, p.price, p.category, p.weighed, p.unit, p.counted, p.voucher_ok, p.tax,"
             " (SELECT coalesce(sum(quantity), 0) FROM stock_movement m WHERE m.product_key = p.key)"
             " FROM product p ORDER BY p.rowid"
         ).fetchall()
         return [
-            Product(key, name, price, category, bool(weighed), unit, count if counted else None, bool(voucher))
-            for key, name, price, category, weighed, unit, counted, voucher, count in rows
+            Product(key, name, price, category, bool(weighed), unit, count if counted else None, bool(voucher), tax)
+            for key, name, price, category, weighed, unit, counted, voucher, tax, count in rows
         ]
+
+    # ----- tax -----
+
+    def put_tax_settings(self, settings: TaxSettings) -> None:
+        """Replace the till's tax settings. Saved sales keep the tax they were made with."""
+        keys = {rate.key for rate in settings.rates}
+        with transaction(self.db):
+            used = self.db.execute("SELECT DISTINCT tax FROM product WHERE tax NOT IN ('', 'none')").fetchall()
+            missing = {row[0] for row in used} | ({settings.default} - {""})
+            if missing - keys:
+                raise ValueError(f"tax rates still in use: {sorted(missing - keys)}")
+            self.db.execute("DELETE FROM tax_rate")
+            for rate in settings.rates:
+                self.db.execute("INSERT INTO tax_rate VALUES (?, ?, ?)", (rate.key, rate.name, rate.points))
+            for name, value in (
+                ("tax.enabled", str(int(settings.enabled))),
+                ("tax.included", str(int(settings.included))),
+                ("tax.default", settings.default),
+            ):
+                self.db.execute("INSERT OR REPLACE INTO setting VALUES (?, ?)", (name, value))
+
+    def tax_settings(self) -> TaxSettings:
+        values = dict(self.db.execute("SELECT name, value FROM setting WHERE name LIKE 'tax.%'").fetchall())
+        rates = self.db.execute("SELECT key, name, points FROM tax_rate ORDER BY rowid").fetchall()
+        return TaxSettings(
+            enabled=values.get("tax.enabled") == "1",
+            included=values.get("tax.included") == "1",
+            rates=tuple(TaxRate(*rate) for rate in rates),
+            default=values.get("tax.default", ""),
+        )
 
     def stock(self, key: str) -> int:
         row = self.db.execute("SELECT coalesce(sum(quantity), 0) FROM stock_movement WHERE product_key = ?", (key,))
@@ -108,9 +141,9 @@ class Store:
             for position, line in enumerate(sale.lines):
                 p = line.product
                 self.db.execute(
-                    "INSERT INTO sale_line VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (number, position, p.key, p.name, p.price, p.unit, line.quantity, line.total,
-                     line.typed_weight, p.voucher_ok),
+                    "INSERT INTO sale_line VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (number, position, p.key, p.name, p.price, p.unit, line.quantity, line.gross,
+                     line.typed_weight, p.voucher_ok, line.tax_points, line.tax, line.tax_included),
                 )  # fmt: skip
                 if self._counted(p.key):
                     self._movement(p.key, "sold", -line.quantity, number)
@@ -163,6 +196,19 @@ class Store:
 
     # ----- refunds -----
 
+    def _tax_back(self, number: int, position: int, line: SoldLine, quantity: int) -> int:
+        """Tax reversed with this return, cumulatively so a full return reverses every cent."""
+        tax = self.db.execute(
+            "SELECT tax FROM sale_line WHERE sale_id = ? AND position = ?", (number, position)
+        ).fetchone()[0]
+        already = self.db.execute(
+            "SELECT coalesce(sum(l.tax), 0) FROM refund_line l JOIN refund r ON r.id = l.refund_id"
+            " WHERE r.sale_id = ? AND l.position = ?",
+            (number, position),
+        ).fetchone()[0]
+        after = line.returned + quantity
+        return int((tax * after * 2 + line.quantity) // (line.quantity * 2) - already)
+
     def plan(self, number: int, quantities: list[int]) -> Plan:
         past = self.past_sale(number)
         return plan_refund(past.lines, past.tenders, quantities, past.refunds, past.rounding)
@@ -203,7 +249,10 @@ class Store:
             for position, (quantity, amount) in enumerate(zip(quantities, plan.line_amounts)):
                 if not quantity:
                     continue
-                self.db.execute("INSERT INTO refund_line VALUES (?, ?, ?, ?)", (refund_id, position, quantity, amount))
+                tax = self._tax_back(number, position, past.lines[position], quantity)
+                self.db.execute(
+                    "INSERT INTO refund_line VALUES (?, ?, ?, ?, ?)", (refund_id, position, quantity, amount, tax)
+                )
                 if position in restock and self._counted(past.keys[position]):
                     self._movement(past.keys[position], "returned", quantity, number)
             for part in chosen.methods:

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from .money import ONE, line_total, round_cash
+from .tax import TaxSettings, tax_on
 
 
 @dataclass(frozen=True)
@@ -17,6 +18,7 @@ class Product:
     unit: str = ""
     stock: int | None = None  # thousandths; None means not counted
     voucher_ok: bool = False
+    tax: str = ""  # empty for the till's default, "none", or a rate key
 
 
 @dataclass
@@ -24,10 +26,22 @@ class Line:
     product: Product
     quantity: int
     typed_weight: bool = False
+    tax_points: int = 0  # the rate when the line was added
+    tax_included: bool = False
 
     @property
     def total(self) -> int:
+        """Shelf price times quantity."""
         return line_total(self.product.price, self.quantity)
+
+    @property
+    def tax(self) -> int:
+        return tax_on(self.total, self.tax_points, self.tax_included)
+
+    @property
+    def gross(self) -> int:
+        """What the customer pays for this line."""
+        return self.total if self.tax_included else self.total + self.tax
 
 
 @dataclass(frozen=True)
@@ -49,6 +63,7 @@ class Payment:
 @dataclass
 class Sale:
     cash_step: int = 1
+    tax: TaxSettings = field(default_factory=TaxSettings)
     lines: list[Line] = field(default_factory=list)
     payments: list[Payment] = field(default_factory=list)
     rounding: int = 0  # cash rounding applied to this sale, may be negative
@@ -56,7 +71,11 @@ class Sale:
 
     @property
     def total(self) -> int:
-        return sum(line.total for line in self.lines)
+        return sum(line.gross for line in self.lines)
+
+    @property
+    def tax_total(self) -> int:
+        return sum(line.tax for line in self.lines)
 
     @property
     def paid(self) -> int:
@@ -82,7 +101,7 @@ class Sale:
     @property
     def voucher_due(self) -> int:
         """The most that vouchers may still cover: unpaid eligible goods only."""
-        eligible = sum(line.total for line in self.lines if line.product.voucher_ok)
+        eligible = sum(line.gross for line in self.lines if line.product.voucher_ok)
         used = sum(p.applied for p in self.payments if p.method == "Voucher")
         return max(min(eligible - used, self.due), 0)
 
@@ -98,13 +117,16 @@ class Sale:
         self._editable()
         if quantity <= 0:
             raise ValueError("quantity must be above zero")
+        rate = self.tax.rate_for(product.tax)
+        new = Line(product, quantity, typed_weight, rate.points if rate else 0, bool(rate) and self.tax.included)
         if not product.weighed:
             for line in self.lines:
-                # A changed price applies to new lines only.
-                if line.product.key == product.key and line.product.price == product.price:
+                # A changed price or tax applies to new lines only.
+                same = (line.product.key, line.product.price, line.tax_points, line.tax_included)
+                if same == (product.key, product.price, new.tax_points, new.tax_included):
                     line.quantity += quantity
                     return
-        self.lines.append(Line(product, quantity, typed_weight))
+        self.lines.append(new)
 
     def set_quantity(self, index: int, quantity: int) -> None:
         self._editable()

@@ -10,10 +10,16 @@ from PySide6.QtCore import Property, QObject, Signal, Slot
 from .. import demo
 from ..domain.money import ONE, line_total, money, parse_decimal, quantity_text, round_cash
 from ..domain.sale import Product, Sale
+from ..domain.tax import NO_TAX, TaxRate
 
 PAGE = 16  # product tiles on one page
 ROWS = 4  # cart rows on one page
 ADMIN_ROWS = 8  # products on one page of the admin list
+
+
+def _percent(points: int) -> str:
+    whole, part = divmod(points, 100)
+    return f"{whole}.{part:02d}".rstrip("0").rstrip(".") + "%"
 
 
 class Controller(QObject):
@@ -22,8 +28,10 @@ class Controller(QObject):
     def __init__(self) -> None:
         super().__init__()
         self.products: dict[str, Product] = {p.key: p for p in demo.PRODUCTS}
-        self.sale = Sale(cash_step=demo.CASH_STEP)
+        self.tax = demo.TAX
+        self.sale = Sale(cash_step=demo.CASH_STEP, tax=self.tax)
         self._screen = "start"
+        self._rate: str | None = None  # tax rate whose percentage is being typed
         self._clerk = ""
         self._category = "Favourites"
         self._page = 0
@@ -84,6 +92,8 @@ class Controller(QObject):
             "lines": f"Lines {first + 1}-{end} of {count}" if count > ROWS else "",
             "entering": bool(self._weigh) or self._line is not None,
             "total": money(sale.total),
+            "taxText": self._tax_text(),
+            "taxSettings": self._tax_view(),
             "totalCents": sale.total,
             "frozen": not self._can_edit(),
             "entry": self._entry,
@@ -199,8 +209,36 @@ class Controller(QObject):
             "name": p.name,
             "price": money(p.price),
             "pricing": self._pricing,
+            "taxOn": self.tax.enabled,
+            "taxChoice": "Tax: " + self._choice_name(p.tax),
             "counted": p.stock is not None,
             "stock": "" if p.stock is None else quantity_text(p.stock),
+        }
+
+    def _tax_text(self) -> str:
+        sale = self.sale
+        if not sale.tax_total:
+            return ""
+        included = all(line.tax_included for line in sale.lines if line.tax_points)
+        return f"{money(sale.tax_total)} tax " + ("included" if included else "in total")
+
+    def _choice_name(self, choice: str) -> str:
+        if choice == NO_TAX:
+            return "none"
+        key = choice or self.tax.default
+        name = next((r.name + " " + _percent(r.points) for r in self.tax.rates if r.key == key), "none")
+        return name if choice else f"default ({name})"
+
+    def _tax_view(self) -> dict:
+        return {
+            "enabled": self.tax.enabled,
+            "included": self.tax.included,
+            "noDefault": not self.tax.default,
+            "editing": next((r.name for r in self.tax.rates if r.key == self._rate), ""),
+            "rates": [
+                {"key": r.key, "name": r.name, "percent": _percent(r.points), "isDefault": r.key == self.tax.default}
+                for r in self.tax.rates
+            ],
         }
 
     def _refund_view(self) -> dict:
@@ -247,7 +285,7 @@ class Controller(QObject):
             self._emit("Settle the card payment first.")
             return
         self._screen, self._entry, self._weigh, self._line = screen, "", None, None
-        self._ask = None
+        self._ask, self._rate = None, None
         self._pay, self._pricing = "card" if self.sale.pending else "cash", False
         self._emit()
 
@@ -486,7 +524,7 @@ class Controller(QObject):
 
     @Slot()
     def newSale(self) -> None:
-        self.sale = Sale(cash_step=demo.CASH_STEP)
+        self.sale = Sale(cash_step=demo.CASH_STEP, tax=self.tax)
         self._allowed, self._ask = set(), None
         self._screen, self._entry, self._undo, self._cart_back = "sell", "", None, 0
         self._line, self._weigh = None, None
@@ -518,6 +556,55 @@ class Controller(QObject):
         self.products[self._admin] = replace(self.products[self._admin], price=typed)
         self._pricing, self._entry = False, ""
         self._emit()
+
+    @Slot()
+    def cycleTax(self) -> None:
+        """Default, then no tax, then each rate in turn."""
+        p = self.products[self._admin]
+        choices = ["", NO_TAX, *(r.key for r in self.tax.rates)]
+        self.products[p.key] = replace(p, tax=choices[(choices.index(p.tax) + 1) % len(choices)])
+        self._emit()
+
+    # ----- tax settings -----
+
+    def _set_tax(self, **changes: object) -> None:
+        self.tax = replace(self.tax, **changes)  # type: ignore[arg-type]
+        self.sale.tax = self.tax  # lines already in the basket keep their rate
+        self._emit()
+
+    @Slot()
+    def toggleTax(self) -> None:
+        self._set_tax(enabled=not self.tax.enabled)
+
+    @Slot()
+    def toggleTaxIncluded(self) -> None:
+        self._set_tax(included=not self.tax.included)
+
+    @Slot(str)
+    def defaultRate(self, key: str) -> None:
+        self._set_tax(default=key)
+
+    @Slot(str)
+    def editRate(self, key: str) -> None:
+        self._rate, self._entry = key, ""
+        self._emit()
+
+    @Slot()
+    def saveRate(self) -> None:
+        typed = self._typed_cents()  # two decimals of a percent are hundredths of it
+        if self._rate is None or typed is None or typed > 10000:
+            return
+        key, self._rate, self._entry = self._rate, None, ""
+        self._set_tax(rates=tuple(replace(r, points=typed) if r.key == key else r for r in self.tax.rates))
+
+    @Slot()
+    def addRate(self) -> None:
+        number = len(self.tax.rates) + 1
+        if number > 5:
+            return
+        rate = TaxRate(f"rate{number}", f"Rate {number}", 0)
+        self._rate, self._entry = rate.key, ""
+        self._set_tax(rates=(*self.tax.rates, rate))
 
     @Slot()
     def toggleCounted(self) -> None:

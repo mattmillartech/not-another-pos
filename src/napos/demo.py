@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from .domain.sale import Product
+from .domain.tax import TaxRate, TaxSettings
 
 SHOP = "Demo Stall"
 CLERKS = ["Alex", "Sam", "Riley"]
@@ -10,6 +11,8 @@ CATEGORIES = ["Favourites", "Food", "Drinks", "By weight", "Gifts"]
 CASH_STEP = 5
 VOUCHER_NAME = "Town voucher"
 VOUCHER_VALUE = 500
+# Off until switched on in Settings. The rates are made up.
+TAX = TaxSettings(rates=(TaxRate("standard", "Standard", 1000), TaxRate("reduced", "Reduced", 500)), default="standard")
 
 PRODUCTS = [
     Product("bread", "Bread loaf", 650, "Food", stock=8000, voucher_ok=True),

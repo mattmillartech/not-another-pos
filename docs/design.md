@@ -13,7 +13,8 @@ Status: proposed. No code has been written against it yet.
 
 - Products with sizes or other variations, each with its own price.
 - Optional stock counts per product or size: they fall with each sale, and are received and corrected in admin.
-- Optional sales tax rates per product, and optional rounding of cash to the smallest coin in use.
+- Sales tax set for the whole till (on or off, rates, default, included in prices or added) and per item.
+- Optional rounding of cash to the smallest coin in use.
 - Items sold by piece or by weight. Weight comes from a serial scale or is typed in.
 - Quantities: tap to add, plus and minus buttons, or type a number, fractions included.
 - Barcodes and short lookup codes per product and size. A USB scanner that types like a keyboard works. An unknown code offers to add the product.

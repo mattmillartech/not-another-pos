@@ -22,7 +22,17 @@ MIGRATIONS = (
         weighed INTEGER NOT NULL DEFAULT 0,
         unit TEXT NOT NULL DEFAULT '',
         counted INTEGER NOT NULL DEFAULT 0,
-        voucher_ok INTEGER NOT NULL DEFAULT 0
+        voucher_ok INTEGER NOT NULL DEFAULT 0,
+        tax TEXT NOT NULL DEFAULT ''
+    );
+    CREATE TABLE tax_rate (
+        key TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        points INTEGER NOT NULL CHECK (points >= 0)
+    );
+    CREATE TABLE setting (
+        name TEXT PRIMARY KEY,
+        value TEXT NOT NULL
     );
     CREATE TABLE sale (
         id INTEGER PRIMARY KEY,
@@ -43,6 +53,9 @@ MIGRATIONS = (
         net INTEGER NOT NULL,
         typed_weight INTEGER NOT NULL,
         voucher_ok INTEGER NOT NULL,
+        tax_points INTEGER NOT NULL,
+        tax INTEGER NOT NULL,
+        tax_included INTEGER NOT NULL,
         PRIMARY KEY (sale_id, position)
     );
     CREATE TABLE payment (
@@ -72,6 +85,7 @@ MIGRATIONS = (
         position INTEGER NOT NULL,
         quantity INTEGER NOT NULL CHECK (quantity > 0),
         amount INTEGER NOT NULL,
+        tax INTEGER NOT NULL,
         PRIMARY KEY (refund_id, position)
     );
     CREATE TABLE refund_method (

@@ -23,6 +23,7 @@ Rectangle {
                 case "admin": return "AdminScreen.qml"
                 case "refund": return "RefundScreen.qml"
                 case "close": return "CloseScreen.qml"
+                case "settings": return "SettingsScreen.qml"
                 default: return "SellScreen.qml"
                 }
             }
