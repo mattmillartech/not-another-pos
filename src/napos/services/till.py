@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import secrets
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -88,6 +88,7 @@ class Till:
         self._drawer = drawer  # opens the cash drawer; None when the till cannot
         self.drawer_simulated = drawer_simulated(drawer)
         self._drawer_call = Patience("drawer", DRAWER_WAIT)
+        self._pulse_hook: Callable[[Callable[[], str]], None] | None = None
         self._opened_for = 0  # the last sale the drawer was opened for
         self._opened_refund = ""  # and the last refund
         self.recovery_key = recovery_key  # only until the first setup is finished
@@ -420,14 +421,33 @@ class Till:
     def opens_drawer(self) -> bool:
         return drawer_connected(self._drawer)
 
+    @contextmanager
+    def defer_drawer(self, schedule: Callable[[Callable[[], str]], None]) -> Iterator[None]:
+        """Collect hardware drawer pulses for the caller to run off-thread instead of blocking here."""
+        previous = self._pulse_hook
+        self._pulse_hook = schedule
+        try:
+            yield
+        finally:
+            self._pulse_hook = previous
+
     def _pulse(self, *, include_details: bool = True) -> str:
         """Open the drawer once and say what went wrong. The caller has saved the reason first."""
         drawer = self._drawer
         if drawer is None:
             return ""
+        call = self._drawer_call
+        if self._pulse_hook is not None:
+            self._pulse_hook(lambda: self._pulse_now(drawer, call, include_details=include_details))
+            return ""
+        return self._pulse_now(drawer, call, include_details=include_details)
+
+    @staticmethod
+    def _pulse_now(drawer: DrawerDevice, call: Patience, *, include_details: bool = True) -> str:
+        """Send one hardware pulse to `drawer` synchronously and return any failure message."""
         deadline = monotonic() + DRAWER_WAIT
         try:
-            self._drawer_call.call(lambda: open_cash_drawer(drawer, deadline=deadline), deadline=deadline)
+            call.call(lambda: open_cash_drawer(drawer, deadline=deadline), deadline=deadline)
         except Exception as error:  # noqa: BLE001 - the record stands, whatever the hardware does
             code = error.code if isinstance(error, DeviceError) else type(error).__name__
             logging.getLogger(__name__).warning("drawer pulse error: %s", code)

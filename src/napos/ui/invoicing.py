@@ -26,8 +26,17 @@ class Invoicing:
         _clerk: str
         _naming: Naming | None
         _drawer_activity: int
+        _message: str
 
         def _emit(self, message: str = "") -> None: ...
+        def _emit_drawer_fallback(self, problem: str) -> None: ...
+        def _dispatch_drawer(
+            self,
+            pulses: list[Callable[[], str]],
+            on_problem: Callable[[str], None],
+            *,
+            then: Callable[[], None] | None = None,
+        ) -> None: ...
         def _ask_admin(
             self,
             then: str,
@@ -115,9 +124,21 @@ class Invoicing:
             self._ask_admin("", question, record=self._record_invoice)
 
     def _record_invoice(self, code: str) -> tuple[Attempt, str]:
-        attempt, problem = self._invoices.confirm(self._clerk or self.till.admins()[0].name, code, self.now())
+        pulses: list[Callable[[], str]] = []
+        with self.till.defer_drawer(pulses.append):
+            attempt, problem = self._invoices.confirm(self._clerk or self.till.admins()[0].name, code, self.now())
         if self._invoices.moved_cash:
             self._drawer_activity += 1
+        done = self._invoices.done
+
+        def on_invoice_drawer_problem(drawer_problem: str) -> None:
+            if self._screen == "invoices" and self._invoices.mode == "done" and self._invoices.done is done:
+                self._invoices.done["drawer"] = drawer_problem
+                self._emit(self._message)
+            else:
+                self._emit_drawer_fallback(drawer_problem)
+
+        self._dispatch_drawer(pulses, on_invoice_drawer_problem)
         return attempt, problem
 
     @Slot()

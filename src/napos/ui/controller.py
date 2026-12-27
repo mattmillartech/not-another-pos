@@ -371,6 +371,41 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         if callback:
             callback(result, error)
 
+    def _emit_drawer_fallback(self, problem: str) -> None:
+        """Surface a late cash drawer failure without overwriting the active screen state."""
+        if not problem:
+            return
+        self._emit(f"{self._message}\n{problem}" if self._message else problem)
+
+    def _dispatch_drawer(
+        self,
+        pulses: list[Callable[[], str]],
+        on_problem: Callable[[str], None],
+        *,
+        then: Callable[[], None] | None = None,
+    ) -> None:
+        """Run any deferred cash drawer pulse off the Qt thread, then run `then` if given."""
+        if not pulses:
+            if then is not None:
+                then()
+            return
+
+        def work() -> str:
+            problems = [problem for pulse in pulses if (problem := pulse())]
+            return "\n".join(problems)
+
+        def done(result: Any, error: Exception | None) -> None:
+            if error is not None:
+                problem = f"The drawer did not open, so use its key. ({error})"
+            else:
+                problem = str(result) if result else ""
+            if problem:
+                on_problem(problem)
+            if then is not None:
+                then()
+
+        self._run_off_thread(work, done)
+
     # ----- first-run setup -----
 
     def _setup_view(self) -> dict[str, Any]:
@@ -528,10 +563,18 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
     def _try_passcode(self, lock: Lock, code: str) -> None:
         if lock.then == "reverse":
             taken = list(self.sale.payments)
+            pulses: list[Callable[[], str]] = []
             try:
-                result, unsaved = self.till.reverse_payments(
-                    self._reversal, self._checkout, self._seller, self.sale, frozenset(self._voided), code, self.now()
-                )
+                with self.till.defer_drawer(pulses.append):
+                    result, unsaved = self.till.reverse_payments(
+                        self._reversal,
+                        self._checkout,
+                        self._seller,
+                        self.sale,
+                        frozenset(self._voided),
+                        code,
+                        self.now(),
+                    )
             except (SaveFailed, ValueError) as error:  # the payments stay on the sale
                 self._lock = None
                 self._emit(f"Not reversed: {error}")
@@ -539,6 +582,17 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             if result.person:
                 self._lock = None
                 self._reversed(taken, unsaved)
+                reversal_msg = self._message
+
+                def on_reverse_drawer_problem(drawer_problem: str) -> None:
+                    if self._message == reversal_msg:
+                        done = "Payments reversed. The basket is unlocked."
+                        details = "\n".join(filter(None, (drawer_problem, unsaved)))
+                        self._emit(f"{done}\n{details}")
+                    else:
+                        self._emit_drawer_fallback(drawer_problem)
+
+                self._dispatch_drawer(pulses, on_reverse_drawer_problem)
                 return
         elif lock.then == "resume":
             try:
@@ -2852,7 +2906,9 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         if printer is None:
             return
         self._saved = {**self._saved, "printing": True, "printerAlert": "", "reprintStatus": ""}
+        self._print_receipt(printer, receipt, number, reprint=reprint)
 
+    def _print_receipt(self, printer: ReceiptPrinter, receipt: tuple[str, ...], number: str, *, reprint: bool) -> None:
         def done(_: Any, error: Exception | None) -> None:
             problem = code = ""
             if error is not None:
@@ -2886,25 +2942,42 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._last_receipt = self._receipt(number, lines, change)
         more = len(lines) - RECEIPT_ROWS
         bill = self.sale.invoice
+        pulses: list[Callable[[], str]] = []
+        with self.till.defer_drawer(pulses.append):
+            drawer_alert = self.till.open_for_sale(number)
+        receipt_no = str(number)
+        printer, receipt = self.printer, self._last_receipt
         self._saved = {
-            "receipt": str(number),
+            "receipt": receipt_no,
             "total": money(self.sale.total),
             "change": money(change),
             "invoice": f"{money(bill.applied)} on an invoice to {bill.customer}, not paid yet" if bill else "",
             "lines": lines[:RECEIPT_ROWS],
             "more": f"and {more} more {'line' if more == 1 else 'lines'}" if more > 0 else "",
-            "drawerAlert": self.till.open_for_sale(number),  # before the receipt: the clerk owes change
+            "drawerAlert": drawer_alert,
             "printerAlert": "",
             "reprintStatus": "",
-            "printing": False,
-            "canReprint": self.printer is not None,
+            "printing": printer is not None,
+            "canReprint": printer is not None,
             "simulated": "Demo: the printer and drawer are simulated, so nothing prints or opens."
             if self._simulated
             else "",
         }
-        self._print(reprint=False)
         self._screen = "saved"
         self._emit()
+
+        def on_sale_drawer_problem(problem: str) -> None:
+            if self._saved.get("receipt") == receipt_no:
+                self._saved = {**self._saved, "drawerAlert": problem}
+                self._emit(self._message)
+            else:
+                self._emit_drawer_fallback(problem)
+
+        start_print = (
+            (lambda: self._print_receipt(printer, receipt, receipt_no, reprint=False)) if printer is not None else None
+        )
+        # Pulse the drawer before the receipt prints: the clerk owes change, and a shared transport must not drop it.
+        self._dispatch_drawer(pulses, on_sale_drawer_problem, then=start_print)
 
     @Slot()
     def reprintReceipt(self) -> None:
@@ -3463,14 +3536,18 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
 
     @Slot()
     def refundConfirm(self) -> None:
+        pulses: list[Callable[[], str]] = []
+
         def act() -> str:
             saved = self._desk.done
-            problem = self._desk.confirm(self._clerk or demo.ADMIN)
+            with self.till.defer_drawer(pulses.append):
+                problem = self._desk.confirm(self._clerk or demo.ADMIN)
             if saved is None and self._desk.done is not None and self._desk.done.cash:
                 self._drawer_activity += 1
             return problem
 
         self._desk_does(act)
+        self._dispatch_drawer(pulses, self._emit_drawer_fallback)
 
     # ----- cash drawer actions -----
 
@@ -3568,9 +3645,11 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             raise ValueError("there is nothing to record")
         cents = 0 if action.kind == "no_sale" else (self._typed_cents() or 0)
         clerk = self._clerk or self.till.admins()[0].name
-        event, attempt, problem = self.till.record_drawer_event(
-            action.request, action.kind, cents, clerk, action.reason, code, self.now()
-        )
+        pulses: list[Callable[[], str]] = []
+        with self.till.defer_drawer(pulses.append):
+            event, attempt, problem = self.till.record_drawer_event(
+                action.request, action.kind, cents, clerk, action.reason, code, self.now()
+            )
         if event is None:
             return attempt, problem
         self._drawer_activity += 1
@@ -3580,6 +3659,15 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         action.message = problem or ("" if self.till.opens_drawer else "Open the drawer with its key.")
         if self.till.drawer_simulated and not problem:
             action.message = "The demo has a simulated drawer, so nothing opened."
+
+        def on_drawer_problem(drawer_problem: str) -> None:
+            if self._drawer_action is action:
+                action.message = f"{problem} {drawer_problem}".strip()
+                self._emit(self._message)
+            else:
+                self._emit_drawer_fallback(drawer_problem)
+
+        self._dispatch_drawer(pulses, on_drawer_problem)
         return attempt, ""
 
     @Slot()

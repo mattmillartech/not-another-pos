@@ -481,9 +481,23 @@ def test_only_the_admin_counts_and_closes(shop) -> None:
 
 
 def test_money_given_back_opens_the_drawer_once_after_it_is_recorded(shop) -> None:
+    import time
+
+    from PySide6.QtCore import QCoreApplication
+
+    QCoreApplication.instance() or QCoreApplication([])
+
+    def drain() -> None:
+        deadline = time.monotonic() + 5
+        while controller._bg_callbacks:
+            assert time.monotonic() < deadline
+            QCoreApplication.processEvents()
+            time.sleep(0.01)
+
     controller, drawer, _ = shop
     db = controller.till.store.db
     _sell(controller, "bread")
+    drain()
     controller.newSale()
     assert drawer.pulses == 1
     _admin(controller, "refund")
@@ -493,10 +507,12 @@ def test_money_given_back_opens_the_drawer_once_after_it_is_recorded(shop) -> No
     controller.refundReview()
     db.execute("CREATE TRIGGER fail BEFORE INSERT ON refund BEGIN SELECT RAISE(ABORT, 'disk full'); END")
     controller.refundConfirm()
+    drain()
     assert drawer.pulses == 1 and "disk full" in controller.view["message"]
     db.execute("DROP TRIGGER fail")
     controller.refundConfirm()
     controller.refundConfirm()
+    drain()
     assert drawer.pulses == 2 and db.execute("SELECT count(*) FROM refund").fetchone() == (1,)
 
     # Payments reversed on an unfinished sale: cash opens it, and a fault is said beside the result.
@@ -506,6 +522,7 @@ def test_money_given_back_opens_the_drawer_once_after_it_is_recorded(shop) -> No
     controller.startReverse()
     controller.confirmReverse()
     _enter_lock(controller, "1234")
+    drain()
     message = controller.view["message"]
     assert "Payments reversed" in message and "did not open" in message
     assert db.execute("SELECT count(*) FROM payment_reversal").fetchone() == (1,)
