@@ -14,6 +14,7 @@ from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 from ..data.database import connect
 from ..data.keys import create_key, read_key, recovery_text
 from ..data.store import CashDrawerEvent, DrawerDay, Handover, PastSale, Quote, Store, check_drawer_event
+from ..devices.drawer import DrawerDevice, drawer_connected, open_cash_drawer
 from ..domain.access import MAX_WAIT, Person, wait_after
 from ..domain.discount import Discount
 from ..domain.money import ONE
@@ -60,7 +61,7 @@ class Till:
         store: Store,
         methods: dict[str, Method],
         saves: bool = True,
-        drawer: Callable[[], None] | None = None,
+        drawer: DrawerDevice | None = None,
     ) -> None:
         self.store = store
         self.methods = methods
@@ -264,8 +265,12 @@ class Till:
     # ----- cash drawer -----
 
     @property
+    def drawer(self) -> DrawerDevice | None:
+        return self._drawer
+
+    @property
     def opens_drawer(self) -> bool:
-        return self._drawer is not None
+        return drawer_connected(self._drawer)
 
     def set_drawer_passcode(self, required: bool, code: str, now: float) -> tuple[Attempt, str]:
         """Switch the passcode for drawer events on or off, which itself needs the admin passcode."""
@@ -300,9 +305,9 @@ class Till:
         self._day_stale = True
         if new and self._drawer is not None:
             try:
-                self._drawer()
-            except Exception as error:  # the record stands, whatever the hardware does
-                logging.getLogger(__name__).exception("the drawer did not open")
+                open_cash_drawer(self._drawer)
+            except Exception as error:  # noqa: BLE001 — the record stands, whatever the hardware does
+                logging.getLogger(__name__).warning("drawer pulse failed: %s", type(error).__name__)
                 problem = f"{problem} The drawer did not open: {error}".strip()
         return event, attempt, problem
 
@@ -397,13 +402,17 @@ class Till:
 
 
 def open_demo(
-    products: Iterable[Product], tax: TaxSettings, methods: dict[str, Method], people: Iterable[Person]
+    products: Iterable[Product],
+    tax: TaxSettings,
+    methods: dict[str, Method],
+    people: Iterable[Person],
+    drawer: DrawerDevice | None = None,
 ) -> Till:
     """A till whose database is in memory and is gone when it closes."""
     store = Store(connect(Path(":memory:"), secrets.token_bytes(32)))
     store.initialise(products, tax)
     store.put_people(people)
-    return Till(store, methods, saves=False)
+    return Till(store, methods, saves=False, drawer=drawer)
 
 
 def open_trial(
@@ -413,6 +422,7 @@ def open_trial(
     methods: dict[str, Method],
     show_recovery: Callable[[str], None],
     people: Iterable[Person] = (),
+    drawer: DrawerDevice | None = None,
 ) -> Till:
     """Open the trial database in `folder`, filling a new one with sample products.
 
@@ -437,4 +447,4 @@ def open_trial(
         store.initialise(products, tax)
     if not store.people():  # also a database from before there were passcodes
         store.put_people(people)
-    return Till(store, methods)
+    return Till(store, methods, drawer=drawer)

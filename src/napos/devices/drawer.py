@@ -1,0 +1,71 @@
+"""Cash drawer protocol, callable compatibility helper, and in-memory simulator."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Protocol, runtime_checkable
+
+from .base import DeviceError, DeviceStatus
+
+
+@runtime_checkable
+class CashDrawer(Protocol):
+    """Interface for a cash drawer or simulator."""
+
+    @property
+    def connected(self) -> bool: ...
+
+    def status(self) -> DeviceStatus: ...
+
+    def open(self) -> None:
+        """Send one pulse to open the cash drawer."""
+
+
+DrawerDevice = CashDrawer | Callable[[], None]
+
+
+def open_cash_drawer(drawer: DrawerDevice) -> None:
+    """Open a cash drawer via either a `CashDrawer` protocol object or a plain callable."""
+    if callable(drawer):
+        drawer()
+    else:
+        drawer.open()
+
+
+def drawer_connected(drawer: DrawerDevice | None) -> bool:
+    """Return whether a configured drawer protocol or callable is available."""
+    if drawer is None:
+        return False
+    if callable(drawer):
+        return True
+    return drawer.connected
+
+
+class CashDrawerSimulator:
+    """In-memory cash drawer simulator for tests and demo/trial runs."""
+
+    def __init__(self, connected: bool = True, name: str = "Simulated cash drawer") -> None:
+        self._connected = connected
+        self._name = name
+        self.pulses = 0
+
+    @property
+    def connected(self) -> bool:
+        return self._connected
+
+    @connected.setter
+    def connected(self, value: bool) -> None:
+        self._connected = value
+
+    def set_connected(self, connected: bool) -> None:
+        self._connected = connected
+
+    def status(self) -> DeviceStatus:
+        if self._connected:
+            return DeviceStatus(name=self._name, connected=True)
+        return DeviceStatus(name=self._name, connected=False, message="Cash drawer is unplugged.")
+
+    def open(self) -> None:
+        if not self._connected:
+            raise DeviceError("Cash drawer is unplugged.", code="drawer_unplugged")
+        self.pulses += 1
