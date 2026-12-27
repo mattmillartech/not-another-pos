@@ -351,6 +351,9 @@ class Store:
             changed = self.db.execute("UPDATE person SET name = ? WHERE name = ?", (new_name, old_name)).rowcount
             if changed != 1:
                 raise ValueError(f"there is no person called {old_name!r}")
+            # Baskets still to be sold are theirs under the new name. Saved sales keep the name they had.
+            for table in ("parked_cart", "pending_checkout"):
+                self.db.execute(f"UPDATE {table} SET clerk = ? WHERE clerk = ?", (new_name, old_name))
 
     def initialised(self) -> bool:
         return self.db.execute("SELECT 1 FROM setting WHERE name = 'setup.done'").fetchone() is not None

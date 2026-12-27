@@ -84,11 +84,14 @@ class ManagingStaff:
         ):
             self._emit(reason)
             return
-        self._staff_types(
-            "New name",
-            one.name,
-            lambda name: self._staff.rename(name, signed_in=self._clerk, pending_owner=self._pending_owner()),
-        )
+
+        def rename(name: str) -> None:
+            old = one.name
+            self._staff.rename(name, signed_in=self._clerk, pending_owner=self._pending_owner())
+            if self._owner == old:  # the basket left on screen is theirs under the new name
+                self._owner = self._staff.picked
+
+        self._staff_types("New name", one.name, rename)
 
     @Slot()
     def staffToggleActive(self) -> None:

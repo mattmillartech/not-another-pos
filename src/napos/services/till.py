@@ -721,6 +721,7 @@ class Till:
                 raise ValueError(f"There is already someone named {existing}.")
         with writing():
             self.store.rename_person(old_name, cleaned)
+        self.parked = [replace(cart, clerk=cleaned) if cart.clerk == old_name else cart for cart in self.parked]
         updated = replace(person, name=cleaned)
         self.people = {
             (cleaned if key == old_name else key): (updated if key == old_name else value)
