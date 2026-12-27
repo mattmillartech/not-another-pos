@@ -115,7 +115,9 @@ class CatalogImportDesk:
             self._entries_cache = []
             self.error = f"Cannot open folder: {err}"
             return
-        dirs = sorted((p for p in items if kinds[p] == "dir" and not p.name.startswith(".")), key=lambda p: p.name.casefold())
+        dirs = sorted(
+            (p for p in items if kinds[p] == "dir" and not p.name.startswith(".")), key=lambda p: p.name.casefold()
+        )
         csvs = sorted(
             (p for p in items if kinds[p] == "file" and p.suffix.casefold() == ".csv" and not p.name.startswith(".")),
             key=lambda p: p.name.casefold(),
@@ -167,13 +169,13 @@ class CatalogImportDesk:
         self.mode = mode
         self.dry_run = None
 
-    def cycle_column(self, field_name: str) -> None:
+    def cycle_column(self, field_name: str, by: int = 1) -> None:
         if self.parsed is None or field_name not in CANONICAL_HEADERS:
             return
         options = ["", *self.parsed.headers]
         current = self.mapping.get(field_name, "")
         idx = options.index(current) if current in options else 0
-        self.mapping[field_name] = options[(idx + 1) % len(options)]
+        self.mapping[field_name] = options[(idx + by) % len(options)]
         self.preset = "custom"
         self.dry_run = None
 
@@ -324,13 +326,13 @@ class CatalogImportDesk:
 
 
 def write_template_file(folder: Path) -> Path:
-    dest = folder / "napos-catalog-template.csv"
+    dest = folder / "napos-catalogue-template.csv"
     dest.write_text(starter_template_csv(), encoding="utf-8")
     return dest
 
 
 def write_catalog_file(folder: Path, products: list[Product]) -> Path:
-    dest = folder / "napos-catalog-export.csv"
+    dest = folder / "napos-catalogue-export.csv"
     dest.write_text(export_catalog_csv(products), encoding="utf-8")
     return dest
 

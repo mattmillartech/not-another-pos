@@ -150,7 +150,9 @@ def _format_price(cents: int) -> str:
 def starter_template_csv() -> str:
     """Return a canonical UTF-8 starter CSV template with sample products."""
     samples = (
-        Product("apple-pie", "Apple pie", 1450, "Food", stock=10000, voucher_ok=True, barcode="0123456789012", code="101"),
+        Product(
+            "apple-pie", "Apple pie", 1450, "Food", stock=10000, voucher_ok=True, barcode="0123456789012", code="101"
+        ),
         Product("sourdough", "Sourdough loaf", 725, "Food", stock=6000, voucher_ok=True, code="102"),
         Product("cheddar-kg", "Aged cheddar", 2150, "By weight", weighed=True, unit="kg", tax="none", code="201"),
         Product("canvas-tote", "Canvas tote", 950, "Gifts", barcode="0123456789098", code="301"),
@@ -267,21 +269,25 @@ def detect_preset(headers: tuple[str, ...]) -> PresetName:
     """Detect whether headers match Not Another POS, Square POS, or Shopify POS."""
     normed = {_norm(h) for h in headers}
     square_hits = sum(
-        1
-        for sig in ("token", "item name", "variation name", "gtin", "reporting category")
-        if sig in normed
+        1 for sig in ("token", "item name", "variation name", "gtin", "reporting category") if sig in normed
     )
     if any(h.startswith("current quantity") for h in normed):
         square_hits += 1
     shopify_hits = sum(
         1
-        for sig in ("handle", "title", "variant sku", "variant price", "variant inventory qty", "variant barcode", "variant taxable")
+        for sig in (
+            "handle",
+            "title",
+            "variant sku",
+            "variant price",
+            "variant inventory qty",
+            "variant barcode",
+            "variant taxable",
+        )
         if sig in normed
     )
     native_hits = sum(
-        1
-        for sig in ("key", "name", "price", "category", "weighed", "voucher ok", "tax", "hidden")
-        if sig in normed
+        1 for sig in ("key", "name", "price", "category", "weighed", "voucher ok", "tax", "hidden") if sig in normed
     )
     if shopify_hits >= 2 and shopify_hits >= square_hits and shopify_hits >= native_hits:
         return "shopify"
@@ -296,7 +302,11 @@ def build_mapping(headers: tuple[str, ...], preset: PresetName) -> dict[str, str
     """Build a field -> CSV header mapping for the given preset."""
     if preset == "square":
         key_col = _find_header(headers, ("sku", "token", "key"))
-        code_col = _find_header(headers, ("token", "code", "short code")) if _norm(key_col) == "sku" else _find_header(headers, ("sku", "code", "short code"))
+        code_col = (
+            _find_header(headers, ("token", "code", "short code"))
+            if _norm(key_col) == "sku"
+            else _find_header(headers, ("sku", "code", "short code"))
+        )
         if code_col == key_col:
             code_col = ""
         return {
@@ -341,7 +351,9 @@ def build_mapping(headers: tuple[str, ...], preset: PresetName) -> dict[str, str
         "category": _find_header(headers, ("category", "department", "type")),
         "weighed": _find_header(headers, ("weighed", "sold by weight", "by weight")),
         "unit": _find_header(headers, ("unit", "measure")),
-        "stock": _find_header(headers, ("stock", "stock count", "quantity", "qty", "current quantity"), prefix="current quantity"),
+        "stock": _find_header(
+            headers, ("stock", "stock count", "quantity", "qty", "current quantity"), prefix="current quantity"
+        ),
         "voucher_ok": _find_header(headers, ("voucher ok", "voucher_ok", "voucher", "voucher eligible")),
         "tax": _find_header(headers, ("tax", "tax key", "tax rate", "tax_rate", "variant taxable")),
         "hidden": _find_header(headers, ("hidden", "archived", "status")),
@@ -439,9 +451,7 @@ class _Row:
         self.errors.append(RowError(self.number, column, message, fix))
 
 
-def _source_rows(
-    parsed: ParsedCsv, mapping: Mapping[str, str], source: PresetName
-) -> tuple[list[_Row], int]:
+def _source_rows(parsed: ParsedCsv, mapping: Mapping[str, str], source: PresetName) -> tuple[list[_Row], int]:
     """The product rows with their keys and names, and how many picture-only rows were left out.
 
     Square lists each variation of an item on its own row. Shopify writes the
@@ -611,7 +621,9 @@ def _read_row(
                 "Format the column as text in the spreadsheet and enter it again.",
             )
     if not row.errors:
-        row.product = replace(base, **values) if base else Product(**{"category": _DEFAULT_CATEGORY, **values, "key": row.key})
+        row.product = (
+            replace(base, **values) if base else Product(**{"category": _DEFAULT_CATEGORY, **values, "key": row.key})
+        )
 
 
 def _check_unique(rows: list[_Row], existing: Mapping[str, Product]) -> None:

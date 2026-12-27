@@ -30,3 +30,5 @@ Both use made-up products. The demo's admin passcode is 1234; a new trial asks y
 ## Licence
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).
+
+The screens use the Inter font, which is under the SIL Open Font License 1.1. See [its licence](src/napos/ui/fonts/LICENSE.txt).

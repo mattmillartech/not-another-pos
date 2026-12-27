@@ -396,7 +396,9 @@ def labels(item, found=None) -> list:
     text = item.property("text")
     if item.property("contentWidth") is not None and text and item.property("truncated") is not None:
         painted = item.mapRectToScene(item.boundingRect())
-        found.append((text, painted.left(), painted.top(), painted.right(), painted.bottom(), item.property("truncated")))
+        found.append(
+            (text, painted.left(), painted.top(), painted.right(), painted.bottom(), item.property("truncated"))
+        )
     for child in item.childItems():
         labels(child, found)
     return found

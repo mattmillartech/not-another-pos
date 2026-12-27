@@ -172,7 +172,17 @@ def test_writes_execute_off_gui_thread_and_preserve_pragmas(qt_app: QCoreApplica
         assert pragmas["synchronous"] == 2  # FULL
         assert pragmas["foreign_keys"] == 1  # ON
 
-        expected = ("open", "complete", "put_product", "receive", "correct_stock", "set_tax", "put_code", "keep", "refund")
+        expected = (
+            "open",
+            "complete",
+            "put_product",
+            "receive",
+            "correct_stock",
+            "set_tax",
+            "put_code",
+            "keep",
+            "refund",
+        )
         for method_name in expected:
             assert method_name in seen_threads, f"{method_name} was not invoked"
             assert seen_threads[method_name] != gui_tid, f"{method_name} ran on the Qt GUI thread"
@@ -274,9 +284,7 @@ def test_busy_guard_blocks_double_taps_and_screen_transitions_while_saving(
         controller.close()
 
 
-def test_failed_sale_preserves_unsaved_state_and_retries_idempotently(
-    qt_app: QCoreApplication, tmp_path: Path
-) -> None:
+def test_failed_sale_preserves_unsaved_state_and_retries_idempotently(qt_app: QCoreApplication, tmp_path: Path) -> None:
     controller = make_trial_controller(tmp_path)
     try:
         controller._worker_read(

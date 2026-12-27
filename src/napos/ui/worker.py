@@ -133,9 +133,7 @@ class TillWorker(QObject):
         self.writeSucceeded.emit(snapshot_till(self._till))
 
     @Slot(object, object, bool)
-    def import_products(
-        self, products: list[Product], counts: Mapping[str, int] | None, add_only: bool
-    ) -> None:
+    def import_products(self, products: list[Product], counts: Mapping[str, int] | None, add_only: bool) -> None:
         assert self._till is not None
         try:
             result = self._till.import_products(products, counts, add_only=add_only)
