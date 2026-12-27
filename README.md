@@ -10,7 +10,7 @@ A free and open-source point of sale for small shops and market stalls.
 
 ## Status
 
-Design stage. There is no runnable code yet. See [docs/design.md](docs/design.md).
+Design stage. There is no runnable code yet. See [the design](docs/design.md), [the screens](docs/UI.md) and [the runbook](docs/RUNBOOK.md).
 
 ## Licence
 

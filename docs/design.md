@@ -12,6 +12,8 @@ Status: proposed. No code has been written against it yet.
 ## Features
 
 - Products with sizes or other variations, each with its own price.
+- Optional stock counts per product or size: they fall with each sale, and are received and corrected in admin.
+- Optional sales tax rates per product, and optional rounding of cash to the smallest coin in use.
 - Items sold by piece or by weight. Weight comes from a serial scale or is typed in.
 - Quantities: tap to add, plus and minus buttons, or type a number, fractions included.
 - Barcodes and short lookup codes per product and size. A USB scanner that types like a keyboard works. An unknown code offers to add the product.
@@ -22,6 +24,7 @@ Status: proposed. No code has been written against it yet.
 - A refund gives money back first, with one limit that comes before it: a method that pays only for marked products can never be left paying for more than the marked products the customer keeps. Its vouchers go back whole, and never so many that the goods kept would be underpaid. The clerk can give one voucher fewer and the money instead, where that leaves the limit intact.
 - A method limited to marked products is always refunded in its own form. Each sale line keeps which methods could pay for it at the time of sale.
 - Payouts to workers and suppliers.
+- A day is opened with a float and closed by counting the drawer.
 - Reports you can lay out yourself and export. There is no accounting integration.
 - Control of the cash drawer.
 - Later: a local interface that lets software propose product and price changes. An admin approves them on the till with a passcode.

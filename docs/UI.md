@@ -1,0 +1,48 @@
+# Not Another POS screens
+
+The screens for [the design](design.md), laid out for 1024×768 at the till's configured scale. Dimensions include padding. Use 8 px gaps, targets at least 48×48, primary actions at least 64 high, 18 px labels and 36 px totals. Give every list visible paging buttons. No gesture, hover or colour alone carries a command. Keep Back visible. Explain blocked actions beside the control.
+
+## Start
+
+The till opens on a list of clerks. Tap your name (and enter your passcode if one is set) to reach Sell. **Switch clerk** is in the header. On opening a new day enter the float once. Resume an open day without adding another float. The first set-up creates the admin.
+
+## Sell
+
+Use a 56 px header, 8 px gap, 696 px body and 8 px bottom margin. The header shows shop, clerk, overdue backup warning when needed and **Admin** at right. Across the body use 8 + 600 + 8 + 400 + 8 px.
+
+- Left column, top down with four gaps: 56 search/scan, 56 categories, 464 grid, 56 Previous/Next, 32 status. The grid has four columns of 144 and four rows of 110 with 8 px gaps. Start on Favourites. Show optional picture, two-line name and price or **Choose size**. Show tracked stock less basket quantity on the tile or size choice, floored at “0 left”. If a tap, scan or quantity edit exceeds stock, ask **Sell anyway** once per affected item or size per sale. Reserve a category button for More.
+- Tap a piece item once to add one. Tap a variant product then its priced size. A matching size code goes straight to that size. Accept scanner input on the selling screen even after tile taps by restoring lookup focus. Unknown code offers **Add product** through Admin with the code filled in, or **Dismiss**. Never send scans to a quantity, payment or passcode field.
+- Right column: 416 cart, 8 gap, 56 paging/Undo, 8 gap, 208 footer. Four 98 px rows with gaps. Put name, size, unit price and line total above a 48 px control row with minus, quantity, plus and Remove. Keep the newest line visible. Show full details on quantity tap. Undo restores a removed line or cleared basket until the next basket change or payment.
+- Footer: 64 subtotal/discount/total, 8 gap, 64 **Clear** and **Discount**, 8 gap, 64 **Pay** with amount. Discount asks for admin or a discount code, then previews the new total. Disable Pay on an empty basket.
+
+## Enter a value
+
+Replace the left panel and retain the cart. Use a 3×4 keypad with 104×72 keys, decimal point when allowed and backspace. Show the unit, entered value, calculated line total and **Add** or **Replace**. Accept up to three decimal places for quantity, two for money. Reject invalid entries. Allow zero for counts and floats. Require positive sale quantities. Piece steppers move by one, stopping short of a negative result. For weighed lines replace steppers with **Reweigh** and **Type**.
+
+For a weighed item open the live reading or manual keypad if no scale is configured. In scale mode enable **Add** only for a fresh, stable, positive reading in the correct unit. Check again on tap. Show the fault and **Type weight** when permitted. Allow clerks to type a positive weight by default. Settings can require an admin passcode for each manual entry. Label these lines **Typed** in the cart and reports. Clear the previous reading when switching modes. Use the text keyboard for search, names and free text, keeping the field and Save visible.
+
+## Pay
+
+Keep the same columns. On the right show original total, recorded payments and remaining due. Freeze the basket after the first tender. Place a 64 px **Other methods** button beside the cash keypad. It opens two columns of 296×80 buttons for Debit, Credit, Invoice and configured methods with paging and Back to cash. Default to the balance and allow a smaller split amount.
+
+- Pay opens on Cash with the quick amounts showing: tap **Exact**, a bill, or type the amount; the change shows at once; **Accept cash** completes. Three taps from the basket including Pay. For splits take noncash first, then use Exact for the rounded cash balance. Keep the change visible on the saved screen until **New sale**. With cash rounding on, show “Cash due $x (rounded from $y)”.
+- Set any split amount before selecting the method. **Debit** or **Credit** saves a pending attempt and then shows the exact amount to key into the separate terminal (the till starts nothing on it) with **Approved**, **Not approved** and **Not sure**. Keep uncertain payments pending until reconciled. Never suggest tapping again to retry an unknown charge.
+- **Voucher → denomination → count**. Show eligible amount, applied amount, unused value with “No change” when applicable, and remaining due before **Accept**. For invoice show the amount and required reference before **Record invoice**.
+
+Cancel an unstarted entry freely. For funds already taken require documented reversal or reconciliation before changing the basket. At zero due commit once, disable repeat taps and show **Saved** with receipt number. If saving is uncertain show **Check checkout** with its number. On restart resolve pending attempts before selling again. Printer failure offers **Reprint** or **New sale** without repeating payment or opening the drawer again.
+
+## Admin and returns
+
+**Admin → passcode → Products**. Show a distinct ADMIN heading and colour, with **Back to sales** at top right. Keep the clerk and basket intact. Preserve existing line prices and apply edits to new lines. On inactivity lock privileged work and require reauthentication to resume. Keep any pending settlement visible without exposing admin details.
+
+Use the left panel for a searchable list and the right for details. Tabs cover Products, Sales, Payouts, Reports and Settings. A product or size has a **Count stock** switch, the count, **Received** (quantity, optional supplier), **Correct** (new count and reason) and its history. Tap a product, edit name, size or price, then Save. A new product needs name and price only. Codes are optional. Set tax rates, price mode, cash rounding, payment rules and denominations in Settings. Select tax per product. Show applicable tax in the sale breakdown. Preview reports and claim sheets before export.
+
+**Sales → receipt number, recent sales or date → sale → Refund**. Show remaining returnable quantities on the left with minus, quantity keypad, plus and All per line, plus Everything and Clear. On the right show kept total, one **Give back** breakdown by method and whole bill count, and any restriction in plain language. Offer one fewer bill only when the rules allow more money back. Require a reason, then **Review → Confirm refund** once. When a returned item is counted, ask **Put back in stock?** per line, off by default. Reconcile external refunds like card payments. **Correct payment** uses the same sale lookup and a separate before/after review without returning stock. Both actions preserve the original sale.
+
+## Payouts
+
+**Payouts → New**: pick the kind (picker, staff, labourer, supplier), the name (saved names, or add one), then either a saved rate × quantity (fractions, e.g. 7.5 hours) or a typed amount, then paid from **Cash drawer** or **Other**. Review, then **Pay out** once; a cash payout opens the drawer and is listed in the day's cash. For supplier stock choose **Link receipt** or **Receive now** to avoid counting a delivery twice. A wrong payout is reversed by a linked entry, never edited.
+
+## Close the day
+
+**Reports → Close day**: shows totals per way of paying, refunds, payouts and expected drawer cash. Type the counted cash; the difference shows. **Save count** lets selling continue. Further drawer activity marks the count stale. **Finish day** requires a current count and no pending payments, then returns to Start.
