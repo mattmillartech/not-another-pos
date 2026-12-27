@@ -1,9 +1,8 @@
 import QtQuick
 
 Item {
-    property var v: app.view
-    property var p: v.pay
-    Header { title: "Pay  \u00b7  " + v.clerk }
+    property var p: app.payView
+    Header { title: "Pay  \u00b7  " + app.clerk }
 
     Item {
         x: 8
@@ -30,7 +29,7 @@ Item {
             maximumLineCount: 1
             color: "#a3261b"
             font.bold: true
-            text: v.message || (p.mode === "cash" ? p.hint : "")
+            text: app.message || (p.mode === "cash" ? p.hint : "")
         }
 
         Item {

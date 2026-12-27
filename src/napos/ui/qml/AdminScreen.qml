@@ -1,8 +1,7 @@
 import QtQuick
 
 Item {
-    property var v: app.view
-    property var a: v.admin
+    property var a: app.adminView
     Header { title: "ADMIN  \u00b7  Products"; admin: true }
     Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: app.go("sell") }
     Row {
@@ -15,7 +14,7 @@ Item {
                 width: 195
                 text: modelData === "Reports" ? "Close day" : modelData
                 selected: modelData === "Products"
-                enabled: modelData !== "Payouts" && !(v.saves && modelData === "Reports")
+                enabled: modelData !== "Payouts" && !(app.saves && modelData === "Reports")
                 onTapped: {
                     if (modelData === "Reports") app.go("close")
                     if (modelData === "Sales") app.go("refund")
@@ -88,14 +87,14 @@ Item {
             }
         }
         Btn { y: 560; width: 232; height: 64; primary: true; visible: !detail.busy; text: "New product"; onTapped: app.newProduct() }
-        Label { x: 244; y: 560; width: 236; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
+        Label { x: 244; y: 560; width: 236; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: app.message }
 
         Item {
             y: 76
             visible: detail.busy
-            Label { font.pixelSize: 36; text: a.correcting ? "Counted " + (v.entry || "0") : "Price $" + (v.entry || "0") }
+            Label { font.pixelSize: 36; text: a.correcting ? "Counted " + (app.entry || "0") : "Price $" + (app.entry || "0") }
             Keypad { y: 56; keyHeight: 64 }
-            Btn { y: 352; width: 328; height: 64; primary: true; text: a.correcting ? "Save count" : "Save price"; enabled: v.entry !== ""; onTapped: a.correcting ? app.saveCorrection() : app.savePrice() }
+            Btn { y: 352; width: 328; height: 64; primary: true; text: a.correcting ? "Save count" : "Save price"; enabled: app.entry !== ""; onTapped: a.correcting ? app.saveCorrection() : app.savePrice() }
             Btn { x: 336; y: 352; width: 128; height: 64; text: "Cancel"; onTapped: app.pick(a.key) }
         }
     }

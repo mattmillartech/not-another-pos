@@ -16,7 +16,7 @@ Rectangle {
         Loader {
             anchors.fill: parent
             source: {
-                switch (app.view.screen) {
+                switch (app.screen) {
                 case "start": return "StartScreen.qml"
                 case "pay": return "PayScreen.qml"
                 case "saved": return "SavedScreen.qml"
@@ -30,7 +30,7 @@ Rectangle {
         }
         Loader {
             anchors.fill: parent
-            source: app.view.lock.title ? "LockScreen.qml" : app.view.naming.title ? "NameScreen.qml" : ""
+            source: app.lockView.title ? "LockScreen.qml" : app.namingView.title ? "NameScreen.qml" : ""
         }
     }
 }

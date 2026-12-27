@@ -1,7 +1,7 @@
 import QtQuick
 
 Rectangle {
-    property var l: app.view.lock
+    property var l: app.lockView
     color: "#eef1f4"
     MouseArea { anchors.fill: parent }  // nothing underneath can be touched
     Header { title: "Locked" }
@@ -28,6 +28,6 @@ Rectangle {
             }
         }
         Btn { width: 328; height: 64; text: "Cancel"; onTapped: app.lockCancel() }
-        Label { width: 328; horizontalAlignment: Text.AlignHCenter; color: "#a3261b"; font.bold: true; wrapMode: Text.WordWrap; text: l.message || app.view.message }
+        Label { width: 328; horizontalAlignment: Text.AlignHCenter; color: "#a3261b"; font.bold: true; wrapMode: Text.WordWrap; text: l.message || app.message }
     }
 }

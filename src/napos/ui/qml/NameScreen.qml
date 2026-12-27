@@ -2,7 +2,7 @@ import QtQuick
 
 Rectangle {
     id: screen
-    property var n: app.view.naming
+    property var n: app.namingView
     color: "#eef1f4"
     MouseArea { anchors.fill: parent }  // nothing underneath can be touched
     Header { title: screen.n.title || ""; admin: true }

@@ -899,3 +899,71 @@ def test_counted_pieces_are_not_turned_into_kilograms_or_halves(screen) -> None:
         controller.key(pressed)
     controller.saveCorrection()
     assert controller.products["bread"].stock == 8000 and controller.view["message"] == "Count whole items."
+
+
+def test_qml_does_not_bind_to_monolithic_view() -> None:
+    from pathlib import Path
+
+    qml_dir = Path(__file__).resolve().parents[1] / "src" / "napos" / "ui" / "qml"
+    offenders = [path.name for path in sorted(qml_dir.glob("*.qml")) if "app.view" in path.read_text(encoding="utf-8")]
+    assert offenders == []
+
+
+def test_tap_and_key_only_rebuild_active_sell_slices(screen, monkeypatch: pytest.MonkeyPatch) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    QTest.qWait(30)
+
+    counts = {name: 0 for name in ("admin", "pay", "refund", "close", "tax", "sell", "cart")}
+
+    def track(name: str, attr: str) -> None:
+        orig = getattr(controller, attr)
+
+        def wrapped():
+            counts[name] += 1
+            return orig()
+
+        monkeypatch.setattr(controller, attr, wrapped)
+
+    track("admin", "_admin_view")
+    track("pay", "_pay_view")
+    track("refund", "_refund_view")
+    track("close", "_close_view")
+    track("tax", "_tax_view")
+    track("sell", "_sell_view")
+    track("cart", "_cart_view")
+
+    # Tapping a counted product rebuilds sellView and cartView at most once, and zero inactive screens.
+    controller.tap("bread")
+    QTest.qWait(20)
+    assert counts["admin"] == 0
+    assert counts["pay"] == 0
+    assert counts["refund"] == 0
+    assert counts["close"] == 0
+    assert counts["tax"] == 0
+    assert counts["sell"] <= 1
+    assert counts["cart"] <= 1
+
+    # Tapping an uncounted product does not even rebuild sellView.
+    for name in counts:
+        counts[name] = 0
+    controller.tap("coffee")
+    QTest.qWait(20)
+    assert counts["admin"] == 0
+    assert counts["pay"] == 0
+    assert counts["refund"] == 0
+    assert counts["close"] == 0
+    assert counts["tax"] == 0
+    assert counts["sell"] == 0
+    assert counts["cart"] <= 1
+
+    # Typing digits on SellScreen (weighing an item) does not rebuild inactive screens, sellView, or cartView.
+    controller.tap("cheese")
+    QTest.qWait(20)
+    for name in counts:
+        counts[name] = 0
+    for pressed in "0.35":
+        controller.key(pressed)
+    QTest.qWait(20)
+    assert counts == {name: 0 for name in counts}
+

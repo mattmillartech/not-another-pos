@@ -1,8 +1,8 @@
 import QtQuick
 
 Item {
-    property var v: app.view
-    property var t: v.taxSettings
+    property var t: app.taxView
+    property var s: app.settingsView
     Header { title: "ADMIN  \u00b7  Settings"; admin: true }
     Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: app.go("sell") }
     Column {
@@ -32,10 +32,10 @@ Item {
         x: 600
         y: 80
         spacing: 8
-        visible: !(t.enabled && t.editing !== "") && !v.newCode.title
+        visible: !(t.enabled && t.editing !== "") && !s.newCode.title
         Label { text: "Passcodes" }
         Repeater {
-            model: v.people
+            model: s.people
             Row {
                 spacing: 8
                 Label { width: 100; height: 56; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; text: modelData.name }
@@ -46,34 +46,34 @@ Item {
         Item { width: 1; height: 8 }
         Label { text: "Discount codes" }
         Repeater {
-            model: v.codes
+            model: s.codes
             Row {
                 spacing: 8
                 Label { width: 248; height: 56; verticalAlignment: Text.AlignVCenter; text: modelData.code + "  takes off " + modelData.off }
                 Btn { width: 140; text: "Remove"; onTapped: app.removeCode(modelData.code) }
             }
         }
-        Btn { width: 396; text: "Add a code"; enabled: v.codes.length < 4; onTapped: app.startCode() }
+        Btn { width: 396; text: "Add a code"; enabled: s.codes.length < 4; onTapped: app.startCode() }
     }
     Item {
         x: 620
         y: 80
-        visible: !!v.newCode.title
-        Label { width: 380; wrapMode: Text.WordWrap; text: v.newCode.title || "" }
+        visible: !!s.newCode.title
+        Label { width: 380; wrapMode: Text.WordWrap; text: s.newCode.title || "" }
         Row {
             y: 32
             spacing: 8
-            visible: !!v.newCode.code
-            Btn { width: 160; selected: !v.newCode.byAmount; text: "Percent"; onTapped: app.discountByAmount(false) }
-            Btn { width: 160; selected: !!v.newCode.byAmount; text: "Amount"; onTapped: app.discountByAmount(true) }
+            visible: !!s.newCode.code
+            Btn { width: 160; selected: !s.newCode.byAmount; text: "Percent"; onTapped: app.discountByAmount(false) }
+            Btn { width: 160; selected: !!s.newCode.byAmount; text: "Amount"; onTapped: app.discountByAmount(true) }
         }
-        Label { y: 96; font.pixelSize: 48; text: !v.newCode.code ? (v.entry || "-") : v.newCode.byAmount ? "$" + (v.entry || "0") : (v.entry || "0") + "%" }
+        Label { y: 96; font.pixelSize: 48; text: !s.newCode.code ? (app.entry || "-") : s.newCode.byAmount ? "$" + (app.entry || "0") : (app.entry || "0") + "%" }
         Keypad { y: 172 }
         Row {
             y: 508
             spacing: 8
             Btn { width: 160; height: 72; text: "Cancel"; onTapped: app.cancelCode() }
-            Btn { width: 160; height: 72; primary: true; text: v.newCode.code ? "Save" : "Next"; enabled: v.entry !== ""; onTapped: app.saveCode() }
+            Btn { width: 160; height: 72; primary: true; text: s.newCode.code ? "Save" : "Next"; enabled: app.entry !== ""; onTapped: app.saveCode() }
         }
     }
     Item {
@@ -81,9 +81,9 @@ Item {
         y: 100
         visible: t.enabled && t.editing !== ""
         Label { text: t.editing + ", percent" }
-        Label { y: 28; font.pixelSize: 48; text: (v.entry || "0") + "%" }
+        Label { y: 28; font.pixelSize: 48; text: (app.entry || "0") + "%" }
         Keypad { y: 100 }
-        Btn { y: 436; width: 328; height: 72; primary: true; text: "Save rate"; enabled: v.entry !== ""; onTapped: app.saveRate() }
+        Btn { y: 436; width: 328; height: 72; primary: true; text: "Save rate"; enabled: app.entry !== ""; onTapped: app.saveRate() }
     }
-    Label { x: 16; y: 730; width: 500; color: "#a3261b"; font.bold: true; text: v.message }
+    Label { x: 16; y: 730; width: 500; color: "#a3261b"; font.bold: true; text: app.message }
 }

@@ -1,8 +1,7 @@
 import QtQuick
 
 Item {
-    property var v: app.view
-    property var c: v.close
+    property var c: app.closeView
     Header { title: "ADMIN  \u00b7  Close day"; admin: true }
     Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: app.go("sell") }
     Column {
@@ -18,7 +17,7 @@ Item {
         Label { visible: c.stale; width: 540; wrapMode: Text.WordWrap; font.pixelSize: 24; font.bold: true; color: "#a3261b"; text: "The drawer changed after this count. Count again." }
     }
     Label { x: 620; y: 100; text: "Type the counted cash" }
-    Label { x: 620; y: 128; font.pixelSize: 48; text: "$" + (v.entry || "0") }
+    Label { x: 620; y: 128; font.pixelSize: 48; text: "$" + (app.entry || "0") }
     Keypad { x: 620; y: 200 }
     Btn { x: 620; y: 536; width: 328; height: 72; primary: true; text: "Save count"; enabled: c.canSave; onTapped: app.saveCount() }
     Btn { x: 620; y: 616; width: 328; height: 64; text: "Finish day"; enabled: false }

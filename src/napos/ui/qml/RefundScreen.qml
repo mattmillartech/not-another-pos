@@ -2,8 +2,7 @@ import QtQuick
 
 Item {
     id: screen
-    property var v: app.view
-    property var r: v.refund
+    property var r: app.refundView
     property string mode: r.mode || ""
     property bool typing: !!(r.typing && r.typing.name)
     Header { title: screen.r.title || "Sales"; admin: true }
@@ -37,10 +36,10 @@ Item {
             Btn { width: 196; height: 64; text: "Older"; enabled: screen.mode === "list" && screen.r.page + 1 < screen.r.pages; onTapped: app.refundTurn(1) }
         }
         Label { x: 652; y: 80; text: "Or type the receipt number" }
-        Label { x: 652; y: 112; font.pixelSize: 40; text: screen.v.entry || "-" }
+        Label { x: 652; y: 112; font.pixelSize: 40; text: app.entry || "-" }
         Keypad { x: 652; y: 176 }
-        Btn { x: 652; y: 512; width: 328; height: 72; primary: true; text: "Open that sale"; enabled: screen.v.entry !== ""; onTapped: app.refundOpenTyped() }
-        Label { x: 652; y: 600; width: 360; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
+        Btn { x: 652; y: 512; width: 328; height: 72; primary: true; text: "Open that sale"; enabled: app.entry !== ""; onTapped: app.refundOpenTyped() }
+        Label { x: 652; y: 600; width: 360; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: app.message }
     }
 
     // ----- choosing what came back -----
@@ -78,18 +77,18 @@ Item {
             Label { width: 192; height: 56; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: screen.mode === "sale" ? "Page " + (screen.r.page + 1) + " of " + screen.r.pages : "" }
             Btn { width: 196; text: "Next"; enabled: screen.r.page + 1 < screen.r.pages; onTapped: app.refundTurn(1) }
         }
-        Label { x: 8; y: 704; width: 600; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
+        Label { x: 8; y: 704; width: 600; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: app.message }
     }
 
     Item {
         visible: screen.typing
         Label { x: 16; y: 72; width: 580; elide: Text.ElideRight; font.pixelSize: 28; font.bold: true; text: screen.typing ? screen.r.typing.name : "" }
         Label { x: 16; y: 116; text: screen.typing ? "How many came back? Up to " + screen.r.typing.left + "." : "" }
-        Label { x: 16; y: 150; font.pixelSize: 48; text: screen.v.entry || "0" }
+        Label { x: 16; y: 150; font.pixelSize: 48; text: app.entry || "0" }
         Keypad { x: 16; y: 224 }
         Btn { x: 16; y: 560; width: 160; height: 72; text: "Cancel"; onTapped: app.refundTypeCancel() }
-        Btn { x: 184; y: 560; width: 160; height: 72; primary: true; text: "Set"; enabled: screen.v.entry !== ""; onTapped: app.refundTyped() }
-        Label { x: 16; y: 648; width: 580; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
+        Btn { x: 184; y: 560; width: 160; height: 72; primary: true; text: "Set"; enabled: app.entry !== ""; onTapped: app.refundTyped() }
+        Label { x: 16; y: 648; width: 580; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: app.message }
     }
 
     // ----- the returned goods, to read back before confirming -----
@@ -111,7 +110,7 @@ Item {
             Btn { width: 196; text: "Next"; enabled: screen.r.reviewPage + 1 < screen.r.reviewPages; onTapped: app.refundTurn(1) }
         }
         Label { x: 16; y: 592; width: 580; text: screen.mode === "review" ? "Reason: " + screen.r.reason : "" }
-        Label { x: 16; y: 626; width: 580; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
+        Label { x: 16; y: 626; width: 580; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: app.message }
         // Not where Review was, so a double tap cannot save a refund unread.
         Btn { x: 8; y: 688; width: 600; height: 72; primary: true; size: 22; text: "Confirm refund"; onTapped: app.refundConfirm() }
     }
