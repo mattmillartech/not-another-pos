@@ -5,6 +5,7 @@
 *.sqlite
 *.sqlite3
 *.key
+till.lock
 *.pem
 backups/
 exports/

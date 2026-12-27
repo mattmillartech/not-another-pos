@@ -32,5 +32,5 @@ Item {
             Btn { required property var modelData; width: 400; height: 88; size: 28; text: modelData; enabled: !screen.v.unfinished.clerk || screen.v.unfinished.clerk === modelData; onTapped: screen.app.start(modelData) }
         }
     }
-    Label { x: 112; y: 712; width: 800; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; maximumLineCount: 2; color: "#a3261b"; font.bold: true; text: screen.v.message }
+    Message { app: screen.app; x: 112; y: 712; width: 800; horizontalAlignment: Text.AlignHCenter; maximumLineCount: 2 }
 }

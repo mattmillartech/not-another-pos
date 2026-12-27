@@ -5,6 +5,7 @@ Item {
     required property var app
     property var v: screen.app.view
     Header { app: screen.app; title: screen.v.shop + "  \u00b7  " + screen.v.clerk }
+    Message { app: screen.app; x: 32; y: 736; width: 960; horizontalAlignment: Text.AlignHCenter; maximumLineCount: 1 }
     Column {
         anchors.horizontalCenter: parent.horizontalCenter
         y: 72

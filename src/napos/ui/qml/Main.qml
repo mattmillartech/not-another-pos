@@ -8,6 +8,7 @@ Rectangle {
     height: 768
     color: "#20262c"
 
+    Component { id: setupScreen; SetupScreen { app: root.app } }
     Component { id: startScreen; StartScreen { app: root.app } }
     Component { id: sellScreen; SellScreen { app: root.app } }
     Component { id: payScreen; PayScreen { app: root.app } }
@@ -33,6 +34,7 @@ Rectangle {
             anchors.fill: parent
             sourceComponent: {
                 switch (root.app.view.screen) {
+                case "setup": return setupScreen
                 case "start": return startScreen
                 case "pay": return payScreen
                 case "saved": return savedScreen

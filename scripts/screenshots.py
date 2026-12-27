@@ -1,0 +1,382 @@
+"""Make every picture in docs/screens again, by working the real screens.
+
+    uv run --locked python scripts/screenshots.py [FOLDER]
+
+Only the made-up demo products are used, in the demo or in a trial that is thrown away.
+The recovery key in the setup picture is made up too, and opens nothing. Nothing appears
+on the display: Qt draws offscreen, in software. Pictures that no scene makes any more
+are removed from the folder.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+
+if __name__ == "__main__":  # before Qt is loaded
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    os.environ["QT_QUICK_BACKEND"] = "software"
+    os.environ["QT_SCALE_FACTOR"] = "1"
+
+from PySide6.QtCore import QCoreApplication, QThread, QUrl
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQuick import QQuickView
+
+from napos import demo
+from napos.__main__ import controller_for
+from napos.data.keys import recovery_text
+from napos.devices import KeyboardScanner
+from napos.services.till import Till, open_trial
+from napos.ui import importing
+from napos.ui.controller import Controller
+from napos.ui.window import make_view
+
+SCREENS = Path(__file__).resolve().parent.parent / "docs" / "screens"
+MADE_UP_KEY = recovery_text(bytes(range(0, 256, 8)))
+OPENED = datetime(2026, 3, 14, 10, 30)  # the same clock in every picture, wherever they are made
+CSV = """key,name,price,category,stock
+coffee,Coffee,2.95,Drinks,
+scone,Cheese scone,3.25,Food,12
+honey,Honey jar,12.00,Food,9
+apron,Canvas apron,24.00,Gifts,4
+"""
+
+
+class Shop:
+    """The till's window, worked as a clerk would, with a camera."""
+
+    def __init__(self, folder: Path, till: Till | None = None) -> None:
+        self.folder = folder
+        self.app: Controller = controller_for(till)
+        self.app.now = OPENED.timestamp
+        self.app.till.store.clock = lambda: OPENED.astimezone().isoformat()
+        self.view: QQuickView = make_view(self.app)
+        self.view.show()
+        self._scan_at = 1000
+
+    def close(self) -> None:
+        self.view.setSource(QUrl())
+        self.view.close()
+        self.app.till.close()
+
+    def wait(self, done: Callable[[], bool] = lambda: True) -> None:
+        """Let the screen catch up, and wait for work away from it."""
+        for _ in range(500):
+            for _ in range(5):
+                QCoreApplication.processEvents()
+            if done():
+                return
+            QThread.msleep(10)
+        raise RuntimeError("the till did not finish")
+
+    def picture(self, name: str) -> None:
+        self.wait()
+        image = self.view.grabWindow()
+        if (image.width(), image.height()) != (1024, 768) or not image.save(str(self.folder / f"{name}.png")):
+            raise RuntimeError(f"{name} could not be saved")
+
+    def type(self, text: str) -> None:
+        for pressed in text:
+            self.app.key(pressed)
+
+    def write(self, text: str) -> None:
+        for letter in text:
+            self.app.nameKey(letter)
+
+    def scan(self, code: str) -> None:
+        scanner = self.app.scanner
+        assert isinstance(scanner, KeyboardScanner)
+        self._scan_at += 1000
+        for number, letter in enumerate(code + "\r"):
+            scanner.key(letter, self._scan_at + number)
+
+    def passcode(self) -> None:
+        for digit in demo.ADMIN_PASSCODE:
+            self.app.lockKey(digit)
+        self.app.lockOk()
+
+    def admin(self, screen: str = "admin") -> None:
+        self.app.go(screen)
+        if self.app.view["lock"]:
+            self.passcode()
+
+    def weigh(self, key: str, weight: str) -> None:
+        self.app.tap(key)
+        self.type(weight)
+        self.app.acceptEntry()
+
+    def pay_cash(self, cents: int = 0) -> None:
+        self.app.go("pay")
+        self.app.quickCash(cents)
+        self.app.acceptCash()
+        self.wait(lambda: not self.app.view["saved"].get("printing"))
+
+
+@contextmanager
+def demo_shop(folder: Path) -> Iterator[Shop]:
+    shop = Shop(folder)
+    try:
+        yield shop
+    finally:
+        shop.close()
+
+
+@contextmanager
+def trial_shop(folder: Path, data: Path) -> Iterator[Shop]:
+    till = open_trial(data, demo.PRODUCTS, demo.TAX, demo.METHODS, demo.people())
+    if till.needs_setup:
+        till.recovery_key = MADE_UP_KEY  # the real one, even of a trial that is thrown away, is never drawn
+    shop = Shop(folder, till)
+    try:
+        yield shop
+    finally:
+        shop.close()
+
+
+def setting_up_and_unfinished(folder: Path) -> None:
+    with tempfile.TemporaryDirectory() as data:
+        with trial_shop(folder, Path(data)) as shop:
+            app = shop.app
+            app.setupToggleConfirm()
+            app.setupKey("1")
+            app.setupKey("2")
+            shop.picture("01-setup")
+            app.setupBack()
+            app.setupBack()
+            for _ in range(2):
+                for digit in demo.ADMIN_PASSCODE:
+                    app.setupKey(digit)
+                app.setupOk()
+            app.start("Alex")
+            for key in ("bread", "pie", "coffee"):
+                app.tap(key)
+            app.go("pay")
+            app.quickCash(500)
+            app.acceptCash()
+            app.payMode("others")
+            shop.type("12")
+            app.startCard()  # and the power goes
+        with trial_shop(folder, Path(data)) as shop:
+            shop.picture("39-unfinished-checkout")
+
+
+def selling(folder: Path) -> None:
+    with demo_shop(folder) as shop:
+        app = shop.app
+        shop.picture("02-start")
+        app.start("Alex")
+        app.tap("coffee")
+        app.holdCart()
+        app.editParkedNote(1)
+        shop.write("back in five")
+        app.nameOk()
+        for key in ("bread", "bread", "pie"):
+            app.tap(key)
+        shop.weigh("cheese", "0.35")
+        app.tap("jam")
+        app.tap("coffee")
+        shop.picture("03-sell")
+        app.openSearch()
+        shop.write("ho")
+        shop.picture("04-search")
+        app.nameOk()
+        shop.picture("05-search-results")
+        app.clearSearch()
+        app.tap("nuts")
+        app.startTypeTare()
+        shop.type("0.05")
+        app.acceptTare()
+        shop.type("0.3")
+        shop.picture("06-weigh")
+        app.cancelEntry()
+        shop.scan("0009999")
+        shop.picture("07-unknown-scan")
+        app.dismissUnknownCode()
+        app.openCustomAmount()
+        shop.passcode()
+        app.editCustomLabel()
+        shop.write("gift wrap")
+        app.nameOk()
+        shop.type("4.50")
+        shop.picture("08-custom-amount")
+        app.cancelCustomAmount()
+        app.typeQuantity(1)
+        app.openLineDiscount()
+        app.adminDiscount()
+        shop.passcode()
+        shop.type("20")
+        shop.picture("09-line-discount")
+        app.applyDiscount()
+        app.openDiscount()
+        shop.type(demo.DISCOUNT_CODE)
+        shop.picture("10-sale-discount")
+        app.applyCode()
+        shop.picture("11-discounted")
+        app.openDiscount()
+        app.removeDiscount()
+        app.holdCart()
+        app.toggleParked()
+        shop.picture("12-parked-baskets")
+        app.closeParked()
+        app.openDrawer("cash_drop")
+        app.drawerReason("Safe drop")
+        shop.type("200")
+        shop.picture("13-cash-drawer")
+        app.drawerCancel()
+
+
+def paying(folder: Path) -> None:
+    with demo_shop(folder) as shop:
+        app = shop.app
+        app.start("Alex")
+        for key in ("bread", "jam", "pie", "coffee"):
+            app.tap(key)
+        app.go("pay")
+        app.quickCash(5000)
+        shop.picture("14-pay")
+        app.payMode("voucher")
+        app.voucherStep(1)
+        shop.picture("17-voucher")
+        app.acceptVouchers()
+        app.payMode("others")
+        shop.type("15")
+        app.stageCard("Debit")
+        shop.picture("15-pay-split")
+        app.startCard()
+        shop.picture("16-card-pending")
+        app.cardResult("approved")
+        app.startReverse()
+        app.toggleVoided(1)
+        shop.picture("18-reverse-payments")
+        app.cancelReverse()
+        app.quickCash(2000)
+        app.acceptCash()
+        shop.wait(lambda: not app.view["saved"]["printing"])
+        shop.picture("19-sale-saved")
+        app.newSale()
+
+        # Money goes back in every way it came.
+        shop.admin("refund")
+        app.refundOpen(1)
+        app.refundLineAll(1)
+        app.refundLineAll(2)
+        app.refundReason("Changed their mind")
+        shop.picture("30-refund")
+        app.refundRestock(1)
+        app.refundReview()
+        shop.picture("31-refund-review")
+        app.refundConfirm()
+        shop.picture("32-refund-done")
+        app.refundBack()
+        app.go("sell")
+        shop.weigh("cheese", "0.42")
+        app.tap("lemonade")
+        shop.pay_cash()
+        app.newSale()
+        shop.admin("refund")
+        shop.picture("29-sales")
+
+        app.go("close")
+        expected = round(float(app.view["close"]["expected"].replace("$", "").replace(",", "")) * 100)
+        shop.type(f"{(expected - 125) / 100:.2f}")
+        app.saveCount()
+        shop.picture("33-close-day")
+        app.go("sell")
+        app.tap("coffee")
+        shop.pay_cash()
+        app.newSale()
+        shop.admin("close")
+        shop.picture("34-close-stale")
+
+
+def administration(folder: Path) -> None:
+    with demo_shop(folder) as shop, tempfile.TemporaryDirectory() as files:
+        app = shop.app
+        app.start("Alex")
+        app.go("admin")
+        shop.picture("20-passcode")
+        shop.passcode()
+        app.pick("bread")
+        shop.picture("21-products")
+        app.newProduct()
+        shop.write("cheese scone")
+        shop.picture("22-new-product")
+        app.nameCancel()
+        app.pick("coffee")
+        app.editBarcode()
+        shop.scan("0002001")
+        shop.picture("23-barcode")
+        app.nameCancel()
+        app.pick("honey")
+        app.startReceive()
+        shop.type("24")
+        shop.picture("25-receive-stock")
+        app.pick("honey")
+        app.startCorrection()
+        app.setCorrectionReason("Damaged")
+        shop.type("4")
+        shop.picture("26-correct-count")
+        app.pick("honey")
+        app.go("sell")
+        shop.scan("0002001")
+        app.attachUnknownCode()
+        shop.passcode()
+        app.turnAdmin(1)
+        app.pick("tea")
+        shop.picture("24-code-for-product")
+        app.cancelAttach()
+
+        path = Path(files) / "new-products.csv"
+        path.write_text(CSV, encoding="utf-8")
+        app.set_import_folder(path.parent)
+        app.go("import")
+        app.importSelectFile(str(path))
+        shop.wait(lambda: not app.view["importing"]["busy"])
+        shop.picture("27-import-columns")
+        app.importRunPreview()
+        shop.wait(lambda: not app.view["importing"]["busy"])
+        shop.picture("28-import-preview")
+
+        app.go("settings")
+        shop.picture("35-settings")
+        app.toggleTax()
+        shop.picture("36-tax-settings")
+        app.go("admin")
+        app.pick("candle")
+        app.cycleTax()
+        app.cycleTax()
+        shop.picture("37-item-tax")
+        app.go("sell")
+        for key in ("candle", "tea", "soap"):
+            app.tap(key)
+        shop.picture("38-sale-with-tax")
+
+
+def make(folder: Path) -> list[str]:
+    """Write every picture in the folder, remove any that is no longer made, and say which there are."""
+    folder.mkdir(parents=True, exist_ok=True)
+    drives, importing._usb_roots = importing._usb_roots, list  # not the disks of whoever makes them
+    try:
+        with tempfile.TemporaryDirectory() as new:
+            for scenes in (setting_up_and_unfinished, selling, paying, administration):
+                scenes(Path(new))
+            pictures = sorted(Path(new).glob("*.png"))
+            for old in folder.glob("*.png"):
+                if old.name not in {picture.name for picture in pictures}:
+                    old.unlink()
+            for picture in pictures:
+                (folder / picture.name).write_bytes(picture.read_bytes())
+    finally:
+        importing._usb_roots = drives
+    return [picture.name for picture in pictures]
+
+
+if __name__ == "__main__":
+    application = QGuiApplication(sys.argv[:1])
+    target = Path(sys.argv[1]) if len(sys.argv) > 1 else SCREENS
+    print(f"{len(make(target))} pictures in {target}")

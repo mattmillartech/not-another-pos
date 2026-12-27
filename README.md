@@ -25,11 +25,11 @@ With [uv](https://docs.astral.sh/uv/) installed:
     uv run napos --demo          # nothing is saved
     uv run napos --trial DIR     # sales are saved, encrypted, in DIR
 
-Both use made-up products. The demo's admin passcode is 1234; a new trial asks you to choose one. Refunds are under Admin, then Sales. In a trial the day-close screen is off. The pictures in [docs/screens](docs/screens) are of it.
+Both use made-up products. The demo's admin passcode is 1234; a new trial asks you to choose one. Refunds are under Admin, then Sales. The day is closed under Admin, then Close day, in the demo and in a trial alike. The pictures in [docs/screens](docs/screens) are of the demo; the first and the last are of a trial. `uv run --locked python scripts/screenshots.py` makes them all again.
 
-`napos --trial DIR` creates both `till.db` and `till.key` in `DIR`. Never copy `till.key` into database backups. The till limits both files to its own account, and `DIR` too when it was new or empty; a folder already in use keeps its permissions. On Windows 10 and Windows 11 the system and administrators keep access, and `DIR` still belongs inside the user's private profile folder. A disk that cannot hold permissions, such as a FAT USB stick, is refused for a new `till.key` but works for backups, which are encrypted.
+`napos --trial DIR` creates both `till.db` and `till.key` in `DIR`. Never copy `till.key` into database backups. The till limits both files to its own account, and `DIR` too when it was new or empty; a folder already in use keeps its permissions. Only one till can have `DIR` open at a time. On Windows 10 and Windows 11 the system and administrators keep access, and `DIR` still belongs inside the user's private profile folder. A disk that cannot hold permissions, such as a FAT USB stick, is refused for a new `till.key` but works for backups, which are encrypted.
 
-The first trial run prints a one-time 64-hex recovery key to `stderr`. Launch the first trial from a terminal (without one it stops, says so in a window, and shows the key at the next start from a terminal), write the key down, and store it away from the till. If `till.key` is lost, see [docs/RUNBOOK.md](docs/RUNBOOK.md) for recovery steps.
+The first start of a trial shows a 64-digit recovery key on its setup screen. Write it down, store it away from the till, and choose the admin passcode. The key is shown again at each start until both are done, and never after that. A till that was upgraded with no admin passcode goes through the same setup. It is not printed or logged. If `till.key` is lost, see [docs/RUNBOOK.md](docs/RUNBOOK.md) for recovery steps.
 
 ## Licence
 

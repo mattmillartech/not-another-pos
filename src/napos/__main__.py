@@ -18,6 +18,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from . import demo
+from .data.lock import TillInUse
 from .devices import CashDrawerSimulator, KeyboardScanner, ReceiptPrinterSimulator
 from .services.till import Till, open_trial
 from .ui.controller import Controller, demo_till
@@ -32,11 +33,7 @@ def till_for(arguments: list[str]) -> Till | None:
     chosen = parser.parse_args(arguments)
     if chosen.demo:
         return None
-    return open_trial(chosen.trial, demo.PRODUCTS, demo.TAX, demo.METHODS, show_recovery, demo.people())
-
-
-class NeedsTerminal(RuntimeError):
-    pass
+    return open_trial(chosen.trial, demo.PRODUCTS, demo.TAX, demo.METHODS, demo.people())
 
 
 def in_terminal(stream: TextIO | None) -> bool:
@@ -44,7 +41,7 @@ def in_terminal(stream: TextIO | None) -> bool:
     if stream is None or not stream.isatty():
         return False
     if sys.platform == "win32":
-        # Windows also calls NUL a terminal, and a key written there is seen by nobody.
+        # Windows also calls NUL a terminal, and what is written there is seen by nobody.
         import ctypes
         import msvcrt
 
@@ -54,16 +51,6 @@ def in_terminal(stream: TextIO | None) -> bool:
             return True
         return bool(ctypes.windll.kernel32.GetConsoleMode(ctypes.c_void_p(handle), ctypes.byref(ctypes.c_ulong())))
     return True
-
-
-def show_recovery(recovery: str) -> None:
-    if not in_terminal(sys.stderr):
-        raise NeedsTerminal(
-            "Cannot display the recovery key without an interactive terminal; run first-time setup in a terminal."
-            " Nothing is lost: start the till once from a terminal, and it shows the key and finishes setting up."
-        )
-    print("Write this recovery key down and keep it away from this computer:", file=sys.stderr)
-    print(f"  {recovery}", file=sys.stderr, flush=True)
 
 
 def show_problem(message: str) -> None:
@@ -90,6 +77,12 @@ def controller_for(till: Till | None) -> Controller:
 def main(argv: list[str] | None = None) -> int:
     try:
         till = till_for(sys.argv[1:] if argv is None else argv)
+    except TillInUse as error:  # nothing is wrong, so no trace of the program either
+        if in_terminal(sys.stderr):
+            print(error, file=sys.stderr)
+        else:
+            show_problem(str(error))
+        return 1
     except Exception as error:
         if not in_terminal(sys.stderr):
             show_problem(str(error))

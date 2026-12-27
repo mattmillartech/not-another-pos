@@ -20,17 +20,27 @@ Item {
         Row {
             spacing: 8
             Rectangle {
-                width: 408; height: 56; radius: 8
+                width: 276; height: 56; radius: 8
                 color: screen.v.scannerProblem ? "#fff8eb" : "white"
                 border.color: screen.v.scannerProblem ? "#d9822b" : "#8b949e"
                 Label {
-                    x: 16; width: 376
+                    x: 12; width: 252
                     anchors.verticalCenter: parent.verticalCenter
+                    wrapMode: screen.v.search ? Text.NoWrap : Text.WordWrap
+                    maximumLineCount: 2
                     font.pixelSize: screen.v.scannerProblem ? 15 : 18
                     font.bold: !!screen.v.scannerProblem
                     color: screen.v.scannerProblem ? "#8a4b08" : "#5b6670"
-                    text: screen.v.scannerProblem || "Scan a barcode or tap an item"
+                    text: screen.v.scannerProblem || (screen.v.search ? "Found: " + screen.v.search : "Scan a barcode or tap an item")
                 }
+            }
+            Btn {
+                width: 124
+                height: 56
+                selected: screen.v.search !== ""
+                text: screen.v.search ? "Show all" : "Search"
+                enabled: !screen.v.frozen || screen.v.search !== ""
+                onTapped: screen.v.search ? screen.app.clearSearch() : screen.app.openSearch()
             }
             Btn {
                 width: 184
@@ -45,16 +55,23 @@ Item {
             spacing: 8
             Repeater {
                 model: screen.v.categories
-                Btn { required property var modelData; width: 113; height: 56; size: 17; text: modelData; selected: screen.v.category === modelData; onTapped: screen.app.category(modelData) }
+                Btn {
+                    required property var modelData
+                    width: 113; height: 56; size: 17; text: modelData
+                    selected: !screen.v.search && screen.v.category === modelData
+                    onTapped: screen.app.category(modelData)
+                }
             }
             Btn { visible: screen.v.moreCategories !== ""; width: 113; height: 56; size: 17; text: screen.v.moreCategories; onTapped: screen.app.turnCategories(1) }
         }
         Item {
+            z: 1
             width: 600
             height: 464
             Grid {
                 columns: 4
                 spacing: 8
+                visible: !screen.v.unknownCode
                 Repeater {
                     model: screen.v.tiles
                     Rectangle {
@@ -81,9 +98,32 @@ Item {
                     }
                 }
             }
+            Label {
+                anchors.centerIn: parent
+                visible: !screen.v.unknownCode && screen.v.tiles.length === 0
+                color: "#5b6670"
+                font.pixelSize: 22
+                text: "No matching products"
+            }
+            Rectangle {  // its buttons lie on the paging row, so a second tap on Dismiss sells nothing
+                y: 300
+                width: 600
+                height: 228
+                radius: 10
+                color: "white"
+                border.color: "#1f3b57"
+                border.width: 2
+                visible: !!screen.v.unknownCode
+                MouseArea { anchors.fill: parent }
+                Label { x: 16; y: 16; width: 568; font.pixelSize: 24; font.bold: true; text: "Unknown code: " + (screen.v.unknownCode || "") }
+                Label { x: 16; y: 60; width: 568; wrapMode: Text.WordWrap; color: "#4a545e"; text: "No product has this code. With the admin passcode, add a product or give the code to one that is there. Or dismiss this to go on selling." }
+                Btn { x: 8; y: 164; width: 184; height: 56; primary: true; text: "Add product"; onTapped: screen.app.addUnknownProduct() }
+                Btn { x: 204; y: 164; width: 184; height: 56; text: "Dismiss"; onTapped: screen.app.dismissUnknownCode() }
+                Btn { x: 400; y: 164; width: 184; height: 56; text: "Existing product"; onTapped: screen.app.attachUnknownCode() }
+            }
         }
         Pager { page: screen.v.page; pages: screen.v.pages; onTurned: function(delta) { screen.app.turnPage(delta) } }
-        Label { width: 600; height: 32; color: "#a3261b"; font.bold: true; text: screen.v.message }
+        Message { app: screen.app; width: 600; height: 32; wrapMode: Text.NoWrap }
     }
 
     Item {
@@ -227,7 +267,7 @@ Item {
                 }
                 Btn { y: 172; width: 148; height: 72; text: "Cancel"; onTapped: screen.app.cancelEntry() }
                 Btn { x: 156; y: 172; width: 220; height: 72; primary: true; text: screen.w.action || "Add"; enabled: !!screen.w.valid; onTapped: screen.app.acceptEntry() }
-                Label { x: 388; y: 172; width: 212; height: 72; verticalAlignment: Text.AlignVCenter; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.w.blocked || screen.v.message }
+                Label { x: 388; y: 172; width: 212; height: 72; verticalAlignment: Text.AlignVCenter; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message || screen.w.blocked || "" }
             }
 
             // Manual weight or manual tare keypad
@@ -255,7 +295,7 @@ Item {
                     wrapMode: Text.WordWrap
                     color: "#a3261b"
                     font.bold: true
-                    text: screen.w.enteringTare ? screen.v.message : (screen.w.blocked || screen.v.message)
+                    text: screen.v.message || (!screen.w.enteringTare && screen.w.blocked) || ""
                 }
             }
         }
@@ -369,7 +409,7 @@ Item {
             }
         }
         Pager { y: 600; page: screen.v.parkedPage; pages: screen.v.parkedPages; onTurned: function(delta) { screen.app.turnParked(delta) } }
-        Label { y: 664; width: 600; height: 32; color: "#a3261b"; font.bold: true; text: screen.v.message }
+        Message { app: screen.app; y: 664; width: 600; height: 32; wrapMode: Text.NoWrap }
     }
 
     Cart { app: screen.app; x: 616; y: 64 }
