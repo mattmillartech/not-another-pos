@@ -304,3 +304,49 @@ def test_failed_import_rolls_back_all_products_and_stock_movements(store: Store)
         )
     assert store.products() == before_products
     assert store.db.execute("SELECT count(*) FROM stock_movement").fetchone()[0] == before_moves
+
+
+def test_products_can_be_loaded_by_key_and_uncounted_items_skip_stock(store: Store) -> None:
+    honey = Product("honey", "Honey", 950, "Food", stock=3000)
+    store.put_product(honey)
+    # Turn bread off counting after it already has stock movements; its stock must read back as None.
+    store.put_product(replace(BREAD, stock=None))
+
+    assert [p.key for p in store.products()] == ["bread", "soap", "honey"]
+    assert [p.stock for p in store.products()] == [None, None, 3000]
+    assert store.products([]) == []
+
+    subset = store.products(["honey", "bread", "honey", "missing"])
+    assert [(p.key, p.stock) for p in subset] == [("bread", None), ("honey", 3000)]
+
+
+def test_stock_queries_use_the_covering_index(store: Store) -> None:
+    products_plan = " ".join(
+        row[3]
+        for row in store.db.execute(
+            "EXPLAIN QUERY PLAN SELECT p.key, p.name, p.price, p.category, p.weighed, p.unit, p.counted, p.voucher_ok,"
+            " p.tax, p.hidden, CASE WHEN p.counted"
+            " THEN (SELECT coalesce(sum(quantity), 0) FROM stock_movement m WHERE m.product_key = p.key)"
+            " ELSE NULL END FROM product p ORDER BY p.rowid"
+        ).fetchall()
+    )
+    filtered_plan = " ".join(
+        row[3]
+        for row in store.db.execute(
+            "EXPLAIN QUERY PLAN SELECT p.key, p.name, p.price, p.category, p.weighed, p.unit, p.counted, p.voucher_ok,"
+            " p.tax, p.hidden, CASE WHEN p.counted"
+            " THEN (SELECT coalesce(sum(quantity), 0) FROM stock_movement m WHERE m.product_key = p.key)"
+            " ELSE NULL END FROM product p WHERE p.key IN (?) ORDER BY p.rowid",
+            ("bread",),
+        ).fetchall()
+    )
+    stock_plan = " ".join(
+        row[3]
+        for row in store.db.execute(
+            "EXPLAIN QUERY PLAN SELECT coalesce(sum(quantity), 0) FROM stock_movement WHERE product_key = ?",
+            ("bread",),
+        ).fetchall()
+    )
+    assert "USING COVERING INDEX stock_by_product" in products_plan
+    assert "USING COVERING INDEX stock_by_product" in filtered_plan
+    assert "USING COVERING INDEX stock_by_product" in stock_plan
