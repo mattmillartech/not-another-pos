@@ -30,6 +30,7 @@ Rectangle {
                 case "invoices": return "InvoiceScreen.qml"
                 case "methods": return "MethodScreen.qml"
                 case "settings": return "SettingsScreen.qml"
+                case "devices": return "DevicesScreen.qml"
                 default: return "SellScreen.qml"
                 }
             }

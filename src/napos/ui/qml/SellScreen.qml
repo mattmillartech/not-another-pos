@@ -14,7 +14,7 @@ Item {
     Column {
         x: 8
         y: 64
-        spacing: 8
+        spacing: 5
         visible: !w.name && !off.d.mode && !customPanel.c.open && !p.open
         Row {
             spacing: 8
@@ -118,8 +118,8 @@ Item {
                 Btn { x: 400; y: 164; width: 184; height: 56; text: "Existing product"; onTapped: app.attachUnknownCode() }
             }
         }
-        Pager { page: s.page; pages: s.pages; onTurned: function(delta) { app.turnPage(delta) } }
-        Message { width: 600; height: 32; wrapMode: Text.NoWrap }
+        Pager { page: s.page; pages: s.pages; barHeight: 48; onTurned: function(delta) { app.turnPage(delta) } }
+        Message { width: 600; height: 60; font.pixelSize: 16; maximumLineCount: 3 }
     }
 
     Item {
