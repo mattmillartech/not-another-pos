@@ -612,6 +612,7 @@ class Controller(QObject):
             self._emit("No discount has that code.")
             return
         self.sale.set_discount(discount)
+        self._undo = None  # an older basket would bring its older discount
         self._discounting = ""
         self._emit()
 
@@ -625,6 +626,7 @@ class Controller(QObject):
         discount = self._typed_discount()
         if self._discounting == "admin" and discount and self._can_edit():
             self.sale.set_discount(discount)
+            self._undo = None  # an older basket would bring its older discount
             self._discounting, self._entry = "", ""
             self._emit()
 
@@ -632,6 +634,7 @@ class Controller(QObject):
     def removeDiscount(self) -> None:
         if self._discounting and self._can_edit():
             self.sale.set_discount(None)
+            self._undo = None  # an older basket would bring its older discount
             self._discounting, self._entry = "", ""
             self._emit()
 

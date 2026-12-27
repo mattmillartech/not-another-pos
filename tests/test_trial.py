@@ -253,3 +253,13 @@ def test_wrong_discount_codes_are_still_counted_after_a_restart(tmp_path: Path) 
     till.store.db.close()
     again, _ = open_in(tmp_path)
     assert again.try_code("000", 101.0)[1] == 30
+
+
+def test_sitting_out_the_longest_wait_does_not_give_a_new_set_of_tries(tmp_path: Path) -> None:
+    till, _ = open_in(tmp_path)
+    now = 100.0
+    for _attempt in range(12):
+        till.try_code("000", now)
+        now += 901
+    till.try_code("000", now)
+    assert till.try_code("000", now + 1)[1] > 800

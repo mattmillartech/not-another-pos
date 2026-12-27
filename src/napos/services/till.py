@@ -22,6 +22,7 @@ from ..domain.tax import TaxSettings
 
 DATABASE = "till.db"
 KEY = "till.key"
+CODE_QUIET = 8 * 3600  # seconds with no wrong discount code before the count starts again
 
 
 class SaveFailed(Exception):
@@ -64,7 +65,8 @@ class Till:
             return None, int(until - now) + 1
         discount = self.codes.get(code)
         if discount is None:
-            count = 1 if now - last > MAX_WAIT else count + 1
+            # Quiet is measured from the end of the last wait, so sitting one out does not start afresh.
+            count = 1 if now - max(until, last) > CODE_QUIET else count + 1
             self._code_tries = (count, now + wait_after(count), now)
             try:
                 self.store.put_code_tries(*self._code_tries)

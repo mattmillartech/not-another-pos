@@ -772,3 +772,13 @@ def test_a_known_code_does_not_wipe_the_count_of_wrong_ones(screen) -> None:
     type_code("9")
     type_code("555")
     assert "Wait" in controller.view["message"]
+
+
+def test_undo_does_not_change_a_discount_given_after_the_removal(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("soap")
+    controller.tap("bread")
+    controller.remove(0)
+    discounted(controller, "5", "0")
+    assert not controller.view["canUndo"] and controller.view["total"] == "$3.25"
