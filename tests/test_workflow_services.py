@@ -146,7 +146,7 @@ def test_a_count_holds_until_the_drawer_moves_and_the_next_day_starts_with_it(tm
     sale.pay_cash(500)
     number = till.complete("chk-1", "Alex", sale)
 
-    desk = RefundDesk(till, demo.CASH_STEP)
+    desk = RefundDesk(till)
     desk.open(number)
     desk.all(1)
     desk.reason, desk.cash_instead = "Changed their mind", True
@@ -224,7 +224,7 @@ def test_any_non_cash_or_cash_ledger_activity_marks_saved_count_stale(tmp_path: 
         assert_stale_and_recount(10000)
 
         # Non-cash refund (back to Debit card)
-        desk = RefundDesk(till, demo.CASH_STEP)
+        desk = RefundDesk(till)
         desk.open(debit_num)
         desk.all(0)
         desk.reason = "Card return"
@@ -248,7 +248,7 @@ def test_any_non_cash_or_cash_ledger_activity_marks_saved_count_stale(tmp_path: 
         assert_stale_and_recount(10650)
 
         # Cash refund
-        desk = RefundDesk(till, demo.CASH_STEP)
+        desk = RefundDesk(till)
         desk.open(cash_num)
         desk.all(0)
         desk.reason = "Cash return"

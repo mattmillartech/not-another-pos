@@ -820,8 +820,8 @@ class Till:
     def past_sale(self, number: int) -> PastSale:
         return self.store.past_sale(number)
 
-    def quotes(self, number: int, quantities: list[int], cash_step: int, cash_instead: bool) -> list[Quote]:
-        return self.store.quotes(number, quantities, cash_step, cash_instead)
+    def quotes(self, number: int, quantities: list[int], cash_instead: bool) -> list[Quote]:
+        return self.store.quotes(number, quantities, cash_instead)
 
     def line_amounts(self, number: int, quantities: list[int]) -> tuple[int, ...]:
         return tuple(self.store.plan(number, quantities).line_amounts)
@@ -834,13 +834,10 @@ class Till:
         reason: str,
         confirmed: Quote,
         restock: frozenset[int],
-        cash_step: int,
         cash_instead: bool,
     ) -> Handover:
         with writing():
-            handover = self.store.save_refund(
-                request, number, clerk, reason, confirmed, restock, cash_step, cash_instead
-            )
+            handover = self.store.save_refund(request, number, clerk, reason, confirmed, restock, cash_instead)
         self._day_stale = True
         if restock:
             try:

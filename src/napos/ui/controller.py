@@ -376,16 +376,16 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         return Sale(cash_step=self.till.cash_step, tax=self.till.tax, methods=self.till.methods)
 
     def _new_desk(self) -> RefundDesk:
-        return RefundDesk(self.till, self.till.cash_step, lambda: datetime.fromtimestamp(self.now()).date())
+        return RefundDesk(self.till, lambda: datetime.fromtimestamp(self.now()).date())
 
     def _apply_cash_step(self) -> None:
-        """Refresh services and any empty sale after cash rounding changes; leave active checkouts untouched."""
+        """Refresh services and any unpaid sale after cash rounding changes; leave paid checkouts untouched."""
         step = self.till.shop_profile.cash_step
         self._desk = self._new_desk()
         self._start_paying_out(step)
         self._start_invoicing(step)
-        if not self.sale.lines and not self.sale.payments and self.sale.pending is None and not self._restored:
-            self.sale = self._new_sale()
+        if not self.sale.frozen and not self._restored:
+            self.sale.cash_step = step
 
     def _save(self, write: Callable[[], None]) -> bool:
         """Write a change, telling the clerk if it could not be saved."""
@@ -4618,7 +4618,6 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         if self._save(lambda: self.till.set_cash_step(nxt)):
             if not self.sale.frozen:
                 self.sale.cash_step = self.till.cash_step
-            self._desk.cash_step = self.till.cash_step
             self._payout_service.cash_step = self.till.cash_step
             self._invoice_service.cash_step = self.till.cash_step
             self._emit()

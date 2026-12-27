@@ -554,7 +554,6 @@ MIGRATIONS = (
     # 20: speed up standing invoice payment lookups by invoice_id and reverses.
     """
     CREATE INDEX invoice_payment_by_invoice_reverses ON invoice_payment(invoice_id, reverses);
-    DROP INDEX invoice_payment_by_invoice;
     """,
     # 21: epoch-second expression indexes for offset-agnostic report and payout periods, and a stock receipt index
     # for finding unpaid deliveries in newest-first order without scanning all movements.
@@ -579,6 +578,24 @@ MIGRATIONS = (
     """
     ALTER TABLE product ADD COLUMN group_name TEXT NOT NULL DEFAULT '';
     ALTER TABLE product ADD COLUMN size_label TEXT NOT NULL DEFAULT '';
+    """,
+    # 25: the index that 20 made redundant. Some databases lost it already, under an edited 20.
+    "DROP INDEX IF EXISTS invoice_payment_by_invoice;",
+    # 26: a till set up before cash rounding was a setting rounded to 5 cents, and goes on doing so. Each sale
+    # keeps the step it was rounded to, for its refunds; one saved before this gets the till's.
+    """
+    INSERT OR IGNORE INTO setting SELECT 'cash.step', '5'
+        WHERE EXISTS (SELECT 1 FROM setting WHERE name = 'setup.done') OR EXISTS (SELECT 1 FROM sale);
+    ALTER TABLE sale ADD COLUMN cash_step INTEGER NOT NULL DEFAULT 1 CHECK (cash_step > 0);
+    UPDATE sale SET cash_step =
+        coalesce((SELECT CAST(value AS INTEGER) FROM setting WHERE name = 'cash.step'), 1);
+    """,
+    # 27: a held or unfinished basket keeps each product's group and size apart from its name
+    """
+    ALTER TABLE parked_line ADD COLUMN group_name TEXT NOT NULL DEFAULT '';
+    ALTER TABLE parked_line ADD COLUMN size_label TEXT NOT NULL DEFAULT '';
+    ALTER TABLE pending_line ADD COLUMN group_name TEXT NOT NULL DEFAULT '';
+    ALTER TABLE pending_line ADD COLUMN size_label TEXT NOT NULL DEFAULT '';
     """,
 )
 

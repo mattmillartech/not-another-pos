@@ -37,9 +37,8 @@ def date_preset_bounds(preset: str, today: date) -> tuple[int, int] | None:
 class RefundDesk:
     """One visit to the Sales / Refund screen. Nothing is written until `confirm`."""
 
-    def __init__(self, till: Till, cash_step: int, today: Callable[[], date] = date.today) -> None:
+    def __init__(self, till: Till, today: Callable[[], date] = date.today) -> None:
         self.till = till
-        self.cash_step = cash_step
         self.today = today
         self.page = 0
         self.date_preset = "all"
@@ -200,7 +199,6 @@ class RefundDesk:
                 self.reason,
                 quote,
                 frozenset(self.restock),
-                self.cash_step,
                 self.cash_instead,
             )
             self._made = quote
@@ -214,7 +212,7 @@ class RefundDesk:
         if self.number is None or not any(self.back):
             return [], ""
         try:
-            return self.till.quotes(self.number, self.back, self.cash_step, self.cash_instead), ""
+            return self.till.quotes(self.number, self.back, self.cash_instead), ""
         except ValueError as error:  # includes RefundBlocked: the rules allow no way to do it
             return [], str(error)
 

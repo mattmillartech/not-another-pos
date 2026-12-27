@@ -288,8 +288,8 @@ def sold(store: Store, total: int, debit: int) -> None:
 
 
 def give_back(store: Store, request: str, quantity: int, cash: bool) -> int:
-    quote = store.quotes(1, [quantity], cash_step=5, cash_instead_of_card=cash)[0]
-    back = store.save_refund(request, 1, "Alex", "Damaged", quote, cash_step=5, cash_instead_of_card=cash)
+    quote = store.quotes(1, [quantity], cash_instead_of_card=cash)[0]
+    back = store.save_refund(request, 1, "Alex", "Damaged", quote, cash_instead_of_card=cash)
     return back.cash
 
 

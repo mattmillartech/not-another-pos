@@ -221,7 +221,7 @@ def test_line_features_are_saved_and_refunded_together(tmp_path: Path) -> None:
     rows = store.db.execute(
         "SELECT quantity, net, discount_cents, discount_label, gross_weight, tare_weight FROM sale_line ORDER BY position"
     ).fetchall()
-    assert rows == [(1000, 810, 100, "Code 555", 0, 0), (500, 450, 100, "Admin", 525, 25)]
+    assert rows == [(1000, 810, 100, "Discount code", 0, 0), (500, 450, 100, "Admin", 525, 25)]
     assert store.stock("strawberries") == 4500  # the container is not stock
     quote = store.quotes(number, [1000, 500])[0]
     assert quote.handover.other[0].amount == 1260

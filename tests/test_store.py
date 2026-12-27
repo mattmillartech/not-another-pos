@@ -123,10 +123,10 @@ def test_an_unpaid_sale_is_not_saved(store: Store) -> None:
 
 def test_refund_restocks_only_when_asked_and_cannot_be_repeated(store: Store) -> None:
     number = store.save_sale("c1", "Alex", paid_sale())
-    paid = refund(store, "r1", number, [1000, 0], cash_step=5)
-    assert refund(store, "r1", number, [1000, 0], cash_step=5) == paid
+    paid = refund(store, "r1", number, [1000, 0])
+    assert refund(store, "r1", number, [1000, 0]) == paid
     assert store.stock("bread") == 6000
-    refund(store, "r2", number, [1000, 0], restock=frozenset({0}), cash_step=5)
+    refund(store, "r2", number, [1000, 0], restock=frozenset({0}))
     assert store.stock("bread") == 7000
     with pytest.raises(ValueError):
         refund(store, "r3", number, [1000, 0])
@@ -136,7 +136,7 @@ def test_refund_restocks_only_when_asked_and_cannot_be_repeated(store: Store) ->
 
 def test_returning_everything_gives_everything_back(store: Store) -> None:
     number = store.save_sale("c1", "Alex", paid_sale())
-    back = refund(store, "r1", number, [2000, 1000], cash_step=5)
+    back = refund(store, "r1", number, [2000, 1000])
     assert (back.cash, back.vouchers, back.other) == (1400, 1, ())  # 18.99 less one 5.00 voucher, rounded
 
 
@@ -456,13 +456,13 @@ def debit_sale(store: Store, price: int, count: int = 1) -> int:
 
 def test_a_card_refund_is_not_rounded(store: Store) -> None:
     number = debit_sale(store, 597)
-    back = refund(store, "r1", number, [1000], cash_step=5)
+    back = refund(store, "r1", number, [1000])
     assert (back.cash, back.other) == (0, (Back("Debit", 597, 0, 597),))
 
 
 def test_cash_instead_of_a_card_is_rounded(store: Store) -> None:
     number = debit_sale(store, 597)
-    back = refund(store, "r1", number, [1000], cash_step=5, cash_instead_of_card=True)
+    back = refund(store, "r1", number, [1000], cash_instead_of_card=True)
     assert (back.cash, back.other) == (595, ())
 
 
@@ -471,7 +471,7 @@ def test_returning_one_at_a_time_never_pays_out_more_than_was_taken(store: Store
     sale.add(replace(SOAP, price=33), 4000)  # 1.32, taken as 1.30
     sale.pay_cash(130)
     number = store.save_sale("c1", "Alex", sale)
-    paid = [refund(store, f"r{i}", number, [1000], cash_step=5).cash for i in range(4)]
+    paid = [refund(store, f"r{i}", number, [1000]).cash for i in range(4)]
     assert sum(paid) == 130 and all(amount in (30, 35) for amount in paid)
 
 
@@ -512,10 +512,10 @@ def test_the_cash_shown_is_the_cash_handed_over(store: Store) -> None:
     sale.pay_cash(130)
     number = store.save_sale("c1", "Alex", sale)
     for index in range(4):
-        shown = store.quotes(number, [1000], cash_step=5)[0]
-        back = store.save_refund(f"r{index}", number, "Alex", "returned", shown, cash_step=5)
+        shown = store.quotes(number, [1000])[0]
+        back = store.save_refund(f"r{index}", number, "Alex", "returned", shown)
         assert back == shown.handover
-        assert store.save_refund(f"r{index}", number, "Alex", "returned", shown, cash_step=5) == back
+        assert store.save_refund(f"r{index}", number, "Alex", "returned", shown) == back
 
 
 def test_goods_already_returned_by_someone_else_say_the_sale_changed(store: Store) -> None:
@@ -667,7 +667,7 @@ def test_line_discounts_snapshot_in_sqlcipher_and_reverse_discounted_net_and_tax
     ).fetchall()
     assert rows == [
         (650, 1100, 100, "override", 500, 300, "Admin"),
-        (599, 550, 50, "amount", 99, 99, "Code 777"),
+        (599, 550, 50, "amount", 99, 99, "Discount code"),  # the code is not kept
     ]
 
     # Partial then full return reverses exact discounted net and tax
@@ -747,7 +747,7 @@ def test_a_day_runs_from_one_close_to_the_next_whatever_the_clock_says(store: St
     store.save_sale("second", "Alex", paid_sale())
     store.clock = lambda: "2020-01-01T00:00:00+00:00"
     event(store, "drop", "cash_drop", 700)
-    refund(store, "r", first, [1000], cash_step=5)
+    refund(store, "r", first, [1000])
     day = store.day_totals()
     assert day.sales_by_method == (("Voucher", 500), ("Cash", 1400)) and (day.cash_refunds, day.drops) == (600, 700)
 
@@ -1134,7 +1134,7 @@ def test_refund_quoting_and_saving_use_constant_read_queries(store: Store) -> No
     big.pay_cash(((big.due + 100 + 4) // 5) * 5)
     big_number = store.save_sale("q-big", "Alex", big)
     for idx in range(3):
-        refund(store, f"q-prior-{idx}", big_number, [1000 if i == idx else 0 for i in range(10)], cash_step=5)
+        refund(store, f"q-prior-{idx}", big_number, [1000 if i == idx else 0 for i in range(10)])
 
     def trace(fn: Callable[[], object]) -> list[str]:
         statements: list[str] = []
@@ -1145,19 +1145,15 @@ def test_refund_quoting_and_saving_use_constant_read_queries(store: Store) -> No
             store.db.set_trace_callback(None)
         return statements
 
-    small_quote_sql = trace(lambda: store.quotes(small_number, [1000, 0], cash_step=5))
-    big_quote_sql = trace(lambda: store.quotes(big_number, [1000 if i in (3, 4, 5, 6) else 0 for i in range(10)], 5))
+    small_quote_sql = trace(lambda: store.quotes(small_number, [1000, 0]))
+    big_quote_sql = trace(lambda: store.quotes(big_number, [1000 if i in (3, 4, 5, 6) else 0 for i in range(10)]))
     assert len(small_quote_sql) == 5
     assert len(big_quote_sql) == 5
 
-    one_line_quote = store.quotes(big_number, [1000 if i == 3 else 0 for i in range(10)], cash_step=5)[0]
-    save_one_sql = trace(
-        lambda: store.save_refund("q-save-1", big_number, "Alex", "returned", one_line_quote, cash_step=5)
-    )
-    four_line_quote = store.quotes(big_number, [1000 if i in (4, 5, 6, 7) else 0 for i in range(10)], cash_step=5)[0]
-    save_four_sql = trace(
-        lambda: store.save_refund("q-save-4", big_number, "Alex", "returned", four_line_quote, cash_step=5)
-    )
+    one_line_quote = store.quotes(big_number, [1000 if i == 3 else 0 for i in range(10)])[0]
+    save_one_sql = trace(lambda: store.save_refund("q-save-1", big_number, "Alex", "returned", one_line_quote))
+    four_line_quote = store.quotes(big_number, [1000 if i in (4, 5, 6, 7) else 0 for i in range(10)])[0]
+    save_four_sql = trace(lambda: store.save_refund("q-save-4", big_number, "Alex", "returned", four_line_quote))
     one_selects = [s for s in save_one_sql if s.lstrip().upper().startswith("SELECT")]
     four_selects = [s for s in save_four_sql if s.lstrip().upper().startswith("SELECT")]
     assert len(one_selects) == 6
@@ -1174,25 +1170,25 @@ def test_multi_method_prior_refund_does_not_double_count_paid_cash(store: Store)
 
     # First refund returns both loaves: must return 1 voucher + 1.66 cash (rounded to 1.65),
     # writing two refund_method rows for the same refund_id.
-    first = refund(store, "mm-r1", number, [2000, 0], cash_step=5)
+    first = refund(store, "mm-r1", number, [2000, 0])
     assert (first.vouchers, first.cash) == (1, 165)
     assert store.db.execute("SELECT count(*) FROM refund_method").fetchone()[0] == 2
 
     # Subsequent partial refunds of the two soaps must sum with the first to the exact 8.30 cash taken.
-    second = refund(store, "mm-r2", number, [0, 1000], cash_step=5)
-    third = refund(store, "mm-r3", number, [0, 1000], cash_step=5)
+    second = refund(store, "mm-r2", number, [0, 1000])
+    third = refund(store, "mm-r3", number, [0, 1000])
     assert first.cash + second.cash + third.cash == 830
 
 
 def test_a_refund_never_gives_back_more_than_was_paid(store: Store) -> None:
     number = debit_sale(store, 501, 3)  # $15.03 on one card
-    first = refund(store, "r1", number, [1000], cash_step=5, cash_instead_of_card=True)
-    second = refund(store, "r2", number, [2000], cash_step=5)
+    first = refund(store, "r1", number, [1000], cash_instead_of_card=True)
+    second = refund(store, "r2", number, [2000])
     assert first.cash == 500 and [back.amount for back in second.other] == [1002]
 
     number = store.save_sale("c2", "Alex", card_sale(503, 502))
-    first = refund(store, "r3", number, [1000, 0], cash_step=5, cash_instead_of_card=True)
-    second = refund(store, "r4", number, [0, 1000], cash_step=5)
+    first = refund(store, "r3", number, [1000, 0], cash_instead_of_card=True)
+    second = refund(store, "r4", number, [0, 1000])
     assert first.cash == 505  # rounded up, so there is less left for the card
     assert [back.amount for back in second.other] == [500]
     refunds = dict(store.day_totals().refunds_by_method)
@@ -1229,7 +1225,6 @@ def test_no_order_of_refunds_gives_back_more_than_was_paid(store: Store) -> None
                 f"any{trial}-{step}",
                 number,
                 [1000 if at == line else 0 for at in range(3)],
-                cash_step=5,
                 cash_instead_of_card=chance.random() < 0.5,
             )
             given += back.cash + sum(part.amount for part in back.other)

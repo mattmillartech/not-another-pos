@@ -104,8 +104,8 @@ def pay_with(sale: Sale, method: str, amount: int) -> None:
 def give_back(
     till: Till, request: str, number: int, back: list[int], cash_instead: bool = False, way: int = 0
 ) -> Handover:
-    quote = till.quotes(number, back, 5, cash_instead)[way]
-    return till.refund(request, number, "Riley", "Changed their mind", quote, frozenset(), 5, cash_instead)
+    quote = till.quotes(number, back, cash_instead)[way]
+    return till.refund(request, number, "Riley", "Changed their mind", quote, frozenset(), cash_instead)
 
 
 def made(desk: ReportDesk, group: str, period: str = "close", back: int = 0, only: str = "") -> Table:
@@ -648,7 +648,7 @@ def test_random_days_add_up_to_what_the_day_close_counted(
                 continue
             instead = chance.random() < 0.3
             try:
-                ways = len(till.quotes(number, back, 5, instead))
+                ways = len(till.quotes(number, back, instead))
             except RefundBlocked:
                 continue
             in_drawer -= give_back(till, f"r{step}", number, back, instead, chance.randrange(ways)).cash

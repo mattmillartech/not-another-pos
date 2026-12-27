@@ -283,8 +283,7 @@ def test_one_cent_rounding_allows_exact_cent_cash_across_workflows(tmp_path: Pat
     # 2. Refund with 1-cent cash step
     controller.go("refund")
     _type_lock(controller, "1234")
-    assert controller._desk.cash_step == 1
-    quotes = till.quotes(1, [1000], controller._desk.cash_step, False)
+    quotes = till.quotes(1, [1000], False)
     assert quotes[0].handover.cash == 599
 
     # 3. Invoice cash payment with 1-cent step (no rounding)
@@ -337,12 +336,11 @@ def test_changing_cash_step_mid_day_preserves_active_checkout_and_updates_servic
     controller.setCashStep(1)
     assert controller.till.shop_profile.cash_step == 1
 
-    # Active sale keeps its snapshotted 5c rounding
-    assert controller.sale.cash_step == 5
-    assert controller.sale.cash_due == 600
+    # Nothing is paid on the basket yet, so it takes the new rounding
+    assert controller.sale.cash_step == 1
+    assert controller.sale.cash_due == 599
 
     # Refund, payout, and invoice services immediately use the new 1c step
-    assert controller._desk.cash_step == 1
     assert controller._payout_service.cash_step == 1
     assert controller._invoice_service.cash_step == 1
 
@@ -354,5 +352,12 @@ def test_changing_cash_step_mid_day_preserves_active_checkout_and_updates_servic
     assert controller.view["screen"] == "saved"
     controller.newSale()
     assert isinstance(controller.sale, Sale)
+    assert controller.sale.cash_step == 1
+
+    # A sale with money on it keeps the rounding it was started with
+    controller.tap("soap")
+    controller.sale.start_card("Debit", 100)
+    controller.till.set_cash_step(10)
+    controller._apply_cash_step()
     assert controller.sale.cash_step == 1
     till.close()

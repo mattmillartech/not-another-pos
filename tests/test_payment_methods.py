@@ -66,8 +66,8 @@ def basket(till: Till, *keys: str, step: int = 5) -> Sale:
 
 
 def give_back(till: Till, number: int, quantities: list[int], request: str, instead: bool = False) -> Quote:
-    quote = till.quotes(number, quantities, 5, instead)[0]
-    till.refund(request, number, "Alex", "Changed their mind", quote, frozenset(), 5, instead)
+    quote = till.quotes(number, quantities, instead)[0]
+    till.refund(request, number, "Alex", "Changed their mind", quote, frozenset(), instead)
     return quote
 
 
@@ -201,7 +201,7 @@ def test_old_sales_keep_their_rules_and_reports_the_new_name(till: Till) -> None
     number = till.complete("old", "Alex", sale)
     till.put_method(replace(demo.VOUCHER, name="County voucher", face=2000, active=False))
     till.put_product(replace(till.products["bread"], eligible=frozenset()))
-    desk = RefundDesk(till, 5)
+    desk = RefundDesk(till)
     desk.open(number)
     assert desk.view()["paid"] == "Paid with County voucher $6.50, Cash $2.75"
     desk.everything(True)
@@ -437,10 +437,10 @@ def test_a_refund_takes_off_an_unpaid_invoice_and_gives_money_back_on_a_paid_one
     assert (now.returned, now.owed) == (999, 1850)
     with pytest.raises(SaveFailed, match="has changed"):  # the admin was still looking at the old amount
         service.mark_paid("p", shown, "Cheque", "", "Alex", "1234", 0.0)
-    quote = till.quotes(number, [0, 1000, 0], 5, False)[0]
+    quote = till.quotes(number, [0, 1000, 0], False)[0]
     service.mark_paid("p", now, "Cheque", "", "Alex", "1234", 0.0)
     with pytest.raises(SaveFailed, match="have changed"):  # and so is the clerk's refund
-        till.refund("b", number, "Alex", "Damaged", quote, frozenset(), 5, False)
+        till.refund("b", number, "Alex", "Damaged", quote, frozenset(), False)
     back = give_back(till, number, [0, 1000, 0], "b").handover
     assert (back.cash, [(b.method, b.amount) for b in back.other]) == (0, [("Cheque", 1200)])
     assert give_back(till, number, [0, 0, 1000], "c", instead=True).handover.cash == 650
@@ -687,11 +687,11 @@ def test_any_run_of_returns_keeps_every_method_to_its_rules(till: Till, seed: in
                 continue
             instead = chance.random() < 0.5
             try:
-                quote = chance.choice(till.quotes(number, back, 5, instead))
+                quote = chance.choice(till.quotes(number, back, instead))
             except RefundBlocked:
                 blocked += 1
                 break
-            till.refund(f"{turn}.{step}", number, "Alex", "Damaged", quote, frozenset(), 5, instead)
+            till.refund(f"{turn}.{step}", number, "Alex", "Damaged", quote, frozenset(), instead)
             gave_cash += quote.handover.cash
             past = till.past_sale(number)
             held = [part for refund in past.refunds for part in refund.methods]

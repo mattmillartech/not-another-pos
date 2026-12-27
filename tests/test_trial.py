@@ -301,8 +301,8 @@ def test_a_version_4_database_with_sales_is_upgraded(tmp_path: Path, monkeypatch
     assert till.store.db.execute("PRAGMA user_version").fetchone()[0] == len(database.MIGRATIONS)
     assert till.products["ham"].stock == -500
     assert till.store.db.execute("SELECT discount_kind, discount_label FROM sale_line").fetchone() == ("", "")
-    quote = till.quotes(1, [500], 5, False)[0]
-    till.refund("r1", 1, "Alex", "Damaged", quote, frozenset({0}), 5, False)
+    quote = till.quotes(1, [500], False)[0]
+    till.refund("r1", 1, "Alex", "Damaged", quote, frozenset({0}), False)
     assert quote.handover.cash == 1000 and till.products["ham"].stock == 0
     # What later versions added works on it too.
     day = till.day_totals()  # no day was ever closed, so the old sale is in it
@@ -445,16 +445,16 @@ def test_post_write_refreshes_only_affected_products_and_preserves_order(tmp_pat
 
     # Refunding without restock skips reload; refunding with restock refreshes only the restocked counted key.
     calls.clear()
-    quote = till.quotes(2, [1000, 0], demo.CASH_STEP, False)[0]
-    till.refund("r1", 2, "Alex", "returned", quote, frozenset(), demo.CASH_STEP, False)
+    quote = till.quotes(2, [1000, 0], False)[0]
+    till.refund("r1", 2, "Alex", "returned", quote, frozenset(), False)
     assert calls == []
 
     # A second sale to test restocking on refund.
     controller.newSale()
     sell(controller, "bread")
     calls.clear()
-    quote = till.quotes(3, [1000], demo.CASH_STEP, False)[0]
-    till.refund("r2", 3, "Alex", "returned", quote, frozenset({0}), demo.CASH_STEP, False)
+    quote = till.quotes(3, [1000], False)[0]
+    till.refund("r2", 3, "Alex", "returned", quote, frozenset({0}), False)
     assert calls == [("bread",)]
     assert till.products["bread"].stock == 9000
 

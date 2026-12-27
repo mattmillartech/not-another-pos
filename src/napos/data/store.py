@@ -25,7 +25,7 @@ from .database import Connection, transaction
 LINE_COLUMNS = (
     "product_key, name, price, category, weighed, unit, eligible, tax, custom, quantity,"
     " typed_weight, tax_points, tax_included, discount_kind, discount_value, discount_label,"
-    " tare_weight, tare_source, barcode, code"
+    " tare_weight, tare_source, barcode, code, group_name, size_label"
 )
 # The cash a payment in another method gave back as change. It came out of the drawer.
 CHANGE = "CASE WHEN p.gives_change THEN p.received - p.applied ELSE 0 END"
@@ -75,6 +75,11 @@ class Quote:
     handover: Handover
 
 
+def _saved_label(label: str) -> str:
+    """A discount's label as a sale keeps it: without the code, which could be used again."""
+    return "Discount code" if code_in(label) else label
+
+
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
@@ -121,6 +126,7 @@ class PastSale:
     tare_sources: list[str] = field(default_factory=list)
     invoice_way: str = ""  # how the invoice on the sale was paid; empty while it is owed, or without one
     invoice_paid: int = 0  # and what came in for it
+    cash_step: int = 1  # what its cash was rounded to
 
     def weighed(self, position: int) -> bool:
         """Whether the line was sold by weight. A line sold by piece can have a unit too, such as a bunch."""
@@ -738,15 +744,12 @@ class Store:
             if found:
                 return int(found[0])
             self._check_staff_discounts(sale)
-            discount_label = (
-                ("Discount code" if code_in(sale.discount.label) else sale.discount.label)
-                if sale.discount and sale.discount_total
-                else ""
-            )
+            discount_label = _saved_label(sale.discount.label) if sale.discount and sale.discount_total else ""
             number = self.db.execute(
-                "INSERT INTO sale (checkout, at, clerk, total, rounding, discount, discount_label)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (checkout, self.clock(), clerk, sale.total, sale.rounding, sale.discount_total, discount_label),
+                "INSERT INTO sale (checkout, at, clerk, total, rounding, discount, discount_label, cash_step)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (checkout, self.clock(), clerk, sale.total, sale.rounding, sale.discount_total, discount_label,
+                 sale.cash_step),
             ).lastrowid  # fmt: skip
             for position, line in enumerate(sale.priced()):
                 p = line.product
@@ -758,7 +761,7 @@ class Store:
                     " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (number, position, p.key, p.display_name, p.price, p.unit, line.quantity, line.gross,
                      line.typed_weight, _marks(p.eligible), line.tax_points, line.tax, line.tax_included, line.off,
-                     line.discount_kind, line.discount_value, line.discount_cents, line.discount_label,
+                     line.discount_kind, line.discount_value, line.discount_cents, _saved_label(line.discount_label),
                      line.gross_weight, line.tare_weight, line.tare_source, "" if line.custom else p.category),
                 )  # fmt: skip
                 if self._moves(p.key, p.weighed, p.unit):
@@ -942,7 +945,7 @@ class Store:
         )
 
     def _load_past_sale(self, number: int) -> _RefundContext:
-        sale = self.db.execute("SELECT rounding FROM sale WHERE id = ?", (number,)).fetchone()
+        sale = self.db.execute("SELECT rounding, cash_step FROM sale WHERE id = ?", (number,)).fetchone()
         if not sale:
             raise KeyError(number)
         rows = self.db.execute(
@@ -1012,6 +1015,7 @@ class Store:
             tare_sources=[r[9] for r in rows],
             invoice_way=invoice[0] if invoice else "",
             invoice_paid=invoice[1] if invoice else 0,
+            cash_step=sale[1],
         )
         return _RefundContext(past, tuple(line_tax), tuple(tax_returned), cash_before, cards_before, paid_before)
 
@@ -1212,15 +1216,13 @@ class Store:
         past = self.past_sale(number)
         return plan_refund(past.lines, past.tenders, quantities, past.refunds, past.rounding)
 
-    def quotes(
-        self, number: int, quantities: list[int], cash_step: int = 1, cash_instead_of_card: bool = False
-    ) -> list[Quote]:
+    def quotes(self, number: int, quantities: list[int], cash_instead_of_card: bool = False) -> list[Quote]:
         """What would be handed back, for the review screen. The usual way first."""
         context = self._load_past_sale(number)
         past = context.past
         plan = plan_refund(past.lines, past.tenders, quantities, past.refunds, past.rounding)
         return [
-            Quote(tuple(quantities), choice, self._hand(context, choice, cash_step, cash_instead_of_card))
+            Quote(tuple(quantities), choice, self._hand(context, choice, quantities, cash_instead_of_card))
             for choice in plan.choices
         ]
 
@@ -1256,8 +1258,11 @@ class Store:
                 left -= amounts[part.payment]
         return amounts
 
-    def _hand(self, context: _RefundContext, choice: Choice, cash_step: int, cash_instead_of_card: bool) -> Handover:
+    def _hand(
+        self, context: _RefundContext, choice: Choice, quantities: list[int], cash_instead_of_card: bool
+    ) -> Handover:
         tenders = context.past.tenders
+        cash_step = context.past.cash_step  # the sale's own rounding, whatever the till's is now
 
         def back(method: str, amount: int, payment: int) -> Back:
             if method == INVOICE and context.past.invoice_way:
@@ -1287,6 +1292,12 @@ class Store:
         cash = 0
         if cash_now:
             cash = max(0, min(round_cash(context.cash_before + cash_now, cash_step), most) - context.paid_before)
+            # An invoice paid in cash was rounded as the till did on the day it was paid, which the sale's
+            # step says nothing about. With everything back, what is left of the cash taken goes back.
+            everything = all(line.returned + q == line.quantity for line, q in zip(context.past.lines, quantities))
+            left = self._taken(context) - on_cards - context.paid_before
+            if everything and context.past.invoice_way == CASH_KEY and abs(left - cash) < max(CASH_STEPS):
+                cash = max(left, 0)
         return Handover(cash, tuple(other), choice.vouchers, choice.forfeited)
 
     def save_refund(
@@ -1297,7 +1308,6 @@ class Store:
         reason: str,
         confirmed: Quote,
         restock: frozenset[int] = frozenset(),
-        cash_step: int = 1,
         cash_instead_of_card: bool = False,
     ) -> Handover:
         """Save the refund the clerk confirmed and return what was handed back.
@@ -1325,7 +1335,7 @@ class Store:
                 raise RefundChanged("this sale has changed; look at the refund again") from error
             if confirmed.choice not in plan.choices:
                 raise RefundChanged("this sale has changed; look at the refund again")
-            handover = self._hand(context, confirmed.choice, cash_step, cash_instead_of_card)
+            handover = self._hand(context, confirmed.choice, quantities, cash_instead_of_card)
             if handover != confirmed.handover:
                 raise RefundChanged("the amounts have changed; look at the refund again")
 
@@ -1368,10 +1378,10 @@ class Store:
         for position, line in enumerate(lines):
             p = line.product
             values = (
-                p.key, p.display_name, p.price, p.category, p.weighed, p.unit,
+                p.key, p.name, p.price, p.category, p.weighed, p.unit,
                 _marks(p.eligible), p.tax, line.custom, line.quantity, line.typed_weight, line.tax_points,
                 line.tax_included, line.discount_kind, line.discount_value, line.discount_label,
-                line.tare_weight, line.tare_source, p.barcode, p.code,
+                line.tare_weight, line.tare_source, p.barcode, p.code, p.group_name, p.size_label,
             )  # fmt: skip
             self.db.execute(
                 f"INSERT INTO {table} ({owner}, position, {LINE_COLUMNS})"
@@ -1384,7 +1394,7 @@ class Store:
             Line(
                 Product(
                     key, name, price, category, bool(weighed), unit, eligible=_marked(eligible), tax=tax,
-                    barcode=barcode, code=code,
+                    barcode=barcode, code=code, group_name=group, size_label=size,
                 ),
                 quantity,
                 bool(typed),
@@ -1398,7 +1408,7 @@ class Store:
                 tare_source=source,
             )
             for key, name, price, category, weighed, unit, eligible, tax, custom, quantity, typed, tax_points,
-            tax_included, kind, value, by, tare, source, barcode, code in self.db.execute(
+            tax_included, kind, value, by, tare, source, barcode, code, group, size in self.db.execute(
                 f"SELECT {LINE_COLUMNS} FROM {table} WHERE {owner} = ? ORDER BY position",
                 (owned_by,),
             ).fetchall()
