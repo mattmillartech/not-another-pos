@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
-from datetime import UTC, datetime
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, time
 
 from ..domain.access import Person
-from ..domain.discount import Discount
+from ..domain.discount import CODE, Discount
 from ..domain.money import round_cash
 from ..domain.refunds import CARDS, INVOICE, Choice, Method, MethodReturn, Plan, Refunded, SoldLine, Tender, plan_refund
 from ..domain.refunds import CASH as CASH_KEY
 from ..domain.sale import Line, ParkedCart, Product, Sale
+from ..domain.scale import WeighSettings
 from ..domain.tax import TaxRate, TaxSettings
 from .database import Connection, transaction
 
@@ -62,6 +63,57 @@ class PastSale:
     tenders: list[Tender]
     refunds: list[Refunded]
     rounding: int
+    units: list[str] = field(default_factory=list)
+    gross_weights: list[int] = field(default_factory=list)
+    tare_weights: list[int] = field(default_factory=list)
+    tare_sources: list[str] = field(default_factory=list)
+
+
+DRAWER_EVENT_KINDS = ("no_sale", "cash_drop", "float_top_up")
+MAX_DRAWER_CASH = 1_000_000  # cents: the most one cash drop or float top-up may be
+
+
+@dataclass(frozen=True)
+class CashDrawerEvent:
+    """One open of the cash drawer without a sale: a no-sale, a cash drop or a float top-up."""
+
+    id: int
+    at: str
+    kind: str
+    amount: int  # signed cents: 0 for no_sale, below 0 for cash_drop, above 0 for float_top_up
+    clerk: str
+    reason: str
+    authorised_by: str  # the admin who allowed it; empty when no passcode was needed
+
+
+@dataclass(frozen=True)
+class DrawerDay:
+    """What moved the cash in the drawer since the day began. Every amount is zero or more."""
+
+    since: str
+    sales: int  # after rounding and change, from saved sales
+    refunds: int
+    top_ups: int
+    drops: int
+    events: int  # how many drawer events, no-sales included
+
+
+def check_drawer_event(kind: str, cents: int, reason: str) -> str:
+    """Refuse an event that cannot be recorded. Returns the reason, tidied."""
+    if kind not in DRAWER_EVENT_KINDS:
+        raise ValueError(f"unknown drawer event kind: {kind!r}")
+    if type(cents) is not int:  # a bool or a float is not an amount of cents
+        raise ValueError("the amount must be whole cents")
+    if kind == "no_sale" and cents:
+        raise ValueError("opening the drawer without a sale moves no money")
+    if kind != "no_sale" and cents <= 0:
+        raise ValueError("the amount must be positive")
+    if cents > MAX_DRAWER_CASH:
+        raise ValueError("that is more than one drop or top-up may be")
+    cleaned = " ".join(reason.split())
+    if not cleaned:
+        raise ValueError("a drawer event needs a reason")
+    return cleaned
 
 
 class Store:
@@ -93,7 +145,7 @@ class Store:
 
     def discount_codes(self) -> dict[str, Discount]:
         rows = self.db.execute("SELECT code, points, amount FROM discount_code ORDER BY rowid")
-        return {code: Discount(f"Code {code}", points, amount) for code, points, amount in rows}
+        return {code: Discount(CODE + code, points, amount) for code, points, amount in rows}
 
     def put_discount_code(self, code: str, discount: Discount) -> None:
         with transaction(self.db):
@@ -137,11 +189,11 @@ class Store:
         if product.tax not in ("", "none") and not self.db.execute(known, (product.tax,)).fetchone():
             raise ValueError(f"there is no tax rate called {product.tax!r}")
         self.db.execute(
-            "INSERT INTO product (key, name, price, category, weighed, unit, counted, voucher_ok, tax, hidden)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET name = excluded.name,"
+            "INSERT INTO product (key, name, price, category, weighed, unit, counted, voucher_ok, tax, hidden, tare)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET name = excluded.name,"
             " price = excluded.price, category = excluded.category, weighed = excluded.weighed,"
             " unit = excluded.unit, counted = excluded.counted, voucher_ok = excluded.voucher_ok,"
-            " tax = excluded.tax, hidden = excluded.hidden",
+            " tax = excluded.tax, hidden = excluded.hidden, tare = excluded.tare",
             (
                 product.key,
                 product.name,
@@ -153,6 +205,7 @@ class Store:
                 product.voucher_ok,
                 product.tax,
                 product.hidden,
+                product.tare,
             ),
         )
         # Counting starts, or starts again, from the count given now: sales made
@@ -173,6 +226,7 @@ class Store:
             params = wanted
         rows = self.db.execute(
             "SELECT p.key, p.name, p.price, p.category, p.weighed, p.unit, p.counted, p.voucher_ok, p.tax, p.hidden,"
+            " p.tare,"
             " CASE WHEN p.counted"
             " THEN (SELECT coalesce(sum(quantity), 0) FROM stock_movement m WHERE m.product_key = p.key)"
             " ELSE NULL END"
@@ -181,11 +235,37 @@ class Store:
         ).fetchall()
         return [
             Product(
-                key, name, price, category, bool(weighed), unit, count if counted else None, bool(voucher), tax,
+                key,
+                name,
+                price,
+                category,
+                bool(weighed),
+                unit,
+                count if counted else None,
+                bool(voucher),
+                tax,
                 bool(hidden),
+                int(tare),
             )
-            for key, name, price, category, weighed, unit, counted, voucher, tax, hidden, count in rows
+            for key, name, price, category, weighed, unit, counted, voucher, tax, hidden, tare, count in rows
         ]
+
+    # ----- weighing settings -----
+
+    def put_weigh_settings(self, settings: WeighSettings) -> None:
+        with transaction(self.db):
+            for name, value in (
+                ("weigh.manual_weight_admin", str(int(settings.manual_weight_admin))),
+                ("weigh.manual_tare_admin", str(int(settings.manual_tare_admin))),
+            ):
+                self.db.execute("INSERT OR REPLACE INTO setting VALUES (?, ?)", (name, value))
+
+    def weigh_settings(self) -> WeighSettings:
+        values = dict(self.db.execute("SELECT name, value FROM setting WHERE name LIKE 'weigh.%'").fetchall())
+        return WeighSettings(
+            manual_weight_admin=values.get("weigh.manual_weight_admin") == "1",
+            manual_tare_admin=values.get("weigh.manual_tare_admin") == "1",
+        )
 
     # ----- tax -----
 
@@ -220,6 +300,19 @@ class Store:
             default=values.get("tax.default", ""),
         )
 
+    def custom_amount_passcode(self) -> bool:
+        """Whether custom amounts need the admin passcode. They do until the owner switches it off."""
+        row = self.db.execute("SELECT value FROM setting WHERE name = 'custom_amount.passcode'").fetchone()
+        return row is None or row[0] != "0"
+
+    def put_custom_amount_passcode(self, required: bool) -> None:
+        with transaction(self.db):
+            self.db.execute(
+                "INSERT INTO setting VALUES ('custom_amount.passcode', ?)"
+                " ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+                ("1" if required else "0",),
+            )
+
     def stock(self, key: str) -> int:
         row = self.db.execute("SELECT coalesce(sum(quantity), 0) FROM stock_movement WHERE product_key = ?", (key,))
         return int(row.fetchone()[0])
@@ -251,8 +344,10 @@ class Store:
 
     # ----- sales -----
 
-    def save_sale(self, checkout: str, clerk: str, sale: Sale) -> int:
+    def save_sale(self, checkout: str, clerk: str, sale: Sale, parked_id: int | None = None) -> int:
         """Save a completed sale once and return its receipt number.
+
+        The parked cart it was resumed from, if any, goes in the same step.
 
         Saving the same checkout again returns the first receipt number and
         writes nothing.
@@ -260,6 +355,8 @@ class Store:
         if not sale.complete:
             raise ValueError("the sale is not paid")
         with transaction(self.db):
+            if parked_id is not None:
+                self.db.execute("DELETE FROM parked_cart WHERE id = ?", (parked_id,))
             found = self.db.execute("SELECT id FROM sale WHERE checkout = ?", (checkout,)).fetchone()
             if found:
                 return int(found[0])
@@ -273,12 +370,16 @@ class Store:
                 p = line.product
                 self.db.execute(
                     "INSERT INTO sale_line (sale_id, position, product_key, name, price, unit, quantity, net,"
-                    " typed_weight, voucher_ok, tax_points, tax, tax_included, discount)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " typed_weight, voucher_ok, tax_points, tax, tax_included, discount,"
+                    " discount_kind, discount_value, discount_cents, discount_label,"
+                    " gross_weight, tare_weight, tare_source)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (number, position, p.key, p.name, p.price, p.unit, line.quantity, line.gross,
-                     line.typed_weight, p.voucher_ok, line.tax_points, line.tax, line.tax_included, line.off),
+                     line.typed_weight, p.voucher_ok, line.tax_points, line.tax, line.tax_included, line.off,
+                     line.discount_kind, line.discount_value, line.discount_cents, line.discount_label,
+                     line.gross_weight, line.tare_weight, line.tare_source),
                 )  # fmt: skip
-                if self._counted(p.key):
+                if p.key and self._counted(p.key):
                     self._movement(p.key, "sold", -line.quantity, number)
             for position, payment in enumerate(sale.payments):
                 method = payment.rules
@@ -291,6 +392,30 @@ class Store:
                      method.denomination, method.restricted, method.same_form),
                 )  # fmt: skip
         return int(number)
+
+    def save_reversal(self, request: str, checkout: str, clerk: str, authorised_by: str, sale: Sale) -> None:
+        """Record every payment on an unfinished sale as reversed, all or none.
+
+        Written before the payments leave the basket. Repeating a request writes nothing.
+        """
+        if not authorised_by:
+            raise ValueError("a reversal needs an admin's approval")
+        if not sale.reversible:
+            raise ValueError("there are no payments to reverse")
+        with transaction(self.db):
+            if self.db.execute("SELECT 1 FROM payment_reversal WHERE request = ?", (request,)).fetchone():
+                return
+            if self.db.execute("SELECT 1 FROM sale WHERE checkout = ?", (checkout,)).fetchone():
+                raise ValueError("this sale is already saved; refund it instead")
+            at = self.clock()
+            for position, payment in enumerate(sale.payments):
+                self.db.execute(
+                    "INSERT INTO payment_reversal"
+                    " (request, position, checkout, at, clerk, method, amount, received, authorised_by)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (request, position, checkout, at, clerk, payment.method, payment.applied, payment.received,
+                     authorised_by),
+                )  # fmt: skip
 
     def sale_count(self) -> int:
         return int(self.db.execute("SELECT count(*) FROM sale").fetchone()[0])
@@ -309,8 +434,8 @@ class Store:
         if not sale:
             raise KeyError(number)
         rows = self.db.execute(
-            "SELECT position, product_key, name, net, quantity, voucher_ok FROM sale_line"
-            " WHERE sale_id = ? ORDER BY position",
+            "SELECT position, product_key, name, net, quantity, voucher_ok, unit, gross_weight, tare_weight,"
+            " tare_source FROM sale_line WHERE sale_id = ? ORDER BY position",
             (number,),
         ).fetchall()
         tender_rows = self.db.execute(
@@ -324,7 +449,7 @@ class Store:
         ]
         marked = frozenset(t.method.key for t in tenders if t.method.restricted)
         lines = []
-        for position, _, _, net, quantity, voucher_ok in rows:
+        for position, _, _, net, quantity, voucher_ok, _, _, _, _ in rows:
             returned, amount = self.db.execute(
                 "SELECT coalesce(sum(l.quantity), 0), coalesce(sum(l.amount), 0) FROM refund_line l"
                 " JOIN refund r ON r.id = l.refund_id WHERE r.sale_id = ? AND l.position = ?",
@@ -342,7 +467,88 @@ class Store:
             ).fetchall():
                 parts[held].append(MethodReturn(method, amount_back, vouchers, forfeited, payment))
             refunds.append(Refunded(tuple(parts[0]), tuple(parts[1])))
-        return PastSale(lines, [r[2] for r in rows], [r[1] for r in rows], tenders, refunds, sale[0])
+        return PastSale(
+            lines,
+            [r[2] for r in rows],
+            [r[1] for r in rows],
+            tenders,
+            refunds,
+            sale[0],
+            units=[r[6] for r in rows],
+            gross_weights=[int(r[7]) for r in rows],
+            tare_weights=[int(r[8]) for r in rows],
+            tare_sources=[r[9] for r in rows],
+        )
+
+    # ----- cash drawer -----
+
+    def drawer_passcode(self) -> bool:
+        """Whether drawer events need the admin passcode. They do until the owner switches it off."""
+        row = self.db.execute("SELECT value FROM setting WHERE name = 'drawer.passcode'").fetchone()
+        return row is None or row[0] != "0"
+
+    def put_drawer_passcode(self, required: bool) -> None:
+        with transaction(self.db):
+            self.db.execute(
+                "INSERT INTO setting VALUES ('drawer.passcode', ?)"
+                " ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+                ("1" if required else "0",),
+            )
+
+    def save_drawer_event(
+        self, request: str, kind: str, cents: int, clerk: str, reason: str, authorised_by: str
+    ) -> tuple[CashDrawerEvent, bool]:
+        """Record one drawer event, and say whether it is new.
+
+        `cents` is never negative; the sign saved comes from `kind`. Repeating a
+        request writes nothing and returns the first record.
+        """
+        cleaned = check_drawer_event(kind, cents, reason)
+        signed = -cents if kind == "cash_drop" else cents
+        columns = "id, at, kind, amount, clerk, reason, authorised_by"
+        with transaction(self.db):
+            found = self.db.execute(
+                f"SELECT {columns} FROM cash_drawer_event WHERE request = ?", (request,)
+            ).fetchone()
+            if found:
+                event = CashDrawerEvent(*found)
+                if (event.kind, event.amount, event.clerk, event.reason) != (kind, signed, clerk, cleaned):
+                    raise ValueError("that request already recorded something else")
+                return event, False
+            at = self.clock()
+            number = self.db.execute(
+                "INSERT INTO cash_drawer_event (request, at, kind, amount, clerk, reason, authorised_by)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (request, at, kind, signed, clerk, cleaned, authorised_by),
+            ).lastrowid
+        return CashDrawerEvent(int(number), at, kind, signed, clerk, cleaned, authorised_by), True
+
+    def day_start(self) -> str:
+        """When the trading day began, written the way times are saved.
+
+        Closing a day is not built yet, so there is never an earlier close to
+        count from, and the day begins at midnight on this computer's clock.
+        """
+        today = datetime.fromisoformat(self.clock()).astimezone().date()
+        midnight = datetime.combine(today, time.min).astimezone()  # its own offset, also when the clocks change
+        return midnight.astimezone(UTC).isoformat(timespec="seconds")
+
+    def drawer_day(self, since: str) -> DrawerDay:
+        """The cash moved by saved sales, refunds and drawer events since then."""
+        sales = self.db.execute(
+            "SELECT coalesce(sum(p.applied), 0) FROM sale s JOIN payment p ON p.sale_id = s.id"
+            " WHERE s.at >= ? AND p.method = ?",
+            (since, CASH_KEY),
+        ).fetchone()[0]
+        refunds = self.db.execute(
+            "SELECT coalesce(sum(money_paid), 0) FROM refund WHERE at >= ?", (since,)
+        ).fetchone()[0]
+        top_ups, drops, events = self.db.execute(
+            "SELECT coalesce(sum(max(amount, 0)), 0), coalesce(sum(max(-amount, 0)), 0), count(*)"
+            " FROM cash_drawer_event WHERE at >= ?",
+            (since,),
+        ).fetchone()
+        return DrawerDay(since, int(sales), int(refunds), int(top_ups), int(drops), int(events))
 
     # ----- refunds -----
 
@@ -461,7 +667,7 @@ class Store:
                 self.db.execute(
                     "INSERT INTO refund_line VALUES (?, ?, ?, ?, ?)", (refund_id, position, quantity, amount, tax)
                 )
-                if position in restock and self._counted(past.keys[position]):
+                if position in restock and past.keys[position] and self._counted(past.keys[position]):
                     self._movement(past.keys[position], "returned", quantity, number)
             rows = [(part, 1, part.key) for part in confirmed.choice.methods]
             rows += [(part, 0, self._given_by(part.key, cash_instead_of_card)) for part in confirmed.choice.money_parts]
@@ -474,109 +680,102 @@ class Store:
 
     # ----- parked carts -----
 
-    def park_cart(self, clerk: str, sale: Sale, note: str = "") -> ParkedCart:
-        """Save an unpaid basket to dedicated parked-cart tables without touching sales or stock."""
+    def _put_parked(self, parked_id: int | None, checkout: str, clerk: str, sale: Sale) -> int:
+        """Write an unpaid basket as a new parked cart, or over the one it was resumed from."""
         if not sale.lines:
             raise ValueError("cannot park an empty basket")
-        if sale.frozen:
+        if not sale.can_park:
             raise ValueError("cannot park a basket once a payment is taken or pending")
-        at = self.clock()
-        clean_note = note.strip()
-        discount = sale.discount
-        label = discount.label if discount else ""
-        points = discount.points if discount else 0
-        amount = discount.amount if discount else 0
-        with transaction(self.db):
-            parked_id = int(
-                self.db.execute(
-                    "INSERT INTO parked_cart (at, clerk, note, discount_label, discount_points, discount_amount)"
-                    " VALUES (?, ?, ?, ?, ?, ?)",
-                    (at, clerk, clean_note, label, points, amount),
-                ).lastrowid
-            )
-            saved_lines: list[Line] = []
-            for position, line in enumerate(sale.lines):
-                p = line.product
-                self.db.execute(
-                    "INSERT INTO parked_line (parked_id, position, product_key, name, price, category, weighed,"
-                    " unit, voucher_ok, tax, quantity, typed_weight, tax_points, tax_included)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        parked_id,
-                        position,
-                        p.key,
-                        p.name,
-                        p.price,
-                        p.category,
-                        p.weighed,
-                        p.unit,
-                        p.voucher_ok,
-                        p.tax,
-                        line.quantity,
-                        line.typed_weight,
-                        line.tax_points,
-                        line.tax_included,
-                    ),
-                )
-                saved_lines.append(
-                    Line(
-                        Product(
-                            p.key, p.name, p.price, p.category, p.weighed, p.unit, None, p.voucher_ok, p.tax, False
-                        ),
-                        line.quantity,
-                        line.typed_weight,
-                        line.tax_points,
-                        line.tax_included,
-                    )
-                )
-        return ParkedCart(parked_id, at, clerk, tuple(saved_lines), discount, clean_note)
+        off = sale.discount
+        values = (self.clock(), clerk, off.label if off else "", off.points if off else 0, off.amount if off else 0)
+        if parked_id is None:
+            parked_id = self.db.execute(
+                "INSERT INTO parked_cart (at, clerk, discount_label, discount_points, discount_amount, checkout)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (*values, checkout),
+            ).lastrowid
+        else:
+            changed = self.db.execute(
+                "UPDATE parked_cart SET at = ?, clerk = ?, discount_label = ?, discount_points = ?,"
+                " discount_amount = ?, resumed = 0 WHERE id = ?",
+                (*values, parked_id),
+            ).rowcount
+            if not changed:
+                raise ValueError("that parked basket is no longer there")
+            self.db.execute("DELETE FROM parked_line WHERE parked_id = ?", (parked_id,))
+        for position, line in enumerate(sale.lines):
+            p = line.product
+            self.db.execute(
+                "INSERT INTO parked_line (parked_id, position, product_key, name, price, category, weighed, unit,"
+                " voucher_ok, tax, custom, quantity, typed_weight, tax_points, tax_included,"
+                " discount_kind, discount_value, discount_label, tare_weight, tare_source)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (parked_id, position, p.key, p.name, p.price, p.category, p.weighed, p.unit,
+                 p.voucher_ok, p.tax, line.custom, line.quantity, line.typed_weight, line.tax_points,
+                 line.tax_included, line.discount_kind, line.discount_value, line.discount_label,
+                 line.tare_weight, line.tare_source),
+            )  # fmt: skip
+        return int(parked_id)
 
-    def _load_parked(self, row: tuple[int, str, str, str, str, int, int]) -> ParkedCart:
-        parked_id, at, clerk, note, discount_label, discount_points, discount_amount = row
-        line_rows = self.db.execute(
-            "SELECT product_key, name, price, category, weighed, unit, voucher_ok, tax,"
-            " quantity, typed_weight, tax_points, tax_included"
-            " FROM parked_line WHERE parked_id = ? ORDER BY position",
+    def _parked(self, parked_id: int) -> ParkedCart:
+        row = self.db.execute(
+            "SELECT at, clerk, note, checkout, resumed, discount_label, discount_points, discount_amount"
+            " FROM parked_cart WHERE id = ?",
             (parked_id,),
-        ).fetchall()
+        ).fetchone()
+        if not row:
+            raise ValueError("that parked basket is no longer there")
+        at, clerk, note, checkout, resumed, label, points, amount = row
         lines = tuple(
             Line(
-                Product(key, name, price, category, bool(weighed), unit, None, bool(voucher_ok), tax, False),
+                Product(key, name, price, category, bool(weighed), unit, voucher_ok=bool(voucher_ok), tax=tax),
                 quantity,
-                bool(typed_weight),
+                bool(typed),
                 tax_points,
                 bool(tax_included),
+                custom=bool(custom),
+                discount_kind=kind,
+                discount_value=value,
+                discount_label=by,
+                tare_weight=tare,
+                tare_source=source,
             )
-            for key, name, price, category, weighed, unit, voucher_ok, tax, quantity, typed_weight, tax_points, tax_included in line_rows
-        )
-        discount = (
-            Discount(discount_label or "Discount", points=discount_points, amount=discount_amount)
-            if (discount_points or discount_amount)
-            else None
-        )
-        return ParkedCart(int(parked_id), at, clerk, lines, discount, note)
+            for key, name, price, category, weighed, unit, voucher_ok, tax, custom, quantity, typed, tax_points,
+            tax_included, kind, value, by, tare, source in self.db.execute(
+                "SELECT product_key, name, price, category, weighed, unit, voucher_ok, tax, custom, quantity,"
+                " typed_weight, tax_points, tax_included, discount_kind, discount_value, discount_label,"
+                " tare_weight, tare_source FROM parked_line WHERE parked_id = ? ORDER BY position",
+                (parked_id,),
+            ).fetchall()
+        )  # fmt: skip
+        discount = Discount(label, points, amount) if points or amount else None
+        return ParkedCart(parked_id, at, clerk, lines, discount, note, checkout, bool(resumed))
+
+    def park_cart(self, clerk: str, sale: Sale, checkout: str, parked_id: int | None = None) -> ParkedCart:
+        """Set an unpaid basket aside. `parked_id` is the one it was resumed from, if any."""
+        with transaction(self.db):
+            return self._parked(self._put_parked(parked_id, checkout, clerk, sale))
+
+    def resume_cart(
+        self, parked_id: int, current: tuple[str, Sale, str, int | None] | None = None
+    ) -> tuple[ParkedCart, ParkedCart | None]:
+        """Mark a parked cart as resumed, parking the basket now on screen in the same step.
+
+        `current` is what `park_cart` takes for that basket. Both happen or neither.
+        """
+        with transaction(self.db):
+            held = None
+            if current:
+                clerk, sale, checkout, current_id = current
+                held = self._parked(self._put_parked(current_id, checkout, clerk, sale))
+            cart = self._parked(parked_id)
+            self.db.execute("UPDATE parked_cart SET resumed = 1 WHERE id = ?", (parked_id,))
+        return cart, held
 
     def parked_carts(self) -> list[ParkedCart]:
-        """All currently parked baskets, newest first."""
-        rows = self.db.execute(
-            "SELECT id, at, clerk, note, discount_label, discount_points, discount_amount"
-            " FROM parked_cart ORDER BY id DESC"
-        ).fetchall()
-        return [self._load_parked(row) for row in rows]
-
-    def take_parked_cart(self, parked_id: int) -> ParkedCart:
-        """Atomically load and remove a parked basket so it can be resumed."""
-        with transaction(self.db):
-            row = self.db.execute(
-                "SELECT id, at, clerk, note, discount_label, discount_points, discount_amount"
-                " FROM parked_cart WHERE id = ?",
-                (parked_id,),
-            ).fetchone()
-            if not row:
-                raise KeyError(parked_id)
-            cart = self._load_parked(row)
-            self.db.execute("DELETE FROM parked_cart WHERE id = ?", (parked_id,))
-        return cart
+        """Every parked cart, newest first, with any that was resumed and never finished."""
+        rows = self.db.execute("SELECT id FROM parked_cart ORDER BY at DESC, id DESC").fetchall()
+        return [self._parked(parked_id) for (parked_id,) in rows]
 
     def discard_parked_cart(self, parked_id: int) -> None:
         """Remove a parked basket without touching sales, payments, or stock."""
@@ -584,9 +783,8 @@ class Store:
             self.db.execute("DELETE FROM parked_cart WHERE id = ?", (parked_id,))
 
     def update_parked_note(self, parked_id: int, note: str) -> None:
-        """Update the optional short note on a parked basket."""
         with transaction(self.db):
-            self.db.execute("UPDATE parked_cart SET note = ? WHERE id = ?", (note.strip(), parked_id))
+            self.db.execute("UPDATE parked_cart SET note = ? WHERE id = ?", (note, parked_id))
 
 
 def _handover_text(handover: Handover) -> str:

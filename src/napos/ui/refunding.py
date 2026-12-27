@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from ..data.store import Handover, PastSale, Quote
 from ..domain.money import ONE, money, parse_decimal, quantity_text
+from ..domain.receipt import format_weight_breakdown
 from ..domain.refunds import CARDS, INVOICE
 from ..services.till import SaveFailed, Till
 
@@ -79,6 +80,16 @@ class RefundDesk:
         line = self.past.lines[row]
         return line.quantity - line.returned
 
+    def _unit(self, row: int) -> str:
+        """The unit of weight, empty for a line not sold by weight."""
+        assert self.past
+        return self.past.units[row] if self.past.keys[row] else ""
+
+    def _amount(self, row: int, quantity: int) -> str:
+        """A quantity on this line. A weight is always net: the container was never sold."""
+        unit = self._unit(row)
+        return f"{quantity_text(quantity)} {unit} net" if unit else quantity_text(quantity)
+
     def _editable(self, row: int) -> bool:
         return self.past is not None and not self.reviewing and self.done is None and 0 <= row < len(self.back)
 
@@ -114,7 +125,7 @@ class RefundDesk:
         except ValueError:
             return "Type a quantity."
         if quantity > self._left(row):
-            return f"Only {quantity_text(self._left(row))} can come back."
+            return f"Only {self._amount(row, self._left(row))} can come back."
         self.typing = None
         self.set(row, quantity)
         return ""
@@ -210,18 +221,27 @@ class RefundDesk:
         first = self.line_page * LINES
         for row in range(first, min(first + LINES, len(self.past.lines))):
             line = self.past.lines[row]
-            product = self.till.products.get(self.past.keys[row])
+            key = self.past.keys[row]
+            product = self.till.products.get(key) if key else None
+            custom = not key
             already = f", {quantity_text(line.returned)} already back" if line.returned else ""
+            unit, tare = self._unit(row), self.past.tare_weights[row]
+            if unit and tare:
+                source, gross = self.past.tare_sources[row], self.past.gross_weights[row]
+                sold = format_weight_breakdown(line.quantity, gross, tare, source, unit)
+            else:
+                sold = self._amount(row, line.quantity)
             rows.append(
                 {
                     "row": row,
                     "name": self.past.names[row],
-                    "sold": f"{quantity_text(line.quantity)} sold{already}",
+                    "sold": f"{sold} sold{already}" + (" \u00b7 Custom" if custom else ""),
                     "back": quantity_text(self.back[row]),
                     "amount": money(amounts[row]) if amounts else money(0),
                     "left": line.quantity > line.returned,
                     "counted": product is not None and product.stock is not None and self.back[row] > 0,
                     "restock": row in self.restock,
+                    "custom": custom,
                 }
             )
         return rows
@@ -255,9 +275,11 @@ class RefundDesk:
         paid = ", ".join(f"{self._name(t.method.key)} {money(t.applied)}" for t in self.past.tenders)
         typing = {}
         if self.typing is not None:
-            typing = {"name": self.past.names[self.typing], "left": quantity_text(self._left(self.typing))}
+            left = self._amount(self.typing, self._left(self.typing))
+            asks = "What weight came back, without the container?" if self._unit(self.typing) else "How many came back?"
+            typing = {"name": self.past.names[self.typing], "ask": f"{asks} Up to {left}."}
         returned = [
-            {"name": self.past.names[row], "quantity": quantity_text(q), "restock": row in self.restock}
+            {"name": self.past.names[row], "quantity": self._amount(row, q), "restock": row in self.restock}
             for row, q in enumerate(self.back)
             if q
         ]
