@@ -1,0 +1,29 @@
+# A shop's own data never belongs in this repository.
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.key
+*.pem
+backups/
+exports/
+local/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+*.egg-info/
+
+# Editors and systems
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

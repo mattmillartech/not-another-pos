@@ -1,0 +1,90 @@
+# Design
+
+Status: proposed. No code has been written against it yet.
+
+## Goals
+
+- Fast to sell with, on a touch screen as small as 1024x768.
+- Fast to change a product or a price: one tap and a passcode from the sales screen, make the change, and return. The clerk stays signed in.
+- Usable with no network, and with or without barcodes, a scale or a printer.
+- Nothing specific to one shop or region is built in. It is set up in the settings.
+
+## Features
+
+- Products with sizes or other variations, each with its own price.
+- Items sold by piece or by weight. Weight comes from a serial scale or is typed in.
+- Quantities: tap to add, plus and minus buttons, or type a number, fractions included.
+- Barcodes and short lookup codes per product and size. A USB scanner that types like a keyboard works. An unknown code offers to add the product.
+- Payment methods, each tracked separately: cash, debit and credit on a standalone card terminal, invoice, and methods you define.
+- A defined method can have fixed voucher values, give no change, require refunds in the same form, apply only to some products, and produce a claim sheet. Government voucher programmes are one use.
+- Discounts, allowed by an admin passcode or a separate discount code.
+- Refunds and payment corrections, made against the original sale.
+- Payouts to workers and suppliers.
+- Reports you can lay out yourself and export. There is no accounting integration.
+- Control of the cash drawer.
+- Later: a local interface that lets software propose product and price changes. An admin approves them on the till with a passcode.
+
+## Toolkit
+
+Qt 6 with QML screens, and Python (PySide6) for the logic.
+
+- Pricing, rounding, refunds and reports live in plain Python modules that do not import Qt, so they can be tested alone.
+- Scale, printer, drawer and database work runs off the screen thread.
+- Linux is the first target. Windows is wanted too.
+- The main alternative considered was C# with Avalonia. It checks more at compile time, but Qt is the stronger fit for a Linux-first touch till.
+- Qt Virtual Keyboard is offered under GPL-3.0, which suits this project's licence.
+
+To prove before relying on it: a packaged build on low-end hardware, with rapid scanning, a scrolling grid of product pictures and an unplugged printer.
+
+## Data
+
+One encrypted SQLite database (SQLCipher), with separate tables for the catalogue, sales and settings.
+
+Splitting these into several database files was considered. It is not proposed, for these reasons:
+
+- In WAL mode, a transaction that spans attached databases is not atomic across the files if the computer crashes during the commit ([SQLite documentation](https://www.sqlite.org/lang_attach.html)).
+- A plain settings or catalogue file could be edited by anyone who can write to it, including passcode hashes, payment rules and prices.
+- One file has one schema version, one backup and one restore.
+
+A catalogue without any sales data can be exported for sharing or for moving to another till.
+
+Rules for the data:
+
+- Money is stored as whole cents and weights as fixed-point numbers.
+- A sale line keeps the name, price, unit and discount as they were at the time. A payment keeps the rules of its method as they were at the time.
+- Sales are not edited. A refund or correction is a new record linked to the original.
+- A sale is committed under a unique checkout number before the receipt prints. A reprint never opens the drawer or records another sale.
+- Passcodes are stored only as salted Argon2id hashes, with limits on retries.
+- The database uses WAL with `synchronous=FULL`. Schema changes are numbered migrations, with a backup taken first.
+
+## Encryption key
+
+The till has to start without anyone typing a long key.
+
+- Where the computer has a working TPM 2.0, the database key is sealed to it.
+- Where it does not, the key sits in a file that only the till's account can read. That protects backups and a removed copy of the database, but not a stolen computer.
+- A printed recovery key is made at setup and kept somewhere else.
+
+The documentation will say plainly what each choice protects against.
+
+## Backups
+
+- Encrypted snapshots during trading, to removable storage, and one each night.
+- A copy kept away from the shop.
+- A warning on screen when a backup has not happened.
+- Restoring onto another machine is tested before each release.
+
+## Hardware
+
+Each device sits behind its own interface, with a simulator for testing:
+
+- Scale over a serial port. A reading that is stale, unsteady or in the wrong unit is refused.
+- Receipt printer and cash drawer (ESC/POS).
+- Barcode scanner as keyboard input.
+
+Selling by weight may require an approved and inspected scale where you trade.
+
+## Not decided
+
+- How it is packaged and updated.
+- Which Linux distribution is supported first.
