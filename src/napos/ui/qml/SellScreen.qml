@@ -74,34 +74,35 @@ Item {
                         width: 144; height: 110; radius: 8
                         color: area.pressed ? "#d5dbe1" : "white"
                         border.color: "#8b949e"
+                        // With a picture: picture, one line of name, then price and stock together.
                         Image {
-                            x: 6; y: 4; width: 132; height: 38
+                            x: 4; y: 4; width: 136; height: 60
                             source: modelData.picture || ""
                             fillMode: Image.PreserveAspectFit
                         }
                         Text {
                             textFormat: Text.PlainText
-                            x: 6; y: modelData.picture ? 42 : 6
-                            width: 132; height: modelData.picture ? 36 : 54
-                            fontSizeMode: modelData.picture ? Text.Fit : Text.FixedSize
-                            minimumPixelSize: 14
+                            x: 6; y: modelData.picture ? 65 : 6
+                            width: 132; height: modelData.picture ? 20 : 54
                             text: modelData.name
-                            font.pixelSize: modelData.picture ? 16 : 18
+                            font.pixelSize: modelData.picture ? 15 : 18
                             font.bold: true
                             color: "#16202a"
-                            wrapMode: Text.WordWrap
-                            maximumLineCount: 2
+                            wrapMode: modelData.picture ? Text.NoWrap : Text.WordWrap
+                            maximumLineCount: modelData.picture ? 1 : 2
                             elide: Text.ElideRight
                             horizontalAlignment: Text.AlignHCenter
                         }
-                        Label {
-                            y: modelData.picture ? 78 : 62
-                            width: 144
-                            font.pixelSize: modelData.picture ? 15 : 18
-                            horizontalAlignment: Text.AlignHCenter
-                            text: modelData.price
+                        Label { visible: !modelData.picture; y: 62; width: 144; horizontalAlignment: Text.AlignHCenter; text: modelData.price }
+                        Label { visible: !modelData.picture; y: 86; width: 144; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 16; color: modelData.left === "0 left" ? "#a3261b" : "#4a545e"; text: modelData.left }
+                        Row {
+                            visible: !!modelData.picture
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            y: 86
+                            spacing: 8
+                            Label { id: cost; font.pixelSize: 16; text: modelData.price }
+                            Label { anchors.baseline: cost.baseline; visible: !!modelData.left; font.pixelSize: 13; color: modelData.left === "0 left" ? "#a3261b" : "#4a545e"; text: modelData.left }
                         }
-                        Label { y: modelData.picture ? 96 : 86; width: 144; horizontalAlignment: Text.AlignHCenter; font.pixelSize: modelData.picture ? 12 : 16; color: modelData.left === "0 left" ? "#a3261b" : "#4a545e"; text: modelData.left }
                         MouseArea { id: area; anchors.fill: parent; onClicked: app.tap(modelData.key) }
                     }
                 }

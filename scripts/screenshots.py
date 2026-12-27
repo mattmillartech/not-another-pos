@@ -10,6 +10,7 @@ are removed from the folder.
 
 from __future__ import annotations
 
+import gc
 import os
 import sys
 import tempfile
@@ -23,8 +24,8 @@ if __name__ == "__main__":  # before Qt is loaded
     os.environ["QT_QUICK_BACKEND"] = "software"
     os.environ["QT_SCALE_FACTOR"] = "1"
 
-from PySide6.QtCore import QCoreApplication, QThread, QUrl
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import QCoreApplication, Qt, QThread, QUrl
+from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter
 from PySide6.QtQuick import QQuickView
 
 from napos import demo
@@ -36,6 +37,7 @@ from napos.devices.printer import EscposPrinter
 from napos.domain.devices import DeviceSettings
 from napos.domain.scale import ScaleReading
 from napos.services.till import Till, open_trial
+from napos.ui import controller as controller_module
 from napos.ui import importing
 from napos.ui.controller import Controller
 from napos.ui.window import make_view
@@ -219,6 +221,37 @@ def devices(folder: Path) -> None:
         shop.picture("70-devices")
 
 
+def product_pictures(folder: Path) -> None:
+    """Product pictures, made up here from plain shapes."""
+    with tempfile.TemporaryDirectory() as data, demo_shop(folder) as shop:
+        app = shop.app
+        for number, colour in enumerate(("#c0392b", "#27ae60", "#f39c12", "#8e44ad", "#2980b9"), 1):
+            image = QImage(480, 360, QImage.Format.Format_RGB32)
+            image.fill(QColor("#f4f1ea"))
+            painter = QPainter(image)
+            painter.setBrush(QColor(colour))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawEllipse(110, 50, 260, 260)
+            painter.end()
+            path = Path(data) / f"picture-{number}.png"
+            image.save(str(path))
+            os.utime(path, ns=(number * 10**9, number * 10**9))
+        found = controller_module.picture_roots
+        controller_module.picture_roots = lambda: [Path(data)]
+        try:
+            app.start("Alex")
+            shop.admin()
+            app.openPictures()
+            shop.wait(lambda: bool(app.view["admin"]["pictures"]["choices"]))
+            shop.picture("72-picture-picker")
+            app.choosePicture(0)
+            shop.picture("73-product-with-picture")
+            app.go("sell")
+            shop.picture("74-sell-with-picture")
+        finally:
+            controller_module.picture_roots = found
+
+
 def selling(folder: Path) -> None:
     with demo_shop(folder) as shop:
         app = shop.app
@@ -267,6 +300,8 @@ def selling(folder: Path) -> None:
         shop.picture("09-line-discount")
         app.applyDiscount()
         app.openDiscount()
+        shop.type("10")
+        shop.picture("71-staff-discount")
         app.discountCode()
         shop.type(demo.DISCOUNT_CODE)
         shop.picture("10-sale-discount")
@@ -674,6 +709,7 @@ def make(folder: Path) -> list[str]:
                 setting_up_and_unfinished,
                 devices,
                 selling,
+                product_pictures,
                 paying,
                 administration,
                 paying_out,
@@ -681,6 +717,7 @@ def make(folder: Path) -> list[str]:
                 other_ways,
             ):
                 scenes(Path(new))
+                gc.collect()  # a later scene's background thread must not destroy this one's window
             pictures = sorted(Path(new).glob("*.png"))
             for old in folder.glob("*.png"):
                 if old.name not in {picture.name for picture in pictures}:
