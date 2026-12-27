@@ -1306,6 +1306,22 @@ def test_drawer_count_persists_with_ledger_position_and_clears_atomically_on_clo
     assert store.drawer_count() is None
 
 
+def test_checkout_reversal_leaves_a_saved_drawer_count_stale(store: Store) -> None:
+    original = store.day_totals()
+    saved = DrawerCount(15000, original.position)
+    store.put_drawer_count(saved)
+    checkout = Sale()
+    checkout.add(BREAD, 2000)
+    checkout.pay_cash(500)
+    store.save_pending("cash-attempt", "Alex", checkout)
+    store.save_reversal("cash-reversal", "cash-attempt", "Alex", "Admin", checkout)
+
+    assert store.drawer_count() == saved
+    assert store.day_totals().position != saved.position
+    with pytest.raises(ValueError, match="count again"):
+        store.close_day("Admin", original, 0, saved.counted)
+
+
 def test_staff_discount_labels_and_partial_refunds_keep_the_allocated_cents(store: Store) -> None:
     till = Till(store)
     sale = Sale()
