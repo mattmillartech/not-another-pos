@@ -549,6 +549,10 @@ MIGRATIONS = (
     """
     UPDATE pending_payment SET customer = 'No name' WHERE method = 'Invoice' AND customer = '';
     """,
+    # 19: clerks can be switched off without losing their name on past sales
+    """
+    ALTER TABLE person ADD COLUMN active INTEGER NOT NULL DEFAULT 1;
+    """,
 )
 
 

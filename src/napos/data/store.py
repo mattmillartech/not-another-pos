@@ -111,6 +111,9 @@ class _RefundContext:
 
 DRAWER_EVENT_KINDS = ("no_sale", "cash_drop", "float_top_up")
 MAX_DRAWER_CASH = 1_000_000  # cents: the most one cash drop or float top-up may be
+DEFAULT_SHOP = "My shop"
+SHOP_NAME_LENGTH = 40
+CASH_STEPS = (1, 5, 10)
 
 
 @dataclass(frozen=True)
@@ -256,8 +259,13 @@ class Store:
             self.db.execute("DELETE FROM discount_code WHERE code = ?", (code,))
 
     def people(self) -> list[Person]:
-        rows = self.db.execute("SELECT name, admin, passcode, failures, locked_until FROM person ORDER BY rowid")
-        return [Person(name, bool(admin), passcode, failures, until) for name, admin, passcode, failures, until in rows]
+        rows = self.db.execute(
+            "SELECT name, admin, passcode, failures, locked_until, active FROM person ORDER BY rowid"
+        )
+        return [
+            Person(name, bool(admin), passcode, failures, until, bool(active))
+            for name, admin, passcode, failures, until, active in rows
+        ]
 
     def put_people(self, people: Iterable[Person]) -> None:
         with transaction(self.db):
@@ -266,10 +274,19 @@ class Store:
 
     def _put_person(self, person: Person) -> None:
         self.db.execute(
-            "INSERT INTO person VALUES (?, ?, ?, ?, ?) ON CONFLICT(name) DO UPDATE SET admin = excluded.admin,"
-            " passcode = excluded.passcode, failures = excluded.failures, locked_until = excluded.locked_until",
-            (person.name, person.admin, person.passcode, person.failures, person.locked_until),
+            "INSERT INTO person (name, admin, passcode, failures, locked_until, active) VALUES (?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT(name) DO UPDATE SET admin = excluded.admin, passcode = excluded.passcode,"
+            " failures = excluded.failures, locked_until = excluded.locked_until, active = excluded.active",
+            (person.name, person.admin, person.passcode, person.failures, person.locked_until, person.active),
         )
+
+    def rename_person(self, old_name: str, new_name: str) -> None:
+        """Rename a person in place. Historical sales, refunds, and events keep the name they were saved with."""
+        with transaction(self.db):
+            updated = self.db.execute("UPDATE person SET name = ? WHERE name = ?", (new_name, old_name))
+            if not updated.rowcount:
+                raise ValueError(f"there is no staff member called {old_name!r}")
+            self.db.execute("UPDATE pending_checkout SET clerk = ? WHERE clerk = ?", (new_name, old_name))
 
     def initialised(self) -> bool:
         return self.db.execute("SELECT 1 FROM setting WHERE name = 'setup.done'").fetchone() is not None
@@ -409,6 +426,45 @@ class Store:
                 (method.key, method.name, method.face, method.restricted, method.same_form, method.change,
                  method.active),
             )  # fmt: skip
+
+    # ----- shop and cash rounding settings -----
+
+    def shop_name(self) -> str:
+        """The shop name shown on headers and printed receipts."""
+        row = self.db.execute("SELECT value FROM setting WHERE name = 'shop.name'").fetchone()
+        return row[0] if row and row[0] else DEFAULT_SHOP
+
+    def put_shop_name(self, name: str) -> None:
+        cleaned = " ".join(name.split())
+        if not cleaned:
+            raise ValueError("Type a shop name.")
+        if len(cleaned) > SHOP_NAME_LENGTH:
+            raise ValueError(f"Use {SHOP_NAME_LENGTH} letters or fewer.")
+        with transaction(self.db):
+            self.db.execute(
+                "INSERT INTO setting VALUES ('shop.name', ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+                (cleaned,),
+            )
+
+    def cash_step(self) -> int:
+        """Cash rounding step in cents: 1 (no rounding), 5, or 10. Defaults to 1."""
+        row = self.db.execute("SELECT value FROM setting WHERE name = 'cash.step'").fetchone()
+        if not row:
+            return 1
+        try:
+            step = int(row[0])
+        except ValueError:
+            return 1
+        return step if step in CASH_STEPS else 1
+
+    def put_cash_step(self, step: int) -> None:
+        if type(step) is not int or step not in CASH_STEPS:
+            raise ValueError("Cash rounding must be no rounding, 5 cents, or 10 cents.")
+        with transaction(self.db):
+            self.db.execute(
+                "INSERT INTO setting VALUES ('cash.step', ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+                (str(step),),
+            )
 
     # ----- weighing settings -----
 

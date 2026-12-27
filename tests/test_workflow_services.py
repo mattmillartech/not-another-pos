@@ -229,6 +229,7 @@ def test_barcode_scan_unknown_code_and_admin_stock_flows_persist(tmp_path: Path)
     controller.setupToggleConfirm()
     _enter_setup(controller, "1234")
     _enter_setup(controller, "1234")
+    till.add_clerk("Alex")
     controller.start("Alex")
 
     # Add an item to the basket first to verify Admin preserves clerk & basket
@@ -326,6 +327,7 @@ def test_trial_close_day_full_flow_with_stale_warning_and_finish(tmp_path: Path)
     controller.setupToggleConfirm()
     _enter_setup(controller, "1234")
     _enter_setup(controller, "1234")
+    till.add_clerk("Alex")
     controller.start("Alex")
 
     # Complete a cash sale ($2.75) and a debit sale ($6.50)

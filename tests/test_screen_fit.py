@@ -161,7 +161,9 @@ def pay_every_way(shop: Shop) -> list[str]:
     return [*names, "Cash", "Debit", "Credit", "Invoice"]
 
 
-@pytest.mark.parametrize("screen", ["payouts", "reports", "invoices", "methods", "settings", "close", "refund"])
+@pytest.mark.parametrize(
+    "screen", ["payouts", "reports", "invoices", "methods", "staff", "settings", "close", "refund"]
+)
 def test_each_admin_section_leads_back_to_admin_without_locking(shop: Shop, screen: str) -> None:
     shop.admin(screen)
     assert shop.app.view["screen"] == screen
@@ -393,3 +395,35 @@ def test_much_change_for_a_certificate_waits_for_the_admin(shop: Shop) -> None:
     assert not other["ready"] and other["problem"] == "It gives $10,000.00 in change at most."
     app.acceptOther()
     assert not app.view["lock"] and not app.sale.payments
+
+
+def test_settings_staff_and_start_screens_fit_cleanly(shop: Shop) -> None:
+    app = shop.app
+    shop.admin("settings")
+    app.till.set_shop_name("Green Valley Farmstand & Bakery")
+    app.setCashStep(1)
+    shop.clear()
+    app.toggleTax()
+    shop.clear()
+    app.toggleTax()
+
+    app.go("staff")
+    for number in range(1, 10):
+        app.till.add_clerk(f"Clerk {number:02d}")
+    app.staffPick("Admin")
+    shop.clear()
+    shop.read("The last admin account cannot be switched off.")
+    app.staffTurn(1)
+    shop.clear()
+
+    app.go("start")
+    assert app.view["clerkPages"] > 1
+    shop.clear()
+    app.turnClerks(1)
+    shop.clear()
+
+    for clerk in list(app.till.clerks()):
+        app.till.set_person_active(clerk, False)
+    app.changed.emit()
+    shop.clear()
+    shop.read("No active clerks yet")

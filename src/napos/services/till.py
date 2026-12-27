@@ -18,6 +18,7 @@ from ..data.keys import create_key, read_key, recovery_text, sync_folder
 from ..data.lock import FolderLock
 from ..data.permissions import try_to_restrict
 from ..data.store import (
+    CASH_STEPS,
     CashDrawerEvent,
     DayClose,
     DayTotals,
@@ -29,7 +30,7 @@ from ..data.store import (
 )
 from ..devices.base import DeviceError, Patience
 from ..devices.drawer import DrawerDevice, PrinterDrawer, drawer_connected, drawer_simulated, open_cash_drawer
-from ..domain.access import MAX_WAIT, Person, usable, wait_after
+from ..domain.access import MAX_WAIT, Person, clean_person_name, usable, wait_after
 from ..domain.devices import DeviceSettings
 from ..domain.discount import Discount
 from ..domain.methods import MAX_ACTIVE, OtherMethod
@@ -94,6 +95,8 @@ class Till:
         self.tax = store.tax_settings()
         self.weigh = store.weigh_settings()
         self.devices = store.device_settings()
+        self.shop_name = store.shop_name()
+        self.cash_step = store.cash_step()
         self.people = {person.name: person for person in store.people()}
         self.products = {product.key: product for product in store.products()}
         self._stale: set[str] = set()  # products whose last read failed
@@ -403,6 +406,19 @@ class Till:
             self.store.put_device_settings(settings)
         self.devices = settings
 
+    def set_shop_name(self, name: str) -> None:
+        cleaned = " ".join(name.split())
+        with writing():
+            self.store.put_shop_name(cleaned)
+        self.shop_name = cleaned
+
+    def set_cash_step(self, step: int) -> None:
+        if type(step) is not int or step not in CASH_STEPS:
+            raise ValueError("Cash rounding must be no rounding, 5 cents, or 10 cents.")
+        with writing():
+            self.store.put_cash_step(step)
+        self.cash_step = step
+
     # ----- cash drawer -----
 
     def use_drawer(self, drawer: DrawerDevice | None) -> None:
@@ -528,10 +544,56 @@ class Till:
     # ----- people -----
 
     def admins(self) -> list[Person]:
-        return [person for person in self.people.values() if person.admin]
+        return [person for person in self.people.values() if person.admin and person.active]
 
     def clerks(self) -> list[str]:
-        return [person.name for person in self.people.values() if not person.admin]
+        return [person.name for person in self.people.values() if not person.admin and person.active]
+
+    def add_clerk(self, name: str) -> Person:
+        cleaned = clean_person_name(name)
+        for other in self.people.values():
+            if other.name.casefold() == cleaned.casefold():
+                off = "" if other.active else " They are switched off."
+                raise ValueError(f"There is already a staff member called {other.name}.{off}")
+        person = Person(cleaned, admin=False, active=True)
+        with writing():
+            self.store.put_people([person])
+        self.people[person.name] = person
+        return person
+
+    def rename_person(self, old_name: str, new_name: str) -> Person:
+        person = self.people.get(old_name)
+        if person is None:
+            raise ValueError("That staff member is no longer in the list.")
+        cleaned = clean_person_name(new_name)
+        if cleaned == old_name:
+            return person
+        for other in self.people.values():
+            if other.name != old_name and other.name.casefold() == cleaned.casefold():
+                off = "" if other.active else " They are switched off."
+                raise ValueError(f"There is already a staff member called {other.name}.{off}")
+        renamed = replace(person, name=cleaned)
+        with writing():
+            self.store.rename_person(old_name, cleaned)
+        self.people = {
+            (cleaned if key == old_name else key): (renamed if key == old_name else existing)
+            for key, existing in self.people.items()
+        }
+        if self.pending is not None and self.pending.clerk == old_name:
+            self.pending = replace(self.pending, clerk=cleaned)
+        return renamed
+
+    def set_person_active(self, name: str, active: bool) -> Person:
+        person = self.people.get(name)
+        if person is None:
+            raise ValueError("That staff member is no longer in the list.")
+        if person.admin and not active and len(self.admins()) <= 1:
+            raise ValueError("The last admin account cannot be switched off.")
+        changed = replace(person, active=active)
+        with writing():
+            self.store.put_people([changed])
+        self.people[name] = changed
+        return changed
 
     def try_passcode(self, people: list[Person], code: str, now: float) -> tuple[Attempt, str]:
         """Check a passcode and save the count of wrong tries, which must survive a restart.
@@ -610,10 +672,14 @@ def open_demo(
     methods: Iterable[OtherMethod],
     people: Iterable[Person],
     drawer: DrawerDevice | None = None,
+    shop: str = "Demo Stall",
+    cash_step: int = 5,
 ) -> Till:
     """A till whose database is in memory and is gone when it closes."""
     store = Store(connect(Path(":memory:"), secrets.token_bytes(32)))
     store.initialise(products, tax)
+    store.put_shop_name(shop)
+    store.put_cash_step(cash_step)
     store.put_people(people)
     for method in methods:
         store.put_method(method)
@@ -686,7 +752,8 @@ def _open_locked(
         if not store.initialised():
             store.initialise((replace(product, eligible=frozenset()) for product in products), tax)
         if not store.people():  # also a database from before there were passcodes
-            store.put_people(people)
+            seeded = tuple(people) or (Person("Admin", admin=True),)
+            store.put_people(seeded)
         recovery = "" if store.recovery_confirmed() else recovery_text(key)
         return Till(store, drawer=drawer, recovery_key=recovery, lock=lock)
     except BaseException:
