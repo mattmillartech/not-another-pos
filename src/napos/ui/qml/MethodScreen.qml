@@ -7,10 +7,11 @@ Item {
     property var m: v.methods
     property var one: m.one || ({})
     property bool picked: !!one.name && !m.pricing
-    Header { title: "ADMIN  \u00b7  Other payment methods"; admin: true; bannerCenter: 590; bannerRight: 688 }
-    Btn { x: 696; y: 4; width: 144; height: 48; text: "Settings"; onTapped: app.go("settings") }
+    Header { title: "ADMIN  \u00b7  Other payment methods"; admin: true; bannerRight: 632 }
+    Btn { x: 640; y: 4; width: 88; height: 48; text: "Admin"; onTapped: app.go("admin") }
+    Btn { x: 736; y: 4; width: 104; height: 48; text: "Settings"; onTapped: app.go("settings") }
     Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: app.go("sell") }
-    Label { x: 16; y: 72; width: 480; wrapMode: Text.WordWrap; color: "#4a545e"; text: "Vouchers, certificates and any other way of paying. Each is kept apart in the reports." }
+    Label { x: 16; y: 72; width: 480; wrapMode: Text.WordWrap; color: "#4a545e"; text: "Vouchers, certificates and any other payment method. Each is kept apart in the reports." }
     Column {
         x: 8; y: 128; spacing: 8
         Repeater {
@@ -65,5 +66,5 @@ Item {
         Btn { x: 336; y: 396; width: 128; height: 64; text: "Cancel"; onTapped: app.methodPick(screen.v.methods.key) }
     }
     Label { x: 532; y: 632; width: 480; height: 56; verticalAlignment: Text.AlignBottom; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
-    Btn { x: 532; y: 696; width: 480; height: 64; primary: !screen.picked; visible: !screen.m.pricing; text: "New way of paying"; onTapped: app.methodAdd() }
+    Btn { x: 532; y: 696; width: 480; height: 64; primary: !screen.picked; visible: !screen.m.pricing; text: "New payment method"; onTapped: app.methodAdd() }
 }

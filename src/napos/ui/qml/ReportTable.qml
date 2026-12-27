@@ -63,20 +63,22 @@ Item {
     Rectangle { x: 8; y: 550; width: 1008; height: 1; color: "#8b949e" }
     Line { x: 8; y: 552; strong: true; row: screen.r.total || ({}) }
 
+    // Down one column, then the other. What does not fit is on further pages, so that all of it can be read.
     Grid {
         id: sums
-        property int count: (screen.r.lines || []).length
-        property int lineHeight: Math.min(21, Math.floor(92 / Math.ceil(Math.max(count, 1) / columns)) - 1)
-        x: 12; y: 602; columns: count > 12 ? 4 : 3; columnSpacing: 20; rowSpacing: 1
+        property bool paged: (screen.r.linePages || 1) > 1
+        property int lineWidth: paged ? 424 : 488
+        x: 12; y: 602; columnSpacing: 24; rowSpacing: 1; rows: 4; flow: Grid.TopToBottom
         Repeater {
             model: screen.r.lines || []
             Item {
-                width: sums.columns === 4 ? 235 : 320; height: sums.lineHeight
-                Label { width: parent.width - 94; font.pixelSize: Math.min(15, sums.lineHeight - 3); fontSizeMode: Text.HorizontalFit; minimumPixelSize: 10; color: "#4a545e"; text: modelData.label }
-                Label { x: parent.width - 90; width: 90; horizontalAlignment: Text.AlignRight; font.pixelSize: Math.min(15, sums.lineHeight - 3); fontSizeMode: Text.HorizontalFit; minimumPixelSize: 10; text: modelData.amount }
+                width: sums.lineWidth; height: 22
+                Label { width: parent.width - 112; font.pixelSize: 16; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 13; color: "#4a545e"; text: modelData.label }
+                Label { x: parent.width - 108; width: 108; horizontalAlignment: Text.AlignRight; font.pixelSize: 16; text: modelData.amount }
             }
         }
     }
+    Btn { x: 904; y: 604; width: 112; height: 84; visible: sums.paged; size: 16; text: "More\n" + ((screen.r.linePage || 0) + 1) + " of " + screen.r.linePages; onTapped: app.reportMoreLines() }
 
     Btn { x: 496; y: 696; width: 112; height: 64; text: "Change"; onTapped: app.reportChange() }
     Pager {
