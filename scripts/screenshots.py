@@ -145,6 +145,7 @@ class Shop:
 
     def weigh(self, key: str, weight: str) -> None:
         self.app.tap(key)
+        self.app.useManualWeight()
         self.type(weight)
         self.app.acceptEntry()
 
@@ -275,6 +276,7 @@ def selling(folder: Path) -> None:
         shop.picture("05-search-results")
         app.clearSearch()
         app.tap("nuts")
+        app.useManualWeight()
         app.startTypeTare()
         shop.type("0.05")
         app.acceptTare()

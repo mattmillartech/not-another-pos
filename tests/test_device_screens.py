@@ -340,6 +340,28 @@ def test_only_the_demo_simulates_devices_and_it_says_so(app: QGuiApplication, tm
         till.close()
 
 
+def test_demo_simulates_a_connected_scale_and_trial_does_not(app: QGuiApplication, tmp_path: Path) -> None:
+    demo_controller = controller_for(None)
+    assert isinstance(demo_controller.scale, ScaleSimulator)
+    assert demo_controller.scale.connected
+    demo_controller.start("Alex")
+    demo_controller.tap("cheese")
+    weigh = demo_controller.view["weigh"]
+    assert weigh["mode"] == "scale"
+    assert weigh["scaleConnected"]
+    assert weigh["valid"]
+    assert not weigh["blocked"]
+    demo_controller.acceptEntry()
+    assert basket(demo_controller) == [("cheese", 350)]
+
+    till, _ = open_past_setup(tmp_path)
+    try:
+        trial = controller_for(till)
+        assert trial.scale is None
+    finally:
+        till.close()
+
+
 def test_a_new_till_is_set_up_and_a_day_closed_by_touch(app: QGuiApplication, tmp_path: Path) -> None:
     till = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.people())
     scanner = BarcodeScannerSimulator()
