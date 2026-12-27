@@ -16,9 +16,9 @@ Item {
             model: t.enabled ? t.rates : []
             Row {
                 spacing: 8
-                Label { width: 160; height: 56; verticalAlignment: Text.AlignVCenter; text: modelData.name }
-                Btn { width: 140; height: 56; size: 22; text: modelData.percent; onTapped: app.editRate(modelData.key) }
-                Btn { width: 244; height: 56; selected: modelData.isDefault; text: modelData.isDefault ? "Default for items" : "Make default"; onTapped: app.defaultRate(modelData.key) }
+                Label { width: 160; height: 52; verticalAlignment: Text.AlignVCenter; text: modelData.name }
+                Btn { width: 140; height: 52; size: 22; text: modelData.percent; onTapped: app.editRate(modelData.key) }
+                Btn { width: 244; height: 52; selected: modelData.isDefault; text: modelData.isDefault ? "Default for items" : "Make default"; onTapped: app.defaultRate(modelData.key) }
             }
         }
         Row {
@@ -27,15 +27,26 @@ Item {
             Btn { width: 276; height: 56; text: "Add a rate"; enabled: t.rates.length < 5; onTapped: app.addRate() }
             Btn { width: 276; height: 56; selected: t.noDefault; text: "No default rate"; onTapped: app.defaultRate("") }
         }
-        Btn {
-            width: 560
-            height: 56
-            selected: !!v.drawerPasscodeRequired
-            text: v.drawerPasscodeRequired ? "Drawer actions need admin passcode: yes" : "Drawer actions need admin passcode: no"
-            onTapped: app.toggleDrawerPasscode()
+        Item { width: 1; height: 8 }
+        Label { text: "Weighing (when a scale is connected)" }
+        Row {
+            spacing: 8
+            Btn {
+                width: 276; height: 56; size: 16
+                selected: !!(v.weighSettings && v.weighSettings.manualWeightAdmin)
+                text: (v.weighSettings && v.weighSettings.manualWeightAdmin) ? "Type weight: admin" : "Type weight: anyone"
+                onTapped: app.toggleManualWeightAdmin()
+            }
+            Btn {
+                width: 276; height: 56; size: 16
+                selected: !!(v.weighSettings && v.weighSettings.manualTareAdmin)
+                text: (v.weighSettings && v.weighSettings.manualTareAdmin) ? "Type tare: admin" : "Type tare: anyone"
+                onTapped: app.toggleManualTareAdmin()
+            }
         }
     }
     Column {
+        id: codes
         x: 600
         y: 80
         spacing: 8
@@ -51,7 +62,7 @@ Item {
             }
         }
         Item { width: 1; height: 8 }
-        Label { text: "Discount codes" }
+        Label { text: "Discount codes, 4 at most" }
         Repeater {
             model: v.codes
             Row {
@@ -60,7 +71,26 @@ Item {
                 Btn { width: 140; text: "Remove"; onTapped: app.removeCode(modelData.code) }
             }
         }
-        Btn { width: 396; text: "Add a code"; enabled: v.codes.length < 4; onTapped: app.startCode() }
+        Btn { width: 396; text: "Add a code"; visible: v.codes.length < 4; onTapped: app.startCode() }
+    }
+    // Below the longest list: four codes, which is the most, leave this row free.
+    Row {
+        x: 600
+        y: 672
+        spacing: 8
+        visible: codes.visible
+        Btn {
+            width: 194; height: 56; size: 16
+            selected: !!v.customPasscode
+            text: v.customPasscode ? "Custom amount passcode: yes" : "Custom amount passcode: no"
+            onTapped: app.toggleCustomPasscode()
+        }
+        Btn {
+            width: 194; height: 56; size: 16
+            selected: !!v.drawerPasscode
+            text: v.drawerPasscode ? "Cash drawer passcode: yes" : "Cash drawer passcode: no"
+            onTapped: app.toggleDrawerPasscode()
+        }
     }
     Item {
         x: 620
