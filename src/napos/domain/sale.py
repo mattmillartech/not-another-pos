@@ -245,6 +245,14 @@ class Sale:
     def tax_total(self) -> int:
         return sum(line.tax for line in self.priced())
 
+    @property
+    def tax_added(self) -> int:
+        return sum(line.tax for line in self.priced() if not line.tax_included)
+
+    @property
+    def tax_included(self) -> int:
+        return sum(line.tax for line in self.priced() if line.tax_included)
+
     def set_discount(self, discount: Discount | None) -> None:
         self._editable()
         self.discount = discount

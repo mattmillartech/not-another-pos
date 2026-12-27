@@ -178,6 +178,7 @@ def test_settings_cycle_requires_admin_propagates_and_persists_across_restart(tm
         # 106-cent invoice rounds to 110 at 10-cent step
         app.go("sell")
         app.clear()
+        app.clear()
         app.sale.add_custom(106, "Invoice 106", "")
         app.go("pay")
         app.sale.pay_invoice(106, "Customer B")

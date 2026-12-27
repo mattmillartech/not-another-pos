@@ -325,6 +325,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._notice_page = 0
         self._short: set[str] = set()  # its items that go past their count
         self._confirm_discard: int | None = None
+        self._confirm_clear = False
         self._note_for: int | None = None
 
     @property
@@ -1113,8 +1114,12 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             "notice": self._notice_view(),
             "parkedPage": min(self._parked_page, self._parked_pages() - 1),
             "parkedPages": self._parked_pages(),
+            "subtotal": money(sale.subtotal),
             "total": money(sale.total),
+            "taxAdded": money(sale.tax_added),
+            "taxIncluded": money(sale.tax_included),
             "taxText": self._tax_text(),
+            "confirmClear": self._confirm_clear,
             "taxSettings": self._tax_view(),
             "weighSettings": {
                 "manualWeightAdmin": self.till.weigh.manual_weight_admin,
@@ -1851,10 +1856,15 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     def _tax_text(self) -> str:
         sale = self.sale
-        if not sale.tax_total:
-            return ""
-        included = all(line.tax_included for line in sale.lines if line.tax_points)
-        return f"{money(sale.tax_total)} tax " + ("included" if included else "in total")
+        added = sale.tax_added
+        included = sale.tax_included
+        if added and included:
+            return f"+{money(added)} added \u00b7 {money(included)} included"
+        if added:
+            return f"+{money(added)} tax added"
+        if included:
+            return f"Includes {money(included)} tax"
+        return ""
 
     def _choice_name(self, choice: str) -> str:
         if choice == NO_TAX:
@@ -2080,6 +2090,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._pay, self._pricing, self._editing_tare = "card" if self.sale.pending else "cash", False, False
         self._staged_card, self._reversing = "", False
         self._parked_open, self._confirm_discard, self._note_for = False, None, None
+        self._confirm_clear = False
         self._notice, self._short, self._marking = [], set(), False
         self._reset_paying()
         if screen == "reports" and self._screen != "reports":
@@ -2111,6 +2122,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     @Slot(str)
     def category(self, name: str) -> None:
+        self._confirm_clear = False
         self._category = name
         self._search_for("")
         self._emit()
@@ -2119,6 +2131,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     def openSearch(self) -> None:
         """Type part of a name or a code on the screen. Keys are left to the scanner, which types too."""
         if self._can_edit():
+            self._confirm_clear = False
             self._unknown_code = ""
             self._naming = Naming("search", self._query)
             self._emit()
@@ -2195,17 +2208,20 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     @Slot(int)
     def turnCategories(self, by: int) -> None:
         """Show more category buttons, and after the last of them the first again."""
+        self._confirm_clear = False
         self._tab_page = (self._tab_page_now() + by) % self._tab_pages()
         self._emit()
 
     @Slot(int)
     def turnPage(self, by: int) -> None:
+        self._confirm_clear = False
         self._page = max(min(self._page, self._pages() - 1) + by, 0)
         self._emit()
 
     @Slot(int)
     def turnCart(self, by: int) -> None:
         """Move the cart view by a page: -1 to older lines, 1 to newer ones."""
+        self._confirm_clear = False
         most = max(len(self.sale.lines) - ROWS, 0)
         self._cart_back = max(0, min(self._cart_back - by * ROWS, most))
         self._emit()
@@ -2215,6 +2231,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     @Slot()
     def openDiscount(self) -> None:
         if self._can_edit() and self.sale.lines:
+            self._confirm_clear = False
             self._reset_weighing()
             self._size_group, self._size_page = None, 0
             self._start_discount(None)
@@ -2225,6 +2242,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     @Slot()
     def openLineDiscount(self) -> None:
         if self._can_edit() and self._line is not None and 0 <= self._line < len(self.sale.lines):
+            self._confirm_clear = False
             index = self._line
             self._reset_weighing()
             self._start_discount(index)
@@ -2378,6 +2396,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     def openCustomAmount(self) -> None:
         if not self._can_edit():
             return
+        self._confirm_clear = False
         if self.till.custom_passcode:
             self._ask_admin("custom")
             return
@@ -2441,6 +2460,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     def _open_sizes(self, group: str, category: str) -> None:
         if not self._can_edit():
             return
+        self._confirm_clear = False
         self._custom, self._custom_label, self._custom_tax = False, "", ""
         self._unknown_code = ""
         self._size_group, self._size_page = (group, category), 0
@@ -2704,6 +2724,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     @Slot(int)
     def typeQuantity(self, index: int) -> None:
         if self._can_edit() and not self.sale.lines[index].custom:
+            self._confirm_clear = False
             line = self.sale.lines[index]
             self._line, self._weigh, self._entry, self._discounting, self._discount_line = index, None, "", "", None
             self._custom, self._custom_label, self._custom_tax = False, "", ""
@@ -2720,8 +2741,12 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     @Slot(int, int)
     def step(self, index: int, by: int) -> None:
+        was_confirm = self._confirm_clear
+        self._confirm_clear = False
         line = self.sale.lines[index]
         if line.custom:
+            if was_confirm:
+                self._emit()
             return
         quantity = line.quantity + by * ONE
         if self._can_edit() and quantity > 0:
@@ -2735,6 +2760,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
                 self._set_quantity(index, quantity, change)
             else:
                 self._emit(change())
+        elif was_confirm:
+            self._emit()
 
     def _set_quantity(self, index: int, quantity: int, change: Callable[[], str]) -> None:
         """Change a line's quantity. More at a price the admin set needs the admin again."""
@@ -2762,6 +2789,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     def remove(self, index: int) -> None:
         if not self._can_edit():
             return
+        self._confirm_clear = False
         if len(self.sale.lines) == 1 and not self._let_go():
             return
         self._undo = self._basket()
@@ -2781,7 +2809,14 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     @Slot()
     def clear(self) -> None:
-        if not self._can_edit() or not self.sale.lines or not self._let_go():
+        if not self._can_edit() or not self.sale.lines:
+            return
+        if not self._confirm_clear:
+            self._confirm_clear = True
+            self._emit()
+            return
+        self._confirm_clear = False
+        if not self._let_go():
             return
         self._undo = self._basket()
         if self._line is not None:
@@ -2802,6 +2837,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     @Slot()
     def undo(self) -> None:
         if self._undo is not None and self._can_edit():
+            self._confirm_clear = False
             (self.sale.lines, self.sale.discount), self._undo = self._undo, None
             if self._line is not None:  # its position in the old list means nothing now
                 self._reset_weighing()
@@ -2833,6 +2869,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._discounting, self._discount_line = "", None
         self._custom, self._custom_label, self._custom_tax = False, "", ""
         self._parked_open, self._confirm_discard = False, None
+        self._confirm_clear = False
         self._notice, self._short = [], set()
         self._unsaved, self._kept, self._restored, self._settling = None, True, False, ""
 
@@ -2857,6 +2894,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             return
         self._parked_open = not self._parked_open
         self._confirm_discard = None
+        self._confirm_clear = False
         if self._parked_open:
             self._reset_weighing()
             self._size_group, self._size_page = None, 0
@@ -4435,6 +4473,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             self._emit("Settle the card payment first.")
             return
         self._reset_weighing()  # the panel uses the same keypad
+        self._confirm_clear = False
         self._discounting, self._discount_line = "", None
         self._custom, self._custom_label, self._custom_tax = False, "", ""
         self._confirming_close = False

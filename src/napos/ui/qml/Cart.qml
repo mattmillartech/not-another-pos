@@ -50,24 +50,104 @@ Item {
         }
         Row {
             spacing: 8
-            Btn { width: 128; text: "Previous"; enabled: v.cartBefore; onTapped: app.turnCart(-1) }
-            Btn { width: 128; text: "Undo"; enabled: v.canUndo; onTapped: app.undo() }
-            Btn { width: 128; text: "Next"; enabled: v.cartAfter; onTapped: app.turnCart(1) }
+            Btn { width: 128; height: 48; text: "Previous"; enabled: v.cartBefore; onTapped: app.turnCart(-1) }
+            Btn { width: 128; height: 48; text: "Undo"; enabled: v.canUndo; onTapped: app.undo() }
+            Btn { width: 128; height: 48; text: "Next"; enabled: v.cartAfter; onTapped: app.turnCart(1) }
         }
         Column {
             spacing: 8
             Item {
                 width: 400
-                height: 64
-                Label { x: 8; y: v.discountText || v.lines || v.taxText ? 0 : 18; font.pixelSize: 24; text: "Total" }
-                Label { x: 8; y: 30; width: 376 - saleTotal.width; wrapMode: Text.WordWrap; maximumLineCount: 2; font.pixelSize: 14; color: "#4a545e"; text: [v.discountText, v.lines, v.taxText].filter(function(part) { return part }).join("  \u00b7  ") }
-                Label { id: saleTotal; anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter; width: Math.min(implicitWidth, 252); horizontalAlignment: Text.AlignRight; font.pixelSize: text.length > 9 ? 30 : 36; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 18; font.bold: true; text: v.total }
+                height: 88
+                Label {
+                    x: 8
+                    y: v.taxText ? 0 : 16
+                    width: 260
+                    font.pixelSize: 15
+                    color: "#4a545e"
+                    text: v.discountText ? "Subtotal  \u00b7  " + v.discountText : "Subtotal"
+                }
+                Label {
+                    anchors.right: parent.right
+                    anchors.rightMargin: 8
+                    y: v.taxText ? 0 : 16
+                    font.pixelSize: 15
+                    color: "#16202a"
+                    text: v.subtotal
+                }
+                Label {
+                    visible: v.taxText !== ""
+                    x: 8
+                    y: 20
+                    font.pixelSize: 15
+                    color: "#4a545e"
+                    text: "Tax"
+                }
+                Label {
+                    visible: v.taxText !== ""
+                    x: 48
+                    y: 20
+                    width: 344
+                    horizontalAlignment: Text.AlignRight
+                    font.pixelSize: 15
+                    fontSizeMode: Text.HorizontalFit
+                    minimumPixelSize: 11
+                    color: "#4a545e"
+                    text: v.taxText
+                }
+                Rectangle {
+                    x: 8
+                    y: 41
+                    width: 384
+                    height: 1
+                    color: "#c3cad1"
+                }
+                Label {
+                    x: 8
+                    y: v.lines ? 44 : 52
+                    font.pixelSize: 22
+                    text: "Total"
+                }
+                Label {
+                    visible: v.lines !== ""
+                    x: 8
+                    y: 70
+                    width: 376 - saleTotal.width
+                    font.pixelSize: 13
+                    color: "#4a545e"
+                    text: v.lines
+                }
+                Label {
+                    id: saleTotal
+                    anchors.right: parent.right
+                    anchors.rightMargin: 8
+                    y: 44
+                    height: 44
+                    verticalAlignment: Text.AlignVCenter
+                    width: Math.min(implicitWidth, 252)
+                    horizontalAlignment: Text.AlignRight
+                    font.pixelSize: text.length > 9 ? 28 : 36
+                    fontSizeMode: Text.HorizontalFit
+                    minimumPixelSize: 18
+                    font.bold: true
+                    text: v.total
+                }
             }
             Row {
                 spacing: 8
-                Btn { width: 128; height: 64; text: "Clear"; enabled: v.count > 0 && !v.frozen; reason: v.frozen ? "Payment taken" : "Basket is empty"; onTapped: app.clear() }
-                Btn { width: 128; height: 64; text: "Hold"; enabled: v.canHold; reason: v.entering ? "Finish entry first" : v.frozen ? "Payment taken" : "Basket is empty"; onTapped: app.holdCart() }
-                Btn { width: 128; height: 64; text: "Discount"; selected: v.discountText !== ""; enabled: v.screen === "sell" && v.count > 0 && !v.frozen && !v.entering; reason: v.entering ? "Finish entry first" : v.frozen ? "Payment taken" : v.count === 0 ? "Basket is empty" : "Return to Sell"; onTapped: app.openDiscount() }
+                Btn {
+                    width: 128
+                    height: 48
+                    danger: true
+                    selected: v.confirmClear
+                    size: v.confirmClear ? 15 : 18
+                    text: v.confirmClear ? "Tap again to clear" : "Clear"
+                    enabled: v.count > 0 && !v.frozen
+                    reason: v.frozen ? "Payment taken" : "Basket is empty"
+                    onTapped: app.clear()
+                }
+                Btn { width: 128; height: 48; text: "Hold"; enabled: v.canHold; reason: v.entering ? "Finish entry first" : v.frozen ? "Payment taken" : "Basket is empty"; onTapped: app.holdCart() }
+                Btn { width: 128; height: 48; text: "Discount"; selected: v.discountText !== ""; enabled: v.screen === "sell" && v.count > 0 && !v.frozen && !v.entering; reason: v.entering ? "Finish entry first" : v.frozen ? "Payment taken" : v.count === 0 ? "Basket is empty" : "Return to Sell"; onTapped: app.openDiscount() }
             }
             Btn {
                 width: 400
