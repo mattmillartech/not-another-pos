@@ -45,7 +45,7 @@ Item {
         Label { x: 652; y: 80; text: "Or type the receipt number" }
         Label { x: 652; y: 112; font.pixelSize: 40; text: screen.v.entry || "-" }
         Keypad { x: 652; y: 176 }
-        Btn { x: 652; y: 512; width: 328; height: 72; primary: true; text: "Open that sale"; enabled: screen.v.entry !== ""; onTapped: app.refundOpenTyped() }
+        Btn { x: 652; y: 512; width: 328; height: 72; primary: true; text: "Open that sale"; enabled: screen.v.entry !== ""; reason: "Enter receipt number"; onTapped: app.refundOpenTyped() }
         Label { x: 652; y: 600; width: 360; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
     }
 
@@ -94,7 +94,7 @@ Item {
         Label { x: 16; y: 150; font.pixelSize: 48; text: screen.v.entry || "0" }
         Keypad { x: 16; y: 224 }
         Btn { x: 16; y: 560; width: 160; height: 72; text: "Cancel"; onTapped: app.refundTypeCancel() }
-        Btn { x: 184; y: 560; width: 160; height: 72; primary: true; text: "Set"; enabled: screen.v.entry !== ""; onTapped: app.refundTyped() }
+        Btn { x: 184; y: 560; width: 160; height: 72; primary: true; text: "Set"; enabled: screen.v.entry !== ""; reason: "Enter a quantity"; onTapped: app.refundTyped() }
         Label { x: 16; y: 648; width: 580; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
     }
 
@@ -178,7 +178,7 @@ Item {
             Btn { width: 192; height: 52; size: 16; selected: screen.r.reason === modelData; text: modelData; onTapped: app.refundReason(modelData) }
         }
     }
-    Btn { x: 624; y: 688; width: 392; height: 72; primary: true; size: 22; visible: screen.mode === "sale" && !screen.typing; text: screen.r.reason ? "Review" : "Choose a reason"; enabled: !!screen.r.ready; onTapped: app.refundReview() }
+    Btn { x: 624; y: 688; width: 392; height: 72; primary: true; size: 22; visible: screen.mode === "sale" && !screen.typing; text: screen.r.reason ? "Review" : "Choose a reason"; enabled: !!screen.r.ready; reason: screen.r.reason ? "Select items first" : ""; onTapped: app.refundReview() }
 
     // ----- saved -----
     Column {

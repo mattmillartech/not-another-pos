@@ -37,6 +37,7 @@ Item {
                 selected: v.search !== ""
                 text: v.search ? "Show all" : "Search"
                 enabled: !v.frozen || v.search !== ""
+                reason: "Payment taken"
                 onTapped: v.search ? app.clearSearch() : app.openSearch()
             }
             Btn {
@@ -45,6 +46,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 text: "Custom amount"
                 enabled: !v.frozen
+                reason: "Payment taken"
                 onTapped: app.openCustomAmount()
             }
         }
@@ -144,7 +146,7 @@ Item {
             y: 560
             spacing: 8
             Btn { width: 160; height: 72; text: "Cancel"; onTapped: app.closeDiscount() }
-            Btn { width: 160; height: 72; primary: true; text: "Apply"; enabled: off.d.mode === "admin" ? !!off.d.preview : v.entry !== ""; onTapped: off.d.mode === "admin" ? app.applyDiscount() : app.applyCode() }
+            Btn { width: 160; height: 72; primary: true; text: "Apply"; enabled: off.d.mode === "admin" ? !!off.d.preview : v.entry !== ""; reason: off.d.mode === "admin" ? "Enter a value" : "Enter a code"; onTapped: off.d.mode === "admin" ? app.applyDiscount() : app.applyCode() }
             Btn { width: 160; height: 72; visible: off.d.mode === "code"; text: "Admin"; onTapped: app.adminDiscount() }
         }
         Btn { y: 640; width: 328; height: 48; visible: !!off.d.current; danger: true; text: "Remove the discount"; onTapped: app.removeDiscount() }
@@ -169,7 +171,7 @@ Item {
             Label { x: 340; y: 132; font.pixelSize: 36; text: w.total || "" }
             Keypad { x: 0; y: 200 }
             Btn { y: 536; width: 160; height: 72; text: "Cancel"; onTapped: app.cancelEntry() }
-            Btn { x: 168; y: 536; width: 160; height: 72; primary: true; text: w.action || "Add"; enabled: !!w.valid; onTapped: app.acceptEntry() }
+            Btn { x: 168; y: 536; width: 160; height: 72; primary: true; text: w.action || "Add"; enabled: !!w.valid; reason: "Enter a quantity"; onTapped: app.acceptEntry() }
             Label { y: 624; width: 592; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
             Label { x: 340; y: 212; width: 252; wrapMode: Text.WordWrap; color: "#4a545e"; visible: !!w.discount; text: "Line discount: " + (w.discount || "") }
             Btn { x: 340; y: 536; width: 252; height: 72; visible: !!w.replacing; text: "Discount item"; onTapped: app.openLineDiscount() }
@@ -219,6 +221,7 @@ Item {
                     width: 112; height: 52; size: 18
                     text: "Tare"
                     enabled: !!w.canTare
+                    reason: "Wait for scale"
                     onTapped: app.captureTare()
                 }
                 Btn {
@@ -231,6 +234,7 @@ Item {
                     width: w.scaleConnected ? 136 : 192; height: 52; size: 18
                     text: "Clear tare"
                     enabled: !!w.hasTare
+                    reason: "No tare set"
                     onTapped: app.clearTare()
                 }
                 Btn {
@@ -336,7 +340,7 @@ Item {
             y: 520
             spacing: 8
             Btn { width: 160; height: 72; text: "Cancel"; onTapped: app.cancelCustomAmount() }
-            Btn { width: 240; height: 72; primary: true; text: customPanel.c.action || "Add"; enabled: !!customPanel.c.valid; onTapped: app.acceptCustomAmount() }
+            Btn { width: 240; height: 72; primary: true; text: customPanel.c.action || "Add"; enabled: !!customPanel.c.valid; reason: customPanel.c.problem ? "Check amount" : "Enter an amount"; onTapped: app.acceptCustomAmount() }
         }
         Label { y: 608; width: 592; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
     }
@@ -382,7 +386,7 @@ Item {
                             x: 12
                             y: 59
                             spacing: 8
-                            Btn { width: 240; height: 64; primary: true; text: "Resume"; enabled: !v.frozen; onTapped: app.resumeParked(modelData.id) }
+                            Btn { width: 240; height: 64; primary: true; text: "Resume"; enabled: !v.frozen; reason: "Payment taken"; onTapped: app.resumeParked(modelData.id) }
                             Btn { width: 152; height: 64; text: "Note"; onTapped: app.editParkedNote(modelData.id) }
                             Btn { width: 168; height: 64; danger: true; text: "Discard"; onTapped: app.askDiscardParked(modelData.id) }
                         }

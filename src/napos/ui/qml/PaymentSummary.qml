@@ -173,6 +173,7 @@ Item {
         size: 24
         text: "Back to the sale"
         enabled: v.count > 0 && !v.entering && !p.locked && !p.unsaved
+        reason: p.unsaved ? "Save sale first" : p.locked ? "Reverse payments first" : v.entering ? "Finish entry first" : "Basket is empty"
         onTapped: app.go("sell")
     }
 }
