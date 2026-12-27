@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
 from . import escpos
-from .base import DeviceError, DeviceStatus
+from .base import DeviceError, DeviceStatus, _SimulatedDevice
 from .transport import Transport
 
 REPRINT_MARKER = "*** REPRINT ***"
@@ -38,24 +38,12 @@ class ReceiptPrinter(Protocol):
         """Print `lines`. When `reprint` is True, mark the copy as a reprint."""
 
 
-class ReceiptPrinterSimulator:
+class ReceiptPrinterSimulator(_SimulatedDevice):
     """In-memory receipt printer simulator for tests and demo/trial runs."""
 
     def __init__(self, connected: bool = True, name: str = "Simulated receipt printer") -> None:
-        self._connected = connected
-        self._name = name
+        super().__init__(connected=connected, name=name)
         self.printed: list[PrintedReceipt] = []
-
-    @property
-    def connected(self) -> bool:
-        return self._connected
-
-    @connected.setter
-    def connected(self, value: bool) -> None:
-        self._connected = value
-
-    def set_connected(self, connected: bool) -> None:
-        self._connected = connected
 
     def status(self) -> DeviceStatus:
         if self._connected:

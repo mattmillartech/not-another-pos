@@ -8,6 +8,7 @@ Rectangle {
     property bool danger: false
     property int size: 18
     signal tapped()
+    signal pressed()
     width: 120
     height: 56
     radius: 8
@@ -30,5 +31,5 @@ Rectangle {
         font.bold: btn.primary
         color: !btn.enabled ? "#606060" : btn.primary || btn.selected ? "#ffffff" : btn.danger ? "#a3261b" : "#16202a"
     }
-    MouseArea { id: area; anchors.fill: parent; onClicked: btn.tapped() }
+    MouseArea { id: area; anchors.fill: parent; onPressed: btn.pressed(); onClicked: btn.tapped() }
 }
