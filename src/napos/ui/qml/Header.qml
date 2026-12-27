@@ -1,0 +1,22 @@
+import QtQuick
+
+Rectangle {
+    property string title: ""
+    property bool admin: false
+    width: 1024
+    height: 56
+    color: admin ? "#6b2d0f" : "#1f3b57"
+    Label {
+        x: 16
+        anchors.verticalCenter: parent.verticalCenter
+        color: "white"
+        font.pixelSize: 22
+        font.bold: true
+        text: parent.title
+    }
+    Label {
+        anchors.centerIn: parent
+        color: "#ffd76a"
+        text: "DEMO: nothing is saved"
+    }
+}

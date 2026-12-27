@@ -10,7 +10,15 @@ A free and open-source point of sale for small shops and market stalls.
 
 ## Status
 
-Design stage. There is no runnable code yet. See [the design](docs/design.md), [the screens](docs/UI.md) and [the runbook](docs/RUNBOOK.md).
+Early. The screens can be tried as a demo; nothing is saved yet. See [the design](docs/design.md), [the screens](docs/UI.md) and [the runbook](docs/RUNBOOK.md).
+
+## Try the screens
+
+With [uv](https://docs.astral.sh/uv/) installed:
+
+    uv run napos --demo
+
+The demo uses made-up products and saves nothing. The pictures in [docs/screens](docs/screens) are of it.
 
 ## Licence
 

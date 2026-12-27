@@ -1,0 +1,31 @@
+"""Made-up shop data for the demo. No real shop's products or people belong here."""
+
+from __future__ import annotations
+
+from .domain.sale import Product
+
+SHOP = "Demo Stall"
+CLERKS = ["Alex", "Sam", "Riley"]
+CATEGORIES = ["Favourites", "Food", "Drinks", "By weight", "Gifts"]
+CASH_STEP = 5
+VOUCHER_NAME = "Town voucher"
+VOUCHER_VALUE = 500
+
+PRODUCTS = [
+    Product("bread", "Bread loaf", 650, "Food", stock=8000, voucher_ok=True),
+    Product("pie", "Deep dish apple and blackcurrant family pie", 1650, "Food", stock=12000),
+    Product("cookie", "Cookie", 175, "Food", stock=0),
+    Product("sandwich", "Sandwich", 825, "Food"),
+    Product("coffee", "Coffee", 275, "Drinks"),
+    Product("lemonade", "Lemonade", 350, "Drinks"),
+    Product("juice", "Juice bottle", 450, "Drinks", stock=24000, voucher_ok=True),
+    Product("honey", "Honey jar", 1200, "Food", stock=5000),
+    Product("cheese", "Cheese", 1899, "By weight", weighed=True, unit="kg", voucher_ok=True),
+    Product("nuts", "Roasted nuts", 2450, "By weight", weighed=True, unit="kg"),
+    Product("soap", "Soap bar", 599, "Gifts"),
+    Product("candle", "Candle", 1399, "Gifts", stock=3000),
+    Product("card", "Greeting card", 425, "Gifts"),
+    Product("tea", "Tea tin", 999, "Gifts"),
+    Product("jam", "Jam", 799, "Food", stock=17000, voucher_ok=True),
+    Product("bag", "Cloth bag", 350, "Gifts"),
+]

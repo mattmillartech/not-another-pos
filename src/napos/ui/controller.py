@@ -1,0 +1,504 @@
+"""What the QML screens see. Demo only: nothing is saved."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import replace
+
+from PySide6.QtCore import Property, QObject, Signal, Slot
+
+from .. import demo
+from ..domain.money import ONE, line_total, money, parse_decimal, quantity_text, round_cash
+from ..domain.sale import Product, Sale
+
+PAGE = 16  # product tiles on one page
+ROWS = 4  # cart rows on one page
+
+
+class Controller(QObject):
+    changed = Signal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.products: dict[str, Product] = {p.key: p for p in demo.PRODUCTS}
+        self.sale = Sale(cash_step=demo.CASH_STEP)
+        self._screen = "start"
+        self._clerk = ""
+        self._category = "Favourites"
+        self._page = 0
+        self._cart_back = 0  # how many lines before the newest the cart view ends
+        self._entry = ""
+        self._weigh: str | None = None
+        self._line: int | None = None  # cart line whose quantity is being typed
+        self._pricing = False
+        self._ask: tuple[str, Callable[[], None]] | None = None  # waiting on "Sell anyway"
+        self._allowed: set[str] = set()  # items already allowed past their count in this sale
+        self._pay = "cash"
+        self._vouchers = 1
+        self._pending = 0
+        self._receipt = 1000
+        self._saved: dict = {}
+        self._message = ""
+        self._admin = "jam"
+        self._refund = [0, 0, 0]
+        self._cash_moves = 0
+        self._counted: int | None = None
+        self._count_at = 0
+        self._undo: list | None = None
+
+    def _emit(self, message: str = "") -> None:
+        self._message = message
+        self.changed.emit()
+
+    # ----- what the screens read -----
+
+    @Property("QVariantMap", notify=changed)
+    def view(self) -> dict:
+        sale = self.sale
+        shown = [
+            p
+            for p in self.products.values()
+            if self._category == "Favourites" or p.category == self._category
+        ]
+        pages = max((len(shown) - 1) // PAGE + 1, 1)
+        count = len(sale.lines)
+        end = max(count - self._cart_back, min(ROWS, count))
+        first = max(end - ROWS, 0)
+        return {
+            "screen": self._screen,
+            "shop": demo.SHOP,
+            "clerk": self._clerk,
+            "clerks": demo.CLERKS,
+            "message": self._message,
+            "categories": demo.CATEGORIES,
+            "category": self._category,
+            "page": self._page,
+            "pages": pages,
+            "tiles": [self._tile(p) for p in shown[self._page * PAGE : (self._page + 1) * PAGE]],
+            "cart": [self._row(i) for i in range(first, end)],
+            "cartBefore": first > 0,
+            "cartAfter": end < count,
+            "canUndo": self._undo is not None,
+            "count": len(sale.lines),
+            "total": money(sale.total),
+            "totalCents": sale.total,
+            "frozen": bool(sale.payments),
+            "entry": self._entry,
+            "weigh": self._entry_view(),
+            "ask": self.products[self._ask[0]].name if self._ask else "",
+            "pay": self._pay_view(),
+            "saved": self._saved,
+            "admin": self._admin_view(),
+            "refund": self._refund_view(),
+            "close": self._close_view(),
+        }
+
+    def _left(self, product: Product) -> str:
+        if product.stock is None:
+            return ""
+        return quantity_text(max(product.stock - self.sale.in_basket(product.key), 0)) + " left"
+
+    def _tile(self, p: Product) -> dict:
+        price = money(p.price) + (f" / {p.unit}" if p.weighed else "")
+        return {"key": p.key, "name": p.name, "price": price, "left": self._left(p)}
+
+    def _row(self, index: int) -> dict:
+        line = self.sale.lines[index]
+        unit = f" {line.product.unit}" if line.product.weighed else ""
+        return {
+            "index": index,
+            "name": line.product.name,
+            "detail": f"{money(line.product.price)}{' / ' + line.product.unit if line.product.weighed else ' each'}"
+            + (" · Typed" if line.typed_weight else ""),
+            "quantity": quantity_text(line.quantity) + unit,
+            "weighed": line.product.weighed,
+            "total": money(line.total),
+        }
+
+    def _entry_view(self) -> dict:
+        """The keypad panel: a weight for a new line, or a new quantity for an old one."""
+        if self._line is not None:
+            product = self.sale.lines[self._line].product
+        elif self._weigh:
+            product = self.products[self._weigh]
+        else:
+            return {}
+        try:
+            quantity = parse_decimal(self._entry, 3)
+        except ValueError:
+            quantity = 0
+        replacing = self._line is not None
+        return {
+            "name": product.name,
+            "price": money(product.price) + (f" / {product.unit}" if product.weighed else " each"),
+            "unit": product.unit,
+            "help": "Type the new quantity." if replacing and not product.weighed else "No scale is set up. Type the weight.",
+            "action": "Replace" if replacing else "Add",
+            "total": money(line_total(product.price, quantity)),
+            "valid": quantity > 0,
+        }
+
+    def _typed_cents(self) -> int | None:
+        try:
+            return parse_decimal(self._entry, 2)
+        except ValueError:
+            return None
+
+    def _pay_view(self) -> dict:
+        sale = self.sale
+        typed = self._typed_cents()
+        received = typed if typed is not None else 0
+        change = max(received - sale.cash_due, 0)
+        rounded = sale.cash_due != sale.due
+        face = self._vouchers * demo.VOUCHER_VALUE
+        applied = min(face, sale.voucher_due)
+        return {
+            "mode": self._pay,
+            "total": money(sale.total),
+            "due": money(sale.due),
+            "cashDue": money(sale.cash_due),
+            "rounded": f"rounded from {money(sale.due)}" if rounded else "",
+            "received": money(received),
+            "change": money(change),
+            "canAccept": received > 0 and sale.due > 0,
+            "part": 0 < received < sale.cash_due,
+            "payments": [
+                {"method": demo.VOUCHER_NAME if p.method == "Voucher" else p.method, "amount": money(p.applied)}
+                for p in sale.payments
+            ],
+            "splitAmount": money(self._split()),
+            "voucherName": demo.VOUCHER_NAME,
+            "voucherValue": money(demo.VOUCHER_VALUE),
+            "voucherCount": self._vouchers,
+            "voucherEligible": money(sale.voucher_due),
+            "voucherApplied": money(applied),
+            "voucherUnused": money(face - applied),
+            "voucherRemaining": money(sale.due - applied),
+            "canVoucher": applied > 0,
+            "pending": money(self._pending),
+        }
+
+    def _admin_view(self) -> dict:
+        p = self.products[self._admin]
+        return {
+            "list": [{"key": q.key, "name": q.name, "price": money(q.price), "on": q.key == p.key} for q in list(self.products.values())[:9]],
+            "key": p.key,
+            "name": p.name,
+            "price": money(p.price),
+            "pricing": self._pricing,
+            "counted": p.stock is not None,
+            "stock": "" if p.stock is None else quantity_text(p.stock),
+        }
+
+    def _refund_view(self) -> dict:
+        sold = [("Sandwich", 825, 2), ("Coffee", 275, 3), ("Candle", 1399, 1)]
+        rows = [
+            {"name": name, "sold": count, "back": back, "amount": money(price * back)}
+            for (name, price, count), back in zip(sold, self._refund)
+        ]
+        give = round_cash(sum(price * back for (_, price, _), back in zip(sold, self._refund)), demo.CASH_STEP)
+        total = sum(price * count for _, price, count in sold)
+        return {"rows": rows, "give": money(give), "keep": money(total - give), "any": give > 0}
+
+    def _close_view(self) -> dict:
+        float_cents, sales, payouts = 15000, 42635 + self._cash_moves, 6000
+        expected = float_cents + sales - payouts
+        counted = self._counted
+        typed = self._typed_cents()
+        return {
+            "float": money(float_cents),
+            "sales": money(sales),
+            "payouts": money(payouts),
+            "expected": money(expected),
+            "counted": "" if counted is None else money(counted),
+            "difference": "" if counted is None else money(counted - expected),
+            "stale": counted is not None and self._count_at != self._cash_moves,
+            "canSave": typed is not None,
+        }
+
+    # ----- what the screens do -----
+
+    @Slot(str)
+    def start(self, clerk: str) -> None:
+        self._clerk, self._screen = clerk, "sell"
+        self._emit()
+
+    @Slot(str)
+    def go(self, screen: str) -> None:
+        if screen == "pay" and not self.sale.lines:
+            return
+        self._screen, self._entry, self._weigh, self._line = screen, "", None, None
+        self._pay, self._pricing = "cash", False
+        self._emit()
+
+    @Slot(str)
+    def category(self, name: str) -> None:
+        self._category, self._page = name, 0
+        self._emit()
+
+    @Slot(int)
+    def turnPage(self, by: int) -> None:
+        self._page = max(self._page + by, 0)
+        self._emit()
+
+    @Slot(int)
+    def turnCart(self, by: int) -> None:
+        """Move the cart view by a page: -1 to older lines, 1 to newer ones."""
+        most = max(len(self.sale.lines) - ROWS, 0)
+        self._cart_back = max(0, min(self._cart_back - by * ROWS, most))
+        self._emit()
+
+    def _show_last(self) -> None:
+        self._cart_back = 0
+
+    @Slot(str)
+    def tap(self, key: str) -> None:
+        if self.sale.payments:
+            return
+        product = self.products[key]
+        if product.weighed:
+            self._weigh, self._line, self._entry = key, None, ""
+            self._emit()
+            return
+        def add() -> None:
+            self.sale.add(product)
+            self._undo = None
+            self._show_last()
+
+        self._within_stock(key, self.sale.in_basket(key) + ONE, add)
+
+    def _within_stock(self, key: str, wanted: int, change: Callable[[], None]) -> None:
+        """Make the change, asking first if it takes a counted item past its count."""
+        stock = self.products[key].stock
+        if stock is not None and wanted > stock and key not in self._allowed:
+            self._ask = (key, change)
+        else:
+            change()
+        self._emit()
+
+    @Slot(bool)
+    def answer(self, sell: bool) -> None:
+        if self._ask is None:
+            return
+        key, change = self._ask
+        self._ask = None
+        if sell:
+            self._allowed.add(key)
+            change()
+        self._emit()
+
+    @Slot(str)
+    def key(self, pressed: str) -> None:
+        if pressed == "back":
+            self._entry = self._entry[:-1]
+        else:
+            candidate = self._entry + pressed
+            places = 3 if self._weigh or self._line is not None else 2
+            try:
+                parse_decimal(candidate if candidate != "." else "0.", places)
+            except ValueError:
+                return
+            if len(candidate) <= 8:
+                self._entry = candidate
+        self._emit()
+
+    @Slot()
+    def acceptEntry(self) -> None:
+        if not self._entry_view().get("valid") or self.sale.payments:
+            return
+        quantity = parse_decimal(self._entry, 3)
+        index, weighing = self._line, self._weigh
+        self._weigh, self._line, self._entry, self._undo = None, None, "", None
+        if index is not None:
+            line = self.sale.lines[index]
+            key = line.product.key
+
+            def change() -> None:
+                self.sale.set_quantity(index, quantity)
+                line.typed_weight = line.typed_weight or line.product.weighed
+
+            self._within_stock(key, self.sale.in_basket(key) - line.quantity + quantity, change)
+        elif weighing:
+
+            def add() -> None:
+                self.sale.add(self.products[weighing], quantity, typed_weight=True)
+                self._show_last()
+
+            self._within_stock(weighing, self.sale.in_basket(weighing) + quantity, add)
+
+    @Slot(int)
+    def typeQuantity(self, index: int) -> None:
+        if not self.sale.payments:
+            self._line, self._weigh, self._entry = index, None, ""
+            self._emit()
+
+    @Slot()
+    def cancelEntry(self) -> None:
+        self._weigh, self._line, self._entry = None, None, ""
+        self._emit()
+
+    @Slot(int, int)
+    def step(self, index: int, by: int) -> None:
+        line = self.sale.lines[index]
+        quantity = line.quantity + by * ONE
+        if not self.sale.payments and quantity > 0:
+            key = line.product.key
+            wanted = self.sale.in_basket(key) - line.quantity + quantity
+            if by > 0:
+                self._within_stock(key, wanted, lambda: self.sale.set_quantity(index, quantity))
+            else:
+                self.sale.set_quantity(index, quantity)
+                self._emit()
+
+    @Slot(int)
+    def remove(self, index: int) -> None:
+        if self.sale.payments:
+            return
+        self._undo = [replace(line) for line in self.sale.lines]
+        self._line = None
+        self.sale.remove(index)
+        self._emit()
+
+    @Slot()
+    def clear(self) -> None:
+        if self.sale.payments or not self.sale.lines:
+            return
+        self._undo = [replace(line) for line in self.sale.lines]
+        self._line = None
+        self.sale.lines.clear()
+        self._emit()
+
+    @Slot()
+    def undo(self) -> None:
+        if self._undo is not None and not self.sale.payments:
+            self.sale.lines, self._undo = self._undo, None
+            self._emit()
+
+    # ----- paying -----
+
+    def _split(self) -> int:
+        typed = self._typed_cents()
+        return min(typed, self.sale.due) if typed else self.sale.due
+
+    @Slot(str)
+    def payMode(self, mode: str) -> None:
+        if mode == "card":
+            self._pending = self._split()
+        self._pay = mode
+        if mode != "others":
+            self._entry = ""
+        self._vouchers = 1
+        self._emit()
+
+    @Slot(int)
+    def quickCash(self, cents: int) -> None:
+        value = cents or self.sale.cash_due
+        self._entry = f"{value // 100}.{value % 100:02d}"
+        self._emit()
+
+    @Slot()
+    def acceptCash(self) -> None:
+        if not self._pay_view()["canAccept"]:
+            return
+        payment = self.sale.pay_cash(self._typed_cents() or 0)
+        self._cash_moves += payment.applied
+        self._entry = ""
+        self._finish_or_stay(payment.change)
+
+    @Slot(str)
+    def cardResult(self, result: str) -> None:
+        if result == "approved":
+            self.sale.pay_exact("Debit", self._pending)
+            self._pay, self._entry = "cash", ""
+            self._finish_or_stay(0)
+        elif result == "declined":
+            self._pay, self._entry = "cash", ""
+            self._emit("Not approved. Nothing was taken.")
+        else:
+            self._emit("Check the terminal's record before going on. This payment stays pending.")
+
+    @Slot(int)
+    def voucherStep(self, by: int) -> None:
+        self._vouchers = max(1, min(self._vouchers + by, 20))
+        self._emit()
+
+    @Slot()
+    def acceptVouchers(self) -> None:
+        if not self._pay_view()["canVoucher"]:
+            return
+        self.sale.pay_vouchers(self._vouchers * demo.VOUCHER_VALUE)
+        self._pay, self._entry = "cash", ""
+        self._finish_or_stay(0)
+
+    def _finish_or_stay(self, change: int) -> None:
+        if not self.sale.complete:
+            self._emit()
+            return
+        self._receipt += 1
+        self._saved = {"receipt": str(self._receipt), "total": money(self.sale.total), "change": money(change)}
+        for line in self.sale.lines:
+            product = self.products[line.product.key]
+            if product.stock is not None:
+                self.products[product.key] = replace(product, stock=product.stock - line.quantity)
+        self._screen = "saved"
+        self._emit()
+
+    @Slot()
+    def newSale(self) -> None:
+        self.sale = Sale(cash_step=demo.CASH_STEP)
+        self._allowed, self._ask = set(), None
+        self._screen, self._entry, self._undo, self._cart_back = "sell", "", None, 0
+        self._emit()
+
+    # ----- admin, refund, close -----
+
+    @Slot(str)
+    def pick(self, key: str) -> None:
+        self._admin, self._pricing, self._entry = key, False, ""
+        self._emit()
+
+    @Slot()
+    def editPrice(self) -> None:
+        self._pricing, self._entry = True, ""
+        self._emit()
+
+    @Slot()
+    def savePrice(self) -> None:
+        typed = self._typed_cents()
+        if not self._pricing or not typed:
+            return
+        self.products[self._admin] = replace(self.products[self._admin], price=typed)
+        self._pricing, self._entry = False, ""
+        self._emit()
+
+    @Slot()
+    def toggleCounted(self) -> None:
+        p = self.products[self._admin]
+        self.products[p.key] = replace(p, stock=0 if p.stock is None else None)
+        self._emit()
+
+    @Slot(int)
+    def receive(self, units: int) -> None:
+        p = self.products[self._admin]
+        if p.stock is not None:
+            self.products[p.key] = replace(p, stock=p.stock + units * ONE)
+            self._emit()
+
+    @Slot(int, int)
+    def refundStep(self, row: int, by: int) -> None:
+        sold = [2, 3, 1]
+        self._refund[row] = max(0, min(self._refund[row] + by, sold[row]))
+        self._emit()
+
+    @Slot(bool)
+    def refundAll(self, everything: bool) -> None:
+        self._refund = [2, 3, 1] if everything else [0, 0, 0]
+        self._emit()
+
+    @Slot()
+    def saveCount(self) -> None:
+        typed = self._typed_cents()
+        if typed is None:
+            return
+        self._counted, self._count_at, self._entry = typed, self._cash_moves, ""
+        self._emit()

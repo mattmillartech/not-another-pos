@@ -1,0 +1,106 @@
+import QtQuick
+
+Item {
+    property var v: app.view
+    property var p: v.pay
+    Header { title: "Pay  \u00b7  " + v.clerk }
+
+    Item {
+        x: 8
+        y: 64
+        width: 600
+        height: 696
+
+        Label { font.pixelSize: 24; text: "Still to pay" }
+        Label { y: 30; font.pixelSize: 48; font.bold: true; text: p.due }
+        Label { x: 260; y: 32; font.pixelSize: 24; text: p.rounded ? "Cash due " + p.cashDue : "" }
+        Label { x: 260; y: 62; color: "#4a545e"; text: p.rounded }
+        Column {
+            y: 96
+            spacing: 2
+            Repeater {
+                model: p.payments
+                Label { text: "Taken: " + modelData.method + " " + modelData.amount }
+            }
+        }
+
+        Item {
+            y: 176
+            width: 600
+            height: 520
+            visible: p.mode === "cash"
+            Grid {
+                columns: 2
+                spacing: 8
+                Btn { width: 108; height: 72; text: "Exact"; onTapped: app.quickCash(0) }
+                Repeater {
+                    model: [500, 1000, 2000, 5000, 10000]
+                    Btn { width: 108; height: 72; size: 22; text: "$" + (modelData / 100); onTapped: app.quickCash(modelData) }
+                }
+            }
+            Keypad { x: 240 }
+            Label { y: 336; text: "Received" }
+            Label { y: 360; font.pixelSize: 36; text: p.received }
+            Label { x: 240; y: 336; text: p.part ? "Part payment" : "Change" }
+            Label { x: 240; y: 360; font.pixelSize: 36; font.bold: true; text: p.part ? p.received : p.change }
+            Btn { y: 440; width: 224; height: 72; size: 22; text: "Other methods"; onTapped: app.payMode("others") }
+            Btn { x: 240; y: 440; width: 328; height: 72; primary: true; size: 24; text: "Accept cash"; enabled: p.canAccept; onTapped: app.acceptCash() }
+        }
+
+        Item {
+            y: 176
+            visible: p.mode === "others"
+            Label { text: "To pay by this method: " + p.splitAmount + "  (type a smaller amount first to split)" }
+            Grid {
+                y: 40
+                columns: 2
+                spacing: 8
+                Btn { width: 296; height: 80; size: 24; text: "Debit"; onTapped: app.payMode("card") }
+                Btn { width: 296; height: 80; size: 24; text: "Credit"; enabled: false }
+                Btn { width: 296; height: 80; size: 24; text: "Invoice"; enabled: false }
+                Btn { width: 296; height: 80; size: 24; text: p.voucherName; onTapped: app.payMode("voucher") }
+            }
+            Btn { y: 232; width: 296; height: 72; text: "Back to cash"; onTapped: app.payMode("cash") }
+        }
+
+        Item {
+            y: 176
+            visible: p.mode === "card"
+            Label { text: "Key this amount into the card terminal" }
+            Label { y: 34; font.pixelSize: 72; font.bold: true; text: p.pending }
+            Row {
+                y: 150
+                spacing: 8
+                Btn { width: 192; height: 88; size: 24; primary: true; text: "Approved"; onTapped: app.cardResult("approved") }
+                Btn { width: 192; height: 88; size: 24; text: "Not approved"; onTapped: app.cardResult("declined") }
+                Btn { width: 192; height: 88; size: 24; text: "Not sure"; onTapped: app.cardResult("unsure") }
+            }
+            Label { y: 260; width: 600; wrapMode: Text.WordWrap; color: "#a3261b"; text: v.message }
+        }
+
+        Item {
+            y: 176
+            visible: p.mode === "voucher"
+            Label { font.pixelSize: 24; font.bold: true; text: p.voucherName + ", " + p.voucherValue + " each" }
+            Row {
+                y: 44
+                spacing: 8
+                Btn { width: 88; height: 72; size: 28; text: "\u2212"; onTapped: app.voucherStep(-1) }
+                Btn { width: 120; height: 72; size: 28; text: p.voucherCount }
+                Btn { width: 88; height: 72; size: 28; text: "+"; onTapped: app.voucherStep(1) }
+            }
+            Column {
+                y: 140
+                spacing: 8
+                Label { text: "Goods these may pay for: " + p.voucherEligible }
+                Label { text: "Pays: " + p.voucherApplied }
+                Label { text: "Given up, no change: " + p.voucherUnused }
+                Label { font.bold: true; text: "Left to pay after: " + p.voucherRemaining }
+            }
+            Btn { y: 300; width: 200; height: 72; text: "Back"; onTapped: app.payMode("others") }
+            Btn { x: 208; y: 300; width: 280; height: 72; primary: true; text: "Accept"; enabled: p.canVoucher; onTapped: app.acceptVouchers() }
+        }
+    }
+
+    Cart { x: 616; y: 64 }
+}

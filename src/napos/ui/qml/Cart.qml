@@ -1,0 +1,77 @@
+import QtQuick
+
+Item {
+    width: 400
+    height: 696
+    property var v: app.view
+
+    Column {
+        spacing: 8
+        Item {
+            width: 400
+            height: 416
+            Label {
+                visible: v.count === 0
+                anchors.centerIn: parent
+                color: "#5b6670"
+                text: "Tap a product to start a sale"
+            }
+            Column {
+                spacing: 8
+                Repeater {
+                    model: v.cart
+                    Rectangle {
+                        width: 400
+                        height: 98
+                        radius: 8
+                        color: "white"
+                        border.color: "#c3cad1"
+                        Label { x: 8; y: 4; width: 290; text: modelData.name; font.bold: true }
+                        Label { anchors.right: parent.right; anchors.rightMargin: 8; y: 4; text: modelData.total; font.bold: true }
+                        Label { x: 8; y: 26; width: 384; font.pixelSize: 15; color: "#4a545e"; text: modelData.detail }
+                        Row {
+                            x: 8
+                            y: 46
+                            spacing: 8
+                            enabled: !v.frozen
+                            Btn { visible: !modelData.weighed; width: 56; height: 48; size: 24; text: "\u2212"; onTapped: app.step(modelData.index, -1) }
+                            Btn { width: modelData.weighed ? 224 : 96; height: 48; text: modelData.quantity; onTapped: app.typeQuantity(modelData.index) }
+                            Btn { visible: !modelData.weighed; width: 56; height: 48; size: 24; text: "+"; onTapped: app.step(modelData.index, 1) }
+                            Item { width: modelData.weighed ? 40 : 40; height: 1 }
+                            Btn { width: 104; height: 48; danger: true; text: "Remove"; onTapped: app.remove(modelData.index) }
+                        }
+                    }
+                }
+            }
+        }
+        Row {
+            spacing: 8
+            Btn { width: 128; text: "Previous"; enabled: v.cartBefore; onTapped: app.turnCart(-1) }
+            Btn { width: 128; text: "Undo"; enabled: v.canUndo; onTapped: app.undo() }
+            Btn { width: 128; text: "Next"; enabled: v.cartAfter; onTapped: app.turnCart(1) }
+        }
+        Column {
+            spacing: 8
+            Item {
+                width: 400
+                height: 64
+                Label { x: 8; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 24; text: "Total" }
+                Label { anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 36; font.bold: true; text: v.total }
+            }
+            Row {
+                spacing: 8
+                Btn { width: 196; height: 64; text: "Clear"; enabled: v.count > 0 && !v.frozen; onTapped: app.clear() }
+                Btn { width: 196; height: 64; text: "Discount"; enabled: false }
+            }
+            Btn {
+                width: 400
+                height: 64
+                primary: true
+                size: 24
+                text: v.screen === "pay" ? "Back to the sale" : "Pay " + v.total
+                enabled: v.count > 0
+                onTapped: app.go(v.screen === "pay" ? "sell" : "pay")
+            }
+        }
+    }
+}

@@ -1,0 +1,69 @@
+import QtQuick
+
+Item {
+    property var v: app.view
+    property var a: v.admin
+    Header { title: "ADMIN  \u00b7  Products"; admin: true }
+    Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: app.go("sell") }
+    Row {
+        x: 8
+        y: 64
+        spacing: 8
+        Repeater {
+            model: ["Products", "Sales", "Payouts", "Reports", "Settings"]
+            Btn {
+                width: 195
+                text: modelData === "Reports" ? "Close day" : modelData
+                selected: modelData === "Products"
+                enabled: modelData === "Products" || modelData === "Reports" || modelData === "Sales"
+                onTapped: {
+                    if (modelData === "Reports") app.go("close")
+                    if (modelData === "Sales") app.go("refund")
+                }
+            }
+        }
+    }
+    Column {
+        x: 8
+        y: 128
+        spacing: 8
+        Repeater {
+            model: a.list
+            Btn {
+                width: 500
+                height: 62
+                selected: modelData.on
+                text: modelData.name + "   " + modelData.price
+                onTapped: app.pick(modelData.key)
+            }
+        }
+    }
+    Item {
+        x: 532
+        y: 128
+        width: 480
+        height: 630
+        Label { width: 480; wrapMode: Text.WordWrap; font.pixelSize: 28; font.bold: true; text: a.name }
+        Label { y: 90; text: "Price" }
+        Btn { y: 116; width: 200; height: 64; size: 24; text: a.price; selected: a.pricing; onTapped: app.editPrice() }
+        Label { x: 216; y: 136; visible: !a.pricing; color: "#4a545e"; text: "Tap to change" }
+        Item {
+            y: 196
+            visible: a.pricing
+            Label { font.pixelSize: 36; text: "New price $" + (v.entry || "0") }
+            Keypad { y: 56; keyHeight: 64 }
+            Btn { y: 352; width: 328; height: 64; primary: true; text: "Save price"; enabled: v.entry !== ""; onTapped: app.savePrice() }
+            Btn { x: 336; y: 352; width: 128; height: 64; text: "Cancel"; onTapped: app.pick(a.key) }
+        }
+        Btn { y: 230; visible: !a.pricing; width: 320; height: 64; selected: a.counted; text: a.counted ? "Count stock: on" : "Count stock: off"; onTapped: app.toggleCounted() }
+        Label { y: 320; visible: a.counted && !a.pricing; font.pixelSize: 28; text: "In stock: " + a.stock }
+        Row {
+            y: 372
+            spacing: 8
+            visible: a.counted && !a.pricing
+            Btn { width: 156; height: 64; text: "Receive 1"; onTapped: app.receive(1) }
+            Btn { width: 156; height: 64; text: "Receive 12"; onTapped: app.receive(12) }
+            Btn { width: 152; height: 64; text: "Correct"; enabled: false }
+        }
+    }
+}
