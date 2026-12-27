@@ -30,7 +30,8 @@ from ..devices.base import Patience
 from ..devices.drawer import DrawerDevice, drawer_connected, drawer_simulated, open_cash_drawer
 from ..domain.access import MAX_WAIT, Person, usable, wait_after
 from ..domain.discount import Discount
-from ..domain.refunds import CARDS, CASH, Method
+from ..domain.methods import MAX_ACTIVE, OtherMethod
+from ..domain.refunds import CARDS, Method
 from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale
 from ..domain.scale import WeighSettings
 from ..domain.tax import TaxSettings
@@ -56,7 +57,8 @@ class Resumed:
 
 
 @contextmanager
-def _writing() -> Iterator[None]:
+def writing() -> Iterator[None]:
+    """Turn whatever stops a write into SaveFailed."""
     try:
         yield
     except (sqlcipher.Error, OSError, ValueError) as error:
@@ -72,7 +74,6 @@ class Till:
     def __init__(
         self,
         store: Store,
-        methods: dict[str, Method],
         saves: bool = True,
         drawer: DrawerDevice | None = None,
         recovery_key: str = "",
@@ -80,7 +81,7 @@ class Till:
     ) -> None:
         self.store = store
         self._lock = lock  # held for as long as the till is open
-        self.methods = methods
+        self.others = {method.key: method for method in store.methods()}  # those switched off too
         self.saves = saves
         self._drawer = drawer  # opens the cash drawer; None when the till cannot
         self.drawer_simulated = drawer_simulated(drawer)
@@ -127,16 +128,46 @@ class Till:
         if not admins:
             raise ValueError("there is no admin account to configure")
         admin = replace(admins[0], passcode=hash_passcode(code), failures=0, locked_until=0.0)
-        with _writing():
+        with writing():
             self.store.finish_setup(admin)
         self.people[admin.name] = admin
         self.recovery_key = ""
+
+    # ----- ways of paying the owner sets up -----
+
+    @property
+    def methods(self) -> dict[str, Method]:
+        """The rules of those in use, for a sale to take payments with."""
+        return {key: method.rules for key, method in self.others.items() if method.active}
+
+    @property
+    def for_marked(self) -> dict[str, str]:
+        """The names of those that pay only for the products marked for them."""
+        return {key: method.name for key, method in self.others.items() if method.restricted and method.active}
+
+    def method_name(self, method: str) -> str:
+        """What a way of paying is called now. Records keep its key, so a new name covers the old ones too."""
+        other = self.others.get(method)
+        return other.name if other else method
+
+    def put_method(self, method: OtherMethod) -> None:
+        """Add a way of paying (with a key of its own) or change one. Past payments keep their rules."""
+        same = [o for o in self.others.values() if o.name.casefold() == method.name.casefold() and o.key != method.key]
+        if same:
+            raise ValueError(f"There is already a method called {same[0].name}.")
+        others = {**self.others, method.key: method}
+        if method.active and sum(other.active for other in others.values()) > MAX_ACTIVE:
+            raise ValueError(f"At most {MAX_ACTIVE} can be in use. Switch another one off first.")
+        method.check()
+        with writing():
+            self.store.put_method(method)
+        self.others = others
 
     # ----- checkouts that have taken money -----
 
     def save_pending(self, checkout: str, clerk: str, sale: Sale, active: int | None = None) -> None:
         """Keep the payments of the sale on screen, so that a crash cannot lose them."""
-        with _writing():
+        with writing():
             self.store.save_pending(checkout, clerk, sale, active)
 
     def restore_pending(self) -> PendingCheckout:
@@ -157,7 +188,7 @@ class Till:
 
     def park(self, clerk: str, sale: Sale, checkout: str, active: int | None = None) -> ParkedCart:
         """Set an unpaid basket aside. `active` is the parked cart it was resumed from, if any."""
-        with _writing():
+        with writing():
             cart = self.store.park_cart(clerk, sale, checkout, active)
         self.parked = [cart, *self.parked]
         return cart
@@ -201,7 +232,7 @@ class Till:
             if attempt.person is None:
                 return None, attempt, problem
             by = attempt.person.name
-        with _writing():
+        with writing():
             cart, held = self.store.resume_cart(parked_id, (clerk, *current) if current else None)
         rest = [other for other in self.parked if other.id != parked_id]
         self.parked = [held, *rest] if held else rest
@@ -209,13 +240,13 @@ class Till:
         return Resumed(cart, held, tuple(gone)), attempt, problem
 
     def discard_parked(self, parked_id: int) -> None:
-        with _writing():
+        with writing():
             self.store.discard_parked_cart(parked_id)
         self.parked = [cart for cart in self.parked if cart.id != parked_id]
 
     def set_parked_note(self, parked_id: int, note: str) -> None:
         clean = " ".join(note.split())
-        with _writing():
+        with writing():
             self.store.update_parked_note(parked_id, clean)
         self.parked = [replace(cart, note=clean) if cart.id == parked_id else cart for cart in self.parked]
 
@@ -242,7 +273,7 @@ class Till:
 
     def put_code(self, code: str, discount: Discount | None) -> None:
         """Add or change a discount code; None removes it."""
-        with _writing():
+        with writing():
             if discount:
                 self.store.put_discount_code(code, discount)
             else:
@@ -279,7 +310,7 @@ class Till:
 
     def complete(self, checkout: str, clerk: str, sale: Sale, active: int | None = None) -> int:
         """Record a paid sale and return its receipt number. `active` is the parked cart it came from."""
-        with _writing():
+        with writing():
             number = self.store.save_sale(checkout, clerk, sale, active)
         self._day_stale = True
         counted = [
@@ -305,8 +336,8 @@ class Till:
             raise ValueError("void each card charge on the terminal first")
         attempt, problem = self.try_passcode(self.admins(), code, now)
         if attempt.person:
-            cash = sum(payment.applied for payment in sale.payments if payment.method == CASH)
-            with _writing():
+            cash = any(payment.cash for payment in sale.payments)
+            with writing():
                 self.store.save_reversal(request, checkout, clerk, attempt.person.name, sale)
             sale.reverse_payments()
             if cash:
@@ -314,7 +345,7 @@ class Till:
         return attempt, problem
 
     def put_product(self, product: Product) -> None:
-        with _writing():
+        with writing():
             self.store.put_product(product)
         self.products[product.key] = product  # still right if the read below fails
         self._reload((product.key,))
@@ -324,7 +355,7 @@ class Till:
     ) -> tuple[int, int]:
         """Add or change products, all or none. `counts` corrects the stock of products already counted."""
         batch = list(products)
-        with _writing():
+        with writing():
             result = self.store.import_products(batch, counts, add_only=add_only)
         for product in batch:
             self.products[product.key] = product  # still right if the read below fails
@@ -336,28 +367,28 @@ class Till:
         if quantity <= 0:
             raise ValueError("received quantity must be above zero")
         if self.products[key].stock is not None:
-            with _writing():
+            with writing():
                 self.store.move_stock(key, "received", quantity, note)
             self._reload((key,))
 
     def correct_stock(self, key: str, counted: int, reason: str) -> None:
         """Set a counted product's stock to what was counted on the shelf."""
-        with _writing():
+        with writing():
             self.store.correct_stock(key, counted, reason)
         self._reload((key,))
 
     def set_tax(self, settings: TaxSettings) -> None:
-        with _writing():
+        with writing():
             self.store.put_tax_settings(settings)
         self.tax = settings
 
     def set_custom_passcode(self, required: bool) -> None:
-        with _writing():
+        with writing():
             self.store.put_custom_amount_passcode(required)
         self.custom_passcode = required
 
     def set_weigh(self, settings: WeighSettings) -> None:
-        with _writing():
+        with writing():
             self.store.put_weigh_settings(settings)
         self.weigh = settings
 
@@ -384,6 +415,15 @@ class Till:
             return f"The drawer did not open, so use its key. ({error})"
         return ""
 
+    def saved(self, keys: Iterable[str] = (), cash: bool = False) -> str:
+        """Take in what another service has just saved: the day, and these products' counts.
+
+        Opens the drawer once when cash moves, and says what went wrong with that, if anything.
+        """
+        self._day_stale = True
+        self._reload(tuple(keys))
+        return self._pulse() if cash else ""
+
     def open_for_sale(self, number: int) -> str:
         """Open the drawer once for a saved sale that took cash. Says what went wrong, if anything."""
         if self._drawer is None or number <= self._opened_for:
@@ -408,7 +448,7 @@ class Till:
         """Switch the passcode for drawer events on or off, which itself needs the admin passcode."""
         attempt, problem = self.try_passcode(self.admins(), code, now)
         if attempt.person:
-            with _writing():
+            with writing():
                 self.store.put_drawer_passcode(required)
             self.drawer_passcode = required
         return attempt, problem
@@ -432,7 +472,7 @@ class Till:
             if attempt.person is None:
                 return None, attempt, problem
             by = attempt.person.name
-        with _writing():
+        with writing():
             event, new = self.store.save_drawer_event(request, kind, cents, clerk, reason, by)
         self._day_stale = True
         if new:
@@ -454,7 +494,7 @@ class Till:
     def close_day(self, admin: str, confirmed: DayTotals, expected: int, counted: int) -> DayClose:
         """Close the day whose totals the admin was shown. What was counted is the next day's float."""
         self._day_stale = True  # also when it fails, so that the screen shows what is there
-        with _writing():
+        with writing():
             return self.store.close_day(admin, confirmed, expected, counted)
 
     # ----- people -----
@@ -480,7 +520,7 @@ class Till:
     def keep(self, people: Iterable[Person]) -> None:
         """Save changes to these people."""
         changed = list(people)
-        with _writing():
+        with writing():
             self.store.put_people(changed)
         for person in changed:
             self.people[person.name] = person
@@ -513,7 +553,7 @@ class Till:
         cash_step: int,
         cash_instead: bool,
     ) -> Handover:
-        with _writing():
+        with writing():
             handover = self.store.save_refund(
                 request, number, clerk, reason, confirmed, restock, cash_step, cash_instead
             )
@@ -539,7 +579,7 @@ class Till:
 def open_demo(
     products: Iterable[Product],
     tax: TaxSettings,
-    methods: dict[str, Method],
+    methods: Iterable[OtherMethod],
     people: Iterable[Person],
     drawer: DrawerDevice | None = None,
 ) -> Till:
@@ -547,19 +587,21 @@ def open_demo(
     store = Store(connect(Path(":memory:"), secrets.token_bytes(32)))
     store.initialise(products, tax)
     store.put_people(people)
-    return Till(store, methods, saves=False, drawer=drawer)
+    for method in methods:
+        store.put_method(method)
+    return Till(store, saves=False, drawer=drawer)
 
 
 def open_trial(
     folder: Path,
     products: Iterable[Product],
     tax: TaxSettings,
-    methods: dict[str, Method],
     people: Iterable[Person] = (),
     drawer: DrawerDevice | None = None,
 ) -> Till:
     """Open the trial database in `folder`, filling a new one with sample products.
 
+    It starts with no way of paying beside cash, cards and invoices, so the samples are marked for none.
     Until its first setup is finished the till holds the recovery key for the setup
     screen, so one that was closed too early shows it again. It is written nowhere.
     Only one copy of the till can have a folder open: another raises TillInUse.
@@ -569,7 +611,7 @@ def open_trial(
         try_to_restrict(folder)
     lock = FolderLock(folder)
     try:
-        return _open_locked(folder, lock, products, tax, methods, people, drawer)
+        return _open_locked(folder, lock, products, tax, people, drawer)
     except BaseException:
         lock.release()
         raise
@@ -580,7 +622,6 @@ def _open_locked(
     lock: FolderLock,
     products: Iterable[Product],
     tax: TaxSettings,
-    methods: dict[str, Method],
     people: Iterable[Person],
     drawer: DrawerDevice | None,
 ) -> Till:
@@ -615,11 +656,11 @@ def _open_locked(
     store = Store(connect(database, key))
     try:
         if not store.initialised():
-            store.initialise(products, tax)
+            store.initialise((replace(product, eligible=frozenset()) for product in products), tax)
         if not store.people():  # also a database from before there were passcodes
             store.put_people(people)
         recovery = "" if store.recovery_confirmed() else recovery_text(key)
-        return Till(store, methods, drawer=drawer, recovery_key=recovery, lock=lock)
+        return Till(store, drawer=drawer, recovery_key=recovery, lock=lock)
     except BaseException:
         store.db.close()
         raise

@@ -38,7 +38,7 @@ def full_basket(till: Till) -> Sale:
 def test_everything_about_a_pending_checkout_comes_back(tmp_path: Path) -> None:
     till = open_in(tmp_path)
     sale = full_basket(till)
-    sale.pay_vouchers(500)
+    sale.pay_other("Voucher", 500)
     sale.pay_cash(700)
     sale.start_card("Debit", 250)
     till.save_pending("c1", "Alex", sale)

@@ -1,0 +1,350 @@
+"""One visit to the Reports screen: choose what to show, save layouts, look at it and export it. No Qt."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import date, datetime
+from typing import Any
+
+from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
+
+from ..data.reports import Reach, ReportStore, local
+from ..domain.money import money
+from ..domain.payouts import NAME_LENGTH, tidy
+from ..domain.reports import (
+    BY_METHOD,
+    COLUMNS,
+    DATES,
+    GROUPS,
+    PAYOUTS,
+    PERIODS,
+    SALES,
+    SINCE_CLOSE,
+    VOUCHERS,
+    Column,
+    Layout,
+    Table,
+    calendar_period,
+    columns_for,
+    dates,
+    export_csv,
+    payout_table,
+    sales_table,
+    shown,
+    step_date,
+    voucher_table,
+)
+from .day_close import DEMO_PAYOUTS, DEMO_SALES
+from .till import Till, writing
+
+ROWS = 9  # report rows on one page
+LINES = 8  # amounts under the total at once
+LAYOUTS = 5  # saved layouts on one page
+EARLIEST = date(2000, 1, 1)
+
+
+class ReportDesk:
+    """What is chosen on the screen, and the report made from it. Nothing here changes a sale."""
+
+    def __init__(self, till: Till, now: Callable[[], datetime], method_name: Callable[[str], str] = str) -> None:
+        self.till = till
+        self.now = now
+        self.method_name = method_name
+        self.book = ReportStore(till.store)
+        self.layouts = self.book.layouts()
+        self.report = SALES
+        self._new(SALES)
+
+    def _new(self, report: str) -> None:
+        self.report = report
+        self.group = next(iter(GROUPS[report]))
+        self.columns = set(COLUMNS)
+        self.period = "today"
+        self.first = self.last = self.now().date()
+        self.back = 0  # with "since the last close": how many closed days before that
+        self.picked = 0  # the saved layout this started from
+        self.removing = False
+        self.page = 0
+        self.line_page = 0
+        self.layout_page = 0
+        self.table: Table | None = None  # the report on screen, once it is made
+        self.label = ""
+        self.file_name = ""  # for the report on screen, before a number is added to keep apart from another
+
+    # ----- choosing -----
+
+    def choose_report(self, report: str) -> None:
+        if report in GROUPS:
+            self._new(report)
+
+    def choose_period(self, name: str) -> None:
+        if name in PERIODS and self.table is None:
+            self.period, self.back, self.removing = name, 0, False
+
+    def step(self, which: str, unit: str, by: int) -> None:
+        """Move the first or the last picked day. The other one follows where it has to."""
+        if self.period != DATES or self.table is not None:
+            return
+        today = self.now().date()
+        moved = step_date(self.first if which == "first" else self.last, unit, by)
+        moved = max(EARLIEST, min(moved, today))
+        if which == "first":
+            self.first, self.last = moved, max(moved, self.last)
+        else:
+            self.first, self.last = min(self.first, moved), moved
+        self.removing = False
+
+    def look_back(self, by: int) -> None:
+        """Go through the days that were closed, one close at a time."""
+        if self.period == SINCE_CLOSE and self.table is None:
+            self.back = max(0, min(self.back + by, self.book.closes()))
+
+    def choose_group(self, group: str) -> None:
+        if group in GROUPS[self.report] and self.table is None:
+            self.group, self.removing = group, False
+            if self.report == SALES and not self.columns & set(columns_for(group)):
+                self.columns |= set(columns_for(group))  # none of those chosen goes with these rows
+
+    def toggle_column(self, column: str) -> str:
+        offered = columns_for(self.group)
+        if self.report != SALES or column not in offered or self.table is not None:
+            return ""
+        self.removing = False
+        if self.columns & set(offered) == {column}:
+            return "A report needs at least one column."
+        self.columns ^= {column}
+        return ""
+
+    # ----- layouts -----
+
+    def _layout(self) -> Layout:
+        picked = self.period == DATES
+        return Layout(
+            self.report,
+            self.group,
+            tuple(column for column in COLUMNS if column in self.columns),
+            self.period,
+            self.first if picked else None,
+            self.last if picked else None,
+        )
+
+    def _picked(self) -> Layout | None:
+        return next((layout for layout in self.layouts if layout.id == self.picked), None)
+
+    @property
+    def changed(self) -> bool:
+        """Whether what is chosen is no longer what the picked layout holds."""
+        saved = self._picked()
+        return saved is not None and replace(saved, id=0, name="") != self._layout()
+
+    def pick_layout(self, number: int) -> None:
+        saved = next((layout for layout in self.layouts if layout.id == number), None)
+        if saved is None or saved.report != self.report or self.table is not None:
+            return
+        self.group, self.columns, self.period, self.back = saved.group, set(saved.columns), saved.period, 0
+        self.first, self.last = saved.first or self.first, saved.last or self.last
+        self.picked, self.removing = saved.id, False
+
+    def save_as(self, name: str) -> str:
+        """Save what is chosen as a new layout. Says what is wrong with the name, if anything."""
+        name = tidy(name)
+        if not name:
+            return "Type a name."
+        if len(name) > NAME_LENGTH:
+            return f"Use {NAME_LENGTH} letters or fewer."
+        if any(o.name.casefold() == name.casefold() and o.report == self.report for o in self.layouts):
+            return f"There is already a layout called {name}."
+        with writing():
+            self.picked = self.book.put_layout(replace(self._layout(), name=name))
+        self.layouts = self.book.layouts()
+        self.layout_page = [o.id for o in self._mine()].index(self.picked) // LAYOUTS
+        return ""
+
+    def save_changes(self) -> None:
+        saved = self._picked()
+        if saved is not None:
+            with writing():
+                self.book.put_layout(replace(self._layout(), id=saved.id, name=saved.name))
+            self.layouts = self.book.layouts()
+
+    def ask_remove(self) -> None:
+        self.removing = self._picked() is not None
+
+    def keep_layout(self) -> None:
+        self.removing = False
+
+    def remove_layout(self) -> None:
+        if self.removing and self.picked:
+            with writing():
+                self.book.remove_layout(self.picked)
+            self.layouts = self.book.layouts()
+            self.picked, self.removing = 0, False
+
+    def _mine(self) -> list[Layout]:
+        return [layout for layout in self.layouts if layout.report == self.report]
+
+    # ----- the report -----
+
+    def _reach(self) -> tuple[Reach, str, str]:
+        """Which records to read, what those days are called, and the same for a file's name."""
+        if self.period == SINCE_CLOSE:
+            reach = self.book.between_closes(self.back)
+            after, upto = reach.after.at, reach.upto.at if reach.upto else ""
+            since = f"since the close on {_moment(after)}" if after else "since the first sale"
+            if upto:
+                return reach, f"Closed {_moment(upto)}, {since}", f"closed-{local(upto):%Y-%m-%d-%H%M}"
+            return reach, since[:1].upper() + since[1:], f"since-close-{self.now():%Y-%m-%d}"
+        days = dates(self.first, self.last) if self.period == DATES else calendar_period(self.period, self.now().date())
+        named = "" if self.period == DATES else f"{PERIODS[self.period]}: "
+        until = "" if days.first == days.last else f"-to-{days.last.isoformat()}"
+        return Reach(days.bounds()), named + days.label, days.first.isoformat() + until
+
+    def show(self) -> None:
+        """Make the report from what is saved now."""
+        try:
+            self._make()
+        except sqlcipher.Error as error:
+            raise ValueError(f"The report could not be made: {error}") from error
+
+    def _make(self) -> None:
+        reach, self.label, when = self._reach()
+        if self.report == SALES:
+            table = sales_table(
+                self.group, self._layout().columns, self.book.entries(reach), self.book.payments(reach),
+                self.method_name,
+            )  # fmt: skip
+        elif self.report == VOUCHERS:
+            table = voucher_table(self.book.vouchers(reach), self.method_name)
+        else:
+            table = payout_table(self.group, self.book.payouts(reach), local)
+        self.table, self.page, self.line_page, self.removing = table, 0, 0, False
+        self.file_name = f"{re.sub(r'[^a-z]+', '-', table.title.lower())}-{when}.csv"
+
+    def change(self) -> None:
+        """Back from the report to what it was made from."""
+        self.table = None
+
+    def turn(self, by: int) -> None:
+        if self.table is None:
+            self.layout_page = max(0, min(self.layout_page + by, _pages(len(self._mine()), LAYOUTS) - 1))
+        else:
+            self.page = max(0, min(self.page + by, _pages(len(self.table.rows), ROWS) - 1))
+
+    def more_lines(self) -> None:
+        """The next amounts under the total, and after the last of them the first again."""
+        if self.table is not None:
+            self.line_page = (self.line_page + 1) % _pages(len(self.table.lines), LINES)
+
+    def export(self) -> tuple[str, str]:
+        """The name and the contents of the file for the report on screen."""
+        if self.table is None:
+            raise ValueError("there is no report to export")
+        saved = self._picked()
+        about = [("Report", self.table.title), ("Period", self.label), ("Made", f"{self.now():%Y-%m-%d %H:%M}")]
+        if saved and not self.changed:
+            about.append(("Layout", saved.name))
+        if note := self._demo_note():
+            about.append(("Demo", note))
+        return self.file_name, export_csv(self.table, about)
+
+    def _demo_note(self) -> str:
+        """Close day in the demo starts from made-up takings that no sale stands behind."""
+        if self.till.saves or self.period != SINCE_CLOSE or self.back or self.till.day_totals().since:
+            return ""
+        if self.report == SALES:
+            return f"Close day also counts {money(DEMO_SALES)} of made-up cash sales that the demo opens with."
+        if self.report == PAYOUTS:
+            return f"Close day also counts {money(DEMO_PAYOUTS)} of made-up payouts that the demo opens with."
+        return ""
+
+    # ----- what the screen reads -----
+
+    def view(self) -> dict[str, Any]:
+        view: dict[str, Any] = {"report": self.report, "mode": "setup" if self.table is None else "table"}
+        return view | (self._setup_view() if self.table is None else self._table_view(self.table))
+
+    def _setup_view(self) -> dict[str, Any]:
+        mine = self._mine()
+        page = min(self.layout_page, _pages(len(mine), LAYOUTS) - 1)
+        picked = self._picked()
+        by_method = self.report == SALES and self.group == BY_METHOD
+        return {
+            "periods": [{"key": key, "name": name, "on": key == self.period} for key, name in PERIODS.items()],
+            "when": self._reach()[1],
+            "dates": self.period == DATES,
+            "first": shown(self.first, "date"),
+            "last": shown(self.last, "date"),
+            "closes": self.period == SINCE_CLOSE,
+            "canBack": self.period == SINCE_CLOSE and self.back < self.book.closes(),
+            "canForward": self.back > 0,
+            "groups": [
+                {"key": key, "name": name, "on": key == self.group} for key, name in GROUPS[self.report].items()
+            ],
+            "columns": [
+                {"key": key, "name": name, "on": key in self.columns}
+                for key, name in (columns_for(self.group).items() if self.report == SALES else ())
+            ],
+            "byMethod": by_method,
+            "layouts": [
+                {"id": layout.id, "name": layout.name, "on": layout.id == self.picked}
+                for layout in mine[page * LAYOUTS : (page + 1) * LAYOUTS]
+            ],
+            "layoutPage": page,
+            "layoutPages": _pages(len(mine), LAYOUTS),
+            "layout": picked.name if picked else "",
+            "changed": self.changed,
+            "removing": self.removing,
+        }
+
+    def _table_view(self, table: Table) -> dict[str, Any]:
+        cells = [at for at, column in enumerate(table.columns) if at and column.place == "cell"]
+        below = [at for at, column in enumerate(table.columns) if column.place == "below"]
+
+        def row(record: tuple[Any, ...], whole: bool = False) -> dict[str, Any]:
+            return {
+                "name": shown(record[0], table.columns[0].kind),
+                "below": _below(record, table.columns, below, whole),
+                "cells": [shown(record[at], table.columns[at].kind) for at in cells],
+            }
+
+        return {
+            "title": table.title,
+            "when": self.label,
+            "heads": [table.columns[0].title, *(table.columns[at].title for at in cells)],
+            "rows": [row(record) for record in table.rows[self.page * ROWS : (self.page + 1) * ROWS]],
+            "total": row(table.total, True),
+            "page": self.page,
+            "pages": _pages(len(table.rows), ROWS),
+            "lines": [
+                {"label": label, "amount": money(cents)}
+                for label, cents in table.lines[self.line_page * LINES : (self.line_page + 1) * LINES]
+            ],
+            "linePage": self.line_page,
+            "linePages": _pages(len(table.lines), LINES),
+            "notes": " ".join(note for note in (*table.notes, self._demo_note()) if note),
+            "problem": table.problem,
+        }
+
+
+def _below(record: tuple[Any, ...], columns: tuple[Column, ...], places: list[int], whole: bool) -> str:
+    """What stands in small print under a row's name, such as how its weight was entered."""
+    parts = []
+    for at in places:
+        column, value = columns[at], record[at]
+        if column.kind == "quantity":
+            if any(value.values()):
+                parts.append(f"{column.title.split()[0]} {shown(value, column.kind)}")
+        elif value and not whole:
+            parts.append(shown(value, column.kind))
+    return "   ".join(parts)
+
+
+def _pages(count: int, size: int) -> int:
+    return max((count - 1) // size + 1, 1)
+
+
+def _moment(at: str) -> str:
+    when = local(at)
+    return f"{when:%b} {when.day}, {when.year}, {when:%H:%M}"

@@ -57,7 +57,7 @@ def parse_args(arguments: list[str]) -> LaunchOptions:
 def open_till(options: LaunchOptions) -> Till | None:
     if options.trial_dir is None:
         return None
-    return open_trial(options.trial_dir, demo.PRODUCTS, demo.TAX, demo.METHODS, demo.people())
+    return open_trial(options.trial_dir, demo.PRODUCTS, demo.TAX, demo.people())
 
 
 def till_for(arguments: list[str]) -> Till | None:
