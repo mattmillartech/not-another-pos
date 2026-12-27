@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from datetime import datetime
 from time import time
 from uuid import uuid4
 
@@ -13,7 +14,7 @@ from .. import demo
 from ..domain.access import usable
 from ..domain.discount import Discount
 from ..domain.money import ONE, line_total, money, parse_decimal, quantity_text
-from ..domain.sale import Product, Sale
+from ..domain.sale import ParkedCart, Product, Sale
 from ..domain.tax import NO_TAX, TaxRate, TaxSettings
 from ..services.access import check, hash_passcode
 from ..services.till import SaveFailed, Till, open_demo
@@ -21,6 +22,7 @@ from .refunding import RefundDesk
 
 PAGE = 16  # product tiles on one page
 ROWS = 4  # cart rows on one page
+PARKED_ROWS = 4  # parked baskets on one page
 ADMIN_ROWS = 8  # products on one page of the admin list
 ADMIN_SCREENS = ("admin", "settings", "refund", "close")  # need the admin passcode
 IDLE_SECONDS = 120  # an unattended admin screen locks after this
@@ -113,6 +115,10 @@ class Controller(QObject):
         self._counted: int | None = None
         self._count_at = 0
         self._undo: tuple | None = None  # the lines and discount before the last removal
+        self._parked_open = False
+        self._parked_page = 0
+        self._confirm_discard: int | None = None
+        self._note_for: int | None = None
 
     @property
     def products(self) -> dict[str, Product]:
@@ -283,8 +289,15 @@ class Controller(QObject):
         naming = self._naming
         if naming is None:
             return {}
+        if naming.purpose == "note":
+            title = f"Note for Hold #{self._note_for}"
+        elif naming.purpose == "new":
+            title = "Name of the new product"
+        else:
+            title = "New name"
         return {
-            "title": "Name of the new product" if naming.purpose == "new" else "New name",
+            "title": title,
+            "admin": naming.purpose != "note",
             "text": naming.text,
             # A capital starts each name; Shift gives one anywhere else.
             "upper": naming.shift or not naming.text,
@@ -367,6 +380,12 @@ class Controller(QObject):
             "count": len(sale.lines),
             "lines": f"Lines {first + 1}-{end} of {count}" if count > ROWS else "",
             "entering": bool(self._weigh) or self._line is not None,
+            "canHold": self._can_edit() and sale.can_park and not self._weigh and self._line is None,
+            "parkedOpen": self._parked_open,
+            "parkedCount": len(self.till.parked),
+            "parked": self._parked_view(),
+            "parkedPage": min(self._parked_page, self._parked_pages() - 1),
+            "parkedPages": self._parked_pages(),
             "total": money(sale.total),
             "taxText": self._tax_text(),
             "taxSettings": self._tax_view(),
@@ -409,14 +428,51 @@ class Controller(QObject):
         price = money(p.price) + (f" / {p.unit}" if p.weighed else "")
         return {"key": p.key, "name": p.name, "price": price, "left": self._left(p)}
 
+    def _product_removed(self, key: str) -> bool:
+        product = self.products.get(key)
+        return product is None or product.hidden
+
+    def _parked_pages(self) -> int:
+        return max((len(self.till.parked) - 1) // PARKED_ROWS + 1, 1)
+
+    def _parked_view(self) -> list[dict]:
+        pages = self._parked_pages()
+        page = min(self._parked_page, pages - 1)
+        shown = self.till.parked[page * PARKED_ROWS : (page + 1) * PARKED_ROWS]
+        rows = []
+        for cart in shown:
+            when = datetime.fromisoformat(cart.at).astimezone().strftime("%b %d, %H:%M")
+            items = f"{cart.item_count} item" if cart.item_count == 1 else f"{cart.item_count} items"
+            removed = any(self._product_removed(line.product.key) for line in cart.lines)
+            parts = [when, items]
+            if cart.clerk:
+                parts.append(cart.clerk)
+            if removed:
+                parts.append("Item removed from catalogue")
+            rows.append(
+                {
+                    "id": cart.id,
+                    "label": f"Hold #{cart.id}" + (f"  \u00b7  {cart.note}" if cart.note else ""),
+                    "note": cart.note,
+                    "time": when,
+                    "meta": "  \u00b7  ".join(parts),
+                    "total": money(cart.total),
+                    "removed": removed,
+                    "confirming": self._confirm_discard == cart.id,
+                }
+            )
+        return rows
+
     def _row(self, index: int) -> dict:
         line = self.sale.lines[index]
         unit = f" {line.product.unit}" if line.product.weighed else ""
+        removed = " · Removed from catalogue" if self._product_removed(line.product.key) else ""
         return {
             "index": index,
             "name": line.product.name,
             "detail": f"{money(line.product.price)}{' / ' + line.product.unit if line.product.weighed else ' each'}"
-            + (" · Typed" if line.typed_weight else ""),
+            + (" · Typed" if line.typed_weight else "")
+            + removed,
             "quantity": quantity_text(line.quantity) + unit,
             "weighed": line.product.weighed,
             "total": money(line.shelf_total),
@@ -567,6 +623,7 @@ class Controller(QObject):
             "difference": "" if counted is None or stale else money(counted - expected),
             "stale": stale,
             "canSave": typed is not None,
+            "parkedCount": len(self.till.parked),
         }
 
     # ----- what the screens do -----
@@ -602,6 +659,7 @@ class Controller(QObject):
         self._ask, self._rate = None, None
         self._discounting, self._new_code = "", None
         self._naming, self._new_name, self._correcting = None, "", False
+        self._parked_open, self._confirm_discard, self._note_for = False, None, None
         self._pay, self._pricing = "card" if self.sale.pending else "cash", False
         if screen not in ADMIN_SCREENS:
             self._elevated = False  # leaving the admin screens locks them
@@ -636,6 +694,7 @@ class Controller(QObject):
     def openDiscount(self) -> None:
         if self._can_edit() and self.sale.lines:
             self._discounting, self._weigh, self._line, self._entry = "code", None, None, ""
+            self._parked_open, self._confirm_discard = False, None
             self._emit()
 
     @Slot()
@@ -722,7 +781,8 @@ class Controller(QObject):
 
     def _within_stock(self, key: str, wanted: int, change: Callable[[], None]) -> None:
         """Make the change, asking first if it takes a counted item past its count."""
-        stock = self.products[key].stock
+        product = self.products.get(key)
+        stock = product.stock if product is not None else None
         if stock is not None and wanted > stock and key not in self._allowed:
             self._ask = (key, change)
         else:
@@ -794,6 +854,7 @@ class Controller(QObject):
     def typeQuantity(self, index: int) -> None:
         if self._can_edit():
             self._line, self._weigh, self._entry, self._discounting = index, None, "", ""
+            self._parked_open, self._confirm_discard = False, None
             self._emit()
 
     @Slot()
@@ -850,6 +911,117 @@ class Controller(QObject):
             if self._line is not None:  # its position in the old list means nothing now
                 self._line, self._entry = None, ""
             self._emit()
+
+    # ----- parked carts -----
+
+    @Slot()
+    def holdCart(self) -> None:
+        """Park the active unpaid basket in one tap and clear the Sell screen for the next shopper."""
+        if not self._can_edit() or not self.sale.can_park or self._weigh or self._line is not None:
+            return
+        saved: list[ParkedCart] = []
+        if not self._save(lambda: saved.append(self.till.park(self._clerk, self.sale))):
+            return
+        self.sale = self._new_sale()
+        self._checkout = uuid4().hex
+        self._allowed, self._ask, self._undo, self._cart_back = set(), None, None, 0
+        self._discounting, self._entry = "", ""
+        self._parked_open, self._confirm_discard = False, None
+        self._emit(f"Basket held as Hold #{saved[0].id}.")
+
+    @Slot()
+    def toggleParked(self) -> None:
+        if self._screen != "sell" or self._ask is not None:
+            return
+        self._parked_open = not self._parked_open
+        self._confirm_discard = None
+        if self._parked_open:
+            self._weigh, self._line, self._entry, self._discounting = None, None, "", ""
+            self._parked_page = 0
+        self._emit()
+
+    @Slot()
+    def closeParked(self) -> None:
+        self._parked_open, self._confirm_discard = False, None
+        self._emit()
+
+    @Slot(int)
+    def turnParked(self, by: int) -> None:
+        last = self._parked_pages() - 1
+        self._parked_page = max(0, min(self._parked_page + by, last))
+        self._confirm_discard = None
+        self._emit()
+
+    @Slot(int)
+    def resumeParked(self, parked_id: int) -> None:
+        """Load a parked basket onto the Sell screen, auto-parking any active unpaid basket first."""
+        if self._screen != "sell" or self._ask is not None:
+            return
+        if self.sale.frozen:
+            self._emit("Finish or settle the current payment first.")
+            return
+        auto_parked: list[ParkedCart] = []
+        if self.sale.lines and not self._save(lambda: auto_parked.append(self.till.park(self._clerk, self.sale))):
+            return
+        resumed: list[ParkedCart] = []
+        if not self._save(lambda: resumed.append(self.till.resume_parked(parked_id))):
+            return
+        cart = resumed[0]
+        sale = self._new_sale()
+        removed_names: list[str] = []
+        for line in cart.lines:
+            current = self.products.get(line.product.key)
+            if current is None or current.hidden:
+                removed_names.append(line.product.name)
+            snap = replace(
+                line.product,
+                stock=current.stock if current is not None else None,
+                hidden=current.hidden if current is not None else True,
+            )
+            sale.lines.append(replace(line, product=snap))
+        sale.discount = cart.discount
+        self.sale = sale
+        self._checkout = uuid4().hex
+        self._allowed, self._ask, self._undo, self._cart_back = set(), None, None, 0
+        self._weigh, self._line, self._entry, self._discounting = None, None, "", ""
+        self._parked_open, self._confirm_discard = False, None
+        notes: list[str] = []
+        if auto_parked:
+            notes.append(f"Previous basket held as Hold #{auto_parked[0].id}.")
+        if removed_names:
+            unique = ", ".join(dict.fromkeys(removed_names))
+            notes.append(f"Removed from catalogue: {unique}.")
+        self._emit(" ".join(notes))
+
+    @Slot(int)
+    def askDiscardParked(self, parked_id: int) -> None:
+        if self._parked_open:
+            self._confirm_discard = parked_id
+            self._emit()
+
+    @Slot()
+    def cancelDiscardParked(self) -> None:
+        self._confirm_discard = None
+        self._emit()
+
+    @Slot(int)
+    def confirmDiscardParked(self, parked_id: int) -> None:
+        if self._confirm_discard != parked_id:
+            return
+        if self._save(lambda: self.till.discard_parked(parked_id)):
+            self._confirm_discard = None
+            self._parked_page = min(self._parked_page, self._parked_pages() - 1)
+            self._emit()
+
+    @Slot(int)
+    def editParkedNote(self, parked_id: int) -> None:
+        cart = next((c for c in self.till.parked if c.id == parked_id), None)
+        if cart is None:
+            return
+        self._note_for = parked_id
+        self._confirm_discard = None
+        self._naming = Naming("note", cart.note)
+        self._emit()
 
     # ----- paying -----
 
@@ -945,6 +1117,7 @@ class Controller(QObject):
         self._allowed, self._ask = set(), None
         self._screen, self._entry, self._undo, self._cart_back = "sell", "", None, 0
         self._line, self._weigh, self._discounting = None, None, ""
+        self._parked_open, self._confirm_discard, self._note_for = False, None, None
         self._emit()
 
     # ----- admin, refund, close -----
@@ -1031,14 +1204,29 @@ class Controller(QObject):
     @Slot()
     def nameCancel(self) -> None:
         self._naming = None
+        self._note_for = None
         self._emit()
 
     @Slot()
     def nameOk(self) -> None:
         naming = self._naming
-        if naming is None or not self._elevated:
+        if naming is None:
             return
         name = " ".join(naming.text.split())
+        if naming.purpose == "note":
+            parked_id = self._note_for
+            if parked_id is None:
+                self._naming = None
+                self._emit()
+                return
+            if self._save(lambda: self.till.set_parked_note(parked_id, name)):
+                self._naming, self._note_for = None, None
+            else:
+                naming.message = self._message
+            self._emit()
+            return
+        if not self._elevated:
+            return
         if not name:
             naming.message = "Type a name."
         elif any(p.name.casefold() == name.casefold() and (naming.purpose == "new" or p.key != self._admin)

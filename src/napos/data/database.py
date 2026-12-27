@@ -137,6 +137,35 @@ MIGRATIONS = (
     """,
     # 4: products taken off the sale screen
     "ALTER TABLE product ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;",
+    # 5: parked carts, isolated from sales, payments and stock movements
+    """
+    CREATE TABLE parked_cart (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        at TEXT NOT NULL,
+        clerk TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        discount_label TEXT NOT NULL DEFAULT '',
+        discount_points INTEGER NOT NULL DEFAULT 0,
+        discount_amount INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE parked_line (
+        parked_id INTEGER NOT NULL REFERENCES parked_cart(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        product_key TEXT NOT NULL,
+        name TEXT NOT NULL,
+        price INTEGER NOT NULL CHECK (price >= 0),
+        category TEXT NOT NULL,
+        weighed INTEGER NOT NULL,
+        unit TEXT NOT NULL,
+        voucher_ok INTEGER NOT NULL,
+        tax TEXT NOT NULL,
+        quantity INTEGER NOT NULL CHECK (quantity > 0),
+        typed_weight INTEGER NOT NULL,
+        tax_points INTEGER NOT NULL,
+        tax_included INTEGER NOT NULL,
+        PRIMARY KEY (parked_id, position)
+    );
+    """,
 )
 
 
@@ -146,7 +175,7 @@ class WrongKey(Exception):
 
 def connect(path: Path, key: bytes) -> Connection:
     """Open the database, creating it if needed, and apply any migrations."""
-    connection = sqlcipher.connect(str(path), isolation_level=None)
+    connection = sqlcipher.connect(str(path), isolation_level=None, check_same_thread=False)
     try:
         # A raw key: the hex form skips key stretching, which random bytes do not need.
         connection.execute(f"PRAGMA key = \"x'{key.hex()}'\"")

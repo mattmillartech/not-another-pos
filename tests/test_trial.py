@@ -289,3 +289,86 @@ def test_stock_and_new_products_stay_right_when_the_reread_fails(tmp_path: Path)
     controller.key("2")
     controller.savePrice()
     assert controller.view["admin"]["name"] == "Plum"
+
+
+def test_parked_carts_survive_trial_restart_with_snapshots_and_off_thread_io(tmp_path: Path) -> None:
+    import threading
+
+    till, _ = open_in(tmp_path)
+    caller_thread = threading.current_thread().ident
+    worker_threads: list[int | None] = []
+    real_park = till.store.park_cart
+
+    def spy_park(*args: object, **kwargs: object) -> object:
+        worker_threads.append(threading.current_thread().ident)
+        return real_park(*args, **kwargs)  # type: ignore[arg-type]
+
+    till.store.park_cart = spy_park  # type: ignore[method-assign]
+
+    controller = Controller(till)
+    controller.start("Alex")
+    admin(controller, "settings")
+    controller.toggleTax()
+    controller.go("sell")
+
+    # Basket 1: piece item + weighed typed item + note
+    controller.tap("bread")
+    controller.tap("cheese")
+    for ch in "0.35":
+        controller.key(ch)
+    controller.acceptEntry()
+    controller.holdCart()
+    controller.editParkedNote(1)
+    for letter in "wait":
+        controller.nameKey(letter)
+    controller.nameOk()
+
+    # Basket 2: coffee (we will later change its price and hide it)
+    controller.tap("coffee")
+    controller.holdCart()
+    assert controller.view["parkedCount"] == 2
+    assert worker_threads and all(tid != caller_thread for tid in worker_threads)
+    assert till.products["bread"].stock == 8000
+    assert till.store.sale_count() == 0
+
+    # Change coffee price and hide it before restart
+    admin(controller)
+    controller.pick("coffee")
+    controller.editPrice()
+    for ch in "4.00":
+        controller.key(ch)
+    controller.savePrice()
+    controller.toggleHidden()
+    till.store.db.close()
+
+    # Restart from encrypted SQLCipher database
+    reopened, recovery = open_in(tmp_path)
+    assert recovery == []
+    c2 = Controller(reopened)
+    c2.start("Alex")
+    assert c2.view["parkedCount"] == 2
+
+    # Resume basket 1 (weighed + taxed + note survived)
+    c2.toggleParked()
+    labels = {row["id"]: row["label"] for row in c2.view["parked"]}
+    assert "Wait" in labels[1]
+    c2.resumeParked(1)
+    assert c2.view["parkedCount"] == 1
+    assert c2.view["cart"][0]["name"] == "Bread loaf"
+    assert "Typed" in c2.view["cart"][1]["detail"] and c2.view["cart"][1]["quantity"] == "0.35 kg"
+    assert c2.view["taxText"] != ""
+
+    # Complete basket 1 and check stock drops only on checkout
+    c2.go("pay")
+    c2.quickCash(0)
+    c2.acceptCash()
+    c2.newSale()
+    assert reopened.products["bread"].stock == 7000
+
+    # Resume basket 2: keeps original $2.75 snapshot and flags removed product
+    c2.resumeParked(2)
+    assert c2.view["parkedCount"] == 0
+    assert c2.view["cart"][0]["total"] == "$2.75"
+    assert "Removed from catalogue" in c2.view["cart"][0]["detail"]
+    assert "Removed from catalogue" in c2.view["message"]
+    reopened.store.db.close()

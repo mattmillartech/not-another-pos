@@ -8,12 +8,12 @@ The till opens on a list of clerks. Tap your name (and enter your passcode if on
 
 ## Sell
 
-Use a 56 px header, 8 px gap, 696 px body and 8 px bottom margin. The header shows shop, clerk, overdue backup warning when needed and **Admin** at right. Across the body use 8 + 600 + 8 + 400 + 8 px.
+Use a 56 px header, 8 px gap, 696 px body and 8 px bottom margin. The header shows shop, clerk, overdue backup warning when needed, **Parked** with the held-basket count, **Switch clerk** and **Admin** at right. Across the body use 8 + 600 + 8 + 400 + 8 px.
 
 - Left column, top down with four gaps: 56 search/scan, 56 categories, 464 grid, 56 Previous/Next, 32 status. The grid has four columns of 144 and four rows of 110 with 8 px gaps. Start on Favourites. Show optional picture, two-line name and price or **Choose size**. Show tracked stock less basket quantity on the tile or size choice, floored at “0 left”. If a tap, scan or quantity edit exceeds stock, ask **Sell anyway** once per affected item or size per sale. Reserve a category button for More.
 - Tap a piece item once to add one. Tap a variant product then its priced size. A matching size code goes straight to that size. Accept scanner input on the selling screen even after tile taps by restoring lookup focus. Unknown code offers **Add product** through Admin with the code filled in, or **Dismiss**. Never send scans to a quantity, payment or passcode field.
 - Right column: 416 cart, 8 gap, 56 paging/Undo, 8 gap, 208 footer. Four 98 px rows with gaps. With more than four lines, show which lines are in view beside the total. Put name, size, unit price and line total above a 48 px control row with minus, quantity, plus and Remove. Keep the newest line visible. Show full details on quantity tap. Undo restores a removed line or cleared basket until the next basket change or payment.
-- Footer: 64 subtotal/discount/total, 8 gap, 64 **Clear** and **Discount**, 8 gap, 64 **Pay** with amount. **Pay** is off while a weight or quantity is being typed. Discount asks for admin or a discount code, then previews the new total. Disable Pay on an empty basket.
+- Footer: 64 subtotal/discount/total, 8 gap, 64 **Clear**, **Hold** and **Discount**, 8 gap, 64 **Pay** with amount. **Hold** parks a non-empty unpaid basket in one tap, increments **Parked**, and clears the active basket; it is off while empty, while a weight or quantity is being typed, or after a first tender freezes the basket. Opening **Parked** replaces the left panel with a paged list of held baskets (label, optional note, time, item count, total, **Resume**, **Note** and **Discard** with confirmation) while keeping **Back** visible. **Pay** is off while a weight or quantity is being typed. Discount asks for admin or a discount code, then previews the new total. Disable Pay on an empty basket.
 
 ## Enter a value
 
@@ -45,4 +45,4 @@ Use the left panel for a searchable list and the right for details. Tabs cover P
 
 ## Close the day
 
-**Reports → Close day**: shows totals per way of paying, refunds, payouts and expected drawer cash. Type the counted cash; the difference shows. **Save count** lets selling continue. Further drawer activity marks the count stale: it is shown as the previous count and no difference is shown until the drawer is counted again. **Finish day** requires a current count and no pending payments, then returns to Start.
+**Reports → Close day**: shows totals per way of paying, refunds, payouts and expected drawer cash. Warn when parked baskets remain open so they are resumed or discarded before finishing the day. Type the counted cash; the difference shows. **Save count** lets selling continue. Further drawer activity marks the count stale: it is shown as the previous count and no difference is shown until the drawer is counted again. **Finish day** requires a current count and no pending payments, then returns to Start.

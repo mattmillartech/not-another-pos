@@ -12,7 +12,7 @@ from ..domain.discount import Discount
 from ..domain.money import round_cash
 from ..domain.refunds import CARDS, INVOICE, Choice, Method, MethodReturn, Plan, Refunded, SoldLine, Tender, plan_refund
 from ..domain.refunds import CASH as CASH_KEY
-from ..domain.sale import Product, Sale
+from ..domain.sale import Line, ParkedCart, Product, Sale
 from ..domain.tax import TaxRate, TaxSettings
 from .database import Connection, transaction
 
@@ -460,6 +460,122 @@ class Store:
                     (refund_id, part.key, held, part.amount, part.vouchers, part.forfeited, by, part.payment),
                 )
         return handover
+
+    # ----- parked carts -----
+
+    def park_cart(self, clerk: str, sale: Sale, note: str = "") -> ParkedCart:
+        """Save an unpaid basket to dedicated parked-cart tables without touching sales or stock."""
+        if not sale.lines:
+            raise ValueError("cannot park an empty basket")
+        if sale.frozen:
+            raise ValueError("cannot park a basket once a payment is taken or pending")
+        at = self.clock()
+        clean_note = note.strip()
+        discount = sale.discount
+        label = discount.label if discount else ""
+        points = discount.points if discount else 0
+        amount = discount.amount if discount else 0
+        with transaction(self.db):
+            parked_id = int(
+                self.db.execute(
+                    "INSERT INTO parked_cart (at, clerk, note, discount_label, discount_points, discount_amount)"
+                    " VALUES (?, ?, ?, ?, ?, ?)",
+                    (at, clerk, clean_note, label, points, amount),
+                ).lastrowid
+            )
+            saved_lines: list[Line] = []
+            for position, line in enumerate(sale.lines):
+                p = line.product
+                self.db.execute(
+                    "INSERT INTO parked_line (parked_id, position, product_key, name, price, category, weighed,"
+                    " unit, voucher_ok, tax, quantity, typed_weight, tax_points, tax_included)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        parked_id,
+                        position,
+                        p.key,
+                        p.name,
+                        p.price,
+                        p.category,
+                        p.weighed,
+                        p.unit,
+                        p.voucher_ok,
+                        p.tax,
+                        line.quantity,
+                        line.typed_weight,
+                        line.tax_points,
+                        line.tax_included,
+                    ),
+                )
+                saved_lines.append(
+                    Line(
+                        Product(
+                            p.key, p.name, p.price, p.category, p.weighed, p.unit, None, p.voucher_ok, p.tax, False
+                        ),
+                        line.quantity,
+                        line.typed_weight,
+                        line.tax_points,
+                        line.tax_included,
+                    )
+                )
+        return ParkedCart(parked_id, at, clerk, tuple(saved_lines), discount, clean_note)
+
+    def _load_parked(self, row: tuple[int, str, str, str, str, int, int]) -> ParkedCart:
+        parked_id, at, clerk, note, discount_label, discount_points, discount_amount = row
+        line_rows = self.db.execute(
+            "SELECT product_key, name, price, category, weighed, unit, voucher_ok, tax,"
+            " quantity, typed_weight, tax_points, tax_included"
+            " FROM parked_line WHERE parked_id = ? ORDER BY position",
+            (parked_id,),
+        ).fetchall()
+        lines = tuple(
+            Line(
+                Product(key, name, price, category, bool(weighed), unit, None, bool(voucher_ok), tax, False),
+                quantity,
+                bool(typed_weight),
+                tax_points,
+                bool(tax_included),
+            )
+            for key, name, price, category, weighed, unit, voucher_ok, tax, quantity, typed_weight, tax_points, tax_included in line_rows
+        )
+        discount = (
+            Discount(discount_label or "Discount", points=discount_points, amount=discount_amount)
+            if (discount_points or discount_amount)
+            else None
+        )
+        return ParkedCart(int(parked_id), at, clerk, lines, discount, note)
+
+    def parked_carts(self) -> list[ParkedCart]:
+        """All currently parked baskets, newest first."""
+        rows = self.db.execute(
+            "SELECT id, at, clerk, note, discount_label, discount_points, discount_amount"
+            " FROM parked_cart ORDER BY id DESC"
+        ).fetchall()
+        return [self._load_parked(row) for row in rows]
+
+    def take_parked_cart(self, parked_id: int) -> ParkedCart:
+        """Atomically load and remove a parked basket so it can be resumed."""
+        with transaction(self.db):
+            row = self.db.execute(
+                "SELECT id, at, clerk, note, discount_label, discount_points, discount_amount"
+                " FROM parked_cart WHERE id = ?",
+                (parked_id,),
+            ).fetchone()
+            if not row:
+                raise KeyError(parked_id)
+            cart = self._load_parked(row)
+            self.db.execute("DELETE FROM parked_cart WHERE id = ?", (parked_id,))
+        return cart
+
+    def discard_parked_cart(self, parked_id: int) -> None:
+        """Remove a parked basket without touching sales, payments, or stock."""
+        with transaction(self.db):
+            self.db.execute("DELETE FROM parked_cart WHERE id = ?", (parked_id,))
+
+    def update_parked_note(self, parked_id: int, note: str) -> None:
+        """Update the optional short note on a parked basket."""
+        with transaction(self.db):
+            self.db.execute("UPDATE parked_cart SET note = ? WHERE id = ?", (note.strip(), parked_id))
 
 
 def _handover_text(handover: Handover) -> str:
