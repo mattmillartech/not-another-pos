@@ -151,7 +151,7 @@ class DrawerAction:
 
 
 NAME_LENGTH = 40
-NAME_KEYS = "abcdefghijklmnopqrstuvwxyz0123456789 -'&().,/"
+NAME_KEYS = "abcdefghijklmnopqrstuvwxyz0123456789 -'&().,/#@$%:_+"
 CORRECTION_REASONS = ("Stock count", "Damaged", "Spoiled", "Missing")
 
 
@@ -3245,6 +3245,76 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     # ----- scanner, receipt printer -----
 
+    def _keypad_active(self) -> bool:
+        """Whether a screen or panel with an active Keypad.qml is shown without a modal overlay."""
+        if self._lock is not None or self._naming is not None:
+            return False
+        if self._drawer_action is not None:
+            action = self._drawer_action
+            return not action.done and not action.asking and action.kind != "no_sale"
+        screen = self._screen
+        if screen == "sell":
+            if self._ask is not None or self._notice or self._parked_open:
+                return False
+            if self._discounting or self._custom:
+                return True
+            product = self._weighing_product()
+            if product is None:
+                return False
+            if not product.weighed:
+                return True
+            return self._entering_tare or not (self._live[0] and self._weigh_mode == "scale")
+        if screen == "pay":
+            return not self._reversing and self._pay in ("cash", "others", "amount")
+        if screen == "close":
+            return True
+        if screen == "admin":
+            return (
+                (self._pricing or self._receiving or self._correcting or self._editing_tare)
+                and not self._attaching
+                and not self._marking
+            )
+        if screen == "settings":
+            return self._new_code is not None or (self.till.tax.enabled and self._rate is not None)
+        if screen == "refund":
+            return self._desk.past is None or self._desk.number is None or self._desk.typing is not None
+        if screen == "payouts":
+            if self._payouts.done is not None:
+                return False
+            if self._payouts.tab == "pay" and not self._payouts.reviewing:
+                if self._payouts.stage == "amount":
+                    return self._payouts.by_hand or (
+                        self._payouts.rate is not None and self._payouts.rate in self._payout_service.rates
+                    )
+                if self._payouts.stage == "stock":
+                    return bool(self._payouts.counting)
+                return False
+            if self._payouts.tab not in ("pay", "history"):
+                return self._payouts.pricing
+            return False
+        if screen == "methods":
+            return self._methods.pricing
+        return False
+
+    @property
+    def input_mode(self) -> str:
+        """What kind of physical keyboard input the active screen expects."""
+        if self._lock is not None:
+            return "lock"
+        if self._naming is not None:
+            if self._naming.purpose == "barcode" and self._elevated:
+                return "barcode"
+            return "name"
+        if self._drawer_action is not None:
+            return "keypad" if self._keypad_active() else "none"
+        if self._screen == "setup":
+            return "setup"
+        if self._scan_active():
+            return "scan"
+        if self._keypad_active():
+            return "keypad"
+        return "none"
+
     def _scan_active(self) -> bool:
         """Whether a scan adds to the basket. No other screen, panel or field ever gets one."""
         return (
@@ -3597,8 +3667,9 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     @Slot(str)
     def nameKey(self, key: str) -> None:
         naming = self._naming
-        if naming and len(key) == 1 and key in NAME_KEYS and len(naming.text) < NAME_LENGTH:
-            naming.text += key.upper() if self._naming_view()["upper"] else key
+        if naming and len(key) == 1 and key.lower() in NAME_KEYS and len(naming.text) < NAME_LENGTH:
+            char = key if key.isupper() else (key.upper() if self._naming_view()["upper"] else key)
+            naming.text += char
             naming.shift, naming.message = False, ""
             self._emit()
 
@@ -3606,6 +3677,12 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     def nameBack(self) -> None:
         if self._naming:
             self._naming.text, self._naming.message = self._naming.text[:-1], ""
+            self._emit()
+
+    @Slot()
+    def nameClear(self) -> None:
+        if self._naming:
+            self._naming.text, self._naming.message = "", ""
             self._emit()
 
     @Slot()
