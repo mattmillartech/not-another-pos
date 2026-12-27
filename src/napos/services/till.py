@@ -12,7 +12,7 @@ from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
 from ..data.database import connect
 from ..data.keys import create_key, read_key, recovery_text
-from ..data.store import Handover, PastSale, Quote, Store
+from ..data.store import Handover, PastSale, PendingCheckout, Quote, Store
 from ..domain.access import MAX_WAIT, Person, wait_after
 from ..domain.discount import Discount
 from ..domain.money import ONE
@@ -52,6 +52,9 @@ class Till:
         self.products = {product.key: product for product in store.products()}
         self.codes = store.discount_codes()
         self._code_tries = store.code_tries()
+        self.pending: list[PendingCheckout] = store.pending_checkouts(self.tax, self.methods)
+        self.stock_stale: bool = False
+        self.reload_error: str = ""
 
     def try_code(self, code: str, now: float) -> tuple[Discount | None, int]:
         """The discount for a typed code, or how many seconds to wait first.
@@ -86,21 +89,47 @@ class Till:
         else:
             self.codes.pop(code, None)
 
-    def _reload(self) -> None:
+    def _reload(self) -> bool:
         """Read the products again after a write.
 
         A failure here is not a failed write: the change is saved, and saying
-        otherwise would have the clerk enter it twice.
+        otherwise would have the clerk enter it twice. Instead, record the
+        reload failure so the UI can warn that stock counts are stale and let
+        the clerk refresh them explicitly.
         """
         try:
             self.products = {product.key: product for product in self.store.products()}
-        except sqlcipher.Error:
+        except sqlcipher.Error as error:
+            self.stock_stale = True
+            self.reload_error = str(error)
             logging.getLogger(__name__).exception("saved, but the products could not be read again")
+            return False
+        self.stock_stale = False
+        self.reload_error = ""
+        return True
+
+    def reload_products(self) -> bool:
+        """Explicitly refresh products and stock counts from the database."""
+        return self._reload()
+
+    def save_pending(self, checkout: str, clerk: str, sale: Sale) -> None:
+        """Persist an unresolved checkout before terminal action or after partial tenders."""
+        with _writing():
+            self.store.save_pending(checkout, clerk, sale)
+        entry = PendingCheckout(checkout, clerk, sale)
+        self.pending = [item for item in self.pending if item.checkout != checkout] + [entry]
+
+    def clear_pending(self, checkout: str) -> None:
+        """Delete a pending checkout that no longer has taken or pending tenders."""
+        with _writing():
+            self.store.delete_pending(checkout)
+        self.pending = [item for item in self.pending if item.checkout != checkout]
 
     def complete(self, checkout: str, clerk: str, sale: Sale) -> int:
         """Record a paid sale and return its receipt number."""
         with _writing():
             number = self.store.save_sale(checkout, clerk, sale)
+        self.pending = [item for item in self.pending if item.checkout != checkout]
         self._reload()
         return number
 

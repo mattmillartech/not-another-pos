@@ -12,6 +12,7 @@ from urllib.parse import quote
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
 Connection = Any  # sqlcipher3 ships no type information
+BUSY_TIMEOUT_MS = 5000  # milliseconds to wait for a busy database lock before failing
 
 # A migration is never edited once a version has been released. Nothing has been
 # released yet, so the first one is still being written.
@@ -137,6 +138,53 @@ MIGRATIONS = (
     """,
     # 4: products taken off the sale screen
     "ALTER TABLE product ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;",
+    # 5: durable pending checkouts (frozen basket, partial tenders and pending card attempts)
+    """
+    CREATE TABLE pending_checkout (
+        checkout TEXT PRIMARY KEY,
+        at TEXT NOT NULL,
+        clerk TEXT NOT NULL,
+        total INTEGER NOT NULL CHECK (total >= 0),
+        rounding INTEGER NOT NULL,
+        discount INTEGER NOT NULL DEFAULT 0 CHECK (discount >= 0),
+        discount_label TEXT NOT NULL DEFAULT '',
+        discount_points INTEGER NOT NULL DEFAULT 0 CHECK (discount_points >= 0),
+        discount_amount INTEGER NOT NULL DEFAULT 0 CHECK (discount_amount >= 0),
+        cash_step INTEGER NOT NULL DEFAULT 1 CHECK (cash_step > 0)
+    );
+    CREATE TABLE pending_line (
+        checkout TEXT NOT NULL REFERENCES pending_checkout(checkout) ON DELETE CASCADE,
+        position INTEGER NOT NULL CHECK (position >= 0),
+        product_key TEXT NOT NULL,
+        name TEXT NOT NULL,
+        price INTEGER NOT NULL CHECK (price >= 0),
+        category TEXT NOT NULL DEFAULT '',
+        weighed INTEGER NOT NULL DEFAULT 0 CHECK (weighed IN (0, 1)),
+        unit TEXT NOT NULL,
+        quantity INTEGER NOT NULL CHECK (quantity > 0),
+        net INTEGER NOT NULL,
+        typed_weight INTEGER NOT NULL CHECK (typed_weight IN (0, 1)),
+        voucher_ok INTEGER NOT NULL CHECK (voucher_ok IN (0, 1)),
+        tax_points INTEGER NOT NULL CHECK (tax_points >= 0),
+        tax INTEGER NOT NULL,
+        tax_included INTEGER NOT NULL CHECK (tax_included IN (0, 1)),
+        discount INTEGER NOT NULL DEFAULT 0 CHECK (discount >= 0),
+        PRIMARY KEY (checkout, position)
+    );
+    CREATE TABLE pending_payment (
+        checkout TEXT NOT NULL REFERENCES pending_checkout(checkout) ON DELETE CASCADE,
+        position INTEGER NOT NULL CHECK (position >= 0),
+        method TEXT NOT NULL,
+        applied INTEGER NOT NULL CHECK (applied >= 0),
+        received INTEGER NOT NULL CHECK (received >= 0),
+        vouchers INTEGER NOT NULL CHECK (vouchers >= 0),
+        denomination INTEGER NOT NULL CHECK (denomination >= 0),
+        restricted INTEGER NOT NULL CHECK (restricted IN (0, 1)),
+        same_form INTEGER NOT NULL CHECK (same_form IN (0, 1)),
+        pending INTEGER NOT NULL DEFAULT 0 CHECK (pending IN (0, 1)),
+        PRIMARY KEY (checkout, position)
+    );
+    """,
 )
 
 
@@ -144,12 +192,13 @@ class WrongKey(Exception):
     pass
 
 
-def connect(path: Path, key: bytes) -> Connection:
+def connect(path: Path, key: bytes, *, busy_timeout_ms: int = BUSY_TIMEOUT_MS) -> Connection:
     """Open the database, creating it if needed, and apply any migrations."""
     connection = sqlcipher.connect(str(path), isolation_level=None)
     try:
         # A raw key: the hex form skips key stretching, which random bytes do not need.
         connection.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
+        connection.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
         if not connection.execute("PRAGMA cipher_version").fetchone():
             raise RuntimeError("this database library cannot encrypt")
         try:
@@ -204,7 +253,14 @@ def _sales_in(connection: Connection) -> int:
     return int(connection.execute("SELECT count(*) FROM sale").fetchone()[0])
 
 
-def backup(connection: Connection, destination: Path, key: bytes, replace: bool = False) -> None:
+def backup(
+    connection: Connection,
+    destination: Path,
+    key: bytes,
+    replace: bool = False,
+    *,
+    busy_timeout_ms: int = BUSY_TIMEOUT_MS,
+) -> None:
     """Write a consistent, encrypted copy and check that it reads back.
 
     The copy is made on a connection of its own, so a failure cannot leave the
@@ -220,6 +276,7 @@ def backup(connection: Connection, destination: Path, key: bytes, replace: bool 
         reader = sqlcipher.connect(f"file:{quote(source)}?mode=rw", isolation_level=None, uri=True)
         try:
             reader.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
+            reader.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
             version = reader.execute("PRAGMA user_version").fetchone()[0]
             sales = _sales_in(reader)
             reader.execute(f"ATTACH DATABASE ? AS copy KEY \"x'{key.hex()}'\"", (str(partial),))
@@ -231,6 +288,7 @@ def backup(connection: Connection, destination: Path, key: bytes, replace: bool 
         check = sqlcipher.connect(str(partial))
         try:
             check.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
+            check.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
             if check.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise RuntimeError("the backup does not read back")
             if _sales_in(check) < sales or check.execute("PRAGMA user_version").fetchone()[0] != version:
