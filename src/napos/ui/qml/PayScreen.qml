@@ -192,7 +192,7 @@ Item {
                 Label { font.bold: true; font.pixelSize: 32; text: p.voucherRemaining + " remaining" }
             }
             Btn { y: 300; width: 200; height: 72; text: "Back"; onTapped: app.payMode("others") }
-            Btn { x: 208; y: 300; width: 280; height: 72; primary: true; size: 22; text: "Accept " + p.voucherApplied + " in vouchers"; enabled: p.canVoucher; onTapped: app.acceptVouchers() }
+            Btn { x: 208; y: 300; width: 392; height: 72; primary: true; size: 22; text: "Accept " + p.voucherApplied + " in vouchers"; enabled: p.canVoucher; onTapped: app.acceptVouchers() }
         }
     }
 
