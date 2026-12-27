@@ -1366,7 +1366,6 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             "taxText": cart["taxText"],
             "taxSettings": self._tax_view(),
             "weighSettings": settings["weighSettings"],
-            "totalCents": cart["totalCents"],
             "frozen": cart["frozen"],
             "discount": self._discount_view(),
             "discountText": cart["discountText"],
@@ -1438,7 +1437,6 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         end = max(count - self._cart_back, min(ROWS, count))
         first = max(end - ROWS, 0)
         can_edit = self._can_edit()
-        total = sale.total
         return {
             "cart": [self._row(i) for i in range(first, end)],
             "cartBefore": first > 0,
@@ -1448,9 +1446,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             "lines": f"Lines {first + 1}-{end} of {count}" if count > ROWS else "",
             "entering": bool(self._weigh) or self._line is not None or self._custom,
             "canHold": self._can_hold(),
-            "total": money(total),
+            "total": money(sale.total),
             "taxText": self._tax_text(),
-            "totalCents": total,
             "frozen": not can_edit,
             "discountText": self._discount_text(),
         }
@@ -4574,26 +4571,28 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
                 nonlocal picture_bytes, byte_limit_reached
                 if folder is None:
                     raise ValueError("Picture files need a CSV folder.")
+                too_big = f"Pictures exceed {MAX_IMPORT_PICTURE_MIB} MiB per CSV. Split the import."
                 cached = pictures.get(name)
-                if isinstance(cached, bytes):
-                    return cached
-                if cached is not None:
-                    raise ValueError(cached)
-                if len(pictures) >= MAX_IMPORT_PICTURES:
-                    raise ValueError(f"Use at most {MAX_IMPORT_PICTURES} different pictures per CSV. Split the import.")
-                if byte_limit_reached:
-                    raise ValueError(f"Pictures exceed {MAX_IMPORT_PICTURE_MIB} MiB per CSV. Split the import.")
-                try:
-                    picture = read_csv_picture(folder, name)
-                except ValueError as error:
-                    pictures[name] = str(error)
-                    raise
-                if picture_bytes + len(picture) > MAX_IMPORT_PICTURE_BYTES:
+                if cached is None:
+                    if len(pictures) >= MAX_IMPORT_PICTURES:
+                        raise ValueError(
+                            f"Use at most {MAX_IMPORT_PICTURES} different pictures per CSV. Split the import."
+                        )
+                    if byte_limit_reached:
+                        raise ValueError(too_big)
+                    try:
+                        cached = read_csv_picture(folder, name)
+                    except ValueError as error:
+                        cached = str(error)
+                    pictures[name] = cached
+                if isinstance(cached, str):
+                    raise ValueError(cached)  # noqa: TRY004  (a remembered failure, not a wrong type)
+                # Each product stores its own copy, so a picture counts once for every row that uses it.
+                if picture_bytes + len(cached) > MAX_IMPORT_PICTURE_BYTES:
                     byte_limit_reached = True
-                    raise ValueError(f"Pictures exceed {MAX_IMPORT_PICTURE_MIB} MiB per CSV. Split the import.")
-                pictures[name] = picture
-                picture_bytes += len(picture)
-                return picture
+                    raise ValueError(too_big)
+                picture_bytes += len(cached)
+                return cached
 
             return validate_import(parsed, mapping, existing, tax_keys, mode, source, methods, load_picture)
 

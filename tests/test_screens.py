@@ -3388,8 +3388,11 @@ def test_picture_picker_paging_change_and_removal_on_a_new_product(screen, tmp_p
 
     image.fill(Qt.GlobalColor.blue)
     assert image.save(str(tmp_path / "newest.png"))
+    os.utime(tmp_path / "newest.png", ns=(100 * 10**9, 100 * 10**9))  # newer than every cup, by the same clock
     tap(570, 25)  # Change picture
     wait_idle(controller)
+    assert controller.view["admin"]["pictures"]["choices"][0]["name"] == "newest.png"
+    QTest.qWait(100)  # a slow machine needs a moment to draw the thumbnails before one can be tapped
     tap(100, 195)
     assert controller.products[key].picture != saved
 
@@ -3444,7 +3447,7 @@ def test_catalogue_picture_files_round_trip_and_stay_inside_the_csv_folder(scree
     ("limit", "value", "message", "decoded"),
     [
         ("MAX_IMPORT_PICTURES", 2, "at most 2 different pictures", ["one.jpg", "two.jpg"]),
-        ("MAX_IMPORT_PICTURE_BYTES", 6, "Pictures exceed", ["one.jpg", "two.jpg", "three.jpg"]),
+        ("MAX_IMPORT_PICTURE_BYTES", 14, "Pictures exceed", ["one.jpg", "two.jpg", "three.jpg", "four.jpg"]),  # per row
     ],
 )
 def test_import_preview_reuses_picture_loads_and_bounds_new_ones(
