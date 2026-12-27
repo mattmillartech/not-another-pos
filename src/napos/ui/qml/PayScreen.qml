@@ -3,6 +3,7 @@ import QtQuick
 Item {
     property var p: app.payView
     Header { title: "Pay  \u00b7  " + app.clerk }
+    Btn { x: 896; y: 4; width: 120; height: 48; visible: p.canAdmin; text: "Admin"; onTapped: app.go("admin") }
 
     Item {
         x: 8
