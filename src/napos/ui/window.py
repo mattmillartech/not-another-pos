@@ -5,14 +5,33 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QUrl
+from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication
 from PySide6.QtQuick import QQuickView
 
 from .controller import Controller
 
 QML = Path(__file__).parent / "qml" / "Main.qml"
+FONTS = Path(__file__).parent / "fonts"
+
+
+def use_bundled_font() -> str:
+    """Draw every screen in the font that ships with the app.
+
+    Each system has its own default font, and a wider one pushes text into the
+    buttons. The screens are fixed at 1024x768, so they need one set of widths.
+    """
+    families: list[str] = []
+    for name in ("Inter-Regular.otf", "Inter-Bold.otf"):
+        number = QFontDatabase.addApplicationFont(str(FONTS / name))
+        if number < 0:
+            raise RuntimeError(f"the font {name} could not be loaded")
+        families += QFontDatabase.applicationFontFamilies(number)
+    QGuiApplication.setFont(QFont(families[0]))
+    return families[0]
 
 
 def make_view(controller: Controller) -> QQuickView:
+    use_bundled_font()
     view = QQuickView()
     view.controller = controller  # type: ignore[attr-defined]  # must outlive the screens
     view.setTitle("Not Another POS (demo)")

@@ -22,20 +22,26 @@ Item {
                 { key: "preview", label: "3. Preview & commit" },
                 { key: "done", label: "4. Done" }
             ]
-            Rectangle {
+            // Plain text over a line: nothing here can be tapped, so nothing looks like a button.
+            Item {
                 id: stepBadge
                 required property var modelData
                 width: 246
                 height: 48
-                radius: 8
-                color: screen.imp.step === stepBadge.modelData.key ? "#1f3b57" : "#ffffff"
-                border.color: screen.imp.step === stepBadge.modelData.key ? "#1f3b57" : "#8b949e"
                 Label {
-                    anchors.centerIn: parent
-                    font.pixelSize: 18
+                    width: 246
+                    height: 38
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
                     font.bold: screen.imp.step === stepBadge.modelData.key
-                    color: screen.imp.step === stepBadge.modelData.key ? "#ffffff" : "#16202a"
+                    color: screen.imp.step === stepBadge.modelData.key ? "#1f3b57" : "#4a545e"
                     text: stepBadge.modelData.label
+                }
+                Rectangle {
+                    y: 40
+                    width: 246
+                    height: screen.imp.step === stepBadge.modelData.key ? 4 : 1
+                    color: screen.imp.step === stepBadge.modelData.key ? "#1f3b57" : "#8b949e"
                 }
             }
         }
@@ -141,7 +147,7 @@ Item {
             Btn {
                 y: 292; width: 400; height: 64
                 enabled: !screen.imp.busy
-                text: "Export current catalog (.csv)"
+                text: "Export current catalogue (.csv)"
                 onTapped: screen.app.exportCatalog()
             }
 
@@ -190,7 +196,7 @@ Item {
         }
 
         Label { x: 8; y: 64; width: 252; font.bold: true; color: "#374151"; text: "Product field" }
-        Label { x: 268; y: 64; width: 400; font.bold: true; color: "#374151"; text: "CSV column (tap to change)" }
+        Label { x: 268; y: 64; width: 400; font.bold: true; color: "#374151"; text: "CSV column (< and > to change)" }
         Label { x: 680; y: 64; width: 336; font.bold: true; color: "#374151"; text: "First row sample" }
 
         Column {
@@ -207,8 +213,10 @@ Item {
                         font.bold: true
                         text: mapRow.modelData.label
                     }
+                    Btn { x: 260; width: 64; height: 64; size: 24; enabled: !screen.imp.busy; text: "<"; onTapped: screen.app.importCycleColumnBack(mapRow.modelData.field) }
+                    Btn { x: 596; width: 64; height: 64; size: 24; enabled: !screen.imp.busy; text: ">"; onTapped: screen.app.importCycleColumn(mapRow.modelData.field) }
                     Btn {
-                        x: 260; width: 400; height: 64
+                        x: 332; width: 256; height: 64
                         selected: mapRow.modelData.column !== "(unmapped)"
                         enabled: !screen.imp.busy
                         text: mapRow.modelData.column
@@ -324,11 +332,11 @@ Item {
             verticalAlignment: Text.AlignVCenter
             font.pixelSize: 17
             font.bold: true
-            color: (screen.imp.error || (screen.imp.errorCount || 0) > 0) ? "#a3261b" : "#14633f"
+            color: (screen.imp.error || ((screen.imp.errorCount || 0) > 0 && !screen.imp.notice)) ? "#a3261b" : "#14633f"
             text: screen.imp.error || screen.imp.notice || (
                 (screen.imp.errorCount || 0) > 0
                     ? ("Commit blocked: fix " + screen.imp.errorCount + " error(s) in the CSV, or export the error report.")
-                    : (!screen.imp.canCommit ? "Nothing to import: all rows match the current catalog." : "Ready to import."
+                    : (!screen.imp.canCommit ? "Nothing to import: all rows match the current catalogue." : "Ready to import."
                         + (screen.imp.stockCount ? " " + screen.imp.stockCount + " stock count(s) will be corrected." : "")
                         + (screen.imp.skippedCount ? " " + screen.imp.skippedCount + " picture-only row(s) left out." : ""))
             )
@@ -375,7 +383,7 @@ Item {
                 anchors.fill: parent
                 anchors.margins: 32
                 spacing: 18
-                Label { font.pixelSize: 32; font.bold: true; color: "#14633f"; text: "Catalog import complete" }
+                Label { font.pixelSize: 32; font.bold: true; color: "#14633f"; text: "Catalogue import complete" }
                 Label {
                     font.pixelSize: 24
                     text: "Added: " + (screen.imp.doneAdded || 0) + "    Updated: " + (screen.imp.doneUpdated || 0) + "    Unchanged: " + (screen.imp.doneUnchanged || 0)

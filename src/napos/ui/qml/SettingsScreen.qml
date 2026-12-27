@@ -129,7 +129,13 @@ Item {
         Label { text: screen.t.editing + ", percent" }
         Label { y: 28; font.pixelSize: 48; text: (screen.v.entry || "0") + "%" }
         Keypad { app: screen.app; y: 100 }
-        Btn { y: 436; width: 328; height: 72; primary: true; text: "Save rate"; enabled: screen.v.entry !== ""; onTapped: screen.app.saveRate() }
+        Row {
+            y: 436
+            spacing: 8
+            Btn { width: 160; height: 72; text: "Cancel"; onTapped: screen.app.cancelRate() }
+            Btn { width: 160; height: 72; primary: true; text: "Save rate"; enabled: screen.v.entry !== ""; onTapped: screen.app.saveRate() }
+        }
+        Label { y: 520; width: 380; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
     }
-    Label { x: 16; y: 730; width: 500; color: "#a3261b"; font.bold: true; text: screen.v.message }
+    Label { visible: !(screen.t.enabled && screen.t.editing !== ""); x: 16; y: 730; width: 500; color: "#a3261b"; font.bold: true; text: screen.v.message }
 }
