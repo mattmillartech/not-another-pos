@@ -9,6 +9,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
+from time import monotonic
 
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
@@ -26,9 +27,10 @@ from ..data.store import (
     Store,
     check_drawer_event,
 )
-from ..devices.base import Patience
-from ..devices.drawer import DrawerDevice, drawer_connected, drawer_simulated, open_cash_drawer
+from ..devices.base import DeviceError, Patience
+from ..devices.drawer import DrawerDevice, PrinterDrawer, drawer_connected, drawer_simulated, open_cash_drawer
 from ..domain.access import MAX_WAIT, Person, usable, wait_after
+from ..domain.devices import DeviceSettings
 from ..domain.discount import Discount
 from ..domain.methods import MAX_ACTIVE, OtherMethod
 from ..domain.refunds import CARDS, Method
@@ -53,7 +55,8 @@ class Resumed:
 
     cart: ParkedCart
     held: ParkedCart | None  # the basket that was on screen, now parked
-    gone: tuple[str, ...]  # discounts taken off because their code has gone or changed
+    gone: tuple[str, ...]  # code discounts no longer valid on this basket
+    staff_discounts_cleared: bool = False
 
 
 @contextmanager
@@ -91,12 +94,14 @@ class Till:
         self.recovery_key = recovery_key  # only until the first setup is finished
         self.tax = store.tax_settings()
         self.weigh = store.weigh_settings()
+        self.devices = store.device_settings()
         self.people = {person.name: person for person in store.people()}
         self.products = {product.key: product for product in store.products()}
         self._stale: set[str] = set()  # products whose last read failed
         self.codes = store.discount_codes()
         self._code_tries = store.code_tries()
         self.custom_passcode = store.custom_amount_passcode()
+        self.staff_discount_limit = store.staff_discount_limit()
         self.drawer_passcode = store.drawer_passcode()
         self._day = store.day_totals()
         self._day_stale = False  # something may have been saved since it was read
@@ -237,7 +242,11 @@ class Till:
         rest = [other for other in self.parked if other.id != parked_id]
         self.parked = [held, *rest] if held else rest
         cart, gone = cart.checked(self.codes, by)
-        return Resumed(cart, held, tuple(gone)), attempt, problem
+        sale = cart.sale
+        staff_discounts_cleared = sale.clear_excess_staff_discounts(self.staff_discount_limit)
+        if staff_discounts_cleared:
+            cart = replace(cart, lines=tuple(sale.lines), discount=sale.discount)
+        return Resumed(cart, held, tuple(gone), staff_discounts_cleared), attempt, problem
 
     def discard_parked(self, parked_id: int) -> None:
         with writing():
@@ -340,8 +349,11 @@ class Till:
             with writing():
                 self.store.save_reversal(request, checkout, clerk, attempt.person.name, sale)
             sale.reverse_payments()
+            if problem:
+                problem = f"Passcode attempt count not saved. {problem.removeprefix('Not saved: ')}"
             if cash:
-                problem = f"{problem} {self._pulse()}".strip()
+                drawer_problem = self._pulse(include_details=not problem)
+                problem = "\n".join(filter(None, (drawer_problem, problem)))
         return attempt, problem
 
     def put_product(self, product: Product) -> None:
@@ -382,6 +394,11 @@ class Till:
             self.store.put_tax_settings(settings)
         self.tax = settings
 
+    def set_staff_discount_limit(self, limit: int) -> None:
+        with writing():
+            self.store.put_staff_discount_limit(limit)
+        self.staff_discount_limit = limit
+
     def set_custom_passcode(self, required: bool) -> None:
         with writing():
             self.store.put_custom_amount_passcode(required)
@@ -392,7 +409,18 @@ class Till:
             self.store.put_weigh_settings(settings)
         self.weigh = settings
 
+    def set_devices(self, settings: DeviceSettings) -> None:
+        with writing():
+            self.store.put_device_settings(settings)
+        self.devices = settings
+
     # ----- cash drawer -----
+
+    def use_drawer(self, drawer: DrawerDevice | None) -> None:
+        """The drawer from now on, after the hardware was set up again."""
+        self._drawer = drawer
+        self.drawer_simulated = drawer_simulated(drawer)
+        self._drawer_call = Patience("drawer", DRAWER_WAIT)
 
     @property
     def has_drawer(self) -> bool:
@@ -403,16 +431,27 @@ class Till:
     def opens_drawer(self) -> bool:
         return drawer_connected(self._drawer)
 
-    def _pulse(self) -> str:
+    def _pulse(self, *, include_details: bool = True) -> str:
         """Open the drawer once and say what went wrong. The caller has saved the reason first."""
         drawer = self._drawer
         if drawer is None:
             return ""
+        deadline = monotonic() + DRAWER_WAIT
         try:
-            self._drawer_call.call(lambda: open_cash_drawer(drawer))
+            self._drawer_call.call(lambda: open_cash_drawer(drawer, deadline=deadline), deadline=deadline)
         except Exception as error:  # noqa: BLE001 - the record stands, whatever the hardware does
-            logging.getLogger(__name__).warning("the drawer did not open: %s", type(error).__name__)
-            return f"The drawer did not open, so use its key. ({error})"
+            code = error.code if isinstance(error, DeviceError) else type(error).__name__
+            logging.getLogger(__name__).warning("drawer pulse error: %s", code)
+            if isinstance(drawer, PrinterDrawer) and code in (
+                "timeout",
+                "busy",
+                "printer_status_unknown",
+                "printer_cancel_unconfirmed",
+            ):
+                message = "Drawer pulse unconfirmed. Check queue before using key."
+            else:
+                message = "The drawer did not open, so use its key."
+            return f"{message} ({error})" if include_details else message
         return ""
 
     def saved(self, keys: Iterable[str] = (), cash: bool = False) -> str:
