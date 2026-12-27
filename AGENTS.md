@@ -5,11 +5,11 @@
 Run these commands from the repository root using the locked `uv` environment before opening or updating a pull request (they match `.github/workflows/ci.yml`, including bundled `PySide6` `.pyi` stubs and `sqlcipher3`):
 
 ```bash
-uv sync --locked
+uv sync --locked --extra agent
 uv run --locked ruff check .
 uv run --locked ruff format --check .
-uv run --locked mypy src/napos
-QT_QPA_PLATFORM=offscreen uv run --locked pytest
+uv run --locked --extra agent mypy src/napos
+QT_QPA_PLATFORM=offscreen uv run --locked --extra agent pytest
 ```
 
 To auto-format Python files with Ruff:

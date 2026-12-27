@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Protocol, runtime_checkable
 
-from .base import DeviceError, DeviceStatus
+from .base import DeviceError, DeviceStatus, _SimulatedDevice
 from .escpos import KICK_DRAWER
 from .transport import Transport
 
@@ -50,24 +50,12 @@ def drawer_connected(drawer: DrawerDevice | None) -> bool:
     return drawer.connected
 
 
-class CashDrawerSimulator:
+class CashDrawerSimulator(_SimulatedDevice):
     """In-memory cash drawer simulator for tests and demo/trial runs."""
 
     def __init__(self, connected: bool = True, name: str = "Simulated cash drawer") -> None:
-        self._connected = connected
-        self._name = name
+        super().__init__(connected=connected, name=name)
         self.pulses = 0
-
-    @property
-    def connected(self) -> bool:
-        return self._connected
-
-    @connected.setter
-    def connected(self, value: bool) -> None:
-        self._connected = value
-
-    def set_connected(self, connected: bool) -> None:
-        self._connected = connected
 
     def status(self) -> DeviceStatus:
         if self._connected:

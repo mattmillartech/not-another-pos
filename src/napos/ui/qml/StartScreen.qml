@@ -6,7 +6,7 @@ Item {
     required property var app
     property var v: screen.app.view
     Header { app: screen.app; title: screen.v.shop }
-    Btn { x: 896; y: 4; width: 120; height: 48; text: "Admin"; onTapped: screen.app.go("admin") }
+    Btn { x: 896; y: 4; width: 120; height: 48; text: screen.v.agentPending ? "Admin (" + screen.v.agentPending + ")" : "Admin"; onTapped: screen.app.go("admin") }
     Rectangle {
         x: 112
         y: 64

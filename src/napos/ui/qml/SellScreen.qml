@@ -10,7 +10,7 @@ Item {
     Btn { x: 592; y: 4; width: 112; height: 48; size: 17; primary: screen.v.parkedOpen; text: screen.v.parkedCount > 0 ? "Parked (" + screen.v.parkedCount + ")" : "Parked"; onTapped: screen.app.toggleParked() }
     Btn { x: 712; y: 4; width: 84; height: 48; size: 17; text: "Drawer"; onTapped: screen.app.openDrawer("no_sale") }
     Btn { x: 804; y: 4; width: 116; height: 48; size: 17; text: "Switch clerk"; onTapped: screen.app.go("start") }
-    Btn { x: 928; y: 4; width: 88; height: 48; size: 17; text: "Admin"; onTapped: screen.app.go("admin") }
+    Btn { x: 928; y: 4; width: 88; height: 48; size: 17; text: screen.v.agentPending ? "Admin (" + screen.v.agentPending + ")" : "Admin"; onTapped: screen.app.go("admin") }
 
     Column {
         x: 8

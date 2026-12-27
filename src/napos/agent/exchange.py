@@ -1,0 +1,323 @@
+"""The only filesystem surface shared with the connector."""
+
+from __future__ import annotations
+
+import errno
+import json
+import os
+import stat
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+from .protocol import MAX_CATALOG_BYTES, MAX_PENDING, MAX_PROPOSAL, Proposal
+
+type Stamp = tuple[int, int, int, int, int]
+type CachedProposals = dict[Path, tuple[Stamp, Proposal]]
+
+CATALOG = "catalog.json"
+ACCESS = "access.json"
+REQUEST = "request.json"
+RESULTS = "results.json"
+LOCK = "exchange.lock"
+CONTROL_FILES = (ACCESS, CATALOG, REQUEST, RESULTS)
+FILE_MODE = 0o640  # read access for a provisioned shared group
+LOCK_MODE = 0o660  # the shared group must be able to lock
+PRIVATE_DIR = 0o700  # default when no cross-account access was provisioned
+WINDOWS_REPARSE = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT
+
+
+def _directory(path: Path) -> None:
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & WINDOWS_REPARSE:
+        raise ValueError("Exchange directories must be real directories.")
+
+
+if sys.platform == "win32":
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    def _open_regular(path: Path, writable: bool) -> int:
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        create = kernel.CreateFileW
+        create.argtypes = (
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.HANDLE,
+        )
+        create.restype = wintypes.HANDLE
+        read_access, write_access = 0x80000000, 0x40000000  # GENERIC_READ, GENERIC_WRITE
+        share_all = 7  # FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+        open_existing = 3  # OPEN_EXISTING
+        no_reparse = 0x00200000  # FILE_FLAG_OPEN_REPARSE_POINT
+        handle = create(
+            str(path),
+            read_access | (write_access if writable else 0),
+            share_all,
+            None,
+            open_existing,
+            no_reparse,
+            None,
+        )
+        if handle is None or handle == ctypes.c_void_p(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        close = kernel.CloseHandle
+        close.argtypes = (wintypes.HANDLE,)
+        info = kernel.GetFileInformationByHandleEx
+        info.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+        attrs = (wintypes.DWORD * 2)()  # FILE_ATTRIBUTE_TAG_INFO
+        tag_info = 9  # FileAttributeTagInfo
+        try:
+            if not info(handle, tag_info, ctypes.byref(attrs), ctypes.sizeof(attrs)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            if attrs[0] & WINDOWS_REPARSE:
+                raise ValueError("Exchange files cannot be reparse points.")
+            return msvcrt.open_osfhandle(
+                handle, os.O_BINARY | os.O_NOINHERIT | (os.O_RDWR if writable else os.O_RDONLY)
+            )
+        except BaseException:
+            close(handle)
+            raise
+
+    def _lock(fd: int, wait: bool) -> None:
+        if not wait:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            return
+        while True:
+            try:
+                msvcrt.locking(fd, msvcrt.LK_LOCK, 1)  # CRT retries once a second while the lock is held.
+                return
+            except OSError as error:
+                if error.errno != errno.EDEADLK:
+                    raise
+
+else:
+    import fcntl
+
+    def _open_regular(path: Path, writable: bool) -> int:
+        return os.open(path, (os.O_RDWR if writable else os.O_RDONLY) | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+    def _lock(fd: int, wait: bool) -> None:
+        fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+
+
+def _check_file(fd: int) -> os.stat_result:
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError("Exchange files must be regular files with one link.")
+    return info
+
+
+def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate JSON field.")
+    return result
+
+
+def _invalid_constant(value: str) -> object:
+    raise ValueError(f"Invalid JSON constant: {value}")
+
+
+def _stamp(info: os.stat_result) -> Stamp:
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or getattr(info, "st_file_attributes", 0) & WINDOWS_REPARSE:
+        raise ValueError("Exchange files must be regular files with one link.")
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def read_json(path: Path, limit: int) -> object:
+    data, _ = _read_json(path, limit)
+    return data
+
+
+def _read_json(path: Path, limit: int) -> tuple[object, Stamp]:
+    fd = _open_regular(path, False)
+    with os.fdopen(fd, "rb") as stream:
+        stamp = _stamp(os.fstat(stream.fileno()))
+        if stamp[2] > limit:
+            raise ValueError("Exchange record is too large.")
+        data = stream.read(limit + 1)
+        if stamp != _stamp(os.fstat(stream.fileno())):
+            raise ValueError("Exchange record changed while it was read.")
+    if len(data) > limit:
+        raise ValueError("Exchange record is too large.")
+    try:
+        return json.loads(data, object_pairs_hook=_unique_object, parse_constant=_invalid_constant), stamp
+    except (ValueError, RecursionError) as error:
+        raise ValueError("Malformed exchange record.") from error
+
+
+def write_json(path: Path, data: object, limit: int) -> None:
+    encoded = json.dumps(data, ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode("ascii")
+    if len(encoded) > limit:
+        raise ValueError("Exchange record is too large.")
+    temp = _staging(path)
+    _remove(temp)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    fd = os.open(temp, flags, FILE_MODE)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            if sys.platform != "win32":
+                os.fchmod(stream.fileno(), FILE_MODE)
+            stream.write(encoded)
+            stream.flush()
+            os.fsync(stream.fileno())
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def _staging(path: Path) -> Path:
+    return path.with_name(f".{path.name}.writing")
+
+
+def _unlink(path: Path) -> None:
+    # A directory planted at a slot is never traversed or removed.
+    if not stat.S_ISDIR(path.lstat().st_mode):
+        path.unlink()
+
+
+def _remove(path: Path) -> None:
+    try:
+        _unlink(path)
+    except FileNotFoundError:
+        pass
+
+
+class Exchange:
+    def __init__(self, folder: Path) -> None:
+        self.folder = Path(os.path.abspath(folder))
+        self.inbox = self.folder / "inbox"
+
+    def _parents(self) -> None:
+        # Administrators must keep ancestors outside the agent's write permissions.
+        for directory in reversed(self.folder.parents):
+            _directory(directory)
+
+    def initialise(self) -> None:
+        self._parents()
+        self.folder.mkdir(mode=PRIVATE_DIR, exist_ok=True)
+        _directory(self.folder)
+        if not self.initialised() and any(
+            path.exists() or path.is_symlink() for path in (self.folder / name for name in CONTROL_FILES)
+        ):
+            raise ValueError("Choose a dedicated exchange directory. Existing files would be overwritten.")
+        self.inbox.mkdir(mode=PRIVATE_DIR, exist_ok=True)
+        _directory(self.inbox)
+        try:
+            fd = os.open(self.folder / LOCK, os.O_CREAT | os.O_EXCL | os.O_RDWR, LOCK_MODE)
+        except FileExistsError:
+            return
+        with os.fdopen(fd, "wb") as stream:
+            if sys.platform != "win32":
+                os.fchmod(stream.fileno(), LOCK_MODE)
+            stream.write(b"\0")
+
+    def initialised(self) -> bool:
+        try:
+            self._parents()
+            _directory(self.folder)
+            info = (self.folder / LOCK).lstat()
+        except FileNotFoundError:
+            return False
+        _stamp(info)
+        return True
+
+    def active(self) -> bool:
+        self._parents()
+        try:
+            _directory(self.folder)
+            _stamp((self.folder / ACCESS).lstat())
+        except FileNotFoundError:
+            return False
+        return True
+
+    @contextmanager
+    def locked(self, *, inbox: bool = True, wait: bool = False) -> Iterator[None]:
+        self._parents()
+        _directory(self.folder)
+        if inbox:
+            _directory(self.inbox)
+        fd = _open_regular(self.folder / LOCK, True)
+        try:
+            _check_file(fd)
+            try:
+                _lock(fd, wait)
+            except OSError as error:
+                raise ValueError("The exchange is busy. Try again.") from error
+            yield
+        finally:
+            os.close(fd)
+
+    def read(self, name: str) -> object:
+        return read_json(self.folder / name, MAX_CATALOG_BYTES)
+
+    def write(self, name: str, value: object) -> None:
+        write_json(self.folder / name, value, MAX_CATALOG_BYTES)
+
+    def revoke(self) -> None:
+        """Stop new tool calls even when an in-flight call still holds the lock."""
+        self._parents()
+        _directory(self.folder)
+        (self.folder / ACCESS).unlink(missing_ok=True)
+
+    def clear(self) -> None:
+        for name in CONTROL_FILES:
+            path = self.folder / name
+            path.unlink(missing_ok=True)
+            _remove(_staging(path))
+        _directory(self.inbox)
+        for path in self.slots():
+            _remove(path)
+            _remove(_staging(path))
+
+    def slots(self) -> Iterator[Path]:
+        for slot in range(MAX_PENDING):
+            yield self.inbox / f"proposal-{slot}.json"
+
+    def pending(self, epoch: str, *, cache: CachedProposals | None = None) -> dict[Path, Proposal]:
+        """Read the fixed slots. The optional display cache is never used for decisions."""
+        proposals: dict[Path, Proposal] = {}
+        seen: set[str] = set()
+        for path in self.slots():
+            try:
+                cached = cache.get(path) if cache is not None else None
+                if cached and _stamp(path.lstat()) == cached[0]:
+                    item = cached[1]
+                else:
+                    raw, stamp = _read_json(path, MAX_PROPOSAL)
+                    item = Proposal.parse(raw)
+                    if cache is not None:
+                        cache[path] = stamp, item
+                if item.epoch != epoch or item.id in seen:
+                    raise ValueError("Expired or duplicate proposal.")
+            except FileNotFoundError:
+                if cache is not None:
+                    cache.pop(path, None)
+                continue
+            except (OSError, ValueError):
+                if cache is not None:
+                    cache.pop(path, None)
+                    try:
+                        path.unlink(missing_ok=True)
+                    except (IsADirectoryError, PermissionError):
+                        continue
+            else:
+                seen.add(item.id)
+                proposals[path] = item
+        return proposals
+
+    def submit(self, proposal: Proposal) -> None:
+        for path in self.slots():
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                write_json(path, proposal.json(), MAX_PROPOSAL)
+                return
+        raise ValueError("The queue is full. Ask the till administrator to review it.")

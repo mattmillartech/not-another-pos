@@ -28,11 +28,12 @@ Item {
         y: 64
         spacing: 8
         Repeater {
-            model: ["Products", "Sales", "Invoices", "Payouts", "Reports", "Settings"]
+            model: screen.v.hasAgent ? ["Products", "Sales", "Invoices", "Payouts", "Reports", "Settings", "Agent proposals"]
+                                     : ["Products", "Sales", "Invoices", "Payouts", "Reports", "Settings"]
             Btn {
                 required property var modelData
-                width: 161
-                text: modelData
+                width: screen.v.hasAgent ? 137 : 161
+                text: modelData === "Agent proposals" && screen.v.agentPending ? modelData + " (" + screen.v.agentPending + ")" : modelData
                 selected: modelData === "Products"
                 onTapped: {
                     if (modelData === "Reports") screen.app.go("reports")
@@ -40,6 +41,7 @@ Item {
                     if (modelData === "Invoices") screen.app.go("invoices")
                     if (modelData === "Payouts") screen.app.go("payouts")
                     if (modelData === "Settings") screen.app.go("settings")
+                    if (modelData === "Agent proposals") screen.app.go("agent")
                 }
             }
         }

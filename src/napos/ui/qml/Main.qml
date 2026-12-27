@@ -14,6 +14,7 @@ Rectangle {
     Component { id: payScreen; PayScreen { app: root.app } }
     Component { id: savedScreen; SavedScreen { app: root.app } }
     Component { id: adminScreen; AdminScreen { app: root.app } }
+    Component { id: agentScreen; AgentScreen { app: root.app } }
     Component { id: importScreen; ImportScreen { app: root.app } }
     Component { id: refundScreen; RefundScreen { app: root.app } }
     Component { id: closeScreen; CloseScreen { app: root.app } }
@@ -44,6 +45,7 @@ Rectangle {
                 case "pay": return payScreen
                 case "saved": return savedScreen
                 case "admin": return adminScreen
+                case "agent": return agentScreen
                 case "import": return importScreen
                 case "refund": return refundScreen
                 case "close": return closeScreen
