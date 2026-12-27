@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .money import CASH_STEPS
+
 MAX_HEADER_LINES = 2
 
 
