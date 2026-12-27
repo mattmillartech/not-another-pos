@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import csv
 import io
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from random import Random
+from typing import overload
 
 import pytest
 from trial import open_past_setup
@@ -22,7 +23,7 @@ from napos.data.store import Handover, Store
 from napos.domain.discount import Discount
 from napos.domain.invoices import WAYS
 from napos.domain.methods import OtherMethod
-from napos.domain.payouts import CASH, OTHER, Order, Payee, PayeeKind, Rate
+from napos.domain.payouts import CASH, OTHER, Order, Payee, PayeeKind, Payout, Rate
 from napos.domain.refunds import RefundBlocked
 from napos.domain.reports import (
     COLUMNS,
@@ -34,6 +35,7 @@ from napos.domain.reports import (
     Way,
     dates,
     export_csv,
+    payout_table,
     quantities_text,
     returned,
     sales_table,
@@ -322,6 +324,109 @@ def test_payouts_are_reported_by_payee_and_one_by_one(till: Till, desk: ReportDe
     rows = list(csv.DictReader(io.StringIO(desk.export()[1].split("\r\n\r\n")[0])))
     assert (rows[4]["Rate"], rows[4]["Quantity"], rows[4]["Before rounding"]) == ("17.25", "-7.5", "-129.38")
     assert rows[3]["Quantity"] == ""  # that one had none
+
+
+def _payout(
+    entry_id: int,
+    payee_id: int,
+    payee: str,
+    kind: str,
+    amount: int,
+    source: str = CASH,
+    paid: int | None = None,
+    reverses: int | None = None,
+) -> Payout:
+    return Payout(
+        id=entry_id,
+        at="2026-03-11T12:00:00Z",
+        payee_id=payee_id,
+        payee=payee,
+        kind=kind,
+        rate=None,
+        unit="",
+        quantity=None,
+        amount=amount,
+        paid=amount if paid is None else paid,
+        source=source,
+        note="",
+        clerk="Alex",
+        authorised_by="Alex",
+        reverses=reverses,
+    )
+
+
+def test_payout_table_by_payee_handles_empty_renames_ties_and_zero_net() -> None:
+    empty = payout_table("payee", (), lambda _: NOON)
+    assert empty.rows == ()
+    assert empty.total == ("Total", None, 0, 0, 0)
+    assert empty.lines == ()
+
+    # Distinct payees sharing the same casefolded (name, kind) keep first-appearance order,
+    # renamed payees take their latest (name, kind), and zero-net reversals stay in rows.
+    payouts = [
+        _payout(1, 20, "sam", "Pickers", 1000, CASH),
+        _payout(2, 10, "Alex Old", "Crew", 1003, CASH, paid=1005),
+        _payout(3, 30, "SAM", "pickers", 500, OTHER),
+        _payout(4, 40, "Zeroed", "Suppliers", 750, CASH),
+        _payout(5, 40, "Zeroed", "Suppliers", -750, CASH, reverses=4),
+        _payout(6, 10, "Alex New", "Leads", 2000, OTHER),
+        _payout(7, 20, "sam", "Pickers", 250, OTHER),
+    ]
+    table = payout_table("payee", payouts, lambda _: NOON)
+    assert table.rows == (
+        ("Alex New", "Leads", 1005, 2000, 3005),
+        ("sam", "Pickers", 1000, 250, 1250),
+        ("SAM", "pickers", 0, 500, 500),
+        ("Zeroed", "Suppliers", 0, 0, 0),
+    )
+    assert table.total == ("Total", None, 2005, 2750, 4755)
+    assert table.lines == (("Before cash rounding", 4753), ("Cash rounding", 2))
+
+
+def test_payout_table_by_payee_scans_payouts_in_a_single_pass() -> None:
+    class CountingPayouts(Sequence[Payout]):
+        def __init__(self, items: list[Payout]) -> None:
+            self._items = items
+            self.passes = 0
+            self.yielded = 0
+
+        def __len__(self) -> int:
+            return len(self._items)
+
+        @overload
+        def __getitem__(self, index: int) -> Payout: ...
+
+        @overload
+        def __getitem__(self, index: slice) -> Sequence[Payout]: ...
+
+        def __getitem__(self, index: int | slice) -> Payout | Sequence[Payout]:
+            return self._items[index]
+
+        def __iter__(self) -> Iterator[Payout]:
+            self.passes += 1
+            for item in self._items:
+                self.yielded += 1
+                yield item
+
+    payees = 200
+    total_payouts = 2_000
+    items = [
+        _payout(
+            i + 1,
+            (i % payees) + 1,
+            f"Payee {(i % payees) + 1:04d}",
+            "Pickers" if i % 2 == 0 else "Suppliers",
+            1000 if i % 2 == 0 else 2500,
+            CASH if i % 2 == 0 else OTHER,
+        )
+        for i in range(total_payouts)
+    ]
+    counted = CountingPayouts(items)
+    table = payout_table("payee", counted, lambda _: NOON)
+    assert counted.passes == 1
+    assert counted.yielded == total_payouts
+    assert len(table.rows) == payees
+    assert table.total == ("Total", None, 1_000_000, 2_500_000, 3_500_000)
 
 
 def test_the_file_is_safe_in_a_spreadsheet_and_replaces_nothing(tmp_path: Path) -> None:
