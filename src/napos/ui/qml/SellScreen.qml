@@ -271,7 +271,7 @@ Item {
             line: !!off.d.line
             kind: off.d.kind || ""
             unit: off.d.unit || ""
-            entry: off.d.mode === "admin" ? (v.entry || "") : (off.d.dots || "")
+            entry: off.d.mode === "code" ? (off.d.dots || "") : (v.entry || "")
         }
         Label { x: 340; y: 236; width: 250; wrapMode: Text.WordWrap; font.pixelSize: 24; text: off.d.preview || "" }
         Row {
