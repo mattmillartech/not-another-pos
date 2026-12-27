@@ -899,3 +899,120 @@ def test_counted_pieces_are_not_turned_into_kilograms_or_halves(screen) -> None:
         controller.key(pressed)
     controller.saveCorrection()
     assert controller.products["bread"].stock == 8000 and controller.view["message"] == "Count whole items."
+
+
+def test_no_sale_cash_drop_and_float_top_up_update_close_day_and_invalidate_count(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "close")
+    close = controller.view["close"]
+    assert (close["float"], close["sales"], close["topUps"], close["payouts"], close["drops"], close["expected"]) == (
+        "$150.00", "$426.35", "$0.00", "$60.00", "$0.00", "$516.35"
+    )
+
+    # Save an initial count matching expected drawer cash.
+    for pressed in "516.35":
+        controller.key(pressed)
+    controller.saveCount()
+    assert controller.view["close"]["difference"] == "$0.00" and not controller.view["close"]["stale"]
+
+    # No-Sale open: requires a reason, leaves expected cash unchanged, and marks prior count stale.
+    controller.openDrawer("no_sale")
+    assert controller.view["drawer"]["kind"] == "no_sale" and not controller.view["drawer"]["canConfirm"]
+    controller.drawerReason("Make change")
+    assert controller.view["drawer"]["canConfirm"]
+    controller.drawerConfirm()
+    assert not controller.view["drawer"]
+    assert controller.view["close"]["expected"] == "$516.35"
+    assert controller.view["close"]["stale"] and controller.view["close"]["countedLabel"] == "Previous count"
+    assert controller.view["close"]["difference"] == ""
+
+    # Recount so count is fresh again.
+    for pressed in "516.35":
+        controller.key(pressed)
+    controller.saveCount()
+    assert not controller.view["close"]["stale"]
+
+    # Float Top-Up with custom typed reason via NameScreen.
+    controller.openDrawer("float_top_up")
+    controller.key("0")
+    assert not controller.view["drawer"]["canConfirm"]  # non-positive amount rejected
+    controller.key("back")
+    for pressed in "50.00":
+        controller.key(pressed)
+    assert not controller.view["drawer"]["canConfirm"]  # still needs a reason
+    controller.drawerTypeReason()
+    assert controller.view["naming"]["title"] == "Reason for drawer action"
+    type_name(controller, "extra coins")
+    assert controller.view["drawer"]["reason"] == "Extra coins" and controller.view["drawer"]["canConfirm"]
+    controller.drawerConfirm()
+    close = controller.view["close"]
+    assert (close["topUps"], close["drops"], close["expected"]) == ("$50.00", "$0.00", "$566.35")
+    assert close["stale"]
+
+    # Recount, then record a Cash Drop.
+    for pressed in "566.35":
+        controller.key(pressed)
+    controller.saveCount()
+    assert not controller.view["close"]["stale"]
+
+    controller.openDrawer("cash_drop")
+    for pressed in "120.00":
+        controller.key(pressed)
+    controller.drawerReason("Safe drop")
+    controller.drawerConfirm()
+    close = controller.view["close"]
+    assert (close["topUps"], close["drops"], close["expected"]) == ("$50.00", "$120.00", "$446.35")
+    assert close["stale"] and close["drawerEvents"] == 3
+
+    # Fresh count matches revised expected cash.
+    for pressed in "446.35":
+        controller.key(pressed)
+    controller.saveCount()
+    assert controller.view["close"]["difference"] == "$0.00" and not controller.view["close"]["stale"]
+
+
+def test_drawer_actions_respect_optional_admin_passcode_setting(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    assert not controller.view["drawerPasscodeRequired"]
+
+    # Default: opens directly from Sell without asking for a passcode.
+    controller.openDrawer("no_sale")
+    assert controller.view["drawer"]["kind"] == "no_sale" and not controller.view["lock"]
+    controller.drawerCancel()
+
+    # Enable optional passcode requirement in Settings.
+    admin(controller, "settings")
+    controller.toggleDrawerPasscode()
+    assert controller.view["drawerPasscodeRequired"]
+    controller.go("sell")
+
+    # Opening drawer from Sell now prompts for Admin passcode.
+    controller.openDrawer("cash_drop")
+    assert controller.view["lock"]["title"] == "Admin passcode" and not controller.view["drawer"]
+    enter(controller, "0000")
+    assert controller.view["lock"]["message"] == "Wrong passcode." and not controller.view["drawer"]
+    enter(controller)
+    assert not controller.view["lock"] and controller.view["drawer"]["kind"] == "cash_drop"
+    assert controller._idle.isActive()
+
+    # Complete the drop; admin screens must still require a passcode afterwards.
+    for pressed in "25.00":
+        controller.key(pressed)
+    controller.drawerReason("Safe drop")
+    controller.drawerConfirm()
+    assert not controller.view["drawer"] and "Cash Drop of $25.00" in controller.view["message"]
+    assert controller.till.drawer_totals() == (0, 2500)
+
+    controller.go("admin")
+    assert controller.view["lock"]["title"] == "Admin passcode"
+    controller.lockCancel()
+
+    # Idle timeout closes an admin-authorized drawer panel safely.
+    controller.openDrawer("float_top_up")
+    enter(controller)
+    assert controller.view["drawer"]["kind"] == "float_top_up"
+    controller.idle()
+    assert not controller.view["drawer"]
+

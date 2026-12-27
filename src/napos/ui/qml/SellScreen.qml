@@ -3,8 +3,9 @@ import QtQuick
 Item {
     property var v: app.view
     Header { title: v.shop + "  \u00b7  " + v.clerk }
+    Btn { x: 656; y: 4; width: 92; height: 48; text: "Drawer"; onTapped: app.openDrawer("no_sale") }
+    Btn { x: 756; y: 4; width: 132; height: 48; text: "Switch clerk"; onTapped: app.go("start") }
     Btn { x: 896; y: 4; width: 120; height: 48; text: "Admin"; onTapped: app.go("admin") }
-    Btn { x: 712; y: 4; width: 176; height: 48; text: "Switch clerk"; onTapped: app.go("start") }
 
     Column {
         x: 8

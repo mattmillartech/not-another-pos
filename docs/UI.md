@@ -43,6 +43,10 @@ Use the left panel for a searchable list and the right for details. Tabs cover P
 
 **Payouts → New**: pick the kind (picker, staff, labourer, supplier), the name (saved names, or add one), then either a saved rate × quantity (fractions, e.g. 7.5 hours) or a typed amount, then paid from **Cash drawer** or **Other**. Review, then **Pay out** once; a cash payout opens the drawer and is listed in the day's cash. For supplier stock choose **Link receipt** or **Receive now** to avoid counting a delivery twice. A wrong payout is reversed by a linked entry, never edited.
 
+## Cash drawer actions
+
+**Drawer** (from Sell or Close day) provides audited **No-Sale**, **Cash Drop**, and **Float Top-Up** actions, kept separate from worker and supplier payouts. **Cash Drop** and **Float Top-Up** require a positive amount entered on the keypad; **No-Sale** records a zero-amount drawer open. Every drawer action requires a non-empty reason (picked from common reasons or typed on the on-screen keyboard) and commits to the audit ledger before sending a single drawer pulse. **Settings** includes an optional toggle to require an admin passcode before drawer actions.
+
 ## Close the day
 
-**Reports → Close day**: shows totals per way of paying, refunds, payouts and expected drawer cash. Type the counted cash; the difference shows. **Save count** lets selling continue. Further drawer activity marks the count stale: it is shown as the previous count and no difference is shown until the drawer is counted again. **Finish day** requires a current count and no pending payments, then returns to Start.
+**Reports → Close day**: shows totals per way of paying, refunds, payouts, float top-ups, cash drops, and expected drawer cash (opening float + cash sales + float top-ups − cash refunds − cash payouts − cash drops). Type the counted cash; the difference shows. **Save count** lets selling continue. Further drawer activity (including cash sales, cash refunds, no-sale opens, cash drops, and float top-ups) marks the count stale: it is shown as the previous count and no difference is shown until the drawer is counted again. **Finish day** requires a current count and no pending payments, then returns to Start.

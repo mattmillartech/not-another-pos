@@ -7,18 +7,20 @@ import secrets
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from time import time
 
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
 from ..data.database import connect
 from ..data.keys import create_key, read_key, recovery_text
-from ..data.store import Handover, PastSale, Quote, Store
+from ..data.store import CashDrawerEvent, Handover, PastSale, Quote, Store
 from ..domain.access import MAX_WAIT, Person, wait_after
 from ..domain.discount import Discount
 from ..domain.money import ONE
 from ..domain.refunds import Method
 from ..domain.sale import Product, Sale
 from ..domain.tax import TaxSettings
+from .access import check as check_passcode
 
 DATABASE = "till.db"
 KEY = "till.key"
@@ -43,15 +45,24 @@ class Till:
     `saves` is False for the demo, whose database lives only in memory.
     """
 
-    def __init__(self, store: Store, methods: dict[str, Method], saves: bool = True) -> None:
+    def __init__(
+        self,
+        store: Store,
+        methods: dict[str, Method],
+        saves: bool = True,
+        drawer: Callable[[], None] | None = None,
+    ) -> None:
         self.store = store
         self.methods = methods
         self.saves = saves
+        self._drawer = drawer
         self.tax = store.tax_settings()
         self.people = {person.name: person for person in store.people()}
         self.products = {product.key: product for product in store.products()}
         self.codes = store.discount_codes()
         self._code_tries = store.code_tries()
+        self.drawer_passcode_required = store.drawer_passcode_required()
+        self.last_drawer_error = ""
 
     def try_code(self, code: str, now: float) -> tuple[Discount | None, int]:
         """The discount for a typed code, or how many seconds to wait first.
@@ -126,6 +137,100 @@ class Till:
         with _writing():
             self.store.put_tax_settings(settings)
         self.tax = settings
+
+    # ----- cash drawer events -----
+
+    def set_drawer_passcode_required(self, required: bool) -> None:
+        with _writing():
+            self.store.put_drawer_passcode_required(required)
+        self.drawer_passcode_required = required
+
+    def _verify_drawer_passcode(self, passcode: str | None, now: float | None) -> None:
+        if passcode is None:
+            raise SaveFailed("Admin passcode required.")
+        admins = self.admins()
+        result = check_passcode(admins, passcode, time() if now is None else now)
+        try:
+            self.keep(admins)
+        except SaveFailed:
+            logging.getLogger(__name__).exception("wrong passcode count was not saved")
+        if result.person:
+            return
+        if result.wait:
+            raise SaveFailed(f"Too many wrong tries. Wait {result.wait} seconds.")
+        raise SaveFailed("Wrong passcode.")
+
+    def record_drawer_event(
+        self,
+        kind: str,
+        amount_cents: int,
+        clerk: str,
+        reason: str,
+        *,
+        passcode: str | None = None,
+        authorized: bool = False,
+        now: float | None = None,
+    ) -> CashDrawerEvent:
+        """Verify optional admin passcode, commit the drawer event, then pulse the drawer once."""
+        if self.drawer_passcode_required and not authorized:
+            self._verify_drawer_passcode(passcode, now)
+        with _writing():
+            event = self.store.record_drawer_event(kind, amount_cents, clerk, reason)
+        self.last_drawer_error = ""
+        if self._drawer is not None:
+            try:
+                self._drawer()
+            except Exception as error:
+                self.last_drawer_error = str(error)
+                logging.getLogger(__name__).exception("drawer event saved, but the drawer pulse failed")
+        return event
+
+    def no_sale(
+        self,
+        clerk: str,
+        reason: str,
+        *,
+        passcode: str | None = None,
+        authorized: bool = False,
+        now: float | None = None,
+    ) -> CashDrawerEvent:
+        return self.record_drawer_event(
+            "no_sale", 0, clerk, reason, passcode=passcode, authorized=authorized, now=now
+        )
+
+    def cash_drop(
+        self,
+        amount_cents: int,
+        clerk: str,
+        reason: str,
+        *,
+        passcode: str | None = None,
+        authorized: bool = False,
+        now: float | None = None,
+    ) -> CashDrawerEvent:
+        return self.record_drawer_event(
+            "cash_drop", amount_cents, clerk, reason, passcode=passcode, authorized=authorized, now=now
+        )
+
+    def float_top_up(
+        self,
+        amount_cents: int,
+        clerk: str,
+        reason: str,
+        *,
+        passcode: str | None = None,
+        authorized: bool = False,
+        now: float | None = None,
+    ) -> CashDrawerEvent:
+        return self.record_drawer_event(
+            "float_top_up", amount_cents, clerk, reason, passcode=passcode, authorized=authorized, now=now
+        )
+
+    def drawer_events(self) -> list[CashDrawerEvent]:
+        return self.store.drawer_events()
+
+    def drawer_totals(self) -> tuple[int, int]:
+        return self.store.drawer_totals()
 
     # ----- people -----
 

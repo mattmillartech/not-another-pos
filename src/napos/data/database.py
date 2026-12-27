@@ -137,6 +137,22 @@ MIGRATIONS = (
     """,
     # 4: products taken off the sale screen
     "ALTER TABLE product ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;",
+    # 5: audited cash drawer events (no-sale opens, cash drops, float top-ups)
+    """
+    CREATE TABLE cash_drawer_event (
+        id INTEGER PRIMARY KEY,
+        at TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('no_sale', 'cash_drop', 'float_top_up')),
+        amount INTEGER NOT NULL,
+        clerk TEXT NOT NULL,
+        reason TEXT NOT NULL CHECK (length(trim(reason)) > 0),
+        CHECK (
+            (kind = 'no_sale' AND amount = 0)
+            OR (kind = 'cash_drop' AND amount < 0)
+            OR (kind = 'float_top_up' AND amount > 0)
+        )
+    );
+    """,
 )
 
 

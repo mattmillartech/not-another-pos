@@ -64,6 +64,21 @@ class PastSale:
     rounding: int
 
 
+DRAWER_EVENT_KINDS = ("no_sale", "cash_drop", "float_top_up")
+
+
+@dataclass(frozen=True)
+class CashDrawerEvent:
+    """One append-only cash drawer event: no-sale open, cash drop, or float top-up."""
+
+    id: int
+    at: str
+    kind: str
+    amount: int  # signed cents: 0 for no_sale, <0 for cash_drop, >0 for float_top_up
+    clerk: str
+    reason: str
+
+
 class Store:
     def __init__(self, connection: Connection, clock: Callable[[], str] = _now) -> None:
         self.db = connection
@@ -332,6 +347,57 @@ class Store:
                 parts[held].append(MethodReturn(method, amount_back, vouchers, forfeited, payment))
             refunds.append(Refunded(tuple(parts[0]), tuple(parts[1])))
         return PastSale(lines, [r[2] for r in rows], [r[1] for r in rows], tenders, refunds, sale[0])
+
+    def drawer_passcode_required(self) -> bool:
+        row = self.db.execute("SELECT value FROM setting WHERE name = 'drawer.require_passcode'").fetchone()
+        return bool(row and row[0] == "1")
+
+    def put_drawer_passcode_required(self, required: bool) -> None:
+        with transaction(self.db):
+            self.db.execute(
+                "INSERT INTO setting VALUES ('drawer.require_passcode', ?)"
+                " ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+                ("1" if required else "0",),
+            )
+
+    def record_drawer_event(self, kind: str, amount_cents: int, clerk: str, reason: str) -> CashDrawerEvent:
+        """Append one audited drawer event. `amount_cents` is non-negative and signed by `kind`."""
+        if kind not in DRAWER_EVENT_KINDS:
+            raise ValueError(f"unknown drawer event kind: {kind!r}")
+        cleaned = " ".join(reason.split())
+        if not cleaned:
+            raise ValueError("a drawer event needs a reason")
+        if kind == "no_sale":
+            if amount_cents != 0:
+                raise ValueError("a no-sale open must have a zero amount")
+            signed = 0
+        else:
+            if amount_cents <= 0:
+                raise ValueError("cash drop and float top-up amounts must be positive")
+            signed = -amount_cents if kind == "cash_drop" else amount_cents
+        at = self.clock()
+        with transaction(self.db):
+            event_id = self.db.execute(
+                "INSERT INTO cash_drawer_event (at, kind, amount, clerk, reason) VALUES (?, ?, ?, ?, ?)",
+                (at, kind, signed, clerk, cleaned),
+            ).lastrowid
+        return CashDrawerEvent(int(event_id), at, kind, signed, clerk, cleaned)
+
+    def drawer_events(self) -> list[CashDrawerEvent]:
+        rows = self.db.execute(
+            "SELECT id, at, kind, amount, clerk, reason FROM cash_drawer_event ORDER BY id"
+        ).fetchall()
+        return [CashDrawerEvent(int(eid), at, kind, int(amt), clerk, reason) for eid, at, kind, amt, clerk, reason in rows]
+
+    def drawer_totals(self) -> tuple[int, int]:
+        """Return (float_top_ups_cents, cash_drops_cents), both non-negative."""
+        row = self.db.execute(
+            "SELECT"
+            " coalesce(sum(CASE WHEN kind = 'float_top_up' THEN amount ELSE 0 END), 0),"
+            " coalesce(sum(CASE WHEN kind = 'cash_drop' THEN -amount ELSE 0 END), 0)"
+            " FROM cash_drawer_event"
+        ).fetchone()
+        return int(row[0]), int(row[1])
 
     # ----- refunds -----
 
