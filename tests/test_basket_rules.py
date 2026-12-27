@@ -173,22 +173,30 @@ def test_vouchers_go_by_the_mark_a_product_has_now(till: Controller) -> None:
     till.tap("bread")
     till.tap("soap")
     till.holdCart()
-    change(till, "bread", voucher_ok=False)
-    change(till, "soap", voucher_ok=True)
+    change(till, "bread", eligible=frozenset())
+    change(till, "soap", eligible=frozenset({"Voucher"}))
     till.resumeParked(1)
     notes = " ".join(till.view["notice"]["lines"])
     assert "no longer pay for Bread loaf" in notes and "can now pay for Soap bar" in notes
     till.answerNotice(True)
     till.go("pay")
-    assert till.view["pay"]["voucherEligible"] == "$5.99" and not till.view["message"]
+    assert not till.view["message"]
+    till.payOther("")
+    assert till.view["pay"]["other"]["eligible"] == "$5.99"
 
 
 def test_a_mark_changed_with_the_basket_open_counts_before_any_payment(till: Controller) -> None:
     till.tap("bread")
-    change(till, "bread", voucher_ok=False)
+    change(till, "bread", eligible=frozenset())
     till.go("pay")
-    assert till.view["pay"]["voucherEligible"] == "$0.00" and not till.view["pay"]["canVoucher"]
     assert "Bread loaf" in till.view["message"]
+    till.payOther("")
+    panel = till.view["pay"]["other"]
+    assert (panel["eligible"], panel["ready"], panel["problem"]) == (
+        "$0.00",
+        False,
+        "Nothing on this sale is marked for it.",
+    )
 
 
 # ----- permission to sell past the count -----
@@ -268,7 +276,7 @@ def test_a_return_in_the_old_unit_does_not_move_the_new_count(store: Store) -> N
 def sold(store: Store, total: int, debit: int) -> None:
     item = Product("item", "Item", total, "Food")
     store.put_product(item)
-    sale = Sale(cash_step=5, methods=demo.METHODS)
+    sale = Sale(cash_step=5, methods={demo.VOUCHER.key: demo.VOUCHER.rules})
     sale.add(item, 2000)
     sale.set_discount(Discount("Admin", amount=total))
     sale.pay_exact("Debit", debit)

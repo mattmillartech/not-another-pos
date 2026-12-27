@@ -56,54 +56,19 @@ def _usb_roots() -> list[tuple[str, Path]]:
     return roots
 
 
-class CatalogImportDesk:
-    """State for one visit to the guided Admin CSV import screen."""
+class FolderPicker:
+    """Folders gone through by touch, starting at home or on a USB stick. `files` also lists the CSV files."""
 
-    def __init__(self, start_folder: Path | None = None) -> None:
+    def __init__(self, start_folder: Path | None = None, files: bool = False) -> None:
+        self.files = files
         self.folder: Path = (start_folder or Path.home()).resolve()
         self.default_folder: Path = self.folder
-        self.step: str = "files"  # "files" | "mapping" | "preview" | "done"
-        self.mode: ImportMode = "upsert"
-        self.busy: bool = False
-        self.busy_text: str = ""
-        self.file_path: Path | None = None
-        self.parsed: ParsedCsv | None = None
-        self.preset: PresetName = "native"
-        self.source: PresetName = "native"  # whose file it is, also once a column is mapped by hand
-        self.mapping: dict[str, str] = {}
-        self.dry_run: DryRunResult | None = None
-        self.filter_mode: str = "all"  # "all" | "errors" | "changes"
         self.file_page: int = 0
-        self.map_page: int = 0
-        self.preview_page: int = 0
-        self.done_added: int = 0
-        self.done_updated: int = 0
-        self.done_unchanged: int = 0
         self.notice: str = ""
         self.error: str = ""
+        self.busy: bool = False
+        self.busy_text: str = ""
         self._entries_cache: list[dict[str, Any]] = []
-        self.refresh_entries()
-
-    def reset(self, folder: Path | None = None) -> None:
-        if folder is not None:
-            self.folder = folder.resolve()
-        self.step = "files"
-        self.busy = False
-        self.busy_text = ""
-        self.file_path = None
-        self.parsed = None
-        self.preset = self.source = "native"
-        self.mapping = {}
-        self.dry_run = None
-        self.filter_mode = "all"
-        self.file_page = 0
-        self.map_page = 0
-        self.preview_page = 0
-        self.done_added = 0
-        self.done_updated = 0
-        self.done_unchanged = 0
-        self.notice = ""
-        self.error = ""
         self.refresh_entries()
 
     def refresh_entries(self) -> None:
@@ -119,7 +84,11 @@ class CatalogImportDesk:
             (p for p in items if kinds[p] == "dir" and not p.name.startswith(".")), key=lambda p: p.name.casefold()
         )
         csvs = sorted(
-            (p for p in items if kinds[p] == "file" and p.suffix.casefold() == ".csv" and not p.name.startswith(".")),
+            (
+                p
+                for p in items
+                if self.files and kinds[p] == "file" and p.suffix.casefold() == ".csv" and not p.name.startswith(".")
+            ),
             key=lambda p: p.name.casefold(),
         )
         for d in dirs:
@@ -142,6 +111,71 @@ class CatalogImportDesk:
         parent = self.folder.parent
         if parent != self.folder:
             self.browse(parent)
+
+    def turn(self, by: int) -> None:
+        last = max((len(self._entries_cache) - 1) // FILE_ROWS, 0)
+        self.file_page = max(0, min(self.file_page + by, last))
+
+    def folder_view(self) -> dict[str, Any]:
+        roots = [{"label": "Home", "path": str(self.default_folder)}]
+        for label, path in _usb_roots():
+            roots.append({"label": label, "path": str(path)})
+        start = self.file_page * FILE_ROWS
+        return {
+            "busy": self.busy,
+            "busyText": self.busy_text,
+            "folder": str(self.folder),
+            "canUp": self.folder.parent != self.folder,
+            "roots": roots,
+            "entries": self._entries_cache[start : start + FILE_ROWS],
+            "filePage": self.file_page,
+            "filePages": max((len(self._entries_cache) - 1) // FILE_ROWS + 1, 1),
+            "notice": self.notice,
+            "error": self.error,
+        }
+
+
+class CatalogImportDesk(FolderPicker):
+    """State for one visit to the guided Admin CSV import screen."""
+
+    def __init__(self, start_folder: Path | None = None) -> None:
+        super().__init__(start_folder, files=True)
+        self.step: str = "files"  # "files" | "mapping" | "preview" | "done"
+        self.mode: ImportMode = "upsert"
+        self.file_path: Path | None = None
+        self.parsed: ParsedCsv | None = None
+        self.preset: PresetName = "native"
+        self.source: PresetName = "native"  # whose file it is, also once a column is mapped by hand
+        self.mapping: dict[str, str] = {}
+        self.dry_run: DryRunResult | None = None
+        self.filter_mode: str = "all"  # "all" | "errors" | "changes"
+        self.map_page: int = 0
+        self.preview_page: int = 0
+        self.done_added: int = 0
+        self.done_updated: int = 0
+        self.done_unchanged: int = 0
+
+    def reset(self, folder: Path | None = None) -> None:
+        if folder is not None:
+            self.folder = folder.resolve()
+        self.step = "files"
+        self.busy = False
+        self.busy_text = ""
+        self.file_path = None
+        self.parsed = None
+        self.preset = self.source = "native"
+        self.mapping = {}
+        self.dry_run = None
+        self.filter_mode = "all"
+        self.file_page = 0
+        self.map_page = 0
+        self.preview_page = 0
+        self.done_added = 0
+        self.done_updated = 0
+        self.done_unchanged = 0
+        self.notice = ""
+        self.error = ""
+        self.refresh_entries()
 
     def set_parsed(self, path: Path, parsed: ParsedCsv) -> None:
         self.file_path = path
@@ -218,8 +252,7 @@ class CatalogImportDesk:
 
     def turn(self, by: int) -> None:
         if self.step == "files":
-            last = max((len(self._entries_cache) - 1) // FILE_ROWS, 0)
-            self.file_page = max(0, min(self.file_page + by, last))
+            super().turn(by)
         elif self.step == "mapping":
             last = max((len(CANONICAL_HEADERS) - 1) // MAP_ROWS, 0)
             self.map_page = max(0, min(self.map_page + by, last))
@@ -277,11 +310,6 @@ class CatalogImportDesk:
         return result
 
     def view(self) -> dict[str, Any]:
-        roots = [{"label": "Home", "path": str(self.default_folder)}]
-        for label, path in _usb_roots():
-            roots.append({"label": label, "path": str(path)})
-        file_pages = max((len(self._entries_cache) - 1) // FILE_ROWS + 1, 1)
-        f_start = self.file_page * FILE_ROWS
         map_pages = max((len(CANONICAL_HEADERS) - 1) // MAP_ROWS + 1, 1)
         preview_all = self._filtered_preview()
         preview_pages = max((len(preview_all) - 1) // PREVIEW_ROWS + 1, 1)
@@ -289,16 +317,9 @@ class CatalogImportDesk:
         p_start = p_page * PREVIEW_ROWS
         dry = self.dry_run
         return {
+            **self.folder_view(),
             "step": self.step,
-            "busy": self.busy,
-            "busyText": self.busy_text,
             "mode": self.mode,
-            "folder": str(self.folder),
-            "canUp": self.folder.parent != self.folder,
-            "roots": roots,
-            "entries": self._entries_cache[f_start : f_start + FILE_ROWS],
-            "filePage": self.file_page,
-            "filePages": file_pages,
             "fileName": self.file_path.name if self.file_path else "",
             "rowCount": len(self.parsed.rows) if self.parsed else 0,
             "preset": self.preset,
@@ -320,8 +341,6 @@ class CatalogImportDesk:
             "doneAdded": self.done_added,
             "doneUpdated": self.done_updated,
             "doneUnchanged": self.done_unchanged,
-            "notice": self.notice,
-            "error": self.error,
         }
 
 
@@ -331,9 +350,9 @@ def write_template_file(folder: Path) -> Path:
     return dest
 
 
-def write_catalog_file(folder: Path, products: list[Product]) -> Path:
+def write_catalog_file(folder: Path, products: list[Product], methods: dict[str, str]) -> Path:
     dest = folder / "napos-catalogue-export.csv"
-    dest.write_text(export_catalog_csv(products), encoding="utf-8")
+    dest.write_text(export_catalog_csv(products, methods), encoding="utf-8")
     return dest
 
 
@@ -341,3 +360,24 @@ def write_errors_file(folder: Path, dry_run: DryRunResult) -> Path:
     dest = folder / "napos-import-errors.csv"
     dest.write_text(export_errors_csv(dry_run.errors), encoding="utf-8")
     return dest
+
+
+def write_report_file(folder: Path, name: str, text: str) -> Path:
+    """Write a report beside any made before: one that exists is never replaced. Returns the file."""
+    stem, number = name.removesuffix(".csv"), 1
+    while True:
+        dest = folder / (f"{stem}.csv" if number == 1 else f"{stem}-{number}.csv")
+        try:
+            file = dest.open("x", encoding="utf-8-sig", newline="")  # the mark tells Excel that it is UTF-8
+        except FileExistsError:
+            number += 1
+            continue
+        try:
+            with file:
+                file.write(text)
+                file.flush()
+                os.fsync(file.fileno())  # it may be on a stick about to be pulled out
+        except BaseException:
+            dest.unlink(missing_ok=True)  # half a report must not pass for a whole one
+            raise
+        return dest

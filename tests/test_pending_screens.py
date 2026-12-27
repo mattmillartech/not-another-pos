@@ -257,8 +257,8 @@ def test_a_payment_that_cannot_be_kept_is_not_taken(shop: Shop) -> None:
     assert controller.sale.pending is None and "not started" in controller.view["message"]
     cash(controller, 100)
     assert controller.sale.payments == [] and "Hand it back" in controller.view["message"]
-    controller.payMode("voucher")
-    controller.acceptVouchers()
+    controller.payOther("")
+    controller.acceptOther()
     assert controller.sale.payments == [] and "Hand them back" in controller.view["message"]
     mend(shop.till, "pending_checkout")
     controller.payMode("card")
@@ -324,8 +324,8 @@ def test_vouchers_that_now_cover_too_much_say_so_with_the_same_total(shop: Shop)
     controller.tap("bread")
     controller.tap("coffee")
     controller.go("pay")
-    controller.payMode("voucher")
-    controller.acceptVouchers()
+    controller.payOther("")
+    controller.acceptOther()
     assert controller.sale.paid == 500
     shop.till.store.db.execute("UPDATE pending_payment SET applied = applied + 151")
     controller = shop.crash()
@@ -441,8 +441,8 @@ def test_the_unfinished_checkout_by_touch(shop: Shop) -> None:
     controller.tap("juice")
     controller.tap("pie")
     controller.go("pay")
-    controller.payMode("voucher")
-    controller.acceptVouchers()
+    controller.payOther("")
+    controller.acceptOther()
     for _ in range(5):
         cash(controller, 100)
     controller.payMode("others")

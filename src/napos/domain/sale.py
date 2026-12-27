@@ -6,8 +6,9 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 
 from .discount import Discount, code_in, shares
-from .money import ONE, line_total, round_cash
-from .refunds import CARDS, CASH, INVOICE, Method
+from .methods import FREE_CHANGE, MAX_CHANGE
+from .money import ONE, line_total, money, round_cash
+from .refunds import CARDS, CASH, INVOICE, Method, clash
 from .scale import TARE_SOURCES
 from .tax import TaxSettings, tax_on
 
@@ -24,7 +25,7 @@ class Product:
     weighed: bool = False
     unit: str = ""
     stock: int | None = None  # thousandths; None means not counted
-    voucher_ok: bool = False
+    eligible: frozenset[str] = frozenset()  # the methods for marked products that may pay for it
     tax: str = ""  # empty for the till's default, "none", or a rate key
     hidden: bool = False  # kept for past sales, but not offered on the sale screen
     tare: int = 0  # default container tare in thousandths of `unit`
@@ -155,15 +156,26 @@ class Payment:
     applied: int  # cents of the sale this payment covers
     received: int = 0  # cash handed over, or face value of vouchers
     rules: Method | None = None  # the method's rules when the payment was taken
+    customer: str = ""  # who an invoice is for
+    note: str = ""  # and what the clerk wrote on it
+
+    @property
+    def gives_change(self) -> bool:
+        return self.method == CASH or (self.rules is not None and self.rules.change)
 
     @property
     def change(self) -> int:
-        return self.received - self.applied if self.method == "Cash" else 0
+        return self.received - self.applied if self.gives_change else 0
+
+    @property
+    def cash(self) -> int:
+        """What it put into the drawer. Below zero when another method gave change in cash."""
+        return self.applied if self.method == CASH else -self.change
 
     @property
     def unused(self) -> int:
-        """Voucher value given up, because vouchers give no change."""
-        return 0 if self.method == "Cash" else max(self.received - self.applied, 0)
+        """Voucher value given up, because the vouchers give no change."""
+        return 0 if self.gives_change else max(self.received - self.applied, 0)
 
 
 @dataclass
@@ -272,20 +284,20 @@ class Sale:
         Either its total has moved, or its vouchers now cover more than the marked goods. The second can
         happen with the same total, when a discount is shared over the lines differently than it was then.
         """
-        return self.expected is not None and (self.expected != self.total or self.overpaid_by_vouchers)
+        return self.expected is not None and (self.expected != self.total or bool(self.overpaid_by))
+
+    def _eligible(self, method: str) -> int:
+        """What the goods marked for this method come to."""
+        return sum(line.gross for line in self.priced() if method in line.product.eligible)
+
+    def _paid_by(self, method: str) -> int:
+        return sum(p.applied for p in self.payments if p.method == method)
 
     @property
-    def _eligible(self) -> int:
-        return sum(line.gross for line in self.priced() if line.product.voucher_ok)
-
-    @property
-    def _restricted_paid(self) -> int:
-        return sum(p.applied for p in self.payments if p.rules and p.rules.restricted)
-
-    @property
-    def overpaid_by_vouchers(self) -> bool:
-        """Payments for marked products only have paid for something else."""
-        return self._restricted_paid > self._eligible
+    def overpaid_by(self) -> str:
+        """The method for marked products that has paid for something else, if there is one."""
+        found = (p.method for p in self.payments if p.rules and p.rules.restricted)
+        return next((method for method in found if self._paid_by(method) > self._eligible(method)), "")
 
     @property
     def frozen(self) -> bool:
@@ -307,16 +319,45 @@ class Sale:
         return round_cash(self.due, self.cash_step)
 
     @property
-    def voucher_due(self) -> int:
-        """The most that vouchers may still cover: unpaid eligible goods only."""
-        return max(min(self._eligible - self._restricted_paid, self.due), 0)
+    def cash_taken(self) -> int:
+        """What this sale has put into the drawer so far, less the change it gave."""
+        return sum(payment.cash for payment in self.payments)
+
+    @property
+    def invoice(self) -> Payment | None:
+        return next((payment for payment in self.payments if payment.method == INVOICE), None)
+
+    def due_for(self, method: str) -> int:
+        """The most that this method may still cover. One for marked products pays for nothing else."""
+        due = self.due
+        if self.rules_for(method).restricted:
+            due = min(self._eligible(method) - self._paid_by(method), due)
+        return max(due, 0)
+
+    def vouchers_for(self, method: str) -> int:
+        """How many vouchers cover all that this method may still pay for. Another would pay for nothing."""
+        face = self.rules_for(method).denomination
+        return -(-self.due_for(method) // face) if face else 0
+
+    def refuses(self, method: str) -> str:
+        """Why this method cannot pay for this sale beside what has paid already, or nothing when it can."""
+        paid = [payment.rules for payment in self.payments if payment.rules]
+        if clash([*paid, self.rules_for(method)]):
+            return "Only one voucher programme can pay for a sale, and one method for marked products."
+        return ""
 
     def _editable(self) -> None:
         if self.frozen:
             raise ValueError("the basket is frozen once a payment is taken or pending")
 
     def rules_for(self, method: str) -> Method:
-        """The method's rules, checked before any money is taken."""
+        """The method's rules, checked before any money is taken.
+
+        One that has paid for part of the sale keeps the rules it had then: a sale has one set for each method.
+        """
+        for payment in self.payments:
+            if payment.method == method and payment.rules:
+                return payment.rules
         if method in self.methods:
             return self.methods[method]
         if method in (CASH, INVOICE, *CARDS):
@@ -330,8 +371,10 @@ class Sale:
         rules = self.rules_for(method)
         if rules.denomination:
             raise ValueError("vouchers are taken whole, not as an amount")
-        if rules.restricted and amount > self.voucher_due:
+        if amount > self.due_for(method):
             raise ValueError("that method pays only for marked products")
+        if problem := self.refuses(method):
+            raise ValueError(problem)
         return Payment(method, amount, amount, rules)
 
     def _no_pending(self) -> None:
@@ -404,7 +447,6 @@ class Sale:
             weighed=False,
             unit="each",
             stock=None,
-            voucher_ok=False,
             tax=tax,
         )
         line = Line(
@@ -505,7 +547,9 @@ class Sale:
         return payment
 
     def pay_exact(self, method: str, amount: int) -> Payment:
-        """A card or invoice payment of `amount`, never more than is due."""
+        """A payment of just this amount, such as on a card. An invoice also needs a customer."""
+        if method == INVOICE:
+            raise ValueError("an invoice needs a customer")
         self._can_take()
         payment = self._exact(method, amount)
         self.payments.append(payment)
@@ -525,15 +569,58 @@ class Sale:
         if not self.frozen:
             self.expected = None  # the basket can change again
 
-    def pay_vouchers(self, face_value: int) -> Payment:
+    def pay_invoice(self, amount: int, customer: str, note: str = "") -> Payment:
+        """Put `amount` on an invoice, for the customer to pay later. A sale has at most one."""
         self._can_take()
-        rules = self.rules_for("Voucher")
-        if not rules.denomination or face_value % rules.denomination:
+        if not customer.strip():
+            raise ValueError("an invoice needs a customer")
+        if self.invoice:
+            raise ValueError("this sale has an invoice already")
+        payment = replace(
+            self._exact(INVOICE, amount), customer=" ".join(customer.split()), note=" ".join(note.split())
+        )
+        self.payments.append(payment)
+        return payment
+
+    def offer(self, method: str, received: int) -> Payment:
+        """What taking `received` in a method the owner set up would come to. Nothing is taken yet.
+
+        Vouchers are taken whole, and no more of them than it takes to cover it. Beyond what the method may still cover, one that gives change gives the
+        rest back in cash, rounded to a coin; vouchers that do not are worth no more; and any other
+        amount is refused.
+        """
+        rules = self.rules_for(method)
+        if rules.denomination and received % rules.denomination:
             raise ValueError("vouchers are taken whole")
-        applied = min(face_value, self.voucher_due)
-        if face_value <= 0 or applied <= 0:
-            raise ValueError("vouchers cannot cover anything on this sale")
-        payment = Payment("Voucher", applied, face_value, rules)
+        if problem := self.refuses(method):
+            raise ValueError(problem)
+        most = self.due_for(method)
+        if received <= 0 or most <= 0:
+            raise ValueError("that cannot cover anything on this sale")
+        if rules.denomination and received // rules.denomination > self.vouchers_for(method):
+            raise ValueError("that is more vouchers than it takes")
+        if rules.change and received > most:
+            coins = received // self.cash_step * self.cash_step  # never more change than was handed over
+            change = min(round_cash(received - most, self.cash_step), coins)
+            if change > MAX_CHANGE:
+                raise ValueError(f"that would give more than {money(MAX_CHANGE)} in change")
+            return Payment(method, received - change, received, rules)
+        if received > most and not rules.denomination:
+            raise ValueError("that method gives no change, so take no more than it may pay")
+        return Payment(method, min(received, most), received, rules)
+
+    def pay_other(self, method: str, received: int, admin: bool = False) -> Payment:
+        """Take vouchers, or an amount, in a method the owner set up.
+
+        `admin`: an admin has allowed it, which change above `FREE_CHANGE` needs. That is cash out of the
+        drawer for something that is not cash, unlike the change for a note.
+        """
+        self._can_take()
+        payment = self.offer(method, received)
+        if payment.change > FREE_CHANGE and not admin:
+            raise ValueError(f"change above {money(FREE_CHANGE)} needs the admin passcode")
+        if payment.rules and payment.rules.change and received > self.due:
+            self.rounding += payment.applied - self.due  # only change given in cash is ever rounded
         self.payments.append(payment)
         return payment
 

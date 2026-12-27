@@ -21,7 +21,9 @@ from napos.domain.catalog_csv import (
 from napos.domain.sale import Product
 
 EXISTING = {
-    "bread": Product("bread", "Bread loaf", 650, "Food", stock=8000, voucher_ok=True, barcode="111", code="B1"),
+    "bread": Product(
+        "bread", "Bread loaf", 650, "Food", stock=8000, eligible=frozenset({"Voucher"}), barcode="111", code="B1"
+    ),
     "cheese": Product("cheese", "Cheese", 1899, "By weight", weighed=True, unit="kg", tax="reduced"),
 }
 TAX_KEYS = ("standard", "reduced")
@@ -221,7 +223,7 @@ def dry_run(text: str, existing: dict[str, Product] | None = None, **options):
 
 
 HAM = Product(
-    "ham", "Ham", 2000, "By weight", weighed=True, unit="kg", stock=5000, voucher_ok=True, tax="reduced",
+    "ham", "Ham", 2000, "By weight", weighed=True, unit="kg", stock=5000, eligible=frozenset({"Voucher"}), tax="reduced",
     hidden=True, tare=120, barcode="222", code="H1",
 )  # fmt: skip
 
