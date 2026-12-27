@@ -550,6 +550,8 @@ MIGRATIONS = (
     """
     UPDATE pending_payment SET customer = 'No name' WHERE method = 'Invoice' AND customer = '';
     """,
+    # 19: optional small catalogue pictures, included automatically in database backups
+    "ALTER TABLE product ADD COLUMN picture BLOB NOT NULL DEFAULT X'';",
 )
 
 
