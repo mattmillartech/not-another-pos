@@ -17,7 +17,7 @@ def make_view(controller: Controller) -> QQuickView:
     view.controller = controller  # type: ignore[attr-defined]  # must outlive the screens
     view.setTitle("Not Another POS (demo)")
     view.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
-    view.rootContext().setContextProperty("app", controller)
+    view.setInitialProperties({"app": controller})
     view.setSource(QUrl.fromLocalFile(str(QML)))
     if view.status() != QQuickView.Status.Ready:
         raise RuntimeError("; ".join(error.toString() for error in view.errors()))

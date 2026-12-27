@@ -1,9 +1,25 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 Rectangle {
+    id: root
+    required property var app
     width: 1024
     height: 768
     color: "#20262c"
+
+    Component { id: startScreen; StartScreen { app: root.app } }
+    Component { id: sellScreen; SellScreen { app: root.app } }
+    Component { id: payScreen; PayScreen { app: root.app } }
+    Component { id: savedScreen; SavedScreen { app: root.app } }
+    Component { id: adminScreen; AdminScreen { app: root.app } }
+    Component { id: importScreen; ImportScreen { app: root.app } }
+    Component { id: refundScreen; RefundScreen { app: root.app } }
+    Component { id: closeScreen; CloseScreen { app: root.app } }
+    Component { id: settingsScreen; SettingsScreen { app: root.app } }
+    Component { id: drawerScreen; DrawerScreen { app: root.app } }
+    Component { id: lockScreen; LockScreen { app: root.app } }
+    Component { id: nameScreen; NameScreen { app: root.app } }
 
     Rectangle {
         anchors.centerIn: parent
@@ -15,27 +31,27 @@ Rectangle {
 
         Loader {
             anchors.fill: parent
-            source: {
-                switch (app.view.screen) {
-                case "start": return "StartScreen.qml"
-                case "pay": return "PayScreen.qml"
-                case "saved": return "SavedScreen.qml"
-                case "admin": return "AdminScreen.qml"
-                case "import": return "ImportScreen.qml"
-                case "refund": return "RefundScreen.qml"
-                case "close": return "CloseScreen.qml"
-                case "settings": return "SettingsScreen.qml"
-                default: return "SellScreen.qml"
+            sourceComponent: {
+                switch (root.app.view.screen) {
+                case "start": return startScreen
+                case "pay": return payScreen
+                case "saved": return savedScreen
+                case "admin": return adminScreen
+                case "import": return importScreen
+                case "refund": return refundScreen
+                case "close": return closeScreen
+                case "settings": return settingsScreen
+                default: return sellScreen
                 }
             }
         }
         Loader {
             anchors.fill: parent
-            source: app.view.drawer.kind ? "DrawerScreen.qml" : ""
+            sourceComponent: root.app.view.drawer.kind ? drawerScreen : null
         }
         Loader {
             anchors.fill: parent
-            source: app.view.lock.title ? "LockScreen.qml" : app.view.naming.title ? "NameScreen.qml" : ""
+            sourceComponent: root.app.view.lock.title ? lockScreen : root.app.view.naming.title ? nameScreen : null
         }
     }
 }

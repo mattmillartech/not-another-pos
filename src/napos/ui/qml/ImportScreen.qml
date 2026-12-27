@@ -1,11 +1,14 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 Item {
-    property var v: app.view
-    property var imp: v.importing
+    id: screen
+    required property var app
+    property var v: screen.app.view
+    property var imp: screen.v.importing
 
-    Header { title: "ADMIN  \u00b7  Import CSV"; admin: true }
-    Btn { x: 824; y: 4; width: 192; height: 48; text: "Back to products"; enabled: !imp.busy; onTapped: app.go("admin") }
+    Header { app: screen.app; title: "ADMIN  \u00b7  Import CSV"; admin: true }
+    Btn { x: 824; y: 4; width: 192; height: 48; text: "Back to products"; enabled: !screen.imp.busy; onTapped: screen.app.go("admin") }
 
     // Step indicator bar
     Row {
@@ -20,17 +23,19 @@ Item {
                 { key: "done", label: "4. Done" }
             ]
             Rectangle {
+                id: stepBadge
+                required property var modelData
                 width: 246
                 height: 48
                 radius: 8
-                color: imp.step === modelData.key ? "#1f3b57" : "#ffffff"
-                border.color: imp.step === modelData.key ? "#1f3b57" : "#8b949e"
+                color: screen.imp.step === stepBadge.modelData.key ? "#1f3b57" : "#ffffff"
+                border.color: screen.imp.step === stepBadge.modelData.key ? "#1f3b57" : "#8b949e"
                 Label {
                     anchors.centerIn: parent
                     font.pixelSize: 18
-                    font.bold: imp.step === modelData.key
-                    color: imp.step === modelData.key ? "#ffffff" : "#16202a"
-                    text: modelData.label
+                    font.bold: screen.imp.step === stepBadge.modelData.key
+                    color: screen.imp.step === stepBadge.modelData.key ? "#ffffff" : "#16202a"
+                    text: stepBadge.modelData.label
                 }
             }
         }
@@ -38,24 +43,25 @@ Item {
 
     // STEP 1: Choose CSV file from local or USB storage
     Item {
-        visible: imp.step === "files"
+        visible: screen.imp.step === "files"
         x: 0; y: 120; width: 1024; height: 648
 
         Item {
             x: 8; y: 0; width: 600; height: 640
             Row {
                 spacing: 8
-                Btn { width: 88; height: 48; text: "Up"; enabled: imp.canUp && !imp.busy; onTapped: app.importUp() }
+                Btn { width: 88; height: 48; text: "Up"; enabled: screen.imp.canUp && !screen.imp.busy; onTapped: screen.app.importUp() }
                 Repeater {
-                    model: imp.roots || []
+                    model: screen.imp.roots || []
                     Btn {
+                        required property var modelData
                         width: 162
                         height: 48
                         size: 16
-                        selected: imp.folder === modelData.path
+                        selected: screen.imp.folder === modelData.path
                         text: modelData.label
-                        enabled: !imp.busy
-                        onTapped: app.importBrowse(modelData.path)
+                        enabled: !screen.imp.busy
+                        onTapped: screen.app.importBrowse(modelData.path)
                     }
                 }
             }
@@ -67,25 +73,26 @@ Item {
                 font.pixelSize: 16
                 color: "#374151"
                 elide: Text.ElideLeft
-                text: "Folder: " + (imp.folder || "")
+                text: "Folder: " + (screen.imp.folder || "")
             }
             Column {
                 y: 96
                 spacing: 8
                 Repeater {
-                    model: imp.entries || []
+                    model: screen.imp.entries || []
                     Btn {
+                        required property var modelData
                         width: 600
                         height: 64
                         size: 18
                         text: modelData.isDir ? ("[Folder]  " + modelData.name) : modelData.name
-                        enabled: !imp.busy
-                        onTapped: app.importSelectFile(modelData.path)
+                        enabled: !screen.imp.busy
+                        onTapped: screen.app.importSelectFile(modelData.path)
                     }
                 }
             }
             Label {
-                visible: (imp.entries || []).length === 0
+                visible: (screen.imp.entries || []).length === 0
                 y: 120
                 width: 600
                 wrapMode: Text.WordWrap
@@ -95,14 +102,14 @@ Item {
             Row {
                 y: 576
                 spacing: 8
-                Btn { width: 160; height: 64; text: "Previous"; enabled: imp.filePage > 0 && !imp.busy; onTapped: app.importTurn(-1) }
+                Btn { width: 160; height: 64; text: "Previous"; enabled: screen.imp.filePage > 0 && !screen.imp.busy; onTapped: screen.app.importTurn(-1) }
                 Label {
                     width: 264; height: 64
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
-                    text: "Page " + ((imp.filePage || 0) + 1) + " of " + (imp.filePages || 1)
+                    text: "Page " + ((screen.imp.filePage || 0) + 1) + " of " + (screen.imp.filePages || 1)
                 }
-                Btn { width: 160; height: 64; text: "Next"; enabled: (imp.filePage || 0) + 1 < (imp.filePages || 1) && !imp.busy; onTapped: app.importTurn(1) }
+                Btn { width: 160; height: 64; text: "Next"; enabled: (screen.imp.filePage || 0) + 1 < (screen.imp.filePages || 1) && !screen.imp.busy; onTapped: screen.app.importTurn(1) }
             }
         }
 
@@ -111,31 +118,31 @@ Item {
             Label { font.bold: true; text: "Import mode" }
             Btn {
                 y: 32; width: 400; height: 64
-                selected: imp.mode === "upsert"
-                enabled: !imp.busy
+                selected: screen.imp.mode === "upsert"
+                enabled: !screen.imp.busy
                 text: "Update and add (upsert by key)"
-                onTapped: app.importSetMode("upsert")
+                onTapped: screen.app.importSetMode("upsert")
             }
             Btn {
                 y: 104; width: 400; height: 64
-                selected: imp.mode === "add_only"
-                enabled: !imp.busy
+                selected: screen.imp.mode === "add_only"
+                enabled: !screen.imp.busy
                 text: "Add new only (reject existing keys)"
-                onTapped: app.importSetMode("add_only")
+                onTapped: screen.app.importSetMode("add_only")
             }
 
             Label { y: 188; font.bold: true; text: "Templates & export" }
             Btn {
                 y: 220; width: 400; height: 64
-                enabled: !imp.busy
+                enabled: !screen.imp.busy
                 text: "Export starter template (.csv)"
-                onTapped: app.exportTemplate()
+                onTapped: screen.app.exportTemplate()
             }
             Btn {
                 y: 292; width: 400; height: 64
-                enabled: !imp.busy
+                enabled: !screen.imp.busy
                 text: "Export current catalog (.csv)"
-                onTapped: app.exportCatalog()
+                onTapped: screen.app.exportCatalog()
             }
 
             Label {
@@ -143,22 +150,22 @@ Item {
                 width: 400
                 wrapMode: Text.WordWrap
                 font.bold: true
-                color: imp.error ? "#a3261b" : "#14633f"
-                text: imp.error || imp.notice || ""
+                color: screen.imp.error ? "#a3261b" : "#14633f"
+                text: screen.imp.error || screen.imp.notice || ""
             }
 
             Btn {
                 y: 576; width: 400; height: 64
-                enabled: !imp.busy
+                enabled: !screen.imp.busy
                 text: "Back to products"
-                onTapped: app.go("admin")
+                onTapped: screen.app.go("admin")
             }
         }
     }
 
     // STEP 2: Auto-mapped columns with touch-friendly paged controls
     Item {
-        visible: imp.step === "mapping"
+        visible: screen.imp.step === "mapping"
         x: 0; y: 120; width: 1024; height: 648
 
         Row {
@@ -168,17 +175,17 @@ Item {
                 verticalAlignment: Text.AlignVCenter
                 wrapMode: Text.WordWrap
                 font.bold: true
-                text: (imp.fileName || "") + " (" + (imp.rowCount || 0) + " rows) \u00b7 " + (imp.presetLabel || "")
+                text: (screen.imp.fileName || "") + " (" + (screen.imp.rowCount || 0) + " rows) \u00b7 " + (screen.imp.presetLabel || "")
             }
-            Btn { width: 112; height: 56; size: 16; selected: imp.preset === "native"; text: "Native"; enabled: !imp.busy; onTapped: app.importSetPreset("native") }
-            Btn { width: 112; height: 56; size: 16; selected: imp.preset === "square"; text: "Square"; enabled: !imp.busy; onTapped: app.importSetPreset("square") }
-            Btn { width: 112; height: 56; size: 16; selected: imp.preset === "shopify"; text: "Shopify"; enabled: !imp.busy; onTapped: app.importSetPreset("shopify") }
+            Btn { width: 112; height: 56; size: 16; selected: screen.imp.preset === "native"; text: "Native"; enabled: !screen.imp.busy; onTapped: screen.app.importSetPreset("native") }
+            Btn { width: 112; height: 56; size: 16; selected: screen.imp.preset === "square"; text: "Square"; enabled: !screen.imp.busy; onTapped: screen.app.importSetPreset("square") }
+            Btn { width: 112; height: 56; size: 16; selected: screen.imp.preset === "shopify"; text: "Shopify"; enabled: !screen.imp.busy; onTapped: screen.app.importSetPreset("shopify") }
             Btn {
                 width: 260; height: 56; size: 16
-                selected: imp.mode === "add_only"
-                enabled: !imp.busy
-                text: imp.mode === "upsert" ? "Mode: Update & add" : "Mode: Add new only"
-                onTapped: app.importSetMode(imp.mode === "upsert" ? "add_only" : "upsert")
+                selected: screen.imp.mode === "add_only"
+                enabled: !screen.imp.busy
+                text: screen.imp.mode === "upsert" ? "Mode: Update & add" : "Mode: Add new only"
+                onTapped: screen.app.importSetMode(screen.imp.mode === "upsert" ? "add_only" : "upsert")
             }
         }
 
@@ -189,27 +196,29 @@ Item {
         Column {
             x: 8; y: 96; spacing: 8
             Repeater {
-                model: imp.mapRows || []
+                model: screen.imp.mapRows || []
                 Item {
+                    id: mapRow
+                    required property var modelData
                     width: 1008; height: 64
                     Label {
                         width: 252; height: 64
                         verticalAlignment: Text.AlignVCenter
                         font.bold: true
-                        text: modelData.label
+                        text: mapRow.modelData.label
                     }
                     Btn {
                         x: 260; width: 400; height: 64
-                        selected: modelData.column !== "(unmapped)"
-                        enabled: !imp.busy
-                        text: modelData.column
-                        onTapped: app.importCycleColumn(modelData.field)
+                        selected: mapRow.modelData.column !== "(unmapped)"
+                        enabled: !screen.imp.busy
+                        text: mapRow.modelData.column
+                        onTapped: screen.app.importCycleColumn(mapRow.modelData.field)
                     }
                     Label {
                         x: 672; width: 336; height: 64
                         verticalAlignment: Text.AlignVCenter
                         color: "#374151"
-                        text: modelData.sample
+                        text: mapRow.modelData.sample
                     }
                 }
             }
@@ -219,27 +228,27 @@ Item {
             x: 8; y: 540; width: 1008
             color: "#a3261b"
             font.bold: true
-            text: imp.error || ""
+            text: screen.imp.error || ""
         }
 
         Row {
             x: 8; y: 576; spacing: 8
-            Btn { width: 140; height: 64; text: "Back"; enabled: !imp.busy; onTapped: app.importBack() }
-            Btn { width: 140; height: 64; text: "Previous"; enabled: (imp.mapPage || 0) > 0 && !imp.busy; onTapped: app.importTurn(-1) }
+            Btn { width: 140; height: 64; text: "Back"; enabled: !screen.imp.busy; onTapped: screen.app.importBack() }
+            Btn { width: 140; height: 64; text: "Previous"; enabled: (screen.imp.mapPage || 0) > 0 && !screen.imp.busy; onTapped: screen.app.importTurn(-1) }
             Label {
                 width: 160; height: 64
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
-                text: "Page " + ((imp.mapPage || 0) + 1) + " of " + (imp.mapPages || 1)
+                text: "Page " + ((screen.imp.mapPage || 0) + 1) + " of " + (screen.imp.mapPages || 1)
             }
-            Btn { width: 140; height: 64; text: "Next"; enabled: (imp.mapPage || 0) + 1 < (imp.mapPages || 1) && !imp.busy; onTapped: app.importTurn(1) }
-            Btn { width: 396; height: 64; primary: true; text: "Preview import"; enabled: !imp.busy; onTapped: app.importRunPreview() }
+            Btn { width: 140; height: 64; text: "Next"; enabled: (screen.imp.mapPage || 0) + 1 < (screen.imp.mapPages || 1) && !screen.imp.busy; onTapped: screen.app.importTurn(1) }
+            Btn { width: 396; height: 64; primary: true; text: "Preview import"; enabled: !screen.imp.busy; onTapped: screen.app.importRunPreview() }
         }
     }
 
     // STEP 3: Dry-run preview and atomic commit
     Item {
-        visible: imp.step === "preview"
+        visible: screen.imp.step === "preview"
         x: 0; y: 120; width: 1024; height: 648
 
         Row {
@@ -248,61 +257,63 @@ Item {
                 width: 520; height: 56
                 verticalAlignment: Text.AlignVCenter
                 font.bold: true
-                text: "New: " + (imp.newCount || 0) + "   Update: " + (imp.updateCount || 0) + "   Same: " + (imp.unchangedCount || 0) + "   Errors: " + (imp.errorCount || 0)
+                text: "New: " + (screen.imp.newCount || 0) + "   Update: " + (screen.imp.updateCount || 0) + "   Same: " + (screen.imp.unchangedCount || 0) + "   Errors: " + (screen.imp.errorCount || 0)
             }
-            Btn { width: 120; height: 56; size: 16; selected: imp.filterMode === "all"; text: "All"; enabled: !imp.busy; onTapped: app.importSetFilter("all") }
-            Btn { width: 160; height: 56; size: 16; selected: imp.filterMode === "changes"; text: "Changes"; enabled: !imp.busy; onTapped: app.importSetFilter("changes") }
+            Btn { width: 120; height: 56; size: 16; selected: screen.imp.filterMode === "all"; text: "All"; enabled: !screen.imp.busy; onTapped: screen.app.importSetFilter("all") }
+            Btn { width: 160; height: 56; size: 16; selected: screen.imp.filterMode === "changes"; text: "Changes"; enabled: !screen.imp.busy; onTapped: screen.app.importSetFilter("changes") }
             Btn {
                 width: 184; height: 56; size: 16
-                selected: imp.filterMode === "errors"
-                danger: (imp.errorCount || 0) > 0
-                text: "Errors (" + (imp.errorCount || 0) + ")"
-                enabled: !imp.busy
-                onTapped: app.importSetFilter("errors")
+                selected: screen.imp.filterMode === "errors"
+                danger: (screen.imp.errorCount || 0) > 0
+                text: "Errors (" + (screen.imp.errorCount || 0) + ")"
+                enabled: !screen.imp.busy
+                onTapped: screen.app.importSetFilter("errors")
             }
         }
 
         Column {
             x: 8; y: 68; spacing: 8
             Repeater {
-                model: imp.previewRows || []
+                model: screen.imp.previewRows || []
                 Rectangle {
+                    id: previewRow
+                    required property var modelData
                     width: 1008
                     height: 72
                     radius: 8
                     color: "#ffffff"
-                    border.color: modelData.action === "error" ? "#a3261b" : "#cfd6dd"
-                    border.width: modelData.action === "error" ? 2 : 1
+                    border.color: previewRow.modelData.action === "error" ? "#a3261b" : "#cfd6dd"
+                    border.width: previewRow.modelData.action === "error" ? 2 : 1
 
                     Rectangle {
                         x: 10; y: 16; width: 92; height: 40; radius: 6
-                        color: modelData.action === "add" ? "#14633f" : modelData.action === "update" ? "#1f3b57" : modelData.action === "error" ? "#a3261b" : "#6b7280"
+                        color: previewRow.modelData.action === "add" ? "#14633f" : previewRow.modelData.action === "update" ? "#1f3b57" : previewRow.modelData.action === "error" ? "#a3261b" : "#6b7280"
                         Label {
                             anchors.centerIn: parent
                             font.pixelSize: 15
                             font.bold: true
                             color: "#ffffff"
-                            text: modelData.badge
+                            text: previewRow.modelData.badge
                         }
                     }
                     Label {
                         x: 114; y: 8; width: 760
                         font.pixelSize: 18
                         font.bold: true
-                        text: modelData.title
+                        text: previewRow.modelData.title
                     }
                     Label {
                         x: 880; y: 8; width: 116
                         horizontalAlignment: Text.AlignRight
                         font.pixelSize: 18
                         font.bold: true
-                        text: modelData.price
+                        text: previewRow.modelData.price
                     }
                     Label {
                         x: 114; y: 38; width: 882
                         font.pixelSize: 16
-                        color: modelData.action === "error" ? "#a3261b" : "#374151"
-                        text: modelData.detail
+                        color: previewRow.modelData.action === "error" ? "#a3261b" : "#374151"
+                        text: previewRow.modelData.detail
                     }
                 }
             }
@@ -313,47 +324,47 @@ Item {
             verticalAlignment: Text.AlignVCenter
             font.pixelSize: 17
             font.bold: true
-            color: (imp.error || (imp.errorCount || 0) > 0) ? "#a3261b" : "#14633f"
-            text: imp.error || imp.notice || (
-                (imp.errorCount || 0) > 0
-                    ? ("Commit blocked: fix " + imp.errorCount + " error(s) in the CSV, or export the error report.")
-                    : (!imp.canCommit ? "Nothing to import: all rows match the current catalog." : "Ready to import."
-                        + (imp.stockCount ? " " + imp.stockCount + " stock count(s) will be corrected." : "")
-                        + (imp.skippedCount ? " " + imp.skippedCount + " picture-only row(s) left out." : ""))
+            color: (screen.imp.error || (screen.imp.errorCount || 0) > 0) ? "#a3261b" : "#14633f"
+            text: screen.imp.error || screen.imp.notice || (
+                (screen.imp.errorCount || 0) > 0
+                    ? ("Commit blocked: fix " + screen.imp.errorCount + " error(s) in the CSV, or export the error report.")
+                    : (!screen.imp.canCommit ? "Nothing to import: all rows match the current catalog." : "Ready to import."
+                        + (screen.imp.stockCount ? " " + screen.imp.stockCount + " stock count(s) will be corrected." : "")
+                        + (screen.imp.skippedCount ? " " + screen.imp.skippedCount + " picture-only row(s) left out." : ""))
             )
         }
 
         Row {
             x: 8; y: 576; spacing: 8
-            Btn { width: 120; height: 64; text: "Back"; enabled: !imp.busy; onTapped: app.importBack() }
-            Btn { width: 120; height: 64; text: "Previous"; enabled: (imp.previewPage || 0) > 0 && !imp.busy; onTapped: app.importTurn(-1) }
+            Btn { width: 120; height: 64; text: "Back"; enabled: !screen.imp.busy; onTapped: screen.app.importBack() }
+            Btn { width: 120; height: 64; text: "Previous"; enabled: (screen.imp.previewPage || 0) > 0 && !screen.imp.busy; onTapped: screen.app.importTurn(-1) }
             Label {
                 width: 116; height: 64
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
-                text: ((imp.previewPage || 0) + 1) + " / " + (imp.previewPages || 1)
+                text: ((screen.imp.previewPage || 0) + 1) + " / " + (screen.imp.previewPages || 1)
             }
-            Btn { width: 120; height: 64; text: "Next"; enabled: (imp.previewPage || 0) + 1 < (imp.previewPages || 1) && !imp.busy; onTapped: app.importTurn(1) }
+            Btn { width: 120; height: 64; text: "Next"; enabled: (screen.imp.previewPage || 0) + 1 < (screen.imp.previewPages || 1) && !screen.imp.busy; onTapped: screen.app.importTurn(1) }
             Btn {
                 width: 196; height: 64
-                danger: (imp.errorCount || 0) > 0
-                enabled: (imp.errorCount || 0) > 0 && !imp.busy
+                danger: (screen.imp.errorCount || 0) > 0
+                enabled: (screen.imp.errorCount || 0) > 0 && !screen.imp.busy
                 text: "Export errors"
-                onTapped: app.importExportErrors()
+                onTapped: screen.app.importExportErrors()
             }
             Btn {
                 width: 296; height: 64
                 primary: true
-                enabled: imp.canCommit
+                enabled: screen.imp.canCommit
                 text: "Commit import"
-                onTapped: app.importCommit()
+                onTapped: screen.app.importCommit()
             }
         }
     }
 
     // STEP 4: Done
     Item {
-        visible: imp.step === "done"
+        visible: screen.imp.step === "done"
         x: 0; y: 120; width: 1024; height: 648
 
         Rectangle {
@@ -367,7 +378,7 @@ Item {
                 Label { font.pixelSize: 32; font.bold: true; color: "#14633f"; text: "Catalog import complete" }
                 Label {
                     font.pixelSize: 24
-                    text: "Added: " + (imp.doneAdded || 0) + "    Updated: " + (imp.doneUpdated || 0) + "    Unchanged: " + (imp.doneUnchanged || 0)
+                    text: "Added: " + (screen.imp.doneAdded || 0) + "    Updated: " + (screen.imp.doneUpdated || 0) + "    Unchanged: " + (screen.imp.doneUnchanged || 0)
                 }
                 Label {
                     width: 636
@@ -380,15 +391,15 @@ Item {
 
         Row {
             x: 162; y: 448; spacing: 16
-            Btn { width: 342; height: 64; text: "Import another file"; onTapped: app.importBack() }
-            Btn { width: 342; height: 64; primary: true; text: "Back to products"; onTapped: app.go("admin") }
+            Btn { width: 342; height: 64; text: "Import another file"; onTapped: screen.app.importBack() }
+            Btn { width: 342; height: 64; primary: true; text: "Back to products"; onTapped: screen.app.go("admin") }
         }
     }
 
     // Busy overlay while off-UI-thread work runs
     Rectangle {
         anchors.fill: parent
-        visible: imp.busy
+        visible: screen.imp.busy
         color: "#66000000"
         MouseArea { anchors.fill: parent }
         Rectangle {
@@ -401,7 +412,7 @@ Item {
                 anchors.centerIn: parent
                 font.pixelSize: 22
                 font.bold: true
-                text: imp.busyText || "Working..."
+                text: screen.imp.busyText || "Working..."
             }
         }
     }

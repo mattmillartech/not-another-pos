@@ -1,6 +1,9 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 Grid {
+    id: keypad
+    required property var app
     columns: 3
     spacing: 8
     property int keyWidth: 104
@@ -8,11 +11,12 @@ Grid {
     Repeater {
         model: ["7", "8", "9", "4", "5", "6", "1", "2", "3", ".", "0", "back"]
         Btn {
-            width: parent.keyWidth
-            height: parent.keyHeight
+            required property var modelData
+            width: keypad.keyWidth
+            height: keypad.keyHeight
             size: 26
             text: modelData === "back" ? "\u232b" : modelData
-            onTapped: app.key(modelData)
+            onTapped: keypad.app.key(modelData)
         }
     }
 }

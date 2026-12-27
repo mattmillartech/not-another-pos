@@ -1,10 +1,12 @@
 import QtQuick
 
 Item {
+    id: summary
+    required property var app
     width: 400
     height: 696
-    property var v: app.view
-    property var p: v.pay
+    property var v: summary.app.view
+    property var p: summary.v.pay
 
     Rectangle {
         id: summaryCard
@@ -40,14 +42,14 @@ Item {
                     y: 24
                     font.pixelSize: 15
                     color: "#4a545e"
-                    text: p.itemCountText
+                    text: summary.p.itemCountText
                 }
                 Label {
                     anchors.right: parent.right
                     y: 0
                     font.pixelSize: 24
                     font.bold: true
-                    text: p.total
+                    text: summary.p.total
                 }
             }
 
@@ -63,33 +65,35 @@ Item {
                     text: "RECORDED PAYMENTS"
                 }
                 Label {
-                    visible: p.payments.length === 0 && !p.hasPending
+                    visible: summary.p.payments.length === 0 && !summary.p.hasPending
                     font.pixelSize: 16
                     color: "#5b6670"
                     text: "No payments taken yet"
                 }
                 Label {
-                    visible: p.earlier > 0
+                    visible: summary.p.earlier > 0
                     width: 368
                     font.pixelSize: 16
                     color: "#4a545e"
-                    text: "and " + p.earlier + " earlier, " + p.earlierTotal
+                    text: "and " + summary.p.earlier + " earlier, " + summary.p.earlierTotal
                 }
                 Repeater {
-                    model: p.payments.slice(p.earlier)
+                    model: summary.p.payments.slice(summary.p.earlier)
                     Item {
+                        id: paymentRow
+                        required property var modelData
                         width: 368
                         height: 24
-                        Label { width: 240; text: modelData.method }
-                        Label { anchors.right: parent.right; font.bold: true; text: "\u2212" + modelData.amount }
+                        Label { width: 240; text: paymentRow.modelData.method }
+                        Label { anchors.right: parent.right; font.bold: true; text: "\u2212" + paymentRow.modelData.amount }
                     }
                 }
                 Item {
-                    visible: p.hasPending
+                    visible: summary.p.hasPending
                     width: 368
                     height: 24
-                    Label { width: 240; color: "#a3261b"; text: p.pendingMethod + " (pending)" }
-                    Label { anchors.right: parent.right; font.bold: true; color: "#a3261b"; text: p.pending }
+                    Label { width: 240; color: "#a3261b"; text: summary.p.pendingMethod + " (pending)" }
+                    Label { anchors.right: parent.right; font.bold: true; color: "#a3261b"; text: summary.p.pending }
                 }
             }
 
@@ -97,7 +101,7 @@ Item {
 
             Item {
                 width: 368
-                height: p.cashRounded ? 56 : 34
+                height: summary.p.cashRounded ? 56 : 34
                 Label {
                     y: 4
                     font.pixelSize: 20
@@ -109,14 +113,14 @@ Item {
                     y: 0
                     font.pixelSize: 28
                     font.bold: true
-                    text: p.remainingDue
+                    text: summary.p.remainingDue
                 }
                 Label {
-                    visible: p.cashRounded
+                    visible: summary.p.cashRounded
                     y: 34
                     font.pixelSize: 15
                     color: "#4a545e"
-                    text: "Cash due: " + p.cashDue
+                    text: "Cash due: " + summary.p.cashDue
                 }
             }
         }
@@ -126,24 +130,24 @@ Item {
         y: summaryCard.height + 12
         x: 4
         width: 392
-        visible: p.locked
+        visible: summary.p.locked
         wrapMode: Text.WordWrap
         font.pixelSize: 16
         font.bold: true
         color: "#a3261b"
-        text: p.lockReason
+        text: summary.p.lockReason
     }
 
     // One place for both, so a second tap on Reverse payment lands on the safe choice.
     Btn {
         y: 560
-        visible: p.canReverse
+        visible: summary.p.canReverse
         width: 400
         height: 64
         size: 20
-        danger: !p.reversing
-        text: p.reversing ? "Keep payments" : "Reverse payment"
-        onTapped: p.reversing ? app.cancelReverse() : app.startReverse()
+        danger: !summary.p.reversing
+        text: summary.p.reversing ? "Keep payments" : "Reverse payment"
+        onTapped: summary.p.reversing ? summary.app.cancelReverse() : summary.app.startReverse()
     }
 
     Btn {
@@ -152,7 +156,7 @@ Item {
         height: 64
         size: 24
         text: "Back to the sale"
-        enabled: v.count > 0 && !v.entering && !p.locked && !p.unsaved
-        onTapped: app.go("sell")
+        enabled: summary.v.count > 0 && !summary.v.entering && !summary.p.locked && !summary.p.unsaved
+        onTapped: summary.app.go("sell")
     }
 }

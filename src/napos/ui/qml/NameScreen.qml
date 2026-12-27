@@ -1,11 +1,13 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 Rectangle {
     id: screen
-    property var n: app.view.naming
+    required property var app
+    property var n: screen.app.view.naming
     color: "#eef1f4"
     MouseArea { anchors.fill: parent }  // nothing underneath can be touched
-    Header { title: screen.n.title || ""; admin: !!screen.n.admin }
+    Header { app: screen.app; title: screen.n.title || ""; admin: !!screen.n.admin }
     Rectangle {
         x: 16; y: 80; width: 992; height: 72; radius: 8; color: "white"; border.color: "#8b949e"
         Label { x: 16; width: 960; elide: Text.ElideLeft; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 32; text: (screen.n.text || "") + "|" }
@@ -16,21 +18,23 @@ Rectangle {
         Repeater {
             model: ["1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm,.-", "&()/"]
             Row {
+                id: keyRow
+                required property var modelData
                 spacing: 10
                 anchors.horizontalCenter: parent.horizontalCenter
                 Repeater {
-                    model: modelData.split("")
-                    Btn { width: 90; height: 72; size: 26; text: screen.n.upper ? modelData.toUpperCase() : modelData; onTapped: app.nameKey(modelData) }
+                    model: keyRow.modelData.split("")
+                    Btn { required property var modelData; width: 90; height: 72; size: 26; text: screen.n.upper ? modelData.toUpperCase() : modelData; onTapped: screen.app.nameKey(modelData) }
                 }
             }
         }
     }
     Row {
         x: 16; y: 660; spacing: 12
-        Btn { width: 160; height: 80; text: "Cancel"; onTapped: app.nameCancel() }
-        Btn { width: 160; height: 80; selected: !!screen.n.shift; text: "Shift"; onTapped: app.nameShift() }
-        Btn { width: 300; height: 80; text: "Space"; onTapped: app.nameKey(" ") }
-        Btn { width: 160; height: 80; size: 26; text: "\u232b"; onTapped: app.nameBack() }
-        Btn { width: 164; height: 80; primary: true; size: 24; text: "OK"; onTapped: app.nameOk() }
+        Btn { width: 160; height: 80; text: "Cancel"; onTapped: screen.app.nameCancel() }
+        Btn { width: 160; height: 80; selected: !!screen.n.shift; text: "Shift"; onTapped: screen.app.nameShift() }
+        Btn { width: 300; height: 80; text: "Space"; onTapped: screen.app.nameKey(" ") }
+        Btn { width: 160; height: 80; size: 26; text: "\u232b"; onTapped: screen.app.nameBack() }
+        Btn { width: 164; height: 80; primary: true; size: 24; text: "OK"; onTapped: screen.app.nameOk() }
     }
 }

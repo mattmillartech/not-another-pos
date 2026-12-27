@@ -1,6 +1,8 @@
 import QtQuick
 
 Rectangle {
+    id: header
+    required property var app
     property string title: ""
     property bool admin: false
     property real bannerCenter: width / 2
@@ -14,13 +16,13 @@ Rectangle {
         color: "white"
         font.pixelSize: 22
         font.bold: true
-        text: parent.title
+        text: header.title
     }
     Label {
         id: banner
-        x: Math.round(parent.bannerCenter - width / 2)
+        x: Math.round(header.bannerCenter - width / 2)
         anchors.verticalCenter: parent.verticalCenter
         color: "#ffd76a"
-        text: app.view.banner
+        text: header.app.view.banner
     }
 }
