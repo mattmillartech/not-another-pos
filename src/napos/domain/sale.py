@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 
-from .discount import Discount, shares
+from .discount import Discount, code_in, shares
 from .money import ONE, line_total, round_cash
 from .refunds import CARDS, CASH, INVOICE, Method
+from .scale import TARE_SOURCES
 from .tax import TaxSettings, tax_on
+
+CUSTOM_LABEL = "Custom amount"
+MAX_CUSTOM = 100_000  # cents: the most one custom amount may be
 
 
 @dataclass(frozen=True)
@@ -22,27 +27,87 @@ class Product:
     voucher_ok: bool = False
     tax: str = ""  # empty for the till's default, "none", or a rate key
     hidden: bool = False  # kept for past sales, but not offered on the sale screen
+    tare: int = 0  # default container tare in thousandths of `unit`
     barcode: str = ""  # optional EAN/UPC/GTIN barcode
     code: str = ""  # optional short lookup code
+
+    def __post_init__(self) -> None:
+        if self.tare < 0:
+            raise ValueError("tare weight cannot be negative")
+        if self.tare > 0 and not self.weighed:
+            raise ValueError("only weighed products can have a default tare weight")
+
+
+LINE_DISCOUNT_KINDS = ("", "amount", "percent", "override")
 
 
 @dataclass
 class Line:
     product: Product
-    quantity: int
+    quantity: int  # billed quantity; for weighed lines this is the net weight
     typed_weight: bool = False
     tax_points: int = 0  # the rate when the line was added
     tax_included: bool = False
     off: int = 0  # its share of a discount on the sale
+    custom: bool = False  # a one-off amount, not a catalogue product
+    discount_kind: str = ""  # "", "amount", "percent", or "override"
+    discount_value: int = 0  # cents off, hundredths of a percent, or override unit price in cents
+    discount_cents: int = 0  # computed line adjustment in cents (may be negative if override > shelf)
+    discount_label: str = ""  # the code or the admin that allowed the line discount
+
+    tare_weight: int = 0  # thousandths, already taken off `quantity`
+    tare_source: str = ""  # "", "preset", "scale", or "manual"
+
+    def __post_init__(self) -> None:
+        if self.tare_weight < 0:
+            raise ValueError("tare weight cannot be negative")
+        if self.tare_source not in TARE_SOURCES:
+            raise ValueError(f"unknown tare source: {self.tare_source!r}")
+        if not self.product.weighed and (self.tare_weight or self.tare_source):
+            raise ValueError("non-weighed lines cannot have a tare weight")
+        self.recompute_discount()
+
+    @property
+    def gross_weight(self) -> int:
+        """Goods and container together; 0 for a line not sold by weight."""
+        return self.quantity + self.tare_weight if self.product.weighed else 0
+
+    def recompute_discount(self) -> None:
+        """Validate line discount settings and recompute `discount_cents` in integer cents."""
+        if self.discount_kind not in LINE_DISCOUNT_KINDS:
+            raise ValueError(f"unknown line discount kind: {self.discount_kind!r}")
+        if self.discount_kind == "":
+            if self.discount_value != 0:
+                raise ValueError("discount value must be zero when no line discount is set")
+            self.discount_cents = 0
+        elif self.discount_kind == "amount":
+            if self.discount_value <= 0:
+                raise ValueError("line discount amount must be above zero")
+            self.discount_cents = min(self.discount_value, self.shelf_total)
+        elif self.discount_kind == "percent":
+            if not 0 < self.discount_value <= 10000:
+                raise ValueError("line discount percentage must be above zero and at most 100")
+            self.discount_cents = (self.shelf_total * self.discount_value + 5000) // 10000
+        elif self.discount_kind == "override":
+            if self.discount_value < 0:
+                raise ValueError("override price cannot be negative")
+            if self.custom and self.discount_value > MAX_CUSTOM:
+                raise ValueError("that is more than one custom amount may be")
+            self.discount_cents = self.shelf_total - line_total(self.discount_value, self.quantity)
 
     @property
     def shelf_total(self) -> int:
         return line_total(self.product.price, self.quantity)
 
     @property
+    def subtotal(self) -> int:
+        """Shelf price times quantity, less any line discount or price override."""
+        return self.shelf_total - self.discount_cents
+
+    @property
     def total(self) -> int:
-        """Shelf price times quantity, less its share of any discount."""
-        return self.shelf_total - self.off
+        """Line subtotal, less its share of any whole-sale discount."""
+        return self.subtotal - self.off
 
     @property
     def tax(self) -> int:
@@ -87,12 +152,17 @@ class Sale:
         return sum(line.shelf_total for line in self.lines)
 
     @property
+    def subtotal(self) -> int:
+        """Sum of line subtotals after per-line discounts and overrides, before whole-sale discount."""
+        return sum(line.subtotal for line in self.lines)
+
+    @property
     def discount_total(self) -> int:
-        return self.discount.off(self.shelf_total) if self.discount else 0
+        return self.discount.off(self.subtotal) if self.discount else 0
 
     def priced(self) -> list[Line]:
-        """The lines as they will be charged, each with its share of the discount."""
-        offs = shares(self.discount_total, [line.shelf_total for line in self.lines])
+        """The lines as they will be charged, each with its share of the whole-sale discount."""
+        offs = shares(self.discount_total, [line.subtotal for line in self.lines])
         return [replace(line, off=off) for line, off in zip(self.lines, offs)]
 
     @property
@@ -106,6 +176,28 @@ class Sale:
     def set_discount(self, discount: Discount | None) -> None:
         self._editable()
         self.discount = discount
+
+    def set_line_discount(self, index: int, kind: str = "", value: int = 0, label: str = "") -> None:
+        """Apply or clear a per-line discount or one-off price override on `self.lines[index]`."""
+        self._editable()
+        line = self.lines[index]
+        # Validate on a copy first so a bad input leaves the line untouched.
+        updated = replace(line, discount_kind=kind, discount_value=value, discount_label=label)
+        self.lines[index] = updated
+
+    def amount_used(self, label: str, line: int | None = None) -> bool:
+        """Whether a fixed amount allowed by `label` is already off this sale.
+
+        The place about to be changed does not count: `line`, or the whole sale when None.
+        """
+        whole = self.discount
+        if line is not None and whole and whole.amount and whole.label == label:
+            return True
+        return any(
+            other.discount_kind == "amount" and other.discount_label == label
+            for index, other in enumerate(self.lines)
+            if index != line
+        )
 
     @property
     def paid(self) -> int:
@@ -124,6 +216,16 @@ class Sale:
     def frozen(self) -> bool:
         """No changes to the basket once money has been taken or may have been."""
         return bool(self.payments) or self.pending is not None
+
+    @property
+    def reversible(self) -> bool:
+        """Payments may be reversed only on a sale that is part paid, with no card payment pending."""
+        return bool(self.payments) and self.pending is None and not self.complete
+
+    @property
+    def can_park(self) -> bool:
+        """Any non-empty, unpaid basket may be parked."""
+        return bool(self.lines) and not self.frozen
 
     @property
     def cash_due(self) -> int:
@@ -163,33 +265,140 @@ class Sale:
         if self.pending is not None:
             raise ValueError("settle the pending card payment first")
 
-    def add(self, product: Product, quantity: int = ONE, typed_weight: bool = False) -> None:
+    def add(
+        self,
+        product: Product,
+        quantity: int = ONE,
+        typed_weight: bool = False,
+        tare_weight: int = 0,
+        tare_source: str = "",
+    ) -> None:
         self._editable()
         if quantity <= 0:
             raise ValueError("quantity must be above zero")
+        if tare_weight < 0:
+            raise ValueError("tare weight cannot be negative")
+        if tare_weight > 0 and not product.weighed:
+            raise ValueError("only weighed products can have a tare weight")
+        if tare_weight > 0 and not tare_source:
+            raise ValueError("a non-zero tare weight needs a tare source")
+        source = tare_source if tare_weight > 0 else ""
         rate = self.tax.rate_for(product.tax)
-        new = Line(product, quantity, typed_weight, rate.points if rate else 0, bool(rate) and self.tax.included)
+        new = Line(
+            product,
+            quantity,
+            typed_weight,
+            rate.points if rate else 0,
+            bool(rate) and self.tax.included,
+            tare_weight=tare_weight,
+            tare_source=source,
+        )
         if not product.weighed:
             for line in self.lines:
-                # A change to the product or its tax applies to new lines only.
+                if line.custom:
+                    continue
+                # A change to the product, its tax, or a line discount applies to separate lines only.
                 same = replace(line.product, stock=None) == replace(product, stock=None)
-                if same and (line.tax_points, line.tax_included) == (new.tax_points, new.tax_included):
+                if (
+                    same
+                    and (line.tax_points, line.tax_included) == (new.tax_points, new.tax_included)
+                    and (line.discount_kind, line.discount_value, line.discount_cents)
+                    == (new.discount_kind, new.discount_value, new.discount_cents)
+                ):
                     line.quantity += quantity
                     return
         self.lines.append(new)
 
-    def set_quantity(self, index: int, quantity: int) -> None:
+    def add_custom(self, amount: int, label: str = "", tax: str = "") -> Line:
+        """Add a one-off custom amount line with no catalogue product, stock or voucher eligibility."""
+        self._editable()
+        if amount <= 0:
+            raise ValueError("amount must be above zero")
+        if amount > MAX_CUSTOM:
+            raise ValueError("that is more than one custom amount may be")
+        clean = " ".join(label.split()) or CUSTOM_LABEL
+        rate = self.tax.rate_for(tax)
+        product = Product(
+            key="",
+            name=clean,
+            price=amount,
+            category="",
+            weighed=False,
+            unit="each",
+            stock=None,
+            voucher_ok=False,
+            tax=tax,
+        )
+        line = Line(
+            product,
+            ONE,
+            typed_weight=False,
+            tax_points=rate.points if rate else 0,
+            tax_included=bool(rate) and self.tax.included,
+            custom=True,
+        )
+        self.lines.append(line)
+        return line
+
+    def add_weighed(
+        self,
+        product: Product,
+        gross_weight: int,
+        tare_weight: int = 0,
+        tare_source: str = "",
+        typed_weight: bool = False,
+    ) -> None:
+        """Add a weighed item billed strictly on net weight (gross minus tare)."""
+        if not product.weighed:
+            raise ValueError("product is not sold by weight")
+        if gross_weight <= 0:
+            raise ValueError("gross weight must be above zero")
+        if tare_weight < 0:
+            raise ValueError("tare weight cannot be negative")
+        net = gross_weight - tare_weight
+        if net <= 0:
+            raise ValueError("net weight must be above zero")
+        self.add(product, net, typed_weight=typed_weight, tare_weight=tare_weight, tare_source=tare_source)
+
+    def set_quantity(
+        self,
+        index: int,
+        quantity: int,
+        *,
+        tare_weight: int | None = None,
+        tare_source: str | None = None,
+        typed_weight: bool | None = None,
+    ) -> None:
         self._editable()
         if quantity <= 0:
             raise ValueError("quantity must be above zero")
-        self.lines[index].quantity = quantity
+        line = self.lines[index]
+        if line.product.weighed:
+            new_tare = line.tare_weight if tare_weight is None else tare_weight
+            if new_tare < 0:
+                raise ValueError("tare weight cannot be negative")
+            new_source = line.tare_source if tare_source is None else tare_source
+            if new_tare > 0 and not new_source:
+                raise ValueError("a non-zero tare weight needs a tare source")
+            if new_source not in TARE_SOURCES:
+                raise ValueError(f"unknown tare source: {new_source!r}")
+            line.quantity = quantity
+            line.tare_weight = new_tare
+            line.tare_source = new_source if new_tare > 0 else ""
+            if typed_weight is not None:
+                line.typed_weight = typed_weight
+        else:
+            line.quantity = quantity
+        line.recompute_discount()
 
     def remove(self, index: int) -> None:
         self._editable()
         del self.lines[index]
 
     def in_basket(self, key: str) -> int:
-        return sum(line.quantity for line in self.lines if line.product.key == key)
+        if not key:
+            return 0
+        return sum(line.quantity for line in self.lines if not line.custom and line.product.key == key)
 
     def pay_cash(self, received: int) -> Payment:
         """Take cash. Less than the amount due pays part of the sale.
@@ -240,3 +449,79 @@ class Sale:
         payment = Payment("Voucher", applied, face_value, rules)
         self.payments.append(payment)
         return payment
+
+    def reverse_payments(self) -> list[Payment]:
+        """Take the payments off so the basket can be edited again.
+
+        The till calls this once the reversal is recorded; see `Till.reverse_payments`.
+        """
+        self._no_pending()
+        if not self.reversible:
+            raise ValueError("no payments to reverse, or the sale is already paid in full")
+        reversed_payments = list(self.payments)
+        self.payments.clear()
+        self.rounding = 0
+        return reversed_payments
+
+def item_count(lines: Iterable[Line]) -> int:
+    """Units in a basket. A weighed line, or part of a piece, counts as one."""
+    return sum(1 if line.product.weighed or line.quantity % ONE else line.quantity // ONE for line in lines)
+
+
+@dataclass(frozen=True)
+class ParkedCart:
+    """An unpaid basket set aside so the next customer can be served."""
+
+    id: int
+    at: str
+    clerk: str
+    lines: tuple[Line, ...]
+    discount: Discount | None = None
+    note: str = ""
+    checkout: str = ""  # kept, so payments reversed before it was parked still belong to its sale
+    resumed: bool = False  # it was on the sale screen, and its sale was never finished
+
+    @property
+    def item_count(self) -> int:
+        return item_count(self.lines)
+
+    @property
+    def sale(self) -> Sale:
+        """The basket as it was priced, for its totals."""
+        return Sale(lines=[replace(line) for line in self.lines], discount=self.discount)
+
+    @property
+    def total(self) -> int:
+        return self.sale.total
+
+    @property
+    def admin_allowed(self) -> bool:
+        """Whether an admin, not a code, allowed any of its discounts."""
+        labels = [line.discount_label for line in self.lines if line.discount_kind]
+        if self.discount:
+            labels.append(self.discount.label)
+        return any(not code_in(label) for label in labels)
+
+    def checked(self, codes: Mapping[str, Discount], admin: str = "") -> tuple[ParkedCart, list[str]]:
+        """This basket without the discounts whose code has gone or changed since, and what was taken off.
+
+        `admin` is who has just allowed the rest again, when that was needed.
+        """
+        gone: list[str] = []
+        lines = []
+        for line in self.lines:
+            code = code_in(line.discount_label)
+            if line.discount_kind and code:
+                now = codes.get(code)
+                still = ("percent", now.points) if now and now.points else ("amount", now.amount if now else 0)
+                if now is None or (line.discount_kind, line.discount_value) != still:
+                    gone.append(f"{line.discount_label} on {line.product.name}")
+                    line = replace(line, discount_kind="", discount_value=0, discount_label="")
+            elif line.discount_kind and admin:
+                line = replace(line, discount_label=admin)
+            lines.append(line)
+        discount = self.discount
+        if discount and code_in(discount.label) and codes.get(code_in(discount.label)) != discount:
+            gone.append(f"{discount.label} on the sale")
+            discount = None
+        return replace(self, lines=tuple(lines), discount=discount), gone

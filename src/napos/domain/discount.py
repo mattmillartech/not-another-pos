@@ -23,6 +23,14 @@ class Discount:
         return min(self.amount, total)
 
 
+CODE = "Code "  # starts the label of a discount that a code allowed
+
+
+def code_in(label: str) -> str:
+    """The discount code in a label, or nothing when an admin allowed the discount."""
+    return label.removeprefix(CODE) if label.startswith(CODE) else ""
+
+
 def shares(off: int, totals: Sequence[int]) -> list[int]:
     """Split `off` over the lines in proportion to their totals, to the exact cent."""
     whole = sum(totals)

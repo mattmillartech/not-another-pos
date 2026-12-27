@@ -556,6 +556,7 @@ def validate_import(
             )
             continue
 
+        existing = existing_products.get(key)
         product = Product(
             key=key,
             name=name,
@@ -567,10 +568,10 @@ def validate_import(
             voucher_ok=voucher_ok,
             tax=tax,
             hidden=hidden,
+            tare=existing.tare if (existing is not None and weighed) else 0,
             barcode=barcode,
             code=code,
         )
-        existing = existing_products.get(key)
         if existing is None:
             new_products.append(product)
             detail = f"New · {category}" + (f" · stock {quantity_text(stock)}" if stock is not None else "")
