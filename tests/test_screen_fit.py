@@ -884,4 +884,5 @@ def test_a_long_supplier_fits_the_product_screen_and_its_report(shop: Shop) -> N
     app.reportShow()
     shop.read("Sales by supplier")
     shop.read("No supplier")
+    shop.read(supplier)
     shop.clear()
