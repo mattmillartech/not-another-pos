@@ -311,3 +311,14 @@ def test_a_new_supplier_is_typed_into_an_empty_field() -> None:
     app.nameOk()  # "No supplier" is how one is taken off
     assert app.view["naming"]["message"] == "Type a supplier name."
     assert app.products["a"].supplier == "Southgate"
+
+
+def test_emptying_the_group_being_shown_stops_showing_it() -> None:
+    app = controller(gifts())
+    app.openPicker("groups")
+    app.choose("Gifts")
+    app._admin_group = "Gifts"
+    for key, group in list(groups(app).items()):
+        if group == "Gifts":
+            app.toggleMember(key)
+    assert app._admin_group == ""

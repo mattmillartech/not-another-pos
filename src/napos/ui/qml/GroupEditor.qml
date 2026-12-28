@@ -9,6 +9,9 @@ Rectangle {
     width: 1024
     height: 704
     color: "#eef1f4"
+    // The second tap of a double tap that opened this must not change a member.
+    onVisibleChanged: if (visible) justOpened.restart()
+    Timer { id: justOpened; interval: Qt.styleHints.mouseDoubleClickInterval }
     MouseArea { anchors.fill: parent }  // nothing under it is reached
 
     Label { x: 8; width: 664; height: 56; verticalAlignment: Text.AlignVCenter; font.pixelSize: 24; font.bold: true; text: "Group: " + (editor.g.name || "") + "  \u00b7  " + (editor.g.count || "") }
@@ -18,7 +21,7 @@ Rectangle {
         x: 8
         y: 72
         model: editor.g.products || []
-        onPicked: function(value) { editor.app.toggleMember(value) }
+        onPicked: function(value) { if (!justOpened.running) editor.app.toggleMember(value) }
     }
     Label {
         x: 8

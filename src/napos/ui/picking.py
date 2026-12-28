@@ -266,6 +266,8 @@ class Choosing:
             return
         member = self.products[key].group_name.casefold() == edit.name.casefold()
         if self._set_group([key], "" if member else edit.name):
+            if self._admin_group.casefold() == edit.name.casefold() and not self._members(edit.name):
+                self._admin_group = ""  # no group of that name is left to show
             self._emit()
 
     @Slot(int)
