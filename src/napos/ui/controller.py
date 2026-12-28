@@ -1022,9 +1022,22 @@ class Controller(
 
     @Slot(str)
     def choosePasscode(self, name: str) -> None:
-        if self._elevated and name in self.till.people:
-            self._lock = Lock("set", name)
-            self._emit()
+        person = self.till.people.get(name)
+        if not self._elevated or person is None:
+            return
+        if person.admin:
+            if self._screen != "settings":
+                return
+            if any(admin.passcode for admin in self.till.admins()):
+
+                def open_set(_by: str) -> None:
+                    if self._elevated and self._screen == "settings" and name in self.till.people:
+                        self._lock = Lock("set", name)
+
+                self._ask_admin("", f"To change {name}'s passcode.", act=open_set)
+                return
+        self._lock = Lock("set", name)
+        self._emit()
 
     @Slot(str)
     def removePasscode(self, name: str) -> None:
