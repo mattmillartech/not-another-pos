@@ -5,52 +5,18 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from PySide6.QtCore import Slot
 
 from ..services.reports import ReportDesk
-from ..services.till import SaveFailed, Till
-from .importing import CatalogImportDesk, FolderPicker, write_report_file
-from .state import Good
+from ..services.till import SaveFailed
+from .importing import FolderPicker, write_report_file
+from .state import ControllerHost, Good
 
 
-class Reporting:
+class Reporting(ControllerHost):
     """The part of the controller behind ReportScreen.qml."""
-
-    if TYPE_CHECKING:  # what the controller has
-        till: Till
-        now: Callable[[], float]
-        _screen: str
-        _elevated: bool
-        _importer: CatalogImportDesk
-
-        def _emit(self, message: str = "") -> None: ...
-        def _open_naming(
-            self,
-            purpose: str,
-            text: str = "",
-            *,
-            title: str = "",
-            hint: str = "",
-            done: Callable[[str], str] | None = None,
-        ) -> None: ...
-        def _run_action(
-            self,
-            screen: str,
-            act: Callable[[], str | None],
-            *,
-            allow: bool = True,
-            save_prefix: str = "Not saved: ",
-            before: Callable[[], None] | None = None,
-            after: Callable[[], None] | None = None,
-        ) -> None: ...
-        def _unfinished(self) -> bool: ...
-        def _method_name(self, method: str) -> str: ...
-        def _open_close_history(self, close_id: int) -> str: ...
-        def _run_off_thread(
-            self, work: Callable[[], Any], on_done: Callable[[Any, Exception | None], None]
-        ) -> None: ...
 
     def _new_reports(self) -> None:
         self._reports = ReportDesk(self.till, lambda: datetime.fromtimestamp(self.now()), self._method_name)

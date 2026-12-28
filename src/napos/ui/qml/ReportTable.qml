@@ -89,7 +89,6 @@ Item {
         Btn { x: 890; y: 9; width: 108; height: 84; visible: sums.paged; size: 16; text: "More\n" + ((screen.r.linePage || 0) + 1) + " of " + screen.r.linePages; onTapped: screen.app.reportMoreLines() }
     }
 
-    Btn { x: 496; y: 696; width: 112; height: 64; text: "Change"; onTapped: screen.app.reportChange() }
     Pager {
         x: 8; y: 696; barHeight: 64; buttonWidth: 144; labelWidth: 168
         page: screen.r.page || 0
