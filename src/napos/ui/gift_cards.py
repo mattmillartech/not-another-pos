@@ -19,7 +19,7 @@ from ..domain.stored_value import (
 )
 from .state import ControllerHost, Good
 
-GC_LIST_ROWS = 7
+GC_LIST_ROWS = 6
 GC_HISTORY_ROWS = 6
 
 
@@ -57,6 +57,14 @@ class GiftCards(ControllerHost):
             problem = "Enter or generate a card code."
         elif self._gc_sell_action == "issue" and existing is not None:
             problem = f"Card {code} already exists. Switch to Reload."
+        elif self._gc_sell_action == "issue" and (
+            reserved := self.till.gift_card_reserved(
+                code,
+                exclude_parked_id=self._active,
+                exclude_checkout=self._checkout,
+            )
+        ):
+            problem = reserved
         elif self._gc_sell_action == "reload" and existing is None:
             problem = f"Card {code} was not found."
         elif typed > MAX_LOAD:
@@ -130,7 +138,7 @@ class GiftCards(ControllerHost):
             "gc_sell_code",
             self._gc_sell_code,
             title="Gift card code",
-            hint="Type or scan the card code (e.g. GC-4829-1037).",
+            hint="Type the card code (e.g. GC-4829-1037).",
             done=take,
         )
 
@@ -156,6 +164,15 @@ class GiftCards(ControllerHost):
         existing = self.till.gift_card_summary(code)
         if self._gc_sell_action == "issue" and existing is not None:
             self._emit(f"Card {code} already exists. Switch to Reload.")
+            return
+        if self._gc_sell_action == "issue" and (
+            reserved := self.till.gift_card_reserved(
+                code,
+                exclude_parked_id=self._active,
+                exclude_checkout=self._checkout,
+            )
+        ):
+            self._emit(reserved)
             return
         if self._gc_sell_action == "reload" and existing is None:
             self._emit(f"Card {code} was not found.")

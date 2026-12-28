@@ -14,7 +14,12 @@ from ..domain.methods import EXCEPTIONS, FREE_CHANGE, MAX_CHANGE, OtherMethod
 from ..domain.money import money
 from ..domain.refunds import CARDS
 from ..domain.sale import Payment
-from ..domain.stored_value import check_redemption, validate_code
+from ..domain.stored_value import (
+    LOOKUP_LOCKOUT_SECONDS,
+    LOOKUP_MAX_MISSES,
+    check_redemption,
+    validate_code,
+)
 from ..services.invoices import short_note
 from .state import ControllerHost
 
@@ -41,6 +46,8 @@ class Paying(ControllerHost):
         self._vouchers = 1
         self._billing: Billing | None = None
         self._gc_code = ""
+        self._gc_misses = 0
+        self._gc_locked_until = 0.0
 
     # ----- cards -----
 
@@ -223,35 +230,72 @@ class Paying(ControllerHost):
         self._staged_card, self._reversing, self._entry = "", False, ""
         self._emit()
 
+    def _gc_lookup_locked(self) -> int:
+        """Seconds left in a lookup lockout, or 0 if lookups are allowed."""
+        remaining = self._gc_locked_until - self.now()
+        if remaining > 0:
+            return max(1, int(remaining + 0.999))
+        if self._gc_locked_until > 0:
+            self._gc_misses = 0
+            self._gc_locked_until = 0.0
+        return 0
+
+    def _record_gc_lookup(self, code: str) -> str:
+        """Validate and record a gift card lookup attempt, enforcing the miss limit."""
+        wait = self._gc_lookup_locked()
+        if wait:
+            return f"Too many unknown card codes. Wait {wait} seconds before trying again."
+        normalized = validate_code(code)
+        summary = self.till.gift_card_summary(normalized)
+        if summary is None:
+            self._gc_misses += 1
+            if self._gc_misses >= LOOKUP_MAX_MISSES:
+                self._gc_locked_until = self.now() + LOOKUP_LOCKOUT_SECONDS
+                wait = int(LOOKUP_LOCKOUT_SECONDS)
+                self._gc_code = ""
+                return f"Too many unknown card codes. Wait {wait} seconds before trying again."
+            self._gc_code = normalized
+            return ""
+        self._gc_misses = 0
+        self._gc_locked_until = 0.0
+        self._gc_code = normalized
+        return ""
+
     @Slot()
     def giftCardPayEnterCode(self) -> None:
         if self._pay != "giftcard":
             return
+        wait = self._gc_lookup_locked()
+        if wait:
+            self._emit(f"Too many unknown card codes. Wait {wait} seconds before trying again.")
+            return
 
         def take(text: str) -> str:
             try:
-                self._gc_code = validate_code(text)
+                return self._record_gc_lookup(text)
             except ValueError as error:
                 return str(error)
-            return ""
 
         self._open_naming(
             "gc_pay_code",
             self._gc_code,
             title="Gift card code",
-            hint="Scan or type the card code (e.g. GC-4829-1037).",
+            hint="Type the card code (e.g. GC-4829-1037).",
             done=take,
         )
 
     @Slot(str)
     def giftCardPayLookup(self, code: str) -> None:
-        """Set and look up a gift card code directly (e.g. from barcode scan)."""
+        """Set and look up a gift card code."""
         if self._pay != "giftcard":
             return
         try:
-            self._gc_code = validate_code(code)
+            err = self._record_gc_lookup(code)
         except ValueError as error:
             self._emit(str(error))
+            return
+        if err:
+            self._emit(err)
             return
         self._emit()
 
@@ -260,6 +304,9 @@ class Paying(ControllerHost):
         sale = self.sale
         if self._pay != "giftcard" or sale.mismatch or self._unsaved is not None:
             return "", 0, 0, ""
+        wait = self._gc_lookup_locked()
+        if wait:
+            return "", 0, 0, f"Too many unknown card codes. Wait {wait} seconds before trying again."
         code = self._gc_code
         if not code:
             return "", 0, 0, ""
@@ -318,6 +365,9 @@ class Paying(ControllerHost):
     def payInvoice(self) -> None:
         """Make out an invoice for the split amount, which is all that is due when nothing was typed."""
         if self._settle_first() or not self._can_stage:
+            return
+        if self.sale.has_gift_card_lines:
+            self._emit("Gift cards must be paid now and cannot be put on an invoice.")
             return
         if self.sale.invoice:
             self._emit("This sale has an invoice already. Reverse the payments to change it.")

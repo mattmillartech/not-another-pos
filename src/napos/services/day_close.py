@@ -56,11 +56,11 @@ class DaySummary:
 
     @property
     def total_sales(self) -> int:
-        return sum(amount for _, amount in self.sales_by_method)
+        return sum(amount for _, amount in self.sales_by_method) - self.totals.stored_value.total_loaded
 
     @property
     def total_refunds(self) -> int:
-        return sum(amount for _, amount in self.totals.refunds_by_method)
+        return sum(amount for _, amount in self.totals.refunds_by_method) - self.totals.stored_value.refund_voided
 
     @property
     def expected(self) -> int:
@@ -251,6 +251,8 @@ def format_z_report(
             lines.append(f"Reloaded  {money(stored_value.reloaded)}")
         if stored_value.refund_credited:
             lines.append(f"Refund credit  {money(stored_value.refund_credited)}")
+        if stored_value.refund_voided:
+            lines.append(f"Refunded / voided  -{money(stored_value.refund_voided)}")
         if stored_value.redeemed:
             lines.append(f"Redeemed  {money(stored_value.redeemed)}")
         if stored_value.reversed_amount:

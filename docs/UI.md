@@ -56,7 +56,8 @@ Keep the same columns. On the right, in place of the cart, a **Payment summary**
 - Type any split amount on that panel, then tap the card method. This only selects it: **Cancel** drops it freely. **Start** with the method and amount makes the payment pending and then shows the exact amount to key into the separate terminal (the till starts nothing on it) with **Approved**, **Not approved** and **Not sure**. Keep uncertain payments pending until reconciled. Never suggest tapping again to retry an unknown charge.
 - **Credit** goes the same way, after a red panel that says **Exception: Credit** and shows the amount. **Take credit this once** starts it. A second tap on **Start** falls on **No, another way**.
 - **Vouchers** of one value are counted with minus and plus. Show what they may pay for, what they pay, the unused value with “no change” or the change to give, and the remaining amount large. The button names what it takes: **Accept $x in vouchers**. Plus stops at as many as it takes to cover what they may pay for, since one more would pay for nothing. A method for **any amount** has a keypad, and takes all that is due when nothing is typed. One that gives no change takes no more than it may pay. Change above $100.00 asks for the admin passcode, which allows that one payment, and there is never more than $10,000.00 of it. Change for cash has no such limit. Say beside the button why a method cannot pay, such as when nothing is marked for it or another programme has paid.
-- **Invoice** shows the amount, which is the split amount or all that is due. Pick a customer who had an invoice before or type the name, add a note if wanted, then **Record invoice $x**, which is off until there is a name. A sale has one invoice at most. The saved screen and the receipt say who owes it. Cash and other payments can cover the rest.
+- **Invoice** shows the amount, which is the split amount or all that is due. Pick a customer who had an invoice before or type the name, add a note if wanted, then **Record invoice $x**, which is off until there is a name. A sale has one invoice at most. The saved screen and the receipt say who owes it. Cash and other payments can cover the rest. A basket with a gift card line cannot be paid on an unpaid invoice.
+- **Gift card** (under **Other payment methods**) looks up a card code entered via **Enter code** (8 to 32 characters; five unknown codes trigger a 30-second wait), shows the card balance, the amount applying to the sale (defaulting to the lesser of balance and due, or a smaller typed split), and the remaining balance on the card. Excess balance stays on the card. Reversing an unfinished checkout restores the redeemed amount to the card. Receipts print a masked card code and the balance as of that transaction.
 
 Cancel an unstarted entry freely. For funds already taken require a documented reversal before changing the basket:
 
@@ -141,6 +142,12 @@ While an invoice is owed, a refund takes its part off the invoice. Once it is pa
 - **Gives change in cash**. Vouchers that are refunded only as vouchers cannot, since a whole voucher could not go back.
 - A rule that another one settles is off, with the reason under it.
 - **Rename** and switching off lose nothing. Past sales, a sale being paid and the claim sheet keep the rules each payment was taken under, and show the present name. A held basket is paid by the rules of the day it is paid.
+
+## Gift cards & store credit
+
+- On **Sell**, **Gift card** opens a panel to issue a new card or reload an existing one (non-taxable, non-discountable, at most $1,000.00). Codes are 8 to 32 letters, digits and hyphens, generated with **New code** or typed with **Enter code**. An issue code is reserved while its basket is held or pending so two baskets cannot sell the same code. Gift card lines cannot have their quantity changed and cannot be bought on an unpaid invoice.
+- On **Refund**, **Refund to store credit** routes eligible money returns to a new `SC-` code or reloads an existing card without opening the cash drawer, while leaving restricted voucher rules and unpaid invoice reductions intact. Refunding a gift card line voids its unspent value and is refused once any part of the card has been spent.
+- In **Admin → Gift cards**, browse cards six to a page with search, inspect each card's append-only ledger history, and record passcode-protected balance adjustments with a required reason.
 
 ## Invoices
 

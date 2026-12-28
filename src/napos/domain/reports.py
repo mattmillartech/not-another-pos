@@ -252,6 +252,7 @@ class Payments:
     # the totals of the day they were made, so this is in none
     corrections: tuple[Corrected, ...] = ()  # payments put right in the period; the sales are not counted again
     gift_cards_sold: int = 0  # gift cards issued & reloaded in the period (liability, not merchandise revenue)
+    gift_cards_refunded: int = 0  # gift card sale/reload lines refunded in the period (liability reduced)
     stored_value: StoredValueSummary = field(default_factory=StoredValueSummary)
 
     @property
@@ -284,11 +285,14 @@ class Check:
     missing: int  # zero, unless the records do not agree with each other
     corrected_any: bool = False
     gift_cards_sold: int = 0
+    gift_cards_refunded: int = 0
 
     def lines(self) -> list[tuple[str, int]]:
         found = [("Total of the goods, tax included", self.goods)]
         if self.gift_cards_sold:
             found.append(("Gift cards issued & reloaded (liability)", self.gift_cards_sold))
+        if self.gift_cards_refunded:
+            found.append(("Gift cards refunded (liability)", -self.gift_cards_refunded))
         found.append(("Cash rounding", self.rounding))
         if self.forfeited:
             found.append(("Voucher value given up on refunds", self.forfeited))
@@ -317,6 +321,8 @@ def _stored_value_lines(paid: Payments) -> list[tuple[str, int]]:
         lines.append(("Gift cards reloaded", sv.reloaded))
     if sv.refund_credited:
         lines.append(("Store credit issued on refunds", sv.refund_credited))
+    if sv.refund_voided:
+        lines.append(("Gift cards refunded", -sv.refund_voided))
     if sv.net_redeemed:
         lines.append(("Gift cards redeemed", sv.net_redeemed))
     if sv.adjusted:
@@ -332,9 +338,18 @@ def reconcile(entries: Iterable[Entry], paid: Payments) -> Check:
     missing = (
         (paid.sales + paid.sale_rounding - paid.taken)
         or (paid.settled - paid.refunds)
-        or (paid.sales - paid.gift_cards_sold - paid.refunds - goods)
+        or ((paid.sales - paid.gift_cards_sold) - (paid.refunds - paid.gift_cards_refunded) - goods)
     )
-    return Check(goods, paid.rounding, paid.forfeited, kept, missing, bool(paid.corrections), paid.gift_cards_sold)
+    return Check(
+        goods,
+        paid.rounding,
+        paid.forfeited,
+        kept,
+        missing,
+        bool(paid.corrections),
+        paid.gift_cards_sold,
+        paid.gift_cards_refunded,
+    )
 
 
 def in_order(ways: Iterable[Way]) -> tuple[Way, ...]:

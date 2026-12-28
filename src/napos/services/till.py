@@ -982,6 +982,22 @@ class Till:
     def gift_card_balance(self, code: str) -> int:
         return self.store.stored_value.balance(code)
 
+    def gift_card_balance_at_refund(self, code: str, refund_id: int) -> int:
+        return self.store.stored_value.balance_at_refund(code, refund_id)
+
+    def gift_card_reserved(
+        self,
+        code: str,
+        *,
+        exclude_parked_id: int | None = None,
+        exclude_checkout: str = "",
+    ) -> str | None:
+        return self.store.stored_value.code_reserved(
+            code,
+            exclude_parked_id=exclude_parked_id,
+            exclude_checkout=exclude_checkout,
+        )
+
     def gift_cards(self, query: str = "", limit: int = 50, offset: int = 0) -> list[tuple[StoredValueCard, int]]:
         return self.store.stored_value.list_cards(query, limit, offset)
 

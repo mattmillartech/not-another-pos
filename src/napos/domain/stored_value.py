@@ -18,6 +18,7 @@ ENTRY_ISSUE = "issue"
 ENTRY_RELOAD = "reload"
 ENTRY_REDEEM = "redeem"
 ENTRY_REFUND_CREDIT = "refund_credit"
+ENTRY_REFUND_VOID = "refund_void"
 ENTRY_REVERSAL = "reversal"
 ENTRY_ADJUSTMENT = "adjustment"
 ENTRY_KINDS = (
@@ -25,13 +26,16 @@ ENTRY_KINDS = (
     ENTRY_RELOAD,
     ENTRY_REDEEM,
     ENTRY_REFUND_CREDIT,
+    ENTRY_REFUND_VOID,
     ENTRY_REVERSAL,
     ENTRY_ADJUSTMENT,
 )
 
 MAX_LOAD = 100_000  # cents ($1,000.00): the most one gift card load or reload may be
-MIN_CODE_LENGTH = 4
+MIN_CODE_LENGTH = 8
 MAX_CODE_LENGTH = 32
+LOOKUP_MAX_MISSES = 5
+LOOKUP_LOCKOUT_SECONDS = 30.0
 _CODE_PATTERN = re.compile(r"^[A-Z0-9][A-Z0-9-]*[A-Z0-9]$")
 
 
@@ -82,6 +86,7 @@ class StoredValueSummary:
     issued: int = 0
     reloaded: int = 0
     refund_credited: int = 0
+    refund_voided: int = 0  # positive cents voided when a gift card sale line is refunded
     redeemed: int = 0  # positive cents redeemed
     reversed_amount: int = 0  # positive cents restored by checkout reversals
     adjusted: int = 0  # net signed cents of admin adjustments
@@ -102,6 +107,7 @@ class StoredValueSummary:
                 self.issued,
                 self.reloaded,
                 self.refund_credited,
+                self.refund_voided,
                 self.redeemed,
                 self.reversed_amount,
                 self.adjusted,
@@ -137,6 +143,15 @@ def generate_code(prefix: str = "GC") -> str:
     return f"{clean_prefix}-{first:04d}-{second:04d}"
 
 
+def mask_code(raw: str) -> str:
+    """Mask all but the last 4 characters of a card code for printed receipts."""
+    code = normalize_code(raw)
+    if len(code) <= 4:
+        return "****"
+    tail = code[-4:]
+    return f"****-{tail}" if "-" in code and not tail.startswith("-") else f"****{tail}"
+
+
 def compute_balance(entries: Iterable[StoredValueEntry]) -> int:
     """Compute a card's current balance from its chronological ledger entries."""
     balance = 0
@@ -147,8 +162,8 @@ def compute_balance(entries: Iterable[StoredValueEntry]) -> int:
             raise ValueError("stored-value entry amount must be a non-zero integer")
         if entry.kind in (ENTRY_ISSUE, ENTRY_RELOAD, ENTRY_REFUND_CREDIT, ENTRY_REVERSAL) and entry.amount <= 0:
             raise ValueError(f"{entry.kind} entry amount must be positive")
-        if entry.kind == ENTRY_REDEEM and entry.amount >= 0:
-            raise ValueError("redeem entry amount must be negative")
+        if entry.kind in (ENTRY_REDEEM, ENTRY_REFUND_VOID) and entry.amount >= 0:
+            raise ValueError(f"{entry.kind} entry amount must be negative")
         balance += entry.amount
         if balance < 0:
             raise ValueError("stored-value balance cannot go below zero")
@@ -205,6 +220,7 @@ def entry_kind_label(kind: str) -> str:
         ENTRY_RELOAD: "Reloaded",
         ENTRY_REDEEM: "Redeemed",
         ENTRY_REFUND_CREDIT: "Store credit",
+        ENTRY_REFUND_VOID: "Refunded / voided",
         ENTRY_REVERSAL: "Reversed",
         ENTRY_ADJUSTMENT: "Adjustment",
     }.get(kind, kind)

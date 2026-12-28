@@ -20,7 +20,8 @@ Status: early implementation, not ready for real selling yet. The screens can be
 - Items sold by piece or by weight. Weight comes from a serial scale or is typed in. A product can have a preset tare for its container, and only the net weight is charged.
 - Quantities: tap to add, plus and minus buttons, or type a number, fractions included.
 - Barcodes and short lookup codes per product and size. A USB scanner that types like a keyboard works. An unknown code says so, and is to offer adding the product.
-- Payment methods, each tracked separately: cash, debit and credit on a standalone card terminal, invoice, and methods you define.
+- Payment methods, each tracked separately: cash, debit and credit on a standalone card terminal, gift cards and store credit, invoice, and methods you define.
+- Gift cards and store credit: sell or reload non-taxable, non-discountable gift cards (at most $1,000.00 per load, never on an unpaid invoice), redeem partial or full balances without forfeiting remaining value, refund eligible returns to store credit without opening the cash drawer, and look up cards or record passcode-protected adjustments in Admin. Refunding a gift card line voids its unspent value and is blocked once the card has been used.
 - Credit is an exception: the till asks each time before it starts.
 - A sale, or part of one, can go on an invoice to a named customer. It is owed until the admin marks it as paid, and how. A sale is in the reports of the day it was made, and what comes in for its invoice is shown apart, so nothing is counted twice.
 - A method you define is vouchers of one value, or any amount. It can pay only for products marked for it, be refunded only in the same form, or give change in cash, and vouchers have a claim sheet. Government voucher programmes are one use. A new till has none. A method can be renamed, changed or switched off: past sales keep the rules they were made with, and reports use its present name.
@@ -74,6 +75,7 @@ Rules for the data:
 - A no-sale, cash drop or float top-up is recorded before the drawer opens: clerk, time, amount, reason and who allowed it. The database refuses to change, delete or replace the record.
 - A payout is recorded before the drawer opens, with the names and rate it was made with, the clerk and the admin who allowed it. A wrong one is reversed by a linked entry. The database refuses to change, delete or replace either.
 - An invoice is saved with its sale. Marking it as paid adds an entry with the way, the time and the admin who allowed it, and a wrong one is undone by a linked entry. The database refuses to change, delete or replace any of them.
+- Gift cards and store credit live in append-only `stored_value_card` and `stored_value_entry` tables. Triggers refuse updates, deletes, replacements and any debit that would take a balance below zero. Gift card loads are tracked as liability separately from merchandise revenue, and receipts print masked codes with point-in-time balances.
 - Passcodes are stored only as salted Argon2id hashes, with limits on retries.
 - The database uses WAL with `synchronous=FULL`. Schema changes are numbered migrations, with a backup taken first.
 

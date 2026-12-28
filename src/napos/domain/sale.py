@@ -717,9 +717,16 @@ class Sale:
         if not self.frozen:
             self.expected = None  # the basket can change again
 
+    @property
+    def has_gift_card_lines(self) -> bool:
+        """Whether this basket includes any gift card issue or reload lines."""
+        return any(line.is_gift_card for line in self.lines)
+
     def pay_invoice(self, amount: int, customer: str, note: str = "") -> Payment:
         """Put `amount` on an invoice, for the customer to pay later. A sale has at most one."""
         self._can_take()
+        if self.has_gift_card_lines:
+            raise ValueError("gift cards cannot be bought on an unpaid invoice")
         if not customer.strip():
             raise ValueError("an invoice needs a customer")
         if self.invoice:

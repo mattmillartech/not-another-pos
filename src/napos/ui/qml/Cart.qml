@@ -39,11 +39,11 @@ Item {
                             y: 46
                             spacing: 8
                             enabled: !v.frozen
-                            Btn { visible: !modelData.weighed && !modelData.custom; width: 56; height: 48; size: 24; text: "\u2212"; onTapped: componentRoot.app.step(modelData.index, -1) }
-                            Btn { visible: !modelData.custom; width: modelData.weighed ? 272 : 96; height: 48; size: modelData.weights ? 14 : 18; text: modelData.weights ? modelData.quantity + " net\n" + modelData.weights : modelData.quantity; onTapped: componentRoot.app.typeQuantity(modelData.index) }
-                            Btn { visible: !modelData.weighed && !modelData.custom; width: 56; height: 48; size: 24; text: "+"; onTapped: componentRoot.app.step(modelData.index, 1) }
+                            Btn { visible: !modelData.weighed && !modelData.custom && !modelData.giftCard; width: 56; height: 48; size: 24; text: "\u2212"; onTapped: componentRoot.app.step(modelData.index, -1) }
+                            Btn { visible: !modelData.custom && !modelData.giftCard; width: modelData.weighed ? 272 : 96; height: 48; size: modelData.weights ? 14 : 18; text: modelData.weights ? modelData.quantity + " net\n" + modelData.weights : modelData.quantity; onTapped: componentRoot.app.typeQuantity(modelData.index) }
+                            Btn { visible: !modelData.weighed && !modelData.custom && !modelData.giftCard; width: 56; height: 48; size: 24; text: "+"; onTapped: componentRoot.app.step(modelData.index, 1) }
                             Btn { visible: modelData.custom; width: 168; height: 48; text: "Discount item"; onTapped: componentRoot.app.discountCustom(modelData.index) }
-                            Item { width: modelData.custom ? 96 : 40; height: 1; visible: !modelData.weighed }
+                            Item { width: modelData.giftCard ? 272 : modelData.custom ? 96 : 40; height: 1; visible: !modelData.weighed }
                             Btn { width: 104; height: 48; danger: true; text: "Remove"; onTapped: componentRoot.app.remove(modelData.index) }
                         }
                     }

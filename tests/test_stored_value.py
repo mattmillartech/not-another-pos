@@ -20,16 +20,19 @@ from napos.domain.corrections import blocked as correction_blocked
 from napos.domain.discount import Discount
 from napos.domain.methods import OtherMethod
 from napos.domain.money import ONE
-from napos.domain.refunds import CASH, GIFT_CARD, INVOICE, Choice, MethodReturn, store_credit_eligible
+from napos.domain.refunds import CASH, GIFT_CARD, INVOICE, Choice, MethodReturn, RefundBlocked, store_credit_eligible
 from napos.domain.reports import reconcile
 from napos.domain.sale import Product, Sale
 from napos.domain.stored_value import (
+    LOOKUP_LOCKOUT_SECONDS,
+    LOOKUP_MAX_MISSES,
     MAX_LOAD,
     check_adjustment,
     check_load_amount,
     check_redemption,
     entry_kind_label,
     generate_code,
+    mask_code,
     normalize_code,
     validate_code,
 )
@@ -65,14 +68,18 @@ def _open_till(tmp_path: Path) -> Till:
 def test_code_normalization_validation_and_generation() -> None:
     assert normalize_code("  gc-4829-1037  ") == "GC-4829-1037"
     assert validate_code("gc-4829-1037") == "GC-4829-1037"
-    assert validate_code("SC1234") == "SC1234"
+    assert validate_code("SC123456") == "SC123456"
+    assert mask_code("GC-4829-1037") == "****-1037"
+    assert mask_code("SC123456") == "****3456"
 
     with pytest.raises(ValueError, match="Enter or scan"):
         validate_code("   ")
-    with pytest.raises(ValueError, match="4 to 32"):
-        validate_code("AB")
+    with pytest.raises(ValueError, match="8 to 32"):
+        validate_code("AB12")
+    with pytest.raises(ValueError, match="8 to 32"):
+        validate_code("SC1234")
     with pytest.raises(ValueError, match="letters, digits, and hyphens"):
-        validate_code("GC 4829!")
+        validate_code("GC-4829-103!")
 
     code = generate_code("GC")
     assert code.startswith("GC-")
@@ -272,9 +279,11 @@ def test_sell_and_reload_gift_card_atomic_and_receipt(tmp_path: Path) -> None:
 
     receipt = store.sale_receipt(sale_id)
     assert receipt is not None
-    gc_lines = [line for line in receipt.lines if "GC-4829-1037" in line.name or "GC-4829-1037" in line.note]
+    gc_lines = [line for line in receipt.lines if "****-1037" in line.note]
     assert len(gc_lines) == 1
     assert "$50.00" in gc_lines[0].note
+    assert "GC-4829-1037" not in gc_lines[0].name
+    assert "GC-4829-1037" not in gc_lines[0].note
 
     # 2. Reload the same card with $25.00
     reload_sale = Sale(tax=tax)
@@ -286,6 +295,10 @@ def test_sell_and_reload_gift_card_atomic_and_receipt(tmp_path: Path) -> None:
     entries = store.stored_value.entries("GC-4829-1037")
     assert [e.kind for e in entries] == ["issue", "reload"]
     assert [e.amount for e in entries] == [5000, 2500]
+
+    # Reprinting the first sale receipt still shows the $50.00 balance as of that sale
+    reprint = store.sale_receipt(sale_id)
+    assert "$50.00" in reprint.lines[1].note
 
 
 def test_partial_redemption_split_payment_crash_recovery_and_reversal(tmp_path: Path) -> None:
@@ -625,4 +638,264 @@ def test_ui_sell_redeem_refund_and_admin_gift_card_workflow(
         assert till.gift_card_balance("GC-4829-1037") == 3000
     finally:
         harness.close()
+        till.close()
+
+
+# ---------------------------------------------------------------------------
+# 5. Regression tests for review findings
+# ---------------------------------------------------------------------------
+
+
+def test_reverse_pay_again_reverse_again_debits_and_restores_cleanly(tmp_path: Path) -> None:
+    store = _open_store(tmp_path)
+
+    issue = Sale()
+    issue.add_gift_card(5000, "GC-5555-1111")
+    issue.pay_cash(5000)
+    store.save_sale("issue-rev-loop", "Owner", issue)
+    assert store.stored_value.balance("GC-5555-1111") == 5000
+
+    # First attempt on checkout "chk-loop": pay $20 GC, then reverse
+    sale = Sale()
+    sale.add(Product("coat", "Coat", 4000, "Goods"))
+    sale.pay_gift_card("GC-5555-1111", 2000, 5000)
+    store.save_pending("chk-loop", "Owner", sale)
+    assert store.stored_value.balance("GC-5555-1111") == 3000
+
+    store.save_reversal("rev-1", "chk-loop", "Owner", "Owner", sale)
+    assert store.stored_value.balance("GC-5555-1111") == 5000
+
+    # Second attempt on the SAME checkout id: pay $20 GC at position 0 again -> MUST debit card!
+    sale_again = Sale()
+    sale_again.add(Product("coat", "Coat", 4000, "Goods"))
+    sale_again.pay_gift_card("GC-5555-1111", 2000, 5000)
+    store.save_pending("chk-loop", "Owner", sale_again)
+    assert store.stored_value.balance("GC-5555-1111") == 3000
+
+    # Reverse a second time -> MUST restore back to $50.00 (not $70.00!)
+    store.save_reversal("rev-2", "chk-loop", "Owner", "Owner", sale_again)
+    assert store.stored_value.balance("GC-5555-1111") == 5000
+
+    # Third attempt on the SAME checkout id: pay $20 GC + $20 Cash and complete sale
+    sale_final = Sale()
+    sale_final.add(Product("coat", "Coat", 4000, "Goods"))
+    sale_final.pay_gift_card("GC-5555-1111", 2000, 5000)
+    store.save_pending("chk-loop", "Owner", sale_final)
+    assert store.stored_value.balance("GC-5555-1111") == 3000
+    sale_final.pay_cash(2000)
+    store.save_sale("chk-loop", "Owner", sale_final)
+    assert store.stored_value.balance("GC-5555-1111") == 3000
+
+
+def test_refund_unused_and_part_used_gift_card_lines(tmp_path: Path) -> None:
+    store = _open_store(tmp_path)
+    reports = ReportStore(store)
+
+    # 1. Refund an UNUSED gift card line -> card is voided to $0.00 and reports reconcile with zero drift
+    s_unused = Sale()
+    s_unused.add_gift_card(5000, "GC-6666-1111")
+    s_unused.pay_cash(5000)
+    sale_unused_id = store.save_sale("sale-unused-gc", "Owner", s_unused)
+    assert store.stored_value.balance("GC-6666-1111") == 5000
+
+    quotes = store.quotes(sale_unused_id, [ONE])
+    hand = store.save_refund("ref-unused-gc", sale_unused_id, "Owner", "Customer changed mind", quotes[0])
+    assert hand.cash == 5000
+    assert store.stored_value.balance("GC-6666-1111") == 0
+    assert store.stored_value.entries("GC-6666-1111")[-1].kind == "refund_void"
+
+    reach = reports.between_closes(0)
+    payments = reports.payments(reach)
+    check = reconcile(reports.entries(reach), payments)
+    assert payments.gift_cards_sold == 5000
+    assert payments.gift_cards_refunded == 5000
+    assert check.goods == 0
+    assert check.missing == 0
+
+    # 2. Refund a PART-USED gift card line -> blocked with RefundBlocked
+    s_used = Sale()
+    s_used.add_gift_card(5000, "GC-6666-2222")
+    s_used.pay_cash(5000)
+    sale_used_id = store.save_sale("sale-used-gc", "Owner", s_used)
+
+    spend = Sale()
+    spend.add(Product("mug", "Mug", 1000, "Goods"))
+    spend.pay_gift_card("GC-6666-2222", 1000, 5000)
+    store.save_sale("spend-part-gc", "Owner", spend)
+    assert store.stored_value.balance("GC-6666-2222") == 4000
+
+    with pytest.raises(RefundBlocked, match="already been used"):
+        store.quotes(sale_used_id, [ONE])
+
+
+def test_typed_code_reserved_across_held_baskets(tmp_path: Path) -> None:
+    store = _open_store(tmp_path)
+
+    b1 = Sale()
+    b1.add_gift_card(2500, "GC-2222-3333")
+    parked = store.park_cart("Owner", b1, "chk-park-1")
+
+    # Second held basket cannot reserve the same issue code
+    b2 = Sale()
+    b2.add_gift_card(2500, "GC-2222-3333")
+    with pytest.raises(ValueError, match="already reserved"):
+        store.park_cart("Owner", b2, "chk-park-2")
+
+    # Another checkout cannot start taking payments for the same issue code
+    b2.pay_cash(1000)
+    with pytest.raises(ValueError, match="already reserved"):
+        store.save_pending("chk-park-2", "Owner", b2)
+
+    # Completing the original parked basket succeeds
+    b1.pay_cash(2500)
+    store.save_sale("chk-park-1", "Owner", b1, parked_id=parked.id)
+    assert store.stored_value.balance("GC-2222-3333") == 2500
+
+
+def test_gift_card_cannot_be_bought_on_unpaid_invoice(tmp_path: Path) -> None:
+    sale = Sale()
+    sale.add_gift_card(5000, "GC-3333-4444")
+    with pytest.raises(ValueError, match="unpaid invoice"):
+        sale.pay_invoice(5000, "Acme Co")
+
+    till = _open_till(tmp_path)
+    try:
+        ctrl = Controller(till)
+        ctrl.start("Alex")
+        ctrl.openGiftCardSell()
+        ctrl.giftCardSellQuick(5000)
+        ctrl.acceptGiftCardSell()
+        ctrl.go("pay")
+        ctrl.payInvoice()
+        view = cast(dict[str, Any], ctrl.view)
+        assert view["pay"]["mode"] != "invoice"
+        assert "invoice" in view["message"].lower()
+    finally:
+        till.close()
+
+
+def test_debit_plus_gift_card_cash_instead_of_card_keeps_gift_card_on_card(tmp_path: Path) -> None:
+    store = _open_store(tmp_path)
+
+    issue = Sale()
+    issue.add_gift_card(2000, "GC-4444-5555")
+    issue.pay_cash(2000)
+    store.save_sale("issue-split", "Owner", issue)
+
+    sale = Sale()
+    sale.add(Product("jacket", "Jacket", 4000, "Goods"))
+    sale.pay_exact("Debit", 2000)
+    sale.pay_gift_card("GC-4444-5555", 2000, 2000)
+    sale_id = store.save_sale("sale-debit-gc", "Owner", sale)
+    assert store.stored_value.balance("GC-4444-5555") == 0
+
+    quotes = store.quotes(sale_id, [ONE], cash_instead_of_card=True)
+    hand = store.save_refund(
+        "ref-debit-gc-cash", sale_id, "Owner", "Returned jacket", quotes[0], cash_instead_of_card=True
+    )
+    # Debit $20 -> Cash; Gift card $20 -> back on Gift card (NOT Cash!)
+    assert hand.cash == 2000
+    assert len(hand.other) == 1
+    assert hand.other[0].method == GIFT_CARD
+    assert hand.other[0].amount == 2000
+    assert hand.other[0].gift_card_code == "GC-4444-5555"
+    assert store.stored_value.balance("GC-4444-5555") == 2000
+
+
+def test_total_sales_excludes_gift_card_load_and_historical_liability_is_point_in_time(tmp_path: Path) -> None:
+    till = _open_till(tmp_path)
+    try:
+        store = till.store
+        reports = ReportStore(store)
+        day_close = DayCloseService(till)
+
+        # Day 1: sell $50 gift card (Cash) -> close Day 1
+        s1 = Sale()
+        s1.add_gift_card(5000, "GC-8888-1111")
+        s1.pay_cash(5000)
+        sale1_id = till.complete("d1-gc", "Owner", s1)
+
+        d1_summary = day_close.summary()
+        assert d1_summary.total_sales == 0  # Gift card purchase is liability, not merchandise revenue
+        assert d1_summary.totals.stored_value.outstanding == 5000
+        day_close.save_count(5000, 0)
+        day_close.finish("Owner", 0, False)
+
+        # Day 2: redeem $20 from gift card for $20 mug -> close Day 2
+        s2 = Sale()
+        s2.add(Product("mug", "Mug", 2000, "Goods"))
+        s2.pay_gift_card("GC-8888-1111", 2000, 5000)
+        sale2_id = till.complete("d2-redeem", "Owner", s2)
+
+        d2_summary = day_close.summary()
+        assert d2_summary.total_sales == 2000  # Merchandise sale counted once, at redemption
+        assert d2_summary.totals.stored_value.outstanding == 3000
+        day_close.save_count(5000, 0)
+        day_close.finish("Owner", 0, False)
+
+        # Historical Day 1 report still shows Day 1 liability ($50.00), not today's ($30.00)
+        d1_payments = reports.payments(reports.between_closes(2))
+        assert d1_payments.stored_value.outstanding == 5000
+        d2_payments = reports.payments(reports.between_closes(1))
+        assert d2_payments.stored_value.outstanding == 3000
+
+        # Reprinted Day 1 and Day 2 receipts show historical balances and masked codes
+        r1 = store.sale_receipt(sale1_id)
+        assert "****-1111" in r1.lines[0].note and "$50.00" in r1.lines[0].note
+        r2 = store.sale_receipt(sale2_id)
+        assert "****-1111" in r2.payments[0].note and "$30.00" in r2.payments[0].note
+    finally:
+        till.close()
+
+
+def test_ui_lookup_limit_parked_warning_step_and_scan_policy(tmp_path: Path) -> None:
+    till = _open_till(tmp_path)
+    clock = [100.0]
+    try:
+        ctrl = Controller(till)
+        ctrl.now = lambda: clock[0]
+        ctrl.start("Alex")
+
+        # 1. Add gift card line, verify + / typeQuantity do not raise, and parked basket has no removed warning
+        ctrl.openGiftCardSell()
+        ctrl.giftCardSellQuick(2500)
+        ctrl.acceptGiftCardSell()
+        ctrl.step(0, 1)
+        ctrl.typeQuantity(0)
+        assert len(ctrl.sale.lines) == 1
+        assert ctrl.sale.lines[0].quantity == ONE
+
+        ctrl.holdCart()
+        ctrl.toggleParked()
+        parked_rows = cast(dict[str, Any], ctrl.view)["parked"]
+        assert len(parked_rows) == 1
+        assert "Item removed from catalogue" not in parked_rows[0]["warnings"]
+        ctrl.toggleParked()
+
+        # 2. Scanning while Sell gift card panel is open obeys docs/UI.md (does not inject into panel)
+        ctrl.openGiftCardSell()
+        before_code = cast(dict[str, Any], ctrl.view)["giftCardSell"]["code"]
+        ctrl._on_scan("GC-9999-0000")
+        assert cast(dict[str, Any], ctrl.view)["giftCardSell"]["code"] == before_code
+        assert "Not added:" in cast(dict[str, Any], ctrl.view)["message"]
+        ctrl.cancelGiftCardSell()
+
+        # 3. On Pay gift card panel: scanning obeys docs/UI.md, and 5 unknown lookups trigger 30s lockout
+        ctrl.tap("mug")
+        ctrl.go("pay")
+        ctrl.payGiftCard()
+        ctrl._on_scan("GC-9999-0000")
+        assert "Not added:" in cast(dict[str, Any], ctrl.view)["message"]
+
+        for i in range(LOOKUP_MAX_MISSES):
+            ctrl.giftCardPayLookup(f"GC-0000-000{i}")
+        view = cast(dict[str, Any], ctrl.view)
+        assert "Too many unknown card codes" in view["message"]
+        assert "Too many unknown card codes" in view["pay"]["giftCard"]["problem"]
+
+        # Advance clock past lockout -> lookup works again
+        clock[0] += LOOKUP_LOCKOUT_SECONDS + 1.0
+        ctrl.giftCardPayLookup("GC-0000-9999")
+        assert "Too many unknown card codes" not in cast(dict[str, Any], ctrl.view)["pay"]["giftCard"]["problem"]
+    finally:
         till.close()

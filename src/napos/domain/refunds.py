@@ -169,7 +169,7 @@ def plan_refund(
     paid: dict[tuple[str, int], int] = {}
 
     def slot(key: str, payment: int) -> tuple[str, int]:
-        return (key, payment if key in (*CARDS, INVOICE) else 0)
+        return (key, payment if key in (*CARDS, GIFT_CARD, INVOICE) else 0)
 
     for tender in tenders:
         if not tender.method.held:
@@ -181,8 +181,11 @@ def plan_refund(
         for part in refund.money_parts:
             found = slot(part.key, part.payment)
             paid[found] = paid.get(found, 0) - part.amount
-    # Invoice first, then cards, then everything that is handed back as cash.
-    order = sorted(paid, key=lambda s: (0 if s[0] == INVOICE else 1 if s[0] in CARDS else 2, s[0] == CASH, s[1]))
+    # Invoice first, then cards & gift cards, then everything that is handed back as cash.
+    order = sorted(
+        paid,
+        key=lambda s: (0 if s[0] == INVOICE else 1 if s[0] in (*CARDS, GIFT_CARD) else 2, s[0] == CASH, s[1]),
+    )
     money_left = sum(max(0, paid[found]) for found in order)
 
     def by_method(money: int) -> tuple[MethodReturn, ...]:

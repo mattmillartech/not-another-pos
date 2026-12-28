@@ -137,15 +137,6 @@ Item {
                 }
             }
 
-            Label {
-                y: 356
-                visible: !!d.storedValue
-                width: 400
-                elide: Text.ElideRight
-                font.pixelSize: Theme.fontBodySm
-                color: Theme.primary
-                text: d.storedValue || ""
-            }
             Pager {
                 y: 294
                 visible: (d.methodPages || 1) > 1
@@ -158,21 +149,29 @@ Item {
             }
 
             Column {
-                y: 348
+                y: 344
                 width: 400
-                spacing: 4
+                spacing: 2
+                Label {
+                    visible: !!d.storedValue
+                    width: 400
+                    elide: Text.ElideRight
+                    font.pixelSize: Theme.fontSm
+                    color: Theme.primary
+                    text: d.storedValue || ""
+                }
                 Label {
                     visible: !!d.invoicesPaid
                     width: 400
                     elide: Text.ElideRight
-                    font.pixelSize: Theme.fontBodySm
+                    font.pixelSize: Theme.fontSm
                     color: Theme.textMuted
                     text: "Invoices paid: " + (d.invoicesPaid || "")
                 }
                 Label {
                     visible: !d.fromHistory
                     width: 400
-                    font.pixelSize: Theme.fontBodySm
+                    font.pixelSize: Theme.fontSm
                     color: Theme.textMuted
                     text: d.parkedCount > 0
                         ? (d.parkedCount === 1 ? "1 parked basket remains held." : d.parkedCount + " parked baskets remain held.")

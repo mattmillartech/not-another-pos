@@ -55,7 +55,7 @@ from ..domain.scale import (
     tare_source_label,
 )
 from ..domain.shop import ShopProfile
-from ..domain.stored_value import StoredValueSummary, validate_code
+from ..domain.stored_value import StoredValueSummary, mask_code
 from ..domain.tax import NO_TAX, TaxRate, TaxSettings, tax_on
 from ..services.access import Attempt, check, hash_passcode, in_use
 from ..services.agent import AgentDesk
@@ -1702,7 +1702,10 @@ class Controller(
             warnings = []
             if cart.resumed:
                 warnings.append("Not finished when the till closed")
-            if any(not line.custom and self._product_removed(line.product.key) for line in cart.lines):
+            if any(
+                not line.custom and not line.is_gift_card and self._product_removed(line.product.key)
+                for line in cart.lines
+            ):
                 warnings.append("Item removed from catalogue")
             rows.append(
                 {
@@ -3269,7 +3272,7 @@ class Controller(
 
     @Slot(int)
     def typeQuantity(self, index: int) -> None:
-        if self._can_edit() and not self.sale.lines[index].custom:
+        if self._can_edit() and not self.sale.lines[index].custom and not self.sale.lines[index].is_gift_card:
             self._confirm_clear = False
             line = self.sale.lines[index]
             self._line, self._weigh, self._entry, self._discounting, self._discount_line = index, None, "", "", None
@@ -3290,7 +3293,7 @@ class Controller(
         was_confirm = self._confirm_clear
         self._confirm_clear = False
         line = self.sale.lines[index]
-        if line.custom:
+        if line.custom or line.is_gift_card:
             if was_confirm:
                 self._emit()
             return
@@ -4146,6 +4149,7 @@ class Controller(
             and not self._discounting
             and not self._custom
             and not self._parked_open
+            and not self._gc_sell_open
         )
 
     def _scanner_problem(self) -> str:
@@ -4187,16 +4191,6 @@ class Controller(
 
     def _on_scan(self, code: str) -> None:
         """Add what was scanned, or say why it was not."""
-        if self._screen == "pay" and self._pay == "giftcard" and not self._lock and not self._naming:
-            self.giftCardPayLookup(code)
-            return
-        if self._screen == "sell" and self._gc_sell_open and not self._lock and not self._naming:
-            try:
-                self._gc_sell_code = validate_code(code)
-                self._emit()
-            except ValueError as error:
-                self._emit(str(error))
-            return
         if self._naming and self._naming.purpose == "barcode" and self._elevated and not self._lock:
             self._naming.text, self._naming.message = code, self._code_taken(code)  # saved only by OK
             self._emit()
@@ -4237,7 +4231,11 @@ class Controller(
         """Structured receipt lines for the current sale."""
         return [
             ReceiptLine(
-                name=line.product.display_name,
+                name=(
+                    line.product.display_name.replace(line.gift_card_code, mask_code(line.gift_card_code))
+                    if line.is_gift_card
+                    else line.product.display_name
+                ),
                 unit=line.product.unit if line.product.weighed else "",
                 quantity=line.quantity,
                 gross_weight=line.gross_weight,
@@ -4246,7 +4244,8 @@ class Controller(
                 typed_weight=line.typed_weight,
                 total_cents=line.gross,
                 note=(
-                    f"Card {line.gift_card_code}  \u00b7  Balance {money(self.till.gift_card_balance(line.gift_card_code))}"
+                    f"Card {mask_code(line.gift_card_code)}  \u00b7  Balance"
+                    f" {money(self.till.gift_card_balance(line.gift_card_code))}"
                     if line.is_gift_card
                     else ""
                 ),
@@ -4271,7 +4270,7 @@ class Controller(
                 name = f"Invoice to {payment.customer}, not paid yet"
             elif payment.method == GIFT_CARD and payment.gift_card_code:
                 remaining = self.till.gift_card_balance(payment.gift_card_code)
-                note = f"Card {payment.gift_card_code}  \u00b7  Remaining {money(remaining)}"
+                note = f"Card {mask_code(payment.gift_card_code)}  \u00b7  Remaining {money(remaining)}"
             payments.append((name, payment.received or payment.applied, note))
         return format_receipt(
             self.till.shop_profile,
@@ -4333,8 +4332,8 @@ class Controller(
             elif back.method == GIFT_CARD:
                 label = "Store credit" if back.originally == 0 else "Back on gift card"
                 if back.gift_card_code:
-                    bal = self.till.gift_card_balance(back.gift_card_code)
-                    note = f"Card {back.gift_card_code}  \u00b7  Balance {money(bal)}"
+                    bal = self.till.gift_card_balance_at_refund(back.gift_card_code, saved.refund_id)
+                    note = f"Card {mask_code(back.gift_card_code)}  \u00b7  Balance {money(bal)}"
             elif back.method in CARDS:
                 label = f"Back on {back.method}"
             elif back.method in WAYS:
@@ -6072,8 +6071,8 @@ class Controller(
         by_method = [
             (self._method_name(way.method), way.taken, way.back) for way in payments.ways if way.taken or way.back
         ]
-        total_sales = sum(sales for _, sales, _ in by_method)
-        total_refunds = sum(refunds for _, _, refunds in by_method)
+        total_sales = sum(sales for _, sales, _ in by_method) - payments.gift_cards_sold
+        total_refunds = sum(refunds for _, _, refunds in by_method) - payments.gift_cards_refunded
         invoices_paid = ", ".join(f"{way} {money(paid)}" for way, paid in payments.invoices)
         self._set_close_done(
             at=record.at,

@@ -56,6 +56,8 @@ class ControllerHost:
         _unsaved: int | None
         _gc_sell_open: bool
         _gc_adjust_open: bool
+        _active: int | None
+        _checkout: str
         _importer: CatalogImportDesk
         _owner: str
         _restored: bool

@@ -258,6 +258,15 @@ class ReportStore:
             f"SELECT coalesce(sum(b.amount), 0) FROM refund r JOIN refund_line b ON b.refund_id = r.id WHERE {where}",
             values,
         ).fetchone()[0]
+        gift_cards_refunded = int(
+            self.db.execute(
+                "SELECT coalesce(sum(b.amount), 0) FROM refund r"
+                " JOIN refund_line b ON b.refund_id = r.id"
+                " JOIN sale_line l ON l.sale_id = r.sale_id AND l.position = b.position"
+                f" WHERE {where} AND l.gift_card_code <> ''",
+                values,
+            ).fetchone()[0]
+        )
         where, values = reach.times("v")
         reversals, undone = self.db.execute(
             f"SELECT count(*), coalesce(sum(v.amount), 0) FROM payment_reversal v WHERE {where}", values
@@ -279,7 +288,21 @@ class ReportStore:
         )
         settled = money + held + forfeited
         sv_where, sv_values = reach.rows("stored_value_entry", "e")
-        stored_value = StoredValueStore(self.db).period_summary(sv_where, sv_values)
+        if reach.seconds:
+            liab_where = "CAST(strftime('%s', e.at) AS INTEGER) < ?"
+            liab_values: tuple[int, ...] = (reach.seconds[1],)
+        elif reach.upto is not None:
+            liab_where = "e.id <= ?"
+            liab_values = (reach.upto.stored_value_entry,)
+        else:
+            liab_where = ""
+            liab_values = ()
+        stored_value = StoredValueStore(self.db).period_summary(
+            sv_where,
+            sv_values,
+            liability_where=liab_where,
+            liability_values=liab_values,
+        )
         return Payments(
             ways,
             sales,
@@ -292,6 +315,7 @@ class ReportStore:
             tuple(map(tuple, invoices)),
             corrections,
             gift_cards_sold,
+            gift_cards_refunded,
             stored_value,
         )
 

@@ -747,7 +747,7 @@ MIGRATIONS = (
         request TEXT NOT NULL UNIQUE,
         code TEXT NOT NULL REFERENCES stored_value_card(code),
         at TEXT NOT NULL,
-        kind TEXT NOT NULL CHECK (kind IN ('issue', 'reload', 'redeem', 'refund_credit', 'reversal', 'adjustment')),
+        kind TEXT NOT NULL CHECK (kind IN ('issue', 'reload', 'redeem', 'refund_credit', 'refund_void', 'reversal', 'adjustment')),
         amount INTEGER NOT NULL CHECK (typeof(amount) = 'integer' AND amount <> 0),
         sale_id INTEGER REFERENCES sale(id),
         refund_id INTEGER REFERENCES refund(id),
@@ -757,7 +757,7 @@ MIGRATIONS = (
         note TEXT NOT NULL DEFAULT '',
         CHECK (
             (kind IN ('issue', 'reload', 'refund_credit', 'reversal') AND amount > 0)
-            OR (kind = 'redeem' AND amount < 0)
+            OR (kind IN ('redeem', 'refund_void') AND amount < 0)
             OR (kind = 'adjustment' AND amount <> 0)
         ),
         CHECK (kind <> 'adjustment' OR (length(trim(note)) > 0 AND authorised_by <> ''))
@@ -783,6 +783,10 @@ MIGRATIONS = (
     ALTER TABLE parked_line ADD COLUMN gift_card_action TEXT NOT NULL DEFAULT '';
     ALTER TABLE pending_line ADD COLUMN gift_card_code TEXT NOT NULL DEFAULT '';
     ALTER TABLE pending_line ADD COLUMN gift_card_action TEXT NOT NULL DEFAULT '';
+    CREATE UNIQUE INDEX parked_line_gc_issue ON parked_line(gift_card_code)
+        WHERE gift_card_action = 'issue' AND gift_card_code <> '';
+    CREATE UNIQUE INDEX pending_line_gc_issue ON pending_line(gift_card_code)
+        WHERE gift_card_action = 'issue' AND gift_card_code <> '';
     ALTER TABLE payment ADD COLUMN gift_card_code TEXT NOT NULL DEFAULT '';
     ALTER TABLE pending_payment ADD COLUMN gift_card_code TEXT NOT NULL DEFAULT '';
     ALTER TABLE payment_reversal ADD COLUMN gift_card_code TEXT NOT NULL DEFAULT '';
