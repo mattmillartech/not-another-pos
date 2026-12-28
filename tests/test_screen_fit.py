@@ -1013,7 +1013,7 @@ def test_the_fullest_correction_screen_fits(shop: Shop) -> None:
     app.sale.methods = app.till.methods
     app.tap("pie")
     app.go("pay")
-    for number in range(5):
+    for _ in range(5):
         app.sale.pay_exact("Debit", 100)
     app.sale.pay_exact("Credit", app.sale.due)
     app._finish_or_stay(0)
