@@ -118,7 +118,7 @@ While an invoice is owed, a refund takes its part off the invoice. Once it is pa
 
 - **Shop name** is shown in the header of the Start, Sell and Saved screens and on receipts.
 - **Receipt header** and **Receipt header (line 2)** are two optional lines, such as an address or a tax number. **Receipt footer** is one optional line. Leaving one of them blank removes it.
-- **Cash rounding (smallest coin)** is **Off (1¢)**, **5¢** or **10¢**. It applies to new sales, refunds, invoices and payouts; a checkout already under way keeps its rule. The button on Settings changes the same rule.
+- **Cash rounding (smallest coin)** is **Off (1¢)**, **5¢** or **10¢**. It applies to new sales, refunds, invoices and payouts; a checkout already under way keeps its rule.
 - **Print test receipt** prints the sample shown. It is off, and says why, until a printer is chosen under **Printer, drawer and scale**.
 
 ## Staff
