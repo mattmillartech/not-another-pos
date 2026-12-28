@@ -32,10 +32,10 @@ def shop(app: QGuiApplication, qt_messages: list[str]) -> Iterator[ScreenHarness
     harness.close()
 
 
-# ----- Migration #34 & invoice immutability -----
+# ----- Migration #39 & invoice immutability -----
 
 
-def test_migration_34_backfills_invoice_customers_and_keeps_invoice_triggers(tmp_path: Path) -> None:
+def test_migration_39_backfills_invoice_customers_and_keeps_invoice_triggers(tmp_path: Path) -> None:
     """Upgrading from schema v33 backfills customer directory and sale links without touching immutable invoices."""
     db_path = tmp_path / "upgrade.db"
     key = bytes(range(32))
@@ -60,7 +60,7 @@ def test_migration_34_backfills_invoice_customers_and_keeps_invoice_triggers(tmp
     conn.commit()
     conn.close()
 
-    # Open through connect() to run migration #34 on the encrypted SQLCipher DB
+    # Open through connect() to run migration #39 on the encrypted SQLCipher DB
     upgraded = connect(db_path, key)
     try:
         assert upgraded.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS)
@@ -544,3 +544,30 @@ def test_sell_customer_panel_closes_other_sell_panels_and_vice_versa() -> None:
     app.toggleParked()
     assert app.view["parkedOpen"]
     assert not app.view["sellCustomer"]["open"]
+
+
+def test_a_part_paid_invoice_is_one_purchase_and_still_owed() -> None:
+    till = demo_till()
+    app = Controller(till)
+    service = CustomerService(till)
+    hannah = service.create("Hannah Brooks")
+    app.start("Alex")
+    app.tap("coffee")
+    app.openSellCustomer()
+    app.sellCustomerPick(hannah.id)
+    app.go("pay")
+    app.payInvoice()
+    app.acceptInvoice()
+    number = int(app.view["saved"]["receipt"])
+    book = InvoiceStore(till.store)
+    for request in ("first", "second"):
+        owed = book.invoice(number).owed
+        assert book.mark_paid(request, number, "Debit", owed, 100, "", "Alex", "Admin", amount=100)
+
+    store = CustomerStore(till.store)
+    assert [(p.sale_id, p.invoice_state) for p in store.history(hannah.id, 10)] == [(number, "Part paid")]
+    assert store.summary(hannah.id).unpaid_invoices == 1
+    owed = book.invoice(number).owed
+    assert book.mark_paid("rest", number, "Debit", owed, owed, "", "Alex", "Admin")
+    assert [p.invoice_state for p in store.history(hannah.id, 10)] == ["Paid"]
+    assert store.summary(hannah.id).unpaid_invoices == 0

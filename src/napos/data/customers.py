@@ -12,8 +12,8 @@ from ..domain.customers import (
     tidy_phone,
 )
 from .database import transaction
-from .invoices import OWED, _returned
-from .store import STANDING, Store
+from .invoices import OWED, _returned, _settled
+from .store import Store
 
 _UNSET = object()
 
@@ -161,10 +161,9 @@ class CustomerStore:
         ).fetchone()
         unpaid_invoices = self.db.execute(
             f"SELECT count(*) FROM ("
-            f"  SELECT v.amount, {_returned('v.sale_id')} AS returned, i.id AS payment"
+            f"  SELECT v.amount, {_returned('v.sale_id')} AS returned, {_settled('v.sale_id')} AS settled"
             f"  FROM invoice v"
             f"  JOIN sale s ON s.id = v.sale_id"
-            f"  LEFT JOIN invoice_payment i ON i.invoice_id = v.sale_id AND {STANDING}"
             f"  WHERE coalesce(v.customer_id, s.customer_id) = ?"
             f") WHERE {OWED}",
             (customer_id,),
@@ -186,16 +185,15 @@ class CustomerStore:
             f"  (SELECT count(*) FROM refund r WHERE r.sale_id = s.id) AS refund_count,"
             f"  v.amount AS inv_amount,"
             f"  CASE WHEN v.sale_id IS NOT NULL THEN {_returned('v.sale_id')} ELSE 0 END AS inv_returned,"
-            f"  i.id AS inv_payment"
+            f"  CASE WHEN v.sale_id IS NOT NULL THEN {_settled('v.sale_id')} ELSE 0 END AS inv_settled"
             f" FROM sale s"
             f" LEFT JOIN invoice v ON v.sale_id = s.id"
-            f" LEFT JOIN invoice_payment i ON i.invoice_id = v.sale_id AND {STANDING}"
             f" WHERE s.customer_id = ?"
             f" ORDER BY s.id DESC LIMIT ? OFFSET ?",
             (customer_id, limit, offset),
         ).fetchall()
         purchases: list[CustomerPurchase] = []
-        for sale_id, at, clerk, total, refund_count, inv_amount, inv_returned, inv_payment in rows:
+        for sale_id, at, clerk, total, refund_count, inv_amount, inv_returned, inv_settled in rows:
             method_rows = self.db.execute(
                 "SELECT DISTINCT method FROM standing_payment WHERE sale_id = ? ORDER BY position",
                 (sale_id,),
@@ -203,12 +201,10 @@ class CustomerStore:
             methods = tuple(str(m[0]) for m in method_rows)
             inv_state = ""
             if inv_amount is not None:
-                if inv_payment is not None:
-                    inv_state = "Paid"
-                elif int(inv_amount) - int(inv_returned) > 0:
-                    inv_state = "Unpaid"
+                if int(inv_amount) > int(inv_returned) + int(inv_settled):
+                    inv_state = "Part paid" if inv_settled else "Unpaid"
                 else:
-                    inv_state = "Returned"
+                    inv_state = "Paid" if inv_settled else "Returned"
             purchases.append(
                 CustomerPurchase(
                     sale_id=int(sale_id),

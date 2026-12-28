@@ -75,7 +75,7 @@ class CustomerPurchase:
     clerk: str
     total: int
     methods: tuple[str, ...]
-    invoice_state: str = ""  # "", "Unpaid", "Paid", or "Returned"
+    invoice_state: str = ""  # "", "Unpaid", "Part paid", "Paid", or "Returned"
     refund_count: int = 0
 
 

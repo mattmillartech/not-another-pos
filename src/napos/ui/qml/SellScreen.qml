@@ -19,6 +19,8 @@ Item {
         Row {
             spacing: 8
             Rectangle {
+                id: scanPill
+                objectName: "scanStatusPill"
                 readonly property bool showIcon: false  // too narrow for one beside the customer button
                 width: 172; height: 56; radius: Theme.radiusMd
                 color: v.scannerProblem ? Theme.warningSurface : scanPillArea.pressed ? Theme.surfacePressed : Theme.surface
