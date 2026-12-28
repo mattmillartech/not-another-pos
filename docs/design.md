@@ -81,8 +81,8 @@ Rules for the data:
 
 The till has to start without anyone typing a long key.
 
-- Where the computer has a working TPM 2.0, the database key is sealed to it.
-- Where it does not, the key sits in a file that only the till's account can read. That protects backups and a removed copy of the database, but not a stolen computer. On Windows the file is only as private as the folder it is in, so keep it in the till account's own folder.
+- Planned (not yet built): where the computer has a working TPM 2.0, seal the database key to it.
+- Currently, the till always stores the database key in an account-only `till.key` file that only the till's account can read. That protects backups and a removed copy of the database, but not a stolen computer. On Windows the file is only as private as the folder it is in, so keep it in the till account's own folder.
 - A recovery key is shown once, at setup, to be written down and kept somewhere else.
 
 The documentation will say plainly what each choice protects against.
