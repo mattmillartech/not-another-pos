@@ -80,17 +80,20 @@ def open_port(port: str, baud: int) -> Link:
 
 
 def _port_fault(port: str, error: BaseException) -> str:
-    cause = error.__cause__
+    cause = error.__cause__ or error.__context__
     code = getattr(error, "errno", None)
     if code is None and cause is not None:
         code = getattr(cause, "errno", None)
-    # pyserial's Windows backend embeds WinError's repr in SerialException.
+    # pyserial wraps platform errors in SerialException (sometimes without `from`).
     detail = str(error) if isinstance(error, serial.SerialException) else ""
+    if "ClearCommError failed (" in detail:
+        return f"{port} was not found or the scale was unplugged."
     if (
         isinstance(error, PermissionError)
         or isinstance(cause, PermissionError)
         or code == errno.EACCES
         or ": PermissionError(" in detail
+        or "(PermissionError(" in detail
     ):
         if platform == "win32":
             return f"Access denied on {port}. Close any other program using the port and try again."
@@ -100,6 +103,10 @@ def _port_fault(port: str, error: BaseException) -> str:
         or isinstance(cause, FileNotFoundError)
         or code in (errno.ENOENT, errno.ENODEV, errno.EIO)
         or ": FileNotFoundError(" in detail
+        or "(FileNotFoundError(" in detail
+        or "device disconnected" in detail
+        or "[Errno 5]" in detail
+        or "Input/output error" in detail
     ):
         return f"{port} was not found or the scale was unplugged."
     return f"{port} cannot be read. Another program may be using it."

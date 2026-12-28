@@ -380,6 +380,134 @@ def test_serial_scale_classifies_chained_permission_cause_and_read_unplug(monkey
         unplugged.close()
 
 
+@pytest.mark.parametrize(
+    ("platform_name", "port_name", "fail_in_waiting", "raise_error"),
+    [
+        (
+            "linux",
+            "/dev/ttyUSB96",
+            False,
+            lambda: (_ for _ in ()).throw(
+                serial.SerialException(
+                    "device reports readiness to read but returned no data "
+                    "(device disconnected or multiple access on port?)"
+                )
+            ),
+        ),
+        (
+            "linux",
+            "/dev/ttyUSB95",
+            False,
+            lambda: (_ for _ in ()).throw(serial.SerialException("read failed: [Errno 5] Input/output error")),
+        ),
+        (
+            "win32",
+            "COM4",
+            True,
+            lambda: (_ for _ in ()).throw(
+                serial.SerialException("ClearCommError failed (PermissionError(13, 'Access is denied.', None, 5))")
+            ),
+        ),
+        (
+            "win32",
+            "COM5",
+            False,
+            lambda: (_ for _ in ()).throw(
+                serial.SerialException(
+                    "ClearCommError failed (OSError(22, 'The device does not recognize the command.', None, 22))"
+                )
+            ),
+        ),
+    ],
+)
+def test_serial_scale_classifies_pyserial_disconnect_errors(
+    platform_name: str,
+    port_name: str,
+    fail_in_waiting: bool,
+    raise_error: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(serial_scale, "platform", platform_name)
+
+    class DisconnectingPort(Port):
+        @property
+        def in_waiting(self) -> int:
+            if fail_in_waiting:
+                raise_error()  # type: ignore[operator]
+            return 0
+
+        @in_waiting.setter
+        def in_waiting(self, value: int) -> None:
+            pass
+
+        def read(self, size: int = 1) -> bytes:
+            raise_error()  # type: ignore[operator]
+            return b""
+
+    scale = SerialScale(port_name, 9600, opener=lambda name, baud: DisconnectingPort(b""))
+    try:
+        until(lambda: "not found" in scale.status().message and "unplugged" in scale.status().message)
+        assert port_name in scale.status().message
+        assert "Access denied" not in scale.status().message
+        assert not scale.status().connected
+    finally:
+        scale.close()
+
+
+def test_serial_scale_classifies_implicit_context_and_parenthesized_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(serial_scale, "platform", "linux")
+
+    def implicit_permission(name: str, baud: int) -> Port:
+        try:
+            raise PermissionError(errno.EACCES, "denied")
+        except PermissionError:
+            raise serial.SerialException("could not open port")  # noqa: B904
+
+    scale = SerialScale("/dev/ttyUSB94", 9600, opener=implicit_permission)
+    try:
+        until(lambda: "dialout" in scale.status().message and "uucp" in scale.status().message)
+    finally:
+        scale.close()
+
+    class ImplicitContextReadPort(Port):
+        def read(self, size: int = 1) -> bytes:
+            try:
+                raise OSError(errno.ENODEV, "No such device")
+            except OSError:
+                raise serial.SerialException("read failed")  # noqa: B904
+
+    unplugged = SerialScale("/dev/ttyUSB93", 9600, opener=lambda name, baud: ImplicitContextReadPort(b""))
+    try:
+        until(lambda: "unplugged" in unplugged.status().message)
+        assert "/dev/ttyUSB93" in unplugged.status().message
+    finally:
+        unplugged.close()
+
+    monkeypatch.setattr(serial_scale, "platform", "win32")
+
+    def parenthesized_permission(name: str, baud: int) -> Port:
+        raise serial.SerialException("ReadFile failed (PermissionError(13, 'Access is denied.', None, 5))")
+
+    denied = SerialScale("COM6", 9600, opener=parenthesized_permission)
+    try:
+        until(lambda: "Close any other program" in denied.status().message)
+        assert "COM6" in denied.status().message
+    finally:
+        denied.close()
+
+    def parenthesized_missing(name: str, baud: int) -> Port:
+        raise serial.SerialException(
+            "CreateFile failed (FileNotFoundError(2, 'The system cannot find the file specified.', None, 2))"
+        )
+
+    missing = SerialScale("COM7", 9600, opener=parenthesized_missing)
+    try:
+        until(lambda: "not found" in missing.status().message and "unplugged" in missing.status().message)
+        assert "COM7" in missing.status().message
+    finally:
+        missing.close()
+
+
 def test_list_serial_ports_includes_symlinks(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[bool] = []
 
