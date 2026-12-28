@@ -44,7 +44,7 @@ Item {
                             Btn { visible: !modelData.weighed && !modelData.custom; width: 56; height: 48; size: 24; text: "+"; onTapped: componentRoot.app.step(modelData.index, 1) }
                             Btn { visible: modelData.custom; width: 168; height: 48; text: "Discount item"; onTapped: componentRoot.app.discountCustom(modelData.index) }
                             Item { width: modelData.custom ? 96 : 40; height: 1; visible: !modelData.weighed }
-                            Btn { width: 104; height: 48; subtle: true; text: "Remove"; onTapped: componentRoot.app.remove(modelData.index) }
+                            Btn { width: 104; height: 48; text: "Remove"; onTapped: componentRoot.app.remove(modelData.index) }
                         }
                     }
                 }

@@ -23,9 +23,8 @@ Item {
                 objectName: "scanStatusPill"
                 readonly property bool showIcon: !v.scannerProblem && !v.search
                 width: 276; height: 56; radius: Theme.radiusMd
-                color: v.scannerProblem ? Theme.warningSurface : scanPillArea.pressed ? Theme.surfacePressed : "#e6ebf0"
-                border.color: v.scannerProblem ? Theme.warningBorder : "transparent"
-                border.width: v.scannerProblem ? 1 : 0
+                color: v.scannerProblem ? Theme.warningSurface : scanPillArea.pressed ? Theme.surfacePressed : Theme.surface
+                border.color: v.scannerProblem ? Theme.warningBorder : Theme.border
                 Row {
                     visible: scanPill.showIcon
                     x: 12
@@ -150,7 +149,8 @@ Item {
             }
             Timer {
                 id: dismissGuard
-                interval: 350
+                objectName: "dismissGuard"
+                interval: Qt.styleHints.mouseDoubleClickInterval
                 repeat: false
             }
             // Swallow rapid follow-up taps after Dismiss so a double-tap cannot hit a product tile.
@@ -204,7 +204,7 @@ Item {
                         Btn {
                             objectName: "unknownDismissBtn"
                             width: parent.width
-                            height: 48
+                            height: 64
                             size: Theme.fontBody
                             primary: true
                             text: "Dismiss"
@@ -222,7 +222,7 @@ Item {
                         Item { width: 1; height: Theme.spaceMd }
                         Label {
                             width: parent.width
-                            font.pixelSize: 13
+                            font.pixelSize: Theme.fontSm
                             color: Theme.textSubtle
                             text: "Admin actions (passcode required)"
                         }
@@ -232,7 +232,7 @@ Item {
                             Btn {
                                 objectName: "unknownAddProductBtn"
                                 width: 194
-                                height: 44
+                                height: 56
                                 size: Theme.fontBodySm
                                 text: "Add new product"
                                 onTapped: componentRoot.app.addUnknownProduct()
@@ -240,7 +240,7 @@ Item {
                             Btn {
                                 objectName: "unknownAssignProductBtn"
                                 width: 194
-                                height: 44
+                                height: 56
                                 size: Theme.fontBodySm
                                 text: "Assign to product"
                                 onTapped: componentRoot.app.attachUnknownCode()
@@ -251,7 +251,7 @@ Item {
             }
         }
         Pager { page: v.page; pages: v.pages; barHeight: 48; onTurned: function(delta) { componentRoot.app.turnPage(delta) } }
-        Message { objectName: "sellMessage"; app: componentRoot.app; visible: !v.unknownCode; width: 600; height: 60; font.pixelSize: Theme.fontMd; maximumLineCount: 3 }
+        Message { objectName: "sellMessage"; app: componentRoot.app; width: 600; height: 60; font.pixelSize: Theme.fontMd; maximumLineCount: 3 }
     }
 
     Item {
@@ -402,9 +402,9 @@ Item {
             wrapMode: Text.WordWrap
             font.pixelSize: off.d.error ? Theme.fontLg : Theme.fontTitle
             fontSizeMode: Text.Fit
-            minimumPixelSize: 13
+            minimumPixelSize: Theme.fontSm
             font.bold: !!off.d.error
-            color: off.d.error ? Theme.danger : Theme.textMuted
+            color: off.d.error ? Theme.danger : Theme.textPrimary
             text: off.d.error || off.d.preview || ""
         }
         Row {
@@ -574,29 +574,34 @@ Item {
                 height: 460
                 visible: w.mode === "manual" || !!w.enteringTare
                 Label {
-                    width: 272
-                    font.pixelSize: w.scaleOffline ? Theme.fontH1 : 38
+                    width: 232
+                    font.pixelSize: Theme.fontDisplaySm
                     fontSizeMode: Text.HorizontalFit
                     minimumPixelSize: 22
                     font.bold: true
                     text: (w.enteringTare ? "Tare: " : "Gross: ") + (v.entry || "0") + " " + (w.unit || "")
                 }
                 Label {
-                    x: 280; y: 0; width: 320; height: 44
+                    x: 240; y: 0; width: 360; height: 52
                     horizontalAlignment: Text.AlignRight
                     verticalAlignment: Text.AlignVCenter
                     wrapMode: Text.WordWrap
+                    maximumLineCount: 3
+                    fontSizeMode: Text.Fit
+                    minimumPixelSize: Theme.fontSm
+                    elide: Text.ElideRight
                     font.pixelSize: Theme.fontBodySm
                     color: Theme.danger
                     font.bold: true
                     text: v.message || (!w.enteringTare && w.blocked) || ""
                 }
                 Rectangle {
+                    objectName: "scaleOfflineWarning"
                     visible: !!w.scaleOffline
-                    x: 0
-                    y: 44
-                    width: 600
-                    height: 62
+                    x: 344
+                    y: 56
+                    width: 256
+                    height: Math.min(280, Math.max(104, offlineCol.implicitHeight + 24))
                     radius: Theme.radiusMd
                     color: Theme.dangerSurface
                     border.color: Theme.danger
@@ -604,12 +609,12 @@ Item {
                     Column {
                         id: offlineCol
                         x: 12
-                        y: 6
+                        y: 12
                         width: parent.width - 24
-                        spacing: 2
+                        spacing: 6
                         Label {
                             width: parent.width
-                            font.pixelSize: Theme.fontBodySm
+                            font.pixelSize: Theme.fontBody
                             font.bold: true
                             color: Theme.danger
                             text: "Scale offline"
@@ -617,14 +622,14 @@ Item {
                         Label {
                             width: parent.width
                             wrapMode: Text.WordWrap
-                            maximumLineCount: 2
-                            font.pixelSize: 13
+                            font.pixelSize: Theme.fontBodySm
                             color: Theme.textPrimary
                             text: w.scaleWarning || ""
                         }
                     }
                 }
-                Keypad { app: componentRoot.app; x: 136; y: w.scaleOffline ? 112 : 56; keyHeight: w.scaleOffline ? 52 : 64 }
+                // Centred, unless the offline warning needs the right side.
+                Keypad { app: componentRoot.app; x: w.scaleOffline ? 0 : 136; y: 56; keyHeight: 64 }
                 Row {
                     y: 348
                     spacing: 8
@@ -670,31 +675,25 @@ Item {
         Label { x: 344; y: 120; width: 256; horizontalAlignment: Text.AlignRight; font.pixelSize: Theme.fontDisplaySm; visible: !!customPanel.c.showTotal; text: customPanel.c.total || "" }
         Label { x: 344; y: 112; width: 256; horizontalAlignment: Text.AlignRight; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: customPanel.c.problem || "" }
         Keypad { app: componentRoot.app; x: 136; y: 184 }
+        Btn {
+            x: 472; y: 184; width: 128; height: 72
+            visible: !!customPanel.c.taxEnabled
+            selected: !!customPanel.c.taxOn
+            text: customPanel.c.taxText || "Tax"
+            onTapped: componentRoot.app.toggleCustomTax()
+        }
+        Label {
+            x: 472; y: 268; width: 128; wrapMode: Text.WordWrap; color: Theme.textMuted
+            visible: !!customPanel.c.taxEnabled
+            text: customPanel.c.taxNote || ""
+        }
         Row {
             y: 520
             spacing: 8
             Btn { width: 240; height: 72; text: "Cancel"; onTapped: componentRoot.app.cancelCustomAmount() }
             Btn { width: 352; height: 72; primary: true; text: customPanel.c.action || "Add"; enabled: !!customPanel.c.valid; reason: customPanel.c.problem ? "Check amount" : "Enter an amount"; onTapped: componentRoot.app.acceptCustomAmount() }
         }
-        Row {
-            y: 604
-            spacing: 8
-            visible: !!customPanel.c.taxEnabled
-            Btn {
-                width: 240; height: 48
-                selected: !!customPanel.c.taxOn
-                text: customPanel.c.taxText || "Tax"
-                onTapped: componentRoot.app.toggleCustomTax()
-            }
-            Label {
-                width: 352; height: 48
-                verticalAlignment: Text.AlignVCenter
-                wrapMode: Text.WordWrap
-                color: Theme.textMuted
-                text: customPanel.c.taxNote || ""
-            }
-        }
-        Label { y: customPanel.c.taxEnabled ? 660 : 604; width: 600; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: v.message }
+        Label { y: 604; width: 600; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: v.message }
     }
 
     Item {
