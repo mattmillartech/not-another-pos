@@ -131,6 +131,7 @@ def _as_sold(product: Product) -> Product:
         picture=b"",
         favourite=False,
         favourite_order=0,
+        group_name="",
     )
 
 

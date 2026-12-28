@@ -2,22 +2,15 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
 import pytest
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ.setdefault("QT_QUICK_BACKEND", "software")
-
-from PySide6.QtCore import QPoint, QRectF, Qt, QUrl, qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
-from trial import wait_for_passcode
+from ui_helpers import ScreenHarness
 
 from napos import demo
 from napos.data import database
@@ -27,77 +20,27 @@ from napos.services.access import hash_passcode
 from napos.services.reports import ReportDesk
 from napos.services.till import open_trial
 from napos.ui.controller import Controller, demo_till
-from napos.ui.window import make_view
-
-MESSAGES: list[str] = []
 
 
-@pytest.fixture(scope="module")
-def app() -> QGuiApplication:
-    qInstallMessageHandler(lambda kind, context, text: MESSAGES.append(text))
-    return QGuiApplication.instance() or QGuiApplication([])
-
-
-class StaffShop:
+class StaffShop(ScreenHarness):
     """Offscreen QQuickView wrapper for testing Staff, Settings, and Start screens."""
 
-    def __init__(self, controller: Controller) -> None:
-        MESSAGES.clear()
-        self.app = controller
-        self.view = make_view(controller)
-        self.view.show()
-        QTest.qWait(50)
+    def __init__(self, controller: Controller, *, messages: list[str]) -> None:
+        super().__init__(controller, messages=messages, wait_ms=50)
 
-    def tap(self, x: int, y: int) -> None:
-        QTest.qWait(30)
-        QTest.mouseClick(self.view, Qt.MouseButton.LeftButton, pos=QPoint(x, y))
-        QTest.qWait(30)
+    def tap(self, x: int, y: int) -> None:  # type: ignore[override]
+        self.tap_at(x, y, before_ms=30)
 
-    def enter(self, code: str = "1234") -> None:
-        for digit in code:
-            self.app.lockKey(digit)
-        self.app.lockOk()
-        wait_for_passcode(self.app)
+    def admin(self, screen: str = "admin", *, wait_ms: int = 30) -> dict:
+        return super().admin(screen, wait_ms=wait_ms)
 
-    def write(self, text: str) -> None:
-        for letter in text:
-            self.app.nameKey(letter)
-        self.app.nameOk()
-
-    def admin(self, screen: str) -> None:
-        self.app.go(screen)
-        if self.app.view["lock"]:
-            self.enter()
-        QTest.qWait(30)
-
-    def visible_texts(self) -> list[tuple[str, QRectF, bool]]:
-        found: list[tuple[str, QRectF, bool]] = []
-
-        def walk(item: QQuickItem) -> None:
-            if not item.isVisible():
-                return
-            text = item.property("text")
-            if item.property("contentWidth") is not None and text and item.property("truncated") is not None:
-                rect = item.mapRectToScene(item.boundingRect())
-                found.append((str(text), rect, bool(item.property("truncated"))))
-            for child in item.childItems():
-                walk(child)
-
-        root = self.view.rootObject()
-        assert root is not None
-        walk(root)
-        return found
-
-    def close(self) -> None:
-        self.view.setSource(QUrl())
-        self.view.close()
-        errors = [m for m in MESSAGES if ".qml" in m]
-        assert not errors, errors
+    def close(self, *, clear_source: bool = True) -> None:
+        super().close(clear_source=clear_source)
 
 
 @pytest.fixture
-def shop(app: QGuiApplication) -> Iterator[StaffShop]:
-    s = StaffShop(Controller(demo_till()))
+def shop(app: QGuiApplication, qt_messages: list[str]) -> Iterator[StaffShop]:
+    s = StaffShop(Controller(demo_till()), messages=qt_messages)
     yield s
     s.close()
 

@@ -50,12 +50,12 @@ def _app() -> QGuiApplication:
 # ----- Database migration & Store.stock_history -----
 
 
-def test_migration_32_adds_nullable_low_stock_threshold(tmp_path: Path) -> None:
+def test_migration_33_adds_nullable_low_stock_threshold(tmp_path: Path) -> None:
     db_path = tmp_path / "legacy.db"
     key = b"\x42" * 32
     raw = sqlcipher.connect(str(db_path), isolation_level=None)
     raw.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
-    for number, script in enumerate(MIGRATIONS[:31], start=1):
+    for number, script in enumerate(MIGRATIONS[:32], start=1):
         raw.executescript(script)
         raw.execute(f"PRAGMA user_version = {number}")
     raw.execute(

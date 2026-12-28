@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QCoreApplication
-from PySide6.QtGui import QGuiApplication
 from test_trial import admin, sell
 from trial import open_past_setup
 
@@ -74,11 +73,6 @@ def until(true: object) -> None:
         assert time.monotonic() < deadline
         QCoreApplication.processEvents()
         time.sleep(0.01)
-
-
-@pytest.fixture
-def app() -> QCoreApplication:
-    return QGuiApplication.instance() or QGuiApplication([])
 
 
 def open_app(folder: Path, hardware: MadeUp) -> Controller:
