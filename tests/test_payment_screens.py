@@ -11,8 +11,9 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
-from PySide6.QtCore import QPoint, Qt, qInstallMessageHandler
+from PySide6.QtCore import QPoint, QPointF, Qt, qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication
+from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 from trial import wait_for_passcode
 
@@ -44,9 +45,26 @@ class Shop:
         self.view.show()
         QTest.qWait(50)
 
-    def tap(self, at: tuple[int, int]) -> None:
+    def tap(self, at: tuple[int, int] | str) -> None:
         QTest.qWait(30)  # let what was just changed be laid out
-        QTest.mouseClick(self.view, Qt.MouseButton.LeftButton, pos=QPoint(*at))
+        if isinstance(at, str):
+            found: list[QQuickItem] = []
+
+            def look(item: QQuickItem) -> None:
+                if not item.isVisible():
+                    return
+                if item.metaObject().className().startswith("Btn_") and item.property("text") == at:
+                    found.append(item)
+                for child in item.childItems():
+                    look(child)
+
+            look(self.view.rootObject())
+            assert len(found) == 1, (at, len(found))
+            btn = found[0]
+            pos = btn.mapToScene(QPointF(btn.width() / 2, btn.height() / 2)).toPoint()
+        else:
+            pos = QPoint(*at)
+        QTest.mouseClick(self.view, Qt.MouseButton.LeftButton, pos=pos)
         QTest.qWait(30)
 
     def twice(self, at: tuple[int, int]) -> None:
@@ -282,7 +300,7 @@ def test_the_owner_adds_a_voucher_marks_goods_and_takes_and_refunds_it(trial: Ca
     app.payMode("cash")
     app.go("sell")
     shop.admin("settings")
-    shop.tap((740, 28))  # Other payment methods
+    shop.tap("Other payment methods")
     assert app.view["screen"] == "methods" and app.view["methods"]["rows"] == []
     shop.tap((770, 728))  # New way of paying
     app.nameOk()
