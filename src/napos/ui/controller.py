@@ -47,6 +47,7 @@ from ..services.access import Attempt, check, hash_passcode
 from ..services.agent import AgentDesk
 from ..services.catalog import filter_products
 from ..services.day_close import DayCloseService, DaySummary, corrections_listed, corrections_text, format_z_report
+from ..services.names import unique
 from ..services.refunds import RefundDesk
 from ..services.till import Resumed, SaveFailed, Till, open_demo
 from .agent_review import AgentReview
@@ -58,6 +59,7 @@ from .invoicing import Invoicing
 from .methods import SettingUpMethods
 from .paying import Paying
 from .paying_out import PayingOut, demo_payees
+from .picking import Choosing, Picking
 from .pictures import (
     PICTURES_PER_PAGE,
     decode_picture,
@@ -199,7 +201,7 @@ def demo_till(drawer: CashDrawer | None = None) -> Till:
 
 
 class Controller(
-    Paying, PayingOut, Invoicing, Correcting, Reporting, SettingUpMethods, ManagingStaff, BackingUp, QObject
+    Paying, PayingOut, Invoicing, Correcting, Reporting, SettingUpMethods, ManagingStaff, BackingUp, Choosing, QObject
 ):
     changed = Signal()
     weighingChanged = Signal()  # apart from `changed`, so a moving scale does not redraw the cart
@@ -303,6 +305,7 @@ class Controller(
         self._admin_page = 0
         self._admin_query = ""
         self._admin_category = ""
+        self._picking: Picking | None = None
         self._picture_for = ""
         self._picture_busy = False
         self._picture_choices: list[tuple[str, bytes]] = []
@@ -998,7 +1001,7 @@ class Controller(
         self._naming, self._new_name, self._new_barcode = None, "", ""
         self._attaching, self._attach_picked = "", False
         self._receiving, self._correcting, self._correction_reason = False, False, ""
-        self._drawer_action, self._marking = None, False
+        self._drawer_action, self._marking, self._picking = None, False, None
         self._lock = Lock("admin", then=self._screen)
         self._emit()
 
@@ -1046,7 +1049,7 @@ class Controller(
             "text": naming.text,
             # A capital starts each name; Shift gives one anywhere else.
             "upper": naming.shift
-            or (not naming.text and naming.purpose not in ("search", "admin_search", "barcode", "unit")),
+            or (not naming.text and naming.purpose not in ("search", "admin_search", "pick_search", "barcode", "unit")),
             "shift": naming.shift,
             "hint": "Scan it, or type it here."
             if naming.purpose == "barcode" and self.scanner is not None
@@ -1938,6 +1941,19 @@ class Controller(
             items = (p for p in items if p.category == self._admin_category)
         return filter_products(items, self._admin_query, include_hidden=True)
 
+    def _supplier_names(self) -> list[str]:
+        """Suppliers products have, and the payees paid for stock, who can be one before anything is filed."""
+        payees = (
+            payee.name
+            for payee in self._payout_service.payees.values()
+            if payee.active
+            and (kind := self._payout_service.kinds.get(payee.kind_id)) is not None
+            and kind.active
+            and kind.brings_stock
+        )
+        found = [p.supplier for p in self.products.values()]
+        return unique([*found, *(name for name in payees if not supplier_problem(name))])
+
     def _admin_pages(self, count: int) -> int:
         return max((count - 1) // ADMIN_ROWS + 1, 1)
 
@@ -1974,6 +1990,7 @@ class Controller(
             "groupName": p.group_name,
             "sizeLabel": p.size_label,
             "supplier": p.supplier,
+            "picker": self._picker_view(),
             "receiving": self._receiving,
             "correcting": self._correcting,
             "correctionReason": self._correction_reason,
@@ -2022,7 +2039,13 @@ class Controller(
 
     @Slot()
     def openPictures(self) -> None:
-        if not (self._elevated and self._screen == "admin" and not self._new_name and not self._pricing):
+        if not (
+            self._elevated
+            and self._screen == "admin"
+            and not self._new_name
+            and not self._pricing
+            and not self._picking
+        ):
             return
         self._picture_for = self._admin
         self._picture_choices = []
@@ -2349,7 +2372,7 @@ class Controller(
         self._staged_card, self._reversing = "", False
         self._parked_open, self._confirm_discard, self._note_for = False, None, None
         self._confirm_clear = False
-        self._notice, self._short, self._marking = [], set(), False
+        self._notice, self._short, self._marking, self._picking = [], set(), False, None
         self._reset_paying()
         if screen == "reports" and self._screen != "reports":
             self._new_reports()  # before the passcode, so that an old report never comes back as today's
@@ -3737,6 +3760,7 @@ class Controller(
                 (self._pricing or self._receiving or self._correcting or self._editing_tare)
                 and not self._attaching
                 and not self._marking
+                and not self._picking
                 and not self._picture_for
             )
         if screen == "settings":
@@ -3852,6 +3876,7 @@ class Controller(
             and not self._editing_tare
             and not self._attaching
             and not self._marking
+            and not self._picking
             and not self._picture_for
         )
 
@@ -4266,6 +4291,7 @@ class Controller(
         self._attach_picked = bool(self._attaching)
         self._new_name, self._new_barcode, self._receiving = "", "", False
         self._correcting, self._correction_reason, self._admin_notice = False, "", ""
+        self._picking = None
         self._emit()
 
     @Slot(int)
@@ -4290,16 +4316,6 @@ class Controller(
         if self._elevated and self._screen == "admin":
             self._admin_query, self._admin_category, self._admin_page, self._admin_notice = "", "", 0, ""
             self._emit()
-
-    @Slot()
-    def cycleAdminCategory(self) -> None:
-        if not (self._elevated and self._screen == "admin"):
-            return
-        choices = ["", *dict.fromkeys(p.category for p in self.products.values() if p.category)]
-        at = choices.index(self._admin_category) + 1 if self._admin_category in choices else 0
-        self._admin_category = choices[at % len(choices)]
-        self._admin_page = 0
-        self._emit()
 
     @Slot()
     def editPrice(self) -> None:
@@ -4342,7 +4358,6 @@ class Controller(
             )
             self._emit()
 
-    @Slot()
     def editSupplier(self) -> None:
         if self._elevated and self._screen == "admin" and self._admin in self.products:
             p = self.products[self._admin]
@@ -4526,7 +4541,7 @@ class Controller(
             category = next((c for c in known if c.casefold() == name.casefold()), name)
             if self._change_product(category=category):
                 self._known_categories = list(dict.fromkeys([*known, category]))
-                self._naming = None
+                self._naming, self._picking = None, None
                 self._emit()
             else:
                 naming.message = self._message
@@ -4574,7 +4589,7 @@ class Controller(
                 )
             changed = replace(self.products[self._admin], supplier=supplier)
             if self._save(lambda: self.till.put_product(changed)):
-                self._naming = None
+                self._naming, self._picking = None, None
             else:
                 naming.message = self._message
             self._emit()
@@ -4611,7 +4626,6 @@ class Controller(
             return True
         return False
 
-    @Slot()
     def newCategory(self) -> None:
         if self._elevated and self._screen == "admin" and self._admin in self.products:
             self._naming = Naming(
@@ -4620,19 +4634,6 @@ class Controller(
                 hint="Type a category name for this product.",
             )
             self._emit()
-
-    @Slot()
-    def cycleCategory(self) -> None:
-        """The next category that products have, hidden ones too.
-
-        They keep their order and stay on offer when their last product moves on, so that going round finds each one.
-        """
-        found = (p.category for p in self.products.values() if p.category)
-        self._known_categories = choices = list(dict.fromkeys([*self._known_categories, *found]))
-        current = self.products[self._admin].category
-        at = choices.index(current) + 1 if current in choices else 0
-        if choices:
-            self._change_product(category=choices[at % len(choices)])
 
     @Slot()
     def toggleWeighed(self) -> None:

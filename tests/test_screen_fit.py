@@ -643,7 +643,9 @@ def test_admin_search_filters_and_new_category_fit_the_screen(shop: Shop) -> Non
     app = shop.app
     shop.admin("admin")
     shop.clear()
-    shop.tap("New")
+    shop.tap("Category: " + app.view["admin"]["category"])
+    shop.clear()
+    shop.tap("New category")
     shop.write("artisan sourdough bakery")
     assert app.view["admin"]["category"] == "Artisan sourdough bakery"
     shop.clear()
@@ -879,8 +881,9 @@ def test_a_long_supplier_fits_the_product_screen_and_its_report(shop: Shop) -> N
     shop.admin("admin")
     app.pick("pie")
     shop.tap("Supplier: none")
-    shop.write(supplier.lower())
-    assert app.products["pie"].supplier == supplier  # spelled as the one already in use
+    shop.clear()
+    shop.tap(supplier)  # picked from those in use
+    assert app.products["pie"].supplier == supplier
     shop.read(f"Supplier: {supplier}")
     shop.read("In stock: 12")
     shop.clear()
@@ -891,9 +894,8 @@ def test_a_long_supplier_fits_the_product_screen_and_its_report(shop: Shop) -> N
 
     assert area("Correct count").bottom() <= area("Import CSV").top()
     shop.tap(f"Supplier: {supplier}")
-    for _ in supplier:
-        app.nameBack()
-    app.nameOk()
+    shop.clear()
+    shop.tap("No supplier")
     shop.read("Supplier: none")
 
     shop.admin("reports")

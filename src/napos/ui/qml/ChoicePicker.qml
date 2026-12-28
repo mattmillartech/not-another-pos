@@ -1,0 +1,51 @@
+import QtQuick
+
+// The one way of choosing a category, group or supplier: it covers the screen under the header,
+// lists them in pages of large buttons, and offers none, a new one and a search of the list.
+Rectangle {
+    id: picker
+    required property var app
+    property var p: ({})
+    y: 64
+    width: 1024
+    height: 704
+    color: "#eef1f4"
+    MouseArea { anchors.fill: parent }  // nothing under it is reached
+
+    Label { x: 8; width: 664; height: 56; verticalAlignment: Text.AlignVCenter; font.pixelSize: 24; font.bold: true; text: picker.p.title || "" }
+    Btn { x: 680; width: 160; selected: !!picker.p.query; text: picker.p.query ? "Show all" : "Search"; onTapped: picker.app.searchPicker() }
+    Btn { x: 848; width: 168; text: "Cancel"; onTapped: picker.app.closePicker() }
+    ChoiceButtons {
+        x: 8
+        y: 72
+        model: picker.p.choices || []
+        onPicked: function(value) { picker.app.choose(value) }
+    }
+    Label {
+        x: 8
+        y: 200
+        width: 1008
+        visible: (picker.p.choices || []).length === 0
+        horizontalAlignment: Text.AlignHCenter
+        color: "#5b6670"
+        font.pixelSize: 22
+        text: picker.p.empty || ""
+    }
+    Pager {
+        x: 8
+        y: 576
+        visible: (picker.p.pages || 1) > 1
+        page: picker.p.page || 0
+        pages: picker.p.pages || 1
+        onTurned: function(delta) { picker.app.turnPicker(delta) }
+    }
+    Btn {
+        x: 8; y: 640; width: 330; height: 56
+        visible: !!picker.p.noneLabel
+        selected: !!picker.p.noneOn
+        text: picker.p.noneLabel || ""
+        onTapped: picker.app.choose("")
+    }
+    Btn { x: 346; y: 640; width: 330; height: 56; visible: !!picker.p.newLabel; text: picker.p.newLabel || ""; onTapped: picker.app.newChoice() }
+    Btn { x: 684; y: 640; width: 330; height: 56; visible: !!picker.p.canManage; text: "Manage groups"; onTapped: picker.app.manageGroups() }
+}
