@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import sys
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, TextIO
@@ -31,7 +32,7 @@ from .services.restore import Finished, RestoreError, Unfinished, restore
 from .services.till import Till, open_trial
 from .ui.controller import Controller, demo_till
 from .ui.paying_out import add_sample_payouts, demo_payouts
-from .ui.window import make_view
+from .ui.window import make_view, use_bundled_font
 
 RunMode = Literal["demo", "trial"]
 
@@ -118,6 +119,8 @@ def show_problem(message: str) -> None:
     if sys.stderr is not None:
         print(message, file=sys.stderr, flush=True)
     app = QApplication(sys.argv[:1])
+    with suppress(RuntimeError):
+        use_bundled_font()
     QMessageBox.critical(None, "Not Another POS", message)
     del app
 

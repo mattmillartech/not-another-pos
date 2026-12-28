@@ -284,27 +284,100 @@ def test_checkout_invoice_customer_picker_filters_and_resets(
     app.invoiceFilterCustomers()
     _type_name(app, "bak")
 
-    customer_queries: list[str] = []
-    original_customers = InvoiceStore.customers
+    customer_queries: list[tuple[str, int, int]] = []
+    original_customer_page = InvoiceStore.customer_page
 
-    def tracked_customers(store: InvoiceStore, query: str = "") -> list[str]:
-        customer_queries.append(query)
-        return original_customers(store, query)
+    def tracked_customer_page(
+        store: InvoiceStore, query: str = "", limit: int = 4, offset: int = 0
+    ) -> tuple[list[str], int]:
+        customer_queries.append((query, limit, offset))
+        return original_customer_page(store, query, limit, offset)
 
-    monkeypatch.setattr(InvoiceStore, "customers", tracked_customers)
+    monkeypatch.setattr(InvoiceStore, "customer_page", tracked_customer_page)
     inv = app.view["pay"]["invoice"]
     assert len(customer_queries) == 1
-    assert customer_queries[0].casefold() == "bak"
+    assert customer_queries[0][0].casefold() == "bak"
+    assert customer_queries[0][1:] == (4, 0)
     assert "hasSaved" not in inv
     assert inv["filter"].casefold() == "bak"
     assert [c["name"] for c in inv["saved"]] == ["Oak Bakery"]
 
     app.invoiceCustomer("Oak Bakery")
     assert app.view["pay"]["invoice"]["customer"] == "Oak Bakery"
+    assert len(customer_queries) == 1
 
     app.invoiceClearFilter()
     assert app.view["pay"]["invoice"]["filter"] == ""
     assert len(app.view["pay"]["invoice"]["saved"]) == 4
+    assert len(customer_queries) == 2
+
+
+def test_checkout_invoice_customer_picker_caches_page_and_avoids_duplicate_queries(qt_app: QGuiApplication) -> None:
+    assert qt_app
+    app = Controller()
+    app.start("Alex")
+    for idx in range(1, 7):
+        _make_invoice_sale(app, "tea", f"Customer {idx}")
+
+    app.tap("coffee")
+    app.go("pay")
+    app.payMode("others")
+    app.payInvoice()
+    first_view = app.view["pay"]["invoice"]
+    assert [c["name"] for c in first_view["saved"]] == ["Customer 6", "Customer 5", "Customer 4", "Customer 3"]
+    assert first_view["pages"] == 2
+
+    db = app.till.store.db
+
+    def trace(action: object) -> list[str]:
+        seen: list[str] = []
+        db.set_trace_callback(seen.append)
+        try:
+            assert callable(action)
+            action()
+            _ = app.view["pay"]["invoice"]
+        finally:
+            db.set_trace_callback(None)
+        return [q for q in seen if any(t in q for t in ("FROM customer", "FROM invoice", "FROM sale"))]
+
+    # Repeated view reads, term changes, and on-screen keyboard keystrokes run zero SQL queries.
+    assert trace(lambda: None) == []
+    assert trace(lambda: app.invoiceTerm("net30")) == []
+    assert trace(app.invoiceFilterCustomers) == []
+    for key in ("c", "u"):
+        assert trace(lambda key=key: app.nameKey(key)) == []
+    assert trace(app.nameShift) == []
+    assert trace(app.nameBack) == []
+    assert trace(app.nameClear) == []
+    assert trace(app.nameCancel) == []
+
+    # Turning a page runs at most 1 SQL query; clamping at the end runs 0.
+    turn_queries = trace(lambda: app.invoiceCustomersTurn(1))
+    assert len(turn_queries) == 1
+    assert [c["name"] for c in app.view["pay"]["invoice"]["saved"]] == ["Customer 2", "Customer 1"]
+    assert trace(lambda: app.invoiceCustomersTurn(1)) == []
+
+    # Picking a saved customer runs at most 1 indexed lookup (0 picker scans).
+    pick_queries = trace(lambda: app.invoiceCustomer("Customer 2"))
+    assert len(pick_queries) == 1
+    assert app.view["pay"]["invoice"]["customer"] == "Customer 2"
+
+    # Typing a new customer name runs 1 lookup on confirm, and completing resets the cache for the next checkout.
+    assert trace(app.invoiceTypeCustomer) == []
+    for ch in "NewCo":
+        assert trace(lambda ch=ch: app.nameKey(ch)) == []
+    confirm_queries = trace(app.nameOk)
+    assert len(confirm_queries) == 1
+    assert app.view["pay"]["invoice"]["customer"] == "NewCo"
+
+    app.acceptInvoice()
+    assert app.view["screen"] == "saved"
+    app.newSale()
+    app.tap("coffee")
+    app.go("pay")
+    app.payMode("others")
+    app.payInvoice()
+    assert app.view["pay"]["invoice"]["saved"][0]["name"] == "NewCo"
 
 
 def test_invoice_ledger_filters_unpaid_and_paid_and_keeps_total_owed_accurate(qt_app: QGuiApplication) -> None:

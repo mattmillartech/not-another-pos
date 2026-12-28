@@ -27,8 +27,7 @@ install -d "$launcher_dir"
 for launcher in napos napos-gui; do
     cat > "$launcher_dir/$launcher" <<LAUNCHER
 #!/bin/sh
-export PYTHONPATH=$runtime_dir
-exec /usr/bin/python3 -P -m napos "\$@"
+exec /usr/bin/python3 -I -c 'import runpy, sys; sys.path.insert(0, "$runtime_dir"); runpy.run_module("napos", run_name="__main__", alter_sys=True)' "\$@"
 LAUNCHER
     chmod 0755 "$launcher_dir/$launcher"
 done

@@ -418,3 +418,34 @@ def test_kinds_between_and_kind_filter_preserve_order_across_renames_reversals_a
         desk.next_kind_filter()
         cycle.append(desk.kind_filter)
     assert cycle == ["Team", "Growers", "Staff", "Suppliers", "Crew", ""]
+
+
+def test_payout_desk_stock_lines_skips_unpaid_receipts_query_when_empty(
+    till: Till, service: PayoutService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    r1 = till.store.receive("jam", 2000, "first")
+    r2 = till.store.receive("honey", 3000, "second")
+
+    desk = PayoutDesk(service, lambda: date(2026, 3, 14))
+    desk.choose_payee(2)
+    desk.choose_rate(0)
+    desk.typed = "50"
+    assert desk.review() == ""
+
+    # When self.receipts is empty, review view must not query unpaid_receipts().
+    monkeypatch.setattr(
+        service.book, "unpaid_receipts", lambda *a, **kw: pytest.fail("_stock_lines should not call unpaid_receipts")
+    )
+    assert desk.view()["lines"] == []
+
+    # When self.receipts is non-empty, review view includes selected unpaid receipts.
+    monkeypatch.undo()
+    desk.change()
+    desk.received["jam"] = 1000
+    desk.receipts = {r1, r2}
+    assert desk.review() == ""
+    assert desk.view()["lines"] == [
+        "Receive now: 1 \u00d7 Jam",
+        "Already received: 3 \u00d7 Honey jar",
+        "Already received: 2 \u00d7 Jam",
+    ]

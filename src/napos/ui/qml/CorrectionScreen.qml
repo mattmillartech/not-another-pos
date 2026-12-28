@@ -82,15 +82,13 @@ Item {
             }
             Label { width: 392; visible: !!screen.c.cashNote; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: screen.c.cashNote || "" }
             Label { font.pixelSize: Theme.fontBody; font.bold: true; text: "Why?" }
-            Repeater {
-                model: screen.c.reasons || []
-                Btn { width: 392; height: 48; size: 16; selected: screen.c.reason === modelData; text: modelData; onTapped: screen.app.correctionReason(modelData) }
-            }
-            Btn {
-                property bool typed: !!screen.c.reason && screen.c.reasons.indexOf(screen.c.reason) < 0
-                width: 392; height: 48; size: 16; selected: typed
-                text: typed ? screen.c.reason : "Type another reason"
-                onTapped: screen.app.correctionTypeReason()
+            ReasonPicker {
+                reasons: screen.c.reasons
+                reason: screen.c.reason || ""
+                buttonHeight: 48
+                buttonSize: 16
+                onReasonPicked: function(value) { screen.app.correctionReason(value) }
+                onCustomTapped: screen.app.correctionTypeReason()
             }
         }
 
