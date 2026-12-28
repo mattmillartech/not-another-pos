@@ -12,7 +12,7 @@ Item {
         spacing: 4
         Label { text: parent.caption }
         Rectangle {
-            width: 224; height: 186; color: "#eef1f4"; radius: 4
+            width: 224; height: 186; color: Theme.canvasBg; radius: Theme.radiusSm
             Image {
                 id: preview
                 anchors.fill: parent
@@ -52,11 +52,11 @@ Item {
     }
 
     Rectangle {
-        x: 16; y: 180; width: 992; height: 444; radius: 8
-        color: "white"; border.color: "#d5dbe1"
+        x: 16; y: 180; width: 992; height: 444; radius: Theme.radiusMd
+        color: Theme.surface; border.color: Theme.borderSubtle
         visible: !!proposal.id
         Label { x: 16; y: 12; width: 960; font.bold: true; text: proposal.kind || "" }
-        Label { x: 16; y: 40; width: 960; font.pixelSize: 26; font.bold: true; text: proposal.name || "" }
+        Label { x: 16; y: 40; width: 960; font.pixelSize: Theme.fontHeading; font.bold: true; text: proposal.name || "" }
         Row {
             x: 16; y: 82; spacing: 24; visible: !!proposal.picture
             PicturePreview { caption: "Current picture"; picture: proposal.current || "" }
@@ -92,7 +92,7 @@ Item {
         }
         Label {
             x: 16; y: 358; width: 960; maximumLineCount: 2; wrapMode: Text.Wrap
-            color: "#a3261b"; text: proposal.problem || ""
+            color: Theme.danger; text: proposal.problem || ""
         }
     }
 
@@ -102,7 +102,7 @@ Item {
     }
     Label {
         x: 16; y: 634; width: 992; maximumLineCount: 2; wrapMode: Text.Wrap
-        color: v.messageGood && !v.agentError ? "#14633f" : "#a3261b"
+        color: v.messageGood && !v.agentError ? Theme.primary : Theme.danger
         text: v.message || v.agentError
     }
     Pager {

@@ -100,8 +100,8 @@ Item {
         Label {
             width: 500
             horizontalAlignment: Text.AlignHCenter
-            color: "#5b6670"
-            font.pixelSize: 22
+            color: Theme.textSubtle
+            font.pixelSize: Theme.fontTitle
             text: "No matching products"
         }
         Btn {
@@ -123,7 +123,7 @@ Item {
         maximumLineCount: 3
         elide: Text.ElideRight
         verticalAlignment: Text.AlignVCenter
-        color: "#a3261b"
+        color: Theme.danger
         font.bold: true
         text: v.message
     }
@@ -150,7 +150,7 @@ Item {
             wrapMode: Text.WordWrap
             maximumLineCount: 2
             elide: Text.ElideRight
-            font.pixelSize: 24
+            font.pixelSize: Theme.fontHeading
             font.bold: true
             text: a.newName ? ("New: " + a.newName + (a.newBarcode ? " (" + a.newBarcode + ")" : "")) : a.attaching && !a.attachPicked ? "Pick a product on the left" : a.name
         }
@@ -196,7 +196,7 @@ Item {
             Row {
                 spacing: 8
                 Btn { width: a.counted ? 232 : 480; height: 48; size: 16; text: "Supplier: " + (a.supplier || "none"); onTapped: componentRoot.app.editSupplier() }
-                Label { width: 240; height: 48; visible: a.counted; verticalAlignment: Text.AlignVCenter; font.pixelSize: 22; text: "In stock: " + a.stock }
+                Label { width: 240; height: 48; visible: a.counted; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontTitle; text: "In stock: " + a.stock }
             }
             Row {
                 spacing: 8
@@ -214,18 +214,18 @@ Item {
             Btn { width: 152; height: 56; text: "Export CSV"; onTapped: componentRoot.app.exportCatalog() }
         }
         Btn { y: 556; width: 232; height: 64; primary: true; visible: !detail.busy; text: "New product"; onTapped: componentRoot.app.newProduct() }
-        Label { x: 244; y: 556; width: 236; height: 64; visible: !detail.busy && v.adminNotice !== ""; wrapMode: Text.WordWrap; maximumLineCount: 3; color: "#14633f"; font.bold: true; text: v.adminNotice }
+        Label { x: 244; y: 556; width: 236; height: 64; visible: !detail.busy && v.adminNotice !== ""; wrapMode: Text.WordWrap; maximumLineCount: 3; color: Theme.primary; font.bold: true; text: v.adminNotice }
 
         Column {
             y: 72
             width: 480
             spacing: 16
             visible: !!a.attaching
-            Label { width: 480; font.pixelSize: 22; text: "Scanned code " + a.attaching }
+            Label { width: 480; font.pixelSize: Theme.fontTitle; text: "Scanned code " + a.attaching }
             Label {
                 width: 480
                 wrapMode: Text.WordWrap
-                color: "#4a545e"
+                color: Theme.textMuted
                 text: !a.attachPicked ? "Its barcode will be this code from then on."
                     : a.barcode ? "Its barcode is " + a.barcode + " now. This one will replace it, and the old one stops working."
                     : "It has no barcode yet."
@@ -248,7 +248,7 @@ Item {
                 Btn { width: 480; height: 48; selected: modelData.on; text: modelData.name + (modelData.on ? ": yes" : ": no"); onTapped: componentRoot.app.markProduct(modelData.key) }
             }
             Btn { width: 480; height: 56; primary: true; text: "Done"; onTapped: componentRoot.app.closeMarks() }
-            Label { width: 480; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
+            Label { width: 480; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: v.message }
         }
 
         Item {
@@ -257,7 +257,7 @@ Item {
             height: 560
             visible: detail.busy && !a.correcting && !a.attaching && !a.marking
             Label {
-                font.pixelSize: 30
+                font.pixelSize: Theme.fontH2
                 text: a.editingTare
                     ? "Default tare (" + (a.unit || "") + "): " + (v.entry || "0")
                     : a.receiving
@@ -273,7 +273,7 @@ Item {
                 onTapped: a.editingTare ? componentRoot.app.saveTare() : a.receiving ? componentRoot.app.saveReceive() : componentRoot.app.savePrice()
             }
             Btn { x: 336; y: 348; width: 128; height: 64; text: "Cancel"; onTapped: componentRoot.app.pick(a.key) }
-            Label { y: 424; width: 464; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message || (a.pricing ? (a.priceHint || "") : "") }
+            Label { y: 424; width: 464; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: v.message || (a.pricing ? (a.priceHint || "") : "") }
         }
 
         Item {
@@ -281,7 +281,7 @@ Item {
             width: 480
             height: 560
             visible: a.correcting
-            Label { font.pixelSize: 28; font.bold: true; text: "New count: " + (v.entry || "0") + (a.unit ? " " + a.unit : "") }
+            Label { font.pixelSize: Theme.fontH2; font.bold: true; text: "New count: " + (v.entry || "0") + (a.unit ? " " + a.unit : "") }
             Row {
                 y: 40
                 spacing: 6
@@ -308,7 +308,7 @@ Item {
                 y: 150
                 width: 472
                 elide: Text.ElideRight
-                color: a.correctionReason ? "#16202a" : "#a3261b"
+                color: a.correctionReason ? Theme.textPrimary : Theme.danger
                 text: a.correctionReason ? "Reason: " + a.correctionReason : "Choose or type a reason (required)"
             }
             Keypad { app: componentRoot.app; y: 180; keyHeight: 54 }
@@ -320,7 +320,7 @@ Item {
                 onTapped: componentRoot.app.saveCorrection()
             }
             Btn { x: 336; y: 432; width: 128; height: 60; text: "Cancel"; onTapped: componentRoot.app.pick(a.key) }
-            Label { y: 500; width: 464; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
+            Label { y: 500; width: 464; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: v.message }
         }
     }
     PicturePicker { app: componentRoot.app;

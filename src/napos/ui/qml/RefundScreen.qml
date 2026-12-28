@@ -82,10 +82,10 @@ Item {
             onTurned: function(delta) { screen.app.refundTurn(delta) }
         }
         Label { x: 652; y: 80; text: "Or type the receipt number" }
-        Label { x: 652; y: 112; font.pixelSize: 40; text: screen.v.entry || "-" }
+        Label { x: 652; y: 112; font.pixelSize: Theme.fontDisplayMd; text: screen.v.entry || "-" }
         Keypad { app: screen.app; x: 652; y: 176 }
         Btn { x: 652; y: 512; width: 328; height: 72; primary: true; text: "Open that sale"; enabled: screen.v.entry !== ""; reason: "Enter receipt number"; onTapped: screen.app.refundOpenTyped() }
-        Label { x: 652; y: 600; width: 360; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
+        Label { x: 652; y: 600; width: 360; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: screen.v.message }
     }
 
     // ----- choosing what came back -----
@@ -96,10 +96,10 @@ Item {
             Repeater {
                 model: screen.mode === "sale" ? screen.r.rows : []
                 Rectangle {
-                    width: 600; height: 116; radius: 8; color: "white"; border.color: "#c3cad1"
+                    width: 600; height: 116; radius: Theme.radiusMd; color: Theme.surface; border.color: Theme.borderSubtle
                     Label { x: 12; y: 8; width: 440; elide: Text.ElideRight; font.bold: true; text: modelData.name }
-                    Label { x: 12; y: 35; width: 576; font.pixelSize: 16; color: "#4a545e"; text: modelData.sold }
-                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 10; font.pixelSize: 24; text: modelData.amount }
+                    Label { x: 12; y: 35; width: 576; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: modelData.sold }
+                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 10; font.pixelSize: Theme.fontHeading; text: modelData.amount }
                     Btn { x: 12; y: 60; width: 220; height: 48; visible: modelData.counted; selected: modelData.restock; text: modelData.restock ? "Back into stock: yes" : "Back into stock: no"; onTapped: screen.app.refundRestock(modelData.row) }
                     Row {
                         x: 260; y: 60; spacing: 8
@@ -132,20 +132,20 @@ Item {
         }
         Label {
             x: 8; y: 704; width: 600; wrapMode: Text.WordWrap; font.bold: true
-            color: (!screen.r.printerAlert && !screen.v.message && !!screen.r.reprintStatus) ? "#1f5c24" : "#a3261b"
+            color: (!screen.r.printerAlert && !screen.v.message && !!screen.r.reprintStatus) ? Theme.successText : Theme.danger
             text: screen.r.printerAlert || screen.v.message || screen.r.reprintStatus || ""
         }
     }
 
     Item {
         visible: screen.typing
-        Label { x: 16; y: 72; width: 580; elide: Text.ElideRight; font.pixelSize: 28; font.bold: true; text: screen.typing ? screen.r.typing.name : "" }
+        Label { x: 16; y: 72; width: 580; elide: Text.ElideRight; font.pixelSize: Theme.fontH2; font.bold: true; text: screen.typing ? screen.r.typing.name : "" }
         Label { x: 16; y: 116; text: screen.typing ? screen.r.typing.ask : "" }
-        Label { x: 16; y: 150; font.pixelSize: 48; text: screen.v.entry || "0" }
+        Label { x: 16; y: 150; font.pixelSize: Theme.fontDisplayLg; text: screen.v.entry || "0" }
         Keypad { app: screen.app; x: 16; y: 224 }
         Btn { x: 16; y: 560; width: 160; height: 72; text: "Cancel"; onTapped: screen.app.refundTypeCancel() }
         Btn { x: 184; y: 560; width: 160; height: 72; primary: true; text: "Set"; enabled: screen.v.entry !== ""; reason: "Enter a quantity"; onTapped: screen.app.refundTyped() }
-        Label { x: 16; y: 648; width: 580; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
+        Label { x: 16; y: 648; width: 580; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: screen.v.message }
     }
 
     // ----- the returned goods, to read back before confirming -----
@@ -153,7 +153,7 @@ Item {
         visible: screen.mode === "review"
         Column {
             x: 16; y: 72; spacing: 10
-            Label { font.pixelSize: 24; font.bold: true; text: "Coming back" }
+            Label { font.pixelSize: Theme.fontHeading; font.bold: true; text: "Coming back" }
             Repeater {
                 model: screen.mode === "review" ? screen.r.returned : []
                 Label { width: 580; elide: Text.ElideRight; text: modelData.quantity + " \u00d7 " + modelData.name + (modelData.restock ? "  (back into stock)" : "") }
@@ -167,7 +167,7 @@ Item {
             onTurned: function(delta) { screen.app.refundTurn(delta) }
         }
         Label { x: 16; y: 592; width: 580; text: screen.mode === "review" ? "Reason: " + screen.r.reason : "" }
-        Label { x: 16; y: 626; width: 580; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
+        Label { x: 16; y: 626; width: 580; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: screen.v.message }
         // Not where Review was, so a double tap cannot save a refund unread.
         Btn { x: 8; y: 688; width: 600; height: 72; primary: true; size: 22; text: "Confirm refund"; onTapped: screen.app.refundConfirm() }
     }
@@ -176,13 +176,13 @@ Item {
     Column {
         x: 624; y: 64; spacing: 8
         visible: (screen.mode === "sale" && !screen.typing) || screen.mode === "review"
-        Label { width: 392; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight; color: "#4a545e"; text: screen.r.paid || "" }
-        Label { font.pixelSize: 24; text: "Give back" }
-        Label { visible: !screen.r.gives || screen.r.gives.length === 0; font.pixelSize: 48; font.bold: true; text: "$0.00" }
+        Label { width: 392; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight; color: Theme.textMuted; text: screen.r.paid || "" }
+        Label { font.pixelSize: Theme.fontHeading; text: "Give back" }
+        Label { visible: !screen.r.gives || screen.r.gives.length === 0; font.pixelSize: Theme.fontDisplayLg; font.bold: true; text: "$0.00" }
         Repeater {
             model: screen.brief ? [] : screen.given
             Column {
-                Label { font.pixelSize: 36; font.bold: true; text: modelData.amount }
+                Label { font.pixelSize: Theme.fontDisplaySm; font.bold: true; text: modelData.amount }
                 Label { width: 392; wrapMode: Text.WordWrap; text: modelData.label }
             }
         }
@@ -193,14 +193,14 @@ Item {
                 model: screen.brief ? screen.given.slice(0, screen.fits) : []
                 Item {
                     width: 392; height: 24
-                    Label { width: 104; font.pixelSize: 20; font.bold: true; text: modelData.amount }
-                    Label { x: 112; width: 280; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 16; text: modelData.label }
+                    Label { width: 104; font.pixelSize: Theme.fontLg; font.bold: true; text: modelData.amount }
+                    Label { x: 112; width: 280; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: Theme.fontMd; text: modelData.label }
                 }
             }
-            Label { visible: screen.given.length > screen.fits; font.pixelSize: 16; text: "and " + (screen.given.length - screen.fits) + " more, listed on the review" }
+            Label { visible: screen.given.length > screen.fits; font.pixelSize: Theme.fontMd; text: "and " + (screen.given.length - screen.fits) + " more, listed on the review" }
         }
-        Label { visible: !!screen.r.forfeited; width: 392; wrapMode: Text.WordWrap; color: "#a3261b"; text: "Customer gives up " + (screen.r.forfeited || "") }
-        Label { visible: !!screen.r.problem; width: 392; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.r.problem || "" }
+        Label { visible: !!screen.r.forfeited; width: 392; wrapMode: Text.WordWrap; color: Theme.danger; text: "Customer gives up " + (screen.r.forfeited || "") }
+        Label { visible: !!screen.r.problem; width: 392; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: screen.r.problem || "" }
     }
     Column {  // stands on the reasons, so that nothing above can push it into them
         x: 624
@@ -218,7 +218,7 @@ Item {
             }
         }
         Btn { width: 392; height: 48; visible: !!screen.r.cardPaid; selected: !!screen.r.cashInstead; text: screen.r.cashInsteadText || ""; onTapped: screen.app.refundCashInstead() }
-        Label { color: "#4a545e"; text: "Customer keeps " + (screen.r.keep || "") + " of goods" }
+        Label { color: Theme.textMuted; text: "Customer keeps " + (screen.r.keep || "") + " of goods" }
     }
     Grid {
         x: 624; y: 564; columns: 2; spacing: 8
@@ -235,8 +235,8 @@ Item {
         anchors.horizontalCenter: parent.horizontalCenter
         y: 120; spacing: 16
         visible: screen.mode === "done"
-        Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: 32; font.bold: true; text: "Refund saved. Give back:" }
-        Label { anchors.horizontalCenter: parent.horizontalCenter; visible: screen.mode === "done" && screen.r.gives.length === 0; font.pixelSize: 56; font.bold: true; text: "$0.00" }
+        Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: Theme.fontH1; font.bold: true; text: "Refund saved. Give back:" }
+        Label { anchors.horizontalCenter: parent.horizontalCenter; visible: screen.mode === "done" && screen.r.gives.length === 0; font.pixelSize: Theme.fontDisplayXl; font.bold: true; text: "$0.00" }
         Repeater {
             model: screen.mode === "done" ? screen.given : []
             Grid {
@@ -245,12 +245,12 @@ Item {
                 columnSpacing: 16
                 horizontalItemAlignment: Grid.AlignHCenter
                 verticalItemAlignment: Grid.AlignVCenter
-                Label { font.pixelSize: screen.brief ? 28 : 56; font.bold: true; text: modelData.amount }
+                Label { font.pixelSize: screen.brief ? Theme.fontH2 : Theme.fontDisplayXl; font.bold: true; text: modelData.amount }
                 Label { text: modelData.label }
             }
         }
         Label { anchors.horizontalCenter: parent.horizontalCenter; visible: !!screen.r.forfeited; text: "Customer gave up " + (screen.r.forfeited || "") }
-        Label { anchors.horizontalCenter: parent.horizontalCenter; visible: !!screen.r.openByKey; font.pixelSize: 24; font.bold: true; text: "Open the drawer with its key." }
+        Label { anchors.horizontalCenter: parent.horizontalCenter; visible: !!screen.r.openByKey; font.pixelSize: Theme.fontHeading; font.bold: true; text: "Open the drawer with its key." }
         Message { app: screen.app; anchors.horizontalCenter: parent.horizontalCenter; visible: screen.mode === "done" && text !== ""; width: 800; horizontalAlignment: Text.AlignHCenter }
         Btn { anchors.horizontalCenter: parent.horizontalCenter; width: 328; height: 72; primary: true; text: "Done"; onTapped: screen.app.refundBack() }
     }
