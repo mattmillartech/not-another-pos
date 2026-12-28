@@ -93,7 +93,7 @@ def _fields(kind: Kind, raw: object) -> dict[str, str | int | bool]:
         return {"image_base64": encoded}
     required = {"name", "price_cents", "category", "weighed", "unit"}
     editable = {"name", "price_cents", "category", "hidden"}
-    if kind == "change" and (not data or data.keys() - editable) or kind == "product" and data.keys() != required:
+    if (kind == "change" and (not data or data.keys() - editable)) or (kind == "product" and data.keys() != required):
         raise ValueError("Invalid product fields.")
     values: dict[str, str | int | bool] = {}
     for name, value in data.items():

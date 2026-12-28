@@ -1392,7 +1392,9 @@ class Store:
             cash = max(0, min(round_cash(context.cash_before + cash_now, cash_step), most) - context.paid_before)
             # An invoice paid in cash was rounded as the till did on the day it was paid, which the sale's
             # step says nothing about. With everything back, what is left of the cash taken goes back.
-            everything = all(line.returned + q == line.quantity for line, q in zip(context.past.lines, quantities))
+            everything = all(
+                line.returned + q == line.quantity for line, q in zip(context.past.lines, quantities, strict=True)
+            )
             left = self._taken(context) - on_cards - context.paid_before
             if everything and context.past.invoice_way == CASH_KEY and abs(left - cash) < max(CASH_STEPS):
                 cash = max(left, 0)
@@ -1425,9 +1427,9 @@ class Store:
             context = self._load_past_sale(number)
             past = context.past
             sold = [line.quantity for line in past.lines]
-            if len(quantities) != len(sold) or any(not 0 <= q <= s for q, s in zip(quantities, sold)):
+            if len(quantities) != len(sold) or any(not 0 <= q <= s for q, s in zip(quantities, sold, strict=True)):
                 raise ValueError("those quantities are not on this sale")
-            for position, (quantity, line) in enumerate(zip(quantities, past.lines)):
+            for position, (quantity, line) in enumerate(zip(quantities, past.lines, strict=True)):
                 if quantity % ONE and quantity != line.quantity - line.returned and not past.weighed(position):
                     # What was left of a part piece could be reviewed, so it has changed since.
                     raise RefundChanged(
@@ -1452,7 +1454,7 @@ class Store:
                  confirmed.choice.money - confirmed.choice.rounding, handover.cash,
                  _handover_text(handover)),
             ).lastrowid  # fmt: skip
-            for position, (quantity, amount) in enumerate(zip(quantities, plan.line_amounts)):
+            for position, (quantity, amount) in enumerate(zip(quantities, plan.line_amounts, strict=True)):
                 if not quantity:
                     continue
                 tax = self._tax_back(

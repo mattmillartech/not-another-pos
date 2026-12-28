@@ -872,7 +872,7 @@ def test_a_drawer_event_that_is_not_saved_opens_nothing_and_a_fault_keeps_the_re
     store.db.execute(
         "CREATE TRIGGER fail BEFORE INSERT ON cash_drawer_event BEGIN SELECT RAISE(ABORT, 'disk full'); END"
     )
-    with pytest.raises(SaveFailed, match="The disk is full."):
+    with pytest.raises(SaveFailed, match=r"The disk is full\."):
         till.record_drawer_event("a", "no_sale", 0, "Alex", "Check drawer", "4321", 1.0)
     assert calls == []
     store.db.execute("DROP TRIGGER fail")
@@ -1467,7 +1467,7 @@ def test_a_log_left_beside_a_restored_backup_changes_nothing(tmp_path: Path, key
     shutil.copyfile(restored, database)
     before = database.read_bytes(), log.read_bytes()
 
-    with pytest.raises(StaleLog, match="Move till.db-wal and till.db-shm"):
+    with pytest.raises(StaleLog, match=r"Move till\.db-wal and till\.db-shm"):
         if how == "open":
             connect(database, key)
         else:
@@ -1728,7 +1728,7 @@ def test_a_backup_is_refused_while_the_holder_may_not_have_checked_the_log(
 
     holder = FolderLock(stopped)  # a till still starting, or another backup
     try:
-        with pytest.raises(TillInUse, match="backup was not made.*again shortly"):
+        with pytest.raises(TillInUse, match=r"backup was not made.*again shortly"):
             backup(database_file, tmp_path / "copy.db", key)
     finally:
         holder.release()

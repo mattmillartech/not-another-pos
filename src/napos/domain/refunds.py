@@ -151,9 +151,9 @@ def plan_refund(
             rounded, held_rounding = tenders[-1].method, rounding
         tenders = [*tenders[:-1], replace(tenders[-1], applied=tenders[-1].applied - rounding)]
         rounding = 0
-    amounts = tuple(line_refund(line, quantity) for line, quantity in zip(lines, quantities))
+    amounts = tuple(line_refund(line, quantity) for line, quantity in zip(lines, quantities, strict=True))
     amount = sum(amounts)
-    kept_goods = sum(line.net - line.returned_amount - back for line, back in zip(lines, amounts))
+    kept_goods = sum(line.net - line.returned_amount - back for line, back in zip(lines, amounts, strict=True))
 
     # Money that can still be given back. Each card payment is kept apart, and so is an invoice.
     paid: dict[tuple[str, int], int] = {}
@@ -192,7 +192,7 @@ def plan_refund(
         if method.restricted:
             may_keep = sum(
                 line.net - line.returned_amount - back
-                for line, back in zip(lines, amounts)
+                for line, back in zip(lines, amounts, strict=True)
                 if method.key in line.eligible
             )
         else:
@@ -210,7 +210,7 @@ def plan_refund(
         paid_with_it = sum(t.applied for t in tenders if t.method == rounded) + held_rounding
         given = sum(p.amount + p.forfeited for refund in past for p in refund.methods if p.key == rounded.key)
         planned = sum(p.amount for p in choice.methods if p.key == rounded.key)
-        everything = all(line.returned + q == line.quantity for line, q in zip(lines, quantities))
+        everything = all(line.returned + q == line.quantity for line, q in zip(lines, quantities, strict=True))
         back = max(0, min(planned + held_rounding if everything else planned, paid_with_it - given))
         parts = tuple(p for p in choice.methods if p.key != rounded.key)
         if back:

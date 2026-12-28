@@ -251,7 +251,7 @@ class Sale:
             offs = self._staff_sale_shares()
         else:
             offs = shares(self.discount_total, [line.subtotal for line in self.lines])
-        return [replace(line, off=off) for line, off in zip(self.lines, offs)]
+        return [replace(line, off=off) for line, off in zip(self.lines, offs, strict=True)]
 
     @property
     def total(self) -> int:

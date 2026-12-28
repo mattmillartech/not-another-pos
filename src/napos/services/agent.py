@@ -105,7 +105,7 @@ class AgentDesk:
     def _publish(self) -> None:
         revisions = self.till.catalog_revisions
         if len(revisions) > MAX_CATALOG:
-            raise ValueError("This catalogue exceeds the connector’s product limit.")
+            raise ValueError("This catalogue exceeds the connector's product limit.")
         if not self.epoch:
             raise ValueError("Agent access is off.")
         with writing():

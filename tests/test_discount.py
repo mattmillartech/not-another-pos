@@ -20,7 +20,7 @@ TEA = Product("tea", "Tea", 333, "Food")
 def test_shares_add_up_to_the_discount_and_never_exceed_a_line() -> None:
     for off in range(101):
         parts = shares(off, [33, 1, 66])
-        assert sum(parts) == off and all(0 <= p <= t for p, t in zip(parts, [33, 1, 66]))
+        assert sum(parts) == off and all(0 <= p <= t for p, t in zip(parts, [33, 1, 66], strict=True))
 
 
 def test_a_percentage_comes_off_before_tax() -> None:
@@ -178,5 +178,5 @@ def test_shares_never_take_more_than_a_line_costs_and_differ_by_less_than_a_cent
         whole = sum(totals)
         for off in {0, 1, min(2, whole), whole // 3, whole // 2, whole - 1, whole}:
             parts = shares(off, totals)
-            assert sum(parts) == off and all(0 <= part <= total for part, total in zip(parts, totals))
-            assert all(abs(part * whole - off * total) < whole for part, total in zip(parts, totals))
+            assert sum(parts) == off and all(0 <= part <= total for part, total in zip(parts, totals, strict=True))
+            assert all(abs(part * whole - off * total) < whole for part, total in zip(parts, totals, strict=True))
