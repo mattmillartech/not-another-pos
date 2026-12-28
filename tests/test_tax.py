@@ -74,3 +74,28 @@ def test_line_discounts_and_overrides_in_tax_added_and_included_modes() -> None:
     included.add(PLAIN, 2000)  # 21.98, 10% included
     included.set_line_discount(0, "override", 550)  # 11.00 gross holds 10.00 net + 1.00 tax
     assert (included.lines[0].subtotal, included.tax_total, included.total) == (1100, 100, 1100)
+
+
+def test_sale_separates_added_and_included_tax() -> None:
+    sale = Sale(tax=ADDED)
+    sale.add(PLAIN)  # 10.99, +1.10 added
+    assert (sale.subtotal, sale.tax_added, sale.tax_included, sale.total) == (1099, 110, 0, 1209)
+
+    sale.tax = INCLUDED
+    sale.add(PLAIN)  # 10.99, 1.00 included
+    assert (sale.subtotal, sale.tax_added, sale.tax_included, sale.tax_total, sale.total) == (
+        2198,
+        110,
+        100,
+        210,
+        2308,
+    )
+
+    included_only = Sale(tax=INCLUDED)
+    included_only.add(PLAIN)  # 10.99, 1.00 included
+    assert (included_only.subtotal, included_only.tax_added, included_only.tax_included, included_only.total) == (
+        1099,
+        0,
+        100,
+        1099,
+    )

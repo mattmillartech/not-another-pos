@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import date, datetime
@@ -9,6 +10,7 @@ from typing import Any
 from uuid import uuid4
 
 from ..data.payouts import PayoutStore, Receipt
+from ..data.reports import local
 from ..domain.money import ONE, line_total, money, parse_decimal, quantity_text
 from ..domain.payouts import (
     CASH,
@@ -29,6 +31,7 @@ from ..domain.payouts import (
     period,
     tidy,
 )
+from ..domain.reports import export_csv, payout_table
 from ..domain.sale import Product
 from .access import Attempt
 from .till import Till, writing
@@ -38,8 +41,8 @@ PAYEES = 10  # payees on one page there
 RATES = 5  # rates on one page there
 STOCK_ROWS = 7  # products, or lots received, on one page
 SETUP_ROWS = 8  # payees, kinds or rates on one page of the lists the owner edits
-HISTORY = 8  # payouts on one page
-TOTALS = 10  # payees on one page of the totals
+HISTORY = 7  # payouts on one page
+TOTALS = 8  # payees on one page of the totals
 REASONS = ("Wrong amount", "Wrong person", "Paid twice", "Money not taken")
 TABS = ("pay", "history", "payees", "kinds", "rates")
 SOURCE_NAMES = {"cash": "Cash drawer", "other": "Other"}
@@ -110,12 +113,25 @@ class PayoutService:
 
     # ----- paying -----
 
-    def _approve(self, clerk: str, code: str, now: float) -> tuple[Attempt, str]:
+    def _approve(
+        self, clerk: str, code: str, now: float, *, verified: tuple[Attempt, str] | None = None
+    ) -> tuple[Attempt, str]:
         if clerk not in self.till.people:
             raise ValueError("that is not a clerk on this till")
+        if verified is not None:
+            return verified
         return self.till.try_passcode(self.till.admins(), code, now)
 
-    def pay(self, request: str, order: Order, clerk: str, code: str, now: float) -> tuple[Payout | None, Attempt, str]:
+    def pay(
+        self,
+        request: str,
+        order: Order,
+        clerk: str,
+        code: str,
+        now: float,
+        *,
+        verified: tuple[Attempt, str] | None = None,
+    ) -> tuple[Payout | None, Attempt, str]:
         """Record one payout, with the stock received for it, then open the drawer if it is paid in cash.
 
         Without the right admin passcode there is no payout and nothing is written or opened. The
@@ -123,7 +139,7 @@ class PayoutService:
         """
         order = replace(order, note=tidy(order.note))
         paid = check_order(order, self.cash_step)
-        attempt, problem = self._approve(clerk, code, now)
+        attempt, problem = self._approve(clerk, code, now, verified=verified)
         if attempt.person is None:
             return None, attempt, problem
         with writing():
@@ -133,13 +149,21 @@ class PayoutService:
         return payout, attempt, problem
 
     def reverse(
-        self, request: str, number: int, clerk: str, reason: str, code: str, now: float
+        self,
+        request: str,
+        number: int,
+        clerk: str,
+        reason: str,
+        code: str,
+        now: float,
+        *,
+        verified: tuple[Attempt, str] | None = None,
     ) -> tuple[Payout | None, Attempt, str]:
         """Undo a payout with a linked entry, on the same terms as `pay`. The stock it brought stays."""
         reason = tidy(reason)
         if not reason or len(reason) > NOTE_LENGTH:
             raise ValueError("a reversal needs a reason")
-        attempt, problem = self._approve(clerk, code, now)
+        attempt, problem = self._approve(clerk, code, now, verified=verified)
         if attempt.person is None:
             return None, attempt, problem
         with writing():
@@ -175,6 +199,9 @@ class PayoutDesk:
         self.trouble = ""  # what went wrong after it was recorded
         self.unit = "day"  # the period looked back on
         self.back = 0
+        self.payee_filter = ""
+        self.kind_filter = ""
+        self.source_filter = ""
         self.looking: int | None = None  # the payout looked at
         self.reversing = False
         self.reason = ""
@@ -405,16 +432,20 @@ class PayoutDesk:
         paid = paid_out(order.amount, order.source, self.service.cash_step)
         return f"Pay {money(paid)} to {self.service.payees[order.payee_id].name}"
 
-    def confirm(self, clerk: str, code: str, now: float) -> tuple[Attempt, str]:
+    def confirm(
+        self, clerk: str, code: str, now: float, *, verified: tuple[Attempt, str] | None = None
+    ) -> tuple[Attempt, str]:
         """Record what `question` named, with the passcode typed for it."""
         if not self.question():
             raise ValueError("there is nothing to record")
         if self.reversing and self.looking is not None:
-            made, attempt, problem = self.service.reverse(self._undo, self.looking, clerk, self.reason, code, now)
+            made, attempt, problem = self.service.reverse(
+                self._undo, self.looking, clerk, self.reason, code, now, verified=verified
+            )
         else:
             order, _ = self._order()
             assert order
-            made, attempt, problem = self.service.pay(self.request, order, clerk, code, now)
+            made, attempt, problem = self.service.pay(self.request, order, clerk, code, now, verified=verified)
         if made is None:
             return attempt, problem
         self.done, self.trouble = made, problem
@@ -446,6 +477,59 @@ class PayoutDesk:
         if not self.reversing:
             self.back, self.looking = max(self.back + by, 0), None
             self.pages["history"] = self.pages["totals"] = 0
+
+    def _history_kinds(self) -> list[str]:
+        seen = [kind.name for kind in self.service.kinds.values()]
+        for payout in self.service.book.all_between(self._period().bounds()):
+            if payout.kind and payout.kind not in seen:
+                seen.append(payout.kind)
+        return seen
+
+    def set_payee_filter(self, query: str) -> None:
+        if self.tab == "history" and not self.reversing:
+            self.payee_filter, self.looking = tidy(query), None
+            self.pages["history"] = self.pages["totals"] = 0
+
+    def next_kind_filter(self) -> None:
+        if self.tab == "history" and not self.reversing:
+            choices = ["", *self._history_kinds()]
+            at = choices.index(self.kind_filter) + 1 if self.kind_filter in choices else 0
+            self.kind_filter, self.looking = choices[at % len(choices)], None
+            self.pages["history"] = self.pages["totals"] = 0
+
+    def next_source_filter(self) -> None:
+        if self.tab == "history" and not self.reversing:
+            choices = ["", *SOURCES]
+            at = choices.index(self.source_filter) + 1 if self.source_filter in choices else 0
+            self.source_filter, self.looking = choices[at % len(choices)], None
+            self.pages["history"] = self.pages["totals"] = 0
+
+    def reset_history_filters(self) -> None:
+        if self.tab == "history" and not self.reversing:
+            self.payee_filter, self.kind_filter, self.source_filter, self.looking = "", "", "", None
+            self.pages["history"] = self.pages["totals"] = 0
+
+    def history_export_name(self) -> str:
+        found = self._period()
+        slug = re.sub(r"[^a-z0-9]+", "-", found.label.lower()).strip("-")
+        return f"payouts-{slug or found.first.isoformat()}.csv"
+
+    def export_history_csv(self, made_at: datetime) -> tuple[str, str]:
+        found = self._period()
+        bounds = found.bounds()
+        payouts = self.service.book.all_between(
+            bounds, payee=self.payee_filter, kind=self.kind_filter, source=self.source_filter
+        )
+        table = payout_table("payout", payouts, local)
+        about = [("Period", found.label)]
+        if self.payee_filter:
+            about.append(("Payee filter", self.payee_filter))
+        if self.kind_filter:
+            about.append(("Kind filter", self.kind_filter))
+        if self.source_filter:
+            about.append(("Source filter", SOURCE_NAMES[self.source_filter]))
+        about.append(("Made", made_at.strftime("%Y-%m-%d %H:%M")))
+        return self.history_export_name(), export_csv(table, about)
 
     def look_at(self, number: int) -> None:
         """Show one payout, or with 0 the totals again."""
@@ -739,15 +823,23 @@ class PayoutDesk:
     def _history_view(self) -> dict[str, Any]:
         found = self._period()
         bounds = found.bounds()
-        count = self.service.book.count(bounds)
+        filters = {"payee": self.payee_filter, "kind": self.kind_filter, "source": self.source_filter}
+        count = self.service.book.count(bounds, **filters)
         page = self._page("history", count, HISTORY)
-        totals = self.service.book.totals(bounds)
+        totals = self.service.book.totals(bounds, **filters)
         total_page = self._page("totals", len(totals), TOTALS)
         return {
             "unit": self.unit,
             "period": found.label,
             "atLatest": self.back == 0,
-            "rows": [self._entry(payout) for payout in self.service.book.between(bounds, HISTORY, page * HISTORY)],
+            "payeeFilter": self.payee_filter,
+            "kindFilter": self.kind_filter,
+            "sourceFilter": self.source_filter,
+            "sourceFilterLabel": SOURCE_NAMES.get(self.source_filter, "All sources"),
+            "filtered": bool(self.payee_filter or self.kind_filter or self.source_filter),
+            "rows": [
+                self._entry(payout) for payout in self.service.book.between(bounds, HISTORY, page * HISTORY, **filters)
+            ],
             "page": page,
             "pages": _pages(count, HISTORY),
             "totals": [self._total(t) for t in totals[total_page * TOTALS : (total_page + 1) * TOTALS]],

@@ -69,10 +69,30 @@ class KeyboardScanner(_ScannerListeners):
     def status(self) -> DeviceStatus:
         return DeviceStatus(name="Keyboard barcode scanner", connected=True)
 
-    def key(self, text: str, at: int, repeated: bool = False) -> None:
+    def reset(self) -> None:
+        """Drop any half-typed keys when the window moves away from a scan-eligible screen."""
+        self._typed = ""
+        self._last = 0
+        self._spoilt = False
+
+    def starts_burst(self, at: int) -> bool:
+        """Whether a key at this time would be the first of what may turn out to be a scan."""
+        return not self._typed or not 0 <= at - self._last <= self.GAP
+
+    def ends_burst(self, at: int) -> bool:
+        """Whether Enter or Tab at this time would end a scan, good or spoilt, rather than typing."""
+        return 0 <= at - self._last <= self.GAP and len(self._typed.strip()) >= self.SHORTEST
+
+    def take(self) -> str | None:
+        """Drop what is typed and give it to the caller, or None if it cannot be trusted as a scan."""
+        code, spoilt = self._typed.strip(), self._spoilt
+        self.reset()
+        return code if not spoilt and self.SHORTEST <= len(code) <= self.LONGEST else None
+
+    def key(self, text: str, at: int, repeated: bool = False) -> bool:
         """One key press: what it types, and when in milliseconds. `repeated` is a key held down."""
         if not text:
-            return  # Shift and the like
+            return False  # Shift and the like
         if not 0 <= at - self._last <= self.GAP:
             self._typed, self._spoilt = "", False
         self._last = at
@@ -81,10 +101,13 @@ class KeyboardScanner(_ScannerListeners):
             self._typed, self._spoilt = "", False
             if not spoilt and self.SHORTEST <= len(code) <= self.LONGEST:
                 self._notify(code)
-        elif repeated or not text.isprintable() or len(self._typed) >= self.LONGEST:
+                return True
+            return False
+        if repeated or not text.isprintable() or len(self._typed) >= self.LONGEST:
             self._spoilt = True
         else:
             self._typed += text
+        return False
 
 
 class BarcodeScannerSimulator(_SimulatedDevice, _ScannerListeners):

@@ -1,14 +1,13 @@
 import QtQuick
 
 Item {
+    required property var app
     id: screen
-    property var v: app.view
+    property var v: screen.app.view
     property var c: v.close
     readonly property int rowHeight: 24
     readonly property int rowSize: 18
-    Header { title: "ADMIN  \u00b7  Close day"; admin: true; bannerRight: 688 }
-    Btn { x: 696; y: 4; width: 144; height: 48; text: "Admin"; onTapped: app.go("admin") }
-    Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: app.go("sell") }
+    Header { app: screen.app; title: "ADMIN  \u00b7  Close day"; admin: true; adminNav: true }
 
     Column {
         x: 24
@@ -38,7 +37,7 @@ Item {
             labelWidth: 192
             page: c.methodPage || 0
             pages: c.methodPages || 1
-            onTurned: function(delta) { app.closeTurnMethods(delta) }
+            onTurned: function(delta) { screen.app.closeTurnMethods(delta) }
         }
         Label { visible: !!c.invoicesPaid; width: 560; wrapMode: Text.WordWrap; font.pixelSize: 15; color: "#4a545e"; text: "Besides that, invoices paid: " + (c.invoicesPaid || "") }
 
@@ -79,9 +78,9 @@ Item {
         Label { font.pixelSize: 16; color: "#4a545e"; text: "Cash drawer actions" }
         Row {
             spacing: 8
-            Btn { width: 181; height: 56; text: "No-Sale"; onTapped: app.openDrawer("no_sale") }
-            Btn { width: 181; height: 56; text: "Cash Drop"; onTapped: app.openDrawer("cash_drop") }
-            Btn { width: 182; height: 56; text: "Float Top-Up"; onTapped: app.openDrawer("float_top_up") }
+            Btn { width: 181; height: 56; text: "No-Sale"; onTapped: screen.app.openDrawer("no_sale") }
+            Btn { width: 181; height: 56; text: "Cash Drop"; onTapped: screen.app.openDrawer("cash_drop") }
+            Btn { width: 182; height: 56; text: "Float Top-Up"; onTapped: screen.app.openDrawer("float_top_up") }
         }
         // Finishing a stale count answers with the warning that already stands above.
         Label { width: 560; wrapMode: Text.WordWrap; font.pixelSize: 16; color: "#1f3b57"; font.bold: true; visible: !(c.stale && v.message.endsWith(staleWarning.text)); text: v.message }
@@ -92,9 +91,9 @@ Item {
         visible: !c.confirming
         Label { x: 620; y: 68; text: "Type the counted cash" }
         Label { x: 620; y: 96; font.pixelSize: 44; text: "$" + (v.entry || "0") }
-        Keypad { x: 620; y: 156; keyHeight: 64 }
-        Btn { x: 620; y: 452; width: 328; height: 64; primary: !c.canFinish; text: "Save count"; enabled: !!c.canSave; onTapped: app.saveCount() }
-        Btn { x: 620; y: 528; width: 328; height: 64; primary: !!c.canFinish; text: "Finish day"; enabled: !!c.canFinish; onTapped: app.finishDay() }
+        Keypad { app: screen.app; x: 620; y: 156; keyHeight: 64 }
+        Btn { x: 620; y: 452; width: 328; height: 64; primary: !c.canFinish; text: "Save count"; enabled: !!c.canSave; reason: "Type counted cash"; onTapped: screen.app.saveCount() }
+        Btn { x: 620; y: 528; width: 328; height: 64; primary: !!c.canFinish; text: "Finish day"; enabled: !!c.canFinish; reason: c.stale ? "Count drawer again" : (c.finishReason || "").indexOf("unfinished") !== -1 ? "Finish checkout first" : "Save a count first"; onTapped: screen.app.finishDay() }
         Column {
             x: 620
             y: 604
@@ -174,7 +173,7 @@ Item {
                 }
             }
         }
-        Btn { x: 620; y: 452; width: 328; height: 64; primary: true; text: "Confirm close"; onTapped: app.confirmClose() }
-        Btn { x: 620; y: 528; width: 328; height: 64; text: "Keep editing"; onTapped: app.cancelClose() }
+        Btn { x: 620; y: 452; width: 328; height: 64; primary: true; text: "Confirm close"; onTapped: screen.app.confirmClose() }
+        Btn { x: 620; y: 528; width: 328; height: 64; text: "Keep editing"; onTapped: screen.app.cancelClose() }
     }
 }
