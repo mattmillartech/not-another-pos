@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import getpass
 import os
 import sys
-from contextlib import suppress
-from pathlib import Path
+from collections.abc import Iterable
+from pathlib import Path, PureWindowsPath
 from typing import Any
 from uuid import uuid4
 
@@ -25,53 +24,46 @@ from ..domain.catalog_csv import (
     starter_template_csv,
 )
 from ..domain.sale import Product
+from .drives import removable_roots
 
 FILE_ROWS = 6  # folders and CSV files per page
 MAP_ROWS = 6  # product fields per page
 PREVIEW_ROWS = 6  # dry-run preview rows per page
+MAX_USB_ROOTS = 2  # FolderList.qml fits Up, Home, and two USB buttons in 600px
 
-_MEDIA_ROOTS = (Path("/media"), Path("/run/media"))
-_MNT_ROOTS = (Path("/mnt"),)
+
+def _drives() -> Iterable[Path]:
+    """Removable drives first. On Windows the others follow: Up stops at the root of a drive, so a second
+    disk or a mapped share has no other way in.
+    """
+    yield from removable_roots()
+    if sys.platform == "win32":
+        home_drive = Path.home().anchor.casefold()
+        yield from (Path(drive) for drive in os.listdrives() if drive.casefold() != home_drive)
 
 
 def _usb_roots() -> list[tuple[str, Path]]:
     roots: list[tuple[str, Path]] = []
-    if sys.platform == "win32":  # a USB stick is a drive letter of its own there
-        home_drive = Path.home().anchor.casefold()
-        for drive in os.listdrives():
-            if drive.casefold() != home_drive and len(roots) < 2 and os.path.isdir(drive):
-                roots.append((f"Drive {drive[:2]}", Path(drive)))
-        return roots
-    user = os.environ.get("USER", "")
-    if not user:
-        try:
-            user = getpass.getuser()
-        except (OSError, KeyError):
-            user = ""
-    user_dirs = [base / user for base in _MEDIA_ROOTS] if user else []
-    candidates = [*user_dirs, *_MEDIA_ROOTS, *_MNT_ROOTS]
-    skip: set[Path] = set()
-    for user_dir in user_dirs:
-        with suppress(OSError, RuntimeError):
-            skip.add(user_dir.resolve())
     seen: set[Path] = set()
-    for base in candidates:
-        if not base.is_dir():
+    is_windows = sys.platform == "win32"
+    for root in _drives():
+        if not os.path.isdir(root):
             continue
         try:
-            children = sorted(p for p in base.iterdir() if p.is_dir() and not p.name.startswith("."))
-        except OSError:
+            resolved = root.resolve()
+        except (OSError, RuntimeError):
             continue
-        for child in children:
-            try:
-                resolved = child.resolve()
-            except (OSError, RuntimeError):
-                continue
-            if resolved not in skip and resolved not in seen:
-                seen.add(resolved)
-                roots.append((f"USB: {child.name[:12]}", child))
-                if len(roots) >= 2:
-                    return roots
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        if is_windows:
+            drive = PureWindowsPath(root).drive or str(root)[:2]
+            label = f"Drive {drive}"
+        else:
+            label = f"USB: {root.name[:12]}"
+        roots.append((label, root))
+        if len(roots) >= MAX_USB_ROOTS:
+            break
     return roots
 
 
