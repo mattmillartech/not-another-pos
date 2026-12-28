@@ -10,6 +10,7 @@ from __future__ import annotations
 import errno
 import logging
 import os
+import re
 import sys
 import threading
 from collections.abc import Callable
@@ -31,6 +32,7 @@ HEAD = b"\x01\x02"
 TAIL = b"\x03\x04"
 LENGTH = 15
 UNITS = ("kg", "lb", "g", "oz")
+_DIGITS_RE = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 READ_WAIT = 0.2  # seconds a read waits for bytes, so that closing the till never waits longer
 RETRY_WAIT = 2.0  # seconds before a port that failed is opened again
 
@@ -47,7 +49,10 @@ def reading_of(frame: bytes, at: float) -> ScaleReading | None:
     if sign == "F":
         return ScaleReading(weight=0, unit=unit, stable=False, at=at, overloaded=True)
     try:
-        value = Decimal(digits.decode("ascii").strip())
+        text = digits.decode("ascii").strip(" ")
+        if not _DIGITS_RE.fullmatch(text):
+            return None
+        value = Decimal(text)
         if not value.is_finite():
             return None
         weight = int(value.scaleb(3))

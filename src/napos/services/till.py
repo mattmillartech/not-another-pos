@@ -738,11 +738,18 @@ class Till:
         with writing():
             self.store.put_drawer_count(count)
 
-    def close_day(self, admin: str, confirmed: DayTotals, expected: int, counted: int) -> DayClose:
+    def close_day(
+        self,
+        admin: str,
+        confirmed: DayTotals,
+        expected: int,
+        counted: int,
+        denominations: dict[int, int] | None = None,
+    ) -> DayClose:
         """Close the day whose totals the admin was shown. What was counted is the next day's float."""
         self._day_stale = True  # also when it fails, so that the screen shows what is there
         with writing():
-            return self.store.close_day(admin, confirmed, expected, counted)
+            return self.store.close_day(admin, confirmed, expected, counted, denominations=denominations)
 
     # ----- people -----
 

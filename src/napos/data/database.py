@@ -719,7 +719,11 @@ MIGRATIONS = (
         WHERE first.group_name = product.group_name COLLATE NOCASE ORDER BY first.rowid LIMIT 1
     ) WHERE group_name <> '';
     """,
-    # 33: per-product low-stock alert threshold in thousandths (NULL disables alerts) and history index
+    # 33: optional cash denomination breakdown recorded when closing the day
+    """
+    ALTER TABLE day_close ADD COLUMN denominations TEXT;
+    """,
+    # 34: per-product low-stock alert threshold in thousandths (NULL disables alerts) and history index
     """
     ALTER TABLE product ADD COLUMN low_stock_threshold INTEGER CHECK (low_stock_threshold IS NULL OR low_stock_threshold >= 0);
     CREATE INDEX stock_by_product_id ON stock_movement(product_key, id);
