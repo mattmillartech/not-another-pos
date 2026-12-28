@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 from dataclasses import replace
 
@@ -30,9 +31,9 @@ TAX_KEYS = ("standard", "reduced")
 
 
 def test_catalog_csv_does_not_import_qt() -> None:
-    assert "PySide6" not in sys.modules or "PySide6" not in str(
-        getattr(sys.modules["napos.domain.catalog_csv"], "__dict__", {})
-    )
+    # In an interpreter of its own: this one has had Qt loaded by other tests.
+    code = "import sys, napos.domain.catalog_csv; sys.exit('PySide6' in sys.modules)"
+    assert subprocess.run([sys.executable, "-c", code], check=False).returncode == 0
 
 
 def test_starter_template_round_trips_with_zero_errors() -> None:

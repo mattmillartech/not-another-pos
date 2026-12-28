@@ -18,7 +18,8 @@ from PySide6.QtGui import QGuiApplication, QImage
 from PySide6.QtQml import QQmlExpression, qmlContext
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
-from trial import wait_for_passcode
+from trial import open_past_setup, wait_for_passcode
+from ui_helpers import admin
 
 from napos.__main__ import till_for
 from napos.agent.server import Connector
@@ -886,3 +887,43 @@ def test_a_long_supplier_fits_the_product_screen_and_its_report(shop: Shop) -> N
     shop.read("No supplier")
     shop.read(supplier)
     shop.clear()
+
+
+def test_the_backup_warning_and_screen_fit(shop: Shop, tmp_path: Path) -> None:
+    till, _ = open_past_setup(tmp_path / "till")
+    shop.view.setSource(QUrl())
+    shop.view.close()
+    shop.app = app = Controller(till)
+    shop.view = make_view(app)
+    shop.view.show()
+    assert till.backups is not None
+    try:
+        app.start("Alex")
+        shop.read("NO BACKUP SET UP")
+        header = [words for words in shop.words() if words.at.bottom() <= 56]
+        for number, one in enumerate(header):
+            assert not one.cut and one.size >= 15, one
+            assert not any(one.at.intersects(other.at) for other in header[number + 1 :]), one
+        app.hardware = Hardware()
+        admin(app, "settings")
+        shop.read("Printer, drawer and scale")
+        shop.clear()
+        shop.tap("Backups")
+        assert app.view["screen"] == "backups"
+        shop.read("Last good backup: Never")
+        shop.clear()
+        shop.tap("Choose folder")
+        shop.read("Use this folder")
+        shop.clear()
+        shop.tap("Cancel")
+        app._backup_timer.stop()
+        till.backups.folder = Path("/media") / ("a long name " * 12) / "napos-backups-3f9a2c"
+        till.backups.error = "The backup drive is not connected: " + str(till.backups.folder) + " is not there."
+        app.changed.emit()
+        shop.read("Change folder")
+        shop.read("Back up now")
+        shop.clear()
+    finally:
+        shop.view.setSource(QUrl())
+        app.close()
+        till.close()

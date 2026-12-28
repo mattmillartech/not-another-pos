@@ -5,6 +5,7 @@ Rectangle {
     id: componentRoot
     required property var app
     Component { id: setupScreenComponent; SetupScreen { app: componentRoot.app } }
+    Component { id: backupScreenComponent; BackupScreen { app: componentRoot.app } }
     Component { id: startScreenComponent; StartScreen { app: componentRoot.app } }
     Component { id: payScreenComponent; PayScreen { app: componentRoot.app } }
     Component { id: savedScreenComponent; SavedScreen { app: componentRoot.app } }
@@ -60,6 +61,7 @@ Rectangle {
                 case "settings": return settingsScreenComponent
                 case "shop": return shopScreenComponent
                 case "devices": return devicesScreenComponent
+                case "backups": return backupScreenComponent
                 default: return sellScreenComponent
                 }
             }

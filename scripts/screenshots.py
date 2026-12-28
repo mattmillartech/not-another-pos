@@ -227,6 +227,18 @@ def devices(folder: Path) -> None:
         app.toggleWeightUnit()
         shop.picture("70-devices")
 
+        kept = app.till.backups
+        assert kept is not None
+        app._backup_timer.stop()  # nothing is written: the folder and the times are made up
+        kept.folder = Path("/media/till/BACKUPS/napos-backups-3f9a2c")
+        kept.last_good = OPENED.timestamp()
+        app.go("backups")
+        shop.picture("76-backups")
+        kept.last_good = OPENED.timestamp() - 3 * 3600
+        kept.error = "The backup drive is not connected."
+        app.changed.emit()
+        shop.picture("77-backup-overdue")
+
 
 def agent_proposals(folder: Path) -> None:
     """Show a review using a generated fixture image and the real file exchange."""
