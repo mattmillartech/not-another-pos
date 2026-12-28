@@ -20,7 +20,7 @@ from .. import demo
 from ..agent.exchange import ExchangeBusy
 from ..agent.protocol import Proposal
 from ..data.reports import local as local_time
-from ..data.store import MAX_DRAWER_CASH, SavedReceipt
+from ..data.store import MAX_DRAWER_CASH, SavedReceipt, SavedRefundReceipt
 from ..devices import BarcodeScanner, CashDrawer, DeviceError, Patience, ReceiptPrinter
 from ..devices.hardware import Devices, Hardware
 from ..devices.printer import EscposPrinter
@@ -28,8 +28,15 @@ from ..domain.access import Person, usable
 from ..domain.catalog_csv import ImportMode, PresetName, parse_csv_bytes, validate_import
 from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS
 from ..domain.discount import CODE, PERCENT_POINTS, STAFF, Discount, admin_discount_label
+from ..domain.invoices import WAYS
 from ..domain.money import CASH_STEPS, ONE, line_total, money, parse_decimal, quantity_text
-from ..domain.receipt import ReceiptLine, format_receipt, format_receipt_line, sample_receipt
+from ..domain.receipt import (
+    ReceiptLine,
+    format_receipt,
+    format_receipt_line,
+    format_refund_receipt,
+    sample_receipt,
+)
 from ..domain.refunds import CARDS, INVOICE
 from ..domain.sale import CUSTOM_LABEL, MAX_CUSTOM, Line, Payment, Product, Sale, item_count, scanned, supplier_problem
 from ..domain.scale import (
@@ -104,6 +111,7 @@ CLOSE_DONE_METHOD_ROWS = 5  # payment methods on one page of CloseDoneScreen
 AGENT_POLL = 2000  # milliseconds between checks for newly submitted proposals
 SCALE_POLL = 250  # milliseconds between looks at the scale while something is weighed
 PRINTER_FAILED = "The receipt did not print. The sale is saved."
+REFUND_PRINTER_FAILED = "The refund receipt did not print. The refund is saved."
 PRINTER_WAIT = 5.0  # seconds before the clerk is told that the printer does not answer
 RECEIPT_ROWS = 6  # lines listed on the saved screen
 IDLE_SECONDS = 120  # an unattended admin screen locks after this
@@ -294,6 +302,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._reset_paying()
         self._saved: dict[str, Any] = {}
         self._past_reprint: dict[str, Any] = {}
+        self._refund_print: dict[str, Any] = {}
         self._message = ""
         self._admin = next(iter(self.products), "")
         self._admin_page = 0
@@ -3944,6 +3953,99 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             prefix=("TRIAL: not a real sale",) if self.hardware is not None else (),
         )
 
+    def _refund_receipt_for_saved(self, saved: SavedRefundReceipt) -> tuple[str, ...]:
+        """Format a persisted refund receipt with the current shop header and method names."""
+        when = datetime.fromisoformat(saved.at).astimezone().strftime("%Y-%m-%d %H:%M")
+        tenders: list[tuple[str, int, str]] = []
+        if saved.handover.cash:
+            tenders.append(("Cash", saved.handover.cash, ""))
+        for back in saved.handover.other:
+            if back.method == INVOICE:
+                label = "Take off the invoice"
+            elif back.method in CARDS:
+                label = f"Back on {back.method}"
+            elif back.method in WAYS:
+                label = "Back another way" if back.method == WAYS[-1] else f"Back by {back.method.lower()}"
+            else:
+                label = f"Back on {self._method_name(back.method)}"
+            tenders.append((label, back.amount, ""))
+        if saved.handover.vouchers:
+            name = self._method_name(saved.voucher_method) if saved.voucher_method else "voucher"
+            tenders.append(
+                (f"{saved.handover.vouchers} \u00d7 {name}", saved.handover.vouchers * saved.voucher_denomination, "")
+            )
+        return format_refund_receipt(
+            self.till.shop_profile,
+            refund_id=saved.refund_id,
+            sale_number=saved.sale_number,
+            clerk=saved.clerk,
+            when=when,
+            lines=[format_receipt_line(line) for line in saved.lines],
+            total=saved.total,
+            tenders=tenders,
+            tax_total=saved.tax_total,
+            forfeited=saved.handover.forfeited,
+            reason=saved.reason,
+            prefix=("TRIAL: not a real sale",) if self.hardware is not None else (),
+        )
+
+    def _clear_refund_print(self) -> None:
+        if not self._refund_print.get("printing"):
+            self._refund_print = {}
+
+    def _showing_refund_print(self, mode: str, sale_number: int, refund_id: int) -> bool:
+        if self._screen != "refund":
+            return False
+        if mode == "done":
+            return self._desk.done is not None and self._desk.done_refund_id == refund_id
+        return self._desk.done is None and not self._desk.reviewing and self._desk.number == sale_number
+
+    def _print_refund_receipt(
+        self,
+        printer: ReceiptPrinter,
+        receipt: tuple[str, ...],
+        refund_id: int,
+        sale_number: int,
+        *,
+        mode: str,
+        reprint: bool,
+        token: object,
+    ) -> None:
+        def done(_: Any, error: Exception | None) -> None:
+            problem = code = ""
+            if error is not None:
+                code = error.code if isinstance(error, DeviceError) else type(error).__name__
+                logging.getLogger(__name__).warning("the refund receipt did not print: %s", code)
+                problem = f"{error} The refund is saved." if isinstance(error, DeviceError) else REFUND_PRINTER_FAILED
+            status = (
+                ""
+                if problem
+                else (
+                    f"Refund receipt {'reprinted' if reprint else 'printed'}"
+                    f"  \u00b7  Refund #{refund_id} for Sale #{sale_number}"
+                )
+            )
+            if self._refund_print.get("token") is token:
+                self._refund_print = {
+                    "token": token,
+                    "mode": mode,
+                    "saleNumber": sale_number,
+                    "refundId": refund_id,
+                    "printing": False,
+                    "printerAlert": problem,
+                    "reprintStatus": status,
+                }
+                message = self._message
+                if problem and not self._showing_refund_print(mode, sale_number, refund_id):
+                    if code in ("printer_status_unknown", "printer_cancel_unconfirmed"):
+                        note = f"Refund receipt #{refund_id} unconfirmed. Check the printer and its queue."
+                    else:
+                        note = f"The refund receipt #{refund_id} did not print. The refund is saved."
+                    message = f"{message} {note}".strip()
+                self._emit(message)
+
+        self._run_off_thread(lambda: self._send_receipt(printer, receipt, reprint=reprint), done)
+
     def _clear_past_reprint(self) -> None:
         if not self._past_reprint.get("printing"):
             self._past_reprint = {}
@@ -3972,8 +4074,9 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     def _reprint_past(self, number: int, screen: str) -> None:
         """Rebuild and reprint a saved sale receipt off-thread. Never opens the drawer or alters records."""
         printer = self.printer
-        if printer is None or self._past_reprint.get("printing"):
+        if printer is None or self._past_reprint.get("printing") or self._refund_print.get("printing"):
             return
+        self._clear_refund_print()
         try:
             saved = self.till.sale_receipt(number)
         except KeyError:
@@ -4937,8 +5040,36 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     def _refund_view(self) -> dict[str, Any]:
         view = self._desk.view()
-        number = self._desk.number if view.get("mode") == "sale" else None
-        view.update(self._past_reprint_view("refund", number))
+        mode = view.get("mode")
+        if mode == "done":
+            refund_id = self._desk.done_refund_id
+            same = (
+                refund_id is not None
+                and self._refund_print.get("mode") == "done"
+                and self._refund_print.get("refundId") == refund_id
+            )
+            view.update(
+                {
+                    "canReprint": self.printer is not None and refund_id is not None,
+                    "printing": bool(self._refund_print.get("printing") or self._past_reprint.get("printing")),
+                    "printerAlert": str(self._refund_print.get("printerAlert", "")) if same else "",
+                    "reprintStatus": str(self._refund_print.get("reprintStatus", "")) if same else "",
+                }
+            )
+            return view
+        number = self._desk.number if mode == "sale" else None
+        reprint = self._past_reprint_view("refund", number)
+        if mode == "sale":
+            same_refund = (
+                number is not None
+                and self._refund_print.get("mode") == "sale"
+                and self._refund_print.get("saleNumber") == number
+            )
+            reprint["printing"] = bool(reprint["printing"] or self._refund_print.get("printing"))
+            if same_refund and (self._refund_print.get("printerAlert") or self._refund_print.get("reprintStatus")):
+                reprint["printerAlert"] = str(self._refund_print.get("printerAlert", ""))
+                reprint["reprintStatus"] = str(self._refund_print.get("reprintStatus", ""))
+        view.update(reprint)
         return view
 
     def _desk_does(self, act: Callable[[], str | None]) -> None:
@@ -4979,6 +5110,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     def refundOpen(self, number: int) -> None:
         self._entry = ""
         self._clear_past_reprint()
+        self._clear_refund_print()
         self._desk_does(lambda: self._desk.open(number))
 
     @Slot()
@@ -4992,6 +5124,55 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         ):
             self._reprint_past(self._desk.number, "refund")
 
+    @Slot(int)
+    def refundReprintSlip(self, refund_id: int = 0) -> None:
+        """Rebuild and reprint a saved refund receipt off-thread. Never opens the drawer or alters records."""
+        printer = self.printer
+        if (
+            not self._elevated
+            or self._screen != "refund"
+            or printer is None
+            or self._refund_print.get("printing")
+            or self._past_reprint.get("printing")
+        ):
+            return
+        if self._desk.done is not None:
+            mode = "done"
+            target_id = refund_id if refund_id > 0 else (self._desk.done_refund_id or 0)
+            sale_number = self._desk.number
+        elif self._desk.number is not None and not self._desk.reviewing:
+            mode = "sale"
+            sale_number = self._desk.number
+            sale_refunds = self.till.sale_refund_ids(sale_number)
+            if not sale_refunds:
+                return
+            target_id = refund_id if refund_id > 0 else sale_refunds[0]
+            if target_id not in sale_refunds:
+                return
+        else:
+            return
+        if target_id <= 0 or sale_number is None:
+            return
+        try:
+            saved_refund = self.till.refund_receipt(target_id)
+        except KeyError:
+            self._emit(f"There is no refund {target_id}.")
+            return
+        receipt = self._refund_receipt_for_saved(saved_refund)
+        self._clear_past_reprint()
+        token = object()
+        self._refund_print = {
+            "token": token,
+            "mode": mode,
+            "saleNumber": sale_number,
+            "refundId": target_id,
+            "printing": True,
+            "printerAlert": "",
+            "reprintStatus": "",
+        }
+        self._emit()
+        self._print_refund_receipt(printer, receipt, target_id, sale_number, mode=mode, reprint=True, token=token)
+
     @Slot()
     def refundOpenTyped(self) -> None:
         if self._entry.isdigit():
@@ -5003,6 +5184,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     def refundBack(self) -> None:
         self._entry = ""
         self._clear_past_reprint()
+        self._clear_refund_print()
         self._desk_does(self._desk.leave_sale)
 
     @Slot(int, int)
@@ -5060,17 +5242,45 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     @Slot()
     def refundConfirm(self) -> None:
         pulses: list[Callable[[], str]] = []
+        just_saved: list[tuple[int, int]] = []
 
         def act() -> str:
             saved = self._desk.done
             with self.till.defer_drawer(pulses.append):
                 problem = self._desk.confirm(self._clerk or demo.ADMIN)
-            if saved is None and self._desk.done is not None and self._desk.done.cash:
-                self._drawer_activity += 1
+            if saved is None and self._desk.done is not None:
+                if self._desk.done.cash:
+                    self._drawer_activity += 1
+                if self._desk.done_refund_id is not None and self._desk.number is not None:
+                    just_saved.append((self._desk.done_refund_id, self._desk.number))
             return problem
 
         self._desk_does(act)
-        self._dispatch_drawer(pulses, self._emit_drawer_fallback)
+        start_print: Callable[[], None] | None = None
+        if just_saved and self.printer is not None:
+            refund_id, sale_number = just_saved[0]
+            printer = self.printer
+            saved_refund = self.till.refund_receipt(refund_id)
+            receipt = self._refund_receipt_for_saved(saved_refund)
+            token = object()
+            self._refund_print = {
+                "token": token,
+                "mode": "done",
+                "saleNumber": sale_number,
+                "refundId": refund_id,
+                "printing": True,
+                "printerAlert": "",
+                "reprintStatus": "",
+            }
+            self._emit(self._message)
+
+            def _start() -> None:
+                self._print_refund_receipt(
+                    printer, receipt, refund_id, sale_number, mode="done", reprint=False, token=token
+                )
+
+            start_print = _start
+        self._dispatch_drawer(pulses, self._emit_drawer_fallback, then=start_print)
 
     # ----- cash drawer actions -----
 

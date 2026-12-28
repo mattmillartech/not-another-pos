@@ -10,6 +10,8 @@ Item {
     property bool brief: given.length > 3  // on one line each, so that all of them fit
     property int fits: mode === "sale" ? 7 : 20
     property bool typing: !!(r.typing && r.typing.name)
+    property var pastRefunds: r.pastRefunds || []
+    property bool hasPastRefunds: pastRefunds.length > 0
     Header { app: screen.app;
         title: screen.r.title || "Sales"
         admin: true
@@ -113,14 +115,33 @@ Item {
         }
         Row {
             x: 8; y: 568; spacing: 8
-            Btn { width: screen.r.canReprint ? 194 : 296; height: 64; text: "Everything"; onTapped: screen.app.refundAll(true) }
-            Btn { width: screen.r.canReprint ? 194 : 296; height: 64; text: "Clear"; onTapped: screen.app.refundAll(false) }
+            Btn {
+                width: screen.r.canReprint ? (screen.hasPastRefunds ? 124 : 194) : 296
+                height: 64
+                text: "Everything"
+                onTapped: screen.app.refundAll(true)
+            }
+            Btn {
+                width: screen.r.canReprint ? (screen.hasPastRefunds ? 92 : 194) : 296
+                height: 64
+                text: "Clear"
+                onTapped: screen.app.refundAll(false)
+            }
             Btn {
                 visible: !!(screen.r.canReprint)
-                width: 196; height: 64
+                width: screen.hasPastRefunds ? 180 : 196
+                height: 64
                 enabled: !screen.r.printing
                 text: screen.r.printing ? "Printing" : "Reprint receipt"
                 onTapped: screen.app.refundReprint()
+            }
+            Btn {
+                visible: !!(screen.r.canReprint && screen.hasPastRefunds)
+                width: 180
+                height: 64
+                enabled: !screen.r.printing
+                text: screen.r.printing ? "Printing" : "Reprint refund"
+                onTapped: screen.app.refundReprintSlip(screen.pastRefunds[0].id)
             }
         }
         Pager {
@@ -233,7 +254,7 @@ Item {
     // ----- saved -----
     Column {
         anchors.horizontalCenter: parent.horizontalCenter
-        y: 120; spacing: 16
+        y: 72; spacing: 12
         visible: screen.mode === "done"
         Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: 32; font.bold: true; text: "Refund saved. Give back:" }
         Label { anchors.horizontalCenter: parent.horizontalCenter; visible: screen.mode === "done" && screen.r.gives.length === 0; font.pixelSize: 56; font.bold: true; text: "$0.00" }
@@ -251,7 +272,79 @@ Item {
         }
         Label { anchors.horizontalCenter: parent.horizontalCenter; visible: !!screen.r.forfeited; text: "Customer gave up " + (screen.r.forfeited || "") }
         Label { anchors.horizontalCenter: parent.horizontalCenter; visible: !!screen.r.openByKey; font.pixelSize: 24; font.bold: true; text: "Open the drawer with its key." }
+        Rectangle {
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: 720
+            height: refundPrinterBanner.height + 20
+            visible: !!(screen.r.printerAlert || screen.r.reprintStatus)
+            radius: 8
+            color: screen.r.printerAlert ? "#fff8eb" : "#edf7ed"
+            border.color: screen.r.printerAlert ? "#d9822b" : "#2e7d32"
+            Column {
+                id: refundPrinterBanner
+                x: 16; y: 10; width: 688; spacing: 4
+                Label {
+                    visible: !!screen.r.printerAlert
+                    width: 688
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: 17
+                    font.bold: true
+                    color: "#8a4b08"
+                    text: screen.r.printerAlert || ""
+                }
+                Label {
+                    visible: !!screen.r.reprintStatus
+                    width: 688
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: 17
+                    font.bold: true
+                    color: "#1f5c24"
+                    text: screen.r.reprintStatus || ""
+                }
+            }
+        }
+        Rectangle {
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: 720
+            height: refundSummaryLines.height + 20
+            visible: !screen.brief && !!(screen.r.doneLines && screen.r.doneLines.length > 0)
+            radius: 8
+            color: "white"
+            border.color: "#c3cad1"
+            Column {
+                id: refundSummaryLines
+                x: 16; y: 10; width: 688; spacing: 6
+                Repeater {
+                    model: screen.r.doneLines || []
+                    Label { width: 688; elide: Text.ElideRight; font.pixelSize: 16; color: "#16202a"; text: modelData }
+                }
+                Label { visible: !!screen.r.doneMore; width: 688; font.pixelSize: 16; font.bold: true; color: "#16202a"; text: screen.r.doneMore || "" }
+                Label { visible: !!screen.r.doneSummary; width: 688; elide: Text.ElideRight; font.pixelSize: 15; color: "#4a545e"; text: screen.r.doneSummary || "" }
+            }
+        }
         Message { app: screen.app; anchors.horizontalCenter: parent.horizontalCenter; visible: screen.mode === "done" && text !== ""; width: 800; horizontalAlignment: Text.AlignHCenter }
-        Btn { anchors.horizontalCenter: parent.horizontalCenter; width: 328; height: 72; primary: true; text: "Done"; onTapped: screen.app.refundBack() }
+        Row {
+            anchors.horizontalCenter: parent.horizontalCenter
+            spacing: 16
+            Btn {
+                visible: !!screen.r.canReprint
+                width: 300
+                height: 76
+                size: 20
+                enabled: !screen.r.printing
+                text: screen.r.printing ? "Printing" : "Reprint refund receipt"
+                onTapped: screen.app.refundReprintSlip(screen.r.refundId || 0)
+            }
+            Btn {
+                width: screen.r.canReprint ? 300 : 328
+                height: 76
+                primary: true
+                size: 22
+                text: "Done"
+                onTapped: screen.app.refundBack()
+            }
+        }
     }
 }
