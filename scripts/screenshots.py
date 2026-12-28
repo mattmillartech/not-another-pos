@@ -19,6 +19,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+from typing import Any, cast
 
 if __name__ == "__main__":  # before Qt is loaded
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
@@ -142,9 +143,13 @@ class Shop:
         self.app.lockOk()
         self.wait(lambda: not (self.app._lock and self.app._lock.busy))
 
+    @property
+    def state(self) -> dict[str, Any]:
+        return cast(dict[str, Any], self.app.view)
+
     def admin(self, screen: str = "admin") -> None:
         self.app.go(screen)
-        if self.app.view["lock"]:
+        if self.state["lock"]:
             self.passcode()
 
     def weigh(self, key: str, weight: str) -> None:
@@ -157,7 +162,7 @@ class Shop:
         self.app.go("pay")
         self.app.quickCash(cents)
         self.app.acceptCash()
-        self.wait(lambda: not self.app.view["saved"].get("printing"))
+        self.wait(lambda: not self.state["saved"].get("printing"))
 
 
 @contextmanager
@@ -305,7 +310,7 @@ def product_pictures(folder: Path) -> None:
             app.start("Alex")
             shop.admin()
             app.openPictures()
-            shop.wait(lambda: bool(app.view["admin"]["pictures"]["choices"]))
+            shop.wait(lambda: bool(shop.state["admin"]["pictures"]["choices"]))
             shop.picture("72-picture-picker")
             app.choosePicture(0)
             shop.picture("73-product-with-picture")
@@ -410,7 +415,7 @@ def paying(folder: Path) -> None:
         app.cancelReverse()
         app.quickCash(2000)
         app.acceptCash()
-        shop.wait(lambda: not app.view["saved"]["printing"])
+        shop.wait(lambda: not shop.state["saved"]["printing"])
         shop.picture("19-sale-saved")
         app.newSale()
 
@@ -436,7 +441,7 @@ def paying(folder: Path) -> None:
         shop.picture("29-sales")
 
         app.go("close")
-        expected = round(float(app.view["close"]["expected"].replace("$", "").replace(",", "")) * 100)
+        expected = round(float(shop.state["close"]["expected"].replace("$", "").replace(",", "")) * 100)
         shop.type(f"{(expected - 125) / 100:.2f}")
         app.saveCount()
         shop.picture("33-close-day")
@@ -477,7 +482,7 @@ def other_ways(folder: Path) -> None:
         app.go("admin")
         app.pick("bread")
         app.openMarks()
-        app.markProduct(app.view["admin"]["marks"][1]["key"])
+        app.markProduct(shop.state["admin"]["marks"][1]["key"])
         shop.picture("59-marked-products")
         app.go("sell")
         for customer, note, keys in (
@@ -503,7 +508,7 @@ def other_ways(folder: Path) -> None:
             if customer.startswith("Sample"):
                 shop.picture("60-invoice")
             app.acceptInvoice()
-            shop.wait(lambda: not app.view["saved"].get("printing"))
+            shop.wait(lambda: not shop.state["saved"].get("printing"))
             shop.picture("61-invoice-saved")
             app.newSale()
         app.tap("pie")
@@ -512,7 +517,7 @@ def other_ways(folder: Path) -> None:
         app.payMode("others")
         app.payOther("")
         shop.picture("62-other-ways-of-paying")
-        app.payOther(app.view["pay"]["others"][1]["key"])
+        app.payOther(shop.state["pay"]["others"][1]["key"])
         shop.type("25")
         shop.picture("63-any-amount")
         app.payMode("others")
@@ -521,7 +526,7 @@ def other_ways(folder: Path) -> None:
         shop.picture("64-credit-exception")
         app.takeException()
         app.cardResult("approved")
-        shop.wait(lambda: not app.view["saved"].get("printing"))
+        shop.wait(lambda: not shop.state["saved"].get("printing"))
         app.newSale()
         shop.admin("invoices")
         app.invoiceLook(2)
@@ -554,9 +559,9 @@ def paying_out(folder: Path) -> None:
         app = shop.app
 
         def pay(kind: int, row: int, rate: int, typed: str, source: str = "cash") -> None:
-            app.payoutKind(app.view["payouts"]["kinds"][kind]["id"])
-            app.payoutPayee(app.view["payouts"]["payees"][row]["id"])
-            app.payoutRate(app.view["payouts"]["rates"][rate]["id"] if rate >= 0 else 0)
+            app.payoutKind(shop.state["payouts"]["kinds"][kind]["id"])
+            app.payoutPayee(shop.state["payouts"]["payees"][row]["id"])
+            app.payoutRate(shop.state["payouts"]["rates"][rate]["id"] if rate >= 0 else 0)
             shop.type(typed)
             app.payoutFrom(source)
 
@@ -658,10 +663,10 @@ def administration(folder: Path) -> None:
         app.set_import_folder(path.parent)
         app.go("import")
         app.importSelectFile(str(path))
-        shop.wait(lambda: not app.view["importing"]["busy"])
+        shop.wait(lambda: not shop.state["importing"]["busy"])
         shop.picture("27-import-columns")
         app.importRunPreview()
-        shop.wait(lambda: not app.view["importing"]["busy"])
+        shop.wait(lambda: not shop.state["importing"]["busy"])
         shop.picture("28-import-preview")
 
         app.go("settings")
@@ -709,7 +714,7 @@ def reporting(folder: Path) -> None:
                 app.payMode("cash")
             app.quickCash(0)
             app.acceptCash()
-            shop.wait(lambda: not app.view["saved"].get("printing"))
+            shop.wait(lambda: not shop.state["saved"].get("printing"))
             app.newSale()
         shop.admin("refund")
         app.refundOpen(1)
@@ -720,9 +725,9 @@ def reporting(folder: Path) -> None:
         app.refundBack()
         app.go("payouts")
         for kind, row, rate, typed in ((0, 0, 1, "23"), (1, 2, 0, "7.5")):
-            app.payoutKind(app.view["payouts"]["kinds"][kind]["id"])
-            app.payoutPayee(app.view["payouts"]["payees"][row]["id"])
-            app.payoutRate(app.view["payouts"]["rates"][rate]["id"])
+            app.payoutKind(shop.state["payouts"]["kinds"][kind]["id"])
+            app.payoutPayee(shop.state["payouts"]["payees"][row]["id"])
+            app.payoutRate(shop.state["payouts"]["rates"][rate]["id"])
             shop.type(typed)
             app.payoutReview()
             app.payoutConfirm()

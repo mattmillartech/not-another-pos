@@ -57,7 +57,14 @@ from .invoicing import Invoicing
 from .methods import SettingUpMethods
 from .paying import Paying
 from .paying_out import PayingOut, demo_payees
-from .pictures import PICTURES_PER_PAGE, decode_picture, find_pictures, picture_roots, picture_source, read_csv_picture
+from .pictures import (
+    PICTURES_PER_PAGE,
+    decode_picture,
+    find_pictures,
+    picture_source,
+    read_csv_picture,
+)
+from .pictures import picture_roots as picture_roots  # noqa: PLC0414 - re-exported for tests and scripts
 from .reporting import Reporting
 from .staff import ManagingStaff
 from .state import Good, Naming
