@@ -6,7 +6,7 @@ Item {
     property var v: componentRoot.app.view
     property var p: v.pay
     Header { app: componentRoot.app; title: "Pay  \u00b7  " + v.clerk }
-    Btn { x: 896; y: 4; width: 120; height: 48; visible: p.canAdmin; text: "Admin"; onTapped: componentRoot.app.go("admin") }
+    Btn { x: 896; y: 4; width: 120; height: 48; visible: p.canAdmin; text: "Admin"; onTapped: componentRoot.app.go("admin_home") }
 
     Item {
         x: 8
@@ -15,9 +15,9 @@ Item {
         height: 696
         visible: !p.reversing
 
-        Label { font.pixelSize: 24; text: p.headline }
-        Label { id: dueFigure; y: 30; width: Math.min(implicitWidth, 340); font.pixelSize: 48; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 24; font.bold: true; text: p.due }
-        Label { x: Math.max(260, dueFigure.width + 16); y: 52; width: Math.max(0, 600 - x); fontSizeMode: Text.HorizontalFit; minimumPixelSize: 12; color: "#4a545e"; text: p.rounded }
+        Label { font.pixelSize: Theme.fontHeading; text: p.headline }
+        Label { id: dueFigure; y: 30; width: Math.min(implicitWidth, 340); font.pixelSize: Theme.fontDisplayLg; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 24; font.bold: true; text: p.due }
+        Label { x: Math.max(260, dueFigure.width + 16); y: 52; width: Math.max(0, 600 - x); fontSizeMode: Text.HorizontalFit; minimumPixelSize: 12; color: Theme.textMuted; text: p.rounded }
         Label {
             y: 92
             width: 600
@@ -35,7 +35,7 @@ Item {
             wrapMode: Text.WordWrap
             maximumLineCount: 2
             elide: Text.ElideRight
-            color: "#a3261b"
+            color: Theme.danger
             font.bold: true
             text: v.message || (p.mode === "cash" ? p.hint : "")
         }
@@ -57,11 +57,11 @@ Item {
             }
             Keypad { app: componentRoot.app; x: 240 }
             Label { y: 336; text: "Received" }
-            Label { y: 360; font.pixelSize: 36; text: p.received }
+            Label { y: 360; font.pixelSize: Theme.fontDisplaySm; text: p.received }
             Label { x: 240; y: 336; text: p.part ? "Part payment" : "Change" }
-            Label { x: 240; y: 360; font.pixelSize: 36; font.bold: true; text: p.part ? p.received : p.change }
-            Btn { y: 440; width: 224; height: 72; size: 20; text: "Other payment methods"; onTapped: componentRoot.app.payMode("others") }
-            Btn { x: 240; y: 440; width: 328; height: 72; primary: true; size: 24; text: p.nothingDue ? "Finish: nothing to pay" : "Accept cash"; enabled: p.canAccept; reason: p.hint ? "Check cash amount" : "Enter cash amount"; onTapped: componentRoot.app.acceptCash() }
+            Label { x: 240; y: 360; font.pixelSize: Theme.fontDisplaySm; font.bold: true; text: p.part ? p.received : p.change }
+            Btn { objectName: "payOtherMethodsBtn"; y: 444; width: 224; height: 64; size: 20; text: "Other payment methods"; onTapped: componentRoot.app.payMode("others") }
+            Btn { objectName: "payAcceptCashBtn"; x: 240; y: 444; width: 360; height: 64; primary: true; size: 24; text: p.nothingDue ? "Finish: nothing to pay" : "Accept cash"; enabled: p.canAccept; reason: p.hint ? "Check cash amount" : "Enter cash amount"; onTapped: componentRoot.app.acceptCash() }
         }
 
         Item {
@@ -74,22 +74,22 @@ Item {
             Rectangle {
                 width: 264
                 height: 80
-                radius: 8
-                color: "white"
-                border.color: "#c3cad1"
+                radius: Theme.radiusMd
+                color: Theme.surface
+                border.color: Theme.borderSubtle
                 Label {
                     x: 12
                     y: 10
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.fontXs
                     font.bold: true
-                    color: "#4a545e"
+                    color: Theme.textMuted
                     text: "SPLIT AMOUNT"
                 }
                 Label {
                     x: 12
                     y: 32
                     width: 240
-                    font.pixelSize: 30
+                    font.pixelSize: Theme.fontH2
                     font.bold: true
                     text: p.splitAmount
                 }
@@ -136,34 +136,34 @@ Item {
                 y: 328
                 width: 600
                 wrapMode: Text.WordWrap
-                font.pixelSize: 16
-                color: p.stagedCard ? "#16202a" : "#4a545e"
+                font.pixelSize: Theme.fontMd
+                color: p.stagedCard ? Theme.textPrimary : Theme.textMuted
                 text: p.stagedCard
                     ? "Tap Start " + p.stagedCard + " when you are ready to key " + p.splitAmount + " into the terminal."
                     : "Type a smaller amount to split, or leave blank for the full balance."
             }
 
             Row {
-                y: 440
+                y: 444
                 spacing: 8
-                Btn { width: 156; height: 72; size: 18; text: "Back to cash"; onTapped: componentRoot.app.payMode("cash") }
                 Btn {
+                    objectName: "payOthersSecondaryBtn"
+                    width: 156
+                    height: 64
+                    size: 18
+                    text: p.stagedCard !== "" ? "Cancel" : "Back to cash"
+                    onTapped: p.stagedCard !== "" ? componentRoot.app.cancelCard() : componentRoot.app.payMode("cash")
+                }
+                Btn {
+                    objectName: "payStartCardBtn"
                     visible: p.stagedCard !== ""
-                    width: 316
-                    height: 72
+                    width: 436
+                    height: 64
                     primary: true
                     size: 22
                     enabled: p.canStageCard
                     text: "Start " + p.stagedCard + " " + p.splitAmount
                     onTapped: componentRoot.app.startCard()
-                }
-                Btn {
-                    visible: p.stagedCard !== ""
-                    width: 112
-                    height: 72
-                    size: 18
-                    text: "Cancel"
-                    onTapped: componentRoot.app.cancelCard()
                 }
             }
         }
@@ -173,13 +173,13 @@ Item {
             y: 184
             visible: !p.unsaved && p.mode === "card"
             Label { text: "Key this amount into the card terminal" }
-            Label { y: 34; font.pixelSize: 72; font.bold: true; text: p.pending }
+            Label { y: 34; font.pixelSize: Theme.fontHero; font.bold: true; text: p.pending }
             Row {
                 y: 150
                 spacing: 8
-                Btn { width: 192; height: 88; size: 24; primary: true; text: "Approved"; onTapped: componentRoot.app.cardResult("approved") }
-                Btn { width: 192; height: 88; size: 24; text: "Not approved"; onTapped: componentRoot.app.cardResult("declined") }
-                Btn { width: 192; height: 88; size: 24; text: "Not sure"; onTapped: componentRoot.app.cardResult("unsure") }
+                Btn { width: 194; height: 88; size: 24; primary: true; text: "Approved"; onTapped: componentRoot.app.cardResult("approved") }
+                Btn { width: 195; height: 88; size: 24; text: "Not approved"; onTapped: componentRoot.app.cardResult("declined") }
+                Btn { width: 195; height: 88; size: 24; text: "Not sure"; onTapped: componentRoot.app.cardResult("unsure") }
             }
         }
 
@@ -199,7 +199,7 @@ Item {
         property var r: p.reversal
         id: reversal
 
-        Label { width: 600; font.pixelSize: 28; font.bold: true; text: reversal.r.title || "" }
+        Label { width: 600; font.pixelSize: Theme.fontH2; font.bold: true; text: reversal.r.title || "" }
         Label {
             y: 44
             width: 600
@@ -214,11 +214,11 @@ Item {
                 Rectangle {
                     width: 600
                     height: 72
-                    radius: 8
-                    color: "white"
-                    border.color: "#c3cad1"
+                    radius: Theme.radiusMd
+                    color: Theme.surface
+                    border.color: Theme.borderSubtle
                     Label { x: 12; y: 10; width: 340; font.bold: true; text: modelData.todo }
-                    Label { x: 12; y: 38; width: 340; font.pixelSize: 16; color: "#4a545e"; text: modelData.method }
+                    Label { x: 12; y: 38; width: 340; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: modelData.method }
                     Btn {
                         x: 360
                         y: 8
@@ -231,19 +231,12 @@ Item {
                 }
             }
         }
-        Row {
+        Pager {
             y: 512
-            spacing: 8
             visible: reversal.r.pages > 1
-            Btn { width: 196; text: "Previous"; enabled: reversal.r.page > 0; onTapped: componentRoot.app.turnReversal(-1) }
-            Label {
-                width: 192
-                height: 56
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
-                text: "Page " + (reversal.r.page + 1) + " of " + reversal.r.pages
-            }
-            Btn { width: 196; text: "Next"; enabled: reversal.r.page + 1 < reversal.r.pages; onTapped: componentRoot.app.turnReversal(1) }
+            page: reversal.r.page || 0
+            pages: reversal.r.pages || 1
+            onTurned: function(delta) { componentRoot.app.turnReversal(delta) }
         }
         Label {
             y: 576
@@ -251,14 +244,15 @@ Item {
             height: 44
             wrapMode: Text.WordWrap
             maximumLineCount: 2
-            color: "#a3261b"
+            color: Theme.danger
             font.bold: true
             text: v.message || (reversal.r.ready ? "" : "Void each card charge on the terminal, then say so beside it.")
         }
         Btn {
-            y: 624
+            objectName: "payConfirmReversalBtn"
+            y: 628
             width: 600
-            height: 72
+            height: 64
             size: 24
             danger: true
             enabled: !!reversal.r.ready

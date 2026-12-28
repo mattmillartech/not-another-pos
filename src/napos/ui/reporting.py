@@ -5,52 +5,18 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from PySide6.QtCore import Slot
 
 from ..services.reports import ReportDesk
-from ..services.till import SaveFailed, Till
-from .importing import CatalogImportDesk, FolderPicker, write_report_file
-from .state import Good
+from ..services.till import SaveFailed
+from .importing import FolderPicker, write_report_file
+from .state import ControllerHost, Good
 
 
-class Reporting:
+class Reporting(ControllerHost):
     """The part of the controller behind ReportScreen.qml."""
-
-    if TYPE_CHECKING:  # what the controller has
-        till: Till
-        now: Callable[[], float]
-        _screen: str
-        _elevated: bool
-        _importer: CatalogImportDesk
-
-        def _emit(self, message: str = "") -> None: ...
-        def _open_naming(
-            self,
-            purpose: str,
-            text: str = "",
-            *,
-            title: str = "",
-            hint: str = "",
-            done: Callable[[str], str] | None = None,
-        ) -> None: ...
-        def _run_action(
-            self,
-            screen: str,
-            act: Callable[[], str | None],
-            *,
-            allow: bool = True,
-            save_prefix: str = "Not saved: ",
-            before: Callable[[], None] | None = None,
-            after: Callable[[], None] | None = None,
-        ) -> None: ...
-        def _unfinished(self) -> bool: ...
-        def _method_name(self, method: str) -> str: ...
-        def _open_close_history(self, close_id: int) -> str: ...
-        def _run_off_thread(
-            self, work: Callable[[], Any], on_done: Callable[[Any, Exception | None], None]
-        ) -> None: ...
 
     def _new_reports(self) -> None:
         self._reports = ReportDesk(self.till, lambda: datetime.fromtimestamp(self.now()), self._method_name)
@@ -90,10 +56,6 @@ class Reporting:
     @Slot(str)
     def reportPeriod(self, name: str) -> None:
         self._report_does(lambda: self._reports.choose_period(name))
-
-    @Slot(str, str, int)
-    def reportStep(self, which: str, unit: str, by: int) -> None:
-        self._report_does(lambda: self._reports.step(which, unit, by))
 
     @Slot(str)
     def reportOpenCalendar(self, which: str) -> None:
@@ -183,6 +145,18 @@ class Reporting:
     @Slot(int)
     def reportOpenClose(self, close_id: int) -> None:
         self._report_does(lambda: self._open_close_history(close_id))
+
+    @Slot(str)
+    def reportClosesDatePreset(self, preset: str) -> None:
+        self._report_does(lambda: self._reports.set_closes_date_preset(preset))
+
+    @Slot()
+    def reportClosesVarianceOnly(self) -> None:
+        self._report_does(self._reports.toggle_closes_variance_only)
+
+    @Slot()
+    def reportClosesResetFilters(self) -> None:
+        self._report_does(self._reports.reset_closes_filters)
 
     # ----- exporting it -----
 

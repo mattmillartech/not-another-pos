@@ -4,65 +4,17 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from PySide6.QtCore import Slot
 
 from ..services.access import Attempt
 from ..services.invoices import InvoiceDesk, InvoiceService
-from ..services.till import Till
+from .state import ControllerHost
 
 
-class Invoicing:
+class Invoicing(ControllerHost):
     """The part of the controller behind InvoiceScreen.qml."""
-
-    if TYPE_CHECKING:  # what the controller has
-        till: Till
-        now: Callable[[], float]
-        _screen: str
-        _elevated: bool
-        _clerk: str
-        _drawer_activity: int
-        _message: str
-
-        def _emit(self, message: str = "") -> None: ...
-        def _open_naming(
-            self,
-            purpose: str,
-            text: str = "",
-            *,
-            title: str = "",
-            hint: str = "",
-            done: Callable[[str], str] | None = None,
-        ) -> None: ...
-        def _run_action(
-            self,
-            screen: str,
-            act: Callable[[], str | None],
-            *,
-            allow: bool = True,
-            save_prefix: str = "Not saved: ",
-            before: Callable[[], None] | None = None,
-            after: Callable[[], None] | None = None,
-        ) -> None: ...
-        def _emit_drawer_fallback(self, problem: str) -> None: ...
-        def _dispatch_drawer(
-            self,
-            pulses: list[Callable[[], str]],
-            on_problem: Callable[[str], None],
-            *,
-            then: Callable[[], None] | None = None,
-        ) -> None: ...
-        def _clear_past_reprint(self) -> None: ...
-        def _past_reprint_view(self, screen: str, number: int | None) -> dict[str, Any]: ...
-        def _reprint_past(self, number: int, screen: str) -> None: ...
-        def _ask_admin(
-            self,
-            then: str,
-            message: str = "",
-            act: Callable[[str], None] | None = None,
-            record: Callable[[tuple[Attempt, str]], tuple[Attempt, str]] | None = None,
-        ) -> None: ...
 
     def _start_invoicing(self, cash_step: int) -> None:
         self._invoice_service = InvoiceService(self.till, cash_step)
@@ -78,21 +30,25 @@ class Invoicing:
     @Slot(bool)
     def invoicesShow(self, owed: bool) -> None:
         self._clear_past_reprint()
+        self._clear_receipt_preview()
         self._invoice_does(lambda: self._invoices.show(owed))
 
     @Slot(str)
     def invoicesDatePreset(self, preset: str) -> None:
         self._clear_past_reprint()
+        self._clear_receipt_preview()
         self._invoice_does(lambda: self._invoices.set_date_preset(preset))
 
     @Slot()
     def invoicesSearch(self) -> None:
         self._clear_past_reprint()
+        self._clear_receipt_preview()
         self._invoice_note("Search invoices", self._invoices.query, self._invoices.set_query)
 
     @Slot()
     def invoicesResetFilters(self) -> None:
         self._clear_past_reprint()
+        self._clear_receipt_preview()
         self._invoice_does(self._invoices.reset_filters)
 
     @Slot(int)
@@ -102,7 +58,13 @@ class Invoicing:
     @Slot(int)
     def invoiceLook(self, number: int) -> None:
         self._clear_past_reprint()
+        self._clear_receipt_preview()
         self._invoice_does(lambda: self._invoices.look_at(number))
+
+    @Slot()
+    def invoiceViewReceipt(self) -> None:
+        if self._elevated and self._screen == "invoices" and self._invoices.mode == "list" and self._invoices.one:
+            self._open_receipt_preview(self._invoices.one.number, "invoices")
 
     @Slot()
     def invoiceReprint(self) -> None:
@@ -111,10 +73,12 @@ class Invoicing:
 
     @Slot()
     def invoicePay(self) -> None:
+        self._clear_receipt_preview()
         self._invoice_does(self._invoices.start_paying)
 
     @Slot()
     def invoiceUndo(self) -> None:
+        self._clear_receipt_preview()
         self._invoice_does(self._invoices.start_undoing)
 
     @Slot()

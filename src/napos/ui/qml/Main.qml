@@ -9,10 +9,12 @@ Rectangle {
     Component { id: startScreenComponent; StartScreen { app: componentRoot.app } }
     Component { id: payScreenComponent; PayScreen { app: componentRoot.app } }
     Component { id: savedScreenComponent; SavedScreen { app: componentRoot.app } }
+    Component { id: adminHomeScreenComponent; AdminHomeScreen { app: componentRoot.app } }
     Component { id: adminScreenComponent; AdminScreen { app: componentRoot.app } }
     Component { id: agentScreenComponent; AgentScreen { app: componentRoot.app } }
     Component { id: importScreenComponent; ImportScreen { app: componentRoot.app } }
     Component { id: refundScreenComponent; RefundScreen { app: componentRoot.app } }
+    Component { id: correctionScreenComponent; CorrectionScreen { app: componentRoot.app } }
     Component { id: closeScreenComponent; CloseScreen { app: componentRoot.app } }
     Component { id: closeDoneScreenComponent; CloseDoneScreen { app: componentRoot.app } }
     Component { id: payoutScreenComponent; PayoutScreen { app: componentRoot.app } }
@@ -25,18 +27,19 @@ Rectangle {
     Component { id: devicesScreenComponent; DevicesScreen { app: componentRoot.app } }
     Component { id: sellScreenComponent; SellScreen { app: componentRoot.app } }
     Component { id: drawerScreenComponent; DrawerScreen { app: componentRoot.app } }
+    Component { id: receiptPreviewModalComponent; ReceiptPreviewModal { app: componentRoot.app } }
     Component { id: lockScreenComponent; LockScreen { app: componentRoot.app } }
     Component { id: nameScreenComponent; NameScreen { app: componentRoot.app } }
     width: 1024
     height: 768
-    color: "#20262c"
+    color: Theme.windowBg
 
     Rectangle {
         anchors.centerIn: parent
         width: 1024
         height: 768
         scale: Math.min(parent.width / width, parent.height / height)
-        color: "#eef1f4"
+        color: Theme.canvasBg
         clip: true
 
         Loader {
@@ -47,10 +50,12 @@ Rectangle {
                 case "start": return startScreenComponent
                 case "pay": return payScreenComponent
                 case "saved": return savedScreenComponent
+                case "admin_home": return adminHomeScreenComponent
                 case "admin": return adminScreenComponent
                 case "agent": return agentScreenComponent
                 case "import": return importScreenComponent
                 case "refund": return refundScreenComponent
+                case "correction": return correctionScreenComponent
                 case "close": return closeScreenComponent
                 case "close_done": return closeDoneScreenComponent
                 case "payouts": return payoutScreenComponent
@@ -69,6 +74,10 @@ Rectangle {
         Loader {
             anchors.fill: parent
             sourceComponent: componentRoot.app.view.drawer.kind ? drawerScreenComponent : null
+        }
+        Loader {
+            anchors.fill: parent
+            sourceComponent: (componentRoot.app.view.receiptPreview && componentRoot.app.view.receiptPreview.open) ? receiptPreviewModalComponent : null
         }
         Loader {
             anchors.fill: parent

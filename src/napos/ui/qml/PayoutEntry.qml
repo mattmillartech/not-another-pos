@@ -60,7 +60,7 @@ Item {
             }
         }
         Label { x: 272; y: 128; width: 336; text: screen.p.asks || "Pick a rate, or type an amount" }
-        Label { x: 272; y: 156; width: 336; visible: !!screen.p.chosen; font.pixelSize: 36; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 18; text: screen.p.shown || "" }
+        Label { x: 272; y: 156; width: 336; visible: !!screen.p.chosen; font.pixelSize: Theme.fontDisplaySm; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 18; text: screen.p.shown || "" }
         Keypad { app: screen.app; x: 272; y: 216; visible: !!screen.p.chosen }
     }
 
@@ -94,8 +94,8 @@ Item {
     }
     Item {
         visible: screen.mode === "stock" && !!screen.stock.counting
-        Label { x: 16; y: 136; width: 580; font.pixelSize: 24; font.bold: true; text: "How much came: " + (screen.stock.counting || "") }
-        Label { x: 16; y: 172; font.pixelSize: 40; text: (screen.v.entry || "0") + (screen.stock.unit ? " " + screen.stock.unit : "") }
+        Label { x: 16; y: 136; width: 580; font.pixelSize: Theme.fontHeading; font.bold: true; text: "How much came: " + (screen.stock.counting || "") }
+        Label { x: 16; y: 172; font.pixelSize: Theme.fontDisplayMd; text: (screen.v.entry || "0") + (screen.stock.unit ? " " + screen.stock.unit : "") }
         Keypad { app: screen.app; x: 16; y: 232 }
         Btn { x: 16; y: 568; width: 160; height: 72; text: "Cancel"; onTapped: screen.app.payoutStockPick("") }
         Btn { x: 184; y: 568; width: 160; height: 72; primary: true; text: "Set"; enabled: screen.v.entry !== ""; onTapped: screen.app.payoutStockSet() }
@@ -106,8 +106,8 @@ Item {
         x: 624; y: 128; spacing: 8
         Btn { width: 392; height: 72; size: 22; text: screen.p.payee ? screen.p.payee + "  (" + screen.p.kind + ")" : "Pick who is paid"; enabled: !!screen.p.payee; onTapped: screen.app.payoutChangePayee() }
         Label { width: 392; height: 24; text: screen.p.sum || "" }
-        Label { font.pixelSize: 48; font.bold: true; text: screen.p.paid || "$0.00" }
-        Label { width: 392; height: 24; color: "#4a545e"; text: screen.p.exact || "" }
+        Label { font.pixelSize: Theme.fontDisplayLg; font.bold: true; text: screen.p.paid || "$0.00" }
+        Label { width: 392; height: 24; color: Theme.textMuted; text: screen.p.exact || "" }
         Label { text: "Paid from" }
         Row {
             spacing: 8
@@ -121,7 +121,7 @@ Item {
         x: 624; y: 600; width: 392; height: 80
         verticalAlignment: Text.AlignBottom
         wrapMode: Text.WordWrap
-        color: screen.v.message ? "#a3261b" : "#4a545e"
+        color: screen.v.message ? Theme.danger : Theme.textMuted
         font.bold: !!screen.v.message
         text: screen.v.message || screen.p.problem || ""
     }

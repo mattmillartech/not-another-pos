@@ -4,20 +4,42 @@ Rectangle {
     id: btn
     property alias text: label.text
     property string rightText: ""
+    property string note: ""  // a smaller second line under the words
     property string reason: ""
     readonly property bool showReason: !enabled && reason !== ""
     property bool primary: false
     property bool selected: false
     property bool danger: false
-    property int size: 18
+    property int size: Theme.fontBody
     signal tapped()
     signal pressed()
     width: 120
     height: 56
-    radius: 8
-    color: !enabled ? "#e4e4e4" : (danger && selected) ? (area.pressed ? "#871f16" : "#a3261b") : primary ? "#14633f" : selected ? "#1f3b57" : area.pressed ? "#d5dbe1" : "#ffffff"
-    border.color: !enabled ? "#8b949e" : danger ? "#a3261b" : primary || selected ? color : "#8b949e"
+    radius: Theme.radiusMd
+    readonly property bool down: enabled && area.pressed
+    readonly property bool armed: danger && selected
+    color: !enabled ? Theme.surfaceDisabled
+        : armed ? (down ? Theme.dangerPressed : Theme.danger)
+        : primary ? (down ? Theme.primaryPressed : Theme.primary)
+        : selected ? (down ? Theme.selectedPressed : Theme.selected)
+        : danger ? (down ? Theme.dangerSurfacePressed : Theme.surface)
+        : down ? Theme.surfacePressed : Theme.surface
+    readonly property color edge: armed ? Theme.dangerEdge : danger ? Theme.danger
+        : primary ? Theme.primaryEdge : selected ? Theme.selectedEdge : Theme.border
+    border.color: !enabled ? Theme.disabledBorder : edge
     border.width: danger ? 2 : 1
+    // A darker bottom edge gives the button depth; pressing it in shrinks the edge and drops the words.
+    Rectangle {
+        objectName: "btnEdge"
+        visible: btn.enabled
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: btn.down ? 1 : 3
+        bottomLeftRadius: btn.radius
+        bottomRightRadius: btn.radius
+        color: btn.edge
+    }
     Text {
         id: label
         objectName: "btnLabel"
@@ -28,18 +50,18 @@ Rectangle {
         anchors.right: btn.rightText ? rightLabel.left : parent.right
         anchors.leftMargin: btn.rightText ? 12 : 4
         anchors.rightMargin: btn.rightText ? 8 : 4
-        anchors.topMargin: 4
-        anchors.bottomMargin: btn.showReason ? reasonLabel.height + 6 : 4
+        anchors.topMargin: btn.down ? 6 : 4
+        anchors.bottomMargin: (btn.showReason ? reasonLabel.height + 6 : btn.note ? noteLabel.height + 3 : 4) - (btn.down ? 2 : 0)
         horizontalAlignment: btn.rightText ? Text.AlignLeft : Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
         wrapMode: btn.rightText ? Text.NoWrap : Text.WordWrap
-        maximumLineCount: btn.rightText ? 1 : btn.showReason ? 2 : 3
+        maximumLineCount: btn.rightText ? 1 : btn.showReason || btn.note ? 2 : 3
         elide: Text.ElideRight
         font.pixelSize: btn.size
         fontSizeMode: btn.rightText ? Text.FixedSize : Text.Fit
-        minimumPixelSize: 10
+        minimumPixelSize: Theme.fontSm
         font.bold: btn.primary || (btn.danger && btn.selected)
-        color: !btn.enabled ? "#606060" : btn.primary || btn.selected ? "#ffffff" : btn.danger ? "#a3261b" : "#16202a"
+        color: !btn.enabled ? Theme.textDisabled : btn.primary || btn.selected ? Theme.textOnDark : btn.danger ? Theme.danger : Theme.textPrimary
     }
     Text {
         id: reasonLabel
@@ -49,17 +71,33 @@ Rectangle {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.margins: 4
-        height: Math.min(28, Math.round((btn.height - 10) * 0.42))
+        // A tall button has room for two lines at the 14 px floor; font widths differ between systems.
+        height: btn.height >= 64 ? 36 : Math.min(28, Math.round((btn.height - 10) * 0.42))
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
         wrapMode: Text.WordWrap
         maximumLineCount: 2
         elide: Text.ElideRight
-        font.pixelSize: 12
-        fontSizeMode: Text.Fit
-        minimumPixelSize: 9
-        color: "#5b6670"
+        font.pixelSize: Theme.fontSm
+        color: Theme.textSubtle
         text: btn.reason
+    }
+    Text {
+        id: noteLabel
+        objectName: "btnNote"
+        visible: btn.note !== "" && !btn.showReason
+        textFormat: Text.PlainText
+        anchors.left: label.left
+        anchors.right: label.right
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 3
+        height: 17
+        horizontalAlignment: label.horizontalAlignment
+        verticalAlignment: Text.AlignVCenter
+        elide: Text.ElideRight
+        font.pixelSize: Theme.fontXs
+        color: !btn.enabled ? Theme.textDisabled : btn.primary || btn.selected ? Theme.textOnDark : Theme.textMuted
+        text: btn.note
     }
     Text {
         id: rightLabel

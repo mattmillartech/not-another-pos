@@ -33,6 +33,12 @@ CHANGE = "CASE WHEN p.gives_change THEN p.received - p.applied ELSE 0 END"
 STANDING = "i.reverses IS NULL AND NOT EXISTS (SELECT 1 FROM invoice_payment u WHERE u.reverses = i.id)"
 
 
+# A sale's cash rounding as its payments stand now: what it was rung up with, and what corrections changed.
+ROUNDING = (
+    "sale.rounding + (SELECT coalesce(sum(new_amount - old_amount), 0) FROM payment_correction WHERE sale_id = sale.id)"
+)
+
+
 def _marks(eligible: Iterable[str]) -> str:
     """The methods for marked products that may pay for something, as they are saved."""
     return ",".join(sorted(eligible))
@@ -110,6 +116,25 @@ class SavedReceipt:
     lines: tuple[ReceiptLine, ...]
     payments: tuple[ReceiptPayment, ...]
     change: int
+    corrected: bool = False  # the way it was paid has been put right since
+
+
+@dataclass(frozen=True)
+class SavedRefundReceipt:
+    """All persisted fields needed to rebuild a refund receipt for a saved refund."""
+
+    refund_id: int
+    sale_number: int
+    at: str
+    clerk: str
+    reason: str
+    total: int
+    tax_total: int
+    lines: tuple[ReceiptLine, ...]
+    handover: Handover
+    voucher_method: str = ""
+    voucher_denomination: int = 0
+    voucher_amount: int = 0  # what the vouchers settled, which can be less than their face value
 
 
 @dataclass(frozen=True)
@@ -176,6 +201,7 @@ class LedgerPosition:
     last_payout: int
     last_invoice_payment: int
     last_payment_reversal: int = 0
+    last_payment_correction: int = 0
 
 
 @dataclass(frozen=True)
@@ -205,6 +231,12 @@ class DayTotals:
     invoices_by_way: tuple[tuple[str, int], ...] = ()  # invoices paid, less what was undone; no sale is in it twice
     last_invoice_payment: int = 0
     last_payment_reversal: int = 0
+    # Payments put right in this day, by method: what each one gained or lost. The sales above are as rung up.
+    corrections: tuple[tuple[str, int], ...] = ()
+    # The cash of those for this day's own sales. A closed day's drawer was counted as it was, so a correction
+    # to one of its sales is already in the float and moves no expected cash.
+    drawer_corrections: int = 0
+    last_payment_correction: int = 0
 
     @property
     def invoice_cash(self) -> int:
@@ -228,6 +260,7 @@ class DayTotals:
             self.last_payout,
             self.last_invoice_payment,
             self.last_payment_reversal,
+            self.last_payment_correction,
         )
 
 
@@ -945,12 +978,14 @@ class Store:
                 "s.clerk LIKE ? ESCAPE '\\'",
                 "CAST(s.id AS TEXT) LIKE ? ESCAPE '\\'",
                 "EXISTS (SELECT 1 FROM sale_line l WHERE l.sale_id = s.id AND l.name LIKE ? ESCAPE '\\')",
-                "EXISTS (SELECT 1 FROM payment p WHERE p.sale_id = s.id AND p.method LIKE ? ESCAPE '\\')",
+                "EXISTS (SELECT 1 FROM standing_payment p WHERE p.sale_id = s.id AND p.method LIKE ? ESCAPE '\\')",
             ]
             params.extend([pattern, pattern, pattern, pattern])
             if method_keys:
                 marks = ", ".join("?" for _ in method_keys)
-                or_parts.append(f"EXISTS (SELECT 1 FROM payment p WHERE p.sale_id = s.id AND p.method IN ({marks}))")
+                or_parts.append(
+                    f"EXISTS (SELECT 1 FROM standing_payment p WHERE p.sale_id = s.id AND p.method IN ({marks}))"
+                )
                 params.extend(method_keys)
             amount_text = cleaned.replace("$", "").replace(",", "").strip()
             if amount_text and any(ch.isdigit() for ch in amount_text):
@@ -986,20 +1021,25 @@ class Store:
         bounds: tuple[int, int] | None = None,
         query: str = "",
         method_keys: Sequence[str] = (),
-    ) -> list[tuple[int, str, str, int, int]]:
-        """Newest first: receipt number, time, clerk, total and how many refunds it has."""
+    ) -> list[tuple[int, str, str, int, int, bool]]:
+        """Newest first: receipt number, time, clerk, total, refund count, and whether it was corrected."""
         where, params = self._sales_where(bounds, query, method_keys)
         rows = self.db.execute(
-            "SELECT s.id, s.at, s.clerk, s.total, (SELECT count(*) FROM refund r WHERE r.sale_id = s.id)"
+            "SELECT s.id, s.at, s.clerk, s.total,"
+            " (SELECT count(*) FROM refund r WHERE r.sale_id = s.id),"
+            " EXISTS (SELECT 1 FROM payment_correction c WHERE c.sale_id = s.id)"
             f" FROM sale s{where} ORDER BY s.id DESC LIMIT ? OFFSET ?",
             (*params, limit, offset),
         ).fetchall()
-        return [(int(n), at, clerk, int(total), int(refunds)) for n, at, clerk, total, refunds in rows]
+        return [
+            (int(n), at, clerk, int(total), int(refunds), bool(corrected))
+            for n, at, clerk, total, refunds, corrected in rows
+        ]
 
     def sale_receipt(self, number: int) -> SavedReceipt:
         """Load all persisted fields needed to rebuild a receipt for `number`."""
         sale = self.db.execute(
-            "SELECT id, at, clerk, total, rounding, discount FROM sale WHERE id = ?", (number,)
+            f"SELECT id, at, clerk, total, {ROUNDING}, discount FROM sale WHERE id = ?", (number,)
         ).fetchone()
         if not sale:
             raise KeyError(number)
@@ -1028,9 +1068,10 @@ class Store:
         inv_customer = invoice_row[0] if invoice_row else ""
         inv_note = invoice_row[1] if invoice_row else ""
         pay_rows = self.db.execute(
-            "SELECT method, applied, received, gives_change FROM payment WHERE sale_id = ? ORDER BY position",
+            "SELECT method, applied, received, gives_change FROM standing_payment WHERE sale_id = ? ORDER BY position",
             (number,),
         ).fetchall()
+        corrected = self.db.execute("SELECT 1 FROM payment_correction WHERE sale_id = ?", (number,)).fetchone()
         payments = tuple(
             ReceiptPayment(
                 method=method,
@@ -1054,10 +1095,90 @@ class Store:
             lines=lines,
             payments=payments,
             change=change,
+            corrected=corrected is not None,
+        )
+
+    def refund_id_for_request(self, request: str) -> int | None:
+        """Return the saved refund ID for `request`, or None if it has not been saved."""
+        row = self.db.execute("SELECT id FROM refund WHERE request = ?", (request,)).fetchone()
+        return int(row[0]) if row else None
+
+    def sale_refund_ids(self, number: int) -> tuple[int, ...]:
+        """Saved refund IDs for sale `number`, newest first."""
+        rows = self.db.execute("SELECT id FROM refund WHERE sale_id = ? ORDER BY id DESC", (number,)).fetchall()
+        return tuple(int(row[0]) for row in rows)
+
+    def refund_receipt(self, refund_id: int) -> SavedRefundReceipt:
+        """Load all persisted fields needed to rebuild a refund receipt for `refund_id`."""
+        row = self.db.execute(
+            "SELECT id, sale_id, at, clerk, reason, handover FROM refund WHERE id = ?",
+            (refund_id,),
+        ).fetchone()
+        if not row:
+            raise KeyError(refund_id)
+        sale_number = int(row[1])
+        line_rows = self.db.execute(
+            "SELECT s.name, s.unit, s.gross_weight, l.quantity, l.amount, l.tax"
+            " FROM refund_line l"
+            " JOIN sale_line s ON s.sale_id = ? AND s.position = l.position"
+            " WHERE l.refund_id = ?"
+            " ORDER BY l.position",
+            (sale_number, refund_id),
+        ).fetchall()
+        lines = tuple(
+            ReceiptLine(
+                name=name,
+                unit=unit if int(gross_weight) > 0 else "",
+                quantity=int(quantity),
+                gross_weight=int(quantity) if int(gross_weight) > 0 else 0,
+                tare_weight=0,
+                tare_source="",
+                typed_weight=False,
+                total_cents=int(amount),
+            )
+            for name, unit, gross_weight, quantity, amount, _tax in line_rows
+        )
+        total = sum(int(line_row[4]) for line_row in line_rows)
+        tax_total = sum(int(line_row[5]) for line_row in line_rows)
+        handover = _handover_from(row[5])
+        voucher_method = ""
+        voucher_denomination = 0
+        voucher_amount = 0
+        if handover.vouchers:
+            method_row = self.db.execute(
+                "SELECT method FROM refund_method WHERE refund_id = ? AND vouchers > 0 LIMIT 1",
+                (refund_id,),
+            ).fetchone()
+            if method_row:
+                voucher_method = str(method_row[0])
+                denom_row = self.db.execute(
+                    "SELECT denomination FROM standing_payment WHERE sale_id = ? AND method = ? AND denomination > 0 LIMIT 1",
+                    (sale_number, voucher_method),
+                ).fetchone()
+                if denom_row:
+                    voucher_denomination = int(denom_row[0])
+            settled = self.db.execute(
+                "SELECT coalesce(sum(amount), 0) FROM refund_method WHERE refund_id = ? AND vouchers > 0",
+                (refund_id,),
+            ).fetchone()
+            voucher_amount = int(settled[0])
+        return SavedRefundReceipt(
+            refund_id=int(row[0]),
+            sale_number=sale_number,
+            at=str(row[2]),
+            clerk=str(row[3]),
+            reason=str(row[4]),
+            total=total,
+            tax_total=tax_total,
+            lines=lines,
+            handover=handover,
+            voucher_method=voucher_method,
+            voucher_denomination=voucher_denomination,
+            voucher_amount=voucher_amount,
         )
 
     def _load_past_sale(self, number: int) -> _RefundContext:
-        sale = self.db.execute("SELECT rounding, cash_step FROM sale WHERE id = ?", (number,)).fetchone()
+        sale = self.db.execute(f"SELECT {ROUNDING}, cash_step FROM sale WHERE id = ?", (number,)).fetchone()
         if not sale:
             raise KeyError(number)
         rows = self.db.execute(
@@ -1066,8 +1187,8 @@ class Store:
             (number,),
         ).fetchall()
         tender_rows = self.db.execute(
-            "SELECT method, applied, vouchers, denomination, restricted, same_form, gives_change, position FROM payment"
-            " WHERE sale_id = ? ORDER BY position",
+            "SELECT method, applied, vouchers, denomination, restricted, same_form, gives_change, position"
+            " FROM standing_payment WHERE sale_id = ? ORDER BY position",
             (number,),
         ).fetchall()
         tenders = [
@@ -1184,10 +1305,10 @@ class Store:
         one saved after the clock was set back, is counted in exactly one day.
         """
         closed = self.db.execute(
-            "SELECT at, counted, last_sale, last_refund, last_event, last_payout, last_invoice_payment FROM day_close"
-            " ORDER BY id DESC LIMIT 1"
+            "SELECT at, counted, last_sale, last_refund, last_event, last_payout, last_invoice_payment,"
+            " last_payment_correction FROM day_close ORDER BY id DESC LIMIT 1"
         ).fetchone()
-        since, opening, sale, refund, event, payout, invoice = closed or ("", 0, 0, 0, 0, 0, 0)
+        since, opening, sale, refund, event, payout, invoice, correction = closed or ("", 0, 0, 0, 0, 0, 0, 0)
         # Change given for a voucher left the drawer, so it is on top of what the voucher paid for.
         sales: dict[str, int] = {}
         change_given = 0
@@ -1205,6 +1326,18 @@ class Store:
             " ORDER BY min(rowid)",
             (invoice,),
         ).fetchall()
+        corrections = self.db.execute(
+            "SELECT method, sum(amount) FROM ("
+            " SELECT id, old_method AS method, -old_amount AS amount FROM payment_correction WHERE id > ?"
+            " UNION ALL SELECT id, new_method, new_amount FROM payment_correction WHERE id > ?"
+            ") GROUP BY method HAVING sum(amount) <> 0 ORDER BY min(id)",
+            (correction, correction),
+        ).fetchall()
+        drawer_corrections = self.db.execute(
+            "SELECT coalesce(sum((new_method = ?) * new_amount - (old_method = ?) * old_amount), 0)"
+            " FROM payment_correction WHERE id > ? AND sale_id > ?",
+            (CASH_KEY, CASH_KEY, correction, sale),
+        ).fetchone()[0]
         cash_back = self.db.execute(
             "SELECT coalesce(sum(money_paid), 0) FROM refund WHERE id > ?", (refund,)
         ).fetchone()[0]
@@ -1244,6 +1377,9 @@ class Store:
             tuple((way, int(amount)) for way, amount in invoices),
             last("invoice_payment", invoice),
             last("payment_reversal", 0),
+            tuple((method, int(amount)) for method, amount in corrections),
+            int(drawer_corrections),
+            last("payment_correction", correction),
         )
 
     def drawer_count(self) -> DrawerCount | None:
@@ -1262,6 +1398,7 @@ class Store:
                 int(data["last_payout"]),
                 int(data["last_invoice_payment"]),
                 int(data.get("last_payment_reversal", 0)),
+                int(data.get("last_payment_correction", 0)),
             ),
         )
 
@@ -1279,6 +1416,7 @@ class Store:
                 "last_payout": count.position.last_payout,
                 "last_invoice_payment": count.position.last_invoice_payment,
                 "last_payment_reversal": count.position.last_payment_reversal,
+                "last_payment_correction": count.position.last_payment_correction,
             }
         )
         with transaction(self.db):
@@ -1307,11 +1445,12 @@ class Store:
             self.db.execute(
                 "INSERT INTO day_close (at, closed_by, opening_float, cash_sales, cash_refunds, top_ups, drops,"
                 " expected, counted, last_sale, last_refund, last_event, payouts, last_payout, invoice_cash,"
-                " last_invoice_payment) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " last_invoice_payment, cash_corrections, last_payment_correction)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (at, closed_by, confirmed.opening_float, confirmed.cash_sales, confirmed.cash_refunds,
                  confirmed.top_ups, confirmed.drops, expected, counted, confirmed.last_sale, confirmed.last_refund,
                  confirmed.last_event, confirmed.payouts, confirmed.last_payout, confirmed.invoice_cash,
-                 confirmed.last_invoice_payment),
+                 confirmed.last_invoice_payment, confirmed.drawer_corrections, confirmed.last_payment_correction),
             )  # fmt: skip
             self.db.execute("DELETE FROM setting WHERE name = ?", (DRAWER_COUNT_SETTING,))
         return DayClose(at, closed_by, expected, counted)

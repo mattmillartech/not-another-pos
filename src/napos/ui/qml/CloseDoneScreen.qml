@@ -5,12 +5,17 @@ Item {
     id: screen
     property var v: screen.app.view
     property var d: v.closeDone || ({})
-    Header { app: screen.app; title: d.fromHistory ? "ADMIN  \u00b7  Day close Z-report" : "ADMIN  \u00b7  Close day"; admin: true; bannerRight: 688 }
-    Btn { x: 696; y: 4; width: 144; height: 48; text: "Admin"; onTapped: screen.app.go("admin") }
-    Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: screen.app.go("sell") }
+    Header { app: screen.app; title: d.fromHistory ? (d.corrections ? "ADMIN  \u00b7  Z-report" : "ADMIN  \u00b7  Day close Z-report") : "ADMIN  \u00b7  Close day"; admin: true; bannerRight: (d.corrections || (d.correctionEntries || []).length > 0) && !screen.listing ? 480 : 688 }
+    property bool listing: false
+    Btn { x: 488; y: 4; width: 200; height: 48; size: 15; visible: (!!d.corrections || (d.correctionEntries || []).length > 0) && !screen.listing; text: d.correctionNote ? "Payments corrected\nincl. closed days" : "Payments corrected"; onTapped: screen.listing = true }
+    CorrectionsList { visible: screen.listing; ways: d.correctionWays || []; entries: d.correctionEntries || []; note: d.correctionNote || ""; onDone: screen.listing = false }
+    // After a close, Done is the only way out: it signs the clerk out.
+    Btn { visible: !!d.fromHistory; x: 696; y: 4; width: 144; height: 48; text: "Admin"; onTapped: screen.app.go("admin_home") }
+    Btn { visible: !!d.fromHistory; x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: screen.app.go("sell") }
 
     // Centered headline block
     Column {
+        visible: !screen.listing
         anchors.horizontalCenter: parent.horizontalCenter
         y: 64
         width: 896
@@ -19,56 +24,57 @@ Item {
         Label {
             width: 896
             horizontalAlignment: Text.AlignHCenter
-            font.pixelSize: 15
+            font.pixelSize: Theme.fontBodySm
             font.bold: !!(d.printerAlert || d.printStatus)
-            color: d.printerAlert ? "#a3261b" : d.printStatus ? "#14633f" : "#4a545e"
+            color: d.printerAlert ? Theme.danger : d.printStatus ? Theme.primary : Theme.textMuted
             visible: !!(d.printerAlert || d.printStatus || d.simulated)
             text: d.printerAlert || d.printStatus || d.simulated || ""
         }
         Label {
             width: 896
             horizontalAlignment: Text.AlignHCenter
-            font.pixelSize: 32
+            font.pixelSize: Theme.fontH1
             font.bold: true
             text: d.fromHistory ? "Day close summary" : "Day closed"
         }
         Label {
             width: 896
             horizontalAlignment: Text.AlignHCenter
-            font.pixelSize: 18
-            color: "#4a545e"
+            font.pixelSize: Theme.fontBody
+            color: Theme.textMuted
             text: (d.when || "") + "  \u00b7  Closed by " + (d.closedBy || "")
         }
         Item { width: 1; height: 6 }
         Label {
             width: 896
             horizontalAlignment: Text.AlignHCenter
-            font.pixelSize: 24
+            font.pixelSize: Theme.fontHeading
             font.bold: true
             text: "Counted " + (d.counted || "")
         }
         Label {
             width: 896
             horizontalAlignment: Text.AlignHCenter
-            font.pixelSize: 18
+            font.pixelSize: Theme.fontBody
             font.bold: true
-            color: d.hasVariance ? "#a3261b" : "#14633f"
+            color: d.hasVariance ? Theme.danger : Theme.primary
             text: (d.differenceText || "") + "  \u00b7  Next opening float " + (d.nextFloat || "")
         }
     }
 
     // Two-column Z-report summary card
     Rectangle {
+        visible: !screen.listing
         x: 64
         y: 238
         width: 896
         height: 432
-        radius: 8
-        color: "white"
-        border.color: "#c3cad1"
+        radius: Theme.radiusMd
+        color: Theme.surface
+        border.color: Theme.borderSubtle
 
         // Center divider
-        Rectangle { x: 448; y: 0; width: 1; height: parent.height; color: "#c3cad1" }
+        Rectangle { x: 448; y: 0; width: 1; height: parent.height; color: Theme.borderSubtle }
 
         // Left column: Sales & refunds
         Item {
@@ -77,17 +83,17 @@ Item {
             width: 400
             height: 400
 
-            Label { font.pixelSize: 18; font.bold: true; text: "Sales & refunds" }
+            Label { font.pixelSize: Theme.fontBody; font.bold: true; text: "Sales & refunds" }
 
             // Column headers
             Item {
                 y: 34
                 width: 400
                 height: 24
-                Label { x: 200; width: 96; horizontalAlignment: Text.AlignRight; font.pixelSize: 15; color: "#4a545e"; text: "Sales" }
-                Label { x: 304; width: 96; horizontalAlignment: Text.AlignRight; font.pixelSize: 15; color: "#4a545e"; text: "Refunds" }
+                Label { x: 200; width: 96; horizontalAlignment: Text.AlignRight; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: "Sales" }
+                Label { x: 304; width: 96; horizontalAlignment: Text.AlignRight; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: "Refunds" }
             }
-            Rectangle { y: 60; width: 400; height: 1; color: "#c3cad1" }
+            Rectangle { y: 60; width: 400; height: 1; color: Theme.borderSubtle }
 
             // Payment method rows
             Column {
@@ -99,10 +105,10 @@ Item {
                     Item {
                         width: 400
                         height: 36
-                        Label { width: 196; height: 36; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: 18; text: modelData.method }
-                        Label { x: 200; width: 96; height: 36; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: 18; text: modelData.sales }
-                        Label { x: 304; width: 96; height: 36; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: 18; text: modelData.refunds }
-                        Rectangle { y: 35; width: 400; height: 1; color: "#e6eaee" }
+                        Label { width: 196; height: 36; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: Theme.fontBody; text: modelData.method }
+                        Label { x: 200; width: 96; height: 36; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; text: modelData.sales }
+                        Label { x: 304; width: 96; height: 36; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; text: modelData.refunds }
+                        Rectangle { y: 35; width: 400; height: 1; color: Theme.surfaceRowAlt }
                     }
                 }
                 Label {
@@ -110,17 +116,17 @@ Item {
                     width: 400
                     height: 36
                     verticalAlignment: Text.AlignVCenter
-                    font.pixelSize: 16
-                    color: "#4a545e"
+                    font.pixelSize: Theme.fontMd
+                    color: Theme.textMuted
                     text: "No sales or refunds."
                 }
-                Rectangle { width: 400; height: 1; color: "#c3cad1" }
+                Rectangle { width: 400; height: 1; color: Theme.borderSubtle }
                 Item {
                     width: 400
                     height: 40
-                    Label { width: 196; height: 40; verticalAlignment: Text.AlignVCenter; font.pixelSize: 18; font.bold: true; text: "Total" }
-                    Label { x: 200; width: 96; height: 40; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: 18; font.bold: true; text: d.totalSales || "" }
-                    Label { x: 304; width: 96; height: 40; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: 18; font.bold: true; text: d.totalRefunds || "" }
+                    Label { width: 196; height: 40; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; font.bold: true; text: "Total" }
+                    Label { x: 200; width: 96; height: 40; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; font.bold: true; text: d.totalSales || "" }
+                    Label { x: 304; width: 96; height: 40; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; font.bold: true; text: d.totalRefunds || "" }
                 }
             }
 
@@ -143,15 +149,15 @@ Item {
                     visible: !!d.invoicesPaid
                     width: 400
                     elide: Text.ElideRight
-                    font.pixelSize: 15
-                    color: "#4a545e"
+                    font.pixelSize: Theme.fontBodySm
+                    color: Theme.textMuted
                     text: "Invoices paid: " + (d.invoicesPaid || "")
                 }
                 Label {
                     visible: !d.fromHistory
                     width: 400
-                    font.pixelSize: 15
-                    color: "#4a545e"
+                    font.pixelSize: Theme.fontBodySm
+                    color: Theme.textMuted
                     text: d.parkedCount > 0
                         ? (d.parkedCount === 1 ? "1 parked basket remains held." : d.parkedCount + " parked baskets remain held.")
                         : "No parked baskets held."
@@ -166,8 +172,12 @@ Item {
             width: 400
             height: 400
 
-            Label { font.pixelSize: 18; font.bold: true; text: "Cash drawer" }
+            Label { font.pixelSize: Theme.fontBody; font.bold: true; text: "Cash drawer" }
 
+            // Closer together when there are rows that most days lack, so that all stay in the card.
+            property int rowHeight: (d.invoiceCash ? 1 : 0) + (d.cashCorrections ? 1 : 0) > 0 ? 36 : 44
+
+            id: drawer
             Column {
                 y: 38
                 width: 400
@@ -175,22 +185,23 @@ Item {
                 Repeater {
                     model: [["Opening float", d.float], ["Cash sales", d.sales]].concat(
                         d.invoiceCash ? [["Invoices paid in cash", d.invoiceCash]] : [],
+                        d.cashCorrections ? [["Cash corrections", d.cashCorrections]] : [],
                         [["Float top-ups", d.topUps], ["Cash refunds", d.refunds], ["Cash payouts", d.payouts], ["Cash drops", d.drops]]
                     )
                     Item {
                         width: 400
-                        height: 44
-                        Label { width: 250; height: 44; verticalAlignment: Text.AlignVCenter; font.pixelSize: 18; text: modelData[0] }
-                        Label { x: 250; width: 150; height: 44; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: 18; text: modelData[1] || "" }
-                        Rectangle { y: 43; width: 400; height: 1; color: "#e6eaee" }
+                        height: drawer.rowHeight
+                        Label { width: 250; height: drawer.rowHeight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; text: modelData[0] }
+                        Label { x: 250; width: 150; height: drawer.rowHeight; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; text: modelData[1] || "" }
+                        Rectangle { y: drawer.rowHeight - 1; width: 400; height: 1; color: Theme.surfaceRowAlt }
                     }
                 }
-                Rectangle { width: 400; height: 1; color: "#c3cad1" }
+                Rectangle { width: 400; height: 1; color: Theme.borderSubtle }
                 Item {
                     width: 400
                     height: 46
-                    Label { width: 250; height: 46; verticalAlignment: Text.AlignVCenter; font.pixelSize: 18; font.bold: true; text: "Expected in drawer" }
-                    Label { x: 250; width: 150; height: 46; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: 18; font.bold: true; text: d.expected || "" }
+                    Label { width: 250; height: 46; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; font.bold: true; text: "Expected in drawer" }
+                    Label { x: 250; width: 150; height: 46; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; font.bold: true; text: d.expected || "" }
                 }
             }
         }
@@ -198,6 +209,7 @@ Item {
 
     // Bottom primary actions
     Row {
+        visible: !screen.listing
         anchors.horizontalCenter: parent.horizontalCenter
         y: 688
         spacing: 16

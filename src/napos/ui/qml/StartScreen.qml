@@ -5,27 +5,27 @@ Item {
     required property var app
     property var v: componentRoot.app.view
     Header { app: componentRoot.app; title: v.shop }
-    Btn { x: 896; y: 4; width: 120; height: 48; text: componentRoot.app.view.agentPending ? "Admin (" + componentRoot.app.view.agentPending + ")" : "Admin"; onTapped: componentRoot.app.go("admin") }
+    Btn { x: 896; y: 4; width: 120; height: 48; text: componentRoot.app.view.agentPending ? "Admin (" + componentRoot.app.view.agentPending + ")" : "Admin"; onTapped: componentRoot.app.go("admin_home") }
     Rectangle {
         x: 112
         y: 64
         width: 800
         height: 88
-        radius: 8
-        color: "#fff3cd"
-        border.color: "#a3261b"
+        radius: Theme.radiusMd
+        color: Theme.warningBanner
+        border.color: Theme.danger
         border.width: 2
         visible: !!v.unfinished.clerk
-        Label { x: 16; y: 10; width: 540; elide: Text.ElideRight; font.bold: true; color: "#a3261b"; text: "Unfinished checkout by " + (v.unfinished.clerk || "") }
-        Label { x: 16; y: 34; width: 540; elide: Text.ElideRight; font.pixelSize: 16; text: v.unfinished.text || "" }
-        Label { x: 16; y: 58; width: 540; elide: Text.ElideRight; font.pixelSize: 16; text: v.unfinished.todo || "" }
+        Label { x: 16; y: 10; width: 540; elide: Text.ElideRight; font.bold: true; color: Theme.danger; text: "Unfinished checkout by " + (v.unfinished.clerk || "") }
+        Label { x: 16; y: 34; width: 540; elide: Text.ElideRight; font.pixelSize: Theme.fontMd; text: v.unfinished.text || "" }
+        Label { x: 16; y: 58; width: 540; elide: Text.ElideRight; font.pixelSize: Theme.fontMd; text: v.unfinished.todo || "" }
         Btn { x: 576; y: 12; width: 208; height: 64; text: "Admin settles it"; onTapped: componentRoot.app.settleUnfinished() }
     }
     Label {
         anchors.horizontalCenter: parent.horizontalCenter
         y: 164
-        font.pixelSize: 36
-        text: "Who is selling?"
+        font.pixelSize: Theme.fontDisplaySm
+        text: "Sign in"
     }
     Grid {
         anchors.horizontalCenter: parent.horizontalCenter

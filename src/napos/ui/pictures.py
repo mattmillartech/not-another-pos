@@ -3,21 +3,17 @@
 from __future__ import annotations
 
 import base64
-import ctypes
 import os
-import re
 import stat
-import sys
 from collections.abc import Iterable
-from ctypes import wintypes
 from itertools import islice
-from pathlib import Path, PureWindowsPath
-from struct import Struct
+from pathlib import Path
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QStandardPaths, Qt
 from PySide6.QtGui import QImage, QImageReader, QImageWriter, QPainter
 
 from ..domain.sale import MAX_PICTURE_BYTES
+from .drives import removable_roots
 
 SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".webp"})
 FORMATS = (b"jpeg", b"png", b"webp")
@@ -30,117 +26,17 @@ SCAN_ENTRIES = 512  # directory entries visited per root, including non-images
 MAX_ROOTS = 8  # Pictures plus a bounded number of volumes
 MAX_CANDIDATES = 48  # newest candidates to decode per search
 PICTURES_PER_PAGE = 12  # four columns by three rows in the picker
-DRIVE_REMOVABLE = 2  # Win32 GetDriveTypeW return values
-DRIVE_FIXED = 3
-FILE_SHARE_READ_WRITE = 0x0003  # Win32 FILE_SHARE_READ | FILE_SHARE_WRITE
-OPEN_EXISTING = 3  # Win32 CreateFileW disposition for a volume
-INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
-IOCTL_STORAGE_QUERY_PROPERTY = 0x002D1400  # winioctl.h
-STORAGE_DEVICE_QUERY = bytes(12)  # aligned STORAGE_PROPERTY_QUERY, DeviceProperty and PropertyStandardQuery are zero
-DEVICE_BUS_TYPE = Struct("<28xI")  # BusType follows the first 28 bytes of STORAGE_DEVICE_DESCRIPTOR
-BUS_TYPE_USB = 7  # winioctl.h STORAGE_BUS_TYPE
-MAX_STORAGE_DESCRIPTOR_BYTES = 4096  # fixed buffer for one local volume query, including optional properties
-WINDOWS_MAX_PATH = 260  # Win32 MAX_PATH, enough for the system Windows directory
 
 
 def picture_source(picture: bytes) -> str:
     return "data:image/jpeg;base64," + base64.b64encode(picture).decode("ascii") if picture else ""
 
 
-def _windows_usb_volume(kernel: ctypes.CDLL, drive: str) -> bool:
-    open_volume = kernel.CreateFileW
-    open_volume.argtypes = (
-        wintypes.LPCWSTR,
-        wintypes.DWORD,
-        wintypes.DWORD,
-        ctypes.c_void_p,
-        wintypes.DWORD,
-        wintypes.DWORD,
-        wintypes.HANDLE,
-    )
-    open_volume.restype = wintypes.HANDLE
-    query = kernel.DeviceIoControl
-    query.argtypes = (
-        wintypes.HANDLE,
-        wintypes.DWORD,
-        ctypes.c_void_p,
-        wintypes.DWORD,
-        ctypes.c_void_p,
-        wintypes.DWORD,
-        ctypes.POINTER(wintypes.DWORD),
-        ctypes.c_void_p,
-    )
-    close = kernel.CloseHandle
-    close.argtypes = (wintypes.HANDLE,)
-    handle = open_volume(f"\\\\.\\{drive}", 0, FILE_SHARE_READ_WRITE, None, OPEN_EXISTING, 0, None)
-    if handle is None or handle == INVALID_HANDLE_VALUE:
-        return False
-    try:
-        descriptor = ctypes.create_string_buffer(MAX_STORAGE_DESCRIPTOR_BYTES)
-        returned = wintypes.DWORD()
-        ok = query(
-            handle,
-            IOCTL_STORAGE_QUERY_PROPERTY,
-            STORAGE_DEVICE_QUERY,
-            len(STORAGE_DEVICE_QUERY),
-            descriptor,
-            len(descriptor),
-            ctypes.byref(returned),
-            None,
-        )
-        if not ok or returned.value < DEVICE_BUS_TYPE.size:
-            return False
-        return bool(DEVICE_BUS_TYPE.unpack_from(descriptor.raw)[0] == BUS_TYPE_USB)
-    finally:
-        close(handle)
-
-
-def _windows_removable_roots(kernel: ctypes.CDLL, drives: Iterable[str]) -> Iterable[Path]:
-    directory = ctypes.create_unicode_buffer(WINDOWS_MAX_PATH)
-    written = kernel.GetSystemWindowsDirectoryW(directory, len(directory))
-    if not 0 < written < len(directory):
-        return
-    system_drive = PureWindowsPath(directory.value).drive.casefold()
-    if not system_drive:
-        return
-    for root in drives:  # os.listdrives lists at most the Windows drive letters
-        drive = PureWindowsPath(root).drive
-        if drive.casefold() == system_drive:
-            continue
-        drive_type = kernel.GetDriveTypeW(root)
-        if drive_type == DRIVE_REMOVABLE or (drive_type == DRIVE_FIXED and _windows_usb_volume(kernel, drive)):
-            yield Path(root)
-
-
-def _removable_roots() -> Iterable[Path]:
-    if sys.platform == "win32":
-        from ctypes import windll
-
-        yield from _windows_removable_roots(windll.kernel32, os.listdrives())
-        return
-
-    # Linux desktop automounters use /media or /run/media. Consult the mount list
-    # rather than walking those directories or probing every device.
-    try:
-        with Path("/proc/self/mountinfo").open(encoding="utf-8", errors="surrogateescape") as mounts:
-            for line in mounts:
-                mount_info, filesystem = line.split(" - ", 1)
-                if not filesystem.split()[1].startswith("/dev/"):
-                    continue
-                mount = mount_info.split()[4]
-                target = Path(re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), mount))
-                automounted = target.is_relative_to("/media") or target.is_relative_to("/run/media")
-                if automounted or target.parent == Path("/mnt"):
-                    yield target
-    except OSError:
-        return
-
-
 def picture_roots() -> Iterable[Path]:
     pictures = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.PicturesLocation)
     if pictures:
         yield Path(pictures)
-    yield from _removable_roots()
+    yield from removable_roots()
 
 
 def read_picture(path: Path) -> bytes:
