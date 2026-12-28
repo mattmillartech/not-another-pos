@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from PySide6.QtCore import Slot
 
@@ -13,11 +13,10 @@ from .. import demo
 from ..domain.money import money
 from ..domain.payouts import CASH, Payee, PayeeKind, Rate
 from ..services.access import Attempt
-from ..services.day_close import DaySummary
 from ..services.payouts import PayoutDesk, PayoutService
 from ..services.till import SaveFailed, Till
-from .importing import CatalogImportDesk, FolderPicker, write_report_file
-from .state import Good
+from .importing import FolderPicker, write_report_file
+from .state import ControllerHost, Good
 
 
 def demo_payees(till: Till) -> None:
@@ -32,59 +31,8 @@ def demo_payees(till: Till) -> None:
         service.put_rate(Rate(0, unit, cents, kinds[who] if who else None))
 
 
-class PayingOut:
+class PayingOut(ControllerHost):
     """The part of the controller behind PayoutScreen.qml."""
-
-    if TYPE_CHECKING:  # what the controller has
-        till: Till
-        now: Callable[[], float]
-        _entry: str
-        _screen: str
-        _elevated: bool
-        _clerk: str
-        _drawer_activity: int
-        _message: str
-        _importer: CatalogImportDesk
-
-        def _emit(self, message: str = "") -> None: ...
-        def _open_naming(
-            self,
-            purpose: str,
-            text: str = "",
-            *,
-            title: str = "",
-            hint: str = "",
-            done: Callable[[str], str] | None = None,
-        ) -> None: ...
-        def _run_action(
-            self,
-            screen: str,
-            act: Callable[[], str | None],
-            *,
-            allow: bool = True,
-            save_prefix: str = "Not saved: ",
-            before: Callable[[], None] | None = None,
-            after: Callable[[], None] | None = None,
-        ) -> None: ...
-        def _emit_drawer_fallback(self, problem: str) -> None: ...
-        def _dispatch_drawer(
-            self,
-            pulses: list[Callable[[], str]],
-            on_problem: Callable[[str], None],
-            *,
-            then: Callable[[], None] | None = None,
-        ) -> None: ...
-        def _day(self) -> DaySummary: ...
-        def _run_off_thread(
-            self, work: Callable[[], Any], on_done: Callable[[Any, Exception | None], None]
-        ) -> None: ...
-        def _ask_admin(
-            self,
-            then: str,
-            message: str = "",
-            act: Callable[[str], None] | None = None,
-            record: Callable[[tuple[Attempt, str]], tuple[Attempt, str]] | None = None,
-        ) -> None: ...
 
     def _start_paying_out(self, cash_step: int) -> None:
         self._payout_service = PayoutService(self.till, cash_step)

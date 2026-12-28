@@ -6,7 +6,7 @@ Item {
     property var v: componentRoot.app.view
     property var p: v.pay
     Header { app: componentRoot.app; title: "Pay  \u00b7  " + v.clerk }
-    Btn { x: 896; y: 4; width: 120; height: 48; visible: p.canAdmin; text: "Admin"; onTapped: componentRoot.app.go("admin") }
+    Btn { x: 896; y: 4; width: 120; height: 48; visible: p.canAdmin; text: "Admin"; onTapped: componentRoot.app.go("admin_home") }
 
     Item {
         x: 8
@@ -60,8 +60,8 @@ Item {
             Label { y: 360; font.pixelSize: Theme.fontDisplaySm; text: p.received }
             Label { x: 240; y: 336; text: p.part ? "Part payment" : "Change" }
             Label { x: 240; y: 360; font.pixelSize: Theme.fontDisplaySm; font.bold: true; text: p.part ? p.received : p.change }
-            Btn { y: 440; width: 224; height: 72; size: 20; text: "Other payment methods"; onTapped: componentRoot.app.payMode("others") }
-            Btn { x: 240; y: 440; width: 328; height: 72; primary: true; size: 24; text: p.nothingDue ? "Finish: nothing to pay" : "Accept cash"; enabled: p.canAccept; reason: p.hint ? "Check cash amount" : "Enter cash amount"; onTapped: componentRoot.app.acceptCash() }
+            Btn { objectName: "payOtherMethodsBtn"; y: 444; width: 224; height: 64; size: 20; text: "Other payment methods"; onTapped: componentRoot.app.payMode("others") }
+            Btn { objectName: "payAcceptCashBtn"; x: 240; y: 444; width: 360; height: 64; primary: true; size: 24; text: p.nothingDue ? "Finish: nothing to pay" : "Accept cash"; enabled: p.canAccept; reason: p.hint ? "Check cash amount" : "Enter cash amount"; onTapped: componentRoot.app.acceptCash() }
         }
 
         Item {
@@ -144,26 +144,26 @@ Item {
             }
 
             Row {
-                y: 440
+                y: 444
                 spacing: 8
-                Btn { width: 156; height: 72; size: 18; text: "Back to cash"; onTapped: componentRoot.app.payMode("cash") }
                 Btn {
+                    objectName: "payOthersSecondaryBtn"
+                    width: 156
+                    height: 64
+                    size: 18
+                    text: p.stagedCard !== "" ? "Cancel" : "Back to cash"
+                    onTapped: p.stagedCard !== "" ? componentRoot.app.cancelCard() : componentRoot.app.payMode("cash")
+                }
+                Btn {
+                    objectName: "payStartCardBtn"
                     visible: p.stagedCard !== ""
-                    width: 316
-                    height: 72
+                    width: 436
+                    height: 64
                     primary: true
                     size: 22
                     enabled: p.canStageCard
                     text: "Start " + p.stagedCard + " " + p.splitAmount
                     onTapped: componentRoot.app.startCard()
-                }
-                Btn {
-                    visible: p.stagedCard !== ""
-                    width: 112
-                    height: 72
-                    size: 18
-                    text: "Cancel"
-                    onTapped: componentRoot.app.cancelCard()
                 }
             }
         }
@@ -177,9 +177,9 @@ Item {
             Row {
                 y: 150
                 spacing: 8
-                Btn { width: 192; height: 88; size: 24; primary: true; text: "Approved"; onTapped: componentRoot.app.cardResult("approved") }
-                Btn { width: 192; height: 88; size: 24; text: "Not approved"; onTapped: componentRoot.app.cardResult("declined") }
-                Btn { width: 192; height: 88; size: 24; text: "Not sure"; onTapped: componentRoot.app.cardResult("unsure") }
+                Btn { width: 194; height: 88; size: 24; primary: true; text: "Approved"; onTapped: componentRoot.app.cardResult("approved") }
+                Btn { width: 195; height: 88; size: 24; text: "Not approved"; onTapped: componentRoot.app.cardResult("declined") }
+                Btn { width: 195; height: 88; size: 24; text: "Not sure"; onTapped: componentRoot.app.cardResult("unsure") }
             }
         }
 
@@ -249,9 +249,10 @@ Item {
             text: v.message || (reversal.r.ready ? "" : "Void each card charge on the terminal, then say so beside it.")
         }
         Btn {
-            y: 624
+            objectName: "payConfirmReversalBtn"
+            y: 628
             width: 600
-            height: 72
+            height: 64
             size: 24
             danger: true
             enabled: !!reversal.r.ready

@@ -9,8 +9,17 @@ Item {
     readonly property int rowHeight: c.cashCorrections ? 21 : 24
     readonly property int rowSize: c.cashCorrections ? 17 : 18
     property bool listing: false
-    Header { app: screen.app; title: "ADMIN  \u00b7  Close day"; admin: true; adminNav: true; bannerRight: (c.corrections || (c.correctionEntries || []).length > 0) && !screen.listing ? 480 : 688 }
-    Btn { x: 488; y: 4; width: 200; height: 48; size: 15; visible: (!!c.corrections || (c.correctionEntries || []).length > 0) && !screen.listing; text: c.correctionNote ? "Payments corrected\nincl. closed days" : "Payments corrected"; onTapped: screen.listing = true }
+    readonly property string backTarget: topBar.backText
+    Header {
+        id: topBar
+        app: screen.app
+        admin: true
+        section: true
+        title: "Close day"
+        backText: screen.listing ? "Close day" : "Reports"
+        onBack: screen.listing ? screen.listing = false : screen.app.go("reports")
+    }
+    Btn { x: 620; y: 696; width: 328; height: 64; size: Theme.fontMd; visible: (!!c.corrections || (c.correctionEntries || []).length > 0) && !screen.listing; text: c.correctionNote ? "Payments corrected\nincl. closed days" : "Payments corrected"; onTapped: screen.listing = true }
     CorrectionsList { visible: screen.listing; ways: c.correctionWays || []; entries: c.correctionEntries || []; note: c.correctionNote || ""; onDone: screen.listing = false }
 
     Column {
@@ -102,7 +111,7 @@ Item {
             spacing: 8
             Btn {
                 width: 176
-                height: 44
+                height: 42
                 size: Theme.fontBodySm
                 selected: c.mode !== "denominations"
                 text: "Lump sum"
@@ -110,7 +119,7 @@ Item {
             }
             Btn {
                 width: 196
-                height: 44
+                height: 42
                 size: Theme.fontBodySm
                 selected: c.mode === "denominations"
                 text: "Count bills & coins"
@@ -121,9 +130,9 @@ Item {
         // Lump-sum numeric keypad mode
         Item {
             visible: c.mode !== "denominations"
-            Label { x: 620; y: 116; font.pixelSize: Theme.fontMd; text: "Type the counted cash" }
-            Label { x: 620; y: 138; font.pixelSize: Theme.fontDisplaySm; text: "$" + (v.entry || "0") }
-            Keypad { app: screen.app; x: 620; y: 188; keyHeight: 58 }
+            Label { x: 620; y: 112; font.pixelSize: Theme.fontMd; text: "Type the counted cash" }
+            Label { x: 620; y: 134; font.pixelSize: Theme.fontDisplaySm; text: "$" + (v.entry || "0") }
+            Keypad { app: screen.app; x: 620; y: 182; keyHeight: 52 }
         }
 
         // Bill & coin denomination counter mode
@@ -133,27 +142,27 @@ Item {
             // Running total and Clear card
             Rectangle {
                 x: 620
-                y: 116
+                y: 112
                 width: 380
-                height: 66
+                height: 58
                 radius: Theme.radiusMd
                 color: Theme.surface
                 border.color: Theme.borderSubtle
 
                 Label {
                     x: 12
-                    y: 6
+                    y: 4
                     width: 272
-                    height: 32
-                    font.pixelSize: Theme.fontH2
+                    height: 28
+                    font.pixelSize: Theme.fontHeading
                     font.bold: true
                     text: c.denominationTotal || "$0.00"
                 }
                 Label {
                     x: 12
-                    y: 40
+                    y: 34
                     width: 272
-                    height: 20
+                    height: 18
                     font.pixelSize: Theme.fontSm
                     font.bold: c.denominationDiff < 0
                     color: c.denominationDiff === 0 ? Theme.primary : c.denominationDiff < 0 ? Theme.danger : Theme.textMuted
@@ -161,9 +170,9 @@ Item {
                 }
                 Btn {
                     x: 292
-                    y: 11
+                    y: 8
                     width: 76
-                    height: 44
+                    height: 42
                     size: Theme.fontBodySm
                     text: "Clear"
                     onTapped: screen.app.clearDenominations()
@@ -173,16 +182,16 @@ Item {
             // Two-column 12-denomination touch stepper grid
             Rectangle {
                 x: 620
-                y: 190
+                y: 176
                 width: 380
-                height: 254
+                height: 236
                 radius: Theme.radiusMd
                 color: Theme.surface
                 border.color: Theme.borderSubtle
 
                 Row {
                     x: 8
-                    y: 8
+                    y: 6
                     spacing: 8
 
                     // Left column: $100, $50, $20, $10, $5, $2
@@ -194,23 +203,23 @@ Item {
                             Item {
                                 readonly property var row: (c.denominations && c.denominations.length > modelData) ? c.denominations[modelData] : ({ "cents": 0, "label": "", "count": 0, "subtotal": "$0.00" })
                                 width: 178
-                                height: 36
+                                height: 34
 
                                 Label {
                                     x: 0
                                     y: 0
                                     width: 62
-                                    height: 18
+                                    height: 17
                                     verticalAlignment: Text.AlignVCenter
-                                    font.pixelSize: Theme.fontBodySm
+                                    font.pixelSize: Theme.fontSm
                                     font.bold: true
                                     text: parent.row.label
                                 }
                                 Label {
                                     x: 0
-                                    y: 19
+                                    y: 18
                                     width: 62
-                                    height: 16
+                                    height: 15
                                     verticalAlignment: Text.AlignVCenter
                                     elide: Text.ElideRight
                                     font.pixelSize: Theme.fontXs
@@ -221,7 +230,7 @@ Item {
                                     x: 64
                                     y: 1
                                     width: 36
-                                    height: 34
+                                    height: 32
                                     size: Theme.fontBody
                                     text: "-"
                                     enabled: parent.row.count > 0
@@ -231,7 +240,7 @@ Item {
                                     x: 102
                                     y: 1
                                     width: 34
-                                    height: 34
+                                    height: 32
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
                                     font.pixelSize: Theme.fontMd
@@ -242,7 +251,7 @@ Item {
                                     x: 138
                                     y: 1
                                     width: 36
-                                    height: 34
+                                    height: 32
                                     size: Theme.fontBody
                                     text: "+"
                                     onTapped: screen.app.stepDenomination(parent.row.cents, 1)
@@ -260,23 +269,23 @@ Item {
                             Item {
                                 readonly property var row: (c.denominations && c.denominations.length > modelData) ? c.denominations[modelData] : ({ "cents": 0, "label": "", "count": 0, "subtotal": "$0.00" })
                                 width: 178
-                                height: 36
+                                height: 34
 
                                 Label {
                                     x: 0
                                     y: 0
                                     width: 62
-                                    height: 18
+                                    height: 17
                                     verticalAlignment: Text.AlignVCenter
-                                    font.pixelSize: Theme.fontBodySm
+                                    font.pixelSize: Theme.fontSm
                                     font.bold: true
                                     text: parent.row.label
                                 }
                                 Label {
                                     x: 0
-                                    y: 19
+                                    y: 18
                                     width: 62
-                                    height: 16
+                                    height: 15
                                     verticalAlignment: Text.AlignVCenter
                                     elide: Text.ElideRight
                                     font.pixelSize: Theme.fontXs
@@ -287,7 +296,7 @@ Item {
                                     x: 64
                                     y: 1
                                     width: 36
-                                    height: 34
+                                    height: 32
                                     size: Theme.fontBody
                                     text: "-"
                                     enabled: parent.row.count > 0
@@ -297,7 +306,7 @@ Item {
                                     x: 102
                                     y: 1
                                     width: 34
-                                    height: 34
+                                    height: 32
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
                                     font.pixelSize: Theme.fontMd
@@ -308,7 +317,7 @@ Item {
                                     x: 138
                                     y: 1
                                     width: 36
-                                    height: 34
+                                    height: 32
                                     size: Theme.fontBody
                                     text: "+"
                                     onTapped: screen.app.stepDenomination(parent.row.cents, 1)
@@ -320,11 +329,11 @@ Item {
             }
         }
 
-        Btn { x: 620; y: 452; width: 380; height: 64; primary: !c.canFinish; text: "Save count"; enabled: !!c.canSave; reason: "Type counted cash"; onTapped: screen.app.saveCount() }
-        Btn { x: 620; y: 528; width: 380; height: 64; primary: !!c.canFinish; text: "Finish day"; enabled: !!c.canFinish; reason: c.stale ? "Count drawer again" : (c.finishReason || "").indexOf("unfinished") !== -1 ? "Finish checkout first" : "Save a count first"; onTapped: screen.app.finishDay() }
+        Btn { x: 620; y: 420; width: 380; height: 64; primary: !c.canFinish; text: "Save count"; enabled: !!c.canSave; reason: "Type counted cash"; onTapped: screen.app.saveCount() }
+        Btn { x: 620; y: 496; width: 380; height: 64; primary: !!c.canFinish; text: "Finish day"; enabled: !!c.canFinish; reason: c.stale ? "Count drawer again" : (c.finishReason || "").indexOf("unfinished") !== -1 ? "Finish checkout first" : "Save a count first"; onTapped: screen.app.finishDay() }
         Column {
             x: 620
-            y: 604
+            y: 572
             width: 392
             spacing: 8
             Label {
@@ -349,14 +358,14 @@ Item {
     }
 
     // Inline confirmation panel when closing with a cash variance or open parked baskets.
-    // Keep editing occupies the exact slot of Finish day (x: 620, y: 528) so a double tap cancels.
+    // Keep editing occupies the exact slot of Finish day (x: 620, y: 496) so a double tap cancels.
     Item {
         visible: !!c.confirming && !screen.listing
         Rectangle {
             x: 620
             y: 68
             width: 380
-            height: 360
+            height: 340
             radius: Theme.radiusMd
             color: Theme.surface
             border.color: Theme.borderSubtle
@@ -401,7 +410,7 @@ Item {
                 }
             }
         }
-        Btn { x: 620; y: 452; width: 380; height: 64; primary: true; text: "Confirm close"; onTapped: screen.app.confirmClose() }
-        Btn { x: 620; y: 528; width: 380; height: 64; text: "Keep editing"; onTapped: screen.app.cancelClose() }
+        Btn { x: 620; y: 420; width: 380; height: 64; primary: true; text: "Confirm close"; onTapped: screen.app.confirmClose() }
+        Btn { x: 620; y: 496; width: 380; height: 64; text: "Keep editing"; onTapped: screen.app.cancelClose() }
     }
 }
