@@ -41,17 +41,24 @@ as_till /usr/bin/napos --help
 # shellcheck disable=SC2086  # run_python is a command with its arguments
 as_till env QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software $run_python "$work/check_installed.py" "$prefix" driver
 
-# The window system plugin is what a till uses, and offscreen never loads it.
-plugin=$(find "$prefix" -name libqxcb.so -path '*platforms*')
-test -f "$plugin"
-libraries=$(ldd "$plugin")
-printf '%s\n' "$libraries"
-case "$libraries" in
-    *"not found"*)
-        echo "The package does not depend on everything $plugin needs" >&2
-        exit 1
-        ;;
-esac
+# The window system plugins are what a till uses, and offscreen never loads them.
+for spec in \
+    'platforms:libqxcb.so' \
+    'platforms:libqwayland.so' \
+    'wayland-graphics-integration-client:libqt-plugin-wayland-egl.so'; do
+    subdir=${spec%%:*}
+    name=${spec#*:}
+    plugin=$(find "$prefix" -name "$name" -path "*/$subdir/*")
+    test -f "$plugin"
+    libraries=$(ldd "$plugin")
+    printf '%s:\n%s\n' "$plugin" "$libraries"
+    case "$libraries" in
+        *"not found"*)
+            echo "The package does not depend on everything $plugin needs" >&2
+            exit 1
+            ;;
+    esac
+done
 
 case "$format" in
     deb) apt-get install -y --no-install-recommends xvfb xauth xdotool ;;
