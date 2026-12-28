@@ -721,11 +721,14 @@ MIGRATIONS = (
     """,
     # 33: optional unit cost in whole cents (NULL when unset). Sale, parked, and pending lines keep a
     # snapshot of the unit cost as it was when sold; lines saved before this stay NULL (unknown).
+    # Refund lines record whether goods went back into stock and how many cents of COGS were reversed.
     """
     ALTER TABLE product ADD COLUMN cost INTEGER DEFAULT NULL CHECK (cost IS NULL OR cost >= 0);
     ALTER TABLE sale_line ADD COLUMN cost INTEGER DEFAULT NULL CHECK (cost IS NULL OR cost >= 0);
     ALTER TABLE parked_line ADD COLUMN cost INTEGER DEFAULT NULL CHECK (cost IS NULL OR cost >= 0);
     ALTER TABLE pending_line ADD COLUMN cost INTEGER DEFAULT NULL CHECK (cost IS NULL OR cost >= 0);
+    ALTER TABLE refund_line ADD COLUMN restocked INTEGER NOT NULL DEFAULT 0 CHECK (restocked IN (0, 1));
+    ALTER TABLE refund_line ADD COLUMN cogs_back INTEGER DEFAULT NULL CHECK (cogs_back IS NULL OR cogs_back >= 0);
     """,
 )
 

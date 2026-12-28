@@ -12,6 +12,7 @@ import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Literal
 
 from .money import ONE, money, parse_decimal, quantity_text
@@ -450,12 +451,13 @@ def _parse_cost(raw: str) -> int | None:
         text = text[1:].strip()
     if text.startswith("-"):
         raise ValueError(f"Negative unit cost '{raw.strip()}'")
+    if not text or any(c not in "0123456789." for c in text):
+        raise ValueError(f"Invalid unit cost '{raw.strip()}'")
     try:
-        cents = parse_decimal(text, 2)
-    except ValueError as error:
-        if "too many decimal places" in str(error):
-            raise ValueError(f"Too many decimal places in unit cost '{raw.strip()}'") from error
+        scaled = Decimal(text).scaleb(2)
+    except InvalidOperation as error:
         raise ValueError(f"Invalid unit cost '{raw.strip()}'") from error
+    cents = int(scaled.quantize(Decimal(1), rounding=ROUND_HALF_UP))
     if cents > MAX_PRICE:
         raise ValueError(f"Unit cost '{raw.strip()}' is too high")
     return cents

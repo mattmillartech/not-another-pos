@@ -162,10 +162,23 @@ class ReportStore:
         where, values = reach.rows("refund", "r")
         found += [
             returned(
-                local(at).date(), clerk, key, name, category, unit, bool(typed), quantity, amount, tax, supplier, cost
+                local(at).date(),
+                clerk,
+                key,
+                name,
+                category,
+                unit,
+                bool(typed),
+                quantity,
+                amount,
+                tax,
+                supplier,
+                cost,
+                restocked=bool(restocked),
+                cogs_back=cogs_back,
             )
-            for at, clerk, key, name, category, unit, typed, supplier, cost, quantity, amount, tax in self.db.execute(
-                f"SELECT r.at, r.clerk, {line}, b.quantity, b.amount, b.tax FROM refund r"
+            for at, clerk, key, name, category, unit, typed, supplier, cost, quantity, amount, tax, restocked, cogs_back in self.db.execute(
+                f"SELECT r.at, r.clerk, {line}, b.quantity, b.amount, b.tax, b.restocked, b.cogs_back FROM refund r"
                 " JOIN refund_line b ON b.refund_id = r.id"
                 " JOIN sale_line l ON l.sale_id = r.sale_id AND l.position = b.position"
                 f" WHERE {where} ORDER BY r.id, b.position",

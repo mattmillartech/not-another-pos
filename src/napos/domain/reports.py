@@ -201,9 +201,19 @@ def returned(
     tax: int,
     supplier: str = "",
     cost: int | None = None,
+    *,
+    restocked: bool = False,
+    cogs_back: int | None = None,
 ) -> Entry:
     """Goods that came back, on the day and under the clerk of the refund. `amount` includes the tax."""
-    line_cogs = None if cost is None else -line_total(cost, quantity)
+    if cost is None:
+        line_cogs: int | None = None
+    elif cogs_back is not None:
+        line_cogs = -cogs_back
+    elif restocked:
+        line_cogs = -line_total(cost, quantity)
+    else:
+        line_cogs = 0
     return Entry(day, clerk, key, name, category, unit, typed, -quantity, 0, 0, amount - tax, -tax, supplier, line_cogs)
 
 
@@ -543,7 +553,8 @@ def sales_table(
     if any(col in COST_COLUMNS for col in wanted) and whole.uncosted_lines:
         some = "1 line has" if whole.uncosted_lines == 1 else f"{whole.uncosted_lines} lines have"
         notes.append(
-            f"{some} no unit cost and {'is' if whole.uncosted_lines == 1 else 'are'} excluded from COGS and Margin %."
+            f"{some} no unit cost and {'is' if whole.uncosted_lines == 1 else 'are'}"
+            " excluded from COGS, Gross profit and Margin %."
         )
         cost_lines = [("Costed net sales", whole.costed_net), ("Uncosted net sales", whole.uncosted_net)]
 

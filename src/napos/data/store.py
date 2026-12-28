@@ -11,7 +11,7 @@ from ..domain.access import Person
 from ..domain.devices import DeviceSettings
 from ..domain.discount import CODE, DEFAULT_STAFF_LIMIT, PERCENT_POINTS, Discount, code_in
 from ..domain.methods import OtherMethod
-from ..domain.money import CASH_STEPS, ONE, round_cash
+from ..domain.money import CASH_STEPS, ONE, line_total, round_cash
 from ..domain.receipt import ReceiptLine
 from ..domain.refunds import CARDS, INVOICE, Choice, Method, MethodReturn, Plan, Refunded, SoldLine, Tender, plan_refund
 from ..domain.refunds import CASH as CASH_KEY
@@ -168,6 +168,9 @@ class _RefundContext:
     cash_before: int  # given back as cash, before rounding
     cards_before: int  # given back on a card, or the way a paid invoice was
     paid_before: int  # cash handed over, after rounding
+    line_cost: tuple[int | None, ...] = ()
+    restocked_returned: tuple[int, ...] = ()
+    cogs_returned: tuple[int, ...] = ()
 
 
 DRAWER_EVENT_KINDS = ("no_sale", "cash_drop", "float_top_up")
@@ -1187,7 +1190,7 @@ class Store:
             raise KeyError(number)
         rows = self.db.execute(
             "SELECT position, product_key, name, net, quantity, eligible, unit, gross_weight, tare_weight,"
-            " tare_source, tax FROM sale_line WHERE sale_id = ? ORDER BY position",
+            " tare_source, tax, cost FROM sale_line WHERE sale_id = ? ORDER BY position",
             (number,),
         ).fetchall()
         tender_rows = self.db.execute(
@@ -1205,9 +1208,11 @@ class Store:
                 f"SELECT i.way, i.paid FROM invoice_payment i WHERE i.invoice_id = ? AND {STANDING}", (number,)
             ).fetchone()
         returned_by_pos = {
-            int(position): (int(returned), int(amount), int(tax))
-            for position, returned, amount, tax in self.db.execute(
-                "SELECT l.position, coalesce(sum(l.quantity), 0), coalesce(sum(l.amount), 0), coalesce(sum(l.tax), 0)"
+            int(position): (int(returned), int(amount), int(tax), int(restocked_qty), int(cogs_back))
+            for position, returned, amount, tax, restocked_qty, cogs_back in self.db.execute(
+                "SELECT l.position, coalesce(sum(l.quantity), 0), coalesce(sum(l.amount), 0), coalesce(sum(l.tax), 0),"
+                " coalesce(sum(CASE WHEN l.restocked THEN l.quantity ELSE 0 END), 0),"
+                " coalesce(sum(coalesce(l.cogs_back, 0)), 0)"
                 " FROM refund r JOIN refund_line l ON l.refund_id = r.id"
                 " WHERE r.sale_id = ? GROUP BY l.position",
                 (number,),
@@ -1216,11 +1221,19 @@ class Store:
         lines = []
         line_tax = []
         tax_returned = []
-        for position, _, _, net, quantity, eligible, _, _, _, _, tax in rows:
-            returned, amount, already_tax = returned_by_pos.get(position, (0, 0, 0))
+        line_cost: list[int | None] = []
+        restocked_returned: list[int] = []
+        cogs_returned: list[int] = []
+        for position, _, _, net, quantity, eligible, _, _, _, _, tax, cost in rows:
+            returned, amount, already_tax, already_restocked, already_cogs = returned_by_pos.get(
+                position, (0, 0, 0, 0, 0)
+            )
             lines.append(SoldLine(net, quantity, _marked(eligible), returned, amount))
             line_tax.append(int(tax))
             tax_returned.append(already_tax)
+            line_cost.append(None if cost is None else int(cost))
+            restocked_returned.append(already_restocked)
+            cogs_returned.append(already_cogs)
         by_refund: dict[int, dict[int, list[MethodReturn]]] = {}
         cash_before = cards_before = paid_before = 0
         for refund_id, money_paid, method, held, amount_back, vouchers, forfeited, given_by, payment in self.db.execute(
@@ -1254,7 +1267,17 @@ class Store:
             invoice_paid=invoice[1] if invoice else 0,
             cash_step=sale[1],
         )
-        return _RefundContext(past, tuple(line_tax), tuple(tax_returned), cash_before, cards_before, paid_before)
+        return _RefundContext(
+            past,
+            tuple(line_tax),
+            tuple(tax_returned),
+            cash_before,
+            cards_before,
+            paid_before,
+            tuple(line_cost),
+            tuple(restocked_returned),
+            tuple(cogs_returned),
+        )
 
     def past_sale(self, number: int) -> PastSale:
         return self._load_past_sale(number).past
@@ -1467,6 +1490,12 @@ class Store:
         after = line.returned + quantity
         return int((tax * after * 2 + line.quantity) // (line.quantity * 2) - already)
 
+    @staticmethod
+    def _cogs_back(sold_cogs: int, already: int, restocked_before: int, sold_quantity: int, quantity: int) -> int:
+        """Cost reversed with a restocked return, cumulatively so a full restocked return reverses every cent."""
+        after = restocked_before + quantity
+        return int((sold_cogs * after * 2 + sold_quantity) // (sold_quantity * 2) - already)
+
     def plan(self, number: int, quantities: list[int]) -> Plan:
         past = self.past_sale(number)
         return plan_refund(past.lines, past.tenders, quantities, past.refunds, past.rounding)
@@ -1617,11 +1646,28 @@ class Store:
                 tax = self._tax_back(
                     context.line_tax[position], context.tax_returned[position], past.lines[position], quantity
                 )
+                is_restocked = position in restock
+                unit_cost = context.line_cost[position]
+                if unit_cost is None:
+                    cogs_back: int | None = None
+                elif not is_restocked:
+                    cogs_back = 0
+                else:
+                    sold_cogs = line_total(unit_cost, past.lines[position].quantity)
+                    cogs_back = self._cogs_back(
+                        sold_cogs,
+                        context.cogs_returned[position],
+                        context.restocked_returned[position],
+                        past.lines[position].quantity,
+                        quantity,
+                    )
                 self.db.execute(
-                    "INSERT INTO refund_line VALUES (?, ?, ?, ?, ?)", (refund_id, position, quantity, amount, tax)
+                    "INSERT INTO refund_line (refund_id, position, quantity, amount, tax, restocked, cogs_back)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (refund_id, position, quantity, amount, tax, int(is_restocked), cogs_back),
                 )
                 key = past.keys[position]
-                if position in restock and self._moves(key, past.weighed(position), past.units[position]):
+                if is_restocked and self._moves(key, past.weighed(position), past.units[position]):
                     self._movement(key, "returned", quantity, number)
             to_cards = self._to_cards(context, confirmed.choice, cash_instead_of_card)
             rows = [(part, 1, part.key) for part in confirmed.choice.methods]

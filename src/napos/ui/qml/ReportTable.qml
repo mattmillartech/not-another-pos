@@ -8,13 +8,13 @@ Item {
     property var r: v.reports || ({})
     property var heads: r.heads || []
     property int count: Math.max(heads.length - 1, 1)
-    property int cellWidth: Math.min(132, Math.floor(700 / count))
+    property int cellWidth: Math.min(132, Math.floor((count > 7 ? 760 : 700) / count))
     property int nameWidth: 1000 - cellWidth * count
 
     Label { x: 12; y: 64; width: 500; font.pixelSize: Theme.fontHeading; font.bold: true; text: screen.r.title || "" }
     Label { x: 12; y: 96; width: 500; height: 22; font.pixelSize: Theme.fontMd; color: Theme.textMuted; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 12; text: screen.r.when || "" }
     Label {
-        x: 520; y: 62; width: 492; height: 58
+        x: 520; y: 62; width: 492; height: 55
         wrapMode: Text.WordWrap; fontSizeMode: Text.Fit; minimumPixelSize: 12; font.pixelSize: Theme.fontMd
         font.bold: !!screen.r.problem || !!screen.v.message
         color: screen.r.problem || (screen.v.message && !screen.v.messageGood) ? Theme.danger : screen.v.message ? Theme.primary : Theme.textMuted
@@ -43,9 +43,11 @@ Item {
         model: screen.heads
         Label {
             x: index === 0 ? 12 : 8 + screen.nameWidth + (index - 1) * screen.cellWidth
-            y: 126; width: index === 0 ? screen.nameWidth - 12 : screen.cellWidth - 6
+            y: 119; width: index === 0 ? screen.nameWidth - 12 : screen.cellWidth - 6; height: 30
             horizontalAlignment: index === 0 ? Text.AlignLeft : Text.AlignRight
-            font.pixelSize: Theme.fontMd; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 11; font.bold: true; color: Theme.selected; text: modelData
+            verticalAlignment: Text.AlignBottom
+            wrapMode: Text.WordWrap; maximumLineCount: 2; lineHeight: 0.9
+            font.pixelSize: Theme.fontMd; fontSizeMode: Text.Fit; minimumPixelSize: 12; font.bold: true; color: Theme.selected; text: modelData
         }
     }
     Rectangle { x: 8; y: 150; width: 1008; height: 1; color: Theme.border }

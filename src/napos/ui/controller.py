@@ -4769,8 +4769,13 @@ class Controller(
         if typed is None or typed < 0:
             self._emit("Unit cost must be $0.00 or more.")
             return
-        changed = replace(self.products[self._admin], cost=typed)
-        if self._save(lambda: self.till.put_product(changed, actor=self._admin_actor)):
+        current = self.products[self._admin]
+        if current.cost == typed:
+            self._editing_cost, self._entry = False, ""
+            self._emit()
+            return
+        changed = replace(current, cost=typed)
+        if self._save(lambda: self.till.put_product(changed)):
             self._editing_cost, self._entry = False, ""
             self._emit()
 
@@ -4778,8 +4783,13 @@ class Controller(
     def clearCost(self) -> None:
         if not self._elevated or not self._editing_cost or self._admin not in self.products:
             return
-        changed = replace(self.products[self._admin], cost=None)
-        if self._save(lambda: self.till.put_product(changed, actor=self._admin_actor)):
+        current = self.products[self._admin]
+        if current.cost is None:
+            self._editing_cost, self._entry = False, ""
+            self._emit()
+            return
+        changed = replace(current, cost=None)
+        if self._save(lambda: self.till.put_product(changed)):
             self._editing_cost, self._entry = False, ""
             self._emit()
 

@@ -163,20 +163,68 @@ def test_sale_snapshots_cost_and_preserves_through_parked_pending_and_refunds(ti
     set_cost(till, "bread", 600)
     set_cost(till, "cheese", 1500)
 
-    # Partial refund of 1 bread and 0.25 kg cheese reduces COGS proportionally.
+    # Partial refund of 1 bread (not restocked, default) and 0.25 kg cheese (restocked).
     quote = till.quotes(number, [1000, 250, 0, 0], False)[0]
-    till.refund("ref-1", number, "Alex", "Returned", quote, frozenset(), False)
+    till.refund("ref-1", number, "Alex", "Returned", quote, frozenset({1}), False)
 
     entries = ReportStore(till.store).entries(EVER)
-    # 4 sold + 2 returned
+    # 4 sold + 2 returned: non-restocked bread keeps its cost (0 reversed); restocked cheese reverses 300.
     assert [(e.key, e.quantity, e.cogs) for e in entries] == [
         ("bread", 3000, 960),
         ("cheese", 750, 900),
         ("coffee", 1000, None),
         ("", 1000, None),
-        ("bread", -1000, -320),
+        ("bread", -1000, 0),
         ("cheese", -250, -300),
     ]
+
+
+def test_non_restocked_refund_keeps_cost_and_partial_weighed_restocked_refunds_leave_zero_cost(till: Till) -> None:
+    set_cost(till, "bread", 200)
+    set_cost(till, "cheese", 100)  # $1.00/kg -> 0.334 + 0.334 + 0.332 kg would lose 1c without cumulative tracking
+
+    # Spoiled return (default restock=frozenset()): cost is NOT taken back, so gross profit reflects the loss.
+    s1 = Sale(cash_step=5, tax=till.tax, methods=till.methods)
+    s1.add(till.products["bread"], 1000)
+    n1 = sell(till, "spoiled-sale", s1)
+    q1 = till.quotes(n1, [1000], False)[0]
+    till.refund("spoiled-ref", n1, "Alex", "Spoiled", q1, frozenset(), False)
+
+    entries1 = ReportStore(till.store).entries(EVER)
+    t1 = sales_table("product", ("net", "cogs", "gross_profit", "margin"), entries1, Payments())
+    assert t1.rows[0][1:] == (0, 200, -200, None)
+
+    # Partial weighed refunds that are all restocked must reverse every cent of COGS with zero rounding drift.
+    s2 = Sale(cash_step=5, tax=till.tax, methods=till.methods)
+    s2.add_weighed(till.products["cheese"], 1000)  # 1.000 kg -> sold COGS = 100
+    n2 = sell(till, "weighed-sale", s2)
+    for idx, qty in enumerate((334, 334, 332)):
+        q = till.quotes(n2, [qty], False)[0]
+        till.refund(f"weighed-ref-{idx}", n2, "Alex", "Back", q, frozenset({0}), False)
+
+    cheese_entries = [e for e in ReportStore(till.store).entries(EVER) if e.key == "cheese"]
+    assert [e.cogs for e in cheese_entries] == [100, -33, -34, -33]
+    assert sum(e.cogs or 0 for e in cheese_entries) == 0
+
+    # Mixed partial weighed refunds: 0.500 kg spoiled (not restocked) + 0.500 kg restocked on $1.01/kg.
+    set_cost(till, "cheese", 101)
+    s3 = Sale(cash_step=5, tax=till.tax, methods=till.methods)
+    s3.add_weighed(till.products["cheese"], 1000)  # sold COGS = 101
+    n3 = sell(till, "mixed-sale", s3)
+    q_spoiled = till.quotes(n3, [500], False)[0]
+    till.refund("mixed-ref-spoiled", n3, "Alex", "Damaged", q_spoiled, frozenset(), False)
+    q_restock = till.quotes(n3, [500], False)[0]
+    till.refund("mixed-ref-restock", n3, "Alex", "Good", q_restock, frozenset({0}), False)
+
+    mixed_cogs = [
+        cogs
+        for (cogs,) in till.store.db.execute(
+            "SELECT l.cogs_back FROM refund r JOIN refund_line l ON l.refund_id = r.id"
+            " WHERE r.sale_id = ? ORDER BY r.id",
+            (n3,),
+        )
+    ]
+    assert mixed_cogs == [0, 51]
 
 
 # ----- reports math and formatting -----
@@ -212,7 +260,7 @@ def test_sales_report_cogs_gross_profit_margin_and_uncosted_handling() -> None:
 
     # Total excludes uncosted lines from gross profit and margin % (costed net = 212450, cogs = 108040, profit = 104410).
     assert table.total[2:] == (total_net, 108040, 212450 - 108040, 491)
-    assert "2 lines have no unit cost and are excluded from COGS and Margin %." in table.notes
+    assert "2 lines have no unit cost and are excluded from COGS, Gross profit and Margin %." in table.notes
     lines_map = dict(table.lines)
     assert lines_map["Costed net sales"] == 212450
     assert lines_map["Uncosted net sales"] == 11400
@@ -246,13 +294,21 @@ def test_negative_margin_and_zero_costed_net_edge_cases() -> None:
     assert loss_table.rows[0][1:] == (500, 600, -100, -200)
     assert shown(-200, "percent") == "-20.0%"
 
-    # Fully refunded costed sale: net 0, cogs 0, gross profit 0, margin None (no division by zero)
+    # Fully refunded costed sale (restocked): net 0, cogs 0, gross profit 0, margin None (no division by zero)
     refunded_entries = [
         sold(day, "Alex", "p1", "Item", "Food", "", False, 1000, 500, 500, 0, 0, False, "", 200),
-        returned(day, "Alex", "p1", "Item", "Food", "", False, 1000, 500, 0, "", 200),
+        returned(day, "Alex", "p1", "Item", "Food", "", False, 1000, 500, 0, "", 200, restocked=True),
     ]
     ref_table = sales_table("product", ("net", "cogs", "gross_profit", "margin"), refunded_entries, Payments())
     assert ref_table.rows[0][1:] == (0, 0, 0, None)
+
+    # Fully refunded costed sale (not restocked, default): net 0, cogs 200, gross profit -200, margin None
+    spoiled_entries = [
+        sold(day, "Alex", "p1", "Item", "Food", "", False, 1000, 500, 500, 0, 0, False, "", 200),
+        returned(day, "Alex", "p1", "Item", "Food", "", False, 1000, 500, 0, "", 200),
+    ]
+    spoiled_table = sales_table("product", ("net", "cogs", "gross_profit", "margin"), spoiled_entries, Payments())
+    assert spoiled_table.rows[0][1:] == (0, 200, -200, None)
 
 
 def test_saved_report_layout_persists_cost_columns(till: Till) -> None:
@@ -312,6 +368,8 @@ def test_shopify_and_square_presets_map_unit_cost_and_validate_errors() -> None:
         "sourdough,Sourdough,Food,sd-1,7.50,3.25,10,active\n"
         "free-sample,Sample,Food,samp-1,0.00,0.00,5,active\n"
         "uncosted,Mystery,Food,mys-1,5.00,,2,active\n"
+        "wholesale,Bulk Tea,Drinks,tea-1,6.00,1.234,8,active\n"
+        "wholesale-up,Bulk Spice,Food,spc-1,6.00,1.235,8,active\n"
     )
     parsed = parse_csv_bytes(shopify_csv.encode())
     preset, mapping = auto_map_headers(parsed.headers)
@@ -320,7 +378,7 @@ def test_shopify_and_square_presets_map_unit_cost_and_validate_errors() -> None:
     res = validate_import(parsed, mapping, {}, ())
     assert not res.errors
     costs = {p.key: p.cost for p in res.new_products}
-    assert costs == {"sd-1": 325, "samp-1": 0, "mys-1": None}
+    assert costs == {"sd-1": 325, "samp-1": 0, "mys-1": None, "tea-1": 123, "spc-1": 124}
 
     square_csv = (
         "Token,Item Name,Variation Name,SKU,Category,Price,Unit Cost,Current Quantity Main Shop,Archived\n"
@@ -346,12 +404,12 @@ def test_shopify_and_square_presets_map_unit_cost_and_validate_errors() -> None:
     assert not sqd_res.errors
     assert sqd_res.new_products[0].cost == 640
 
-    bad_csv = "key,name,price,cost\nbad1,Neg,5.00,-1.00\nbad2,Text,5.00,abc\nbad3,Decimals,5.00,1.234\n"
+    bad_csv = "key,name,price,cost\nbad1,Neg,5.00,-1.00\nbad2,Text,5.00,abc\n"
     bad_parsed = parse_csv_bytes(bad_csv.encode())
     _, bad_mapping = auto_map_headers(bad_parsed.headers)
     bad_res = validate_import(bad_parsed, bad_mapping, {}, ())
     assert not bad_res.can_commit
-    assert [e.column for e in bad_res.errors] == ["cost", "cost", "cost"]
+    assert [e.column for e in bad_res.errors] == ["cost", "cost"]
 
 
 # ----- UI controller and 1024x768 screen fit -----
@@ -396,6 +454,11 @@ def test_admin_cost_editor_and_reports_ui_fit_1024x768() -> None:
         ctrl.clearCost()
         assert ctrl.products["bread"].cost is None
         assert ctrl.view["admin"]["cost"] == ""
+
+        # Saving unchanged cost or clearing unset cost does not write bogus catalog_audit rows.
+        ctrl.editCost()
+        ctrl.clearCost()
+        assert ctrl.till.store.db.execute("SELECT count(*) FROM catalog_audit").fetchone()[0] == 0
 
         # Check reports setup and table with all cost columns enabled
         ctrl.till.put_product(replace(ctrl.products["bread"], cost=310, supplier="Valley Bakery"))
