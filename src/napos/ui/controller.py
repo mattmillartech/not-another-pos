@@ -3105,6 +3105,8 @@ class Controller(
             return product is not None and not product.weighed
         if self._screen == "refund":
             return not self._desk.typing_allows_decimal()
+        if self._screen == "admin" and self._editing_threshold and self._admin in self.products:
+            return not self.products[self._admin].weighed
         return False
 
     @Slot(str)
@@ -4884,17 +4886,16 @@ class Controller(
     @Slot()
     def editThreshold(self) -> None:
         if self._elevated and self._admin in self.products and self.products[self._admin].stock is not None:
-            p = self.products[self._admin]
             self._editing_threshold, self._viewing_history = True, False
             self._pricing, self._editing_tare, self._receiving, self._correcting = False, False, False, False
-            self._new_name, self._new_barcode, self._correction_reason = "", "", ""
-            self._entry = "" if p.low_stock_threshold is None else quantity_text(p.low_stock_threshold)
+            self._entry, self._new_name, self._new_barcode, self._correction_reason = "", "", "", ""
             self._emit()
 
     @Slot()
     def saveThreshold(self) -> None:
         if not self._elevated or not self._editing_threshold or self._admin not in self.products:
             return
+        product = self.products[self._admin]
         if self._entry == "":
             threshold: int | None = None
         else:
@@ -4906,8 +4907,11 @@ class Controller(
             if parsed < 0 or parsed > MAX_COUNT:
                 self._emit("Low alert threshold is out of range.")
                 return
+            if parsed % ONE and not product.weighed:
+                self._emit("Low alert must be a whole number.")
+                return
             threshold = parsed
-        changed = replace(self.products[self._admin], low_stock_threshold=threshold)
+        changed = replace(product, low_stock_threshold=threshold)
         if self._save(lambda: self.till.put_product(changed)):
             self._editing_threshold, self._entry = False, ""
             self._emit()

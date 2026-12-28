@@ -13,11 +13,12 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import QRectF, QUrl
 from PySide6.QtGui import QGuiApplication
+from PySide6.QtQuick import QQuickItem, QQuickView
 from PySide6.QtTest import QTest
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
-from ui_helpers import admin, sell, type_keys
+from ui_helpers import admin, header_buttons, sell, tap, type_keys
 
 from napos.data.database import MIGRATIONS, connect
 from napos.data.store import Store
@@ -85,6 +86,28 @@ def test_migration_33_adds_nullable_low_stock_threshold(tmp_path: Path) -> None:
 def test_product_rejects_negative_threshold() -> None:
     with pytest.raises(ValueError, match="negative"):
         Product("loaf", "Loaf", 650, "Food", stock=5 * ONE, low_stock_threshold=-1)
+
+
+def test_product_is_low_stock_boundary_at_threshold() -> None:
+    at_threshold = Product("loaf", "Loaf", 650, "Food", stock=5 * ONE, low_stock_threshold=5 * ONE)
+    above_threshold = Product("loaf", "Loaf", 650, "Food", stock=6 * ONE, low_stock_threshold=5 * ONE)
+    below_threshold = Product("loaf", "Loaf", 650, "Food", stock=4 * ONE, low_stock_threshold=5 * ONE)
+    zero_at_zero = Product("loaf", "Loaf", 650, "Food", stock=0, low_stock_threshold=0)
+    one_above_zero = Product("loaf", "Loaf", 650, "Food", stock=1 * ONE, low_stock_threshold=0)
+    weighed_exact = Product(
+        "cheese", "Cheese", 1850, "By weight", weighed=True, unit="kg", stock=2500, low_stock_threshold=2500
+    )
+    weighed_above = Product(
+        "cheese", "Cheese", 1850, "By weight", weighed=True, unit="kg", stock=2501, low_stock_threshold=2500
+    )
+
+    assert at_threshold.is_low_stock is True
+    assert above_threshold.is_low_stock is False
+    assert below_threshold.is_low_stock is True
+    assert zero_at_zero.is_low_stock is True
+    assert one_above_zero.is_low_stock is False
+    assert weighed_exact.is_low_stock is True
+    assert weighed_above.is_low_stock is False
 
 
 def test_store_stock_history_newest_first_running_balances_and_paging() -> None:
@@ -224,12 +247,29 @@ def test_csv_rejects_invalid_low_stock_thresholds() -> None:
         "a,Item A,5.00,Food,3,-2\n"
         "b,Item B,5.00,Food,3,1000001\n"
         "c,Item C,5.00,Food,3,1.2345\n"
+        "d,Item D,5.00,Food,3,2.5\n"
     )
     parsed = parse_csv_bytes(bad_csv.encode("utf-8"))
     _, mapping = auto_map_headers(parsed.headers)
     dry = validate_import(parsed, mapping, {}, ())
     assert not dry.can_commit
-    assert [e.column for e in dry.errors] == ["low_stock_threshold", "low_stock_threshold", "low_stock_threshold"]
+    assert [e.column for e in dry.errors] == [
+        "low_stock_threshold",
+        "low_stock_threshold",
+        "low_stock_threshold",
+        "low_stock_threshold",
+    ]
+    assert "whole number" in dry.errors[3].message.casefold()
+
+    # Weighed items still accept fractional thresholds like 2.5
+    weighed_csv = (
+        "key,name,price,category,weighed,unit,stock,low_stock_threshold\ncheese,Cheese,18.50,By weight,true,kg,3,2.5\n"
+    )
+    parsed_w = parse_csv_bytes(weighed_csv.encode("utf-8"))
+    _, mapping_w = auto_map_headers(parsed_w.headers)
+    dry_w = validate_import(parsed_w, mapping_w, {}, ())
+    assert dry_w.can_commit
+    assert dry_w.new_products[0].low_stock_threshold == 2500
 
 
 # ----- Controller & QML UI tests -----
@@ -246,17 +286,56 @@ def test_admin_threshold_low_stock_filter_and_uncounted_guard() -> None:
         assert v["lowStockCount"] == 0
         assert not v["lowStockFilter"]
 
-        # Bread loaf has stock=8. Set low alert to 10 -> becomes low stock immediately.
+        # Bread loaf has stock=8. Threshold=7 -> not low stock; threshold=8 (exact match) -> low stock.
         controller.pick("bread")
         controller.editThreshold()
         assert cast(dict[str, Any], controller.view)["admin"]["editingThreshold"] is True
-        type_keys(controller, "10")
+        assert cast(dict[str, Any], controller.view)["entry"] == ""
+        type_keys(controller, "7")
+        controller.saveThreshold()
+        v = cast(dict[str, Any], controller.view)["admin"]
+        assert v["threshold"] == "7"
+        assert v["lowStockCount"] == 0
+
+        # Editing an existing threshold starts empty and replaces (20 then 5 -> 5, not 205).
+        controller.editThreshold()
+        assert cast(dict[str, Any], controller.view)["entry"] == ""
+        type_keys(controller, "20")
+        controller.saveThreshold()
+        assert cast(dict[str, Any], controller.view)["admin"]["threshold"] == "20"
+
+        controller.editThreshold()
+        assert cast(dict[str, Any], controller.view)["entry"] == ""
+        type_keys(controller, "8")
         controller.saveThreshold()
 
         v = cast(dict[str, Any], controller.view)["admin"]
         assert v["editingThreshold"] is False
-        assert v["threshold"] == "10"
+        assert v["threshold"] == "8"
         assert v["lowStockCount"] == 1
+
+        # Piece item refuses decimal key and fractional saveThreshold (e.g. 2.5)
+        controller.editThreshold()
+        controller.key("2")
+        controller.key(".")
+        controller.key("5")
+        assert cast(dict[str, Any], controller.view)["entry"] == "25"
+        controller._entry = "2.5"
+        controller.saveThreshold()
+        assert cast(dict[str, Any], controller.view)["admin"]["editingThreshold"] is True
+        assert "whole number" in cast(dict[str, Any], controller.view)["message"].casefold()
+        assert cast(dict[str, Any], controller.view)["admin"]["threshold"] == "8"
+        controller.pick("bread")
+
+        # Weighed item accepts fractional threshold (2.5)
+        controller.till.put_product(replace(controller.products["cheese"], stock=3 * ONE))
+        controller.pick("cheese")
+        controller.editThreshold()
+        type_keys(controller, "2.5")
+        assert cast(dict[str, Any], controller.view)["entry"] == "2.5"
+        controller.saveThreshold()
+        assert cast(dict[str, Any], controller.view)["admin"]["threshold"] == "2.5"
+        controller.pick("bread")
 
         # Cookie has stock=0. Set low alert to 4 -> out of stock + low stock.
         controller.pick("cookie")
@@ -265,13 +344,13 @@ def test_admin_threshold_low_stock_filter_and_uncounted_guard() -> None:
         controller.saveThreshold()
         assert cast(dict[str, Any], controller.view)["admin"]["lowStockCount"] == 2
 
-        # Toggle Low stock filter: only bread & cookie appear, with badges
+        # Toggle Low stock filter: bread (exact at threshold 8==8) & cookie appear, with badges
         controller.toggleAdminLowStock()
         v = cast(dict[str, Any], controller.view)["admin"]
         assert v["lowStockFilter"] is True
         assert v["filtered"] is True
         assert [row["key"] for row in v["list"]] == ["bread", "cookie"]
-        assert v["list"][0]["badge"] == "8 left · Alert 10"
+        assert v["list"][0]["badge"] == "8 left · Alert 8"
         assert v["list"][1]["badge"] == "0 left · Out"
 
         # Combine with search
@@ -391,29 +470,73 @@ def test_sell_screen_low_stock_indicator_amber_vs_red() -> None:
         controller.till.close()
 
 
+def _walk(item: QQuickItem) -> list[QQuickItem]:
+    items = [item]
+    for child in item.childItems():
+        items.extend(_walk(child))
+    return items
+
+
+def _visible_btns(view: QQuickView) -> list[QQuickItem]:
+    root = view.rootObject()
+    assert root is not None
+    return [item for item in _walk(root) if item.isVisible() and item.metaObject().className().startswith("Btn_")]
+
+
 def test_qml_admin_and_sell_screens_render_cleanly() -> None:
     _app()
     controller = Controller()
     view = make_view(controller)
     try:
-        controller.till.put_product(replace(controller.products["bread"], low_stock_threshold=10 * ONE))
+        # Give bread a picture so "Remove picture" is visible alongside counted stock controls at 1024x768
+        controller.till.put_product(
+            replace(controller.products["bread"], low_stock_threshold=10 * ONE, picture=b"\xff\xd8\xff\xd9")
+        )
         controller.till.put_product(replace(controller.products["cookie"], low_stock_threshold=4 * ONE))
         view.show()
         controller.start("Alex")
         controller.category("Food")
         QTest.qWait(50)
 
-        # Open Admin Products, filter Low stock, open Low alert keypad, then open Stock history
+        # Open Admin Products, filter Low stock, inspect buttons at 1024x768
         admin(controller)
         controller.toggleAdminLowStock()
         QTest.qWait(50)
         controller.pick("bread")
+        QTest.qWait(50)
+
+        btns = _visible_btns(view)
+        btn_texts = [b.property("text") for b in btns]
+        assert "Stock history" not in btn_texts
+        in_stock_btn = next(b for b in btns if b.property("text") == "In stock: 8")
+        remove_pic_btn = next(b for b in btns if b.property("text") == "Remove picture")
+        in_stock_rect = in_stock_btn.mapRectToScene(QRectF(0, 0, in_stock_btn.width(), in_stock_btn.height()))
+        remove_pic_rect = remove_pic_btn.mapRectToScene(QRectF(0, 0, remove_pic_btn.width(), remove_pic_btn.height()))
+        assert not in_stock_rect.intersects(remove_pic_rect)
+        assert QRectF(0, 0, 1024, 768).contains(in_stock_rect)
+        assert QRectF(0, 0, 1024, 768).contains(remove_pic_rect)
+
+        # Piece-item Low alert keypad hides decimal key
         controller.editThreshold()
         QTest.qWait(50)
+        assert "." not in [b.property("text") for b in _visible_btns(view)]
         controller.pick("bread")
-        controller.openStockHistory()
         QTest.qWait(50)
+
+        # Tapping "In stock: 8" opens Stock history
+        center = in_stock_rect.center()
+        tap(view, int(center.x()), int(center.y()), after_ms=50)
         assert cast(dict[str, Any], controller.view)["admin"]["viewingHistory"] is True
+
+        # No duplicate "Back" button in the history pane; header Back shows "< Products" and closes history
+        assert "Back" not in [b.property("text") for b in _visible_btns(view)]
+        hdr = header_buttons(view)
+        assert "\u2039 Products" in hdr
+        back_rect, back_enabled = hdr["\u2039 Products"]
+        assert back_enabled is True
+        tap(view, int(back_rect.center().x()), int(back_rect.center().y()), after_ms=50)
+        assert cast(dict[str, Any], controller.view)["screen"] == "admin"
+        assert cast(dict[str, Any], controller.view)["admin"]["viewingHistory"] is False
     finally:
         view.setSource(QUrl())
         view.close()

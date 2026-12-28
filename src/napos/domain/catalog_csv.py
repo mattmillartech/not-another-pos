@@ -721,6 +721,12 @@ def _read_row(
         if cell("low_stock_threshold"):
             threshold = count("low_stock_threshold", "low stock alert", None)
             if threshold is not None:
+                if not weighed and threshold % ONE:
+                    row.fail(
+                        "low_stock_threshold",
+                        f"Low stock alert '{cell('low_stock_threshold')}' is not a whole number.",
+                        "Use a whole number for items sold by count.",
+                    )
                 values["low_stock_threshold"] = threshold
         else:
             values["low_stock_threshold"] = None

@@ -19,13 +19,14 @@ Item {
         section: true
         title: componentRoot.picturing ? "Product picture" : "Products"
         backText: a.groupEdit.open && !componentRoot.exporting ? "Groups"
-            : componentRoot.exporting || componentRoot.picturing || a.picker.open ? "Products" : "Admin"
+            : componentRoot.exporting || componentRoot.picturing || a.picker.open || a.viewingHistory ? "Products" : "Admin"
         navEnabled: !componentRoot.exportBusy
         onBack: {
             if (componentRoot.exporting) componentRoot.app.adminExportCancel()
             else if (componentRoot.picturing) componentRoot.app.closePictures()
             else if (a.groupEdit.open) componentRoot.app.closeGroup()
             else if (a.picker.open) componentRoot.app.closePicker()
+            else if (a.viewingHistory) componentRoot.app.closeStockHistory()
             else componentRoot.app.go("admin_home")
         }
     }
@@ -180,13 +181,6 @@ Item {
                 text: a.picture ? "Change picture" : "Add picture"
                 onTapped: { componentRoot.removingPicture = false; componentRoot.app.openPictures() }
             }
-            Btn {
-                objectName: "stockHistoryBtn"
-                x: 304; y: 68; width: 176; height: 48; size: 16
-                visible: !detail.busy && !!a.key && a.counted
-                text: "Stock history"
-                onTapped: { componentRoot.removingPicture = false; componentRoot.app.openStockHistory() }
-            }
 
             Column {
                 y: 128
@@ -234,12 +228,11 @@ Item {
                         text: a.threshold ? "Low alert: " + a.threshold : "Low alert: off"
                         onTapped: componentRoot.app.editThreshold()
                     }
-                    Label {
-                        width: 112; height: 48; visible: a.counted
-                        verticalAlignment: Text.AlignVCenter
-                        font.pixelSize: Theme.fontBody; font.bold: true
-                        fontSizeMode: Text.HorizontalFit; minimumPixelSize: 12
+                    Btn {
+                        objectName: "stockHistoryBtn"
+                        width: 112; height: 48; size: 15; visible: a.counted
                         text: "In stock: " + a.stock
+                        onTapped: { componentRoot.removingPicture = false; componentRoot.app.openStockHistory() }
                     }
                 }
                 // "Keep picture" stands where "Remove picture" was, so a double tap keeps it.
@@ -322,7 +315,7 @@ Item {
                                 ? "Receive " + (v.entry || "0") + (a.unit ? " " + a.unit : "")
                                 : "Price $" + (v.entry || "0")
                 }
-                Keypad { app: componentRoot.app; y: 52; keyHeight: 64 }
+                Keypad { app: componentRoot.app; y: 52; keyHeight: 64; allowDecimal: !(a.editingThreshold && !a.weighed) }
                 Btn {
                     visible: !a.editingThreshold
                     y: 348; width: 328; height: 64; primary: true
@@ -366,19 +359,18 @@ Item {
                 height: 620
                 visible: !!a.viewingHistory
                 Label {
-                    x: 0; y: 0; width: 260
+                    x: 0; y: 0; width: 344
                     font.pixelSize: 22; font.bold: true
                     maximumLineCount: 1; elide: Text.ElideRight
                     text: a.name
                 }
                 Label {
-                    x: 0; y: 28; width: 260
+                    x: 0; y: 28; width: 344
                     font.pixelSize: 14; color: "#43474e"
                     maximumLineCount: 1; elide: Text.ElideRight
                     text: "In stock: " + a.stock + (a.unit ? " " + a.unit : "") + "  \u00b7  Low alert: " + (a.threshold || "off")
                 }
-                Btn { x: 268; y: 0; width: 112; height: 48; size: 16; text: "Edit alert"; onTapped: componentRoot.app.editThreshold() }
-                Btn { x: 388; y: 0; width: 92; height: 48; size: 16; text: "Back"; onTapped: componentRoot.app.closeStockHistory() }
+                Btn { x: 356; y: 0; width: 124; height: 48; size: 16; text: "Edit alert"; onTapped: componentRoot.app.editThreshold() }
 
                 Rectangle {
                     x: 0; y: 60; width: 480; height: 488
