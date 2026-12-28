@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import os
 import shutil
+import stat
 import threading
 import time
 from collections.abc import Iterator
@@ -177,6 +178,48 @@ def test_the_tills_own_folder_is_refused(till: Till, tmp_path: Path) -> None:
         folder.mkdir(exist_ok=True)
         with pytest.raises(ValueError, match="other than the till's own"):
             backups.prepare(folder, till.backups.till_folder, "abc123")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need extra rights on Windows")
+def test_a_linked_backup_subfolder_is_refused(till: Till, tmp_path: Path) -> None:
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    subfolder = usb / "napos-backups-abc123"
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    os.chmod(outside, 0o755)
+    subfolder.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ValueError, match="cannot be a link"):
+        backups.prepare(usb, till.backups.till_folder, "abc123")
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o755
+
+    subfolder.unlink()
+    subfolder.symlink_to(till.backups.till_folder, target_is_directory=True)
+    with pytest.raises(ValueError, match="cannot be a link"):
+        backups.prepare(usb, till.backups.till_folder, "abc123")
+
+    subfolder.unlink()
+    subfolder.symlink_to(tmp_path / "missing-target", target_is_directory=True)
+    with pytest.raises(ValueError, match="cannot be a link"):
+        backups.prepare(usb, till.backups.till_folder, "abc123")
+
+
+def test_a_junction_backup_subfolder_is_refused(till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    subfolder = usb / "napos-backups-abc123"
+    subfolder.mkdir()
+    if os.name != "nt":
+        os.chmod(subfolder, 0o755)
+    resolved_subfolder = subfolder.resolve()
+    monkeypatch.setattr(Path, "is_junction", lambda self: self == resolved_subfolder)
+    with pytest.raises(ValueError, match="cannot be a link"):
+        backups.prepare(usb, till.backups.till_folder, "abc123")
+    if os.name != "nt":
+        assert stat.S_IMODE(subfolder.stat().st_mode) == 0o755
 
 
 def test_a_half_copy_left_by_a_power_cut_is_removed(till: Till, tmp_path: Path) -> None:
