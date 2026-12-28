@@ -27,7 +27,7 @@ from .devices import CashDrawerSimulator, KeyboardScanner, ReceiptPrinterSimulat
 from .devices.hardware import Hardware
 from .domain.money import money
 from .domain.scale import ScaleSimulator
-from .services.restore import RestoreError, Unfinished, Unread, restore
+from .services.restore import Finished, RestoreError, Unfinished, restore
 from .services.till import Till, open_trial
 from .ui.controller import Controller, demo_till
 from .ui.window import make_view
@@ -141,7 +141,7 @@ def put_back(source: Path, folder: Path) -> int:
     """Restore a backup, and say what is in it so that it can be set beside what was taken."""
     try:
         done = restore(source, folder, ask_recovery_key)
-    except (Unfinished, Unread) as error:  # something was changed, and it says what
+    except (Unfinished, Finished) as error:  # something was changed, and it says what
         print(error, file=sys.stderr)
         return 1
     except (TillInUse, RestoreError, OSError) as error:
@@ -166,6 +166,8 @@ def put_back(source: Path, folder: Path) -> int:
         print(f"  Invoices paid by {way}: {money(amount)}")
     if done.kept is not None:
         print(f"What was there is in {done.kept}. Keep it: it may hold later sales.")
+    elif done.resumed:  # the earlier try got past saying which
+        print(f"Any files that were there are in a replaced- folder in {folder}. Keep them: they may hold later sales.")
     return 0
 
 

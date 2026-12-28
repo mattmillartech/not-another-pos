@@ -42,8 +42,8 @@ class Unfinished(Exception):
     """Committed to and not done: a till will not start until the restore is run again."""
 
 
-class Unread(Exception):
-    """An earlier restore was finished, and what it put in place could not be read."""
+class Finished(Exception):
+    """The restore is done, and was stopped or failed before it could say what it put in place."""
 
 
 @dataclass(frozen=True)
@@ -145,8 +145,8 @@ def restore(source: Path, folder: Path, recovery: Callable[[], str]) -> Restored
 
     `recovery` asks for the recovery key, and is called only when the key file in `folder` is
     missing or does not open the backup. What was there is kept. Where an earlier restore had not
-    finished, that one is finished and `source` is not read. Raises TillInUse, RestoreError, Unread
-    or OSError with the till's files as they were, or Unfinished.
+    finished, that one is finished and `source` is not read. Raises TillInUse, RestoreError or OSError
+    with the till's files as they were, Unfinished, or Finished.
     """
     _refuse_another_account(folder)
     if not (folder / RESTORING).is_dir():
@@ -198,14 +198,12 @@ def _restore_locked(source: Path, folder: Path, recovery: Callable[[], str]) -> 
     try:
         figures = _prepare(source, folder, recovery)
         part.rename(folder / RESTORING)
-        sync_folder(folder)
-        kept = _finish(folder)
     except BaseException as error:
         if (folder / RESTORING).is_dir():
             raise _unfinished(folder, error) from error
         shutil.rmtree(part, ignore_errors=True)  # the next restore removes what will not go now
         raise
-    return Restored(*figures, kept)
+    return Restored(*figures, _go_forward(folder))
 
 
 def _prepare(source: Path, folder: Path, recovery: Callable[[], str]) -> Figures:
@@ -279,6 +277,17 @@ def _finish(folder: Path) -> Path | None:
     return kept if kept is not None and kept.is_dir() else None
 
 
+def _go_forward(folder: Path) -> Path | None:
+    """Finish a restore that is committed to. Whatever stops it, say which side of the end that was."""
+    try:
+        sync_folder(folder)  # the commit is on the disk before anything moves
+        return _finish(folder)
+    except BaseException as error:
+        if (folder / RESTORING).is_dir():
+            raise _unfinished(folder, error) from error
+        raise _finished(folder, None, error) from error
+
+
 def _unfinished(folder: Path, error: BaseException) -> Unfinished:
     return Unfinished(
         f"The restore is not finished: {str(error) or 'it was stopped'}. Run the restore again."
@@ -286,17 +295,18 @@ def _unfinished(folder: Path, error: BaseException) -> Unfinished:
     )
 
 
+def _finished(folder: Path, kept: Path | None, error: BaseException) -> Finished:
+    return Finished(
+        f"The restore is finished, but it could not report what it put in place: {str(error) or 'it was stopped'}."
+        f" Any files that were there are in {kept or f'a replaced- folder in {folder}'}. Keep them."
+    )
+
+
 def _resume(folder: Path) -> Restored:
-    try:
-        kept = _finish(folder)
-    except BaseException as error:
-        raise _unfinished(folder, error) from error
+    kept = _go_forward(folder)
     database = folder / DATABASE
     try:
         figures = _checked(database, database, read_key(folder / KEY))
-    except Exception as error:
-        earlier = f" What was there before it is in {kept}." if kept is not None else ""
-        raise Unread(
-            f"The earlier restore is finished now, but what it put in place could not be read: {error}.{earlier}"
-        ) from error
+    except BaseException as error:
+        raise _finished(folder, kept, error) from error
     return Restored(*figures, kept, resumed=True)

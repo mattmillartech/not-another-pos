@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import os
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -447,10 +448,20 @@ OLD = ("till.db", "till.db-wal", "till.db-shm", "till.key")
 
 
 class Faults:
-    """Count every change a restore makes under `folder`, and fail the one numbered `at`."""
+    """Count every change a restore makes under `folder`, and fail the one numbered `at`.
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, folder: Path, at: int, error: type[BaseException]) -> None:
-        self.folder, self.at, self.error, self.count = folder, at, error, 0
+    With `after`, the change is made first and the failure follows it, as a Ctrl-C can.
+    """
+
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        folder: Path,
+        at: int,
+        error: type[BaseException],
+        after: bool = False,
+    ) -> None:
+        self.folder, self.at, self.error, self.after, self.count = folder, at, error, after, 0
         for how in ("rename", "replace", "mkdir", "unlink", "rmdir"):
             self.watch(monkeypatch, Path, how, under=True)
         self.watch(monkeypatch, os, "fsync")
@@ -468,6 +479,8 @@ class Faults:
             if not under or str(arguments[0]).startswith(str(self.folder)):
                 number, self.count = self.count, self.count + 1
                 if number == self.at:
+                    if self.after:
+                        real(*arguments, **options)
                     raise self.error("stopped here")
             return real(*arguments, **options)
 
@@ -501,6 +514,7 @@ def opened(folder: Path, scratch: Path) -> dict[str, Any]:
     return read_totals(scratch)
 
 
+@pytest.mark.parametrize("after", [False, True], ids=["before", "after"])
 @pytest.mark.parametrize("error", [OSError, KeyboardInterrupt])
 @pytest.mark.parametrize("state", ["same key", "another key", "no key", "empty"])
 def test_a_restore_stopped_anywhere_changes_nothing_or_is_finished_by_running_it_again(
@@ -509,6 +523,7 @@ def test_a_restore_stopped_anywhere_changes_nothing_or_is_finished_by_running_it
     monkeypatch: pytest.MonkeyPatch,
     state: str,
     error: type[BaseException],
+    after: bool,
 ) -> None:
     shop_folder, copy, key, taken = shop
     start = starting_point(state, tmp_path, shop_folder)
@@ -524,16 +539,21 @@ def test_a_restore_stopped_anywhere_changes_nothing_or_is_finished_by_running_it
         shutil.copytree(start, folder)
         raised: BaseException | None = None
         with monkeypatch.context() as patch:
-            faults = Faults(patch, folder, at, error)
+            faults = Faults(patch, folder, at, error, after)
             try:
                 restore.restore(copy, folder, lambda: recovery_text(key))
-            except (OSError, KeyboardInterrupt, restore.RestoreError, restore.Unfinished) as caught:
+            except (OSError, KeyboardInterrupt, restore.RestoreError, restore.Unfinished, restore.Finished) as caught:
                 raised = caught
         if not faults.fired:
             assert raised is None and read_totals(folder) == taken
             break
         assert raised is not None, f"the failure at {at} was swallowed"
-        if not (folder / "till.restoring").exists():
+        if not (folder / "till.restoring").exists() and contents(folder) != before:
+            # Stopped after the last step: it must be said to be done.
+            assert isinstance(raised, restore.Finished), (at, raised)
+            assert "restore is finished" in str(raised)
+            assert read_totals(folder) == taken, at
+        elif not (folder / "till.restoring").exists():
             stopped_before_it += 1
             assert contents(folder) == before, at
             if starts:
@@ -589,6 +609,18 @@ def test_a_key_link_that_leads_nowhere_is_moved_aside_not_removed(
     assert read_totals(folder) == taken
 
 
+def stop_at(target: Path) -> Callable[[Path, Path], Path]:
+    """A rename that is interrupted on its way to `target`."""
+    real = Path.rename
+
+    def rename(path: Path, to: Path) -> Path:
+        if Path(to) == target:
+            raise KeyboardInterrupt
+        return real(path, to)
+
+    return rename
+
+
 def test_the_command_finishes_an_earlier_restore_first_and_says_so(
     shop: tuple[Path, Path, bytes, dict[str, Any]],
     monkeypatch: pytest.MonkeyPatch,
@@ -614,3 +646,51 @@ def test_the_command_finishes_an_earlier_restore_first_and_says_so(
     assert main(["--restore", str(copy), "--trial", str(folder)]) == 0
     assert "had not finished" in capsys.readouterr().out
     assert read_totals(folder) == taken
+
+
+@pytest.mark.parametrize("at", ["checking what was put back", "after the last step"])
+def test_the_command_never_says_nothing_was_restored_once_something_was(
+    shop: tuple[Path, Path, bytes, dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    at: str,
+) -> None:
+    folder, copy, _, taken = shop
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", stop_at(folder / "till.db"))
+        try:
+            main(["--restore", str(copy), "--trial", str(folder)])
+        except KeyboardInterrupt:
+            pytest.fail("the interrupt was not caught")
+    capsys.readouterr()
+
+    def stop(*arguments: Any) -> None:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        if at == "checking what was put back":
+            patch.setattr(restore, "_checked", stop)
+        else:
+            real = Path.rmdir
+
+            def removed(path: Path) -> None:
+                real(path)
+                stop()
+
+            patch.setattr(Path, "rmdir", removed)
+        try:
+            status = main(["--restore", str(copy), "--trial", str(folder)])
+        except KeyboardInterrupt:
+            pytest.fail("the interrupt was not caught")
+    said = capsys.readouterr()
+    assert status == 1 and "Nothing was restored" not in said.err and "restore is finished" in said.err
+    assert read_totals(folder) == taken
+
+
+def test_a_finishing_run_that_cannot_name_the_old_files_still_says_to_keep_them(
+    shop: tuple[Path, Path, bytes, dict[str, Any]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    folder, copy, _, _ = shop
+    (folder / "till.restoring").mkdir()  # stopped between removing its note and removing it
+    assert main(["--restore", str(copy), "--trial", str(folder)]) == 0
+    assert "replaced-" in capsys.readouterr().out

@@ -57,7 +57,7 @@ class BackingUp:
 
     def _new_backups(self) -> None:
         # When the copy now being made to each folder began: one each, so a drive that hangs holds up itself only.
-        self._copying: dict[Path, float] = {}
+        self._copying: set[Path] = set()
         self._backup_picker: FolderPicker | None = None
         self._picker_files: dict[str, Any] = {}  # read when the chooser is used: listing drives can be slow
         self._last_copied = False
@@ -159,10 +159,10 @@ class BackingUp:
         started, folder = self.now(), kept.folder
         job = kept.job(started)
         assert folder is not None
-        self._copying[folder] = started
+        self._copying.add(folder)
 
         def done(result: Any, error: Exception | None) -> None:
-            self._copying.pop(folder, None)
+            self._copying.discard(folder)
             if kept.folder == folder:  # not if the admin has chosen another since
                 kept.finished(started, error, self.now())
             self._tell_backups()
