@@ -849,9 +849,10 @@ class PayoutDesk:
         for key, quantity in self.received.items():
             unit = f" {products[key].unit}" if products[key].unit else ""
             lines.append(f"Receive now: {quantity_text(quantity)}{unit} \u00d7 {products[key].name}")
-        for receipt in self.service.book.unpaid_receipts():
-            if receipt.id in self.receipts:
-                lines.append(f"Already received: {self._receipt_text(receipt)}")
+        if self.receipts:
+            for receipt in self.service.book.unpaid_receipts():
+                if receipt.id in self.receipts:
+                    lines.append(f"Already received: {self._receipt_text(receipt)}")
         return lines
 
     def _stock_view(self) -> dict[str, Any]:
