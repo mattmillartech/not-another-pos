@@ -1440,7 +1440,9 @@ class Store:
             refund_id = self.db.execute(
                 "INSERT INTO refund (request, sale_id, at, clerk, reason, money, money_paid, handover)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (request, number, self.clock(), clerk, reason, confirmed.choice.money, handover.cash,
+                # The money and the held methods together come to the value of the goods.
+                (request, number, self.clock(), clerk, reason,
+                 confirmed.choice.money - confirmed.choice.rounding, handover.cash,
                  _handover_text(handover)),
             ).lastrowid  # fmt: skip
             for position, (quantity, amount) in enumerate(zip(quantities, plan.line_amounts)):

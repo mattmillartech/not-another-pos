@@ -90,6 +90,9 @@ class Choice:
     money: int  # cents to give back as money, before cash rounding
     methods: tuple[MethodReturn, ...] = ()
     money_parts: tuple[MethodReturn, ...] = ()
+    # Cash rounding of the sale that goes back, or stays, through a held method that gave change: what
+    # `methods` hand back beyond the value of the goods they settle.
+    rounding: int = 0
 
     @property
     def vouchers(self) -> int:
@@ -135,11 +138,17 @@ def plan_refund(
 
     `rounding` is the cash rounding on the original sale: cash is counted at its
     unrounded value here, and the money given back is rounded by the caller. It was
-    made by the last payment, in cash or by giving change in cash.
+    made by the last payment, in cash or by giving change in cash. A held method that
+    made it gets back what it really paid: no more at any time, and all of it once
+    everything is back.
     """
     if len(quantities) != len(lines):
         raise ValueError("one quantity per line")
+    rounded: Method | None = None  # a held method whose change made the rounding
+    held_rounding = 0
     if rounding and tenders and tenders[-1].method.change:
+        if tenders[-1].method.held:
+            rounded, held_rounding = tenders[-1].method, rounding
         tenders = [*tenders[:-1], replace(tenders[-1], applied=tenders[-1].applied - rounding)]
         rounding = 0
     amounts = tuple(line_refund(line, quantity) for line, quantity in zip(lines, quantities))
@@ -188,8 +197,25 @@ def plan_refund(
             )
         else:
             may_keep = kept_goods
+        if method == rounded:
+            # What it really paid may run out a few cents before the goods do.
+            left = min(left, sum(line.net - line.returned_amount for line in lines))
         vouchers = sum(t.vouchers for t in mine) - sum(p.vouchers for p in returned)
         held.append((method, left, max(0, left - may_keep), vouchers))
+
+    def as_paid(choice: Choice) -> Choice:
+        """Turn the value the rounding method settles into what it gets back."""
+        if rounded is None:
+            return choice
+        paid_with_it = sum(t.applied for t in tenders if t.method == rounded) + held_rounding
+        given = sum(p.amount + p.forfeited for refund in past for p in refund.methods if p.key == rounded.key)
+        planned = sum(p.amount for p in choice.methods if p.key == rounded.key)
+        everything = all(line.returned + q == line.quantity for line, q in zip(lines, quantities))
+        back = max(0, min(planned + held_rounding if everything else planned, paid_with_it - given))
+        parts = tuple(p for p in choice.methods if p.key != rounded.key)
+        if back:
+            parts = (*parts, MethodReturn(rounded.key, back))
+        return replace(choice, methods=parts, rounding=back - planned)
 
     programmes = [entry for entry in held if entry[0].denomination]
     if clash(entry[0] for entry in held):
@@ -220,7 +246,7 @@ def plan_refund(
         money, other = split(0)
         if money + other != amount:
             raise RefundBlocked("the payments on this sale cannot cover the refund")
-        return Plan(amount, amounts, (Choice(money, tuple(shares(other)), by_method(money)),))
+        return Plan(amount, amounts, (as_paid(Choice(money, tuple(shares(other)), by_method(money))),))
 
     method, left, must, vouchers = programmes[0]
     face = method.denomination
@@ -250,4 +276,4 @@ def plan_refund(
         choices = (more, fewer)
     else:
         choices = (more,)
-    return Plan(amount, amounts, choices)
+    return Plan(amount, amounts, tuple(as_paid(choice) for choice in choices))

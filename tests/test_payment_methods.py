@@ -716,11 +716,9 @@ def test_any_run_of_returns_keeps_every_method_to_its_rules(till: Till, seed: in
                 (number,),
             ).fetchall()
         )
-        rounded = sale.payments[-1] if sale.rounding else None
         for method, rule in rules.items():
-            if rule.same_form:
-                off = sale.rounding if rounded and rounded.method == method else 0
-                assert given.get(method, 0) == applied[method] - off, (seed, turn, method)
+            if rule.same_form:  # what it really paid, also when it gave change that was rounded
+                assert given.get(method, 0) == applied[method], (seed, turn, method)
         money_taken = sum(p.applied for p in sale.payments if p.method != INVOICE and p.rules and not p.rules.held)
         assert gave_cash <= money_taken + came_in, (seed, turn)
     assert blocked == 0
@@ -755,3 +753,26 @@ def test_an_invoice_paid_after_the_review_does_not_turn_into_cash_unseen(
     assert desk.view()["mode"] == "sale" and desk.view()["gives"] == [{"label": "Cash", "amount": "$10.00"}]
     desk.review()
     assert not desk.confirm("Alex") and desk.done is not None and desk.done.cash == 1000
+
+
+@pytest.mark.parametrize(("price", "paid"), [(1002, 1000), (1003, 1005)])  # rounded down, and up
+@pytest.mark.parametrize("returns", [[[1000, 1000]], [[1000, 0], [0, 1000]]])
+def test_a_gift_certificate_that_gave_change_gets_back_what_it_paid(
+    till: Till, price: int, paid: int, returns: list[list[int]]
+) -> None:
+    for key, cents in (("soap", 501), ("tea", price - 501)):
+        till.put_product(replace(till.products[key], price=cents, tax="none", eligible=frozenset()))
+    sale = basket(till, "soap", "tea")
+    payment = sale.pay_other(GIFT.key, 2000, admin=True)
+    assert (payment.applied, sale.due, sale.rounding) == (paid, 0, paid - price)
+    number = till.complete("g", "Alex", sale)
+    backs = []
+    for at, quantities in enumerate(returns):
+        quote = give_back(till, number, quantities, f"r{at}")
+        backs.append(sum(back.amount for back in quote.handover.other))
+        assert quote.handover.cash == 0 and sum(backs) <= paid
+    assert sum(backs) == paid
+    day = till.day_totals()
+    assert dict(day.refunds_by_method) == {GIFT.key: paid} and day.cash_refunds == 0
+    money = ReportStore(till.store).payments(Reach())
+    assert money.settled == money.refunds == price and money.rounding == 0
