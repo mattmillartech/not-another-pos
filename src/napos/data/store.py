@@ -1429,7 +1429,11 @@ class Store:
                 raise ValueError("those quantities are not on this sale")
             for position, (quantity, line) in enumerate(zip(quantities, past.lines)):
                 if quantity % ONE and quantity != line.quantity - line.returned and not past.weighed(position):
-                    raise ValueError("an item sold by the piece comes back in whole numbers")
+                    # What was left of a part piece could be reviewed, so it has changed since.
+                    raise RefundChanged(
+                        "an item sold by the piece comes back in whole numbers, unless it is all that is left;"
+                        " look at the refund again"
+                    )
             try:
                 plan = plan_refund(past.lines, past.tenders, quantities, past.refunds, past.rounding)
             except ValueError as error:  # it could be quoted before, so something has changed since

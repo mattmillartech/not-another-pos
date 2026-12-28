@@ -183,38 +183,43 @@ class RefundDesk:
         if self._editable(row) and self.back[row]:
             self.restock ^= {row}
 
-    def toggle_cash(self) -> None:
-        if self.done is None:
-            self.cash_instead = not self.cash_instead
-            self._look()
+    def toggle_cash(self) -> str:
+        if self.done is not None:
+            return ""
+        self.cash_instead = not self.cash_instead
+        return self._look()
 
-    def choose(self, index: int) -> None:
-        if self.done is None:
-            self.choice = index
-            self._look()
+    def choose(self, index: int) -> str:
+        if self.done is not None:
+            return ""
+        self.choice = index
+        return self._look()
 
     def set_reason(self, reason: str) -> None:
         if self.past is not None and not self.reviewing and self.done is None:
             self.reason = reason
 
-    def _look(self) -> None:
+    def _look(self) -> str:
         """While reviewing, what the screen shows after the clerk changes how it goes back."""
-        if self.reviewing:
-            self._show_review()
+        return self._show_review() if self.reviewing else ""
 
-    def _show_review(self) -> None:
+    def _show_review(self) -> str:
+        if self.number is not None and self.till.past_sale(self.number) != self.past:
+            self._read_again()
+            return "This sale has changed; look at the refund again."
         quote = self._quote()[0]
         self.reviewing = quote is not None
         self.reviewed = None
         if quote is not None and self.number is not None:
             self.reviewed = quote, self.till.line_amounts(self.number, self.back)
+        return ""
 
     def review(self) -> str:
         if self.typing is not None:
             return "Press Set or Cancel on the quantity first."
         if self.reason:
             self.review_page = 0
-            self._show_review()
+            return self._show_review()
         return ""
 
     def confirm(self, clerk: str) -> str:
