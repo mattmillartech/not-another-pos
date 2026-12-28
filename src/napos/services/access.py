@@ -1,4 +1,7 @@
-"""Check passcodes. Only salted Argon2id hashes are kept."""
+"""Check passcodes. Only salted Argon2id hashes are kept, each with its passcode's length.
+
+The length lets the keypad answer on the last digit without waiting for OK.
+"""
 
 from __future__ import annotations
 
@@ -20,7 +23,12 @@ class Attempt:
 
 
 def hash_passcode(code: str) -> str:
-    return _HASHER.hash(code)
+    return f"{_HASHER.hash(code)}#{len(code)}"
+
+
+def length(stored: str) -> int:
+    """How many digits the saved passcode has, or 0 if it was saved before that was recorded."""
+    return int(stored.partition("#")[2] or 0)
 
 
 def in_use(stored: Sequence[str], code: str) -> bool:
@@ -32,7 +40,7 @@ def _matches(stored: str, code: str) -> bool:
     if not stored:
         return False
     try:
-        return _HASHER.verify(stored, code)
+        return _HASHER.verify(stored.partition("#")[0], code)
     except (Argon2Error, InvalidHashError):
         return False
 
@@ -51,6 +59,8 @@ def check(people: Sequence[Person], code: str, now: float) -> Attempt:
         return Attempt(wait=int(until - now) + 1)
     for person in people:
         if _matches(person.passcode, code):
+            if not length(person.passcode):
+                person.passcode = f"{person.passcode}#{len(code)}"
             for other in people:
                 other.failures, other.locked_until = 0, 0.0
             return Attempt(person=person)

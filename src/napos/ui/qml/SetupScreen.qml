@@ -110,7 +110,7 @@ Item {
             bottomRightKey: "OK"
             bottomRightPrimary: true
             bottomRightEnabled: !!setup.s.canSubmit
-            keyHandler: function(k) { k === "back" ? setup.app.setupBack() : k === "OK" ? setup.app.setupOk() : setup.app.setupKey(k) }
+            keyHandler: function(k) { k === "back" ? setup.app.setupBack() : k === "OK" ? setup.app.setupOk() : setup.app.setupTap(k) }
         }
         Label {
             width: 360

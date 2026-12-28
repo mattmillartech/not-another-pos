@@ -27,13 +27,14 @@ from ..data.store import MAX_DRAWER_CASH, SavedReceipt, SavedRefundReceipt
 from ..devices import BarcodeScanner, CashDrawer, DeviceError, Patience, ReceiptPrinter
 from ..devices.hardware import Devices, Hardware
 from ..devices.printer import EscposPrinter
-from ..domain.access import Person, usable, wait_after
+from ..domain.access import DIGITS, Person, usable, wait_after
 from ..domain.catalog_csv import MAX_COUNT, ImportMode, PresetName, parse_csv_bytes, validate_import
 from ..domain.corrections import blocked as correction_blocked
 from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS
 from ..domain.discount import CODE, PERCENT_POINTS, STAFF, Discount, admin_discount_label
 from ..domain.invoices import TERM_DAYS, TERMS, WAYS
 from ..domain.money import CASH_STEPS, ONE, line_total, money, parse_decimal, quantity_text
+from ..domain.payouts import MAX_RATE
 from ..domain.receipt import (
     ReceiptLine,
     format_receipt,
@@ -70,7 +71,7 @@ from ..domain.scale import (
 from ..domain.shop import ShopProfile
 from ..domain.stored_value import StoredValueSummary, mask_code, validate_code
 from ..domain.tax import NO_TAX, TaxRate, TaxSettings, tax_on
-from ..services.access import Attempt, check, hash_passcode, in_use
+from ..services.access import Attempt, check, hash_passcode, in_use, length
 from ..services.agent import AgentDesk
 from ..services.catalog import filter_products
 from ..services.day_close import (
@@ -190,7 +191,7 @@ def _percent(points: int) -> str:
 class Lock:
     """A passcode being asked for or set."""
 
-    kind: str  # "clerk", "admin" or "set"
+    kind: str  # "clerk", "admin", "payout" or "set"
     name: str = ""
     then: str = ""  # the screen to open once it is right
     entry: str = ""
@@ -426,6 +427,8 @@ class Controller(
         self._tax_exempt_ref = ""
         self._tax_exempt_approver = ""
         self._editing_staff_limit = False
+        self._editing_payout_limit = False
+        self._clerk_payouts = False
         self._discount_line: int | None = None  # cart line being discounted, or None for whole sale
         self._admin_actor = ""  # the administrator who unlocked the current admin session
         self._approver = ""  # the admin who opened the discount panel or the admin screens
@@ -566,7 +569,7 @@ class Controller(
         after: Callable[[], None] | None = None,
     ) -> None:
         """Run one elevated screen action, formatting SaveFailed and ValueError before emitting."""
-        if not self._elevated or self._screen != screen or not allow:
+        if not (self._elevated or (screen == "payouts" and self._clerk_payouts)) or self._screen != screen or not allow:
             return
         if before is not None:
             before()
@@ -752,18 +755,24 @@ class Controller(
         self._setup_message = ""
         self._emit()
 
-    @Slot(str)
     def setupKey(self, digit: str) -> None:
         if (
             self.till.needs_setup
             and not self._setup_busy
             and digit in "0123456789"
             and len(digit) == 1
-            and len(self._setup_entry) < 8
+            and len(self._setup_entry) < DIGITS[-1]
         ):
             self._setup_entry += digit
             self._setup_message = ""
             self._emit()
+
+    @Slot(str)
+    def setupTap(self, digit: str) -> None:
+        """A digit tapped on the screen: the one that completes a passcode sends it."""
+        self.setupKey(digit)
+        if len(self._setup_entry) == (len(self._setup_first) or DIGITS[-1]):
+            self.setupOk()
 
     @Slot()
     def setupBack(self) -> None:
@@ -842,6 +851,8 @@ class Controller(
             hint = "4 to 8 digits."
         else:
             title = f"{lock.name}'s passcode" if lock.kind == "clerk" else "Admin passcode"
+            if lock.kind == "payout" and len(self._payout_approvers()) > len(self.till.admins()):
+                title = f"{lock.name}'s passcode"
             demo_hint = lock.kind == "admin" and self._demo_hint
             hint = f"Demo passcode: {demo.ADMIN_PASSCODE}" if demo_hint else ""
         # Only the number of digits typed ever reaches the screen.
@@ -857,18 +868,36 @@ class Controller(
             "cancel": lock.cancel or "Cancel",
         }
 
-    @Slot(str)
+    def _full_length(self, lock: Lock) -> int:
+        """The most digits the passcode being asked for can have."""
+        if lock.kind == "set":
+            return len(lock.first) or DIGITS[-1]  # typed again, it is as long as the first time
+        person = self.till.people.get(lock.name) if lock.kind == "clerk" else None
+        asked = [person] if person else self._payout_approvers() if lock.kind == "payout" else self.till.admins()
+        lengths = [length(one.passcode) for one in asked if one.passcode]
+        return max(lengths) if lengths and all(lengths) else DIGITS[-1]
+
     def lockKey(self, digit: str) -> None:
         if (
             self._lock
             and not self._lock.busy
             and digit in "0123456789"
             and len(digit) == 1
-            and len(self._lock.entry) < 8
+            and len(self._lock.entry) < DIGITS[-1]
         ):
             self._lock.entry += digit
             self._lock.message = ""
             self._emit()
+
+    @Slot(str)
+    def lockTap(self, digit: str) -> None:
+        """A digit tapped on the screen. The last one answers the passcode.
+
+        Typed digits do not: a barcode scanner types too, and is only known for one at its Enter.
+        """
+        self.lockKey(digit)
+        if self._lock and len(self._lock.entry) == self._full_length(self._lock):
+            self.lockOk()
 
     @Slot()
     def lockBack(self) -> None:
@@ -887,7 +916,7 @@ class Controller(
         if lock.instead:
             lock.instead()
             return
-        if self._screen in ADMIN_SCREENS and not self._elevated:
+        if self._screen in ADMIN_SCREENS and not self._elevated and not self._clerk_payouts:
             # the screen had locked itself
             self._screen = "pay" if self.sale.frozen else "sell" if self._clerk else "start"
         self._emit()
@@ -961,6 +990,8 @@ class Controller(
 
     def _try_passcode(self, lock: Lock, code: str) -> None:
         def candidates() -> list[Person]:
+            if lock.kind == "payout":
+                return self._payout_approvers()
             if lock.kind != "clerk":
                 return self.till.admins()
             person = self.till.people.get(lock.name)
@@ -1142,6 +1173,7 @@ class Controller(
         self._elevated = False
         self._admin_actor = ""
         self._editing_staff_limit = False
+        self._editing_payout_limit = False
         self._drop_new_rate()
         self._pricing, self._editing_cost, self._editing_tare, self._entry = False, False, False, ""
         self._new_code = None
@@ -1607,6 +1639,11 @@ class Controller(
             "cashStep": self.till.cash_step,
             "staffLimit": _percent(self.till.staff_discount_limit),
             "editingStaffLimit": self._editing_staff_limit,
+            "payoutLimit": money(self.till.clerk_payout_limit) if self.till.clerk_payout_limit else "",
+            "editingPayoutLimit": self._editing_payout_limit,
+            "payoutLimitTyped": money(self._typed_cents() or 0) if self._editing_payout_limit else "",
+            "clerkPayouts": self._clerk_payouts,
+            "offerPayouts": bool(self.till.clerk_payout_limit and self._clerk),
             "canHold": self._can_hold(),
             "parkedOpen": self._parked_open,
             "parkedCount": len(self.till.parked),
@@ -2865,6 +2902,7 @@ class Controller(
         self._discounting, self._discount_line, self._new_code = "", None, None
         self._tax_exempt_open = False
         self._editing_staff_limit = False
+        self._editing_payout_limit = False
         self._naming, self._new_name, self._new_barcode = None, "", ""
         self._attaching, self._attach_picked = "", False
         self._receiving, self._correcting, self._correction_reason = False, False, ""
@@ -2897,7 +2935,13 @@ class Controller(
             if self.hardware is None:
                 return
             self._found_printers, self._found_ports = self.hardware.printers(), self.hardware.ports()
-        if screen not in ADMIN_SCREENS:
+        self._clerk_payouts = (
+            screen == "payouts"
+            and not self._elevated
+            and (self._clerk_payouts or self._screen == "sell")
+            and bool(self.till.clerk_payout_limit and self._clerk)
+        )
+        if screen not in ADMIN_SCREENS or self._clerk_payouts:
             self._elevated = False  # leaving the admin screens locks them
             self._admin_actor = ""
         elif not self._elevated:
@@ -2907,6 +2951,7 @@ class Controller(
             self._desk = self._new_desk()
         if screen == "payouts" and self._screen != "payouts":
             self._new_payouts()
+            self._payouts.clerk_only = self._clerk_payouts
         if screen == "invoices" and self._screen != "invoices":
             self._new_invoices()
         if screen == "customers" and self._screen != "customers":
@@ -3310,6 +3355,24 @@ class Controller(
         else:
             self._lock = Lock("set", admins[0].name, then=then, message=message, act=act, record=record)
         self._emit()
+
+    def _ask_payout(self, question: str) -> None:
+        """A clerk confirms their own payout; over the limit, or with no passcode, an admin has to."""
+        if len(self._payout_approvers()) == len(self.till.admins()):
+            limit = self.till.clerk_payout_limit
+            over = self._payouts.amount_due() > limit
+            question += f": over the {money(limit)} limit for clerks" if over else ": you have no passcode yet"
+        self._lock = Lock("payout", self._clerk, message=question, record=self._record_payout)
+        self._emit()
+
+    def _payout_approvers(self) -> list[Person]:
+        """Admins, and the signed-in clerk if this payout is within the limit and they have a passcode."""
+        admins = self.till.admins()
+        clerk = self.till.people.get(self._clerk)
+        within = 0 < self._payouts.amount_due() <= self.till.clerk_payout_limit
+        if self._clerk_payouts and within and clerk and clerk.active and clerk.passcode and not clerk.admin:
+            return [*admins, clerk]
+        return admins
 
     def _can_edit(self) -> bool:
         """The basket changes only on the sale screen, before any money is involved."""
@@ -4535,7 +4598,7 @@ class Controller(
         if screen == "tax":
             return self.till.tax.enabled and self._rate is not None
         if screen == "staff":
-            return self._editing_staff_limit
+            return self._editing_staff_limit or self._editing_payout_limit
         if screen == "refund":
             return self._desk.past is None or self._desk.number is None or self._desk.typing is not None
         if screen == "payouts":
@@ -5979,12 +6042,14 @@ class Controller(
     @Slot()
     def editStaffDiscountLimit(self) -> None:
         if self._elevated and self._screen == "staff":
+            self._editing_payout_limit = False
             self._editing_staff_limit, self._entry, self._new_code, self._rate = True, "", None, None
             self._emit()
 
     @Slot()
     def cancelStaffDiscountLimit(self) -> None:
         self._editing_staff_limit, self._entry = False, ""
+        self._editing_payout_limit = False
         self._emit()
 
     @Slot()
@@ -6000,6 +6065,27 @@ class Controller(
                 raise ValueError("Finish or reverse the unfinished checkout first.")
             self.till.set_staff_discount_limit(value)
         except (SaveFailed, ValueError) as error:
+            self._emit(f"Not saved: {error}")
+            return
+        self.cancelStaffDiscountLimit()
+
+    @Slot()
+    def editClerkPayoutLimit(self) -> None:
+        if self._elevated and self._screen == "staff":
+            self._editing_staff_limit, self._editing_payout_limit, self._entry = False, True, ""
+            self._emit()
+
+    @Slot()
+    def saveClerkPayoutLimit(self) -> None:
+        if not (self._elevated and self._screen == "staff" and self._editing_payout_limit):
+            return
+        cents = self._typed_cents()
+        if cents is None or not 0 <= cents <= MAX_RATE:
+            self._emit(f"A limit is from $0.00 to {money(MAX_RATE)}.")
+            return
+        try:
+            self.till.set_clerk_payout_limit(cents)
+        except SaveFailed as error:
             self._emit(f"Not saved: {error}")
             return
         self.cancelStaffDiscountLimit()
