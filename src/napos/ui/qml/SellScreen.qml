@@ -262,7 +262,12 @@ Item {
         height: 696
         visible: !!d.mode
         Label { width: 600; font.pixelSize: 28; font.bold: true; text: off.d.title || "" }
-        Label { y: 40; width: 600; color: "#4a545e"; text: off.d.mode === "staff" ? (off.d.hint || "") : off.d.current ? "Now " + off.d.current : (off.d.hint || "") }
+        Label {
+            y: 40; width: 600; color: "#4a545e"
+            text: off.d.mode === "staff"
+                ? (off.d.current ? "Now " + off.d.current + (off.d.hint ? " \u00b7 " + off.d.hint : "") : (off.d.hint || ""))
+                : off.d.current ? "Now " + off.d.current : (off.d.hint || "")
+        }
         DiscountEntry { app: componentRoot.app;
             y: 80
             enteringValue: off.d.mode === "admin" || off.d.mode === "staff"
@@ -273,7 +278,14 @@ Item {
             unit: off.d.unit || ""
             entry: off.d.mode === "code" ? (off.d.dots || "") : (v.entry || "")
         }
-        Label { x: 340; y: 236; width: 250; wrapMode: Text.WordWrap; font.pixelSize: 24; text: off.d.preview || "" }
+        Label {
+            x: 340; y: 236; width: 250
+            wrapMode: Text.WordWrap
+            font.pixelSize: off.d.error ? 20 : 24
+            font.bold: !!off.d.error
+            color: off.d.error ? "#a3261b" : "#16202a"
+            text: off.d.error || off.d.preview || ""
+        }
         Row {
             y: 560
             spacing: 8
@@ -281,11 +293,12 @@ Item {
             Btn {
                 width: 136; height: 72; primary: true; text: "Apply"
                 enabled: off.d.mode === "code" ? !!off.d.dots : !!off.d.preview
-                reason: off.d.mode === "code" ? "Enter a code" : "Enter a value"
+                reason: off.d.mode === "code" ? "Enter a code" : (off.d.reason || "Enter a value")
                 onTapped: off.d.mode === "code" ? componentRoot.app.applyCode() : componentRoot.app.applyDiscount()
             }
             Btn { width: 144; height: 72; visible: off.d.mode !== "admin"; text: "Ask admin"; onTapped: componentRoot.app.adminDiscount() }
             Btn { width: 160; height: 72; visible: off.d.mode === "staff"; text: "Use code"; onTapped: componentRoot.app.discountCode() }
+            Btn { width: 160; height: 72; visible: off.d.mode === "code" && !!off.d.canUseStaff; text: "Staff discount"; onTapped: componentRoot.app.discountStaff() }
         }
         Btn { y: 640; width: 328; height: 48; visible: !!off.d.removable; danger: true; text: "Remove the discount"; onTapped: componentRoot.app.removeDiscount() }
         Label { x: 340; y: 640; width: 260; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }

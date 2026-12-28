@@ -3513,6 +3513,173 @@ def test_resuming_after_staff_limit_drops_explains_why_discount_was_cleared(scre
     assert controller.view["notice"]["lines"] == ["Staff discounts cleared because they exceed the limit."]
 
 
+def test_staff_discount_shows_current_inline_and_dynamic_errors_and_reasons(screen) -> None:
+    controller, view, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.typeQuantity(0)
+    controller.openLineDiscount()
+    controller.key("5")
+    controller.applyDiscount()
+
+    controller.typeQuantity(0)
+    controller.openLineDiscount()
+    QTest.qWait(30)
+    shown = visible_texts(view)
+    assert "Now 5% off \u00b7 Staff limit: 10% per item." in shown
+    assert controller.view["discount"]["error"] == ""
+    assert controller.view["discount"]["reason"] == ""
+    assert "Enter a value" in shown
+    assert "Remove the discount" in shown
+
+    controller.key("0")
+    QTest.qWait(30)
+    assert controller.view["discount"]["error"] == ""
+    assert controller.view["discount"]["reason"] == ""
+    assert "Enter a value" in visible_texts(view)
+
+    controller.key("back")
+    type_keys(controller, "15")
+    QTest.qWait(30)
+    d = controller.view["discount"]
+    assert "10%" in d["error"]
+    assert d["reason"] == "Over limit"
+    assert not d["preview"]
+    shown = visible_texts(view)
+    assert d["error"] in shown
+    assert "Over limit" in shown
+    assert "Enter a value" not in shown
+
+    # Verify the inline error renders in bold red beside the keypad.
+    items, error_item = [view.rootObject()], None
+    while items:
+        item = items.pop()
+        if item.isVisible():
+            items += item.childItems()
+            if item.property("text") == d["error"]:
+                error_item = item
+                break
+    assert error_item is not None
+    assert error_item.property("color").name().lower() == "#a3261b"
+    assert error_item.property("font").bold()
+
+    # Combined line (5%) + sale (6%) exceeds the 10% staff limit.
+    controller.closeDiscount()
+    controller.openDiscount()
+    controller.key("6")
+    QTest.qWait(30)
+    d = controller.view["discount"]
+    assert "Combined discounts" in d["error"]
+    assert d["reason"] == "Combined limit"
+    shown = visible_texts(view)
+    assert d["error"] in shown
+    assert "Combined limit" in shown
+    assert "Enter a value" not in shown
+
+    # Admin-locked sale discount shows current, bold red error, Admin required reason, and hides Remove.
+    controller.adminDiscount()
+    enter(controller)
+    controller.key("back")
+    type_keys(controller, "20")
+    controller.applyDiscount()
+    controller.openDiscount()
+    QTest.qWait(30)
+    d = controller.view["discount"]
+    assert d["error"] == "Ask the admin to change this discount."
+    assert d["reason"] == "Admin required"
+    assert not d["removable"]
+    shown = visible_texts(view)
+    assert f"Now {d['current']} \u00b7 Staff limit: 10% per item." in shown
+    assert d["current"] == "$1.24 off"
+    assert d["error"] in shown
+    assert "Admin required" in shown
+    assert "Remove the discount" not in shown
+
+
+def test_staff_and_code_discount_mode_two_way_toggle(screen) -> None:
+    controller, view, tap = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.typeQuantity(0)
+    controller.openLineDiscount()
+    QTest.qWait(30)
+    assert controller.view["discount"]["mode"] == "staff"
+    assert controller.view["discount"]["line"]
+    assert controller.view["discount"]["canUseStaff"]
+    assert "Use code" in visible_texts(view)
+    assert "Staff discount" not in visible_texts(view)
+
+    controller.key("5")
+    tap(528, 660)  # Use code
+    assert controller.view["discount"]["mode"] == "code"
+    assert controller.view["discount"]["line"]
+    assert controller.view["discount"]["canUseStaff"]
+    assert controller.view["entry"] == ""
+    assert "Staff discount" in visible_texts(view)
+    assert "Use code" not in visible_texts(view)
+
+    type_keys(controller, "999")
+    tap(528, 660)  # Staff discount
+    assert controller.view["discount"]["mode"] == "staff"
+    assert controller.view["discount"]["line"]
+    assert controller.view["entry"] == ""
+    assert "Use code" in visible_texts(view)
+    assert "Staff discount" not in visible_texts(view)
+
+    # Also works on sale discounts.
+    controller.closeDiscount()
+    controller.openDiscount()
+    QTest.qWait(30)
+    tap(528, 660)  # Use code
+    assert controller.view["discount"]["mode"] == "code" and not controller.view["discount"]["line"]
+    tap(528, 660)  # Staff discount
+    assert controller.view["discount"]["mode"] == "staff" and not controller.view["discount"]["line"]
+
+    # When staff limit is 0, code mode does not show Staff discount and discountStaff() is a no-op.
+    controller.closeDiscount()
+    controller.till.set_staff_discount_limit(0)
+    controller.openDiscount()
+    QTest.qWait(30)
+    assert controller.view["discount"]["mode"] == "code"
+    assert not controller.view["discount"]["canUseStaff"]
+    assert "Staff discount" not in visible_texts(view)
+    controller.discountStaff()
+    assert controller.view["discount"]["mode"] == "code"
+
+
+def test_staff_line_discount_preview_matches_admin_line_preview(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "settings")
+    controller.toggleTax()  # 10% tax added
+    controller.go("sell")
+    controller.tap("bread")  # $6.50 + $0.65 tax = $7.15
+    controller.typeQuantity(0)
+    controller.openLineDiscount()
+    type_keys(controller, "10")
+    staff_preview = controller.view["discount"]["preview"]
+    assert "$6.50 becomes $5.85" in staff_preview
+    assert "+ $0.59 tax ($6.44)" in staff_preview
+    controller.adminDiscount()
+    enter(controller)
+    assert controller.view["discount"]["preview"] == staff_preview
+    controller.closeDiscount()
+
+    # With a sale discount active, staff line preview also includes the updated sale total and tax.
+    controller.openDiscount()
+    controller.key("4")
+    controller.applyDiscount()
+    controller.typeQuantity(0)
+    controller.openLineDiscount()
+    controller.key("5")
+    combined_preview = controller.view["discount"]["preview"]
+    assert "$6.50 becomes $6.18" in combined_preview
+    assert "Sale total $6.86 becomes $6.53" in combined_preview
+    assert "$0.59 tax in total" in combined_preview
+    controller.applyDiscount()
+    assert controller.view["total"] == "$6.53"
+
+
 def test_hidden_product_cannot_be_added_from_a_stale_tile(screen) -> None:
     controller, _, _ = screen
     controller.start("Alex")
