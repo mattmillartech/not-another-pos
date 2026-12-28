@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 
 import pytest
 
@@ -78,6 +78,14 @@ def _visible_text_rects(root: QQuickItem) -> list[tuple[str, QRectF, bool]]:
     return found
 
 
+def _wait_until(predicate: Callable[[], bool], timeout_ms: int = 5000) -> None:
+    elapsed = 0
+    while not predicate() and elapsed < timeout_ms:
+        QTest.qWait(20)
+        elapsed += 20
+    assert predicate()
+
+
 def _assert_no_clip_or_out_of_bounds(view: object) -> None:
     QTest.qWait(50)
     root = view.rootObject()  # type: ignore[attr-defined]
@@ -107,9 +115,9 @@ def test_exchange_mode_full_ui_flow_scan_browse_and_reprint(screen: tuple[Contro
     app.go("pay")
     app.payMode("card")
     app.cardResult("approved")
+    _wait_until(lambda: not app.view["saved"].get("printing"))
     receipt = app.view["saved"]["receipt"]
     app.newSale()
-    QTest.qWait(100)
     printer.printed.clear()
 
     # Open the sale in RefundScreen and switch to Exchange mode.
@@ -154,14 +162,13 @@ def test_exchange_mode_full_ui_flow_scan_browse_and_reprint(screen: tuple[Contro
 
     # Confirm exchange -> prints unified exchange receipt automatically.
     app.refundConfirm()
-    QTest.qWait(150)
+    _wait_until(lambda: len(printer.printed) == 1 and not app.view["refund"]["printing"])
     done_view = app.view["refund"]
     assert done_view["mode"] == "done"
     assert done_view["flow"] == "exchange"
     assert done_view["collected"] == "$12.00 by Debit"
     _assert_no_clip_or_out_of_bounds(view)
 
-    assert len(printer.printed) == 1
     printed_text = "\n".join(printer.printed[0][0])
     assert "Merino Crewneck (M)" in printed_text
     assert "Merino Crewneck (L)" in printed_text
@@ -169,8 +176,7 @@ def test_exchange_mode_full_ui_flow_scan_browse_and_reprint(screen: tuple[Contro
 
     # Reprint from done screen.
     app.refundReprint()
-    QTest.qWait(150)
-    assert len(printer.printed) == 2
+    _wait_until(lambda: len(printer.printed) == 2 and not app.view["refund"]["printing"])
     assert printer.printed[1][1] is True
 
     # Stock reloaded on controller products.
