@@ -20,6 +20,7 @@ from napos.devices.printer import EscposPrinter
 from napos.domain.devices import DeviceSettings
 from napos.domain.sale import Payment
 from napos.domain.scale import ScaleReading
+from napos.services.till import SaveFailed
 from napos.ui.controller import Controller
 from napos.ui.devices import devices_view, scan_summary
 
@@ -339,11 +340,13 @@ def test_devices_view_exposes_printing_and_scanning_flags() -> None:
     default = devices_view(DeviceSettings(), "kg")
     assert default["printing"] is False
     assert default["scanning"] is False
+    assert default["scanned"] is False
 
-    busy = devices_view(DeviceSettings(printer="Counter printer"), "lb", printing=True, scanning=True)
+    busy = devices_view(DeviceSettings(printer="Counter printer"), "lb", printing=True, scanning=True, scanned=True)
     assert busy["hasPrinter"] is True
     assert busy["printing"] is True
     assert busy["scanning"] is True
+    assert busy["scanned"] is True
 
     assert scan_summary(0, 0) == "Found 0 printers and 0 scale ports."
     assert scan_summary(1, 1) == "Found 1 printer and 1 scale port."
@@ -631,5 +634,132 @@ def test_initial_devices_scan_error_reports_plain_language_message(tmp_path: Pat
         assert controller.view["message"] == "Could not scan for devices."
         assert controller.view["messageGood"] is False
     finally:
+        controller.till.close()
+        controller.close()
+
+
+def test_printer_and_scale_port_buttons_ignore_taps_until_a_scan_succeeds(
+    tmp_path: Path, app: QCoreApplication
+) -> None:
+    started = threading.Event()
+    release = threading.Event()
+
+    class BlockingHardware(MadeUp):
+        def __init__(self) -> None:
+            super().__init__()
+            self.fail = True
+
+        def printers(self) -> list[str]:
+            started.set()
+            release.wait(5)
+            if self.fail:
+                raise OSError("spooler offline")
+            return ["Counter printer", "Back printer"]
+
+        def ports(self) -> list[str]:
+            return ["COM7", "COM9"]
+
+    hardware = BlockingHardware()
+    controller = open_app(tmp_path, hardware)
+    controller.till.set_devices(DeviceSettings(printer="Counter printer", scale_port="COM7"))
+    try:
+        admin(controller, "devices")
+        assert started.wait(5)
+        assert controller.view["devices"]["scanning"] is True
+        assert controller.view["devices"]["scanned"] is False
+
+        # Tapping while the first scan is blocked must not overwrite configured devices.
+        controller.nextPrinter()
+        controller.nextScalePort()
+        assert controller.till.devices.printer == "Counter printer"
+        assert controller.till.devices.scale_port == "COM7"
+        assert controller.view["devices"]["printer"] == "Counter printer"
+        assert controller.view["devices"]["port"] == "COM7"
+
+        # If the first scan fails, taps must still keep the configured devices intact.
+        release.set()
+        until(lambda: not controller.view["devices"]["scanning"])
+        assert controller.view["devices"]["scanned"] is False
+        assert controller.view["message"] == "Could not scan for devices."
+        controller.nextPrinter()
+        controller.nextScalePort()
+        assert controller.till.devices.printer == "Counter printer"
+        assert controller.till.devices.scale_port == "COM7"
+
+        # Once a scan succeeds, cycling works normally.
+        hardware.fail = False
+        controller.rescanDevices()
+        until(lambda: not controller.view["devices"]["scanning"])
+        assert controller.view["devices"]["scanned"] is True
+        controller.nextPrinter()
+        controller.nextScalePort()
+        assert controller.view["devices"]["printer"] == "Back printer"
+        assert controller.view["devices"]["port"] == "COM9"
+    finally:
+        release.set()
+        controller.till.close()
+        controller.close()
+
+
+def test_entering_devices_preserves_unsaved_warning_across_initial_scan(
+    tmp_path: Path, app: QCoreApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = threading.Event()
+    release = threading.Event()
+
+    class BlockingHardware(MadeUp):
+        def __init__(self) -> None:
+            super().__init__()
+            self.fail = False
+
+        def printers(self) -> list[str]:
+            started.set()
+            release.wait(5)
+            if self.fail:
+                raise OSError("spooler offline")
+            return super().printers()
+
+    hardware = BlockingHardware()
+    controller = open_app(tmp_path, hardware)
+    try:
+        # Set the initial admin passcode first so the next admin() call verifies it via keep_attempt().
+        admin(controller, "admin")
+        controller.go("sell")
+
+        def fail_keep(_people: object) -> None:
+            raise SaveFailed("disk full")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(controller.till, "keep", fail_keep)
+            admin(controller, "devices")
+
+        assert started.wait(5)
+        assert controller.view["devices"]["scanning"] is True
+        assert controller.view["message"] == "Not saved: disk full"
+        assert controller.view["messageGood"] is False
+
+        release.set()
+        until(lambda: not controller.view["devices"]["scanning"])
+        assert controller.view["message"] == "Not saved: disk full Found 1 printer and 1 scale port."
+        assert controller.view["messageGood"] is False
+
+        # Also preserve the warning if the initial scan fails.
+        controller.go("sell")
+        started.clear()
+        release.clear()
+        hardware.fail = True
+        with monkeypatch.context() as patch:
+            patch.setattr(controller.till, "keep", fail_keep)
+            admin(controller, "devices")
+
+        assert started.wait(5)
+        assert controller.view["message"] == "Not saved: disk full"
+        assert controller.view["messageGood"] is False
+        release.set()
+        until(lambda: not controller.view["devices"]["scanning"])
+        assert controller.view["message"] == "Not saved: disk full Could not scan for devices."
+        assert controller.view["messageGood"] is False
+    finally:
+        release.set()
         controller.till.close()
         controller.close()

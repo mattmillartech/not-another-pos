@@ -302,6 +302,7 @@ class Controller(
         self._devices: Devices | None = None
         self._found_printers: list[str] = []
         self._found_ports: list[str] = []
+        self._devices_scanned = False
         if hardware is not None:
             self._open_devices()
         self._simulated = self.till.drawer_simulated or (self.printer is not None and self.printer.status().simulated)
@@ -1155,7 +1156,7 @@ class Controller(
             self._screen = screen
         self._emit(message)
         if screen == "devices":
-            self.rescanDevices()
+            self._scan_devices(keep_message=True)
 
     @Slot()
     def idle(self) -> None:
@@ -1717,6 +1718,7 @@ class Controller(
                     self.till.weigh.unit,
                     printing=self._test_print is not None and self._screen == "devices",
                     scanning=self._device_scan is not None and self._screen == "devices",
+                    scanned=self._devices_scanned,
                 )
                 if self._screen == "devices"
                 else {}
@@ -2974,7 +2976,7 @@ class Controller(
         self._screen = screen
         self._emit(" ".join(marks))
         if entering_devices:
-            self.rescanDevices()
+            self._scan_devices(keep_message=True)
 
     @Slot(str)
     def category(self, name: str) -> None:
@@ -4357,6 +4359,8 @@ class Controller(
 
     @Slot()
     def nextPrinter(self) -> None:
+        if not self._devices_scanned or self._device_scan is not None:
+            return
         self._set_devices(printer=after(self.till.devices.printer, ["", *self._found_printers]))
 
     @Slot()
@@ -4369,6 +4373,8 @@ class Controller(
 
     @Slot()
     def nextScalePort(self) -> None:
+        if not self._devices_scanned or self._device_scan is not None:
+            return
         self._set_devices(scale_port=after(self.till.devices.scale_port, ["", *self._found_ports]))
 
     @Slot()
@@ -4385,9 +4391,13 @@ class Controller(
 
     @Slot()
     def rescanDevices(self) -> None:
+        self._scan_devices()
+
+    def _scan_devices(self, *, keep_message: bool = False) -> None:
         hardware = self.hardware
         if not (self._elevated and self._screen == "devices") or hardware is None or self._device_scan is not None:
             return
+        carried = self._message if keep_message else ""
         request = self._device_scan = object()
 
         def scan() -> tuple[list[str], list[str]]:
@@ -4399,15 +4409,19 @@ class Controller(
             self._device_scan = None
             if not (self._elevated and self._screen == "devices"):
                 return
+            keep = carried if carried and self._message == carried else ""
             if error is not None:
-                self._emit("Could not scan for devices.")
+                problem = "Could not scan for devices."
+                self._emit(f"{keep} {problem}" if keep else problem)
                 return
             printers, ports = result
             self._found_printers = list(printers)
             self._found_ports = list(ports)
-            self._emit(Good(scan_summary(len(self._found_printers), len(self._found_ports))))
+            self._devices_scanned = True
+            summary = scan_summary(len(self._found_printers), len(self._found_ports))
+            self._emit(f"{keep} {summary}" if keep else Good(summary))
 
-        self._emit()
+        self._emit(carried)
         self._run_off_thread(scan, done)
 
     @Slot()
