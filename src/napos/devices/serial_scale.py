@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import errno
 import logging
+import os
+import sys
 import threading
 from collections.abc import Callable
 from decimal import Decimal, InvalidOperation
 from functools import reduce
 from operator import xor
+from pathlib import Path
 from sys import platform
 from time import time
 from typing import Protocol
@@ -173,9 +176,19 @@ class SerialScale:
         return DeviceStatus("Scale", connected=False, message=self._fault or f"Nothing heard on {self.port}.")
 
 
+# Linux's names for a serial adapter that stay the same however it is numbered after being plugged in again.
+# pyserial looks for links only directly in /dev.
+_SERIAL_BY_ID_DIR = Path("/dev/serial/by-id")
+
+
 def list_serial_ports() -> list[str]:
     def number(name: str) -> tuple[str, int, str]:
         head = name.rstrip("0123456789")
         return head, int(name[len(head) :] or 0), name
 
-    return sorted({port.device for port in list_ports.comports(include_links=True)}, key=number)
+    found = {port.device for port in list_ports.comports(include_links=True)}
+    if sys.platform.startswith("linux"):
+        targets = {os.path.realpath(port) for port in found}
+        # A folder that is missing or cannot be read gives nothing.
+        found |= {str(link) for link in _SERIAL_BY_ID_DIR.glob("*") if os.path.realpath(link) in targets}
+    return sorted(found, key=number)

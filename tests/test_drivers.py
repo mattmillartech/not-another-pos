@@ -578,6 +578,50 @@ def test_list_serial_ports_includes_symlinks(monkeypatch: pytest.MonkeyPatch) ->
     assert calls == [True]
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux /dev/serial/by-id symlinks")
+def test_list_serial_ports_includes_linux_by_id_symlinks(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    by_id = tmp_path / "serial" / "by-id"
+    by_id.mkdir(parents=True)
+
+    tty0 = tmp_path / "ttyUSB0"
+    tty2 = tmp_path / "ttyUSB2"
+    tty10 = tmp_path / "ttyUSB10"
+    for device in (tty0, tty2, tty10):
+        device.write_bytes(b"")
+
+    abs_link = by_id / "usb-Example_Scale_0001-if00-port0"
+    abs_link.symlink_to(tty0)
+    rel_link = by_id / "usb-Example_Scale_0002-if00-port0"
+    rel_link.symlink_to(Path("../../ttyUSB2"))
+
+    (by_id / "usb-Broken_Scale-if00-port0").symlink_to(tmp_path / "ttyUSB9")
+    unrelated = tmp_path / "ttyS0"
+    unrelated.write_bytes(b"")
+    (by_id / "usb-Other_Device-if00-port0").symlink_to(unrelated)
+    (by_id / "not-a-symlink").write_bytes(b"")
+    subdir = by_id / "subdir"
+    subdir.mkdir()
+    (by_id / "dir-link").symlink_to(subdir)
+
+    def fake_comports(include_links: bool = False) -> list[SimpleNamespace]:
+        return [
+            SimpleNamespace(device=str(tty10)),
+            SimpleNamespace(device=str(tty0)),
+            SimpleNamespace(device=str(tty2)),
+        ]
+
+    monkeypatch.setattr(serial_scale.list_ports, "comports", fake_comports)
+    monkeypatch.setattr(serial_scale, "_SERIAL_BY_ID_DIR", by_id)
+    assert list_serial_ports() == [str(abs_link), str(rel_link), str(tty0), str(tty2), str(tty10)]
+
+    monkeypatch.setattr(serial_scale, "_SERIAL_BY_ID_DIR", tmp_path / "missing")
+    assert list_serial_ports() == [str(tty0), str(tty2), str(tty10)]
+
+    monkeypatch.setattr(serial_scale, "_SERIAL_BY_ID_DIR", by_id)
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert list_serial_ports() == [str(tty0), str(tty2), str(tty10)]
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="Linux printer device files and udev symlinks")
 def test_list_printers_includes_valid_linux_symlinks_and_ignores_others(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
