@@ -14,6 +14,7 @@ from ..domain.methods import EXCEPTIONS, FREE_CHANGE, MAX_CHANGE, OtherMethod
 from ..domain.money import money
 from ..domain.refunds import CARDS
 from ..domain.sale import Payment
+from ..domain.stored_value import check_redemption, validate_code
 from ..services.invoices import short_note
 from .state import ControllerHost
 
@@ -39,6 +40,7 @@ class Paying(ControllerHost):
         self._other = ""  # the method the owner set up that is open
         self._vouchers = 1
         self._billing: Billing | None = None
+        self._gc_code = ""
 
     # ----- cards -----
 
@@ -208,6 +210,107 @@ class Paying(ControllerHost):
         self._pay, self._entry = "cash", ""
         self._reset_paying()
         self._finish_or_stay(offer.change)
+
+    # ----- gift cards & store credit -----
+
+    @Slot()
+    def payGiftCard(self) -> None:
+        """Open the gift card redemption panel from Other payment methods."""
+        if self._settle_first() or not self._can_stage:
+            return
+        self._reset_paying()
+        self._pay = "giftcard"
+        self._staged_card, self._reversing, self._entry = "", False, ""
+        self._emit()
+
+    @Slot()
+    def giftCardPayEnterCode(self) -> None:
+        if self._pay != "giftcard":
+            return
+
+        def take(text: str) -> str:
+            try:
+                self._gc_code = validate_code(text)
+            except ValueError as error:
+                return str(error)
+            return ""
+
+        self._open_naming(
+            "gc_pay_code",
+            self._gc_code,
+            title="Gift card code",
+            hint="Scan or type the card code (e.g. GC-4829-1037).",
+            done=take,
+        )
+
+    @Slot(str)
+    def giftCardPayLookup(self, code: str) -> None:
+        """Set and look up a gift card code directly (e.g. from barcode scan)."""
+        if self._pay != "giftcard":
+            return
+        try:
+            self._gc_code = validate_code(code)
+        except ValueError as error:
+            self._emit(str(error))
+            return
+        self._emit()
+
+    def _gift_card_offer(self) -> tuple[str, int, int, str]:
+        """Return (code, balance, applying, problem) for the gift card redemption panel."""
+        sale = self.sale
+        if self._pay != "giftcard" or sale.mismatch or self._unsaved is not None:
+            return "", 0, 0, ""
+        code = self._gc_code
+        if not code:
+            return "", 0, 0, ""
+        summary = self.till.gift_card_summary(code)
+        if summary is None:
+            return code, 0, 0, f"Gift card {code} was not found."
+        balance = summary.balance
+        if balance <= 0:
+            return code, 0, 0, f"Gift card {code} has $0.00 remaining."
+        typed = self._typed_cents()
+        applying = typed if typed is not None and typed > 0 else min(balance, sale.due)
+        try:
+            check_redemption(balance, applying, sale.due)
+        except ValueError as error:
+            return code, balance, applying, str(error)
+        return code, balance, applying, ""
+
+    def _gift_card_view(self) -> dict[str, Any]:
+        if self._pay != "giftcard":
+            return {}
+        code, balance, applying, problem = self._gift_card_offer()
+        found = bool(code) and (balance > 0 or problem.endswith("$0.00 remaining."))
+        ready = found and applying > 0 and not problem
+        remaining = max(balance - applying, 0) if found else 0
+        return {
+            "code": code,
+            "found": found,
+            "balance": money(balance),
+            "applying": money(applying),
+            "remaining": money(remaining),
+            "ready": ready,
+            "action": f"Redeem {money(applying)} from gift card" if ready else "Enter a gift card code",
+            "problem": problem,
+        }
+
+    @Slot()
+    def redeemGiftCard(self) -> None:
+        if self._settle_first() or not self._can_stage or self._pay != "giftcard":
+            return
+        code, balance, applying, problem = self._gift_card_offer()
+        if problem or not code or applying <= 0:
+            self._emit(problem or "Enter a gift card code.")
+            return
+        self._reversing, self._staged_card = False, ""
+        err = self._pay_step(lambda: self.sale.pay_gift_card(code, applying, balance))
+        if err:
+            self._emit(f"Gift card payment not recorded: {err}")
+            return
+        self._pay, self._entry = "cash", ""
+        self._reset_paying()
+        self._finish_or_stay(0)
 
     # ----- invoices -----
 

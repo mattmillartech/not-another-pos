@@ -8,6 +8,7 @@ Item {
     property var p: screen.app.view.pay
     property var o: p.other || ({})
     property var bill: p.invoice || ({})
+    property var card: p.giftCard || ({})
     width: 600
     height: 512
 
@@ -126,5 +127,108 @@ Item {
         }
         Btn { y: 444; width: 156; height: 64; text: "Back"; onTapped: screen.app.payMode("others") }
         Btn { x: 164; y: 444; width: 436; height: 64; primary: true; size: 22; enabled: !!screen.bill.customer; text: screen.bill.customer ? "Record invoice " + screen.bill.amount : "Name the customer first"; onTapped: screen.app.acceptInvoice() }
+    }
+
+    // ----- gift card / store credit redemption -----
+    Item {
+        objectName: "payGiftCardView"
+        visible: screen.p.mode === "giftcard"
+        width: 600
+        height: 512
+
+        Rectangle {
+            width: 484
+            height: 64
+            radius: Theme.radiusMd
+            color: Theme.surface
+            border.color: Theme.borderSubtle
+            Label {
+                x: 14
+                y: 10
+                font.pixelSize: Theme.fontXs
+                font.bold: true
+                color: Theme.textMuted
+                text: "GIFT CARD CODE"
+            }
+            Label {
+                x: 14
+                y: 28
+                width: 456
+                elide: Text.ElideRight
+                font.pixelSize: Theme.fontHeading
+                font.bold: true
+                color: screen.card.code ? Theme.textPrimary : Theme.textSubtle
+                text: screen.card.code || "Scan or enter card code"
+            }
+        }
+        Btn {
+            objectName: "payGiftCardEnterCodeBtn"
+            x: 492
+            y: 0
+            width: 108
+            height: 64
+            size: 16
+            text: "Enter code"
+            onTapped: screen.app.giftCardPayEnterCode()
+        }
+
+        Rectangle {
+            y: 76
+            width: 264
+            height: 152
+            radius: Theme.radiusMd
+            color: Theme.surface
+            border.color: Theme.borderSubtle
+
+            Item {
+                x: 14; y: 16; width: 236; height: 28
+                Label { anchors.verticalCenter: parent.verticalCenter; font.pixelSize: Theme.fontBodySm; color: Theme.textPrimary; text: "Card balance" }
+                Label { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: Theme.fontBodySm; font.bold: true; text: screen.card.balance || "$0.00" }
+            }
+            Item {
+                x: 14; y: 52; width: 236; height: 28
+                Label { anchors.verticalCenter: parent.verticalCenter; font.pixelSize: Theme.fontBodySm; color: Theme.textPrimary; text: "Applying to sale" }
+                Label { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: Theme.fontBodySm; font.bold: true; text: screen.card.applying || "$0.00" }
+            }
+            Rectangle { x: 14; y: 94; width: 236; height: 1; color: Theme.borderSubtle }
+            Item {
+                x: 14; y: 108; width: 236; height: 28
+                Label { anchors.verticalCenter: parent.verticalCenter; font.pixelSize: Theme.fontBodySm; color: Theme.textPrimary; text: "Remaining on card" }
+                Label { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: Theme.fontBodySm; font.bold: true; color: Theme.primary; text: screen.card.remaining || "$0.00" }
+            }
+        }
+
+        Label {
+            y: 240
+            width: 264
+            wrapMode: Text.WordWrap
+            font.pixelSize: Theme.fontSm
+            font.bold: !!screen.card.problem
+            color: screen.card.problem ? Theme.danger : Theme.textMuted
+            text: screen.card.problem || "Type a smaller amount to split, or redeem the full balance due."
+        }
+
+        Keypad { app: screen.app; x: 272; y: 76 }
+
+        Btn {
+            y: 444
+            width: 108
+            height: 64
+            text: "Back"
+            onTapped: screen.app.payMode("others")
+        }
+        Btn {
+            objectName: "payGiftCardRedeemBtn"
+            x: 116
+            y: 444
+            width: 484
+            height: 64
+            primary: true
+            size: 20
+            enabled: !!screen.card.ready
+            reason: screen.card.problem ? "Check card or amount" : "Enter a gift card code"
+            text: screen.card.action || "Enter a gift card code"
+            onTapped: screen.app.redeemGiftCard()
+        }
     }
 }

@@ -20,6 +20,7 @@ class ReceiptLine:
     tare_source: str
     typed_weight: bool
     total_cents: int
+    note: str = ""  # optional second detail line (e.g. gift card code and balance)
 
 
 def format_weight_breakdown(
@@ -58,7 +59,8 @@ def format_receipt_line_parts(line: ReceiptLine) -> tuple[str, str]:
 def format_receipt_line(line: ReceiptLine) -> str:
     """Format one sale line for printed receipts and saved sale summaries."""
     label, price = format_receipt_line_parts(line)
-    return f"{label}  {price}"
+    base = f"{label}  {price}"
+    return f"{base}\n  {line.note}" if line.note else base
 
 
 def format_receipt(

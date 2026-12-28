@@ -12,6 +12,7 @@ from .money import ONE, line_total, money, round_cash
 from .payouts import NAME_LENGTH
 from .refunds import CARDS, CASH, INVOICE, Method, clash
 from .scale import TARE_SOURCES
+from .stored_value import GIFT_CARD, check_load_amount, check_redemption, validate_code
 from .tax import TaxSettings, tax_on
 
 CUSTOM_LABEL = "Custom amount"
@@ -129,6 +130,12 @@ class Line:
 
     tare_weight: int = 0  # thousandths, already taken off `quantity`
     tare_source: str = ""  # "", "preset", "scale", or "manual"
+    gift_card_code: str = ""  # tracked gift card code for issue/reload lines
+    gift_card_action: str = ""  # "", "issue", or "reload"
+
+    @property
+    def is_gift_card(self) -> bool:
+        return bool(self.gift_card_code)
 
     def __post_init__(self) -> None:
         if self.tare_weight < 0:
@@ -137,6 +144,17 @@ class Line:
             raise ValueError(f"unknown tare source: {self.tare_source!r}")
         if not self.product.weighed and (self.tare_weight or self.tare_source):
             raise ValueError("non-weighed lines cannot have a tare weight")
+        if self.gift_card_code:
+            if self.gift_card_action not in ("issue", "reload"):
+                raise ValueError(f"unknown gift card action: {self.gift_card_action!r}")
+            if self.tax_points or self.tax_included:
+                raise ValueError("gift cards are not taxed at purchase")
+            if self.product.weighed or self.quantity != ONE:
+                raise ValueError("gift card lines must be a single non-weighed item")
+            if self.discount_kind:
+                raise ValueError("gift card lines cannot be discounted")
+        elif self.gift_card_action:
+            raise ValueError("gift card action requires a card code")
         self.recompute_discount()
 
     @property
@@ -201,6 +219,7 @@ class Payment:
     rules: Method | None = None  # the method's rules when the payment was taken
     customer: str = ""  # who an invoice is for
     note: str = ""  # and what the clerk wrote on it
+    gift_card_code: str = ""  # tracked stored-value card code when method == GIFT_CARD
 
     @property
     def gives_change(self) -> bool:
@@ -245,20 +264,23 @@ class Sale:
     @property
     def discount_total(self) -> int:
         if self.discount and not self.discount.label.startswith(STAFF):
-            return self.discount.off(self.subtotal)
+            merchandise = sum(line.subtotal for line in self.lines if not line.is_gift_card)
+            return self.discount.off(merchandise)
         return sum(self._staff_sale_shares()) if self.discount else 0
 
     def _staff_sale_shares(self) -> list[int]:
         """A staff percentage rounds down on each line, so a spare cent cannot exceed its allowance."""
         assert self.discount is not None
-        return [line.subtotal * self.discount.points // PERCENT_POINTS for line in self.lines]
+        return [
+            0 if line.is_gift_card else line.subtotal * self.discount.points // PERCENT_POINTS for line in self.lines
+        ]
 
     def priced(self) -> list[Line]:
         """The lines as they will be charged, each with its share of the whole-sale discount."""
         if self.discount and self.discount.label.startswith(STAFF):
             offs = self._staff_sale_shares()
         else:
-            offs = shares(self.discount_total, [line.subtotal for line in self.lines])
+            offs = shares(self.discount_total, [0 if line.is_gift_card else line.subtotal for line in self.lines])
         return [replace(line, off=off) for line, off in zip(self.lines, offs, strict=True)]
 
     @property
@@ -285,6 +307,8 @@ class Sale:
         """Apply or clear a per-line discount or one-off price override on `self.lines[index]`."""
         self._editable()
         line = self.lines[index]
+        if line.is_gift_card and kind:
+            raise ValueError("gift card lines cannot be discounted")
         # Validate on a copy first so a bad input leaves the line untouched.
         updated = replace(line, discount_kind=kind, discount_value=value, discount_label=label)
         self.lines[index] = updated
@@ -446,7 +470,7 @@ class Sale:
                 return payment.rules
         if method in self.methods:
             return self.methods[method]
-        if method in (CASH, INVOICE, *CARDS):
+        if method in (CASH, INVOICE, GIFT_CARD, *CARDS):
             return Method(method)
         raise ValueError(f"payment method {method!r} is not set up")
 
@@ -504,7 +528,7 @@ class Sale:
         )
         if not product.weighed:
             for line in self.lines:
-                if line.custom:
+                if line.custom or line.is_gift_card:
                     continue
                 # A change to the product, its tax, or a line discount applies to separate lines only.
                 same = _as_sold(line.product) == _as_sold(product)
@@ -548,6 +572,38 @@ class Sale:
         self.lines.append(line)
         return line
 
+    def add_gift_card(self, amount: int, code: str, *, reload: bool = False) -> Line:
+        """Add a non-taxable gift card issue or reload line to the basket."""
+        self._editable()
+        check_load_amount(amount)
+        normalized = validate_code(code)
+        if any(line.gift_card_code == normalized for line in self.lines):
+            raise ValueError(f"Gift card {normalized} is already in this basket.")
+        action = "reload" if reload else "issue"
+        name = f"Gift card reload ({normalized})" if reload else f"Gift card ({normalized})"
+        product = Product(
+            key="",
+            name=name,
+            price=amount,
+            category="",
+            weighed=False,
+            unit="each",
+            stock=None,
+            tax="none",
+        )
+        line = Line(
+            product,
+            ONE,
+            typed_weight=False,
+            tax_points=0,
+            tax_included=False,
+            custom=False,
+            gift_card_code=normalized,
+            gift_card_action=action,
+        )
+        self.lines.append(line)
+        return line
+
     def add_weighed(
         self,
         product: Product,
@@ -581,6 +637,8 @@ class Sale:
         if quantity <= 0:
             raise ValueError("quantity must be above zero")
         line = self.lines[index]
+        if line.is_gift_card:
+            raise ValueError("gift card quantity cannot be changed")
         if line.product.weighed:
             new_tare = line.tare_weight if tare_weight is None else tare_weight
             if new_tare < 0:
@@ -669,6 +727,15 @@ class Sale:
         payment = replace(
             self._exact(INVOICE, amount), customer=" ".join(customer.split()), note=" ".join(note.split())
         )
+        self.payments.append(payment)
+        return payment
+
+    def pay_gift_card(self, code: str, amount: int, balance: int) -> Payment:
+        """Redeem `amount` from a tracked gift card or store credit balance without forfeiting excess value."""
+        self._can_take()
+        normalized = validate_code(code)
+        applied = check_redemption(balance, amount, self.due)
+        payment = Payment(GIFT_CARD, applied, applied, self.rules_for(GIFT_CARD), gift_card_code=normalized)
         self.payments.append(payment)
         return payment
 

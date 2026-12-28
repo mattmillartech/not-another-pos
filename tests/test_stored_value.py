@@ -1,0 +1,628 @@
+"""Tests for the offline append-only stored-value ledger (gift cards and store credit)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+from PySide6.QtQuick import QQuickItem
+from PySide6.QtTest import QTest
+from sqlcipher3 import dbapi2 as sqlcipher
+from ui_helpers import ScreenHarness, admin, enter
+
+from napos.data.database import connect
+from napos.data.reports import ReportStore
+from napos.data.store import Store
+from napos.domain.access import Person
+from napos.domain.corrections import Standing, refused_target
+from napos.domain.corrections import blocked as correction_blocked
+from napos.domain.discount import Discount
+from napos.domain.methods import OtherMethod
+from napos.domain.money import ONE
+from napos.domain.refunds import CASH, GIFT_CARD, INVOICE, Choice, MethodReturn, store_credit_eligible
+from napos.domain.reports import reconcile
+from napos.domain.sale import Product, Sale
+from napos.domain.stored_value import (
+    MAX_LOAD,
+    check_adjustment,
+    check_load_amount,
+    check_redemption,
+    entry_kind_label,
+    generate_code,
+    normalize_code,
+    validate_code,
+)
+from napos.domain.tax import TaxRate, TaxSettings
+from napos.services.access import hash_passcode
+from napos.services.day_close import DayCloseService, format_z_report
+from napos.services.till import SaveFailed, Till, open_trial
+from napos.ui.controller import Controller
+
+
+def _open_store(tmp_path: Path) -> Store:
+    return Store(connect(tmp_path / "shop.db", b"k" * 32))
+
+
+def _open_till(tmp_path: Path) -> Till:
+    clerk = Person("Alex", admin=False)
+    owner = Person("Owner", admin=True, passcode=hash_passcode("1234"))
+    products = [
+        Product("mug", "Ceramic Mug", 2374, "Goods"),
+        Product("shirt", "Shirt", 1500, "Goods"),
+    ]
+    till = open_trial(tmp_path / "shop", products, TaxSettings(), people=[clerk, owner])
+    if till.needs_setup:
+        till.complete_setup("1234")
+    return till
+
+
+# ---------------------------------------------------------------------------
+# 1. Pure-Python domain rules
+# ---------------------------------------------------------------------------
+
+
+def test_code_normalization_validation_and_generation() -> None:
+    assert normalize_code("  gc-4829-1037  ") == "GC-4829-1037"
+    assert validate_code("gc-4829-1037") == "GC-4829-1037"
+    assert validate_code("SC1234") == "SC1234"
+
+    with pytest.raises(ValueError, match="Enter or scan"):
+        validate_code("   ")
+    with pytest.raises(ValueError, match="4 to 32"):
+        validate_code("AB")
+    with pytest.raises(ValueError, match="letters, digits, and hyphens"):
+        validate_code("GC 4829!")
+
+    code = generate_code("GC")
+    assert code.startswith("GC-")
+    assert validate_code(code) == code
+
+    sc = generate_code("SC")
+    assert sc.startswith("SC-")
+    assert validate_code(sc) == sc
+
+
+def test_load_redemption_and_adjustment_rules() -> None:
+    check_load_amount(5000)
+    with pytest.raises(ValueError):
+        check_load_amount(0)
+    with pytest.raises(ValueError):
+        check_load_amount(-100)
+    with pytest.raises(ValueError):
+        check_load_amount(MAX_LOAD + 1)
+
+    assert check_redemption(5000, 2374, 2374) == 2374
+    with pytest.raises(ValueError):
+        check_redemption(5000, 0, 2374)
+    with pytest.raises(ValueError):
+        check_redemption(5000, 6000, 6000)
+    with pytest.raises(ValueError):
+        check_redemption(5000, 3000, 2374)
+
+    assert check_adjustment(1000, 500, "Customer goodwill", "Owner") == "Customer goodwill"
+    assert check_adjustment(1000, -500, "Correction", "Owner") == "Correction"
+    with pytest.raises(ValueError):
+        check_adjustment(1000, 0, "Zero", "Owner")
+    with pytest.raises(ValueError):
+        check_adjustment(1000, -1500, "Too much", "Owner")
+    with pytest.raises(ValueError):
+        check_adjustment(1000, 500, "   ", "Owner")
+    with pytest.raises(ValueError):
+        check_adjustment(1000, 500, "Valid reason", "")
+
+    assert entry_kind_label("issue") == "Issued"
+    assert entry_kind_label("reload") == "Reloaded"
+    assert entry_kind_label("redeem") == "Redeemed"
+    assert entry_kind_label("reversal") == "Reversed"
+    assert entry_kind_label("refund_credit") == "Store credit"
+    assert entry_kind_label("adjustment") == "Adjustment"
+
+
+def test_sale_gift_card_line_is_non_taxable_and_not_discounted() -> None:
+    tax = TaxSettings(enabled=True, rates=(TaxRate("std", "HST", 1300),), default="std")
+    coffee = Product("coffee", "Coffee", 1000, "Drinks", tax="std")
+    sale = Sale(tax=tax)
+    sale.add(coffee)
+    sale.add_gift_card(5000, "gc-4829-1037")
+
+    assert len(sale.lines) == 2
+    gc_line = sale.lines[1]
+    assert gc_line.is_gift_card
+    assert gc_line.gift_card_code == "GC-4829-1037"
+    assert gc_line.gift_card_action == "issue"
+    assert gc_line.product.price == 5000
+    assert gc_line.quantity == ONE
+
+    # Coffee $10.00 + 13% tax ($1.30) = $11.30; Gift card $50.00 + $0.00 tax = $50.00
+    assert sale.tax_total == 130
+    assert sale.total == 6130
+
+    # A 10% basket discount applies only to merchandise, not to gift card stored value
+    sale.set_discount(Discount(label="10% off", points=1000))
+    assert sale.discount_total == 100  # 10% of $10.00 coffee only
+    assert sale.tax_total == 117  # 13% of $9.00 coffee
+    assert sale.total == 6017  # $9.00 + $1.17 + $50.00
+
+
+def test_sale_pay_gift_card_preserves_remaining_balance() -> None:
+    sale = Sale()
+    sale.add(Product("mug", "Ceramic Mug", 2374, "Goods"))
+
+    payment = sale.pay_gift_card("gc-4829-1037", 2374, 5000)
+    assert payment.method == GIFT_CARD
+    assert payment.gift_card_code == "GC-4829-1037"
+    assert payment.applied == 2374
+    assert payment.unused == 0
+    assert sale.due == 0
+    assert sale.paid == 2374
+
+    # Overdraw is rejected
+    sale2 = Sale()
+    sale2.add(Product("coat", "Coat", 6000, "Goods"))
+    with pytest.raises(ValueError, match="balance"):
+        sale2.pay_gift_card("GC-4829-1037", 6000, 5000)
+
+    # Partial redemption leaves remainder due for split payment
+    partial = sale2.pay_gift_card("GC-4829-1037", 5000, 5000)
+    assert partial.applied == 5000
+    assert partial.unused == 0
+    assert sale2.due == 1000
+
+
+def test_store_credit_eligibility_and_correction_blocking() -> None:
+    cash_choice = Choice(money=1000, money_parts=(MethodReturn(CASH, 1000),))
+    assert store_credit_eligible(cash_choice) == 1000
+
+    restricted_choice = Choice(money=0, methods=(MethodReturn("Meal voucher", 1000),))
+    assert store_credit_eligible(restricted_choice) == 0
+
+    invoice_choice = Choice(money=1000, money_parts=(MethodReturn(INVOICE, 1000),))
+    assert store_credit_eligible(invoice_choice, invoice_paid=False) == 0
+    assert store_credit_eligible(invoice_choice, invoice_paid=True) == 1000
+
+    # Gift card payments cannot be edited via payment corrections
+    standing = Standing(
+        position=1,
+        method=GIFT_CARD,
+        amount=1000,
+        received=1000,
+        denomination=0,
+        restricted=False,
+        same_form=False,
+        gives_change=False,
+        correction=0,
+    )
+    assert correction_blocked(standing, GIFT_CARD) != ""
+    assert refused_target(GIFT_CARD, None, GIFT_CARD, False, standing, True, 5) != ""
+
+
+# ---------------------------------------------------------------------------
+# 2. Database immutability & overdraw triggers
+# ---------------------------------------------------------------------------
+
+
+def test_stored_value_tables_are_append_only_and_prevent_overdraw(tmp_path: Path) -> None:
+    store = _open_store(tmp_path)
+    conn = store.db
+
+    with store.db:
+        store.stored_value.issue_in_tx(
+            request="test:issue:1",
+            code="GC-1001-2002",
+            amount=5000,
+            clerk="Owner",
+        )
+
+    # UPDATE on stored_value_card is blocked
+    with pytest.raises(sqlcipher.IntegrityError, match="never changed"):
+        conn.execute("UPDATE stored_value_card SET kind = 'store_credit' WHERE code = 'GC-1001-2002'")
+
+    # DELETE on stored_value_card is blocked
+    with pytest.raises(sqlcipher.IntegrityError, match="never deleted"):
+        conn.execute("DELETE FROM stored_value_card WHERE code = 'GC-1001-2002'")
+
+    # UPDATE on stored_value_entry is blocked
+    with pytest.raises(sqlcipher.IntegrityError, match="never changed"):
+        conn.execute("UPDATE stored_value_entry SET amount = 9999 WHERE code = 'GC-1001-2002'")
+
+    # DELETE on stored_value_entry is blocked
+    with pytest.raises(sqlcipher.IntegrityError, match="never deleted"):
+        conn.execute("DELETE FROM stored_value_entry WHERE code = 'GC-1001-2002'")
+
+    # Overdraw is blocked at the SQLite trigger level
+    with pytest.raises(sqlcipher.IntegrityError, match="below zero"):
+        conn.execute(
+            """
+            INSERT INTO stored_value_entry (request, code, at, kind, amount, checkout, clerk, authorised_by, note)
+            VALUES ('test:overdraw', 'GC-1001-2002', '2026-12-28T10:00:00Z', 'redeem', -5001, '', 'Owner', '', '')
+            """
+        )
+
+    # Adjustment without note or authorised_by is blocked by CHECK constraint
+    with pytest.raises(sqlcipher.IntegrityError):
+        conn.execute(
+            """
+            INSERT INTO stored_value_entry (request, code, at, kind, amount, checkout, clerk, authorised_by, note)
+            VALUES ('test:bad-adj', 'GC-1001-2002', '2026-12-28T10:00:00Z', 'adjustment', 100, '', 'Owner', '', '')
+            """
+        )
+
+    assert store.stored_value.balance("GC-1001-2002") == 5000
+
+
+# ---------------------------------------------------------------------------
+# 3. End-to-end store & service workflows
+# ---------------------------------------------------------------------------
+
+
+def test_sell_and_reload_gift_card_atomic_and_receipt(tmp_path: Path) -> None:
+    store = _open_store(tmp_path)
+    tax = TaxSettings(enabled=True, rates=(TaxRate("std", "HST", 1300),), default="std")
+
+    # 1. Sell a new $50.00 gift card alongside a taxable $10.00 item
+    sale = Sale(tax=tax)
+    sale.add(Product("tea", "Tea", 1000, "Drinks", tax="std"))
+    sale.add_gift_card(5000, "GC-4829-1037")
+    sale.pay_cash(6130)
+    sale_id = store.save_sale("sale-gc-issue-1", "Owner", sale)
+
+    assert store.stored_value.balance("GC-4829-1037") == 5000
+    assert store.stored_value.total_liability() == 5000
+
+    receipt = store.sale_receipt(sale_id)
+    assert receipt is not None
+    gc_lines = [line for line in receipt.lines if "GC-4829-1037" in line.name or "GC-4829-1037" in line.note]
+    assert len(gc_lines) == 1
+    assert "$50.00" in gc_lines[0].note
+
+    # 2. Reload the same card with $25.00
+    reload_sale = Sale(tax=tax)
+    reload_sale.add_gift_card(2500, "GC-4829-1037", reload=True)
+    reload_sale.pay_cash(2500)
+    store.save_sale("sale-gc-reload-1", "Owner", reload_sale)
+
+    assert store.stored_value.balance("GC-4829-1037") == 7500
+    entries = store.stored_value.entries("GC-4829-1037")
+    assert [e.kind for e in entries] == ["issue", "reload"]
+    assert [e.amount for e in entries] == [5000, 2500]
+
+
+def test_partial_redemption_split_payment_crash_recovery_and_reversal(tmp_path: Path) -> None:
+    store = _open_store(tmp_path)
+
+    # Issue a $50.00 gift card
+    issue_sale = Sale()
+    issue_sale.add_gift_card(5000, "GC-4829-1037")
+    issue_sale.pay_cash(5000)
+    store.save_sale("issue-50", "Owner", issue_sale)
+    assert store.stored_value.balance("GC-4829-1037") == 5000
+
+    # 1. Partial redemption ($23.74) with pending checkout crash-recovery idempotency
+    sale1 = Sale()
+    sale1.add(Product("mug", "Mug", 2374, "Goods"))
+    sale1.pay_gift_card("GC-4829-1037", 2374, 5000)
+
+    store.save_pending("chk-1", "Owner", sale1)
+    # Balance is already reserved in ledger during pending checkout
+    assert store.stored_value.balance("GC-4829-1037") == 2626
+
+    # Completing the sale with the same checkout id is idempotent (no double-deduction)
+    store.save_sale("chk-1", "Owner", sale1)
+    assert store.stored_value.balance("GC-4829-1037") == 2626
+
+    # 2. Split payment: $26.26 gift card + $13.74 cash on a $40.00 basket, then reversed!
+    sale2 = Sale()
+    sale2.add(Product("kettle", "Kettle", 4000, "Goods"))
+    sale2.pay_gift_card("GC-4829-1037", 2626, 2626)
+    store.save_pending("chk-2", "Owner", sale2)
+    assert store.stored_value.balance("GC-4829-1037") == 0
+
+    # Reverse the pending payment before unlocking the basket
+    store.save_reversal("rev-chk-2", "chk-2", "Owner", "Owner", sale2)
+    assert store.stored_value.balance("GC-4829-1037") == 2626
+    assert store.pending_checkouts() == []
+
+    entries = store.stored_value.entries("GC-4829-1037")
+    assert [e.kind for e in entries] == ["issue", "redeem", "redeem", "reversal"]
+    assert sum(e.amount for e in entries) == 2626
+
+
+def test_refund_to_store_credit_no_cash_drawer_and_restricted_voucher_guard(tmp_path: Path) -> None:
+    store = _open_store(tmp_path)
+
+    # 1. Normal cash sale -> refund to new store credit card
+    sale = Sale()
+    sale.add(Product("shirt", "Shirt", 3000, "Goods"))
+    sale.pay_cash(3000)
+    sale_id = store.save_sale("sale-shirt", "Owner", sale)
+
+    totals_before = store.day_totals()
+    assert dict(totals_before.sales_by_method).get(CASH, 0) == 3000
+    assert dict(totals_before.refunds_by_method).get(CASH, 0) == 0
+
+    sc_code = store.stored_value.generate_unique_code("SC")
+    quotes = store.quotes(sale_id, [ONE], to_store_credit=True, store_credit_code=sc_code)
+    assert len(quotes) == 1
+    hand = store.save_refund(
+        "refund-to-sc-1",
+        sale_id,
+        "Owner",
+        "Customer returned shirt",
+        quotes[0],
+        to_store_credit=True,
+        store_credit_code=sc_code,
+    )
+    assert hand.cash == 0
+    assert hand.other[0].method == GIFT_CARD
+    assert hand.other[0].gift_card_code == sc_code
+    assert hand.other[0].amount == 3000
+
+    # Expected cash is unchanged because no cash left the drawer
+    totals_after = store.day_totals()
+    assert dict(totals_after.refunds_by_method).get(CASH, 0) == 0
+    assert store.stored_value.balance(sc_code) == 3000
+    summary = store.stored_value.summary(sc_code)
+    assert summary is not None
+    assert summary.card.kind == "store_credit"
+
+    # 2. Restricted voucher sale -> store credit option does not override restricted voucher rules
+    voucher = OtherMethod(key="meal", name="Meal voucher", restricted=True, same_form=True, change=False)
+    store.put_method(voucher)
+    v_sale = Sale(methods={voucher.key: voucher.rules})
+    v_sale.add(Product("soup", "Soup", 1200, "Food", eligible=frozenset({"meal"})))
+    v_sale.pay_other(voucher.key, 1200)
+    v_sale_id = store.save_sale("sale-voucher", "Owner", v_sale)
+
+    v_quotes = store.quotes(v_sale_id, [ONE], to_store_credit=True, store_credit_code="SC-9999-8888")
+    assert all(part.method != GIFT_CARD for quote in v_quotes for part in quote.handover.other)
+
+
+def test_reports_and_day_close_separate_gift_cards_from_merchandise_with_zero_drift(tmp_path: Path) -> None:
+    till = _open_till(tmp_path)
+    try:
+        store = till.store
+        reports = ReportStore(store)
+        day_close = DayCloseService(till)
+
+        # Sale 1: $50.00 gift card paid in cash (liability, NOT merchandise revenue)
+        s1 = Sale()
+        s1.add_gift_card(5000, "GC-1111-2222")
+        s1.pay_cash(5000)
+        store.save_sale("rep-s1", "Owner", s1)
+
+        # Sale 2: $20.00 coffee paid with $15.00 gift card + $5.00 cash
+        s2 = Sale()
+        s2.add(Product("coffee", "Coffee", 2000, "Drinks"))
+        s2.pay_gift_card("GC-1111-2222", 1500, 5000)
+        s2.pay_cash(500)
+        store.save_sale("rep-s2", "Owner", s2)
+
+        # Check report reconciliation: zero drift!
+        reach = reports.between_closes(0)
+        entries = reports.entries(reach)
+        payments = reports.payments(reach)
+        check = reconcile(entries, payments)
+
+        assert payments.gift_cards_sold == 5000
+        assert payments.stored_value.issued == 5000
+        assert payments.stored_value.redeemed == 1500
+        assert payments.stored_value.outstanding == 3500
+        assert check.goods == 2000  # Merchandise revenue only
+        assert check.gift_cards_sold == 5000
+        assert check.missing == 0  # Zero drift!
+
+        # Check Day Close Z-report
+        totals = store.day_totals()
+        assert totals.stored_value.issued == 5000
+        assert totals.stored_value.redeemed == 1500
+        assert totals.stored_value.outstanding == 3500
+
+        summary = day_close.summary()
+        refunds_map = dict(summary.totals.refunds_by_method)
+        by_method = [(method, amount, refunds_map.get(method, 0)) for method, amount in summary.sales_by_method]
+        z_lines = format_z_report(
+            shop="Test Shop",
+            when="2026-12-28 18:00",
+            closed_by="Owner",
+            by_method=by_method,
+            total_sales=summary.total_sales,
+            total_refunds=summary.total_refunds,
+            opening_float=summary.opening_float,
+            cash_sales=summary.cash_sales,
+            invoice_cash=summary.totals.invoice_cash,
+            top_ups=summary.totals.top_ups,
+            cash_refunds=summary.totals.cash_refunds,
+            payouts=summary.payouts,
+            drops=summary.totals.drops,
+            expected=summary.expected,
+            counted=5500,
+            stored_value=totals.stored_value,
+        )
+        z_text = "\n".join(z_lines)
+        assert "Gift cards & store credit" in z_text
+        assert "$50.00" in z_text
+        assert "$15.00" in z_text
+        assert "$35.00" in z_text
+    finally:
+        till.close()
+
+
+def test_admin_adjustment_records_audit_entry_and_updates_liability(tmp_path: Path) -> None:
+    till = _open_till(tmp_path)
+    try:
+        owner = till.people["Owner"]
+
+        # Issue card via sale
+        sale = Sale()
+        sale.add_gift_card(2000, "GC-7777-8888")
+        sale.pay_cash(2000)
+        till.store.save_sale("adj-issue", "Owner", sale)
+
+        # Positive adjustment with admin passcode
+        entry, attempt, problem = till.adjust_gift_card(
+            "adj-1",
+            "GC-7777-8888",
+            500,
+            "Owner",
+            "Damaged card bonus",
+            "1234",
+            100.0,
+        )
+        assert problem == ""
+        assert attempt.person is not None
+        assert entry is not None
+        assert entry.kind == "adjustment"
+        assert entry.amount == 500
+        assert entry.note == "Damaged card bonus"
+        assert entry.authorised_by == owner.name
+        assert till.gift_card_balance("GC-7777-8888") == 2500
+        assert till.gift_card_liability() == 2500
+
+        # Negative adjustment beyond balance fails
+        with pytest.raises(SaveFailed, match="below"):
+            till.adjust_gift_card("adj-2", "GC-7777-8888", -3000, "Owner", "Too large", "1234", 101.0)
+    finally:
+        till.close()
+
+
+# ---------------------------------------------------------------------------
+# 4. QML ScreenHarness UI end-to-end tests
+# ---------------------------------------------------------------------------
+
+
+def _find_visible(root: QQuickItem, object_name: str) -> QQuickItem:
+    stack: list[QQuickItem] = [root]
+    while stack:
+        item = stack.pop()
+        if item.objectName() == object_name:
+            assert item.isVisible(), f"QML item {object_name!r} is not visible"
+            return item
+        stack.extend(item.childItems())
+    raise AssertionError(f"Could not find QML item {object_name!r}")
+
+
+def test_ui_sell_redeem_refund_and_admin_gift_card_workflow(
+    tmp_path: Path,
+    qt_app: object,
+    qt_messages: list[str],
+) -> None:
+    del qt_app
+    till = _open_till(tmp_path)
+    ctrl = Controller(till)
+    harness = ScreenHarness(ctrl, messages=qt_messages)
+    try:
+        ctrl.start("Alex")
+        QTest.qWait(50)
+        assert cast(dict[str, Any], ctrl.view)["screen"] == "sell"
+        root = cast(QQuickItem, harness.view.rootObject())
+        assert root is not None
+
+        # 1. Sell screen: open Gift card overlay and add a $50.00 card (GC-4829-1037)
+        _find_visible(root, "sellGiftCardBtn")
+        ctrl.openGiftCardSell()
+        QTest.qWait(30)
+        _find_visible(root, "sellGiftCardPanel")
+
+        ctrl.giftCardSellEnterCode()
+        ctrl.nameClear()
+        for ch in "GC-4829-1037":
+            ctrl.nameKey(ch)
+        ctrl.nameOk()
+        ctrl.giftCardSellQuick(5000)
+        ctrl.acceptGiftCardSell()
+        QTest.qWait(30)
+
+        view = cast(dict[str, Any], ctrl.view)
+        assert view["total"] == "$50.00"
+        assert len(view["cart"]) == 1
+        assert "GC-4829-1037" in view["cart"][0]["name"]
+
+        # Pay cash to activate card
+        ctrl.go("pay")
+        ctrl.quickCash(0)
+        ctrl.acceptCash()
+        ctrl.newSale()
+        assert till.gift_card_balance("GC-4829-1037") == 5000
+
+        # 2. Ring up a $23.74 item and redeem from GC-4829-1037
+        ctrl.tap("mug")
+        ctrl.go("pay")
+        ctrl.payMode("others")
+        QTest.qWait(30)
+        _find_visible(root, "payGiftCardBtn")
+
+        ctrl.payGiftCard()
+        QTest.qWait(30)
+        _find_visible(root, "payGiftCardView")
+
+        ctrl.giftCardPayLookup("GC-4829-1037")
+        QTest.qWait(30)
+        gc_view = cast(dict[str, Any], ctrl.view)["pay"]["giftCard"]
+        assert gc_view["code"] == "GC-4829-1037"
+        assert gc_view["balance"] == "$50.00"
+        assert gc_view["applying"] == "$23.74"
+        assert gc_view["remaining"] == "$26.26"
+        assert gc_view["ready"] is True
+
+        # Redeem -> completes sale and leaves $26.26 on card
+        ctrl.redeemGiftCard()
+        QTest.qWait(30)
+        assert till.gift_card_balance("GC-4829-1037") == 2626
+        ctrl.newSale()
+
+        # 3. Refund a cash sale to store credit via RefundScreen
+        ctrl.tap("shirt")
+        ctrl.go("pay")
+        ctrl.quickCash(0)
+        ctrl.acceptCash()
+        ctrl.newSale()
+
+        admin(ctrl, "refund")
+        QTest.qWait(30)
+        sales = cast(dict[str, Any], ctrl.view)["refund"]["sales"]
+        assert len(sales) >= 1
+        ctrl.refundOpen(sales[0]["number"])
+        ctrl.refundLineAll(0)
+        QTest.qWait(30)
+        _find_visible(root, "refundStoreCreditBtn")
+        ctrl.refundStoreCredit()
+        QTest.qWait(30)
+        refund_view = cast(dict[str, Any], ctrl.view)["refund"]
+        assert refund_view["storeCredit"] is True
+        sc_code = refund_view["storeCreditCode"]
+        assert sc_code.startswith("SC-")
+        ctrl.refundReason("Customer returned")
+        ctrl.refundReview()
+        ctrl.refundConfirm()
+        QTest.qWait(30)
+        assert till.gift_card_balance(sc_code) == 1500
+
+        # 4. Admin GiftCardScreen: inspect card and apply passcode-protected adjustment
+        ctrl.go("gift_cards")
+        QTest.qWait(30)
+        assert cast(dict[str, Any], ctrl.view)["screen"] == "gift_cards"
+        ctrl.giftCardSelect("GC-4829-1037")
+        QTest.qWait(30)
+        cards_view = cast(dict[str, Any], ctrl.view)["giftCards"]
+        assert cards_view["selected"]["code"] == "GC-4829-1037"
+        assert cards_view["selected"]["balance"] == "$26.26"
+        assert len(cards_view["selected"]["entries"]) == 2
+
+        ctrl.giftCardStartAdjust()
+        ctrl.giftCardAdjustSign(1)
+        for ch in "3.74":
+            ctrl.key(ch)
+        ctrl.giftCardAdjustReason()
+        for ch in "Loyalty top-up":
+            ctrl.nameKey(ch)
+        ctrl.nameOk()
+        ctrl.giftCardAdjustSave()
+        if cast(dict[str, Any], ctrl.view)["lock"]:
+            enter(ctrl, "1234")
+        QTest.qWait(30)
+
+        assert till.gift_card_balance("GC-4829-1037") == 3000
+    finally:
+        harness.close()
+        till.close()

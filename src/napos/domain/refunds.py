@@ -24,6 +24,16 @@ from dataclasses import dataclass, replace
 CASH = "Cash"
 INVOICE = "Invoice"  # money not yet received: until it is paid, a return reduces what is owed
 CARDS = ("Debit", "Credit")  # given back on the card; anything else of this kind is given back as cash
+GIFT_CARD = "Gift card"  # tracked stored-value card or store credit
+
+
+def store_credit_eligible(choice: Choice, *, invoice_paid: bool = False) -> int:
+    """How much of `choice` may be refunded as store credit without overriding restricted voucher rules.
+
+    Held methods (restricted voucher programmes and same-form methods) remain in `choice.methods` and
+    are never overridden. Unpaid invoices still reduce what the customer owes rather than issuing credit.
+    """
+    return sum(part.amount for part in choice.money_parts if part.key != INVOICE or invoice_paid)
 
 
 @dataclass(frozen=True)

@@ -137,6 +137,15 @@ Item {
                 }
             }
 
+            Label {
+                y: 356
+                visible: !!d.storedValue
+                width: 400
+                elide: Text.ElideRight
+                font.pixelSize: Theme.fontBodySm
+                color: Theme.primary
+                text: d.storedValue || ""
+            }
             Pager {
                 y: 294
                 visible: (d.methodPages || 1) > 1

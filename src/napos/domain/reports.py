@@ -17,8 +17,9 @@ from .catalog_csv import sanitize_csv_cell
 from .money import money, quantity_text
 from .payouts import CASH as FROM_DRAWER
 from .payouts import Payout, Period, period
-from .refunds import CARDS, CASH, INVOICE
+from .refunds import CARDS, CASH, GIFT_CARD, INVOICE
 from .sale import CUSTOM_GROUP, CUSTOM_LABEL, NO_SUPPLIER
+from .stored_value import StoredValueSummary
 from .tax import tax_on
 
 SALES, VOUCHERS, PAYOUTS, CLOSES = "sales", "vouchers", "payouts", "closes"
@@ -246,6 +247,8 @@ class Payments:
     invoices: tuple[tuple[str, int], ...] = ()  # invoices paid, by how, less what was undone. The sales are in
     # the totals of the day they were made, so this is in none
     corrections: tuple[Corrected, ...] = ()  # payments put right in the period; the sales are not counted again
+    gift_cards_sold: int = 0  # gift cards issued & reloaded in the period (liability, not merchandise revenue)
+    stored_value: StoredValueSummary = field(default_factory=StoredValueSummary)
 
     @property
     def corrected(self) -> int:
@@ -276,9 +279,13 @@ class Check:
     kept: int
     missing: int  # zero, unless the records do not agree with each other
     corrected_any: bool = False
+    gift_cards_sold: int = 0
 
     def lines(self) -> list[tuple[str, int]]:
-        found = [("Total of the goods, tax included", self.goods), ("Cash rounding", self.rounding)]
+        found = [("Total of the goods, tax included", self.goods)]
+        if self.gift_cards_sold:
+            found.append(("Gift cards issued & reloaded (liability)", self.gift_cards_sold))
+        found.append(("Cash rounding", self.rounding))
         if self.forfeited:
             found.append(("Voucher value given up on refunds", self.forfeited))
         if self.missing:
@@ -294,6 +301,26 @@ def _invoice_lines(paid: Payments) -> list[tuple[str, int]]:
     return [(f"Invoice money, {way.lower()}", amount) for way, amount in paid.invoices]
 
 
+def _stored_value_lines(paid: Payments) -> list[tuple[str, int]]:
+    """Stored-value liability activity and outstanding balance, kept apart from merchandise revenue."""
+    sv = paid.stored_value
+    if not sv.any_activity:
+        return []
+    lines: list[tuple[str, int]] = []
+    if sv.issued:
+        lines.append(("Gift cards issued", sv.issued))
+    if sv.reloaded:
+        lines.append(("Gift cards reloaded", sv.reloaded))
+    if sv.refund_credited:
+        lines.append(("Store credit issued on refunds", sv.refund_credited))
+    if sv.net_redeemed:
+        lines.append(("Gift cards redeemed", sv.net_redeemed))
+    if sv.adjusted:
+        lines.append(("Gift card adjustments", sv.adjusted))
+    lines.append(("Outstanding gift card liability", sv.outstanding))
+    return lines
+
+
 def reconcile(entries: Iterable[Entry], paid: Payments) -> Check:
     """Add the goods up to the money, and say how far apart they are when the records disagree."""
     goods = sum(entry.total for entry in entries)
@@ -301,14 +328,14 @@ def reconcile(entries: Iterable[Entry], paid: Payments) -> Check:
     missing = (
         (paid.sales + paid.sale_rounding - paid.taken)
         or (paid.settled - paid.refunds)
-        or (paid.sales - paid.refunds - goods)
+        or (paid.sales - paid.gift_cards_sold - paid.refunds - goods)
     )
-    return Check(goods, paid.rounding, paid.forfeited, kept, missing, bool(paid.corrections))
+    return Check(goods, paid.rounding, paid.forfeited, kept, missing, bool(paid.corrections), paid.gift_cards_sold)
 
 
 def in_order(ways: Iterable[Way]) -> tuple[Way, ...]:
-    """Cash first, then cards, then the methods the shop defined, then invoices."""
-    known = (CASH, *CARDS)
+    """Cash first, then cards, then gift card, then the methods the shop defined, then invoices."""
+    known = (CASH, *CARDS, GIFT_CARD)
 
     def place(way: Way) -> tuple[int, str]:
         last = len(known) + (way.method == INVOICE)
@@ -459,7 +486,7 @@ def sales_table(
             (Column("Way of paying"), *figures),
             tuple(chosen(method_name(w.method), (w.payments, w.taken, w.back, w.kept), w.corrected) for w in ways),
             chosen("Total", whole_way, paid.corrected),
-            (*check.lines(), *_invoice_lines(paid)),
+            (*check.lines(), *_invoice_lines(paid), *_stored_value_lines(paid)),
             tuple(notes),
             problem,
             detail,
@@ -494,7 +521,7 @@ def sales_table(
         heads,
         tuple(cells(sums) for sums in in_a_row),
         cells(whole),
-        (*check.lines(), *ways_kept, *_invoice_lines(paid)),
+        (*check.lines(), *ways_kept, *_invoice_lines(paid), *_stored_value_lines(paid)),
         tuple(notes),
         problem,
         detail,

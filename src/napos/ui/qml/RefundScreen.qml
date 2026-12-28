@@ -7,8 +7,8 @@ Item {
     property var r: v.refund
     property string mode: r.mode || ""
     property var given: r.gives || []
-    property bool brief: given.length > 3  // on one line each, so that all of them fit
-    property int fits: mode === "sale" ? 7 : 20
+    property bool brief: given.length > (r.storeCreditEligible ? 2 : 3)  // on one line each, so that all of them fit
+    property int fits: mode === "sale" ? (r.storeCredit ? 4 : r.storeCreditEligible ? 5 : 7) : 20
     property bool typing: !!(r.typing && r.typing.name)
     property var pastRefunds: r.pastRefunds || []
     property bool hasPastRefunds: pastRefunds.length > 0
@@ -234,6 +234,34 @@ Item {
             }
         }
         Btn { width: 392; height: 48; visible: !!screen.r.cardPaid; selected: !!screen.r.cashInstead; text: screen.r.cashInsteadText || ""; onTapped: screen.app.refundCashInstead() }
+        Btn {
+            objectName: "refundStoreCreditBtn"
+            width: 392; height: 48
+            visible: !!screen.r.storeCreditEligible
+            selected: !!screen.r.storeCredit
+            text: screen.r.storeCredit ? "Refund to store credit: yes" : "Refund to store credit: no"
+            onTapped: screen.app.refundStoreCredit()
+        }
+        Row {
+            spacing: 8
+            visible: !!screen.r.storeCredit
+            Btn {
+                width: 280; height: 48; size: 15
+                text: "Code: " + (screen.r.storeCreditCode || "Enter code")
+                onTapped: screen.app.refundStoreCreditEnterCode()
+            }
+            Btn {
+                width: 104; height: 48; size: 15
+                text: "New code"
+                onTapped: screen.app.refundStoreCreditNewCode()
+            }
+        }
+        Label {
+            visible: !!screen.r.storeCredit && !!screen.r.storeCreditNote
+            width: 392; elide: Text.ElideRight
+            font.pixelSize: Theme.fontSm; color: Theme.primary
+            text: screen.r.storeCreditNote || ""
+        }
         Label { color: Theme.textMuted; text: "Customer keeps " + (screen.r.keep || "") + " of goods" }
     }
     Grid {

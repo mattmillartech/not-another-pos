@@ -54,6 +54,8 @@ class ControllerHost:
         _staged_card: str
         _reversing: bool
         _unsaved: int | None
+        _gc_sell_open: bool
+        _gc_adjust_open: bool
         _importer: CatalogImportDesk
         _owner: str
         _restored: bool

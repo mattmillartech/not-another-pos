@@ -12,7 +12,8 @@ from ..domain.invoices import WAYS
 from ..domain.money import ONE, money, parse_decimal, quantity_text
 from ..domain.payouts import Period
 from ..domain.receipt import format_weight_breakdown
-from ..domain.refunds import CARDS, CASH, INVOICE
+from ..domain.refunds import CARDS, CASH, GIFT_CARD, INVOICE, store_credit_eligible
+from ..domain.stored_value import validate_code
 from .till import SaveFailed, Till
 
 SALES = 8  # past sales on one page
@@ -55,6 +56,8 @@ class RefundDesk:
         self.restock: set[int] = set()
         self.choice = 0
         self.cash_instead = False
+        self.store_credit = False
+        self.store_credit_code = ""
         self.reason = ""
         self.reviewing = False
         # What the clerk is looking at while reviewing, with the value of each line. Confirming sends this.
@@ -192,6 +195,33 @@ class RefundDesk:
         if self.done is not None:
             return ""
         self.cash_instead = not self.cash_instead
+        if self.cash_instead:
+            self.store_credit = False
+        return self._look()
+
+    def toggle_store_credit(self) -> str:
+        if self.done is not None:
+            return ""
+        self.store_credit = not self.store_credit
+        if self.store_credit:
+            self.cash_instead = False
+            if not self.store_credit_code:
+                self.store_credit_code = self.till.generate_gift_card_code("SC")
+        return self._look()
+
+    def set_store_credit_code(self, code: str) -> str:
+        if self.done is not None:
+            return ""
+        try:
+            self.store_credit_code = validate_code(code)
+        except ValueError as error:
+            return str(error)
+        return self._look()
+
+    def new_store_credit_code(self) -> str:
+        if self.done is not None:
+            return ""
+        self.store_credit_code = self.till.generate_gift_card_code("SC")
         return self._look()
 
     def choose(self, index: int) -> str:
@@ -240,6 +270,8 @@ class RefundDesk:
                 quote,
                 frozenset(self.restock),
                 self.cash_instead,
+                to_store_credit=self.store_credit,
+                store_credit_code=self.store_credit_code,
             )
             self._made = quote
             self.done_refund_id = self.till.refund_id_for_request(self.request)
@@ -263,7 +295,16 @@ class RefundDesk:
         if self.number is None or not any(self.back):
             return [], ""
         try:
-            return self.till.quotes(self.number, self.back, self.cash_instead), ""
+            return (
+                self.till.quotes(
+                    self.number,
+                    self.back,
+                    self.cash_instead,
+                    to_store_credit=self.store_credit,
+                    store_credit_code=self.store_credit_code,
+                ),
+                "",
+            )
         except ValueError as error:  # includes RefundBlocked: the rules allow no way to do it
             return [], str(error)
 
@@ -280,6 +321,12 @@ class RefundDesk:
         for back in handover.other:
             if back.method == INVOICE:
                 label = "Take off the invoice"
+            elif back.method == GIFT_CARD:
+                if back.gift_card_code:
+                    prefix = "Back on gift card" if back.originally > 0 else "Store credit"
+                    label = f"{prefix} ({back.gift_card_code})"
+                else:
+                    label = "Store credit"
             elif back.method in CARDS:
                 label = f"Back on {back.method} (it paid {money(back.originally)})"
             elif back.method in WAYS:  # an invoice was paid with it
@@ -459,6 +506,23 @@ class RefundDesk:
             "cashInsteadText": ("Invoice" if self.past.invoice_way else "Card")
             + " money as cash: "
             + ("yes" if self.cash_instead else "no"),
+            "storeCreditEligible": (
+                store_credit_eligible(quote.choice, invoice_paid=bool(self.past.invoice_way))
+                if quote is not None
+                else any(
+                    not t.method.held and (t.method.key != INVOICE or bool(self.past.invoice_way))
+                    for t in self.past.tenders
+                )
+            ),
+            "storeCredit": self.store_credit,
+            "storeCreditCode": self.store_credit_code,
+            "storeCreditNote": (
+                f"Reloads existing card (balance {money(existing.balance)})"
+                if self.store_credit
+                and self.store_credit_code
+                and (existing := self.till.gift_card_summary(self.store_credit_code)) is not None
+                else ("New store credit card" if self.store_credit and self.store_credit_code else "")
+            ),
             "keep": money(total - sum(amounts)),
             "reasons": list(REASONS),
             "reason": self.reason,
