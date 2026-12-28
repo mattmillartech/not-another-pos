@@ -1166,16 +1166,18 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             return None
         return self.sale.discount.label if self.sale.discount else None
 
-    def _staff_discount(self) -> tuple[Sale | None, str]:
+    def _staff_discount(self) -> tuple[Sale | None, str, str]:
         if self._discount_line is not None and not 0 <= self._discount_line < len(self.sale.lines):
-            return None, "That line is no longer in the basket."
+            return None, "That line is no longer in the basket.", "Line removed"
         label = self._discount_label()
         if label is not None and admin_discount_label(label):
-            return None, "Ask the admin to change this discount."
+            return None, "Ask the admin to change this discount.", "Admin required"
         limit = self.till.staff_discount_limit
         typed = self._typed_cents()
-        if typed is None or not 0 < typed <= limit:
-            return None, f"Staff limit: {_percent(limit)} per item."
+        if typed is None or typed <= 0:
+            return None, "", ""
+        if typed > limit:
+            return None, f"Over the {_percent(limit)} staff limit. Ask an admin for more.", "Over limit"
         candidate = replace(self.sale, lines=list(self.sale.lines))
         staff = STAFF + self._clerk
         if self._discount_line is None:
@@ -1183,8 +1185,24 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         else:
             candidate.set_line_discount(self._discount_line, "percent", typed, staff)
         if not candidate.staff_discounts_fit(limit):
-            return None, "Combined discounts exceed the staff limit on an item."
-        return candidate, ""
+            return None, "Combined discounts exceed the staff limit on an item.", "Combined limit"
+        return candidate, "", ""
+
+    def _line_discount_preview(self, line: Line, changed: Sale, index: int, *, cleared: bool = False) -> str:
+        candidate = changed.lines[index]
+        preview = f"{money(line.subtotal)} becomes {money(candidate.subtotal)}"
+        if self.sale.discount or cleared:
+            preview += f"\nSale total {money(self.sale.total)} becomes {money(changed.total)}"
+            if changed.tax_total:
+                preview += f", {money(changed.tax_total)} tax " + (
+                    "included" if all(x.tax_included for x in changed.lines if x.tax_points) else "in total"
+                )
+        elif candidate.tax_points:
+            if candidate.tax_included:
+                preview += f"\n{money(candidate.tax)} tax included"
+            else:
+                preview += f"\n+ {money(candidate.tax)} tax ({money(candidate.gross)})"
+        return preview
 
     def _admin_discount(self) -> tuple[Sale | None, bool]:
         if self.sale.frozen:
@@ -1207,19 +1225,29 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         if not self._discounting:
             return {}
         sale = self.sale
+        can_use_staff = bool(self.till.staff_discount_limit)
         if self._discounting == "staff":
-            with_staff, hint = self._staff_discount() if not sale.frozen else (None, "")
+            with_staff, error, reason = self._staff_discount() if not sale.frozen else (None, "", "")
             label = self._discount_label()
             index = self._discount_line
             line = sale.lines[index] if index is not None and 0 <= index < len(sale.lines) else None
+            if with_staff is None:
+                preview = ""
+            elif line is not None and index is not None:
+                preview = self._line_discount_preview(line, with_staff, index)
+            else:
+                preview = f"{money(sale.total)} becomes {money(with_staff.total)}"
             return {
                 "mode": "staff",
                 "title": f"Discount {line.product.name}" if line else "Discount on this sale",
-                "hint": hint or f"Staff limit: {_percent(self.till.staff_discount_limit)} per item.",
+                "hint": f"Staff limit: {_percent(self.till.staff_discount_limit)} per item.",
+                "error": error,
+                "reason": reason,
+                "canUseStaff": can_use_staff,
                 "line": line is not None,
                 "current": self._line_discount_text(line) if line else self._discount_text(),
                 "removable": label is not None and not admin_discount_label(label),
-                "preview": f"{money(sale.total)} becomes {money(with_staff.total)}" if with_staff else "",
+                "preview": preview,
             }
         changed, cleared = self._admin_discount() if self._discounting == "admin" else (None, False)
         if self._discount_line is not None and 0 <= self._discount_line < len(sale.lines):
@@ -1234,6 +1262,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
                 "hint": f"Demo code: {demo.DISCOUNT_CODE}"
                 if not self.till.saves and self._discounting == "code"
                 else "",
+                "canUseStaff": can_use_staff,
                 "kind": self._discount_kind,
                 "byAmount": self._discount_kind != "percent",
                 "unit": f" / {line.product.unit}" if line.product.weighed else " each",
@@ -1241,20 +1270,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
                 "preview": "",
             }
             if changed is not None:
-                candidate = changed.lines[self._discount_line]
-                preview = f"{money(line.subtotal)} becomes {money(candidate.subtotal)}"
-                if sale.discount or cleared:
-                    preview += f"\nSale total {money(sale.total)} becomes {money(changed.total)}"
-                    if changed.tax_total:
-                        preview += f", {money(changed.tax_total)} tax " + (
-                            "included" if all(x.tax_included for x in changed.lines if x.tax_points) else "in total"
-                        )
-                elif candidate.tax_points:
-                    if candidate.tax_included:
-                        preview += f"\n{money(candidate.tax)} tax included"
-                    else:
-                        preview += f"\n+ {money(candidate.tax)} tax ({money(candidate.gross)})"
-                view["preview"] = preview
+                view["preview"] = self._line_discount_preview(line, changed, self._discount_line, cleared=cleared)
             return view
         view = {
             "mode": self._discounting,
@@ -1262,6 +1278,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             "title": "Discount on this sale" if self._discounting == "admin" else "Discount code",
             "current": self._discount_text(),
             "hint": f"Demo code: {demo.DISCOUNT_CODE}" if not self.till.saves and self._discounting == "code" else "",
+            "canUseStaff": can_use_staff,
             "kind": "amount" if self._by_amount else "percent",
             "byAmount": self._by_amount,
             "unit": "",
@@ -2502,6 +2519,12 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             self._discounting, self._entry = "code", ""
             self._emit()
 
+    @Slot()
+    def discountStaff(self) -> None:
+        if self._discounting == "code" and self.till.staff_discount_limit and self._can_edit():
+            self._discounting, self._entry = "staff", ""
+            self._emit()
+
     @Slot(int)
     def discountCustom(self, index: int) -> None:
         """A custom amount has no quantity to tap, so its discount opens from the cart."""
@@ -2567,7 +2590,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         if not self._can_edit() or self._lock:
             return
         if self._discounting == "staff":
-            candidate, problem = self._staff_discount()
+            candidate, problem, _ = self._staff_discount()
             if candidate is None:
                 self._emit(problem)
                 return
