@@ -552,3 +552,23 @@ def test_sell_screen_inline_keypads_centered_with_full_width_action_rows(
     finally:
         offline_view.close()
     assert not [m for m in qt_messages if ".qml" in m]
+
+
+def test_drawing_a_folder_does_not_look_for_drives_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    looks: list[int] = []
+
+    def look() -> list[tuple[str, Path]]:
+        looks.append(1)
+        return [("USB: STICK", tmp_path)]
+
+    monkeypatch.setattr(importing, "_usb_roots", look)
+    picker = importing.FolderPicker(tmp_path)
+    assert not looks  # nothing is looked for until a chooser is drawn
+    first = picker.folder_view()
+    assert picker.folder_view() == first and len(looks) == 1
+    picker.browse(tmp_path)
+    picker.folder_view()
+    assert len(looks) == 2
+    picker.browse(tmp_path / "pulled-out")
+    picker.folder_view()
+    assert len(looks) == 3
