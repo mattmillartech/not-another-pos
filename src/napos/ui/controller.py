@@ -1590,7 +1590,9 @@ class Controller(
     @Property(dict, notify=changed)
     def view(self) -> dict[str, Any]:
         sale = self.sale
-        shown, pages = self._shown(), self._pages()
+        visible_groups = self._visible_groups()
+        shown = self._shown(visible_groups)
+        pages = self._pages(shown)
         page = min(self._page, pages - 1)  # products can be hidden or moved away
         clerks = self.till.clerks()
         clerk_pages = max((len(clerks) - 1) // CLERK_PAGE + 1, 1)
@@ -1627,7 +1629,7 @@ class Controller(
             "unknownCode": self._unknown_code,
             "page": page,
             "pages": pages,
-            "tiles": [self._tile(entry) for entry in shown[page * PAGE : (page + 1) * PAGE]],
+            "tiles": [self._tile(entry, visible_groups) for entry in shown[page * PAGE : (page + 1) * PAGE]],
             "sizes": self._sizes_view(),
             "cart": [self._row(i) for i in range(first, end)],
             "cartBefore": first > 0,
@@ -1764,11 +1766,19 @@ class Controller(
         """The chosen tab, or Favourites once the category has no products on sale."""
         return self._category if self._category in self._categories() else FAVOURITES
 
+    def _visible_groups(self) -> dict[str, list[Product]]:
+        """Non-hidden products with a group name, indexed by folded group name."""
+        groups: dict[str, list[Product]] = {}
+        for product in self.products.values():
+            if not product.hidden and product.group_name:
+                groups.setdefault(product.group_name.casefold(), []).append(product)
+        return groups
+
     def _grouped(self, group: str) -> list[Product]:
         """The products on sale in this group, whatever their categories."""
         return [p for p in self._members(group) if not p.hidden]
 
-    def _shown(self) -> list[list[Product]]:
+    def _shown(self, visible_groups: dict[str, list[Product]] | None = None) -> list[list[Product]]:
         """The sell-grid tiles on the chosen tab or search query, one for each group.
 
         A category's tile for a group holds the whole group. A search or a pinned favourite holds the members
@@ -1782,6 +1792,8 @@ class Controller(
             favourites_only=(tab == FAVOURITES),
         )
         browsing = tab != FAVOURITES and not self._query.split()
+        if browsing and visible_groups is None:
+            visible_groups = self._visible_groups()
         entries: list[list[Product]] = []
         groups: dict[str, list[Product]] = {}
         for product in filtered:
@@ -1790,14 +1802,17 @@ class Controller(
                 continue
             group = product.group_name.casefold()
             if group not in groups:
-                groups[group] = self._grouped(group) if browsing else [product]
+                groups[group] = (
+                    list(visible_groups.get(group, ())) if browsing and visible_groups is not None else [product]
+                )
                 entries.append(groups[group])
             elif not browsing:
                 groups[group].append(product)
         return entries
 
-    def _pages(self) -> int:
-        return max((len(self._shown()) - 1) // PAGE + 1, 1)
+    def _pages(self, shown: list[list[Product]] | None = None) -> int:
+        items = self._shown() if shown is None else shown
+        return max((len(items) - 1) // PAGE + 1, 1)
 
     def _remaining(self, product: Product) -> int | None:
         if product.stock is None:
@@ -1814,14 +1829,19 @@ class Controller(
         rem = self._remaining(product)
         return rem is not None and product.low_stock_threshold is not None and 0 < rem <= product.low_stock_threshold
 
-    def _tile(self, entry: list[Product]) -> dict[str, Any]:
+    def _tile(self, entry: list[Product], visible_groups: dict[str, list[Product]] | None = None) -> dict[str, Any]:
         if len(entry) > 1:
             first = entry[0]
+            choices = (
+                len(visible_groups.get(first.group_name.casefold(), ()))
+                if visible_groups is not None
+                else len(self._grouped(first.group_name))
+            )
             return {
                 "key": f"{GROUP_PREFIX}{first.group_name}",
                 "picture": picture_source(next((p.picture for p in entry if p.picture), b"")),
                 "name": first.group_name,
-                "price": f"{len(self._grouped(first.group_name))} choices",
+                "price": f"{choices} choices",
                 "left": "",
                 "lowStock": False,
                 "grouped": True,
