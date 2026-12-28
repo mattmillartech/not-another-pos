@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import os
 import shutil
 import threading
 import time
@@ -768,7 +769,8 @@ def test_the_room_a_copy_needs_is_the_size_of_the_copy(
         assert [path.name for path in copies(usb)] == names
     else:
         take(till, usb)
-        assert [path.name for path in copies(usb)] == [*names[1:], backups.name_for(START)]
+        # Both go: the copy needs the room of both, and the first one's counts although the drive has not said so.
+        assert [path.name for path in copies(usb)] == [*names[2:], backups.name_for(START)]
 
 
 # ----- the export is made beside the database, and then copied -----
@@ -998,3 +1000,125 @@ def test_the_newest_good_copy_is_not_given_up_even_where_that_would_make_room(
     with pytest.raises(OSError, match="No space"):
         take(till, usb)
     assert [path.name for path in copies(usb)] == names
+
+
+def _capacity_limited(monkeypatch: pytest.MonkeyPatch, usb: Path, capacity: int) -> dict[str, int]:
+    """Simulate a drive with `capacity` total bytes, tracking `_deliver` and `_make_room` `iterdir` calls."""
+    counts = {"deliver": 0, "iterdir": 0}
+    in_make_room = False
+
+    def used_bytes() -> int:
+        with os.scandir(usb) as entries:
+            return sum(entry.stat().st_size for entry in entries if entry.is_file())
+
+    real_disk_usage = shutil.disk_usage
+    real_deliver = database._deliver
+    real_iterdir = Path.iterdir
+    real_make_room = backups._make_room
+
+    def limited_disk_usage(path: Any) -> Any:
+        if Path(path) == usb:
+            used = used_bytes()
+            return shutil._ntuple_diskusage(capacity, used, max(0, capacity - used))  # type: ignore[attr-defined]
+        return real_disk_usage(path)
+
+    def limited_deliver(local: Path, destination: Path, key: bytes, expected: tuple[int, int]) -> None:
+        counts["deliver"] += 1
+        if max(0, capacity - used_bytes()) < local.stat().st_size:
+            raise full("system")
+        real_deliver(local, destination, key, expected)
+
+    def tracked_iterdir(self: Path) -> Iterator[Path]:
+        if in_make_room and self == usb:
+            counts["iterdir"] += 1
+        return real_iterdir(self)
+
+    def tracked_make_room(made: Path, size: int) -> bool:
+        nonlocal in_make_room
+        in_make_room = True
+        try:
+            return real_make_room(made, size)
+        finally:
+            in_make_room = False
+
+    monkeypatch.setattr(shutil, "disk_usage", limited_disk_usage)
+    monkeypatch.setattr(database, "_deliver", limited_deliver)
+    monkeypatch.setattr(Path, "iterdir", tracked_iterdir)
+    monkeypatch.setattr(backups, "_make_room", tracked_make_room)
+    return counts
+
+
+def test_a_full_drive_evicts_enough_copies_in_one_pass_before_retrying(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sell(till, 1)
+    trial, usb = tmp_path / "trial", tmp_path / "usb"
+    trial.mkdir()
+    usb.mkdir()
+    take(till, trial)
+    size = copies(trial)[0].stat().st_size
+    chunk = size // 3
+    names = older(usb, 8000, 7000, 6000, 5000, 4000, 3000, 2000, 1000)
+    for name in names:
+        (usb / name).write_bytes(bytes(chunk))
+    capacity = len(names) * chunk  # 0 free bytes initially; requires 4 evictions to fit `size`
+    counts = _capacity_limited(monkeypatch, usb, capacity)
+
+    take(till, usb)
+
+    remaining = [path.name for path in copies(usb)]
+    assert backups.name_for(START) in remaining
+    assert sales_in(usb / backups.name_for(START), till) == 1
+    evicted = [name for name in names if name not in remaining]
+    assert len(evicted) >= 2
+    assert counts["deliver"] <= 2
+    assert counts["iterdir"] == 1
+
+
+def test_mid_batch_unlink_failure_stops_early_without_deleting_extra_history(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    names = older(usb, 4000, 3000, 2000, 1000)
+    (usb / names[0]).write_bytes(bytes(1_000))
+    (usb / names[1]).write_bytes(bytes(20_000_000))  # large enough to fit, but cannot be removed
+    (usb / names[2]).write_bytes(bytes(1_000))  # too small once names[1] fails
+    (usb / names[3]).write_bytes(bytes(1_000))  # newest good copy, protected
+    capacity = 20_003_000  # 0 free bytes initially
+    stuck(monkeypatch, names[1])
+    _capacity_limited(monkeypatch, usb, capacity)
+
+    with pytest.raises(OSError, match="No space"):
+        take(till, usb)
+
+    # names[0] was removed before hitting the stuck file; names[2] and names[3] must be preserved.
+    assert [path.name for path in copies(usb)] == names[1:]
+
+
+def test_a_drive_slow_to_report_freed_room_does_not_lose_more_copies_than_needed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    names = older(tmp_path, 5000, 4000, 3000, 2000, 1000)
+    for name in names:
+        (tmp_path / name).write_bytes(bytes(1_000))
+    full_drive = shutil._ntuple_diskusage(5_000, 5_000, 0)  # type: ignore[attr-defined]
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: full_drive)  # says full whatever is removed
+
+    assert backups._make_room(tmp_path / backups.name_for(START), 2_000)
+
+    assert [path.name for path in copies(tmp_path)] == names[2:]
+
+
+def test_a_drive_slow_to_report_freed_room_is_still_given_everything_a_large_copy_needs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    names = older(tmp_path, 5000, 4000, 3000, 2000, 1000)
+    for name in names:
+        (tmp_path / name).write_bytes(bytes(1_000))
+    full_drive = shutil._ntuple_diskusage(5_000, 5_000, 0)  # type: ignore[attr-defined]
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: full_drive)  # says full whatever is removed
+
+    assert backups._make_room(tmp_path / backups.name_for(START), 4_000)
+
+    assert [path.name for path in copies(tmp_path)] == names[4:]

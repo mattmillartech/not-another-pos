@@ -43,14 +43,26 @@ def blocked(payment: Standing, name: str) -> str:
     return ""
 
 
-def refused_target(method: str, rules: Method | None, name: str, held: Iterable[Standing]) -> str:
-    """Why nothing can be corrected to this method.
+def refused_target(
+    method: str,
+    rules: Method | None,
+    name: str,
+    held: Iterable[Standing],
+    payment: Standing,
+    last: bool,
+    cash_step: int,
+) -> str:
+    """Why `payment` cannot be corrected to this method.
 
     `rules` is None for one that is not in use, and `held` is the payments on the sale as they stand.
     """
     if method == INVOICE:
         return "An invoice cannot be made after the sale. See the Invoices screen."
-    if method == CASH or method in CARDS:
+    if method == CASH:
+        if not last and payment.amount % cash_step != 0:
+            return "That amount cannot be paid in coins, and only the last payment is rounded."
+        return ""
+    if method in CARDS:
         return ""
     if rules is None:
         return "That way of paying is not in use."
@@ -67,9 +79,11 @@ def corrected_amount(amount: int, method: str, last: bool, rounding: int, cash_s
 
     Only the payment that finished a sale is ever rounded, and only when it is cash: `rounding` is what was
     added to it for that. It comes off again, and goes on anew if the new method is cash. Any other payment
-    covers what it covered before.
+    covers what it covered before, so it can only become cash when it is already an amount paid in coins.
     """
     if not last:
+        if method == CASH and amount % cash_step != 0:
+            raise ValueError("That amount cannot be paid in coins, and only the last payment is rounded.")
         return amount
     exact = amount - rounding
     return round_cash(exact, cash_step) if method == CASH else exact

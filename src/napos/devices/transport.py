@@ -97,6 +97,7 @@ class DeviceFile:
                 try:
                     written = os.write(number, data)
                 except BlockingIOError:
+                    sleep(min(LOOK_EVERY, _time_left(deadline)))
                     continue
                 if not data:
                     return

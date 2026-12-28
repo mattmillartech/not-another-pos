@@ -8,7 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QRectF, Qt, QUrl
+from PySide6.QtCore import QPoint, QRectF, Qt, QUrl
 from PySide6.QtGui import QGuiApplication, QImage
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
@@ -26,6 +26,7 @@ from napos.domain.sale import Product, Sale
 from napos.services.day_close import DayCloseService
 from napos.services.invoices import InvoiceService
 from napos.services.till import Till
+from napos.ui import agent_review
 from napos.ui.controller import Controller, demo_till
 from napos.ui.window import make_view
 
@@ -458,17 +459,52 @@ def test_lock_screen_keypad_renders_and_dispatches_taps(shop: Shop) -> None:
     app = shop.app
     app.go("admin")
     assert app.view["lock"]
+    assert app.view["lock"]["digitCount"] == 0
+    assert app.view["lock"]["canSubmit"] is False
     shop.read("\u232b")
     shop.read("OK")
     ok = shop.button("OK")
-    assert ok.isEnabled() and ok.property("primary") is True
+    assert not ok.isEnabled() and ok.property("primary") is True
 
-    for key in ("1", "2", "3", "9"):
+    def visible_slots() -> list[QQuickItem]:
+        QTest.qWait(30)
+        found: list[QQuickItem] = []
+
+        def look(item: QQuickItem) -> None:
+            if not item.isVisible():
+                return
+            if item.objectName() == "passcodeSlot":
+                found.append(item)
+            for child in item.childItems():
+                look(child)
+
+        look(shop.view.rootObject())
+        return found
+
+    slots = visible_slots()
+    assert len(slots) == 4
+    assert all(slot.property("filled") is False for slot in slots)
+
+    for key in ("1", "2", "3", "4", "5", "6", "7", "8"):
         shop.tap(key)
-    assert app.view["lock"]["dots"] == "\u25cf " * 4
+    assert app.view["lock"]["digitCount"] == 8
+    assert app.view["lock"]["canSubmit"] is True
+    assert "12345678" not in str(app.view["lock"])
+    assert ok.isEnabled()
+    slots = visible_slots()
+    assert len(slots) == 8
+    assert all(slot.property("filled") is True for slot in slots)
+    left = min(slot.mapToScene(QPoint(0, 0)).x() for slot in slots)
+    right = max(slot.mapToScene(QPoint(int(slot.width()), 0)).x() for slot in slots)
+    assert right - left <= 328
 
-    shop.tap("\u232b")
+    for _ in range(5):
+        shop.tap("\u232b")
     assert app.view["lock"]["dots"] == "\u25cf " * 3
+    assert app.view["lock"]["digitCount"] == 3
+    slots = visible_slots()
+    assert len(slots) == 4
+    assert [slot.property("filled") for slot in slots] == [True, True, True, False]
 
     shop.tap("4")
     shop.tap("OK")
@@ -534,7 +570,9 @@ def test_admin_search_filters_and_new_category_fit_the_screen(shop: Shop) -> Non
     app = shop.app
     shop.admin("admin")
     shop.clear()
-    shop.tap("New")
+    shop.tap("Category: " + app.view["admin"]["category"])
+    shop.clear()
+    shop.tap("New category")
     shop.write("artisan sourdough bakery")
     assert app.view["admin"]["category"] == "Artisan sourdough bakery"
     shop.clear()
@@ -744,8 +782,19 @@ def test_agent_reviews_fit_and_require_a_fresh_passcode(shop: Shop, tmp_path: Pa
         assert not exchange.exists()
         shop.admin("admin")
         shop.tap("Agent proposals")
+        shop.read(str(exchange))
+        shop.read(f"napos-mcp --dir {exchange}")
+        shop.read(
+            "The till does not call AI services. Every proposal stays local until an administrator approves it with a passcode."
+        )
+        shop.clear()
         shop.tap("Agent access: off")
+        shop.read("No proposals to review.")
+        shop.read(str(exchange))
+        shop.read(f"napos-mcp --dir {exchange}")
+        shop.clear()
         app.askAgentPictures()
+        assert app.view["agent"]["requestedCount"] == len(app.till.products)
 
         image = QImage(512, 384, QImage.Format.Format_RGB32)
         image.fill(0xFFB77543)
@@ -774,7 +823,11 @@ def test_agent_reviews_fit_and_require_a_fresh_passcode(shop: Shop, tmp_path: Pa
         shop.tap("Approve")
         app.lockCancel()
         assert not till.products["pie"].picture
-        shop.tap("Approve all pictures")
+        shop.tap("Review picture batch (1)")
+        shop.read("Picture batch preview (1 ready)")
+        shop.read("Back to single view")
+        shop.clear()
+        shop.tap("Approve 1 picture")
         for digit in "1234":
             app.lockKey(digit)
         app.lockOk()
@@ -790,6 +843,198 @@ def test_agent_reviews_fit_and_require_a_fresh_passcode(shop: Shop, tmp_path: Pa
         shop.clear()
         shop.tap("Back to products")
         shop.read("Agent proposals (1)")
+    finally:
+        shop.view.setSource(QUrl())
+        app.close()
+        till.close()
+
+
+def test_agent_diff_pages_with_buttons_and_fits_without_swiping(
+    shop: Shop, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    till = demo_till()
+    base_price = till.products["pie"].price
+
+    def twelve_fields(product: Product) -> dict[str, str]:
+        changed = product.price != base_price
+        return {f"Attribute {index:02d}": f"{'New' if changed else 'Old'} value {index:02d}" for index in range(1, 13)}
+
+    monkeypatch.setattr(agent_review, "_product_fields", twelve_fields)
+    exchange = tmp_path / "exchange"
+    till.agent_dir = exchange
+    shop.view.setSource(QUrl())
+    shop.view.close()
+    shop.app = app = Controller(till)
+    shop.view = make_view(app)
+    shop.view.show()
+    try:
+        app.start("Alex")
+        shop.admin("admin")
+        shop.tap("Agent proposals")
+        shop.tap("Agent access: off")
+
+        image = QImage(320, 240, QImage.Format.Format_RGB32)
+        image.fill(0xFFB77543)
+        path = tmp_path / "sample.png"
+        assert image.save(str(path))
+        app.askAgentPictures()
+        connector = Connector(exchange)
+        connector.propose("change", "pie", "Updated twelve product fields for review.", {"price_cents": 878})
+        connector.propose(
+            "picture",
+            "pie",
+            "A picture proposal should not show diff paging buttons.",
+            {"image_base64": base64.b64encode(path.read_bytes()).decode("ascii")},
+            request_id=str(connector.get_request()["id"]),
+        )
+        app.pollAgent()
+
+        expected = [f"Attribute {index:02d}: Old value {index:02d} → New value {index:02d}" for index in range(1, 13)]
+        assert not any("Swipe" in words.text for words in shop.words())
+
+        earlier = shop.button("Earlier fields")
+        more = shop.button("More fields")
+        assert earlier.width() >= 48 and earlier.height() >= 48
+        assert more.width() >= 48 and more.height() >= 48
+        assert not earlier.isEnabled()
+        assert more.isEnabled()
+
+        # Page 1: attributes 1-4
+        for line in expected[0:4]:
+            shop.read(line)
+        shop.read("Page 1 of 3")
+        shop.clear()
+
+        # Page 2: attributes 5-8
+        shop.tap("More fields")
+        for line in expected[4:8]:
+            shop.read(line)
+        shop.read("Page 2 of 3")
+        assert shop.button("Earlier fields").isEnabled()
+        assert shop.button("More fields").isEnabled()
+        shop.clear()
+
+        # A no-op poll keeps the admin on the current diff page.
+        app.pollAgent()
+        shop.read("Page 2 of 3")
+        shop.read(expected[4])
+
+        # Page 3: attributes 9-12
+        shop.tap("More fields")
+        for line in expected[8:12]:
+            shop.read(line)
+        shop.read("Page 3 of 3")
+        assert shop.button("Earlier fields").isEnabled()
+        assert not shop.button("More fields").isEnabled()
+        shop.clear()
+
+        # Navigate back one diff page.
+        shop.tap("Earlier fields")
+        for line in expected[4:8]:
+            shop.read(line)
+        shop.read("Page 2 of 3")
+        shop.clear()
+
+        # Switching to the picture proposal hides diff paging; returning resets to page 1.
+        shop.tap("Next")
+        shop.read("Current picture")
+        shop.read("Proposed picture")
+        assert not any(words.text in ("Earlier fields", "More fields") for words in shop.words())
+        shop.clear()
+
+        shop.tap("Previous")
+        for line in expected[0:4]:
+            shop.read(line)
+        shop.read("Page 1 of 3")
+        shop.clear()
+    finally:
+        shop.view.setSource(QUrl())
+        app.close()
+        till.close()
+
+
+def test_agent_screen_cancel_request_batch_validation_and_separate_errors(
+    shop: Shop, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    till = demo_till()
+    exchange = tmp_path / "exchange"
+    till.agent_dir = exchange
+    shop.view.setSource(QUrl())
+    shop.view.close()
+    shop.app = app = Controller(till)
+    shop.view = make_view(app)
+    shop.view.show()
+    try:
+        app.start("Alex")
+        shop.admin("admin")
+        shop.tap("Agent proposals")
+        shop.tap("Agent access: off")
+        app.askAgentPictures()
+        connector = Connector(exchange)
+        req_id = str(connector.get_request()["id"])
+
+        image = QImage(320, 240, QImage.Format.Format_RGB32)
+        image.fill(0xFF4477AA)
+        img_path = tmp_path / "valid.png"
+        assert image.save(str(img_path))
+        valid_b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
+
+        # Two valid picture proposals and one invalid/corrupt picture proposal.
+        keys = [p.key for p in till.products.values() if not p.hidden and not p.picture]
+        connector.propose("picture", keys[0], "Pie note", {"image_base64": valid_b64}, request_id=req_id)
+        connector.propose("picture", keys[1], "Bread note", {"image_base64": valid_b64}, request_id=req_id)
+        connector.propose("picture", keys[2], "Bad image", {"image_base64": "YQ=="}, request_id=req_id)
+        connector.propose("change", keys[3], "Price note", {"price_cents": 450})
+        app.pollAgent()
+
+        agent_view = app.view["agent"]
+        assert agent_view["exchangeFolder"] == str(exchange)
+        assert agent_view["pictures"] == 3
+        assert agent_view["validPictures"] == 2
+        assert len(agent_view["pictureBatch"]) == 2
+        assert all(item["proposed"].startswith("data:image/jpeg;base64,") for item in agent_view["pictureBatch"])
+
+        # Both message (good) and agentError (red) remain visible simultaneously in separate slots.
+        app._agent_poll.stop()  # a poll would replace the injected error with the real one
+        app._agent_error = "Queue warning: 1 unreadable proposal file was skipped."
+        app.changed.emit()
+        shop.read(f"Asked for pictures for {len(keys)} products.")
+        shop.read("Queue warning: 1 unreadable proposal file was skipped.")
+        shop.clear()
+        app._agent_error = ""
+        app.changed.emit()
+
+        # Opening batch preview shows only valid pictures before passcode prompt.
+        shop.tap("Review picture batch (2)")
+        assert not app.view["lock"]
+        shop.read("Picture batch preview (2 ready)")
+        shop.read("Agent note: Pie note")
+        shop.read("Agent note: Bread note")
+        shop.clear()
+        shop.tap("Back to single view")
+
+        # Partial batch failure message reports succeeded count, failed count, and first failure reason.
+        assert app._agent is not None
+        monkeypatch.setattr(
+            app._agent.desk,
+            "decide",
+            lambda items, approve, actor, decode: (1, ["First failure reason.", "Second failure reason."]),
+        )
+        all_pics = [p for p in app._agent.desk.proposals.values() if p.kind == "picture"]
+        app._decide_agent(all_pics, True, "Admin")
+        assert app.view["message"] == "Approved 1, 2 failed. First failure reason."
+        assert not app.view["messageGood"]
+
+        # Cancelling the open picture request removes REQUEST without clearing proposals or turning access off.
+        shop.tap("Cancel request")
+        assert app.view["agent"]["enabled"]
+        assert not app.view["agent"]["request"]
+        assert app.view["agent"]["requestedCount"] == 0
+        assert app.view["agent"]["count"] == 4
+        assert app.view["agent"]["validPictures"] == 0
+        assert not (exchange / "request.json").exists()
+        shop.read("Cancelled the open picture request.")
+        shop.clear()
     finally:
         shop.view.setSource(QUrl())
         app.close()
@@ -825,8 +1070,9 @@ def test_a_long_supplier_fits_the_product_screen_and_its_report(shop: Shop) -> N
     shop.admin("admin")
     app.pick("pie")
     shop.tap("Supplier: none")
-    shop.write(supplier.lower())
-    assert app.products["pie"].supplier == supplier  # spelled as the one already in use
+    shop.clear()
+    shop.tap(supplier)  # picked from those in use
+    assert app.products["pie"].supplier == supplier
     shop.read(f"Supplier: {supplier}")
     shop.read("In stock: 12")
     shop.clear()
@@ -837,9 +1083,8 @@ def test_a_long_supplier_fits_the_product_screen_and_its_report(shop: Shop) -> N
 
     assert area("Correct count").bottom() <= area("Import CSV").top()
     shop.tap(f"Supplier: {supplier}")
-    for _ in supplier:
-        app.nameBack()
-    app.nameOk()
+    shop.clear()
+    shop.tap("No supplier")
     shop.read("Supplier: none")
 
     shop.admin("reports")
@@ -892,6 +1137,147 @@ def test_the_backup_warning_and_screen_fit(shop: Shop, tmp_path: Path) -> None:
         app.changed.emit()
         shop.read("Change folder")
         shop.read("Back up now")
+        shop.clear()
+    finally:
+        shop.view.setSource(QUrl())
+        app.close()
+        till.close()
+
+
+def test_saved_screen_adapts_hero_and_aligns_receipt_columns(shop: Shop) -> None:
+    app = shop.app
+    long_key = next(iter(app.products))
+    original = app.products[long_key]
+    app.products[long_key] = replace(
+        original,
+        name="Artisan Handcrafted Sourdough Country Loaf with Roasted Garlic and Rosemary",
+    )
+
+    def visible_by_name(name: str) -> list[QQuickItem]:
+        QTest.qWait(30)
+        found: list[QQuickItem] = []
+
+        def look(item: QQuickItem) -> None:
+            if not item.isVisible():
+                return
+            if item.objectName() == name:
+                found.append(item)
+            for child in item.childItems():
+                look(child)
+
+        look(shop.view.rootObject())
+        return found
+
+    # 1. Invoice sale: hides Change $0.00 and promotes "Invoice recorded"
+    app.tap(long_key)
+    app.go("pay")
+    app.sale.pay_invoice(app.sale.due, "Sample School")
+    app._finish_or_stay(0)
+    assert app.view["screen"] == "saved"
+    assert app.view["saved"]["hasChange"] is False
+    shop.read("Invoice recorded")
+    assert not any(words.text.startswith("Change ") for words in shop.words())
+    labels = visible_by_name("receiptItemLabel")
+    prices = visible_by_name("receiptItemPrice")
+    assert len(labels) == 1 and len(prices) == 1
+    assert prices[0].property("truncated") is False
+    assert labels[0].mapToScene(QPoint(int(labels[0].width()), 0)).x() < prices[0].mapToScene(QPoint(0, 0)).x()
+    assert any(app.view["saved"]["items"][0]["price"] in line for line in app._last_receipt)
+    shop.clear()
+    app.newSale()
+
+    # 2. Exact-amount payment (zero change): hides Change $0.00 and promotes "Paid in full"
+    app.tap("bread")
+    app.go("pay")
+    app.quickCash(0)
+    app.acceptCash()
+    assert app.view["screen"] == "saved"
+    assert app.view["saved"]["hasChange"] is False
+    shop.read("Paid in full")
+    assert not any(words.text.startswith("Change ") for words in shop.words())
+    shop.clear()
+    app.newSale()
+
+    # 3. Cash sale with change due: shows 60px bold Change hero
+    app.tap("bread")
+    app.go("pay")
+    app.quickCash(2000)
+    app.acceptCash()
+    assert app.view["screen"] == "saved"
+    assert app.view["saved"]["hasChange"] is True
+    hero = shop.read("Change " + app.view["saved"]["change"])
+    assert hero.size == 60
+    assert not any(words.text in ("Paid in full", "Invoice recorded") for words in shop.words())
+    shop.clear()
+
+
+def test_drawer_screen_uses_interactive_reason_buttons_and_aligned_footer(shop: Shop) -> None:
+    app = shop.app
+    app.openDrawer("cash_drop")
+    assert not any(words.text == "Pick or type one" for words in shop.words())
+
+    app.drawerReason("Safe drop")
+    safe_drop_words = [words for words in shop.words() if words.text == "Safe drop"]
+    assert len(safe_drop_words) == 1
+    assert shop.button("Safe drop").property("selected") is True
+    assert shop.button("Type another reason").property("selected") is False
+
+    app.drawerReason("Armoured courier pickup")
+    assert shop.button("Safe drop").property("selected") is False
+    custom_btn = shop.button("Armoured courier pickup")
+    assert custom_btn.objectName() == "drawerCustomReasonBtn"
+    assert custom_btn.property("selected") is True
+
+    app.key("2")
+    app.key("0")
+    cancel_btn = shop.button("Cancel")
+    confirm_btn = shop.button("Record drop $20.00")
+    assert cancel_btn.mapToScene(QPoint(0, 0)).y() == confirm_btn.mapToScene(QPoint(0, 0)).y()
+    assert cancel_btn.height() == confirm_btn.height() >= 56
+
+
+def test_devices_screen_fit_rescan_print_progress_and_disabled_reasons(shop: Shop, tmp_path: Path) -> None:
+    class DemoHardware(Hardware):
+        def printers(self) -> list[str]:
+            return ["Counter printer"]
+
+        def ports(self) -> list[str]:
+            return ["COM3"]
+
+    till, _ = open_past_setup(tmp_path / "till")
+    shop.view.setSource(QUrl())
+    shop.view.close()
+    shop.app = app = Controller(till, hardware=DemoHardware())
+    shop.view = make_view(app)
+    shop.view.show()
+    try:
+        app.start("Alex")
+        admin(app, "devices")
+        # No printer chosen: Print a test slip and Plugged into the printer show inline reasons.
+        assert not shop.button("Print a test slip").isEnabled()
+        assert not shop.button("Plugged into the printer: no").isEnabled()
+        assert shop.button("Rescan").isEnabled()
+        reasons = [w for w in shop.words() if w.text == "Choose a receipt printer first"]
+        assert len(reasons) == 2 and all(not w.cut for w in reasons), reasons
+        shop.clear()
+
+        # Scanning state disables Rescan and switches label to Scanning...
+        app._device_scan = object()
+        app.changed.emit()
+        assert not shop.button("Scanning...").isEnabled()
+        shop.clear()
+        app._device_scan = None
+
+        # Choosing a printer clears disabled reasons; printing disables Print a test slip with Printing...
+        app.nextPrinter()
+        assert shop.button("Print a test slip").isEnabled()
+        assert shop.button("Plugged into the printer: no").isEnabled()
+        app._test_print = object()
+        app.changed.emit()
+        assert not shop.button("Printing...").isEnabled()
+        shop.clear()
+        app._test_print = None
+        app._emit("Found 1 printer and 1 scale port.")
         shop.clear()
     finally:
         shop.view.setSource(QUrl())
@@ -1127,3 +1513,234 @@ def test_the_corrections_button_and_a_backup_warning_share_the_header(shop: Shop
         shop.view.setSource(QUrl())
         app.close()
         till.close()
+
+
+def test_correction_entry_guard_back_preservation_reason_editing_and_paged_history(shop: Shop) -> None:
+    app = shop.app
+    # 1. Refunded sale: Correct payment stays visible, disabled, with inline reason.
+    refunded_sale = sold_on(shop)
+    quantities = [line.quantity for line in app.till.past_sale(refunded_sale).lines]
+    (quote,) = app.till.quotes(refunded_sale, quantities, False)
+    app.till.refund("ref-1", refunded_sale, "Alex", "Changed their mind", quote, frozenset(), False)
+
+    # 2. Invoice-only sale: disabled with Use Invoices screen.
+    app.tap("pie")
+    app.go("pay")
+    app.sale.pay_invoice(app.sale.due, "Maple Hall")
+    app._finish_or_stay(0)
+    invoice_sale = int(app.view["saved"]["receipt"])
+    app.newSale()
+
+    # 3. Voucher-only sale: disabled with Cannot be corrected.
+    app.till.set_eligible(["pie"], "Voucher", True)
+    app.tap("pie")
+    app.go("pay")
+    while app.sale.due > 0:
+        app.sale.pay_other("Voucher", 500, admin=True)
+    app._finish_or_stay(0)
+    voucher_sale = int(app.view["saved"]["receipt"])
+    app.newSale()
+
+    # 4. Correctable sale with a counted product (so restock toggle is available).
+    counted = replace(app.till.products["pie"], stock=10)
+    app.till.put_product(counted)
+    normal_sale = sold_on(shop)
+
+    shop.admin("refund")
+
+    for number, expected_reason in (
+        (refunded_sale, "Sale has a refund"),
+        (invoice_sale, "Use Invoices screen"),
+        (voucher_sale, "Cannot be corrected"),
+    ):
+        app.refundOpen(number)
+        r = app.view["refund"]
+        assert r["showCorrect"] is True
+        assert r["canCorrect"] is False
+        assert r["correctReason"] == expected_reason
+        shop.read(expected_reason)
+        shop.clear()
+        app.refundBack()
+
+    # Payment buttons on CorrectionScreen are disabled when problem is set (defensive check).
+    app.refundOpen(refunded_sale)
+    app.correctionOpen()
+    assert app.view["correction"]["problem"]
+    assert all(not p["enabled"] for p in app.view["correction"]["payments"])
+    app.correctionBack()
+    app.refundBack()
+
+    # 5. Back without saving preserves in-progress refund selections.
+    app.refundOpen(normal_sale)
+    assert app.view["refund"]["canCorrect"] is True
+    assert app.view["refund"]["correctReason"] == ""
+    app.refundStep(0, 1)
+    app.refundRestock(0)
+    app.refundReason("Damaged or spoiled")
+    before = app.view["refund"]
+    assert before["rows"][0]["back"] == "1"
+    assert before["rows"][0]["restock"] is True
+    assert before["reason"] == "Damaged or spoiled"
+
+    app.correctionOpen()
+    # 6. Custom reason pre-fill and blank validation.
+    app.correctionMethod("Cash")
+    app.correctionTypeReason()
+    assert app.view["naming"]["text"] == ""
+    for ch in "Customer switched to debit card":
+        app.nameKey(ch)
+    app.nameOk()
+    assert app.view["correction"]["reason"] == "Customer switched to debit card"
+
+    # Reopening pre-fills the custom reason.
+    app.correctionTypeReason()
+    assert app.view["naming"]["text"] == "Customer switched to debit card"
+    # Clearing and pressing OK keeps NameScreen open with "Type a reason." in red.
+    app.nameClear()
+    app.nameOk()
+    assert app.view["naming"]["message"] == "Type a reason."
+    # Cancelling leaves previous custom reason intact.
+    app.nameCancel()
+    assert app.view["correction"]["reason"] == "Customer switched to debit card"
+
+    # Returning via The sale without saving preserves RefundDesk state.
+    app.correctionBack()
+    assert app.view["screen"] == "refund"
+    after = app.view["refund"]
+    assert after["rows"][0]["back"] == "1"
+    assert after["rows"][0]["restock"] is True
+    assert after["reason"] == "Damaged or spoiled"
+
+    # 7. Recording 4 corrections shows paged history (Page 1 of 2 / Page 2 of 2) and (corrected) badge in Sales list.
+    app.correctionOpen()
+    for target in ("Cash", "Credit", "Debit", "Cash"):
+        app.correctionMethod(target)
+        app.correctionReason("Wrong button")
+        app.correctionConfirm()
+        passcode(shop)
+        app.correctionBack()
+        # After saving, RefundDesk reloads the sale (selections reset).
+        assert app.view["refund"]["rows"][0]["back"] == "0"
+        app.correctionOpen()
+
+    c = app.view["correction"]
+    assert c["historyPage"] == 0 and c["historyPages"] == 2 and len(c["history"]) == 3
+    shop.read("Page 1 of 2")
+    shop.clear()
+    app.correctionHistoryTurn(1)
+    c2 = app.view["correction"]
+    assert c2["historyPage"] == 1 and len(c2["history"]) == 1
+    shop.read("Page 2 of 2")
+    shop.clear()
+
+    # Back to Sales list -> corrected sale has (corrected) badge.
+    app.correctionBack()
+    app.refundBack()
+    sales = {row["number"]: row for row in app.view["refund"]["sales"]}
+    assert sales[normal_sale]["corrected"] is True
+    assert sales[invoice_sale]["corrected"] is False
+    assert any("(corrected)" in w.text for w in shop.words())
+    shop.clear()
+
+
+def test_day_close_corrections_list_switches_between_totals_and_paged_by_sale(shop: Shop) -> None:
+    app = shop.app
+    sales = [sold_on(shop) for _ in range(7)]
+    book = CorrectionStore(app.till.store)
+    for idx, number in enumerate(sales):
+        book.correct(
+            f"close-corr-{idx}",
+            number,
+            book.standing(number)[0],
+            "Cash",
+            f"Reason number {idx + 1}",
+            "Alex",
+            "Admin",
+        )
+    app.till.saved()
+
+    def check_overlay() -> None:
+        shop.tap("Payments corrected")
+        shop.read("Totals")
+        shop.read("By sale")
+        shop.read("Cash")
+        shop.clear()
+        shop.tap("By sale")
+        shop.read("Page 1 of 2")
+        assert any(w.text.startswith(f"Sale {sales[-1]}  \u00b7  ") for w in shop.words())
+        shop.read("Reason number 7")
+        assert any(w.text == "By Alex, allowed by Admin" for w in shop.words())
+        shop.clear()
+        shop.tap("Next")
+        shop.read("Page 2 of 2")
+        assert any(w.text.startswith(f"Sale {sales[0]}  \u00b7  ") for w in shop.words())
+        shop.read("Reason number 1")
+        shop.clear()
+        shop.tap("Totals")
+        shop.read("Cash")
+        shop.clear()
+        shop.tap("Close list")
+        shop.clear()
+
+    close = shop.admin("close")
+    check_overlay()
+    shop.press(close["expected"].lstrip("$").replace(",", "").replace(".", ""))
+    app.saveCount()
+    app.finishDay()
+    if app.view["close"].get("confirming"):
+        app.confirmClose()
+    assert app.view["screen"] == "close_done"
+    check_overlay()
+    app.closeDone()
+    shop.admin("reports")
+    assert app._open_close_history(1) == ""
+    app._emit()
+    check_overlay()
+
+
+def test_groups_are_made_and_changed_by_tapping_and_everything_fits(shop: Shop) -> None:
+    app = shop.app
+    long = "Hand poured seasonal candle, large size"
+    app.till.put_product(replace(app.products["bread"], name=long, group_name="Winter gift range for the window"))
+    shop.admin("admin")
+    shop.tap("Groups")
+    shop.clear()
+    shop.tap("Winter gift range for the window")
+    shop.clear()
+    shop.read(long)
+    QTest.qWait(QGuiApplication.styleHints().mouseDoubleClickInterval())  # the editor ignores a double tap's second
+    shop.tap("Coffee")
+    assert app.products["coffee"].group_name == "Winter gift range for the window"
+    shop.clear()
+    shop.tap("Remove group")
+    shop.clear()
+    shop.tap("Keep it")
+    shop.tap("Done")
+    shop.tap("Cancel")
+    app.go("sell")
+    app.tap("__group__:Winter gift range for the window")
+    shop.read(long)  # whole, on its choice
+    shop.clear()
+
+
+def test_a_group_that_cannot_be_saved_is_said_on_the_panel(shop: Shop, monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    app = shop.app
+    app.till.put_product(replace(app.products["bread"], group_name="Gifts"))
+    shop.admin("admin")
+    monkeypatch.setattr(app.till.store, "import_products", refuse)
+    for panel in ("Groups", "Gifts"):
+        shop.tap(panel)
+    QTest.qWait(QGuiApplication.styleHints().mouseDoubleClickInterval())  # the editor ignores a double tap's second
+    shop.tap("Coffee")
+    shop.read(app.view["message"])
+    shop.clear()
+    shop.tap("Done")
+    shop.tap("Cancel")
+    app.pick("coffee")
+    shop.tap("Group: none")
+    shop.tap("Gifts")
+    shop.read(app.view["message"])
+    shop.clear()

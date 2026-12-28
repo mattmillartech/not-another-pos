@@ -238,6 +238,69 @@ def test_part_of_a_code_is_never_taken_for_a_whole_one() -> None:
     assert got == []
 
 
+@pytest.mark.parametrize("terminator", ["\r", "\t"])
+def test_jitter_split_scan_within_guard_window_is_spoilt_and_emits_nothing(terminator: str) -> None:
+    scanner, got = KeyboardScanner(), []
+    scanner.subscribe(got.append)
+
+    # 10 ms key spacing with a single 55 ms mid-scan gap after character 6
+    at = typed(scanner, "123456", 1000, 10)
+    assert not scanner.starts_burst(at - 10 + 55)
+    at = typed(scanner, "7890128", at - 10 + 55, 10)
+    assert scanner.ends_burst(at)
+    assert scanner.take() is None
+    assert got == []
+
+    # Same 55 ms split followed by Enter or Tab via key() emits nothing
+    at = typed(scanner, "123456", at + 500, 10)
+    at = typed(scanner, "7890128" + terminator, at - 10 + 55, 10)
+    assert got == []
+
+    # Split code with a 200 ms gap followed by Enter emits nothing
+    at = typed(scanner, "000", at + 500, 10)
+    at = typed(scanner, "1005" + terminator, at - 10 + 200, 10)
+    assert got == []
+
+
+def test_late_code_split_with_short_suffix_still_ends_burst_and_spoils() -> None:
+    scanner, got = KeyboardScanner(), []
+    scanner.subscribe(got.append)
+
+    # 11-character rapid prefix, 55 ms gap, 2 trailing characters
+    at = typed(scanner, "12345678901", 1000, 10)
+    at = typed(scanner, "28", at - 10 + 55, 10)
+    assert scanner.ends_burst(at)
+    assert scanner.take() is None
+    assert got == []
+
+    # Same sequence ended by key("\r") emits nothing and resets cleanly
+    at = typed(scanner, "12345678901", at + 500, 10)
+    at = typed(scanner, "28", at - 10 + 55, 10)
+    assert scanner.ends_burst(at)
+    assert not scanner.key("\r", at)
+    assert got == []
+
+
+def test_clean_scan_succeeds_after_guard_window_and_manual_typing_does_not_end_burst() -> None:
+    scanner, got = KeyboardScanner(), []
+    scanner.subscribe(got.append)
+
+    # Pause longer than SPLIT_GUARD (250 ms) allows a clean scan
+    at = typed(scanner, "123", 1000, 10)
+    start_after_pause = at - 10 + 260
+    assert scanner.starts_burst(start_after_pause)
+    at = typed(scanner, "0001005\r", start_after_pause, 10)
+    assert got == ["0001005"]
+
+    # Manual typing at 90 ms per key followed by Enter within 40 ms does not trigger ends_burst
+    got.clear()
+    at = typed(scanner, "1234", at + 500, 90)
+    enter_at = at - 90 + 40
+    assert not scanner.ends_burst(enter_at)
+    assert not scanner.key("\r", enter_at)
+    assert got == []
+
+
 def test_a_scan_finds_the_barcode_first_then_the_short_code() -> None:
     def item(key: str, barcode: str = "", code: str = "") -> Product:
         return Product(key, key, 100, "Food", barcode=barcode, code=code)

@@ -17,8 +17,8 @@ Item {
     Label {
         x: 16; y: 72; width: 488
         wrapMode: Text.WordWrap
-        font.pixelSize: 16
-        color: "#4a545e"
+        font.pixelSize: Theme.fontMd
+        color: Theme.textMuted
         text: "Cashiers who can sign in on the till. Past sales keep the name recorded when they were made."
     }
 
@@ -28,21 +28,21 @@ Item {
         Repeater {
             model: screen.s.rows || []
             Rectangle {
-                width: 488; height: 68; radius: 8
-                color: modelData.on ? "#1f3b57" : "white"
-                border.color: modelData.on ? color : "#8b949e"
+                width: 488; height: 68; radius: Theme.radiusMd
+                color: modelData.on ? Theme.selected : Theme.surface
+                border.color: modelData.on ? color : Theme.border
                 Label {
                     x: 14; y: 10; width: 460
-                    font.pixelSize: 18; font.bold: true
+                    font.pixelSize: Theme.fontBody; font.bold: true
                     elide: Text.ElideRight
-                    color: modelData.on ? "white" : "#16202a"
+                    color: modelData.on ? Theme.textOnDark : Theme.textPrimary
                     text: modelData.name
                 }
                 Label {
                     x: 14; y: 38; width: 460
-                    font.pixelSize: 15
+                    font.pixelSize: Theme.fontBodySm
                     elide: Text.ElideRight
-                    color: modelData.on ? "#cbd5e1" : "#4a545e"
+                    color: modelData.on ? Theme.textOnSelectedMuted : Theme.textMuted
                     text: modelData.detail
                 }
                 MouseArea { anchors.fill: parent; onClicked: screen.app.staffPick(modelData.name) }
@@ -74,7 +74,7 @@ Item {
             Label {
                 width: 344; height: 48
                 verticalAlignment: Text.AlignVCenter
-                font.pixelSize: 24; font.bold: true
+                font.pixelSize: Theme.fontHeading; font.bold: true
                 elide: Text.ElideRight
                 text: screen.one.name || ""
             }
@@ -83,7 +83,7 @@ Item {
 
         Column {
             spacing: 8
-            Label { font.pixelSize: 16; color: "#16202a"; text: "Passcode" }
+            Label { font.pixelSize: Theme.fontMd; color: Theme.textPrimary; text: "Passcode" }
             Row {
                 spacing: 12
                 Btn {
@@ -110,9 +110,9 @@ Item {
             }
             Label {
                 width: 480
-                font.pixelSize: 15
+                font.pixelSize: Theme.fontBodySm
                 wrapMode: Text.WordWrap
-                color: "#4a545e"
+                color: Theme.textMuted
                 text: "Deactivating hides this cashier from the Start screen while keeping all past sales and reports."
             }
         }
@@ -121,7 +121,7 @@ Item {
     Column {
         x: 528; y: 400; width: 480; spacing: 8
         visible: !screen.v.editingStaffLimit
-        Label { font.pixelSize: 16; color: "#4a545e"; text: "Store-wide staff rule" }
+        Label { font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: "Store-wide staff rule" }
         Btn {
             width: 480; height: 56
             text: "Staff discount limit: " + screen.v.staffLimit
@@ -129,9 +129,9 @@ Item {
         }
         Label {
             width: 480
-            font.pixelSize: 15
+            font.pixelSize: Theme.fontBodySm
             wrapMode: Text.WordWrap
-            color: "#4a545e"
+            color: Theme.textMuted
             text: "Maximum discount any cashier can apply without an admin passcode. Set to 0% for admin only."
         }
     }
@@ -141,7 +141,7 @@ Item {
         y: 80
         visible: !!screen.v.editingStaffLimit
         Label { width: 480; wrapMode: Text.WordWrap; text: "Staff discount limit (0 means admin only)" }
-        Label { y: 28; font.pixelSize: 48; text: (screen.v.entry || "0") + "%" }
+        Label { y: 28; font.pixelSize: Theme.fontDisplayLg; text: (screen.v.entry || "0") + "%" }
         Keypad { app: screen.app; y: 100 }
         Row {
             y: 436
@@ -149,7 +149,7 @@ Item {
             Btn { width: 160; height: 72; text: "Cancel"; onTapped: screen.app.cancelStaffDiscountLimit() }
             Btn { width: 160; height: 72; primary: true; text: "Save limit"; enabled: screen.v.entry !== ""; onTapped: screen.app.saveStaffDiscountLimit() }
         }
-        Label { y: 520; width: 480; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
+        Label { y: 520; width: 480; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: screen.v.message }
     }
 
     Label {
@@ -157,7 +157,7 @@ Item {
         x: 528; y: 616; width: 480; height: 68
         verticalAlignment: Text.AlignBottom
         wrapMode: Text.WordWrap
-        color: "#a3261b"
+        color: Theme.danger
         font.bold: true
         text: screen.v.message
     }

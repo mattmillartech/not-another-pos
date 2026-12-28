@@ -99,7 +99,7 @@ Item {
         Column {
             spacing: 2
             Label { text: "Admin passcodes" }
-            Label { font.pixelSize: 15; color: "#4a545e"; text: "Cashier passcodes are managed in Staff." }
+            Label { font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: "Cashier passcodes are managed in Staff." }
         }
         Repeater {
             model: (v.people || []).filter(function(p) { return p.admin })
@@ -162,14 +162,14 @@ Item {
             Btn { width: 160; height: 72; text: "Cancel"; onTapped: componentRoot.app.cancelCode() }
             Btn { width: 160; height: 72; primary: true; text: v.newCode.code ? "Save" : "Next"; enabled: v.entry !== ""; reason: v.newCode.code ? "Enter a value" : "Enter a code"; onTapped: componentRoot.app.saveCode() }
         }
-        Label { y: 592; width: 380; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
+        Label { y: 592; width: 380; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: v.message }
     }
     Item {
         x: 620
         y: 100
         visible: t.enabled && t.editing !== ""
         Label { text: t.editing + ", percent" }
-        Label { y: 28; font.pixelSize: 48; text: (v.entry || "0") + "%" }
+        Label { y: 28; font.pixelSize: Theme.fontDisplayLg; text: (v.entry || "0") + "%" }
         Keypad { app: componentRoot.app; y: 100 }
         Row {
             y: 436
@@ -177,7 +177,7 @@ Item {
             Btn { width: 160; height: 72; text: "Cancel"; onTapped: componentRoot.app.cancelRate() }
             Btn { width: 160; height: 72; primary: true; text: "Save rate"; enabled: !!t.canSaveRate; reason: t.rateHint ? "0% to 100% only" : "Enter a rate"; onTapped: componentRoot.app.saveRate() }
         }
-        Label { y: 520; width: 380; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message || t.rateHint || "" }
+        Label { y: 520; width: 380; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: v.message || t.rateHint || "" }
     }
-    Label { visible: !(t.enabled && t.editing !== "") && !v.newCode.title; x: 16; y: 730; width: 560; color: "#a3261b"; font.bold: true; text: v.message }
+    Label { visible: !(t.enabled && t.editing !== "") && !v.newCode.title; x: 16; y: 730; width: 560; color: Theme.danger; font.bold: true; text: v.message }
 }
