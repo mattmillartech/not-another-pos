@@ -61,7 +61,7 @@ Enter the spaced 64-hex recovery key at the prompt and press Enter. This calls `
 
 Close the till. Before copying the backup to `DIR/till.db`, move `till.db`, `till.db-wal` and `till.db-shm` together to a folder of their own, and keep them: a till that stopped unexpectedly has saved sales in `till.db-wal` that are not in `till.db`. Then copy the backup in and start the till.
 
-Startup refuses a `till.db-wal` that does not belong to `till.db`, and changes neither file; move `till.db-wal` and `till.db-shm` aside and start again. It can tell this for a backup, which is encrypted with a new salt. It cannot tell it for a plain file copy of the same database put back beside a later log, and would replay that log onto it, so always move the three together.
+Startup refuses a `till.db-wal` that does not belong to `till.db`, and changes neither file; move `till.db-wal` and `till.db-shm` aside and start again. It can tell only when the log was written under another salt, as when a newly made backup is put back over the till it was taken from. It cannot tell for a plain file copy of the same database, or for a backup put back again over a till already started from that same backup: it would replay the later log onto it. So always move the three together.
 
 ## Delivery gates
 
