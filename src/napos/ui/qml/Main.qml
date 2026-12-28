@@ -13,6 +13,7 @@ Rectangle {
     Component { id: agentScreenComponent; AgentScreen { app: componentRoot.app } }
     Component { id: importScreenComponent; ImportScreen { app: componentRoot.app } }
     Component { id: refundScreenComponent; RefundScreen { app: componentRoot.app } }
+    Component { id: correctionScreenComponent; CorrectionScreen { app: componentRoot.app } }
     Component { id: closeScreenComponent; CloseScreen { app: componentRoot.app } }
     Component { id: closeDoneScreenComponent; CloseDoneScreen { app: componentRoot.app } }
     Component { id: payoutScreenComponent; PayoutScreen { app: componentRoot.app } }
@@ -51,6 +52,7 @@ Rectangle {
                 case "agent": return agentScreenComponent
                 case "import": return importScreenComponent
                 case "refund": return refundScreenComponent
+                case "correction": return correctionScreenComponent
                 case "close": return closeScreenComponent
                 case "close_done": return closeDoneScreenComponent
                 case "payouts": return payoutScreenComponent
