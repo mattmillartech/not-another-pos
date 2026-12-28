@@ -49,7 +49,7 @@ Rectangle {
             bottomRightKey: "OK"
             bottomRightPrimary: true
             bottomRightEnabled: !!l.canSubmit
-            keyHandler: function(k) { k === "back" ? componentRoot.app.lockBack() : k === "OK" ? componentRoot.app.lockOk() : componentRoot.app.lockKey(k) }
+            keyHandler: function(k) { k === "back" ? componentRoot.app.lockBack() : k === "OK" ? componentRoot.app.lockOk() : componentRoot.app.lockTap(k) }
         }
         Btn { width: 328; height: 64; text: l.cancel || "Cancel"; onTapped: componentRoot.app.lockCancel() }
         Label { width: 328; horizontalAlignment: Text.AlignHCenter; color: Theme.danger; font.bold: true; wrapMode: Text.WordWrap; text: l.message || componentRoot.app.view.message }

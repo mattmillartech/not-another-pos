@@ -54,7 +54,7 @@ Rectangle {
         width: 340
         anchors.verticalCenter: parent.verticalCenter
         Label {
-            visible: header.title !== ""
+            visible: header.title !== "" && header.admin
             width: parent.width
             color: Theme.textOnDark
             font.pixelSize: Theme.fontBodySm
@@ -90,7 +90,7 @@ Rectangle {
         Rectangle {
             visible: banner.warning !== ""
             width: banner.width
-            height: warningText.implicitHeight
+            height: warningText.implicitHeight + 6
             radius: Theme.radiusSm
             color: warningArea.pressed ? Theme.dangerPressed : Theme.danger
             border.width: header.warningTappable ? 1 : 0

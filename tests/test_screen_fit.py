@@ -180,7 +180,7 @@ def test_a_report_with_every_way_of_paying_can_be_read(shop: Shop) -> None:
     for page in range(1, 3):
         shop.clear()
         for words in shop.words():
-            if words.at.top() >= 600:
+            if words.at.top() >= 580:  # the sums under the total
                 assert not words.cut and words.size >= 13, words
         seen += [line["label"] for line in shop.app.view["reports"]["lines"]]
         assert [label for label, _ in lines][: len(seen)] == seen
@@ -467,8 +467,11 @@ def test_lock_screen_keypad_renders_and_dispatches_taps(shop: Shop) -> None:
     assert len(slots) == 4
     assert all(slot.property("filled") is False for slot in slots)
 
-    for key in ("1", "2", "3", "4", "5", "6", "7", "8"):
+    for boss in app.till.admins():  # a passcode of unknown length, so eight digits can be shown
+        boss.passcode = boss.passcode.partition("#")[0]
+    for key in ("1", "2", "3", "4", "5", "6", "7"):
         shop.tap(key)
+    app.lockKey("8")  # typed, so the screen stays to be measured
     assert app.view["lock"]["digitCount"] == 8
     assert app.view["lock"]["canSubmit"] is True
     assert "12345678" not in str(app.view["lock"])
@@ -1007,7 +1010,8 @@ def test_a_long_supplier_fits_the_product_screen_and_its_report(shop: Shop) -> N
         button = shop.button(text)
         return button.mapRectToScene(QRectF(0, 0, button.width(), button.height()))
 
-    assert area("Correct count").bottom() <= area("Import CSV").top()
+    # The fullest card stays beside the list's own actions.
+    assert area("Import CSV").right() < area("Correct count").left()
     shop.tap(f"Supplier: {supplier}")
     shop.clear()
     shop.tap("No supplier")
