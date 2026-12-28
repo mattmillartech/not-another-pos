@@ -27,6 +27,7 @@ from napos.domain.payouts import CASH, OTHER, Order, Payee, PayeeKind, Payout, R
 from napos.domain.refunds import RefundBlocked
 from napos.domain.reports import (
     COLUMNS,
+    DEFAULT_COLUMNS,
     GROUPS,
     SALES,
     Layout,
@@ -454,6 +455,9 @@ def test_the_file_is_safe_in_a_spreadsheet_and_replaces_nothing(tmp_path: Path) 
         "-7.00",
         "0.00",
         "-7.00",
+        "",
+        "",
+        "",
     ]  # numbers stay numbers
     first = write_report_file(tmp_path, "sales.csv", text)
     second = write_report_file(tmp_path, "sales.csv", text)
@@ -997,7 +1001,7 @@ def test_sales_by_hour_groups_chronologically_aggregates_days_attributes_refunds
     file_name, csv_text = desk.export()
     assert file_name == "sales-by-hour-2026-03-11.csv"
     rows = list(csv.reader(io.StringIO(csv_text)))
-    assert rows[0] == ["Hour", *COLUMNS.values()]
+    assert rows[0] == ["Hour", *(COLUMNS[c] for c in DEFAULT_COLUMNS)]
     assert [row[0] for row in rows[1:5]] == [
         "00:00 - 01:00",
         "09:00 - 10:00",
