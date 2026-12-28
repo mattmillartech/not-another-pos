@@ -16,7 +16,7 @@ import pytest
 from sqlcipher3 import dbapi2 as sqlcipher
 
 from napos.data import database, keys, permissions
-from napos.data.database import MIGRATIONS, StaleLog, WrongKey, backup, connect
+from napos.data.database import MIGRATIONS, DamagedLog, StaleLog, UncheckedLog, WrongKey, backup, connect
 from napos.data.keys import create_key, key_from_recovery, read_key, recovery_text, restore_key
 from napos.data.permissions import restrict_dir, restrict_file, try_to_restrict
 from napos.data.store import (
@@ -37,7 +37,7 @@ from napos.domain.refunds import Choice, Method
 from napos.domain.sale import Product, Sale
 from napos.domain.tax import TaxRate, TaxSettings
 from napos.services.access import hash_passcode
-from napos.services.till import SaveFailed, Till
+from napos.services.till import SaveFailed, Till, open_trial
 
 VOUCHER = Method("Voucher", denomination=500, restricted=True, same_form=True)
 METHODS = {VOUCHER.key: VOUCHER}
@@ -1525,3 +1525,164 @@ def test_pieces_with_a_unit_sold_before_tares_are_not_taken_for_weights(
     # A kilogram of anything, and a typed weight, stay as they are: they may have been weighed.
     assert weights == [0, 1000, 1000, 1000]
     new.close()
+
+
+def log_without_page_one(tmp_path: Path, key: bytes) -> tuple[Path, Path]:
+    """A backup, and the files left by a power cut after rows were changed in place: no page 1 in the log."""
+    live = tmp_path / "live"
+    live.mkdir()
+    db = connect(live / "till.db", key)
+    db.execute("CREATE TABLE filler(a INTEGER PRIMARY KEY, x TEXT)")
+    for _ in range(60):
+        db.execute("INSERT INTO filler (x) VALUES (?)", ("a" * 900,))
+    db.close()
+    backup(live / "till.db", tmp_path / "backup.db", key)
+    db = connect(live / "till.db", key)
+    db.execute("UPDATE filler SET x = ? WHERE a > 20", ("b" * 900,))
+    stopped = tmp_path / "stopped"
+    stopped.mkdir()
+    for name in ("till.db", "till.db-wal", "till.db-shm"):
+        shutil.copyfile(live / name, stopped / name)
+    db.close()
+    log = (stopped / "till.db-wal").read_bytes()
+    assert 1 not in {int.from_bytes(log[at : at + 4], "big") for at in range(32, len(log), 4096 + 24)}
+    return tmp_path / "backup.db", stopped
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_a_foreign_log_of_later_pages_is_refused(tmp_path: Path, key: bytes, damaged: bool) -> None:
+    restored, stopped = log_without_page_one(tmp_path, key)
+    database_file, log = stopped / "till.db", stopped / "till.db-wal"
+    content = bytearray(restored.read_bytes())
+    if damaged:  # so that neither the file with the log nor the file alone reads cleanly
+        content[3 * 4096 + 100] ^= 0xFF
+    database_file.write_bytes(content)
+    before = database_file.read_bytes(), log.read_bytes()
+
+    with pytest.raises((StaleLog, DamagedLog), match="Nothing was changed") as refused:
+        connect(database_file, key)
+    assert isinstance(refused.value, DamagedLog if damaged else StaleLog)
+    assert "till.db-wal" in str(refused.value) and "keep" in str(refused.value).lower()
+    assert (database_file.read_bytes(), log.read_bytes()) == before
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [OSError(errno.ENOSPC, "No space left on device"), sqlcipher.OperationalError("database or disk is full")],
+)
+def test_a_log_that_cannot_be_checked_for_want_of_space_changes_nothing(
+    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    _, stopped = till_stopped_mid_day(tmp_path, key)
+    database_file, log = stopped / "till.db", stopped / "till.db-wal"
+    before = database_file.read_bytes(), log.read_bytes()
+
+    def full(*_: object) -> None:
+        raise failure
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "copyfile", full)
+        with pytest.raises(UncheckedLog, match="MB free") as refused:
+            connect(database_file, key)
+    assert "nothing was changed" in str(refused.value) and "Do not delete till.db-wal" in str(refused.value)
+    assert (database_file.read_bytes(), log.read_bytes()) == before
+    assert not list(stopped.glob("*.check-*"))
+    assert sales_in(database_file, key) == 2
+
+
+def test_a_damaged_schema_page_beside_a_log_is_not_called_a_wrong_key(tmp_path: Path, key: bytes) -> None:
+    live = tmp_path / "live"
+    live.mkdir()
+    db = connect(live / "till.db", key)
+    for number in range(100):
+        db.execute(f"CREATE TABLE filler_{number} (a, b, c, d, e, f, g, h)")
+    db.close()
+    content = (live / "till.db").read_bytes()
+    db = connect(live / "till.db", key)
+    db.execute("CREATE TABLE last (a)")  # something in the log
+    log = (live / "till.db-wal").read_bytes()
+    db.close()
+    logged = {int.from_bytes(log[at : at + 4], "big") for at in range(32, len(log), 4096 + 24)}
+
+    def schema_unreadable(path: Path) -> bool:
+        reader = sqlcipher.connect(str(path))
+        try:
+            reader.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
+            reader.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        except sqlcipher.DatabaseError as error:
+            return "malformed" in str(error)
+        finally:
+            reader.close()
+        return False
+
+    probe = tmp_path / "probe.db"
+    for page in range(2, len(content) // 4096 + 1):
+        if page not in logged:
+            damaged = bytearray(content)
+            damaged[(page - 1) * 4096 + 100] ^= 0xFF
+            probe.write_bytes(damaged)
+            if schema_unreadable(probe):
+                break
+    else:
+        pytest.fail("no schema page outside the log")
+    stopped = tmp_path / "stopped"
+    stopped.mkdir()
+    (stopped / "till.db").write_bytes(damaged)
+    (stopped / "till.db-wal").write_bytes(log)
+
+    with pytest.raises(DamagedLog, match="Nothing was changed"):
+        connect(stopped / "till.db", key)
+    assert (stopped / "till.db").read_bytes() == damaged and (stopped / "till.db-wal").read_bytes() == log
+
+
+@pytest.mark.parametrize("log_left", [True, False])
+def test_copies_left_by_a_killed_check_are_removed(tmp_path: Path, key: bytes, log_left: bool) -> None:
+    _, stopped = till_stopped_mid_day(tmp_path, key)
+    if not log_left:  # moved aside since, or written into the database
+        connect(stopped / "till.db", key).close()
+        assert not (stopped / "till.db-wal").exists()
+    left = stopped / "till.db.check-ab12_xyz"
+    left.mkdir()
+    (left / "till.db").write_bytes(b"a whole copy")
+    other = stopped / "till.db.check-my-notes"
+    other.mkdir()
+    assert sales_in(stopped / "till.db", key) == 2
+    assert not left.exists() and other.exists()
+
+
+def test_a_copy_that_cannot_be_removed_does_not_stop_the_till(
+    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, stopped = till_stopped_mid_day(tmp_path, key)
+    left = stopped / "till.db.check-ab12_xyz"
+    left.mkdir()
+    (left / "till.db").write_bytes(b"held open by something else")
+    unlink = os.unlink
+
+    def held(path: Any, *, dir_fd: int | None = None) -> None:
+        if dir_fd is not None or ".check-" in str(path):
+            raise PermissionError(errno.EACCES, "in use")
+        unlink(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "unlink", held)
+        assert sales_in(stopped / "till.db", key) == 2
+
+
+def test_the_log_of_a_running_till_is_not_checked_when_it_is_backed_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "till"
+    till = open_trial(folder, [BREAD], TaxSettings())
+    key = read_key(folder / "till.key")
+
+    def copied_while_written(path: Path, key: bytes, with_log: bool) -> str:
+        return "damaged" if with_log else "ok"
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(database, "_read_copy", copied_while_written)
+            backup(folder / "till.db", tmp_path / "copy.db", key)
+    finally:
+        till.close()
+    assert (tmp_path / "copy.db").exists()

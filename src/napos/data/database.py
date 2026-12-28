@@ -18,6 +18,7 @@ from urllib.parse import quote
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
 from .keys import sync_folder
+from .lock import FolderLock, TillInUse
 from .permissions import try_to_restrict
 
 Connection = Any  # sqlcipher3 ships no type information
@@ -658,6 +659,14 @@ class StaleLog(Exception):
     """The write-ahead log beside the database belongs to another copy of it."""
 
 
+class DamagedLog(Exception):
+    """The database reads cleanly neither with the log beside it nor without."""
+
+
+class UncheckedLog(Exception):
+    """The log beside the database could not be checked, so neither file was touched."""
+
+
 def _log_of(path: Path) -> Path:
     return path.with_name(f"{path.name}-wal")
 
@@ -665,7 +674,8 @@ def _log_of(path: Path) -> Path:
 def _read_copy(path: Path, key: bytes, with_log: bool) -> str:
     """Read every page of a private copy: "ok", "damaged", or "unreadable" when it cannot be opened."""
     prefix = f"{path.name}.check-"
-    with tempfile.TemporaryDirectory(dir=path.parent, prefix=prefix) as folder:
+    # A file something else holds open on Windows cannot be removed yet; the next check tries again.
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=prefix, ignore_cleanup_errors=True) as folder:
         copy = Path(folder) / path.name
         shutil.copyfile(path, copy)
         if with_log:
@@ -678,33 +688,82 @@ def _read_copy(path: Path, key: bytes, with_log: bool) -> str:
             return "damaged" if reader.execute("PRAGMA cipher_integrity_check").fetchall() else "ok"
         except sqlcipher.OperationalError:
             raise  # a busy or failing disk says nothing about the log
-        except sqlcipher.DatabaseError:
-            return "unreadable"
+        except sqlcipher.DatabaseError as error:
+            # As in connect: only this message can mean the key. A damaged page raises another.
+            return "unreadable" if "file is not a database" in str(error) else "damaged"
         finally:
             reader.close()
 
 
-def _check_log(path: Path, key: bytes) -> None:
-    """Refuse a write-ahead log that does not belong to the database, before anything opens the two.
+def _remove_old_checks(path: Path) -> None:
+    """Remove the copies a check left behind when it was killed. Each can be as large as the database."""
+    left = re.compile(rf"{re.escape(path.name)}\.check-[a-z0-9_]{{8}}")  # as tempfile names them
+    try:
+        for folder in path.parent.iterdir():
+            if left.fullmatch(folder.name):
+                shutil.rmtree(folder, ignore_errors=True)
+                if folder.exists():
+                    logging.getLogger(__name__).warning("an old copy could not be removed: %s", folder)
+    except OSError as error:  # it only costs space
+        logging.getLogger(__name__).warning("old copies could not be removed: %s", error)
 
-    A log is left behind by a crash and holds saved sales. Beside a restored copy it is another
-    database's: opening them writes it into the restored file and then deletes it. So the two are
-    tried out as copies first, and the files themselves are only read.
+
+def _check_log(path: Path, key: bytes) -> None:
+    """Refuse a write-ahead log left by another copy of the database, before anything is written.
+
+    A backup put back over a till that stopped unexpectedly leaves the old log beside it. Opening the two
+    would write the old pages into the backup and empty the log, losing what is in both. So both are tried on
+    a copy: a log that a crash or a power cut left reads cleanly there, and holds sales that must be kept.
+    Without a copy there is no telling the two apart, so where one cannot be made nothing is opened.
     """
+    _remove_old_checks(path)  # whether or not there is a log to check this time
     log = _log_of(path)
     if not path.is_file() or not path.stat().st_size or not log.is_file() or not log.stat().st_size:
         return
-    together = _read_copy(path, key, with_log=True)
-    if together == "ok":
-        return
-    if _read_copy(path, key, with_log=False) == "ok":
+    try:
+        together = _read_copy(path, key, with_log=True)
+        if together == "ok":
+            return
+        alone = _read_copy(path, key, with_log=False)
+    except (OSError, sqlcipher.OperationalError) as error:
+        # The copy grows by up to the size of the log again while the log is written into it.
+        needed = (path.stat().st_size + 2 * log.stat().st_size) // 1_000_000 + 1
+        raise UncheckedLog(
+            f"{log.name} beside {path} could not be checked: {error}. The check works on a copy, which needs about"
+            f" {needed} MB free in {path.parent}. The till was not opened and nothing was changed. Free some space"
+            f" and start again. Do not delete {log.name}: it may hold sales. If space is not the reason and a"
+            f" backup was just put back, move {log.name} and {path.name}-shm to another folder and keep them."
+        ) from error
+    if alone == "ok":
         raise StaleLog(
             f"{log.name} beside {path} does not belong to it, as when a backup is put back over a till that"
             f" stopped unexpectedly. Nothing was changed. Move {log.name} and {path.name}-shm to another folder"
             " and start again. Keep them: they may hold sales."
         )
-    if together == "unreadable":
+    if together == alone == "unreadable":
         raise WrongKey(f"{path} cannot be read with this key")
+    raise DamagedLog(
+        f"{path} does not read cleanly, either with {log.name} beside it or without. Nothing was changed. Keep"
+        f" {log.name}: it may hold sales. To put back a backup, first move {path.name}, {log.name} and"
+        f" {path.name}-shm together to another folder."
+    )
+
+
+def _check_log_of_closed_till(path: Path, key: bytes) -> None:
+    """Check the log unless a till is running in the folder.
+
+    A running till's log is its own, and the two files copied while it writes may not match each other.
+    """
+    if not _log_of(path).is_file():
+        return
+    try:
+        lock = FolderLock(path.parent)
+    except TillInUse:
+        return
+    try:
+        _check_log(path, key)
+    finally:
+        lock.release()
 
 
 def connect(path: Path, key: bytes) -> Connection:
@@ -805,7 +864,7 @@ def backup(connection: Connection | Path, destination: Path, key: bytes, replace
     if isinstance(connection, Path):
         if connection.exists() and connection.stat().st_size == 0:
             raise FileNotFoundError(f"{connection} is empty. Restore the database from a backup.")
-        _check_log(connection, key)
+        _check_log_of_closed_till(connection, key)
         source = str(connection)
     else:
         source = next(row[2] for row in connection.execute("PRAGMA database_list").fetchall() if row[1] == "main")

@@ -63,6 +63,8 @@ Close the till. Before copying the backup to `DIR/till.db`, move `till.db`, `til
 
 Startup refuses a `till.db-wal` that does not belong to `till.db`, and changes neither file; move `till.db-wal` and `till.db-shm` aside and start again. It can tell only when the log was written under another salt, as when a newly made backup is put back over the till it was taken from. It cannot tell for a plain file copy of the same database, or for a backup put back again over a till already started from that same backup: it would replay the later log onto it. So always move the three together.
 
+A log left beside `till.db` is checked on a copy made in `DIR`, so a restart needs free space of about the size of `till.db` plus twice the log. If the copy cannot be made, the till does not open and changes neither file: free some space and start again, and do not delete the log. It also refuses when `till.db` reads cleanly neither with the log nor without it: keep both files and put a backup back as above. A backup taken while the till runs does not check the log.
+
 ## Delivery gates
 
 1. **Sell in demo.** All money rules and tests including vouchers, invoices, discounts, custom amounts, payment reversals on unfinished checkouts and refunds (post-sale payment corrections are planned). Encrypted storage, product sizes, manual weights, stock counts, cash rounding and tax, split checkout and crash recovery. Try the packaged app early on low-end hardware with rapid scans, scrolling photos and an unplugged printer. Check each scan appears exactly once and touch remains responsive.
