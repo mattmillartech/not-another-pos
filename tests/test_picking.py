@@ -116,3 +116,110 @@ def test_leaving_the_products_closes_the_picker() -> None:
     app.go("sell")
     app.go("admin")
     assert not app.view["admin"]["picker"]["open"]
+
+
+def gifts() -> list[Product]:
+    return [
+        Product("mug", "Mug", 900, "Crockery", group_name="Gifts"),
+        Product("jam", "Jam", 600, "Pantry", group_name="Gifts"),
+        Product("tea", "Tea", 500, "Drinks"),
+        Product("pot", "Pot", 2000, "Crockery", group_name="Kitchen"),
+    ]
+
+
+def editor(app: Controller) -> dict:
+    return app.view["admin"]["groupEdit"]
+
+
+def groups(app: Controller) -> dict[str, str]:
+    return {key: product.group_name for key, product in app.products.items()}
+
+
+def test_an_existing_group_is_tapped_not_typed() -> None:
+    app = controller(gifts())
+    app.pick("tea")
+    app.openPicker("group")
+    assert labels(app) == ["Gifts", "Kitchen"]
+    assert [c["note"] for c in picker(app)["choices"]] == ["2 products", "1 product"]
+    app.choose("Gifts")
+    assert groups(app)["tea"] == "Gifts"
+    app.openPicker("group")
+    app.choose("")
+    assert groups(app)["tea"] == ""
+
+
+def test_a_new_group_typed_like_one_in_use_is_that_group() -> None:
+    app = controller(gifts())
+    app.pick("tea")
+    app.openPicker("group")
+    app.newChoice()
+    name(app, "gifts")
+    assert groups(app)["tea"] == "Gifts" and not picker(app)["open"]
+
+
+def test_the_list_says_which_group_and_can_show_one() -> None:
+    app = controller(gifts())
+    assert [(row["key"], row["note"]) for row in app.view["admin"]["list"]][:3] == [
+        ("mug", "Group: Gifts"),
+        ("jam", "Group: Gifts"),
+        ("tea", ""),
+    ]
+    app.openPicker("filter_group")
+    app.choose("Gifts")
+    assert [row["key"] for row in app.view["admin"]["list"]] == ["mug", "jam"]
+    app.openPicker("filter_group")
+    app.choose(next(c["value"] for c in picker(app)["choices"] if c["label"] == "Not grouped"))
+    assert [row["key"] for row in app.view["admin"]["list"]] == ["tea"]
+    app.clearAdminFilters()
+    assert len(app.view["admin"]["list"]) == 4
+
+
+def test_several_products_are_put_in_a_group_by_tapping_them() -> None:
+    app = controller(gifts())
+    app.openPicker("groups")
+    app.newChoice()
+    name(app, "Picnic")
+    assert editor(app)["open"] and editor(app)["members"] == 0
+    app.toggleMember("tea")
+    app.toggleMember("jam")  # moves from Gifts
+    assert (groups(app)["tea"], groups(app)["jam"]) == ("Picnic", "Picnic")
+    app.toggleMember("tea")
+    assert groups(app)["tea"] == ""
+    app.closeGroup()
+    assert labels(app) == ["Gifts", "Kitchen", "Picnic"]
+
+
+def test_the_members_come_first_and_a_tap_moves_nothing() -> None:
+    app = controller(gifts())
+    app.openPicker("groups")
+    app.choose("Gifts")
+    before = [p["value"] for p in editor(app)["products"]]
+    assert before == ["jam", "mug", "pot", "tea"]
+    app.toggleMember("tea")
+    assert [p["value"] for p in editor(app)["products"]] == before
+
+
+def test_a_group_is_renamed_but_not_onto_another() -> None:
+    app = controller(gifts())
+    app.openPicker("filter_group")
+    app.choose("Gifts")
+    app.openPicker("groups")
+    app.choose("Gifts")
+    app.renameGroup()
+    name(app, "kitchen")
+    assert app.view["naming"]["message"] == "There is already a group called Kitchen."
+    name(app, "Presents")
+    assert editor(app)["name"] == "Presents" and app.view["admin"]["groupFilter"] == "Presents"
+    assert (groups(app)["mug"], groups(app)["jam"], groups(app)["pot"]) == ("Presents", "Presents", "Kitchen")
+
+
+def test_removing_a_group_keeps_its_products() -> None:
+    app = controller(gifts())
+    app.openPicker("groups")
+    app.choose("Gifts")
+    app.removeGroup()  # not without being asked
+    assert groups(app)["mug"] == "Gifts"
+    app.askRemoveGroup(True)
+    app.removeGroup()
+    assert len(app.products) == 4 and (groups(app)["mug"], groups(app)["jam"]) == ("", "")
+    assert not editor(app)["open"] and labels(app) == ["Kitchen"]

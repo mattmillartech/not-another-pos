@@ -59,7 +59,7 @@ from .invoicing import Invoicing
 from .methods import SettingUpMethods
 from .paying import Paying
 from .paying_out import PayingOut, demo_payees
-from .picking import Choosing, Picking
+from .picking import UNGROUPED, Choosing, Picking
 from .pictures import (
     PICTURES_PER_PAGE,
     decode_picture,
@@ -305,6 +305,7 @@ class Controller(
         self._admin_page = 0
         self._admin_query = ""
         self._admin_category = ""
+        self._admin_group = ""  # a group to show, or UNGROUPED
         self._picking: Picking | None = None
         self._picture_for = ""
         self._picture_busy = False
@@ -1939,6 +1940,11 @@ class Controller(
         items: Iterable[Product] = self.products.values()
         if self._admin_category:
             items = (p for p in items if p.category == self._admin_category)
+        if self._admin_group == UNGROUPED:
+            items = (p for p in items if not p.group_name)
+        elif self._admin_group:
+            wanted = self._admin_group.casefold()
+            items = (p for p in items if p.group_name.casefold() == wanted)
         return filter_products(items, self._admin_query, include_hidden=True)
 
     def _supplier_names(self) -> list[str]:
@@ -1975,13 +1981,15 @@ class Controller(
                     "key": q.key,
                     "name": q.display_name + (" (hidden)" if q.hidden else ""),
                     "price": money(q.price),
+                    "note": f"Group: {q.group_name}" if q.group_name else "",
                     "on": q.key == p.key and (self._attach_picked or not self._attaching),
                 }
                 for q in shown
             ],
             "search": self._admin_query,
             "categoryFilter": self._admin_category,
-            "filtered": bool(self._admin_query or self._admin_category),
+            "groupFilter": "Not grouped" if self._admin_group == UNGROUPED else self._admin_group,
+            "filtered": bool(self._admin_query or self._admin_category or self._admin_group),
             "newName": self._new_name,
             "newBarcode": self._new_barcode,
             "attaching": self._attaching,
@@ -1991,6 +1999,7 @@ class Controller(
             "sizeLabel": p.size_label,
             "supplier": p.supplier,
             "picker": self._picker_view(),
+            "groupEdit": self._group_view(),
             "receiving": self._receiving,
             "correcting": self._correcting,
             "correctionReason": self._correction_reason,
@@ -3894,7 +3903,7 @@ class Controller(
                 return
             keys = [item.key for item in self._admin_products()]
             if product.key not in keys:
-                self._admin_query, self._admin_category = "", ""
+                self._admin_query, self._admin_category, self._admin_group = "", "", ""
                 keys = [item.key for item in self._admin_products()]
             self._admin = product.key
             self._admin_page = keys.index(product.key) // ADMIN_ROWS
@@ -4314,7 +4323,8 @@ class Controller(
     @Slot()
     def clearAdminFilters(self) -> None:
         if self._elevated and self._screen == "admin":
-            self._admin_query, self._admin_category, self._admin_page, self._admin_notice = "", "", 0, ""
+            self._admin_query, self._admin_category, self._admin_group = "", "", ""
+            self._admin_page, self._admin_notice = 0, ""
             self._emit()
 
     @Slot()
@@ -4335,26 +4345,14 @@ class Controller(
             self._emit()
 
     @Slot()
-    def editGroup(self) -> None:
-        if self._elevated and self._screen == "admin" and self._admin in self.products:
-            p = self.products[self._admin]
-            self._naming = Naming(
-                "group",
-                p.group_name,
-                title=f"Group for {p.display_name}",
-                hint="Products with the same group share one tile. Leave blank for none.",
-            )
-            self._emit()
-
-    @Slot()
     def editSize(self) -> None:
         if self._elevated and self._screen == "admin" and self._admin in self.products:
             p = self.products[self._admin]
             self._naming = Naming(
                 "size",
                 p.size_label,
-                title=f"Size for {p.name}",
-                hint="e.g. Small, Medium, Large. Leave blank for none.",
+                title=f"Option label for {p.name}",
+                hint="What sets it apart in its group, e.g. Small or Vanilla. Leave blank for none.",
             )
             self._emit()
 
@@ -4408,7 +4406,7 @@ class Controller(
             self._admin, self._new_name, self._new_barcode = changed.key, "", ""
             keys = [item.key for item in self._admin_products()]
             if changed.key not in keys:
-                self._admin_query, self._admin_category = "", ""
+                self._admin_query, self._admin_category, self._admin_group = "", "", ""
                 keys = [item.key for item in self._admin_products()]
             self._admin_page = keys.index(changed.key) // ADMIN_ROWS
             self._pricing, self._entry = False, ""
@@ -4554,14 +4552,6 @@ class Controller(
                 self._emit()
                 return
             changed = replace(self.products[self._admin], barcode=barcode)
-            if self._save(lambda: self.till.put_product(changed)):
-                self._naming = None
-            else:
-                naming.message = self._message
-            self._emit()
-            return
-        if naming.purpose == "group":
-            changed = replace(self.products[self._admin], group_name=name)
             if self._save(lambda: self.till.put_product(changed)):
                 self._naming = None
             else:

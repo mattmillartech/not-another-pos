@@ -52,7 +52,7 @@ Item {
             y: 128
             spacing: 8
             Btn {
-                width: 224
+                width: 152
                 height: 54
                 size: 16
                 selected: a.search !== ""
@@ -60,7 +60,7 @@ Item {
                 onTapped: componentRoot.app.openAdminSearch()
             }
             Btn {
-                width: 180
+                width: 124
                 height: 54
                 size: 16
                 selected: a.categoryFilter !== ""
@@ -68,7 +68,15 @@ Item {
                 onTapped: componentRoot.app.openPicker("filter_category")
             }
             Btn {
-                width: 80
+                width: 124
+                height: 54
+                size: 16
+                selected: a.groupFilter !== ""
+                text: a.groupFilter || "All groups"
+                onTapped: componentRoot.app.openPicker("filter_group")
+            }
+            Btn {
+                width: 76
                 height: 54
                 size: 16
                 enabled: a.filtered
@@ -90,6 +98,7 @@ Item {
                     selected: modelData.on
                     text: modelData.name
                     rightText: modelData.price
+                    note: modelData.note
                     onTapped: componentRoot.app.pick(modelData.key)
                 }
             }
@@ -191,8 +200,8 @@ Item {
                 }
                 Row {
                     spacing: 8
-                    Btn { width: a.weighed ? 156 : 232; height: 48; size: 16; text: "Group: " + (a.groupName || "none"); onTapped: componentRoot.app.editGroup() }
-                    Btn { width: a.weighed ? 156 : 240; height: 48; size: 16; text: "Size: " + (a.sizeLabel || "none"); onTapped: componentRoot.app.editSize() }
+                    Btn { width: a.weighed ? 156 : 232; height: 48; size: 16; text: "Group: " + (a.groupName || "none"); onTapped: componentRoot.app.openPicker("group") }
+                    Btn { width: a.weighed ? 156 : 240; height: 48; size: 16; text: "Option: " + (a.sizeLabel || "none"); onTapped: componentRoot.app.editSize() }
                     Btn { width: 152; height: 48; size: 16; visible: !!a.weighed; text: "Default tare: " + (a.tareText || "none"); onTapped: componentRoot.app.editTare() }
                 }
                 Row {
@@ -211,9 +220,10 @@ Item {
                 y: 496
                 spacing: 8
                 visible: !detail.busy
-                Btn { width: 156; height: 56; text: "Import CSV"; onTapped: componentRoot.app.go("import") }
-                Btn { width: 156; height: 56; text: "Export template"; onTapped: componentRoot.app.exportTemplate() }
-                Btn { width: 152; height: 56; text: "Export CSV"; onTapped: componentRoot.app.exportCatalog() }
+                Btn { width: 114; height: 56; size: 16; text: "Import CSV"; onTapped: componentRoot.app.go("import") }
+                Btn { width: 114; height: 56; size: 16; text: "Export template"; onTapped: componentRoot.app.exportTemplate() }
+                Btn { width: 114; height: 56; size: 16; text: "Export CSV"; onTapped: componentRoot.app.exportCatalog() }
+                Btn { width: 114; height: 56; size: 16; text: "Groups"; onTapped: componentRoot.app.openPicker("groups") }
             }
             Btn { y: 556; width: 232; height: 64; primary: true; visible: !detail.busy; text: "New product"; onTapped: componentRoot.app.newProduct() }
             Label { x: 244; y: 556; width: 236; height: 64; visible: !detail.busy && v.adminNotice !== ""; wrapMode: Text.WordWrap; maximumLineCount: 3; color: "#14633f"; font.bold: true; text: v.adminNotice }
@@ -334,5 +344,6 @@ Item {
             message: v.message
         }
     }
-    ChoicePicker { app: componentRoot.app; p: a.picker || ({}); visible: !!p.open }
+    ChoicePicker { app: componentRoot.app; p: a.picker || ({}); visible: !!p.open && !a.groupEdit.open }
+    GroupEditor { app: componentRoot.app; g: a.groupEdit || ({}); visible: !!g.open }
 }

@@ -16,6 +16,18 @@ from ..services.names import alphabetical, as_known
 from ..services.till import Till
 
 CHOICES = 21  # one page of the picker: three across and seven down
+UNGROUPED = "\x01"  # the choice that shows the products in no group; no name can be typed like it
+
+
+@dataclass
+class GroupEdit:
+    """A group whose members are being chosen."""
+
+    name: str
+    order: list[str]  # product keys, as they were when it opened, so that a tap moves nothing
+    page: int = 0
+    query: str = ""
+    removing: bool = False
 
 
 @dataclass
@@ -24,13 +36,31 @@ class Picking:
     key: str = ""  # the product it is chosen for, when it is not a filter of the list
     page: int = 0
     query: str = ""
+    editing: GroupEdit | None = None  # opened from the list of groups, and covers it
 
 
 TITLES = {
     "category": "Category for {}",
     "filter_category": "Show one category",
     "supplier": "Supplier of {}",
+    "group": "Group for {}",
+    "filter_group": "Show one group",
+    "groups": "Groups: tap one to change it",
 }
+# What a picker of each sort offers beside the names: to choose none, and to type a new one.
+BESIDE = {
+    "category": ("", "New category"),
+    "filter_category": ("All categories", ""),
+    "supplier": ("No supplier", "New supplier"),
+    "group": ("No group", "New group"),
+    "filter_group": ("All groups", ""),
+    "groups": ("", "New group"),
+}
+NO_KEY = ("filter_category", "filter_group", "groups")  # not about one product
+
+
+def counted(number: int) -> str:
+    return f"{number} product" if number == 1 else f"{number} products"
 
 
 class Choosing:
@@ -43,6 +73,8 @@ class Choosing:
         _elevated: bool
         _admin: str
         _admin_category: str
+        _admin_group: str
+        _message: str
         _admin_page: int
         _known_categories: list[str]
         _picking: Picking | None
@@ -50,6 +82,7 @@ class Choosing:
         def _emit(self, message: str = "") -> None: ...
         def _change_product(self, **changes: object) -> bool: ...
         def _supplier_names(self) -> list[str]: ...
+        def _save(self, write: Callable[[], object]) -> bool: ...
         def newCategory(self) -> None: ...
         def editSupplier(self) -> None: ...
         def _open_naming(
@@ -69,31 +102,48 @@ class Choosing:
         """Those products are in, and those one has moved out of since the till started."""
         return alphabetical([*(p.category for p in self.products.values()), *self._known_categories])
 
+    def _group_names(self) -> list[str]:
+        return alphabetical(p.group_name for p in self.products.values())
+
+    def _members(self, group: str) -> list[Product]:
+        folded = group.casefold()
+        return [p for p in self.products.values() if folded and p.group_name.casefold() == folded]
+
+    def _set_group(self, keys: list[str], group: str) -> bool:
+        return self._save(lambda: self.till.set_group(keys, group))
+
     def _choices(self, picking: Picking) -> list[tuple[str, str, str]]:
         """What can be chosen, as value, words and a note under them."""
         if picking.purpose == "category":
             found = [(name, name, "") for name in self._category_names()]
         elif picking.purpose == "filter_category":
             found = [(name, name, "") for name in alphabetical(p.category for p in self.products.values())]
-        else:
+        elif picking.purpose == "supplier":
             found = [(name, name, "") for name in alphabetical(self._supplier_names())]
+        else:
+            found = [(name, name, counted(len(self._members(name)))) for name in self._group_names()]
+            if picking.purpose == "filter_group":
+                found.insert(0, (UNGROUPED, "Not grouped", ""))
         query = picking.query.casefold()
         return [choice for choice in found if query in choice[1].casefold()]
 
     def _chosen(self, picking: Picking) -> str:
         if picking.purpose == "filter_category":
             return self._admin_category
+        if picking.purpose == "filter_group":
+            return self._admin_group
         product = self.products.get(picking.key)
         if product is None:
             return ""
-        return product.category if picking.purpose == "category" else product.supplier
+        values = {"category": product.category, "supplier": product.supplier, "group": product.group_name}
+        return values.get(picking.purpose, "")
 
     @Slot(str)
     def openPicker(self, purpose: str) -> None:
         if not self._in_products() or purpose not in TITLES:
             return
-        key = "" if purpose.startswith("filter_") else self._admin
-        if not purpose.startswith("filter_") and key not in self.products:
+        key = "" if purpose in NO_KEY else self._admin
+        if purpose not in NO_KEY and key not in self.products:
             return
         self._show_picker(Picking(purpose, key))
 
@@ -127,6 +177,12 @@ class Choosing:
             return
         if picking.purpose == "filter_category":
             self._admin_category, self._admin_page = value, 0
+        elif picking.purpose == "filter_group":
+            self._admin_group, self._admin_page = value, 0
+        elif picking.purpose == "groups":
+            if value:
+                self._edit_group(picking, value)
+            return
         elif picking.key != self._admin or self.products.get(picking.key) is None:
             pass
         elif picking.purpose == "category":
@@ -134,6 +190,9 @@ class Choosing:
             if not value or not self._change_product(category=as_known(value, names)):
                 return
             self._known_categories = names
+        elif picking.purpose == "group":
+            if not self._set_group([picking.key], value and as_known(value, self._group_names())):
+                return
         else:
             if problem := supplier_problem(value):
                 self._emit(problem)
@@ -152,6 +211,153 @@ class Choosing:
             self.newCategory()
         elif picking.purpose == "supplier":
             self.editSupplier()
+        elif picking.purpose in ("group", "groups"):
+            self._open_naming(
+                "group_new",
+                title="New group",
+                hint="The products in a group share one tile on Sell.",
+                done=lambda name: self._new_group(picking, name),
+            )
+
+    def _new_group(self, picking: Picking, name: str) -> str:
+        """What is wrong with the name typed, if anything. A name in use is that group."""
+        if not name:
+            return "Type a group name."
+        name = as_known(name, self._group_names())
+        if picking.purpose == "groups":
+            self._edit_group(picking, name)
+            return ""
+        if not self._set_group([picking.key], name):
+            return str(self._message)
+        self._picking = None
+        return ""
+
+    @Slot()
+    def manageGroups(self) -> None:
+        self.openPicker("groups")
+
+    # ----- one group's members -----
+
+    def _edit_group(self, picking: Picking, name: str) -> None:
+        members = {p.key for p in self._members(name)}
+        in_order = sorted(self.products.values(), key=lambda p: (p.key not in members, p.display_name.casefold()))
+        picking.editing = GroupEdit(name, [p.key for p in in_order])
+        self._emit()
+
+    def _editing(self) -> GroupEdit | None:
+        return self._picking.editing if self._picking is not None and self._in_products() else None
+
+    def _listed(self, edit: GroupEdit) -> list[Product]:
+        query = edit.query.casefold()
+        found = (self.products.get(key) for key in edit.order)
+        return [p for p in found if p is not None and query in p.display_name.casefold()]
+
+    @Slot(str)
+    def toggleMember(self, key: str) -> None:
+        edit = self._editing()
+        if edit is None or edit.removing or key not in self.products:
+            return
+        member = self.products[key].group_name.casefold() == edit.name.casefold()
+        if self._set_group([key], "" if member else edit.name):
+            self._emit()
+
+    @Slot(int)
+    def turnMembers(self, by: int) -> None:
+        edit = self._editing()
+        if edit is None:
+            return
+        last = max((len(self._listed(edit)) - 1) // CHOICES, 0)
+        edit.page = max(min(edit.page + by, last), 0)
+        self._emit()
+
+    @Slot()
+    def searchMembers(self) -> None:
+        edit = self._editing()
+        if edit is None:
+            return
+        if edit.query:
+            edit.query, edit.page = "", 0
+            self._emit()
+            return
+
+        def search(text: str) -> str:
+            edit.query, edit.page = text, 0
+            return ""
+
+        self._open_naming("pick_search", title="Search products by name", done=search)
+
+    @Slot()
+    def renameGroup(self) -> None:
+        edit = self._editing()
+        if edit is None:
+            return
+
+        def rename(name: str) -> str:
+            if not name:
+                return "Type a group name."
+            old = edit.name.casefold()
+            others = [other for other in self._group_names() if other.casefold() != old]
+            if (taken := as_known(name, others)) in others:
+                return f"There is already a group called {taken}."
+            if not self._set_group([p.key for p in self._members(edit.name)], name):
+                return str(self._message)
+            if self._admin_group.casefold() == old:
+                self._admin_group = name
+            edit.name = name
+            return ""
+
+        self._open_naming("group_rename", edit.name, title=f"Rename {edit.name}", done=rename)
+
+    @Slot(bool)
+    def askRemoveGroup(self, asking: bool) -> None:
+        edit = self._editing()
+        if edit is not None:
+            edit.removing = asking
+            self._emit()
+
+    @Slot()
+    def removeGroup(self) -> None:
+        """Take every product out of the group. None of them is deleted."""
+        edit, picking = self._editing(), self._picking
+        if edit is None or picking is None or not edit.removing:
+            return
+        if self._set_group([p.key for p in self._members(edit.name)], ""):
+            if self._admin_group.casefold() == edit.name.casefold():
+                self._admin_group = ""
+            picking.editing = None
+            self._emit()
+
+    @Slot()
+    def closeGroup(self) -> None:
+        if self._picking is not None:
+            self._picking.editing = None
+            self._emit()
+
+    def _group_view(self) -> dict[str, Any]:
+        edit = self._picking.editing if self._picking is not None else None
+        if edit is None:
+            return {"open": False}
+        found = self._listed(edit)
+        pages = max((len(found) - 1) // CHOICES + 1, 1)
+        page = min(edit.page, pages - 1)
+        folded = edit.name.casefold()
+        members = len(self._members(edit.name))
+        shown = []
+        for p in found[page * CHOICES : (page + 1) * CHOICES]:
+            inside = p.group_name.casefold() == folded
+            note = "In this group" if inside else f"Now in {p.group_name}" if p.group_name else ""
+            shown.append({"value": p.key, "label": p.display_name, "note": note, "on": inside})
+        return {
+            "open": True,
+            "name": edit.name,
+            "count": counted(members),
+            "members": members,
+            "products": shown,
+            "page": page,
+            "pages": pages,
+            "query": edit.query,
+            "removing": edit.removing,
+        }
 
     @Slot()
     def searchPicker(self) -> None:
@@ -178,11 +384,7 @@ class Choosing:
         page = min(picking.page, pages - 1)
         chosen = self._chosen(picking).casefold()
         product = self.products.get(picking.key)
-        none_label, new_label = {
-            "category": ("", "New category"),
-            "filter_category": ("All categories", ""),
-            "supplier": ("No supplier", "New supplier"),
-        }[picking.purpose]
+        none_label, new_label = BESIDE[picking.purpose]
         return {
             "open": True,
             "title": TITLES[picking.purpose].format(product.display_name if product else ""),
@@ -197,5 +399,5 @@ class Choosing:
             "noneLabel": none_label,
             "noneOn": not chosen,
             "newLabel": new_label,
-            "canManage": False,
+            "canManage": picking.purpose == "group",
         }
