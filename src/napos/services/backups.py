@@ -10,9 +10,13 @@ import errno
 import logging
 import re
 import secrets
+import shutil
+import threading
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
+
+from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
 from ..data.database import backup, clear_partials
 from ..data.permissions import try_to_restrict
@@ -57,12 +61,19 @@ def _day(name: str) -> str | None:
 
 
 def doomed(names: Iterable[str], just_made: str) -> list[str]:
-    """The copies to remove once `just_made` is safely written. Other files are never among them."""
+    """The copies to remove once `just_made` is safely written. Other files are never among them.
+
+    Copies dated after it were made while the clock was ahead, or it is behind now. Each side is
+    rotated by itself, so neither takes the other's places.
+    """
     ours = sorted((name, day) for name in names if (day := _day(name)))
-    last_of_day = {day: name for name, day in ours}
-    kept = {just_made, *(name for name, _ in ours[-KEEP_SNAPSHOTS:])}
-    kept.update(last_of_day[day] for day in sorted(last_of_day)[-KEEP_DAYS:])
-    return [name for name, _ in ours if name not in kept]
+    gone: list[str] = []
+    for side in ([o for o in ours if o[0] <= just_made], [o for o in ours if o[0] > just_made]):
+        last_of_day = {day: name for name, day in side}
+        kept = {just_made, *(name for name, _ in side[-KEEP_SNAPSHOTS:])}
+        kept.update(last_of_day[day] for day in sorted(last_of_day)[-KEEP_DAYS:])
+        gone.extend(name for name, _ in side if name not in kept)
+    return gone
 
 
 def due(last_good: float | None, failed_at: float | None, now: float) -> bool:
@@ -93,13 +104,48 @@ def prepare(chosen: Path, till_folder: Path, till_id: str) -> Path:
     return folder
 
 
+def is_full(error: BaseException) -> bool:
+    """Whether a write failed for want of room, as the system or as the database says it."""
+    if isinstance(error, OSError):
+        return error.errno == errno.ENOSPC
+    return isinstance(error, sqlcipher.OperationalError) and "database or disk is full" in str(error)
+
+
+def _removable(folder: Path, made: str) -> list[Path]:
+    """This till's copies that may go to make room, oldest first.
+
+    The newest stays, and so does the newest not dated after the one being made: whichever way a
+    clock has been wrong, the last good copy is one of the two.
+    """
+    ours = sorted(path.name for path in folder.iterdir() if _day(path.name))
+    kept = {*ours[-1:], *[name for name in ours if name <= made][-1:]}
+    return [folder / name for name in ours if name not in kept]
+
+
+def _write(database: Path, made: Path, key: bytes) -> None:
+    """Make the copy, giving up this till's oldest ones for as long as the drive is too full for it."""
+    while True:
+        try:
+            backup(database, made, key, replace=True)
+            return
+        except Exception as error:
+            if not is_full(error):
+                raise
+            old = _removable(made.parent, made.name)
+            freed = sum(path.stat().st_size for path in old)
+            # Where something else has filled the drive, giving up the history would gain nothing.
+            if not old or shutil.disk_usage(made.parent).free + freed < database.stat().st_size:
+                raise
+            old[0].unlink()
+
+
 def snapshot(database: Path, key: bytes, folder: Path, when: float) -> None:
     """Write one checked copy of the open till's database, then remove the copies no longer kept."""
     if not folder.is_dir():
         raise NotConnected(errno.ENOENT, f"The backup drive is not connected: {folder} is not there.")
     clear_partials(folder, _NAME.pattern)  # one that a power cut stopped had another name
     made = folder / name_for(when)
-    backup(database, made, key, replace=True, live=True)
+    _write(database, made, key)
     try:
         for name in doomed((path.name for path in folder.iterdir()), made.name):
             (folder / name).unlink()
@@ -111,7 +157,7 @@ def problem(error: BaseException) -> str:
     """Why a backup failed, for Admin."""
     if isinstance(error, NotConnected):
         return str(error.strerror)
-    if isinstance(error, OSError) and error.errno == errno.ENOSPC:
+    if is_full(error):
         return "The backup drive is full."
     return f"{error}" or type(error).__name__
 
@@ -124,6 +170,7 @@ class Backups:
         self.database = database
         self.till_folder = database.parent
         self._key = key
+        self._writing = threading.Lock()  # one copy at a time: each clears the others' half copies
         folder = store.setting("backup.folder")
         last_good = store.setting("backup.last_good")
         self.folder = Path(folder) if folder else None
@@ -158,7 +205,12 @@ class Backups:
         if folder is None:
             raise ValueError("no backup folder is chosen")
         database, key = self.database, self._key
-        return lambda: snapshot(database, key, folder, now)
+
+        def write() -> None:
+            with self._writing:
+                snapshot(database, key, folder, now)
+
+        return write
 
     def finished(self, started: float, error: BaseException | None) -> None:
         if error is not None:

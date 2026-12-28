@@ -7,6 +7,7 @@ screen and put off the admin lock.
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Callable
 from datetime import datetime
@@ -23,6 +24,9 @@ from .state import Good
 # How often the till looks whether a backup is due or overdue: milliseconds. Looking costs nothing,
 # and ten seconds late is nothing beside the minute between retries.
 CHECK_EVERY = 10_000
+# How long closing the till waits for its last copy, in seconds. A shop's ledger takes a few to
+# write to a stick; much longer and whoever is closing up pulls the plug instead.
+CLOSE_WAIT = 15.0
 
 
 class BackingUp:
@@ -55,7 +59,8 @@ class BackingUp:
         self._copying = False
         self._preparing = False
         self._backup_picker: FolderPicker | None = None
-        self._warned = ""  # the warning as the screens last had it
+        self._last_copied = False
+        self._told: tuple[str, dict[str, Any]] = ("", {})  # as the screens last read it
         self._backup_timer = QTimer(cast(QObject, self))
         self._backup_timer.setInterval(CHECK_EVERY)
         self._backup_timer.timeout.connect(self.tickBackups)
@@ -84,9 +89,50 @@ class BackingUp:
             return
         if not self.backup_running and kept.due(self.now()):
             self._back_up()
-        if self._backup_warning() != self._warned:
-            self._warned = self._backup_warning()
-            self.changed.emit()
+        self._tell_backups()
+
+    def _backup_state(self) -> tuple[str, dict[str, Any]]:
+        return self._backup_warning(), self._backups_view() if self._screen == "backups" else {}
+
+    def _backup_view(self) -> dict[str, Any]:
+        """What the screens are told, remembered so that a tick redraws them only when it would differ."""
+        self._told = self._backup_state()
+        warning, shown = self._told
+        return {"backupWarning": warning, "canBackUp": self.till.backups is not None, "backups": shown}
+
+    def _tell_backups(self) -> None:
+        if self._backup_state() != self._told:
+            self.changed.emit()  # not _emit: see above
+
+    def _take_last_copy(self) -> None:
+        """One more copy as the till closes, so the last sales are on the drive.
+
+        It is made on a daemon thread and waited for only so long: a drive that has stopped
+        answering must not keep the till from closing.
+        """
+        kept = self.till.backups
+        if kept is None or kept.folder is None or self.till.needs_setup or self._last_copied:
+            return
+        self._last_copied = True
+        started = self.now()
+        job = kept.job(started)  # waits its turn behind one already being made
+        results: list[Exception | None] = []
+
+        def work() -> None:
+            try:
+                job()
+            except Exception as error:  # noqa: BLE001 - finished() logs it
+                results.append(error)
+            else:
+                results.append(None)
+
+        thread = threading.Thread(target=work, name="backup", daemon=True)
+        thread.start()
+        thread.join(CLOSE_WAIT)
+        if results:
+            kept.finished(started, results[0])
+        else:
+            logging.getLogger(__name__).warning("the till closed without waiting any longer for its last backup")
 
     def _off_thread(self, work: Callable[[], Any], done: Callable[[Any, Exception | None], None]) -> None:
         def named() -> Any:
@@ -107,11 +153,10 @@ class BackingUp:
             self._copying = False
             if kept.folder == folder:  # not if the admin has chosen another since
                 kept.finished(started, error)
-            self._warned = self._backup_warning()
-            self.changed.emit()
+            self._tell_backups()
 
         self._off_thread(job, done)
-        self.changed.emit()
+        self._tell_backups()
 
     # ----- Admin > Backups -----
 
@@ -190,12 +235,15 @@ class BackingUp:
                             kept.chosen(folder)
                     except SaveFailed as failed:
                         problem = f"Not saved: {failed}"
+                here = self._screen == "backups"  # the admin may have left, or the screen locked
                 if problem:
                     picker.error = problem
-                    self._emit(problem)
+                    if here:
+                        self._emit(problem)
                     return
                 self._backup_picker = None
-                self._emit(Good("Backup folder chosen."))
+                if here:
+                    self._emit(Good("Backup folder chosen."))
                 self.tickBackups()
 
             self._off_thread(lambda: backups.prepare(chosen, kept.till_folder, till_id), done)

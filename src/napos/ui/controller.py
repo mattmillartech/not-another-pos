@@ -1294,9 +1294,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             "shop": self.till.shop_profile.name or "Not Another POS",
             "saves": self.till.saves,
             "banner": "TRIAL: saved on this computer" if self.till.saves else "DEMO: nothing is saved",
-            "backupWarning": self._backup_warning(),
-            "canBackUp": self.till.backups is not None,
-            "backups": self._backups_view() if self._screen == "backups" else {},
+            **self._backup_view(),
             "clerk": self._seller,
             "unfinished": self._unfinished_view(),
             "clerks": clerks,
@@ -3482,6 +3480,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         """Revoke agent access, finish submitted drawer work and give the ports back, for good."""
         self._agent_poll.stop()
         self._backup_timer.stop()
+        self._take_last_copy()
         if self._agent is not None:
             try:
                 self._agent.desk.reset(wait=True)  # gives up after a while, so the till can still close

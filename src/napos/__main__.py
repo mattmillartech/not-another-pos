@@ -27,7 +27,7 @@ from .devices import CashDrawerSimulator, KeyboardScanner, ReceiptPrinterSimulat
 from .devices.hardware import Hardware
 from .domain.money import money
 from .domain.scale import ScaleSimulator
-from .services.restore import RestoreError, restore
+from .services.restore import PutBackFailed, RestoreError, restore
 from .services.till import Till, open_trial
 from .ui.controller import Controller, demo_till
 from .ui.window import make_view
@@ -128,7 +128,7 @@ def controller_for(till: Till | None, hardware: Hardware | None = None) -> Contr
 
 def ask_recovery_key() -> str:
     """Read the recovery key from the keyboard without showing it, or from a pipe. Never from the arguments."""
-    prompt = "Recovery key: "
+    prompt = "Recovery key of the till that made the backup: "
     if in_terminal(sys.stdin):
         return getpass.getpass(prompt)
     return sys.stdin.readline()
@@ -138,6 +138,9 @@ def put_back(source: Path, folder: Path) -> int:
     """Restore a backup, and say what is in it so that it can be set beside what was taken."""
     try:
         done = restore(source, folder, ask_recovery_key)
+    except PutBackFailed as error:  # something was changed, and it says what
+        print(error, file=sys.stderr)
+        return 1
     except (TillInUse, RestoreError, OSError) as error:
         print(f"Nothing was restored. {error}", file=sys.stderr)
         return 1
@@ -146,8 +149,18 @@ def put_back(source: Path, folder: Path) -> int:
         print(f"The last of them was saved at {done.last_sale} (UTC).")
     for method, amount in done.tenders:
         print(f"  {method}: {money(amount)}")
+    for way, amount in done.refunds:
+        print(f"  Refunded by {way}: {money(amount)}")
     if done.kept is not None:
-        print(f"The database that was there is in {done.kept}. Keep it: it may hold later sales.")
+        print(f"What was there is in {done.kept}. Keep it: it may hold later sales.")
+    if done.unconfirmed:
+        earlier = f" What was there before is in {done.kept}." if done.kept is not None else ""
+        print(
+            f"The backup is in place in {folder}, but the disk did not confirm it: {done.unconfirmed}.{earlier}"
+            " Check the disk before relying on it.",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 

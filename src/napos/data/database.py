@@ -906,25 +906,19 @@ def check_copy(path: Path, key: bytes) -> tuple[int, int]:
         check.close()
 
 
-def backup(
-    connection: Connection | Path, destination: Path, key: bytes, replace: bool = False, *, live: bool = False
-) -> None:
+def backup(connection: Connection | Path, destination: Path, key: bytes, replace: bool = False) -> None:
     """Write a consistent, encrypted copy and check that it reads back.
 
     The copy is made on a connection of its own, so a failure cannot leave the
     till's connection with a half-written database attached to it. A path can
-    be used for a closed till without creating or migrating the source. With
-    `live` the path is the database that this program's till has open: its log
-    is its own, and copying the two to try them while sales are written could
-    wrongly call them damaged. The copy is still one moment of the database.
+    be used for a closed or running till without creating or migrating the source.
     """
     if destination.exists() and not replace:
         raise FileExistsError(destination)
     if isinstance(connection, Path):
         if connection.exists() and connection.stat().st_size == 0:
             raise FileNotFoundError(f"{connection} is empty. Restore the database from a backup.")
-        if not live:
-            _check_log_of_closed_till(connection, key)
+        _check_log_of_closed_till(connection, key)
         source = str(connection)
     else:
         source = next(row[2] for row in connection.execute("PRAGMA database_list").fetchall() if row[1] == "main")
