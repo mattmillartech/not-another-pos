@@ -100,6 +100,9 @@ def _invoices_sql(where: str, source: str, order_base: str, order_outer: str) ->
     """
 
 
+_CUSTOMER_ORDER = "coalesce((SELECT max(s.id) FROM sale s WHERE s.customer_id = c.id), 0) DESC, c.name COLLATE NOCASE"
+
+
 class InvoiceStore:
     def __init__(self, store: Store) -> None:
         self.store = store
@@ -133,8 +136,7 @@ class InvoiceStore:
             source += " WHERE " + " AND ".join(clauses)
         return source, params
 
-    def customers(self, query: str = "") -> list[str]:
-        """Active customers from the unified directory, matching name, phone, or email; recently used first."""
+    def _customer_where(self, query: str) -> tuple[str, list[object]]:
         cleaned = query.strip()
         params: list[object] = []
         where = "WHERE c.active = 1"
@@ -142,15 +144,77 @@ class InvoiceStore:
             pattern = self._like(cleaned)
             where += " AND (c.name LIKE ? ESCAPE '\\' OR c.phone LIKE ? ESCAPE '\\' OR c.email LIKE ? ESCAPE '\\')"
             params.extend([pattern, pattern, pattern])
+        return where, params
+
+    def _customers_unicode(self, needle: str) -> list[str]:
         rows = self.db.execute(
-            f"SELECT c.name FROM customer c"
-            f" LEFT JOIN sale s ON s.customer_id = c.id"
-            f" {where}"
-            f" GROUP BY c.id"
-            f" ORDER BY coalesce(max(s.id), 0) DESC, c.name COLLATE NOCASE",
+            f"SELECT c.name, c.phone, c.email FROM customer c WHERE c.active = 1 ORDER BY {_CUSTOMER_ORDER}",
+        ).fetchall()
+        return [
+            str(name)
+            for name, phone, email in rows
+            if needle in str(name).casefold() or needle in str(phone).casefold() or needle in str(email).casefold()
+        ]
+
+    def customers(self, query: str = "") -> list[str]:
+        """Active customers from the unified directory, matching name, phone, or email; recently used first."""
+        cleaned = query.strip()
+        if cleaned and not cleaned.isascii():
+            return self._customers_unicode(cleaned.casefold())
+        where, params = self._customer_where(cleaned)
+        rows = self.db.execute(
+            f"SELECT c.name FROM customer c {where} ORDER BY {_CUSTOMER_ORDER}",
             params,
         ).fetchall()
         return [str(name) for (name,) in rows]
+
+    def customer_page(self, query: str = "", limit: int = 4, offset: int = 0) -> tuple[list[str], int]:
+        """One page of active directory customers and total matching count; recently used first."""
+        if limit <= 0:
+            return [], 0
+        offset = max(offset, 0)
+        cleaned = query.strip()
+        if cleaned and not cleaned.isascii():
+            matched = self._customers_unicode(cleaned.casefold())
+            total = len(matched)
+            if not total:
+                return [], 0
+            if offset >= total:
+                offset = ((total - 1) // limit) * limit
+            return matched[offset : offset + limit], total
+        where, params = self._customer_where(cleaned)
+        sql = f"SELECT c.name, COUNT(*) OVER() FROM customer c {where} ORDER BY {_CUSTOMER_ORDER} LIMIT ? OFFSET ?"
+        rows = self.db.execute(sql, (*params, limit, offset)).fetchall()
+        if rows:
+            return [str(name) for name, _ in rows], int(rows[0][1])
+        if offset == 0:
+            return [], 0
+        total = int(self.db.execute(f"SELECT count(*) FROM customer c {where}", params).fetchone()[0])
+        if total == 0:
+            return [], 0
+        last_offset = ((total - 1) // limit) * limit
+        rows = self.db.execute(sql, (*params, limit, last_offset)).fetchall()
+        return [str(name) for name, _ in rows], total
+
+    def canonical_customer(self, name: str) -> str | None:
+        """Return the canonical active directory name matching `name` case-insensitively, or None."""
+        cleaned = " ".join(name.split())
+        if not cleaned:
+            return None
+        row = self.db.execute(
+            "SELECT name FROM customer WHERE active = 1 AND name = ? COLLATE NOCASE LIMIT 1",
+            (cleaned,),
+        ).fetchone()
+        if row is not None:
+            return str(row[0])
+        if cleaned.isascii():
+            return None
+        needle = cleaned.casefold()
+        rows = self.db.execute("SELECT name FROM customer WHERE active = 1 ORDER BY id ASC").fetchall()
+        for (saved,) in rows:
+            if str(saved).casefold() == needle:
+                return str(saved)
+        return None
 
     def invoice(self, number: int) -> Invoice:
         rows = self.db.execute(SINGLE, (number,)).fetchall()
