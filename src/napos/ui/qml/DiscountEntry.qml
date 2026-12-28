@@ -27,7 +27,7 @@ Item {
     }
     Label {
         y: 64
-        font.pixelSize: 48
+        font.pixelSize: Theme.fontDisplayLg
         text: !root.enteringValue
             ? (root.entry || "-")
             : root.kind === "override"

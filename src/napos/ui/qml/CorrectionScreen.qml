@@ -26,7 +26,7 @@ Item {
             property bool compact: (screen.c.pages || 1) > 1 && (screen.c.historyPages || 1) > 1
             spacing: compact ? 6 : 8
             width: 600
-            Label { font.pixelSize: 22; font.bold: true; text: "Which payment was recorded wrongly?" }
+            Label { font.pixelSize: Theme.fontTitle; font.bold: true; text: "Which payment was recorded wrongly?" }
             Repeater {
                 model: screen.c.payments || []
                 Btn {
@@ -46,8 +46,8 @@ Item {
                 pages: screen.c.pages || 1
                 onTurned: function(delta) { screen.app.correctionTurn(delta) }
             }
-            Label { width: 600; visible: !!screen.c.problem; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.c.problem || "" }
-            Label { visible: (screen.c.history || []).length > 0; font.pixelSize: 18; font.bold: true; color: "#4a545e"; text: "Corrected before" }
+            Label { width: 600; visible: !!screen.c.problem; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: screen.c.problem || "" }
+            Label { visible: (screen.c.history || []).length > 0; font.pixelSize: Theme.fontBody; font.bold: true; color: Theme.textMuted; text: "Corrected before" }
             Repeater {
                 model: screen.c.history || []
                 Label {
@@ -55,8 +55,8 @@ Item {
                     wrapMode: Text.WordWrap
                     maximumLineCount: parent.compact ? 2 : 3
                     elide: Text.ElideRight
-                    font.pixelSize: parent.compact ? 14 : 15
-                    color: "#4a545e"
+                    font.pixelSize: parent.compact ? Theme.fontSm : Theme.fontBodySm
+                    color: Theme.textMuted
                     text: modelData
                 }
             }
@@ -73,7 +73,7 @@ Item {
             x: 624; y: 64; spacing: 8
             width: 392
             visible: (screen.c.targets || []).length > 0
-            Label { font.pixelSize: 22; font.bold: true; text: "How was it really paid?" }
+            Label { font.pixelSize: Theme.fontTitle; font.bold: true; text: "How was it really paid?" }
             Grid {
                 columns: 3; spacing: 8
                 Repeater {
@@ -81,8 +81,8 @@ Item {
                     Btn { width: 125; height: 48; size: 16; selected: modelData.on; text: modelData.name; onTapped: screen.app.correctionMethod(modelData.key) }
                 }
             }
-            Label { width: 392; visible: !!screen.c.cashNote; wrapMode: Text.WordWrap; font.pixelSize: 15; color: "#4a545e"; text: screen.c.cashNote || "" }
-            Label { font.pixelSize: 18; font.bold: true; text: "Why?" }
+            Label { width: 392; visible: !!screen.c.cashNote; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: screen.c.cashNote || "" }
+            Label { font.pixelSize: Theme.fontBody; font.bold: true; text: "Why?" }
             Repeater {
                 model: screen.c.reasons || []
                 Btn { width: 392; height: 48; size: 16; selected: screen.c.reason === modelData; text: modelData; onTapped: screen.app.correctionReason(modelData) }
@@ -99,10 +99,10 @@ Item {
         Column {
             x: 8; y: 576; spacing: 4
             width: 1008
-            Label { width: 1008; font.pixelSize: 24; font.bold: true; wrapMode: Text.WordWrap; text: screen.c.preview || "" }
-            Label { width: 1008; font.pixelSize: 16; wrapMode: Text.WordWrap; maximumLineCount: 3; text: screen.c.notes || "" }
+            Label { width: 1008; font.pixelSize: Theme.fontHeading; font.bold: true; wrapMode: Text.WordWrap; text: screen.c.preview || "" }
+            Label { width: 1008; font.pixelSize: Theme.fontMd; wrapMode: Text.WordWrap; maximumLineCount: 3; text: screen.c.notes || "" }
         }
-        Label { x: 464; y: 696; width: 552; wrapMode: Text.WordWrap; maximumLineCount: 3; color: "#a3261b"; font.bold: true; text: screen.v.message }
+        Label { x: 464; y: 696; width: 552; wrapMode: Text.WordWrap; maximumLineCount: 3; color: Theme.danger; font.bold: true; text: screen.v.message }
         Btn {
             x: 8; y: 688; width: 440; height: 72; primary: true; size: 22
             visible: (screen.c.targets || []).length > 0
@@ -117,9 +117,9 @@ Item {
         anchors.horizontalCenter: parent.horizontalCenter
         y: 160; spacing: 20
         visible: screen.done
-        Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: 36; font.bold: true; text: screen.done ? screen.c.done.title : "" }
-        Label { width: 800; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: 28; text: screen.done ? screen.c.done.change : "" }
-        Label { width: 800; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: 20; text: screen.done ? screen.c.done.cash : "" }
+        Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: Theme.fontDisplaySm; font.bold: true; text: screen.done ? screen.c.done.title : "" }
+        Label { width: 800; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontH2; text: screen.done ? screen.c.done.change : "" }
+        Label { width: 800; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontLg; text: screen.done ? screen.c.done.cash : "" }
         Message { app: screen.app; width: 800; horizontalAlignment: Text.AlignHCenter; visible: text !== "" }
     }
     Btn { x: 348; y: 560; width: 328; height: 72; visible: screen.done; primary: true; size: 22; text: "Done"; onTapped: screen.app.correctionBack() }

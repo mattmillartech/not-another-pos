@@ -31,14 +31,14 @@ Rectangle {
     Component { id: nameScreenComponent; NameScreen { app: componentRoot.app } }
     width: 1024
     height: 768
-    color: "#20262c"
+    color: Theme.windowBg
 
     Rectangle {
         anchors.centerIn: parent
         width: 1024
         height: 768
         scale: Math.min(parent.width / width, parent.height / height)
-        color: "#eef1f4"
+        color: Theme.canvasBg
         clip: true
 
         Loader {

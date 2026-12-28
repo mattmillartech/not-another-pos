@@ -21,13 +21,13 @@ Rectangle {
         && !(header.app.view.receiptPreview && header.app.view.receiptPreview.open)
     width: 1024
     height: 56
-    color: admin ? "#6b2d0f" : "#1f3b57"
+    color: admin ? Theme.adminHeader : Theme.selected
     Label {
         x: 16
         width: Math.max(0, banner.x - 32)
         anchors.verticalCenter: parent.verticalCenter
-        color: "white"
-        font.pixelSize: 22
+        color: Theme.textOnDark
+        font.pixelSize: Theme.fontTitle
         fontSizeMode: Text.HorizontalFit
         minimumPixelSize: 16
         font.bold: true
@@ -47,33 +47,33 @@ Rectangle {
             horizontalAlignment: Text.AlignHCenter
             fontSizeMode: Text.HorizontalFit
             minimumPixelSize: 12
-            color: "#ffd76a"
+            color: Theme.bannerHighlight
             text: header.app.view.banner
         }
         Rectangle {
             visible: banner.warning !== ""
             width: banner.width
             height: warningText.implicitHeight
-            radius: 4
-            color: warningArea.pressed ? "#871f16" : "#a3261b"
+            radius: Theme.radiusSm
+            color: warningArea.pressed ? Theme.dangerPressed : Theme.danger
             border.width: header.warningTappable ? 1 : 0
-            border.color: "#f5c2be"
+            border.color: Theme.dangerBorder
             Row {
                 id: warningRow
                 anchors.centerIn: parent
-                spacing: 4
+                spacing: Theme.spaceXs
                 Label {
                     id: warningText
-                    font.pixelSize: 16
+                    font.pixelSize: Theme.fontMd
                     font.bold: true
-                    color: "white"
+                    color: Theme.textOnDark
                     text: banner.warning
                 }
                 Label {
                     visible: header.warningTappable
-                    font.pixelSize: 16
+                    font.pixelSize: Theme.fontMd
                     font.bold: true
-                    color: "white"
+                    color: Theme.textOnDark
                     text: "\u203a"
                 }
             }

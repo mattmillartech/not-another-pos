@@ -691,8 +691,19 @@ def test_agent_reviews_fit_and_require_a_fresh_passcode(shop: Shop, tmp_path: Pa
         assert not exchange.exists()
         shop.admin("admin")
         shop.tap("Agent proposals")
+        shop.read(str(exchange))
+        shop.read(f"napos-mcp --dir {exchange}")
+        shop.read(
+            "The till does not call AI services. Every proposal stays local until an administrator approves it with a passcode."
+        )
+        shop.clear()
         shop.tap("Agent access: off")
+        shop.read("No proposals to review.")
+        shop.read(str(exchange))
+        shop.read(f"napos-mcp --dir {exchange}")
+        shop.clear()
         app.askAgentPictures()
+        assert app.view["agent"]["requestedCount"] == len(app.till.products)
 
         image = QImage(512, 384, QImage.Format.Format_RGB32)
         image.fill(0xFFB77543)
@@ -721,7 +732,11 @@ def test_agent_reviews_fit_and_require_a_fresh_passcode(shop: Shop, tmp_path: Pa
         shop.tap("Approve")
         app.lockCancel()
         assert not till.products["pie"].picture
-        shop.tap("Approve all pictures")
+        shop.tap("Review picture batch (1)")
+        shop.read("Picture batch preview (1 ready)")
+        shop.read("Back to single view")
+        shop.clear()
+        shop.tap("Approve 1 picture")
         for digit in "1234":
             app.lockKey(digit)
         app.lockOk()
@@ -737,6 +752,94 @@ def test_agent_reviews_fit_and_require_a_fresh_passcode(shop: Shop, tmp_path: Pa
         shop.clear()
         shop.tap("Back to products")
         shop.read("Agent proposals (1)")
+    finally:
+        shop.view.setSource(QUrl())
+        app.close()
+        till.close()
+
+
+def test_agent_screen_cancel_request_batch_validation_and_separate_errors(
+    shop: Shop, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    till = demo_till()
+    exchange = tmp_path / "exchange"
+    till.agent_dir = exchange
+    shop.view.setSource(QUrl())
+    shop.view.close()
+    shop.app = app = Controller(till)
+    shop.view = make_view(app)
+    shop.view.show()
+    try:
+        app.start("Alex")
+        shop.admin("admin")
+        shop.tap("Agent proposals")
+        shop.tap("Agent access: off")
+        app.askAgentPictures()
+        connector = Connector(exchange)
+        req_id = str(connector.get_request()["id"])
+
+        image = QImage(320, 240, QImage.Format.Format_RGB32)
+        image.fill(0xFF4477AA)
+        img_path = tmp_path / "valid.png"
+        assert image.save(str(img_path))
+        valid_b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
+
+        # Two valid picture proposals and one invalid/corrupt picture proposal.
+        keys = [p.key for p in till.products.values() if not p.hidden and not p.picture]
+        connector.propose("picture", keys[0], "Pie note", {"image_base64": valid_b64}, request_id=req_id)
+        connector.propose("picture", keys[1], "Bread note", {"image_base64": valid_b64}, request_id=req_id)
+        connector.propose("picture", keys[2], "Bad image", {"image_base64": "YQ=="}, request_id=req_id)
+        connector.propose("change", keys[3], "Price note", {"price_cents": 450})
+        app.pollAgent()
+
+        agent_view = app.view["agent"]
+        assert agent_view["exchangeFolder"] == str(exchange)
+        assert agent_view["pictures"] == 3
+        assert agent_view["validPictures"] == 2
+        assert len(agent_view["pictureBatch"]) == 2
+        assert all(item["proposed"].startswith("data:image/jpeg;base64,") for item in agent_view["pictureBatch"])
+
+        # Both message (good) and agentError (red) remain visible simultaneously in separate slots.
+        app._agent_poll.stop()  # a poll would replace the injected error with the real one
+        app._agent_error = "Queue warning: 1 unreadable proposal file was skipped."
+        app.changed.emit()
+        shop.read(f"Asked for pictures for {len(keys)} products.")
+        shop.read("Queue warning: 1 unreadable proposal file was skipped.")
+        shop.clear()
+        app._agent_error = ""
+        app.changed.emit()
+
+        # Opening batch preview shows only valid pictures before passcode prompt.
+        shop.tap("Review picture batch (2)")
+        assert not app.view["lock"]
+        shop.read("Picture batch preview (2 ready)")
+        shop.read("Agent note: Pie note")
+        shop.read("Agent note: Bread note")
+        shop.clear()
+        shop.tap("Back to single view")
+
+        # Partial batch failure message reports succeeded count, failed count, and first failure reason.
+        assert app._agent is not None
+        monkeypatch.setattr(
+            app._agent.desk,
+            "decide",
+            lambda items, approve, actor, decode: (1, ["First failure reason.", "Second failure reason."]),
+        )
+        all_pics = [p for p in app._agent.desk.proposals.values() if p.kind == "picture"]
+        app._decide_agent(all_pics, True, "Admin")
+        assert app.view["message"] == "Approved 1, 2 failed. First failure reason."
+        assert not app.view["messageGood"]
+
+        # Cancelling the open picture request removes REQUEST without clearing proposals or turning access off.
+        shop.tap("Cancel request")
+        assert app.view["agent"]["enabled"]
+        assert not app.view["agent"]["request"]
+        assert app.view["agent"]["requestedCount"] == 0
+        assert app.view["agent"]["count"] == 4
+        assert app.view["agent"]["validPictures"] == 0
+        assert not (exchange / "request.json").exists()
+        shop.read("Cancelled the open picture request.")
+        shop.clear()
     finally:
         shop.view.setSource(QUrl())
         app.close()
