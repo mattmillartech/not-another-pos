@@ -474,6 +474,7 @@ def test_records_that_disagree_are_never_reported_as_right(till: Till, desk: Rep
     sale.pay_exact("Debit", 650)
     ring(till, "a", sale)
     assert not made(desk, "product").problem
+    till.store.db.execute("DROP TRIGGER sale_line_no_update")  # only to simulate corrupt records
     till.store.db.execute("UPDATE sale_line SET net = net - 1")
     assert "$0.01" in made(desk, "product").problem
     till.store.db.execute("DROP TABLE refund")

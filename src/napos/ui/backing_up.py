@@ -20,6 +20,7 @@ from ..services import backups
 from ..services.till import SaveFailed, Till, writing
 from .importing import FolderPicker
 from .state import Good
+from .workers import DaemonPool
 
 # How often the till looks whether a backup is due or overdue: milliseconds. Looking costs nothing,
 # and ten seconds late is nothing beside the minute between retries.
@@ -44,7 +45,10 @@ class BackupController(QObject):
         emit: Callable[[str], None],
         notify_changed: Callable[[], None],
         run_action: Callable[..., None],
-        run_off_thread: Callable[[Callable[[], Any], Callable[[Any, Exception | None], None]], None],
+        run_off_thread: Callable[..., object],
+        backup_executor: Callable[[], DaemonPool],
+        bg_executor: Callable[[], DaemonPool],
+        rotate_backup_executor: Callable[[], None],
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -58,11 +62,16 @@ class BackupController(QObject):
         self._notify_changed = notify_changed
         self._run_action = run_action
         self._run_off_thread = run_off_thread
+        # Asked for each time: choosing another folder replaces the backup pool.
+        self._backup_executor = backup_executor
+        self._bg_executor = bg_executor
+        self._rotate_backup_executor = rotate_backup_executor
         # Folders currently being copied to: one each, so a drive that hangs holds up itself only.
         self._copying: set[Path] = set()
         self._backup_picker: FolderPicker | None = None
         self._picker_files: dict[str, Any] = {}  # read when the chooser is used: listing drives can be slow
         self._last_copied = False
+        self._backup_timed_out = False
         self._told: tuple[str, dict[str, Any]] = ("", {})  # as the screens were last told
         self._backup_timer = QTimer(self)
         self._backup_timer.setInterval(CHECK_EVERY)
@@ -77,6 +86,16 @@ class BackupController(QObject):
 
     def stop_timer(self) -> None:
         self._backup_timer.stop()
+
+    @property
+    def timed_out(self) -> bool:
+        """Whether closing gave up on the last copy, so its worker is not to be waited for."""
+        return self._backup_timed_out
+
+    def release(self) -> None:
+        """Forget copies in progress and any open folder chooser, as the till closes."""
+        self._copying.clear()
+        self._backup_picker = None
 
     @property
     def running(self) -> bool:
@@ -122,8 +141,8 @@ class BackupController(QObject):
     def take_last_copy(self) -> None:
         """One more copy as the till closes, so the last sales are on the drive.
 
-        It is made on a daemon thread and waited for only so long: a drive that has stopped
-        answering must not keep the till from closing.
+        It runs on the managed backup executor with cooperative cancellation and a bounded wait:
+        a drive that has stopped answering must not keep the till from closing.
         """
         kept = self._till.backups
         if kept is None or kept.folder is None or self._till.needs_setup or self._last_copied:
@@ -131,31 +150,60 @@ class BackupController(QObject):
         self._last_copied = True
         started = self._now()
         job = kept.job(started)  # waits its turn behind one already being made
-        results: list[Exception | None] = []
+        cancelled = threading.Event()
 
-        def work() -> None:
+        def work() -> Exception | None:
+            if cancelled.is_set():
+                return None
+            thread = threading.current_thread()
+            previous = thread.name
+            if thread is not threading.main_thread():
+                thread.name = "backup"
             try:
+                if cancelled.is_set():
+                    return None
                 job()
             except Exception as error:  # noqa: BLE001 - finished() logs it
-                results.append(error)
+                return error
             else:
-                results.append(None)
+                return None
+            finally:
+                if thread is not threading.main_thread():
+                    thread.name = previous
 
-        thread = threading.Thread(target=work, name="backup", daemon=True)
-        thread.start()
-        thread.join(CLOSE_WAIT)
-        if results:
-            kept.finished(started, results[0], self._now())
-        else:
+        try:
+            future = self._backup_executor().submit(work)
+        except RuntimeError:
+            return
+        try:
+            error = future.result(timeout=CLOSE_WAIT)
+        except TimeoutError:
+            cancelled.set()
+            future.cancel()
+            self._backup_timed_out = True
             logging.getLogger(__name__).warning("the till closed without waiting any longer for its last backup")
+        else:
+            kept.finished(started, error, self._now())
 
-    def _off_thread(self, work: Callable[[], Any], done: Callable[[Any, Exception | None], None]) -> None:
+    def _off_thread(
+        self,
+        work: Callable[[], Any],
+        done: Callable[[Any, Exception | None], None],
+        *,
+        executor: DaemonPool | None = None,
+    ) -> None:
         def named() -> Any:
-            if threading.current_thread() is not threading.main_thread():
-                threading.current_thread().name = "backup"
-            return work()
+            thread = threading.current_thread()
+            if thread is threading.main_thread():
+                return work()
+            previous = thread.name
+            thread.name = "backup"
+            try:
+                return work()
+            finally:
+                thread.name = previous
 
-        self._run_off_thread(named, done)
+        self._run_off_thread(named, done, executor=self._backup_executor() if executor is None else executor)
 
     def _back_up(self, *, manual: bool = False) -> None:
         kept = self._till.backups
@@ -290,11 +338,17 @@ class BackupController(QObject):
                     picker.error = problem
                     self._emit(problem)
                     return
+                if self._copying:
+                    self._rotate_backup_executor()
                 self._backup_picker = None
                 self._emit(Good("Backup folder chosen."))
                 self.tick()
 
-            self._off_thread(lambda: backups.prepare(chosen, kept.till_folder, till_id), done)
+            self._off_thread(
+                lambda: backups.prepare(chosen, kept.till_folder, till_id),
+                done,
+                executor=self._bg_executor(),
+            )
 
         self._picking(use)
 

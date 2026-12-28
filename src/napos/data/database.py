@@ -942,6 +942,63 @@ MIGRATIONS = (
     ALTER TABLE pending_line ADD COLUMN pack_price INTEGER NOT NULL DEFAULT 0 CHECK (pack_price >= 0);
     ALTER TABLE pending_line ADD COLUMN decimals INTEGER NOT NULL DEFAULT 0 CHECK (decimals IN (0, 1));
     """,
+    # 43: retrofit immutability triggers onto the remaining append-only ledger and audit tables.
+    # Any later migration that updates or deletes rows in these tables must drop and recreate
+    # these triggers first (several earlier migrations updated `sale` and `sale_line`).
+    """
+    CREATE TRIGGER sale_no_update BEFORE UPDATE ON sale
+    BEGIN SELECT RAISE(ABORT, 'sales are never changed'); END;
+    CREATE TRIGGER sale_no_delete BEFORE DELETE ON sale
+    BEGIN SELECT RAISE(ABORT, 'sales are never deleted'); END;
+    CREATE TRIGGER sale_no_replace BEFORE INSERT ON sale
+    WHEN EXISTS (SELECT 1 FROM sale WHERE id = NEW.id OR checkout = NEW.checkout)
+    BEGIN SELECT RAISE(ABORT, 'sales are never replaced'); END;
+
+    CREATE TRIGGER sale_line_no_update BEFORE UPDATE ON sale_line
+    BEGIN SELECT RAISE(ABORT, 'sale lines are never changed'); END;
+    CREATE TRIGGER sale_line_no_delete BEFORE DELETE ON sale_line
+    BEGIN SELECT RAISE(ABORT, 'sale lines are never deleted'); END;
+    CREATE TRIGGER sale_line_no_replace BEFORE INSERT ON sale_line
+    WHEN EXISTS (SELECT 1 FROM sale_line WHERE sale_id = NEW.sale_id AND position = NEW.position)
+    BEGIN SELECT RAISE(ABORT, 'sale lines are never replaced'); END;
+
+    CREATE TRIGGER refund_no_update BEFORE UPDATE ON refund
+    BEGIN SELECT RAISE(ABORT, 'refunds are never changed'); END;
+    CREATE TRIGGER refund_no_delete BEFORE DELETE ON refund
+    BEGIN SELECT RAISE(ABORT, 'refunds are never deleted'); END;
+    CREATE TRIGGER refund_no_replace BEFORE INSERT ON refund
+    WHEN EXISTS (SELECT 1 FROM refund WHERE id = NEW.id OR request = NEW.request)
+    BEGIN SELECT RAISE(ABORT, 'refunds are never replaced'); END;
+
+    CREATE TRIGGER refund_line_no_update BEFORE UPDATE ON refund_line
+    BEGIN SELECT RAISE(ABORT, 'refund lines are never changed'); END;
+    CREATE TRIGGER refund_line_no_delete BEFORE DELETE ON refund_line
+    BEGIN SELECT RAISE(ABORT, 'refund lines are never deleted'); END;
+    CREATE TRIGGER refund_line_no_replace BEFORE INSERT ON refund_line
+    WHEN EXISTS (SELECT 1 FROM refund_line WHERE refund_id = NEW.refund_id AND position = NEW.position)
+    BEGIN SELECT RAISE(ABORT, 'refund lines are never replaced'); END;
+
+    CREATE TRIGGER refund_method_no_update BEFORE UPDATE ON refund_method
+    BEGIN SELECT RAISE(ABORT, 'refund methods are never changed'); END;
+    CREATE TRIGGER refund_method_no_delete BEFORE DELETE ON refund_method
+    BEGIN SELECT RAISE(ABORT, 'refund methods are never deleted'); END;
+
+    CREATE TRIGGER stock_movement_no_update BEFORE UPDATE ON stock_movement
+    BEGIN SELECT RAISE(ABORT, 'stock movements are never changed'); END;
+    CREATE TRIGGER stock_movement_no_delete BEFORE DELETE ON stock_movement
+    BEGIN SELECT RAISE(ABORT, 'stock movements are never deleted'); END;
+    CREATE TRIGGER stock_movement_no_replace BEFORE INSERT ON stock_movement
+    WHEN EXISTS (SELECT 1 FROM stock_movement WHERE id = NEW.id)
+    BEGIN SELECT RAISE(ABORT, 'stock movements are never replaced'); END;
+
+    CREATE TRIGGER catalog_audit_no_update BEFORE UPDATE ON catalog_audit
+    BEGIN SELECT RAISE(ABORT, 'catalog audit records are never changed'); END;
+    CREATE TRIGGER catalog_audit_no_delete BEFORE DELETE ON catalog_audit
+    BEGIN SELECT RAISE(ABORT, 'catalog audit records are never deleted'); END;
+    CREATE TRIGGER catalog_audit_no_replace BEFORE INSERT ON catalog_audit
+    WHEN EXISTS (SELECT 1 FROM catalog_audit WHERE id = NEW.id OR proposal_id = NEW.proposal_id)
+    BEGIN SELECT RAISE(ABORT, 'catalog audit records are never replaced'); END;
+    """,
 )
 
 

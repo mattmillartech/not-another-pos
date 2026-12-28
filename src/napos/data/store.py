@@ -2105,9 +2105,30 @@ class Store:
         quantities = list(confirmed.quantities)
         code = validate_code(store_credit_code) if to_store_credit and store_credit_code.strip() else ""
         with transaction(self.db):
-            found = self.db.execute("SELECT handover FROM refund WHERE request = ?", (request,)).fetchone()
+            found = self.db.execute(
+                "SELECT id, sale_id, money, money_paid, handover FROM refund WHERE request = ?", (request,)
+            ).fetchone()
             if found:
-                return _handover_from(found[0])
+                stored_id, stored_sale_id, stored_money, stored_money_paid, stored_handover_text = found
+                stored_handover = _handover_from(stored_handover_text)
+                expected_money = confirmed.choice.money - confirmed.choice.rounding
+                stored_lines = [
+                    (int(pos), int(qty))
+                    for pos, qty in self.db.execute(
+                        "SELECT position, quantity FROM refund_line WHERE refund_id = ? ORDER BY position",
+                        (stored_id,),
+                    ).fetchall()
+                ]
+                expected_lines = [(pos, qty) for pos, qty in enumerate(quantities) if qty]
+                if (
+                    stored_sale_id != number
+                    or stored_money != expected_money
+                    or stored_money_paid != confirmed.handover.cash
+                    or stored_handover != confirmed.handover
+                    or stored_lines != expected_lines
+                ):
+                    raise ValueError("that request already recorded something else")
+                return stored_handover
             if not any(quantities):
                 raise ValueError("nothing is being returned")
             context = self._load_past_sale(number)

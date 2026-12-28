@@ -23,6 +23,7 @@ from napos.ui.pictures import PICTURE_PROVIDER, PictureProvider, decode_picture
 from napos.ui.staff import StaffController
 from napos.ui.state import ControllerHost, Naming
 from napos.ui.window import make_view
+from napos.ui.workers import DaemonPool
 
 
 def _jpeg_bytes(color: Qt.GlobalColor = Qt.GlobalColor.blue) -> bytes:
@@ -272,6 +273,7 @@ def test_wave1_subcontrollers_are_composed_qobjects_without_controller_host(tmp_
     try:
         now = 1_700_000_000.0
         changes: list[int] = []
+        pool = DaemonPool(max_workers=1, thread_name_prefix="test")
         backup = BackupController(
             till=trial,
             now=lambda: now,
@@ -282,12 +284,16 @@ def test_wave1_subcontrollers_are_composed_qobjects_without_controller_host(tmp_
             emit=lambda _msg: changes.append(1),
             notify_changed=lambda: changes.append(1),
             run_action=lambda _s, act, **_kw: act(),
-            run_off_thread=lambda work, done: done(work(), None),
+            run_off_thread=lambda work, done, **_: done(work(), None),
+            backup_executor=lambda: pool,
+            bg_executor=lambda: pool,
+            rotate_backup_executor=lambda: None,
         )
         backup.choose()
         assert backup.view()["backups"]["choosing"] is True
         backup.cancelChoose()
         assert backup.view()["backups"]["choosing"] is False
+        pool.shutdown(wait=True, cancel_futures=True)
     finally:
         trial.close()
 
