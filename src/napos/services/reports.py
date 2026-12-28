@@ -370,7 +370,6 @@ class ReportDesk:
                 }
                 for r in visible
             ],
-            "totalCount": count,
             "totalLabel": f"{count} close" if count == 1 else f"{count} closes",
             "totalDifference": shown(net_variance, "variance"),
             "hasTotalVariance": net_variance != 0,
