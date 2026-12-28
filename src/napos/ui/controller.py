@@ -13,6 +13,7 @@ from datetime import datetime
 from pathlib import Path
 from time import monotonic, time
 from typing import Any
+from urllib.parse import unquote
 from uuid import uuid4
 
 from PySide6.QtCore import Property, QCoreApplication, QObject, QTimer, Signal, Slot
@@ -89,7 +90,7 @@ from ..services.names import unique
 from ..services.refunds import RefundDesk
 from ..services.till import Resumed, SaveFailed, Till, open_demo
 from .agent_review import AgentReview
-from .backing_up import BackingUp
+from .backing_up import BackupController
 from .correcting import Correcting
 from .customers import ManagingCustomers
 from .devices import TEST_SLIP, after, devices_view, scale_line, scan_summary
@@ -97,19 +98,20 @@ from .gift_cards import GiftCards
 from .importing import CatalogImportDesk, FolderPicker, write_catalog_file, write_errors_file, write_template_file
 from .invoicing import Invoicing
 from .methods import SettingUpMethods
-from .paying import Paying
+from .paying import PayingController
 from .paying_out import PayingOut, demo_payees
 from .picking import UNGROUPED, Choosing, Picking
 from .pictures import (
     PICTURES_PER_PAGE,
     decode_picture,
     find_pictures,
-    picture_source,
+    picker_picture_url,
+    product_picture_url,
     read_csv_picture,
 )
 from .pictures import picture_roots as picture_roots  # noqa: PLC0414 - re-exported for tests and scripts
 from .reporting import Reporting
-from .staff import ManagingStaff
+from .staff import StaffController
 from .state import Good, Naming
 
 PAGE = 16  # product tiles on one page
@@ -268,8 +270,96 @@ BASKET_FIELDS = (
 )
 
 
+class _PayingBridge:
+    """Explicit adapter exposing Controller's checkout session to PayingController."""
+
+    def __init__(self, controller: Controller) -> None:
+        self._controller = controller
+
+    @property
+    def till(self) -> Till:
+        return self._controller.till
+
+    @property
+    def sale(self) -> Sale:
+        return self._controller.sale
+
+    def now(self) -> float:
+        return self._controller.now()
+
+    @property
+    def pay_mode(self) -> str:
+        return self._controller._pay
+
+    @pay_mode.setter
+    def pay_mode(self, value: str) -> None:
+        self._controller._pay = value
+
+    @property
+    def entry(self) -> str:
+        return self._controller._entry
+
+    @entry.setter
+    def entry(self, value: str) -> None:
+        self._controller._entry = value
+
+    @property
+    def staged_card(self) -> str:
+        return self._controller._staged_card
+
+    @staged_card.setter
+    def staged_card(self, value: str) -> None:
+        self._controller._staged_card = value
+
+    @property
+    def reversing(self) -> bool:
+        return self._controller._reversing
+
+    @reversing.setter
+    def reversing(self, value: bool) -> None:
+        self._controller._reversing = value
+
+    @property
+    def unsaved(self) -> int | None:
+        return self._controller._unsaved
+
+    def note_drawer_activity(self) -> None:
+        self._controller._drawer_activity += 1
+
+    def emit(self, message: str = "") -> None:
+        self._controller._emit(message)
+
+    def open_naming(
+        self,
+        purpose: str,
+        text: str = "",
+        *,
+        title: str = "",
+        hint: str = "",
+        done: Callable[[str], str] | None = None,
+    ) -> None:
+        self._controller._open_naming(purpose, text, title=title, hint=hint, done=done)
+
+    def ask_admin(self, then: str, message: str = "", act: Callable[[str], None] | None = None) -> None:
+        self._controller._ask_admin(then, message, act=act)
+
+    def split_amount(self) -> int:
+        return self._controller._split()
+
+    def typed_cents(self) -> int | None:
+        return self._controller._typed_cents()
+
+    def gc_guess(self, code: str) -> str:
+        return self._controller._gc_guess(code)
+
+    def pay_step(self, change: Callable[[], object]) -> str:
+        return self._controller._pay_step(change)
+
+    def finish_or_stay(self, change: int) -> None:
+        self._controller._finish_or_stay(change)
+
+
 class Controller(
-    Paying,
     GiftCards,
     PayingOut,
     Invoicing,
@@ -277,13 +367,16 @@ class Controller(
     Correcting,
     Reporting,
     SettingUpMethods,
-    ManagingStaff,
-    BackingUp,
     Choosing,
     QObject,
 ):
     changed = Signal()
     weighingChanged = Signal()  # apart from `changed`, so a moving scale does not redraw the cart
+    navigationChanged = Signal()
+    sellChanged = Signal()
+    cartChanged = Signal()
+    adminChanged = Signal()
+    statusChanged = Signal()
 
     def __init__(
         self,
@@ -383,7 +476,7 @@ class Controller(
         self._voided: set[int] = set()  # card payments the clerk says were voided on the terminal
         self._reversal = ""  # one id per reversal, so a retry cannot record it twice
         self._reversal_page = 0
-        self._reset_paying()
+        self._paying_ctrl = PayingController(_PayingBridge(self), parent=self)
         self._init_gift_cards()
         self._saved: dict[str, Any] = {}
         self._past_reprint: dict[str, Any] = {}
@@ -400,6 +493,7 @@ class Controller(
         self._picture_for = ""
         self._picture_busy = False
         self._picture_choices: list[tuple[str, bytes]] = []
+        self._picture_batch_id = 0
         self._picture_page = 0
         self._picture_error = ""
         self._desk = self._new_desk()
@@ -412,9 +506,37 @@ class Controller(
         self._start_customers()
         self._start_correcting()
         self._new_methods()
-        self._new_staff()
+        self._staff_ctrl = StaffController(
+            till=self.till,
+            screen=lambda: self._screen,
+            elevated=lambda: self._elevated,
+            clerk=lambda: self._clerk,
+            pending_owner=lambda: self._owner if self._restored and self.sale.lines else "",
+            rename_owner=self._rename_pending_owner,
+            open_naming=self._set_naming,
+            emit=self._emit,
+            parent=self,
+        )
         self._new_reports()
-        self._new_backups()
+        self._backups = BackupController(
+            till=self.till,
+            now=lambda: self.now(),
+            screen=lambda: self._screen,
+            elevated=lambda: self._elevated,
+            clear_good_message=self._clear_good_message,
+            default_folder=lambda: self._importer.default_folder,
+            emit=self._emit,
+            notify_changed=self.changed.emit,
+            run_action=self._run_action,
+            run_off_thread=self._run_off_thread,
+            parent=self,
+        )
+        self._emitting = False
+        self._last_screen = self._screen
+        self._last_nav: tuple[Any, ...] | None = None
+        self._last_status: tuple[str, bool] = ("", False)
+        self.changed.connect(self._backups.note_told)
+        self.changed.connect(self._on_external_changed)
         self._bg = _BgBridge(self)
         self._bg.done.connect(self._on_bg_done)
         self._bg_seq = 0
@@ -485,7 +607,145 @@ class Controller(
         self.pollAgent()
         if self._agent is not None and QCoreApplication.instance() is not None:
             self._agent_poll.start()
-        self._start_backups()
+        self._backups.start()
+        self._last_nav = self._nav_state()
+        self._last_status = (str(self._message), isinstance(self._message, Good))
+
+    @Property(QObject, constant=True)
+    def backups(self) -> BackupController:
+        return self._backups
+
+    @Property(QObject, constant=True)
+    def staff(self) -> StaffController:
+        return self._staff_ctrl
+
+    @Property(QObject, constant=True)
+    def paying(self) -> PayingController:
+        return self._paying_ctrl
+
+    def _clear_good_message(self) -> None:
+        if isinstance(self._message, Good):
+            self._message = ""
+
+    def _rename_pending_owner(self, old: str, new: str) -> None:
+        if self._owner == old:
+            self._owner = new
+
+    def _set_naming(self, naming: Naming) -> None:
+        self._naming = naming
+        self._emit()
+
+    # ----- backward-compatible Python delegates for extracted sub-controllers -----
+
+    @property
+    def backup_running(self) -> bool:
+        return self._backups.running
+
+    @property
+    def _backup_timer(self) -> QTimer:
+        return self._backups._backup_timer
+
+    def tickBackups(self) -> None:
+        self._backups.tick()
+
+    def backupChoose(self) -> None:
+        self._backups.choose()
+
+    def backupRefreshChooser(self) -> None:
+        self._backups.refreshChooser()
+
+    def backupBrowse(self, folder: str) -> None:
+        self._backups.browse(folder)
+
+    def backupUp(self) -> None:
+        self._backups.up()
+
+    def backupFolderTurn(self, by: int) -> None:
+        self._backups.folderTurn(by)
+
+    def backupCancelChoose(self) -> None:
+        self._backups.cancelChoose()
+
+    def backupUseHere(self) -> None:
+        self._backups.useHere()
+
+    def backupNow(self) -> None:
+        self._backups.backupNow()
+
+    def staffTurn(self, by: int) -> None:
+        self._staff_ctrl.turn(by)
+
+    def staffPick(self, name: str) -> None:
+        self._staff_ctrl.pick(name)
+
+    def staffAdd(self) -> None:
+        self._staff_ctrl.add()
+
+    def staffRename(self) -> None:
+        self._staff_ctrl.rename()
+
+    def staffToggleActive(self) -> None:
+        self._staff_ctrl.toggleActive()
+
+    def stageCard(self, method: str) -> None:
+        self._paying_ctrl.stageCard(method)
+
+    def cancelCard(self) -> None:
+        self._paying_ctrl.cancelCard()
+
+    def startCard(self) -> None:
+        self._paying_ctrl.startCard()
+
+    def takeException(self) -> None:
+        self._paying_ctrl.takeException()
+
+    def payOther(self, key: str) -> None:
+        self._paying_ctrl.payOther(key)
+
+    def voucherStep(self, by: int) -> None:
+        self._paying_ctrl.voucherStep(by)
+
+    def acceptOther(self) -> None:
+        self._paying_ctrl.acceptOther()
+
+    def payGiftCard(self) -> None:
+        self._paying_ctrl.payGiftCard()
+
+    def giftCardPayEnterCode(self) -> None:
+        self._paying_ctrl.giftCardPayEnterCode()
+
+    def giftCardPayLookup(self, code: str) -> None:
+        self._paying_ctrl.giftCardPayLookup(code)
+
+    def redeemGiftCard(self) -> None:
+        self._paying_ctrl.redeemGiftCard()
+
+    def payInvoice(self) -> None:
+        self._paying_ctrl.payInvoice()
+
+    def invoiceTerm(self, term: str) -> None:
+        self._paying_ctrl.invoiceTerm(term)
+
+    def invoiceCustomer(self, name: str) -> None:
+        self._paying_ctrl.invoiceCustomer(name)
+
+    def invoiceCustomersTurn(self, by: int) -> None:
+        self._paying_ctrl.invoiceCustomersTurn(by)
+
+    def invoiceFilterCustomers(self) -> None:
+        self._paying_ctrl.invoiceFilterCustomers()
+
+    def invoiceClearFilter(self) -> None:
+        self._paying_ctrl.invoiceClearFilter()
+
+    def invoiceTypeCustomer(self) -> None:
+        self._paying_ctrl.invoiceTypeCustomer()
+
+    def invoiceTypeNote(self) -> None:
+        self._paying_ctrl.invoiceTypeNote()
+
+    def acceptInvoice(self) -> None:
+        self._paying_ctrl.acceptInvoice()
 
     def field_snapshot(self) -> tuple[object, ...]:
         """What is typed in every field that physical keys reach."""
@@ -585,10 +845,54 @@ class Controller(
                 after()
         self._emit(problem)
 
-    def _emit(self, message: str = "") -> None:
+    def _nav_state(self) -> tuple[Any, ...]:
+        drawer = self._drawer_action
+        drawer_kind = drawer.kind if drawer is not None else ""
+        receipt_open = bool(self._receipt_preview)
+        lock_title = str(self._lock_view().get("title", ""))
+        naming_title = str(self._naming_view().get("title", ""))
+        return (
+            self._screen,
+            drawer_kind,
+            receipt_open,
+            lock_title,
+            naming_title,
+            self._unknown_code,
+            self._backups.warning(),
+            self.till.backups is not None,
+            self.till.saves,
+        )
+
+    def _sync_scoped_signals(self, *, cart_only: bool = False) -> None:
+        prev_screen = self._last_screen
+        self._last_screen = self._screen
+
+        nav_now = self._nav_state()
+        if nav_now != self._last_nav:
+            self._last_nav = nav_now
+            self.navigationChanged.emit()
+
+        status_now = (str(self._message), isinstance(self._message, Good))
+        if status_now != self._last_status:
+            self._last_status = status_now
+            self.statusChanged.emit()
+
+        if self._screen in ("sell", "pay") or prev_screen in ("sell", "pay"):
+            self.cartChanged.emit()
+        if not cart_only and (self._screen == "sell" or prev_screen == "sell"):
+            self.sellChanged.emit()
+        if self._screen == "admin":
+            self.adminChanged.emit()
+
+    def _on_external_changed(self) -> None:
+        if not self._emitting:
+            self._sync_scoped_signals()
+
+    def _emit(self, message: str = "", *, cart_only: bool = False) -> None:
         if self._picture_for and (not self._elevated or self._screen != "admin" or self._picture_for != self._admin):
             self._picture_for = ""
             self._picture_choices = []
+            self._picture_batch_id += 1
         if self.sale.clear_excess_staff_discounts(self.till.staff_discount_limit):
             message = f"{message} {STAFF_DISCOUNTS_CLEARED}".strip()
         if self._screen not in ("devices", "shop") or not self._elevated:
@@ -621,8 +925,13 @@ class Controller(
             elif not self._poll.isActive():
                 self._poll.start()
         self._live = self._sample()
-        self.changed.emit()
+        self._emitting = True
+        try:
+            self.changed.emit()
+        finally:
+            self._emitting = False
         self.weighingChanged.emit()
+        self._sync_scoped_signals(cart_only=cart_only)
 
     def _run_off_thread(
         self,
@@ -1587,10 +1896,135 @@ class Controller(
             "canApply": bool(self._tax_exempt_reason) and bool(self.sale.lines) and not self.sale.frozen,
         }
 
+    def _product_picture_url(self, product: Product) -> str:
+        return product_picture_url(
+            product.key,
+            product.picture,
+            self.till.catalog_revisions.get(product.key, ""),
+        )
+
+    def picture_bytes(self, image_id: str) -> bytes:
+        parts = image_id.split("/")
+        if len(parts) < 2:
+            return b""
+        kind = parts[0]
+        if kind == "product":
+            key = unquote(parts[1])
+            product = self.products.get(key)
+            return product.picture if product is not None else b""
+        if kind == "proposal":
+            if self._agent is None:
+                return b""
+            return self._agent.picture_bytes(unquote(parts[1]))
+        if kind == "picker" and len(parts) >= 3:
+            try:
+                batch_id = int(parts[1])
+                index = int(parts[2])
+            except ValueError:
+                return b""
+            if batch_id == self._picture_batch_id and 0 <= index < len(self._picture_choices):
+                return self._picture_choices[index][1]
+        return b""
+
+    @Property("QVariantMap", notify=navigationChanged)  # type: ignore[arg-type]  # PySide6 stubs omit str type names
+    def navigation(self) -> dict[str, Any]:
+        return {
+            "screen": self._screen,
+            "adminScreen": self._screen in ADMIN_SCREENS,
+            "drawer": self._drawer_view(),
+            "receiptPreview": self._receipt_preview_view(),
+            "lock": self._lock_view(),
+            "naming": self._naming_view(),
+            "unknownCode": self._unknown_code,
+            "banner": "TRIAL: saved on this computer" if self.till.saves else "DEMO: nothing is saved",
+            "backupWarning": self._backups.warning(),
+            "canBackUp": self.till.backups is not None,
+        }
+
+    @Property("QVariantMap", notify=statusChanged)  # type: ignore[arg-type]  # PySide6 stubs omit str type names
+    def status(self) -> dict[str, Any]:
+        return {
+            "message": str(self._message),
+            "messageGood": isinstance(self._message, Good),
+        }
+
+    @Property("QVariantMap", notify=cartChanged)  # type: ignore[arg-type]  # PySide6 stubs omit str type names
+    def cart(self) -> dict[str, Any]:
+        sale = self.sale
+        count = len(sale.lines)
+        end = max(count - self._cart_back, min(ROWS, count))
+        first = max(end - ROWS, 0)
+        return {
+            "screen": self._screen,
+            "cart": [self._row(i) for i in range(first, end)],
+            "cartBefore": first > 0,
+            "cartAfter": end < count,
+            "canUndo": self._undo is not None and self._can_edit(),
+            "count": count,
+            "lines": f"Lines {first + 1}-{end} of {count}" if count > ROWS else "",
+            "entering": bool(self._weigh) or self._line is not None or self._custom or self._gc_sell_open,
+            "frozen": not self._can_edit(),
+            "subtotal": money(self._shown_subtotal()),
+            "total": money(sale.total),
+            "saleNote": sale.note,
+            "taxText": self._tax_text(),
+            "taxExempt": sale.tax_exempt,
+            "taxExemptOpen": self._tax_exempt_open,
+            "taxSettings": {"enabled": self.tax.enabled},
+            "discountText": self._discount_text(),
+            "confirmClear": self._confirm_clear,
+            "canHold": self._can_hold(),
+        }
+
+    @Property("QVariantMap", notify=sellChanged)  # type: ignore[arg-type]  # PySide6 stubs omit str type names
+    def sell(self) -> dict[str, Any]:
+        shown = self._shown()
+        pages = self._pages(shown)
+        page = min(self._page, pages - 1)
+        return {
+            "shop": self.till.shop_profile.name or "Not Another POS",
+            "clerk": self._seller,
+            "offerPayouts": bool(self._clerk and self.till.clerk_limits(self._clerk)[0]),
+            "parkedOpen": self._parked_open,
+            "parkedCount": len(self.till.parked),
+            "parked": self._parked_view() if self._parked_open else [],
+            "parkedPage": min(self._parked_page, self._parked_pages() - 1),
+            "parkedPages": self._parked_pages(),
+            "agentPending": len(self._agent.desk.proposals) if self._agent else 0,
+            "scannerProblem": self._scanner_problem(),
+            "search": self._query,
+            "frozen": not self._can_edit(),
+            "customerName": self.sale.customer_name,
+            "categories": self._tabs_shown(),
+            "moreCategories": f"More ({self._tab_page_now() + 1}/{self._tab_pages()})" if self._tab_pages() > 1 else "",
+            "category": self._tab,
+            "unknownCode": self._unknown_code,
+            "page": page,
+            "pages": pages,
+            "tiles": [self._tile(entry) for entry in shown[page * PAGE : (page + 1) * PAGE]],
+            "sizes": self._sizes_view(),
+            "sellCustomer": self._sell_customer_view(),
+            "discount": self._discount_view(),
+            "weigh": self._entry_view(),
+            "custom": self._custom_view(),
+            "taxExemptPanel": self._tax_exempt_view(),
+            "giftCardSell": self._gc_sell_view(),
+            "notice": self._notice_view(),
+            "ask": self.products[self._ask[0]].display_name if self._ask else "",
+            "entry": "" if self._discounting == "code" else self._entry,
+            "message": str(self._message),
+            "messageGood": isinstance(self._message, Good),
+        }
+
+    @Property("QVariantMap", notify=adminChanged)  # type: ignore[arg-type]  # PySide6 stubs omit str type names
+    def admin(self) -> dict[str, Any]:
+        return self._admin_view() if self._screen == "admin" else {}
+
     @Property("QVariantMap", notify=changed)  # type: ignore[arg-type]  # PySide6 stubs omit str type names
     def view(self) -> dict[str, Any]:
         sale = self.sale
-        shown, pages = self._shown(), self._pages()
+        shown = self._shown()
+        pages = self._pages(shown)
         page = min(self._page, pages - 1)  # products can be hidden or moved away
         clerks = self.till.clerks()
         clerk_pages = max((len(clerks) - 1) // CLERK_PAGE + 1, 1)
@@ -1604,7 +2038,7 @@ class Controller(
             "setup": self._setup_view(),
             "shop": self.till.shop_profile.name or "Not Another POS",
             "banner": "TRIAL: saved on this computer" if self.till.saves else "DEMO: nothing is saved",
-            **self._backup_view(),
+            **self._backups.view(),
             "clerk": self._seller,
             "unfinished": self._unfinished_view(),
             "clerks": clerks,
@@ -1690,7 +2124,7 @@ class Controller(
             "pay": self._pay_view(),
             "saved": self._saved,
             "scannerProblem": self._scanner_problem(),
-            "admin": self._admin_view(),
+            "admin": self._admin_view() if self._screen == "admin" else {},
             "adminHome": self._admin_home_view() if self._screen == "admin_home" and self._elevated else {},
             "hasAgent": self._agent is not None,
             "agentPending": len(self._agent.desk.proposals) if self._agent else 0,
@@ -1706,7 +2140,7 @@ class Controller(
             "invoices": self._invoices_view() if self._screen == "invoices" else {},
             "customers": self._customers_view() if self._screen == "customers" and self._elevated else {},
             "methods": self._methods_view() if self._screen == "methods" else {},
-            "staff": self._staff_view() if self._screen == "staff" else {},
+            "staff": self._staff_ctrl.view() if self._screen == "staff" else {},
             "shopSettings": self._shop_view() if self._screen == "shop" else {},
             "hasHardware": self.hardware is not None,
             "devices": (
@@ -1796,8 +2230,9 @@ class Controller(
                 groups[group].append(product)
         return entries
 
-    def _pages(self) -> int:
-        return max((len(self._shown()) - 1) // PAGE + 1, 1)
+    def _pages(self, shown: list[list[Product]] | None = None) -> int:
+        items = self._shown() if shown is None else shown
+        return max((len(items) - 1) // PAGE + 1, 1)
 
     def _remaining(self, product: Product) -> int | None:
         if product.stock is None:
@@ -1817,9 +2252,10 @@ class Controller(
     def _tile(self, entry: list[Product]) -> dict[str, Any]:
         if len(entry) > 1:
             first = entry[0]
+            pictured = next((p for p in entry if p.picture), None)
             return {
                 "key": f"{GROUP_PREFIX}{first.group_name}",
-                "picture": picture_source(next((p.picture for p in entry if p.picture), b"")),
+                "picture": self._product_picture_url(pictured) if pictured is not None else "",
                 "name": first.group_name,
                 "price": f"{len(self._grouped(first.group_name))} choices",
                 "left": "",
@@ -1832,7 +2268,7 @@ class Controller(
         price = money(p.price) + (f" / {p.unit}" if p.weighed else "")
         return {
             "key": p.key,
-            "picture": picture_source(p.picture),
+            "picture": self._product_picture_url(p),
             "name": p.display_name,
             "price": price,
             "left": self._left(p),
@@ -2242,7 +2678,7 @@ class Controller(
         change = max(received - sale.cash_due, 0) if self._unsaved is None else self._unsaved
         rounded = sale.cash_due != sale.due
         cash_view = self._pay == "cash"
-        found = self._in_use()
+        found = self._paying_ctrl.in_use()
         items = self._item_count()
         return {
             "unsaved": self._unsaved is not None,
@@ -2276,7 +2712,7 @@ class Controller(
             "cards": list(CARDS),
             "splitAmount": money(self._split()),
             "stagedCard": self._staged_card,
-            "canStageCard": self._can_stage,
+            "canStageCard": self._paying_ctrl.can_stage,
             "locked": sale.frozen,
             "lockReason": self._lock_reason(),
             "canReverse": sale.reversible,
@@ -2286,9 +2722,9 @@ class Controller(
             "pendingMethod": self._method_name(sale.pending.method) if sale.pending else "",
             "others": [{"key": method.key, "name": method.name} for method in found],
             "othersText": found[0].name if len(found) == 1 else f"{len(found)} more ways" if found else "None set up",
-            "other": self._other_view(),
-            "invoice": self._invoice_view(),
-            "giftCard": self._gift_card_view(),
+            "other": self._paying_ctrl.other_view(),
+            "invoice": self._paying_ctrl.invoice_view(),
+            "giftCard": self._paying_ctrl.gift_card_view(),
             "hasInvoice": sale.invoice is not None,
             "canAdmin": sale.frozen and sale.pending is None and self._unsaved is None,
             "pending": money(sale.pending.applied if sale.pending else 0),
@@ -2409,7 +2845,7 @@ class Controller(
             "customers": f"{active_customers} active" if active_customers else "No customers yet",
             "payouts": "Pay out, and what was paid",
             "reports": f"Last close {last:%b} {last.day}" if last else "Not closed yet",
-            "settings": "No backup set up" if self._backup_warning() else "Staff, shop, devices, backups",
+            "settings": "No backup set up" if self._backups.warning() else "Staff, shop, devices, backups",
             "agent": f"{waiting} to review" if waiting else "Nothing waiting",
             "gift_cards": f"{money(liability)} liability" if liability else "No active balance",
         }
@@ -2484,7 +2920,7 @@ class Controller(
             "pages": pages,
             "key": p.key,
             "name": p.name,
-            "picture": picture_source(p.picture),
+            "picture": self._product_picture_url(p),
             "price": money(p.price),
             "pricing": self._pricing,
             # The screens' data is built whoever is at the till, so the cost goes in only for an admin.
@@ -2513,7 +2949,7 @@ class Controller(
             "pages": max(1, (len(self._picture_choices) + PICTURES_PER_PAGE - 1) // PICTURES_PER_PAGE),
             "error": self._picture_error,
             "choices": [
-                {"name": name, "source": picture_source(data), "index": index}
+                {"name": name, "source": picker_picture_url(self._picture_batch_id, index, data), "index": index}
                 for index, (name, data) in enumerate(self._picture_choices[start : start + PICTURES_PER_PAGE], start)
             ],
         }
@@ -2531,6 +2967,7 @@ class Controller(
             return
         self._picture_for = self._admin
         self._picture_choices = []
+        self._picture_batch_id += 1
         self._picture_page = 0
         self._picture_error = ""
         self.lookForPictures()
@@ -2544,6 +2981,7 @@ class Controller(
             return
         self._picture_busy = True
         self._picture_choices = []
+        self._picture_batch_id += 1
         self._picture_page = 0
         self._picture_error = ""
         self._emit()
@@ -2553,6 +2991,7 @@ class Controller(
             if self._picture_for and self._elevated and self._screen == "admin":
                 if error is None:
                     self._picture_choices = result
+                    self._picture_batch_id += 1
                 else:
                     self._picture_error = "Could not look for pictures."
                 self._emit()
@@ -2563,6 +3002,7 @@ class Controller(
     def closePictures(self) -> None:
         self._picture_for = ""
         self._picture_choices = []
+        self._picture_batch_id += 1
         self._emit()
 
     @Slot(int)
@@ -2931,7 +3371,7 @@ class Controller(
         self._reset_sell_customer()
         self._confirm_clear = False
         self._notice, self._short, self._marking, self._choosing = [], set(), False, None
-        self._reset_paying()
+        self._paying_ctrl.reset()
         if screen != "refund" or self._screen != "refund":
             self._refund_return = ""
         if screen == "reports" and self._screen != "reports":
@@ -2966,7 +3406,7 @@ class Controller(
         if screen != "staff":
             self._payout_panel = False
         if screen == "staff" and self._screen != "staff":
-            self._new_staff()
+            self._staff_ctrl.reset()
         if screen == "import" and self._screen != "import" and not self._importer.busy:
             self._importer.reset()
         self._admin_notice = ""
@@ -3077,7 +3517,7 @@ class Controller(
         self._confirm_clear = False
         most = max(len(self.sale.lines) - ROWS, 0)
         self._cart_back = max(0, min(self._cart_back - by * ROWS, most))
-        self._emit()
+        self._emit(cart_only=True)
 
     # ----- discounts -----
 
@@ -4192,7 +4632,7 @@ class Controller(
             return
         self._pay = mode
         self._staged_card, self._reversing, self._entry = "", False, ""  # an amount is typed for one mode alone
-        self._reset_paying()
+        self._paying_ctrl.reset()
         self._emit()
 
     @Slot()
@@ -4304,13 +4744,13 @@ class Controller(
         self._idle.stop()
         self._poll.stop()
         self._agent_poll.stop()
-        self._backup_timer.stop()
+        self._backups.stop_timer()
 
     def close(self) -> None:
         """Revoke agent access, finish submitted drawer work and give the ports back, for good."""
         self._agent_poll.stop()
-        self._backup_timer.stop()
-        self._take_last_copy()
+        self._backups.stop_timer()
+        self._backups.take_last_copy()
         if self._agent is not None:
             try:
                 self._agent.desk.reset(wait=True)  # gives up after a while, so the till can still close
@@ -6147,7 +6587,7 @@ class Controller(
 
     def _limited_clerk(self) -> str:
         """The clerk picked on the Staff screen, if limits apply to them (an admin has none)."""
-        name = str(self._staff_view().get("one", {}).get("name", ""))
+        name = str(self._staff_ctrl.view().get("one", {}).get("name", ""))
         person = self.till.people.get(name)
         return name if person and not person.admin else ""
 

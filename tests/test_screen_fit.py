@@ -921,7 +921,7 @@ def test_agent_screen_cancel_request_batch_validation_and_separate_errors(
         assert agent_view["pictures"] == 3
         assert agent_view["validPictures"] == 2
         assert len(agent_view["pictureBatch"]) == 2
-        assert all(item["proposed"].startswith("data:image/jpeg;base64,") for item in agent_view["pictureBatch"])
+        assert all(item["proposed"].startswith("image://pictures/") for item in agent_view["pictureBatch"])
 
         # Both message (good) and agentError (red) remain visible simultaneously in separate slots.
         app._agent_poll.stop()  # a poll would replace the injected error with the real one

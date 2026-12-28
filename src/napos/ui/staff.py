@@ -1,28 +1,49 @@
-"""Settings > Staff: what its buttons do, mixed into the controller. See services/staff.py."""
+"""Settings > Staff as a composed QObject sub-controller. See services/staff.py."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Any
 
-from PySide6.QtCore import Slot
+from PySide6.QtCore import QObject, Slot
 
 from ..services.staff import StaffDesk
-from ..services.till import SaveFailed
-from .state import ControllerHost, Naming
+from ..services.till import SaveFailed, Till
+from .state import Naming
 
 
-class ManagingStaff(ControllerHost):
-    """The part of the controller behind StaffScreen.qml."""
+class StaffController(QObject):
+    """Composed QObject behind StaffScreen.qml."""
 
-    def _new_staff(self) -> None:
-        self._staff = StaffDesk(self.till)
+    def __init__(
+        self,
+        *,
+        till: Till,
+        screen: Callable[[], str],
+        elevated: Callable[[], bool],
+        clerk: Callable[[], str],
+        pending_owner: Callable[[], str],
+        rename_owner: Callable[[str, str], None],
+        open_naming: Callable[[Naming], None],
+        emit: Callable[[str], None],
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._till = till
+        self._screen = screen
+        self._elevated = elevated
+        self._clerk = clerk
+        self._pending_owner = pending_owner
+        self._rename_owner = rename_owner
+        self._open_naming = open_naming
+        self._emit = emit
+        self._desk = StaffDesk(till)
 
-    def _staff_view(self) -> dict[str, Any]:
-        return self._staff.view()
+    def reset(self) -> None:
+        self._desk = StaffDesk(self._till)
 
-    def _pending_owner(self) -> str:
-        return self._owner if self._restored and self.sale.lines else ""
+    def view(self) -> dict[str, Any]:
+        return self._desk.view()
 
     def _change_staff(self, act: Callable[[], None]) -> str:
         """Run one change, and say what is wrong with it, if anything."""
@@ -35,51 +56,49 @@ class ManagingStaff(ControllerHost):
         return ""
 
     def _staff_does(self, act: Callable[[], None]) -> None:
-        if self._elevated and self._screen == "staff":
+        if self._elevated() and self._screen() == "staff":
             self._emit(self._change_staff(act))
 
     def _staff_types(self, title: str, text: str, done: Callable[[str], None]) -> None:
-        if self._elevated and self._screen == "staff":
+        if self._elevated() and self._screen() == "staff":
 
             def take(name: str) -> str:
                 return self._change_staff(lambda: done(name))
 
-            self._naming = Naming("staff", text, title=title, done=take)
-            self._emit()
+            self._open_naming(Naming("staff", text, title=title, done=take))
 
     @Slot(int)
-    def staffTurn(self, by: int) -> None:
-        self._staff_does(lambda: self._staff.turn(by))
+    def turn(self, by: int) -> None:
+        self._staff_does(lambda: self._desk.turn(by))
 
     @Slot(str)
-    def staffPick(self, name: str) -> None:
-        self._staff_does(lambda: self._staff.pick(name))
+    def pick(self, name: str) -> None:
+        self._staff_does(lambda: self._desk.pick(name))
 
     @Slot()
-    def staffAdd(self) -> None:
-        self._staff_types("Name of the new staff member", "", self._staff.add)
+    def add(self) -> None:
+        self._staff_types("Name of the new staff member", "", self._desk.add)
 
     @Slot()
-    def staffRename(self) -> None:
-        if not (self._elevated and self._screen == "staff"):
+    def rename(self) -> None:
+        if not (self._elevated() and self._screen() == "staff"):
             return
-        one = self._staff.one
+        one = self._desk.one
         if one is None:
             return
-        if reason := self.till.clerk_block_reason(
-            one.name, "renaming", signed_in=self._clerk, pending_owner=self._pending_owner()
+        if reason := self._till.clerk_block_reason(
+            one.name, "renaming", signed_in=self._clerk(), pending_owner=self._pending_owner()
         ):
             self._emit(reason)
             return
 
-        def rename(name: str) -> None:
+        def do_rename(name: str) -> None:
             old = one.name
-            self._staff.rename(name, signed_in=self._clerk, pending_owner=self._pending_owner())
-            if self._owner == old:  # the basket left on screen is theirs under the new name
-                self._owner = self._staff.picked
+            self._desk.rename(name, signed_in=self._clerk(), pending_owner=self._pending_owner())
+            self._rename_owner(old, self._desk.picked)
 
-        self._staff_types("New name", one.name, rename)
+        self._staff_types("New name", one.name, do_rename)
 
     @Slot()
-    def staffToggleActive(self) -> None:
-        self._staff_does(lambda: self._staff.toggle_active(signed_in=self._clerk, pending_owner=self._pending_owner()))
+    def toggleActive(self) -> None:
+        self._staff_does(lambda: self._desk.toggle_active(signed_in=self._clerk(), pending_owner=self._pending_owner()))

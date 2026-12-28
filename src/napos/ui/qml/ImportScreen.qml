@@ -304,7 +304,7 @@ Item {
             Btn {
                 width: 296; height: 64
                 primary: true
-                enabled: imp.canCommit
+                enabled: !!imp.canCommit
                 text: "Commit import"
                 onTapped: componentRoot.app.importCommit()
             }
@@ -356,7 +356,7 @@ Item {
 
     // Busy overlay while off-UI-thread work runs
     BusyOverlay {
-        visible: imp.busy
+        visible: !!imp.busy
         text: imp.busyText || "Working..."
     }
 }

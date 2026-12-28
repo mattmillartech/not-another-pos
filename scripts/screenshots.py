@@ -234,7 +234,7 @@ def devices(folder: Path) -> None:
 
         kept = app.till.backups
         assert kept is not None
-        app._backup_timer.stop()  # nothing is written: the folder and the times are made up
+        app._backups.stop_timer()  # nothing is written: the folder and the times are made up
         kept.folder = Path("/media/till/BACKUPS/napos-backups-3f9a2c")
         kept.last_good = OPENED.timestamp()
         app.go("backups")

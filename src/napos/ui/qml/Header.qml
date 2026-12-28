@@ -15,16 +15,17 @@ Rectangle {
     property real bannerLeft: section ? 544 : 200
     property real bannerRight: section ? 848 : width - 16
     property real bannerCenter: section ? (bannerLeft + bannerRight) / 2 : width / 2
+    readonly property var nav: header.app.navigation
     // A passcode, keyboard or cash drawer panel has its own Cancel.
-    readonly property bool covered: !!(app.view.lock.title || app.view.naming.title || app.view.drawer.kind)
+    readonly property bool covered: !!(header.nav.lock.title || header.nav.naming.title || header.nav.drawer.kind)
     // Only where leaving is free: Pay has its own way back, and a fresh day close ends with Done.
-    readonly property bool warningTappable: (header.app.view.backupWarning || "") !== ""
+    readonly property bool warningTappable: (header.nav.backupWarning || "") !== ""
         && header.navEnabled
         && !header.covered
-        && !!header.app.view.canBackUp
-        && header.app.view.screen !== "backups"
-        && (header.section ? header.exitShown : ["start", "sell"].indexOf(header.app.view.screen) >= 0)
-        && !(header.app.view.receiptPreview && header.app.view.receiptPreview.open)
+        && !!header.nav.canBackUp
+        && header.nav.screen !== "backups"
+        && (header.section ? header.exitShown : ["start", "sell"].indexOf(header.nav.screen) >= 0)
+        && !(header.nav.receiptPreview && header.nav.receiptPreview.open)
     width: 1024
     height: 56
     color: admin ? Theme.adminHeader : Theme.selected
@@ -73,7 +74,7 @@ Rectangle {
     Column {
         id: banner
         readonly property real maxWidth: Math.max(0, header.bannerRight - header.bannerLeft)
-        readonly property string warning: header.app.view.backupWarning
+        readonly property string warning: header.nav.backupWarning
         width: Math.min(Math.max(note.implicitWidth, warning ? warningRow.implicitWidth + 16 : 0), maxWidth)
         x: Math.max(header.bannerLeft, Math.min(Math.round(header.bannerCenter - width / 2), header.bannerRight - width))
         anchors.verticalCenter: parent.verticalCenter
@@ -85,7 +86,7 @@ Rectangle {
             fontSizeMode: Text.HorizontalFit
             minimumPixelSize: Theme.fontSm
             color: Theme.bannerHighlight
-            text: header.app.view.banner
+            text: header.nav.banner
         }
         Rectangle {
             visible: banner.warning !== ""

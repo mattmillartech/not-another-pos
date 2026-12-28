@@ -117,7 +117,11 @@ def test_leaving_the_products_closes_the_picker() -> None:
     app.openPicker("category")
     app.go("sell")
     app.go("admin")
-    assert not app.view["admin"]["picker"]["open"]
+    for digit in demo.ADMIN_PASSCODE:
+        app.lockKey(digit)
+    app.lockOk()
+    wait_for_passcode(app)
+    assert app.view["screen"] == "admin" and not app.view["admin"]["picker"]["open"]
 
 
 def gifts() -> list[Product]:

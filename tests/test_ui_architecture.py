@@ -1,0 +1,352 @@
+"""Focused tests for QQuickImageProvider, scoped domain signals, view caching, and composed sub-controllers."""
+
+from __future__ import annotations
+
+import base64
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+from PySide6.QtCore import QObject, QSize, Qt
+from PySide6.QtGui import QGuiApplication, QImage
+from ui_helpers import admin
+
+from napos import demo
+from napos.agent.sdk import Connector
+from napos.domain.sale import Payment, Product, Sale
+from napos.services.till import open_trial
+from napos.ui.backing_up import BackupController
+from napos.ui.controller import Controller, demo_till
+from napos.ui.paying import PayingController
+from napos.ui.pictures import PICTURE_PROVIDER, PictureProvider, decode_picture
+from napos.ui.staff import StaffController
+from napos.ui.state import ControllerHost, Naming
+from napos.ui.window import make_view
+
+
+def _jpeg_bytes(color: Qt.GlobalColor = Qt.GlobalColor.blue) -> bytes:
+    image = QImage(160, 120, QImage.Format.Format_RGB32)
+    image.fill(color)
+    from PySide6.QtCore import QBuffer, QIODevice
+
+    buf = QBuffer()
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    assert image.save(buf, "PNG")
+    return decode_picture(bytes(buf.data().data()))
+
+
+def _contains_base64_jpeg(value: Any) -> bool:
+    if isinstance(value, str):
+        return "data:image/jpeg;base64," in value
+    if isinstance(value, dict):
+        return any(_contains_base64_jpeg(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_contains_base64_jpeg(v) for v in value)
+    return False
+
+
+def test_picture_provider_serves_and_caches_product_picker_and_proposal_images(tmp_path: Path) -> None:
+    QGuiApplication.instance() or QGuiApplication([])
+    jpeg = _jpeg_bytes(Qt.GlobalColor.red)
+    other_jpeg = _jpeg_bytes(Qt.GlobalColor.green)
+
+    till = demo_till()
+    till.agent_dir = tmp_path / "agent"
+    try:
+        bread = replace(till.products["bread"], picture=jpeg)
+        till.put_product(bread)
+
+        controller = Controller(till)
+        try:
+            controller.start("Alex")
+            # Product tiles and sell property use image:// URLs and zero base64 strings.
+            sell_view = controller.sell
+            bread_tile = next(t for t in sell_view["tiles"] if t["key"] == "bread")
+            url = bread_tile["picture"]
+            assert url.startswith(f"image://{PICTURE_PROVIDER}/product/bread/")
+            assert not _contains_base64_jpeg(controller.view)
+            assert not _contains_base64_jpeg(sell_view)
+
+            # TillView registers the QQuickImageProvider on its QML engine.
+            view = make_view(controller)
+            try:
+                provider = view.engine().imageProvider(PICTURE_PROVIDER)
+                assert isinstance(provider, PictureProvider)
+            finally:
+                view.close()
+
+            # PictureProvider decodes JPEG bytes and caches the QImage by id.
+            calls: list[str] = []
+
+            def spy_resolve(image_id: str) -> bytes:
+                calls.append(image_id)
+                return controller.picture_bytes(image_id)
+
+            cached_provider = PictureProvider(spy_resolve, max_entries=8)
+            image_id = url.removeprefix(f"image://{PICTURE_PROVIDER}/")
+            first = cached_provider.requestImage(image_id, QSize(), QSize())
+            second = cached_provider.requestImage(image_id, QSize(), QSize(64, 64))
+            assert not first.isNull()
+            assert second.width() <= 64 and second.height() <= 64
+            assert calls == [image_id]  # decoded once, served from cache on second call
+
+            # Admin view uses image:// URL and updates revision token when picture changes.
+            admin(controller)
+            controller.pick("bread")
+            admin_url_1 = controller.view["admin"]["picture"]
+            assert admin_url_1 == url
+            assert not _contains_base64_jpeg(controller.view)
+
+            till.put_product(replace(till.products["bread"], picture=other_jpeg))
+            admin_url_2 = controller.view["admin"]["picture"]
+            assert admin_url_2.startswith(f"image://{PICTURE_PROVIDER}/product/bread/")
+            assert admin_url_2 != admin_url_1
+
+            # Proposal previews use image:// URLs and resolve through controller.picture_bytes.
+            assert controller._agent is not None
+            controller.go("agent")
+            controller.toggleAgent()
+            controller.askAgentPictures()
+            connector = Connector(till.agent_dir)  # type: ignore[arg-type]
+            req_id = str(connector.get_request()["id"])
+            connector.propose(
+                "picture",
+                "coffee",
+                "Fresh photo",
+                {"image_base64": base64.b64encode(other_jpeg).decode("ascii")},
+                request_id=req_id,
+            )
+            controller.pollAgent()
+            controller.go("agent")
+            agent_view = controller.view["agent"]
+            assert not _contains_base64_jpeg(agent_view)
+            proposed_url = agent_view["item"]["proposed"]
+            assert proposed_url.startswith(f"image://{PICTURE_PROVIDER}/proposal/")
+            prop_id = proposed_url.removeprefix(f"image://{PICTURE_PROVIDER}/")
+            prop_image = cached_provider.requestImage(prop_id, QSize(), QSize())
+            assert not prop_image.isNull()
+        finally:
+            controller.close()
+    finally:
+        till.close()
+
+
+def test_controller_view_calls_shown_once_and_skips_admin_off_screen(monkeypatch: pytest.MonkeyPatch) -> None:
+    QGuiApplication.instance() or QGuiApplication([])
+    till = demo_till()
+    try:
+        controller = Controller(till)
+        try:
+            controller.start("Alex")
+            shown_calls = 0
+            admin_calls = 0
+            real_shown = controller._shown
+            real_admin = controller._admin_view
+
+            def spy_shown() -> list[list[Product]]:
+                nonlocal shown_calls
+                shown_calls += 1
+                return real_shown()
+
+            def spy_admin() -> dict[str, Any]:
+                nonlocal admin_calls
+                admin_calls += 1
+                return real_admin()
+
+            monkeypatch.setattr(controller, "_shown", spy_shown)
+            monkeypatch.setattr(controller, "_admin_view", spy_admin)
+
+            view = controller.view
+            assert shown_calls == 1
+            assert admin_calls == 0
+            assert view["admin"] == {}
+
+            # Navigating to admin builds _admin_view().
+            admin(controller)
+            shown_calls = 0
+            admin_calls = 0
+            view = controller.view
+            assert shown_calls == 1
+            assert admin_calls == 1
+            assert view["admin"]["key"] != ""
+        finally:
+            controller.close()
+    finally:
+        till.close()
+
+
+def test_scoped_signals_do_not_rebuild_navigation_or_admin_on_cart_edits(monkeypatch: pytest.MonkeyPatch) -> None:
+    QGuiApplication.instance() or QGuiApplication([])
+    till = demo_till()
+    try:
+        controller = Controller(till)
+        try:
+            controller.start("Alex")
+            nav_emits: list[int] = []
+            sell_emits: list[int] = []
+            cart_emits: list[int] = []
+            admin_emits: list[int] = []
+            admin_builds = 0
+            real_admin = controller._admin_view
+
+            def spy_admin() -> dict[str, Any]:
+                nonlocal admin_builds
+                admin_builds += 1
+                return real_admin()
+
+            monkeypatch.setattr(controller, "_admin_view", spy_admin)
+            controller.navigationChanged.connect(lambda: nav_emits.append(1))
+            controller.sellChanged.connect(lambda: sell_emits.append(1))
+            controller.cartChanged.connect(lambda: cart_emits.append(1))
+            controller.adminChanged.connect(lambda: admin_emits.append(1))
+
+            controller.tap("bread")
+            controller.step(0, 1)
+            controller.remove(0)
+            controller.undo()
+
+            assert len(cart_emits) == 4
+            assert len(sell_emits) == 4
+            assert nav_emits == []
+            assert admin_emits == []
+            assert admin_builds == 0
+
+            # Pure cart pagination only emits cartChanged, not sellChanged or navigationChanged.
+            sell_emits.clear()
+            cart_emits.clear()
+            controller.turnCart(-1)
+            assert len(cart_emits) == 1
+            assert sell_emits == []
+            assert nav_emits == []
+            assert admin_emits == []
+
+            # Screen switch DOES emit navigationChanged.
+            controller.go("pay")
+            assert len(nav_emits) == 1
+            assert controller.navigation["screen"] == "pay"
+        finally:
+            controller.close()
+    finally:
+        till.close()
+
+
+def test_wave1_subcontrollers_are_composed_qobjects_without_controller_host(tmp_path: Path) -> None:
+    QGuiApplication.instance() or QGuiApplication([])
+
+    # Verify none of the Wave 1 sub-controllers inherit ControllerHost or are base classes of Controller.
+    for cls in (BackupController, StaffController, PayingController):
+        assert issubclass(cls, QObject)
+        assert not issubclass(cls, ControllerHost)
+        assert not issubclass(Controller, cls)
+
+    # 1. StaffController works standalone with explicit dependencies.
+    till = demo_till()
+    try:
+        opened: list[Naming] = []
+        emitted: list[str] = []
+        renamed_owners: list[tuple[str, str]] = []
+        staff = StaffController(
+            till=till,
+            screen=lambda: "staff",
+            elevated=lambda: True,
+            clerk=lambda: "Alex",
+            pending_owner=lambda: "",
+            rename_owner=lambda old, new: renamed_owners.append((old, new)),
+            open_naming=opened.append,
+            emit=emitted.append,
+        )
+        staff.add()
+        assert len(opened) == 1 and opened[0].done is not None
+        assert opened[0].done("Jordan") == ""
+        staff.pick("Jordan")
+        assert staff.view()["one"]["name"] == "Jordan"
+        staff.toggleActive()
+        assert staff.view()["one"]["active"] is False
+    finally:
+        till.close()
+
+    # 2. BackupController works standalone with explicit dependencies.
+    trial_dir = tmp_path / "trial"
+    trial = open_trial(trial_dir, demo.PRODUCTS, demo.TAX, demo.people())
+    try:
+        now = 1_700_000_000.0
+        changes: list[int] = []
+        backup = BackupController(
+            till=trial,
+            now=lambda: now,
+            screen=lambda: "backups",
+            elevated=lambda: True,
+            clear_good_message=lambda: None,
+            default_folder=lambda: tmp_path,
+            emit=lambda _msg: changes.append(1),
+            notify_changed=lambda: changes.append(1),
+            run_action=lambda _s, act, **_kw: act(),
+            run_off_thread=lambda work, done: done(work(), None),
+        )
+        backup.choose()
+        assert backup.view()["backups"]["choosing"] is True
+        backup.cancelChoose()
+        assert backup.view()["backups"]["choosing"] is False
+    finally:
+        trial.close()
+
+    # 3. PayingController works standalone with an explicit PayingSession fake.
+    till2 = demo_till()
+    try:
+        sale = Sale(cash_step=till2.cash_step, tax=till2.tax, methods=till2.methods)
+        sale.add(till2.products["bread"], 1000)
+
+        class FakeSession:
+            def __init__(self) -> None:
+                self.till = till2
+                self.sale = sale
+                self.pay_mode = "others"
+                self.entry = ""
+                self.staged_card = ""
+                self.reversing = False
+                self.unsaved: int | None = None
+                self.messages: list[str] = []
+                self.finished_change: list[int] = []
+
+            def now(self) -> float:
+                return 1_700_000_000.0
+
+            def note_drawer_activity(self) -> None:
+                pass
+
+            def emit(self, message: str = "") -> None:
+                self.messages.append(message)
+
+            def open_naming(self, purpose: str, text: str = "", **kwargs: Any) -> None:
+                pass
+
+            def ask_admin(self, then: str, message: str = "", act: Any = None) -> None:
+                pass
+
+            def split_amount(self) -> int:
+                return self.sale.due
+
+            def typed_cents(self) -> int | None:
+                return None
+
+            def gc_guess(self, code: str) -> str:
+                return ""
+
+            def pay_step(self, change: Any) -> str:
+                result = change()
+                assert isinstance(result, Payment) or result is None
+                return ""
+
+            def finish_or_stay(self, change: int) -> None:
+                self.finished_change.append(change)
+
+        session = FakeSession()
+        paying = PayingController(session)
+        paying.stageCard("Debit")
+        assert session.staged_card == "Debit"
+        paying.startCard()
+        assert session.pay_mode == "card"
+        assert sale.pending is not None and sale.pending.method == "Debit"
+    finally:
+        till2.close()

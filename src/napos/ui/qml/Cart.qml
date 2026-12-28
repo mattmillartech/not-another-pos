@@ -5,7 +5,7 @@ Item {
     required property var app
     width: 400
     height: 696
-    property var v: componentRoot.app.view
+    property var v: componentRoot.app.cart
 
     Column {
         spacing: 6

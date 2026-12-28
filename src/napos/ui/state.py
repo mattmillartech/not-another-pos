@@ -52,7 +52,6 @@ class ControllerHost:
         till: Till
         sale: Sale
         now: Callable[[], float]
-        changed: Any
         _screen: str
         _elevated: bool
         _clerk_payouts: bool
@@ -60,18 +59,11 @@ class ControllerHost:
         _drawer_activity: int
         _message: str
         _entry: str
-        _pay: str
-        _staged_card: str
-        _reversing: bool
-        _unsaved: int | None
         _gc_sell_open: bool
         _active: int | None
         _checkout: str
         _gc_adjust_open: bool
         _importer: CatalogImportDesk
-        _owner: str
-        _restored: bool
-        _naming: Naming | None
         _desk: RefundDesk
         _admin: str
         _admin_category: str
@@ -132,11 +124,8 @@ class ControllerHost:
         def _past_reprint_view(self, screen: str, number: int | None) -> dict[str, Any]: ...
         def _reprint_past(self, number: int, screen: str) -> None: ...
         def _take_marks(self) -> list[str]: ...
-        def _split(self) -> int: ...
         def _typed_cents(self) -> int | None: ...
         def _gc_guess(self, code: str) -> str: ...
-        def _pay_step(self, change: Callable[[], object]) -> str: ...
-        def _finish_or_stay(self, change: int) -> None: ...
         def _day(self) -> DaySummary: ...
         def _unfinished(self) -> bool: ...
         def _method_name(self, method: str) -> str: ...
