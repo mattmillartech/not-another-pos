@@ -649,7 +649,68 @@ MIGRATIONS = (
         AND EXISTS (SELECT 1 FROM product WHERE product.key = sale_line.product_key
             AND NOT product.weighed AND product.unit = sale_line.unit);
     """,
-    # 31: atomic item exchanges linking an original sale, its return refund, and its replacement sale.
+    # 31: corrections of the way a saved sale was paid. The payment stays as it was rung up, and from here on
+    # cannot be changed; each correction is a row beside it, and only ever added. standing_payment is each
+    # payment as it stands now.
+    """
+    CREATE TRIGGER payment_no_update BEFORE UPDATE ON payment
+    BEGIN SELECT RAISE(ABORT, 'payments are never changed'); END;
+    CREATE TRIGGER payment_no_delete BEFORE DELETE ON payment
+    BEGIN SELECT RAISE(ABORT, 'payments are never deleted'); END;
+    CREATE TRIGGER payment_no_replace BEFORE INSERT ON payment
+    WHEN EXISTS (SELECT 1 FROM payment WHERE sale_id = NEW.sale_id AND position = NEW.position)
+    BEGIN SELECT RAISE(ABORT, 'payments are never replaced'); END;
+    CREATE TABLE payment_correction (
+        id INTEGER PRIMARY KEY,
+        request TEXT NOT NULL UNIQUE,
+        at TEXT NOT NULL,
+        sale_id INTEGER NOT NULL,
+        position INTEGER NOT NULL,
+        previous INTEGER UNIQUE REFERENCES payment_correction(id),
+        old_method TEXT NOT NULL CHECK (old_method <> ''),
+        old_amount INTEGER NOT NULL CHECK (typeof(old_amount) = 'integer' AND old_amount >= 0),
+        new_method TEXT NOT NULL CHECK (new_method <> ''),
+        new_amount INTEGER NOT NULL CHECK (typeof(new_amount) = 'integer' AND new_amount >= 0),
+        reason TEXT NOT NULL CHECK (length(trim(reason)) > 0),
+        clerk TEXT NOT NULL CHECK (clerk <> ''),
+        authorised_by TEXT NOT NULL CHECK (authorised_by <> ''),
+        FOREIGN KEY (sale_id, position) REFERENCES payment(sale_id, position),
+        CHECK (old_method <> new_method)
+    );
+    CREATE INDEX correction_by_payment ON payment_correction(sale_id, position);
+    CREATE UNIQUE INDEX correction_first ON payment_correction(sale_id, position) WHERE previous IS NULL;
+    CREATE INDEX correction_by_epoch ON payment_correction(CAST(strftime('%s', at) AS INTEGER));
+    CREATE TRIGGER payment_correction_no_update BEFORE UPDATE ON payment_correction
+    BEGIN SELECT RAISE(ABORT, 'corrections are never changed'); END;
+    CREATE TRIGGER payment_correction_no_delete BEFORE DELETE ON payment_correction
+    BEGIN SELECT RAISE(ABORT, 'corrections are never deleted'); END;
+    CREATE TRIGGER payment_correction_no_replace BEFORE INSERT ON payment_correction
+    WHEN EXISTS (
+        SELECT 1 FROM payment_correction WHERE id = NEW.id OR request = NEW.request OR previous = NEW.previous
+        OR (NEW.previous IS NULL AND previous IS NULL AND sale_id = NEW.sale_id AND position = NEW.position)
+    )
+    BEGIN SELECT RAISE(ABORT, 'corrections are never replaced'); END;
+    CREATE VIEW standing_payment AS
+        SELECT p.sale_id, p.position, coalesce(c.new_method, p.method) AS method,
+            coalesce(c.new_amount, p.applied) AS applied, coalesce(c.new_amount, p.received) AS received,
+            CASE WHEN c.id IS NULL THEN p.vouchers ELSE 0 END AS vouchers,
+            CASE WHEN c.id IS NULL THEN p.denomination ELSE 0 END AS denomination,
+            CASE WHEN c.id IS NULL THEN p.restricted ELSE 0 END AS restricted,
+            CASE WHEN c.id IS NULL THEN p.same_form ELSE 0 END AS same_form,
+            CASE WHEN c.id IS NULL THEN p.gives_change ELSE 0 END AS gives_change,
+            coalesce(c.id, 0) AS correction
+        FROM payment p LEFT JOIN payment_correction c ON c.sale_id = p.sale_id AND c.position = p.position
+            AND NOT EXISTS (SELECT 1 FROM payment_correction n WHERE n.previous = c.id);
+    CREATE TRIGGER payment_correction_follows_on BEFORE INSERT ON payment_correction
+    WHEN NOT EXISTS (
+        SELECT 1 FROM standing_payment WHERE sale_id = NEW.sale_id AND position = NEW.position
+        AND method = NEW.old_method AND applied = NEW.old_amount AND correction = coalesce(NEW.previous, 0)
+    )
+    BEGIN SELECT RAISE(ABORT, 'a correction must follow on from how the payment stands'); END;
+    ALTER TABLE day_close ADD COLUMN cash_corrections INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE day_close ADD COLUMN last_payment_correction INTEGER NOT NULL DEFAULT 0;
+    """,
+    # 32: atomic item exchanges linking an original sale, its return refund, and its replacement sale.
     # Rows are only ever added, preserving the append-only ledger.
     """
     CREATE TABLE exchange (
