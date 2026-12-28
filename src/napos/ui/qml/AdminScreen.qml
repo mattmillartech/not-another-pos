@@ -129,7 +129,7 @@ Item {
         Label {
             objectName: "adminErrorBanner"
             x: 8
-            y: 624
+            y: 556
             width: 500
             height: 64
             visible: !detail.busy && v.message !== ""
@@ -140,6 +140,19 @@ Item {
             color: Theme.danger
             font.bold: true
             text: v.message
+        }
+        // What acts on the whole list stands under it.
+        Row {
+            objectName: "adminCatalogueActions"
+            x: 8
+            y: 624
+            spacing: 6
+            visible: !detail.busy
+            Btn { width: 112; height: 64; primary: true; size: 16; text: "New product"; onTapped: componentRoot.app.newProduct() }
+            Btn { width: 91; height: 64; size: 16; text: "Import CSV"; onTapped: componentRoot.app.go("import") }
+            Btn { width: 91; height: 64; size: 16; text: "Export template"; onTapped: componentRoot.app.exportTemplate() }
+            Btn { width: 91; height: 64; size: 16; text: "Export CSV"; onTapped: componentRoot.app.exportCatalog() }
+            Btn { width: 91; height: 64; size: 16; text: "Groups"; onTapped: componentRoot.app.openPicker("groups") }
         }
         Pager {
             objectName: "adminPager"
@@ -187,80 +200,98 @@ Item {
 
             Column {
                 y: 128
-                spacing: 7
-                visible: !detail.busy && !!a.key
-                Row {
-                    spacing: 8
-                    Btn { width: 156; height: 48; size: 20; text: a.price; onTapped: componentRoot.app.editPrice() }
-                    Btn { width: 156; height: 48; size: 16; text: "Cost: " + (a.cost || "none"); onTapped: componentRoot.app.editCost() }
-                    Btn { width: 152; height: 48; enabled: a.taxOn; reason: "Turn on in Settings"; text: a.taxOn ? a.taxChoice : "Tax is off"; onTapped: componentRoot.app.cycleTax() }
-                }
-                Row {
-                    spacing: 8
-                    Btn { width: 232; height: 48; size: 16; text: "Category: " + a.category; onTapped: componentRoot.app.openPicker("category") }
-                    Btn { width: 240; height: 48; selected: a.weighed; text: a.weighed ? "Sold by weight: yes" : "Sold by weight: no"; onTapped: componentRoot.app.toggleWeighed() }
-                }
-                Row {
-                    spacing: 8
-                    Btn { width: 232; height: 48; enabled: a.marks.length > 0; selected: a.marks.some(function(mark) { return mark.on }); text: a.marksText; onTapped: componentRoot.app.openMarks() }
-                    Btn { width: 240; height: 48; selected: a.hidden; text: a.hidden ? "Hidden from sale screen" : "On the sale screen"; onTapped: componentRoot.app.toggleHidden() }
-                }
-                Row {
-                    spacing: 8
-                    Btn { width: 232; height: 48; selected: a.counted; text: a.counted ? "Count stock: on" : "Count stock: off"; onTapped: componentRoot.app.toggleCounted() }
-                    Btn { width: 240; height: 48; size: 16; text: "Barcode: " + (a.barcode || "none"); onTapped: componentRoot.app.editBarcode() }
-                }
-                Row {
-                    spacing: 8
-                    Btn { width: 232; height: 48; selected: a.favourite; text: a.favourite ? "Pinned to Favourites" : "Pin to Favourites"; onTapped: componentRoot.app.toggleFavourite() }
-                    Btn { width: 116; height: 48; enabled: a.canMoveFavouriteUp; text: "Earlier"; onTapped: componentRoot.app.moveFavourite(-1) }
-                    Btn { width: 116; height: 48; enabled: a.canMoveFavouriteDown; text: "Later"; onTapped: componentRoot.app.moveFavourite(1) }
-                }
-                Row {
-                    spacing: 8
-                    Btn { width: a.weighed ? 156 : 232; height: 48; size: 16; text: "Group: " + (a.groupName || "none"); onTapped: componentRoot.app.openPicker("group") }
-                    Btn { width: a.weighed ? 156 : 240; height: 48; size: 16; text: "Option: " + (a.sizeLabel || "none"); onTapped: componentRoot.app.editSize() }
-                    Btn { width: 152; height: 48; size: 16; visible: !!a.weighed; text: "Default tare: " + (a.tareText || "none"); onTapped: componentRoot.app.editTare() }
-                }
-                Row {
-                    spacing: 8
-                    Btn { width: a.counted ? 360 : 480; height: 48; size: 16; text: "Supplier: " + (a.supplier || "none"); onTapped: componentRoot.app.openPicker("supplier") }
-                    Btn {
-                        objectName: "stockHistoryBtn"
-                        width: 112; height: 48; size: 15; visible: a.counted
-                        text: "In stock: " + a.stock
-                        onTapped: { componentRoot.removingPicture = false; componentRoot.app.openStockHistory() }
-                    }
-                }
-                // "Keep picture" stands where "Remove picture" was, so a double tap keeps it.
-                Item {
-                    id: lastRow
-                    readonly property bool asking: componentRoot.removingPicture && !!a.picture
-                    width: 480
-                    height: 48
-                    Btn { width: 156; height: 48; size: Theme.fontMd; visible: a.counted && !lastRow.asking; text: "Receive stock"; onTapped: componentRoot.app.startReceive() }
-                    Btn { x: 164; width: 156; height: 48; size: Theme.fontMd; visible: a.counted && !lastRow.asking; text: "Correct count"; onTapped: componentRoot.app.startCorrection() }
-                    Btn { x: 328; width: 152; height: 48; size: Theme.fontMd; visible: !!a.picture && !lastRow.asking; text: "Remove picture"; onTapped: componentRoot.removingPicture = true }
-                    Btn {
-                        width: 232; height: 48; size: Theme.fontMd; danger: true; selected: true
-                        visible: lastRow.asking
-                        text: "Remove the picture"
-                        onTapped: { componentRoot.removingPicture = false; componentRoot.app.removePicture() }
-                    }
-                    Btn { x: 328; width: 152; height: 48; size: Theme.fontMd; visible: lastRow.asking; text: "Keep picture"; onTapped: componentRoot.removingPicture = false }
-                }
-            }
-            Row {
-                y: 568
                 spacing: 8
-                visible: !detail.busy
-                Btn { width: 114; height: 56; size: 16; text: "Import CSV"; onTapped: componentRoot.app.go("import") }
-                Btn { width: 114; height: 56; size: 16; text: "Export template"; onTapped: componentRoot.app.exportTemplate() }
-                Btn { width: 114; height: 56; size: 16; text: "Export CSV"; onTapped: componentRoot.app.exportCatalog() }
-                Btn { width: 114; height: 56; size: 16; text: "Groups"; onTapped: componentRoot.app.openPicker("groups") }
+                visible: !detail.busy && !!a.key
+                Rectangle {
+                    objectName: "priceCard"
+                    width: 480
+                    height: priceRows.implicitHeight + 16
+                    radius: Theme.radiusMd
+                    color: Theme.surface
+                    border.color: Theme.borderSubtle
+                    Column {
+                        id: priceRows
+                        x: 10
+                        y: 8
+                        width: 460
+                        spacing: 6
+                        Label { height: 18; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.textMuted; text: "Price and selling" }
+                        Row {
+                            spacing: 8
+                            Btn { width: 148; height: 48; size: 20; text: a.price; onTapped: componentRoot.app.editPrice() }
+                            Btn { width: 148; height: 48; size: 16; text: "Cost: " + (a.cost || "none"); onTapped: componentRoot.app.editCost() }
+                            Btn { width: 148; height: 48; enabled: a.taxOn; reason: "Turn on in Settings"; text: a.taxOn ? a.taxChoice : "Tax is off"; onTapped: componentRoot.app.cycleTax() }
+                        }
+                        Row {
+                            spacing: 8
+                            Btn { width: 226; height: 48; size: 16; text: "Category: " + a.category; onTapped: componentRoot.app.openPicker("category") }
+                            Btn { width: 226; height: 48; selected: a.weighed; text: a.weighed ? "Sold by weight: yes" : "Sold by weight: no"; onTapped: componentRoot.app.toggleWeighed() }
+                        }
+                        Row {
+                            spacing: 8
+                            Btn { width: 226; height: 48; enabled: a.marks.length > 0; selected: a.marks.some(function(mark) { return mark.on }); text: a.marksText; onTapped: componentRoot.app.openMarks() }
+                            Btn { width: 226; height: 48; selected: a.hidden; text: a.hidden ? "Hidden from sale screen" : "On the sale screen"; onTapped: componentRoot.app.toggleHidden() }
+                        }
+                        Row {
+                            spacing: 8
+                            Btn { width: 226; height: 48; selected: a.favourite; text: a.favourite ? "Pinned to Favourites" : "Pin to Favourites"; onTapped: componentRoot.app.toggleFavourite() }
+                            Btn { width: 109; height: 48; enabled: a.canMoveFavouriteUp; text: "Earlier"; onTapped: componentRoot.app.moveFavourite(-1) }
+                            Btn { width: 109; height: 48; enabled: a.canMoveFavouriteDown; text: "Later"; onTapped: componentRoot.app.moveFavourite(1) }
+                        }
+                    }
+                }
+                Rectangle {
+                    objectName: "stockCard"
+                    width: 480
+                    height: stockRows.implicitHeight + 16
+                    radius: Theme.radiusMd
+                    color: Theme.surface
+                    border.color: Theme.borderSubtle
+                    Column {
+                        id: stockRows
+                        x: 10
+                        y: 8
+                        width: 460
+                        spacing: 6
+                        Label { height: 18; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.textMuted; text: "Catalogue and stock" }
+                        Row {
+                            spacing: 8
+                            Btn { width: 226; height: 48; selected: a.counted; text: a.counted ? "Count stock: on" : "Count stock: off"; onTapped: componentRoot.app.toggleCounted() }
+                            Btn { width: 226; height: 48; size: 16; text: "Barcode: " + (a.barcode || "none"); onTapped: componentRoot.app.editBarcode() }
+                        }
+                        Row {
+                            spacing: 8
+                            Btn { width: a.weighed ? 148 : 226; height: 48; size: 16; text: "Group: " + (a.groupName || "none"); onTapped: componentRoot.app.openPicker("group") }
+                            Btn { width: a.weighed ? 148 : 226; height: 48; size: 16; text: "Option: " + (a.sizeLabel || "none"); onTapped: componentRoot.app.editSize() }
+                            Btn { width: 148; height: 48; size: 16; visible: !!a.weighed; text: "Default tare: " + (a.tareText || "none"); onTapped: componentRoot.app.editTare() }
+                        }
+                        Row {
+                            spacing: 8
+                            Btn { width: a.counted ? 340 : 460; height: 48; size: 16; text: "Supplier: " + (a.supplier || "none"); onTapped: componentRoot.app.openPicker("supplier") }
+                            Btn { objectName: "stockHistoryBtn"; width: 112; height: 48; size: 15; visible: a.counted; text: "In stock: " + a.stock; onTapped: componentRoot.app.openStockHistory() }
+                        }
+                        // "Keep picture" stands where "Remove picture" was, so a double tap keeps it.
+                        Item {
+                            id: lastRow
+                            readonly property bool asking: componentRoot.removingPicture && !!a.picture
+                            width: 460
+                            height: 48
+                            visible: a.counted || !!a.picture
+                            Btn { width: 150; height: 48; size: Theme.fontMd; visible: a.counted && !lastRow.asking; text: "Receive stock"; onTapped: componentRoot.app.startReceive() }
+                            Btn { x: 158; width: 150; height: 48; size: Theme.fontMd; visible: a.counted && !lastRow.asking; text: "Correct count"; onTapped: componentRoot.app.startCorrection() }
+                            Btn { x: 316; width: 144; height: 48; size: Theme.fontMd; visible: !!a.picture && !lastRow.asking; text: "Remove picture"; onTapped: componentRoot.removingPicture = true }
+                            Btn {
+                                width: 232; height: 48; size: Theme.fontMd; danger: true; selected: true
+                                visible: lastRow.asking
+                                text: "Remove the picture"
+                                onTapped: { componentRoot.removingPicture = false; componentRoot.app.removePicture() }
+                            }
+                            Btn { x: 316; width: 144; height: 48; size: Theme.fontMd; visible: lastRow.asking; text: "Keep picture"; onTapped: componentRoot.removingPicture = false }
+                        }
+                    }
+                }
             }
-            Btn { y: 632; width: 232; height: 64; primary: true; visible: !detail.busy; text: "New product"; onTapped: componentRoot.app.newProduct() }
-            Label { x: 244; y: 632; width: 236; height: 64; visible: !detail.busy && v.adminNotice !== ""; wrapMode: Text.WordWrap; maximumLineCount: 3; color: Theme.primary; font.bold: true; text: v.adminNotice }
+            Label { y: 644; width: 480; height: 48; visible: !detail.busy && v.adminNotice !== ""; verticalAlignment: Text.AlignVCenter; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight; color: Theme.primary; font.bold: true; text: v.adminNotice }
 
             Column {
                 y: 72

@@ -180,7 +180,7 @@ def test_a_report_with_every_way_of_paying_can_be_read(shop: Shop) -> None:
     for page in range(1, 3):
         shop.clear()
         for words in shop.words():
-            if words.at.top() >= 600:
+            if words.at.top() >= 580:  # the sums under the total
                 assert not words.cut and words.size >= 13, words
         seen += [line["label"] for line in shop.app.view["reports"]["lines"]]
         assert [label for label, _ in lines][: len(seen)] == seen

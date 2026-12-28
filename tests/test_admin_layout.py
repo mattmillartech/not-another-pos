@@ -78,3 +78,47 @@ def test_keeping_the_picture_stands_where_removing_it_was(shop: ScreenHarness) -
     remove = box(shop.button("Remove picture"))
     shop.tap("Remove picture")
     assert box(shop.button("Keep picture")) == remove
+
+
+def test_the_product_is_in_two_cards_and_the_list_has_its_own_actions(shop: ScreenHarness) -> None:
+    app = shop.app
+    honey = app.products["honey"]
+    app.till.put_product(replace(honey, picture=PIXEL, weighed=True, unit="kg", stock=12000, tare=150))
+    shop.admin("admin")
+    app.pick("honey")
+    shop.read("Price and selling")
+    shop.read("Catalogue and stock")
+    price, stock = box(item(shop, "priceCard")), box(item(shop, "stockCard"))
+    assert price.bottom() < stock.top() and stock.bottom() <= 768
+    actions = box(item(shop, "adminCatalogueActions"))
+    assert actions.right() <= 508 and box(item(shop, "adminProductList")).bottom() < actions.top()
+    assert actions.bottom() <= box(item(shop, "adminPager")).top()
+    assert shop.button("New product").height() >= 64
+    assert len(app.view["admin"]["list"]) == 7  # as many to a page as before
+    shop.clear()
+
+
+def test_the_close_totals_stand_under_their_figures_and_a_saved_count_stays_up(shop: ScreenHarness) -> None:
+    shop.admin("close")
+    shop.press("12")
+    shop.app.saveCount()
+    amounts = [item(shop, f"close{name}Amount") for name in ("Expected", "Counted", "Difference")]
+    assert len({round(box(amount).right()) for amount in amounts}) == 1
+    assert item(shop, "closeKeypadReadout").property("text") == "$12.00"
+    shop.read("Saved count. Type to count again.")
+    shop.press("3")
+    assert item(shop, "closeKeypadReadout").property("text") == "$3"
+    shop.clear()
+
+
+def test_the_report_sums_are_framed_clear_of_the_paging_buttons(shop: ScreenHarness) -> None:
+    shop.app.tap("coffee")
+    shop.app.go("pay")
+    shop.app.quickCash(0)
+    shop.app.acceptCash()
+    shop.app.newSale()
+    shop.admin("reports")
+    shop.app.reportShow()
+    frame = box(item(shop, "reportSummaryFrame"))
+    assert frame.bottom() <= 696 - 8  # the buttons start at 696, and controls stand 8 apart
+    shop.clear()

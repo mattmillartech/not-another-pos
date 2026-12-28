@@ -70,9 +70,27 @@ Item {
                 }
             }
         }
-        Label { font.pixelSize: Theme.fontHeading; font.bold: true; text: "Expected in drawer   " + (c.expected || "") }
-        Label { visible: !!c.counted; font.pixelSize: Theme.fontBody; text: c.countedLabel + "   " + c.counted }
-        Label { visible: !!c.difference; font.pixelSize: Theme.fontBody; color: c.hasVariance ? Theme.danger : Theme.textPrimary; font.bold: !!c.hasVariance; text: "Difference   " + c.difference }
+        // The totals stand in the same columns as the figures they are made of.
+        Item {
+            width: 560
+            height: 30
+            Label { font.pixelSize: Theme.fontHeading; font.bold: true; text: "Expected in drawer" }
+            Label { objectName: "closeExpectedAmount"; x: 360; width: 200; horizontalAlignment: Text.AlignRight; font.pixelSize: Theme.fontHeading; font.bold: true; text: c.expected || "" }
+        }
+        Item {
+            visible: !!c.counted
+            width: 560
+            height: screen.rowHeight
+            Label { font.pixelSize: screen.rowSize; text: c.countedLabel || "" }
+            Label { objectName: "closeCountedAmount"; x: 360; width: 200; horizontalAlignment: Text.AlignRight; font.pixelSize: screen.rowSize; text: c.counted || "" }
+        }
+        Item {
+            visible: !!c.difference
+            width: 560
+            height: screen.rowHeight
+            Label { font.pixelSize: screen.rowSize; font.bold: !!c.hasVariance; color: c.hasVariance ? Theme.danger : Theme.textPrimary; text: "Difference" }
+            Label { objectName: "closeDifferenceAmount"; x: 360; width: 200; horizontalAlignment: Text.AlignRight; font.pixelSize: screen.rowSize; font.bold: !!c.hasVariance; color: c.hasVariance ? Theme.danger : Theme.textPrimary; text: c.difference || "" }
+        }
         Label {
             id: staleWarning
             visible: !!c.stale
@@ -129,9 +147,12 @@ Item {
 
         // Lump-sum numeric keypad mode
         Item {
+            id: lumpSum
             visible: c.mode !== "denominations"
-            Label { x: 620; y: 116; font.pixelSize: Theme.fontMd; text: "Type the counted cash" }
-            Label { x: 620; y: 140; font.pixelSize: Theme.fontDisplaySm; text: "$" + (v.entry || "0") }
+            // After a count is saved, show it rather than "$0" until another is typed.
+            readonly property bool showingSaved: !!c.counted && !v.entry
+            Label { x: 620; y: 116; font.pixelSize: Theme.fontMd; text: lumpSum.showingSaved ? "Saved count. Type to count again." : "Type the counted cash" }
+            Label { objectName: "closeKeypadReadout"; x: 620; y: 140; font.pixelSize: Theme.fontDisplaySm; text: lumpSum.showingSaved ? c.counted : "$" + (v.entry || "0") }
             Keypad { app: screen.app; x: 620; y: 204; keyHeight: 64 }
         }
 
