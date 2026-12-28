@@ -2,6 +2,8 @@
 Description=Not Another POS (fullscreen kiosk)
 PartOf=graphical-session.target
 After=graphical-session.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -12,6 +14,7 @@ Environment="NAPOS_DATA_DIR=%h/.local/share/napos/till"
 ExecStart=/usr/bin/napos --trial ${NAPOS_DATA_DIR} --fullscreen
 Restart=on-failure
 RestartSec=3
+RestartPreventExitStatus=3
 
 [Install]
 WantedBy=graphical-session.target

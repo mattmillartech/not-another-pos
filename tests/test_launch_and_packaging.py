@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import configparser
 import importlib.machinery
 import importlib.util
 import subprocess
@@ -211,6 +212,17 @@ def test_starter_packaging_templates_exist_and_match_pyproject() -> None:
         assert "NAPOS_DATA_DIR=%h/" in unit
         assert "till.key" not in unit
         assert "PRAGMA key" not in unit
+
+        parser = configparser.ConfigParser(interpolation=None)
+        parser.optionxform = str  # type: ignore[assignment]
+        parser.read_string(unit)
+        assert parser["Unit"]["StartLimitIntervalSec"] == "60"
+        assert parser["Unit"]["StartLimitBurst"] == "5"
+        assert "StartLimitIntervalSec" not in parser["Service"]
+        assert "StartLimitBurst" not in parser["Service"]
+        assert parser["Service"]["Restart"] == "on-failure"
+        assert parser["Service"]["RestartSec"] == "3"
+        assert parser["Service"]["RestartPreventExitStatus"] == "3"
 
     # Verify Debian starter metadata
     deb_control = (ROOT / "packaging" / "debian" / "control").read_text(encoding="utf-8")
