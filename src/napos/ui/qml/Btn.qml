@@ -71,7 +71,8 @@ Rectangle {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.margins: 4
-        height: Math.min(28, Math.round((btn.height - 10) * 0.42))
+        // A tall button has room for two lines at the 14 px floor; font widths differ between systems.
+        height: btn.height >= 64 ? 36 : Math.min(28, Math.round((btn.height - 10) * 0.42))
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
         wrapMode: Text.WordWrap
