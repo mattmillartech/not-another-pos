@@ -79,6 +79,10 @@ def test_exact_export_and_revocation(desk: AgentDesk) -> None:
             "has_picture": False,
             "barcode": "12345678",
             "short_code": "93",
+            "pack_name": "",
+            "pack_size": 0,
+            "pack_price_cents": 0,
+            "decimals": False,
         }
     ]
     with pytest.raises(ValueError, match="no open picture request"):

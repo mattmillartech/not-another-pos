@@ -2125,6 +2125,8 @@ class Controller(
                 "name": product.name,
                 "price": price,
                 "allowDecimal": product.decimals,
+                # A pack line has no room for its Note button in the basket, so it is here.
+                "noteLine": self._line if existing is not None and existing.product.pack_size else -1,
                 "unit": product.unit,
                 "weighed": False,
                 "replacing": replacing,
@@ -5967,11 +5969,12 @@ class Controller(
                 naming.message = self._message
         self._emit()
 
-    def _change_product(self, **changes: object) -> bool:
+    def _change_product(self, *, audit: bool = False, **changes: object) -> bool:
         if not self._elevated or self._screen != "admin":
             return False
         changed = replace(self.products[self._admin], **changes)  # type: ignore[arg-type]
-        if self._save(lambda: self.till.put_product(changed)):
+        actor = self._admin_actor if audit else ""
+        if self._save(lambda: self.till.put_product(changed, actor=actor)):
             self._emit()
             return True
         return False
@@ -6041,7 +6044,7 @@ class Controller(
         threshold = p.low_stock_threshold
         if threshold is not None and part_of_a_piece(threshold, p.weighed, decimals):
             threshold = None  # an alert at part of a piece means nothing for whole ones
-        self._change_product(decimals=decimals, low_stock_threshold=threshold)
+        self._change_product(audit=True, decimals=decimals, low_stock_threshold=threshold)
 
     @Slot(str)
     def pickPackField(self, field: str) -> None:
@@ -6100,13 +6103,13 @@ class Controller(
         if problem:
             self._emit(problem)
             return
-        self._change_product(pack_name=self._pack_name, pack_size=size, pack_price=price)
+        self._change_product(audit=True, pack_name=self._pack_name, pack_size=size, pack_price=price)
 
     @Slot()
     def removePack(self) -> None:
         if not (self._elevated and self._editing_selling):
             return
-        if self._change_product(pack_name="", pack_size=0, pack_price=0):
+        if self._change_product(audit=True, pack_name="", pack_size=0, pack_price=0):
             self._pack_name, self._pack_size, self._pack_price, self._entry = "", "", "", ""
             self._emit()
 
@@ -6259,7 +6262,9 @@ class Controller(
             return
         product = self.products[self._admin]
         # Pieces are whole unless parts of one have already been sold.
-        if part_of_a_piece(counted, product.weighed, product.decimals) and not (product.stock or 0) % ONE:
+        if part_of_a_piece(counted, product.weighed, product.decimals) and not part_of_a_piece(
+            product.stock or 0, product.weighed, product.decimals
+        ):
             self._emit("Use at most two decimal places." if product.decimals else "Count whole items.")
             return
         reason = self._correction_reason

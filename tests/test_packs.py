@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import random
 from collections.abc import Iterator
 from dataclasses import replace
+from datetime import date
 from pathlib import Path
 from typing import Any, cast
 from uuid import uuid4
@@ -21,11 +23,13 @@ from napos.data.store import Store
 from napos.domain.catalog_csv import auto_map_headers, export_catalog_csv, parse_csv_bytes, validate_import
 from napos.domain.discount import Discount
 from napos.domain.money import pack_text, shelf_total
+from napos.domain.payouts import Payee, PayeeKind
 from napos.domain.receipt import format_receipt_lines
 from napos.domain.refunds import SoldLine, line_refund
 from napos.domain.sale import Product, Sale, item_count
 from napos.domain.tax import TaxRate, TaxSettings
 from napos.services.access import hash_passcode
+from napos.services.payouts import PayoutDesk, PayoutService
 from napos.services.refunds import RefundDesk
 from napos.services.till import SaveFailed, Till, open_demo
 from napos.ui.controller import Controller
@@ -267,9 +271,49 @@ def test_a_return_for_nothing_says_so_and_can_restock(till: Till) -> None:
     desk.review()
     view = desk.view()
     assert view["ready"]
-    assert view["gives"] == [{"label": "Nothing to give back at the pack price", "amount": "$0.00"}]
+    assert view["gives"] == [{"label": "Nothing to give back", "amount": "$0.00"}]
     assert desk.confirm("Sam") == ""
+    assert desk.view()["gives"] == [{"label": "Nothing to give back", "amount": "$0.00"}]
     assert till.products["bun"].stock == 9000
+
+
+def test_a_pack_line_with_its_own_price_comes_back_by_the_piece(till: Till) -> None:
+    sale = sale_of(till, ("bun", 12000))
+    sale.set_line_discount(0, "override", 90, "admin")
+    number = save(till, sale)
+    assert [give_back(till, number, n * 1000) for n in (1, 5, 6)] == [90, 450, 540]
+
+
+def test_a_payout_receives_two_decimal_places_and_no_more(till: Till) -> None:
+    till.put_product(replace(till.products["cord"], stock=0))
+    service = PayoutService(till, 5)
+    kind = service.put_kind(PayeeKind(0, "Suppliers", brings_stock=True))
+    payee = service.put_payee(Payee(0, kind, "Example Supplier"))
+    desk = PayoutDesk(service, lambda: date(2026, 3, 14))
+    desk.choose_payee(payee)
+    desk.open_stock()
+    desk.count_product("cord")
+    desk.typed = "1.255"
+    assert desk.set_received() == "Use at most two decimal places."
+    desk.typed = "1.25"
+    assert desk.set_received() == ""
+    assert desk.received == {"cord": 1250}
+
+
+def test_a_fraction_already_in_stock_does_not_let_a_third_place_in(till: Till) -> None:
+    existing = {"cord": replace(CORD, stock=2250)}
+    head = "key,name,price,stock\n"
+    assert read(head + "cord,Cord,0.80,2.5\n", existing).can_commit
+    assert not read(head + "cord,Cord,0.80,2.255\n", existing).can_commit
+    till.put_product(replace(till.products["cord"], stock=2250))
+    controller = Controller(till)
+    admin(controller)
+    controller.pick("cord")
+    controller.startCorrection()
+    controller.setCorrectionReason("Counted")
+    type_keys(controller, "2.255")
+    controller.saveCorrection()
+    assert till.products["cord"].stock == 2250
 
 
 def test_refunding_a_decimal_line(till: Till) -> None:
@@ -361,6 +405,13 @@ def test_the_cart_adds_and_removes_packs(app: QGuiApplication, till: Till, qt_me
         assert (row["quantity"], row["detail"]) == ("23", "1 dozen + 11 · $10.00 a dozen")
         assert row["total"] == "$19.17"
         ui.clear()
+        ui.read("Remove")
+        ui.app.typeQuantity(0)
+        ui.tap("Note")
+        ui.write("boxed")
+        assert view_of(ui.app)["cart"][0]["note"] == "Boxed"
+        ui.clear()
+        ui.app.cancelEntry()
         ui.tap("\u2212 dozen")
         assert view_of(ui.app)["cart"][0]["quantity"] == "11"
         assert not view_of(ui.app)["cart"][0]["canDropPack"]
@@ -419,6 +470,7 @@ def test_the_product_editor_sets_a_pack_and_decimals(app: QGuiApplication, till:
         ui.tap("Save pack")
         pin = till.products["pin"]
         assert (pin.pack_name, pin.pack_size, pin.pack_price) == ("box", 4, 100)
+        assert till.store.db.execute("SELECT count(*) FROM catalog_audit").fetchone()[0] == 1
         ui.app.setDecimals(True)
         assert not till.products["pin"].decimals
         ui.tap("Remove pack")
@@ -430,3 +482,18 @@ def test_the_product_editor_sets_a_pack_and_decimals(app: QGuiApplication, till:
         assert till.products["pin"].weighed and not till.products["pin"].decimals
     finally:
         ui.close(clear_source=True)
+
+
+def test_a_long_pack_name_fits_the_cart(app: QGuiApplication, qt_messages: list[str]) -> None:
+    long = replace(BUN, pack_name="family carton"[:12], pack_size=100, pack_price=8000)
+    till = open_till(None, long)
+    ui = ScreenHarness(till=till, messages=qt_messages, start_clerk="Sam")
+    try:
+        ui.app.tap("bun")
+        ui.app.stepPack(0, 1)
+        assert view_of(ui.app)["cart"][0]["quantity"] == "101"
+        assert_no_text_overlap(ui.view)
+        ui.view.grabWindow().save(os.environ.get("PACK_SHOT", "") or os.devnull, "PNG")
+    finally:
+        ui.close(clear_source=True)
+        till.close()

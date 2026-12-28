@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
-from .money import ONE, money, parse_decimal, quantity_text
+from .money import money, parse_decimal, quantity_text
 from .sale import Product, pack_problem, part_of_a_piece, supplier_problem
 from .tax import NO_TAX
 
@@ -780,7 +780,9 @@ def _read_row(
     stock = count("stock", "stock count", base.stock if base else None)
     if stock is not None:
         # Pieces are whole unless parts of one have already been sold.
-        if part_of_a_piece(stock, weighed, decimals) and not (base and (base.stock or 0) % ONE):
+        if part_of_a_piece(stock, weighed, decimals) and not (
+            base and part_of_a_piece(base.stock or 0, weighed, decimals)
+        ):
             fix = "Use at most two decimal places." if decimals else "Count whole items."
             what = "has too many decimal places" if decimals else "is not a whole number"
             row.fail("stock", f"Stock count '{cell('stock')}' {what}.", fix)

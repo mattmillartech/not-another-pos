@@ -47,9 +47,9 @@ A product sold by the piece has at most one of these; by default it has neither.
 - **A pack**: a name (up to 12 letters), 2 or more pieces and a price. The product's price stays the price of one piece. A line holding at least a pack is charged the pack's price per piece on every piece, rounded to the cent once for the line. Each line counts on its own: one with its own note or discount does not add to another. A price set by hand goes by the piece.
 - **Decimal quantities**: typed with up to two places. **-** and **+** still move by one.
 
-A pack line has **- name** and **+ name** beside **-**, the quantity and **+**, with narrower **Note** and **Remove**. At or above a pack it reads such as “1 dozen + 6 · $10.00 a dozen”, never as pieces times the single price; receipts say “× 18 (1 dozen + 6)”. When filling the pack would cost less, the line says so: “1 more makes a dozen, $10.00”.
+A pack line has **- name** and **+ name** beside **-**, the quantity and **+**, with a narrower **Remove**, each at least 48 wide; its **Note** is on the sheet that tapping the quantity opens. At or above a pack it reads such as “1 dozen + 6 · $10.00 a dozen”, never as pieces times the single price; receipts say “× 18 (1 dozen + 6)”. When filling the pack would cost less, the line says so: “1 more makes a dozen, $10.00”.
 
-A return from a pack line gives back what was paid, less the share of it that the pieces kept would have cost, at the prices of that sale. Keeping fewer than a pack can cost more than was paid: then nothing comes back until enough more is returned, and the screen says so. Returning everything gives back exactly what was paid.
+A return from a pack line gives back what was paid, less the share of it that the pieces kept would have cost, at the prices of that sale. Keeping fewer than a pack can cost more than was paid: then nothing comes back until enough more is returned, and the screen says **Nothing to give back**. Returning everything gives back exactly what was paid.
 
 In **Products**, a product not sold by weight has a button beside **Sold by weight** that reads **Whole numbers**, **Decimal quantities** or the pack. It opens **Whole numbers** / **Up to 2 decimals**, and the pack's **Name**, **Pieces** and **Price** with **Save pack**, **Remove pack** and **Done**. Turning **Sold by weight** on removes both. The CSV file has the columns `pack_name`, `pack_size`, `pack_price` and `decimals`; a blank pack column says there is no pack.
 
@@ -111,7 +111,7 @@ In **Products** use the left panel for a searchable list and the right for detai
 
 ### Low stock and stock history
 
-A counted product's **In stock: N** button opens its stock history: every movement, newest first, with the balance after it. **Edit alert** there sets the level at or below which the product counts as low; **Clear alert** removes it. The keypad opens with the saved level, and the first digit typed replaces it. An item sold by count takes a whole number; a weighed one takes a part of its unit. The header's **‹ Products** closes the history.
+A counted product's **In stock: N** button opens its stock history: every movement, newest first, with the balance after it. **Edit alert** there sets the level at or below which the product counts as low; **Clear alert** removes it. The keypad opens with the saved level, and the first digit typed replaces it. An item sold by count takes a whole number, or up to two places if it takes decimal quantities; a weighed one takes a part of its unit. The header's **‹ Products** closes the history.
 
 **Low stock (n)** in the filter row lists the products at or below their level. Their rows say how many are left, or **Out**, and their tiles on Sell are marked. A product with no level is never low.
 

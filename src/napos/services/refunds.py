@@ -352,11 +352,11 @@ class RefundDesk:
             gives.append({"label": f"{handover.vouchers} \u00d7 {name}", "amount": amount})
         return gives
 
-    def _gives_shown(self, quote: Quote, amounts: tuple[int, ...]) -> list[dict[str, str]]:
+    def _gives_shown(self, handover: Handover, quote: Quote | None, nothing: bool) -> list[dict[str, str]]:
         """What goes back. Pieces from a pack can come back for nothing, which is said rather than left blank."""
-        gives = self._gives(quote.handover, quote)
-        if not gives and not sum(amounts):
-            gives = [{"label": "Nothing to give back at the pack price", "amount": money(0)}]
+        gives = self._gives(handover, quote)
+        if not gives and nothing:
+            gives = [{"label": "Nothing to give back", "amount": money(0)}]
         return gives
 
     def _choices(self, quotes: list[Quote]) -> list[str]:
@@ -467,7 +467,7 @@ class RefundDesk:
                 "title": title,
                 "refundId": self.done_refund_id,
                 "saleNumber": self.number,
-                "gives": self._gives(self.done, self._made),
+                "gives": self._gives_shown(self.done, self._made, not self.done.forfeited),
                 "forfeited": money(self.done.forfeited) if self.done.forfeited else "",
                 "openByKey": bool(self.done.cash) and not self.till.has_drawer,
                 "doneLines": done_lines,
@@ -513,7 +513,7 @@ class RefundDesk:
             "reviewPages": max((len(returned) - 1) // READ_BACK + 1, 1),
             "page": self.line_page,
             "pages": (len(self.past.lines) - 1) // LINES + 1,
-            "gives": self._gives_shown(quote, amounts) if quote else [],
+            "gives": self._gives_shown(quote.handover, quote, not sum(amounts)) if quote else [],
             "forfeited": money(quote.handover.forfeited) if quote and quote.handover.forfeited else "",
             "choices": self._choices(quotes),
             "choice": min(self.choice, max(len(quotes) - 1, 0)),
