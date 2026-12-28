@@ -17,11 +17,14 @@ import sys
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, TextIO
+from typing import TYPE_CHECKING, Literal, TextIO
 
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QMessageBox
+
+if TYPE_CHECKING:
+    from PySide6.QtQuick import QQuickView
 
 from . import demo
 from .data.lock import TillInUse
@@ -221,6 +224,8 @@ def main(argv: list[str] | None = None) -> int:
                 till.close()
             return 0
         diagnostics.install_qt_handler()
+        controller: Controller | None = None
+        view: QQuickView | None = None
         try:
             app = QGuiApplication(sys.argv[:1])
             controller = controller_for(till)
@@ -230,12 +235,17 @@ def main(argv: list[str] | None = None) -> int:
                 view.showFullScreen()
             else:
                 view.showMaximized()  # a till's own screen is no bigger than 1024x768, and the pictures scale to fit
-            code = app.exec()
-            view.setSource(QUrl())  # take the screens down while what they read still exists
-            return code
+            return app.exec()
         except Exception:
             log.exception("till failed during startup or execution")
             raise
+        finally:
+            if view is not None:
+                view.setSource(QUrl())  # take the screens down while what they read still exists
+            if controller is not None:
+                controller.close()
+            if till is not None:
+                till.close()
     finally:
         diagnostics.close()
 

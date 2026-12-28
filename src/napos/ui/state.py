@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from concurrent.futures import ThreadPoolExecutor
+    import threading
     from typing import Any
 
     from ..domain.sale import Product, Sale
@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from ..services.till import Till
     from .importing import CatalogImportDesk
     from .picking import Picking
+    from .workers import DaemonPool
 
 
 class Good(str):
@@ -81,6 +82,10 @@ class ControllerHost:
         _admin_page: int
         _known_categories: list[str]
         _choosing: Picking | None
+        _bg_executor: DaemonPool
+        _passcode_executor: DaemonPool
+        _backup_executor: DaemonPool
+        _backup_timed_out: bool
 
         @property
         def products(self) -> dict[str, Product]: ...
@@ -121,13 +126,15 @@ class ControllerHost:
             act: Callable[[str], None] | None = None,
             record: Callable[[tuple[Attempt, str]], tuple[Attempt, str]] | None = None,
         ) -> None: ...
+        def _rotate_backup_executor(self) -> None: ...
         def _run_off_thread(
             self,
             work: Callable[[], Any],
             on_done: Callable[[Any, Exception | None], None],
             *,
-            executor: ThreadPoolExecutor | None = None,
-        ) -> None: ...
+            executor: DaemonPool | None = None,
+            cancel: threading.Event | None = None,
+        ) -> threading.Event | None: ...
         def _clear_past_reprint(self) -> None: ...
         def _clear_receipt_preview(self) -> None: ...
         def _open_receipt_preview(self, number: int, screen: str) -> None: ...

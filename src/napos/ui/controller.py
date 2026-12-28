@@ -6,7 +6,6 @@ import logging
 import math
 import threading
 from collections.abc import Callable, Iterable, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -113,6 +112,7 @@ from .pictures import picture_roots as picture_roots  # noqa: PLC0414 - re-expor
 from .reporting import Reporting
 from .staff import ManagingStaff
 from .state import Good, Naming
+from .workers import DaemonPool
 
 PAGE = 16  # product tiles on one page
 CLERK_PAGE = 6  # active clerks on one page of the start screen
@@ -270,6 +270,14 @@ BASKET_FIELDS = (
 )
 
 
+# Bounded daemon worker pools for UI background tasks:
+# general I/O (exports, scans, receipt printing, backup folder prep) and dedicated CPU-only passcodes.
+BG_WORKERS = 4
+PASSCODE_WORKERS = 2
+# How long close() waits for background pools to drain after cancelling queued work, in seconds.
+BG_CLOSE_WAIT = 2.0
+
+
 class Controller(
     Paying,
     GiftCards,
@@ -296,7 +304,12 @@ class Controller(
         hardware: Hardware | None = None,
     ) -> None:
         super().__init__()
-        self._drawer_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="drawer")
+        self._closed = False
+        self._bg_executor = DaemonPool(max_workers=BG_WORKERS, thread_name_prefix="bg")
+        self._passcode_executor = DaemonPool(max_workers=PASSCODE_WORKERS, thread_name_prefix="passcode")
+        self._backup_executor = DaemonPool(max_workers=1, thread_name_prefix="backup")
+        self._retired_backup_executors: list[DaemonPool] = []
+        self._drawer_executor = DaemonPool(max_workers=1, thread_name_prefix="drawer")
         self.till = till or demo_till()
         self.scale = scale
         self.printer = printer
@@ -426,7 +439,9 @@ class Controller(
         self._bg = _BgBridge(self)
         self._bg.done.connect(self._on_bg_done)
         self._bg_seq = 0
+        self._bg_generation = 0
         self._bg_callbacks: dict[int, Callable[[Any, Exception | None], None]] = {}
+        self._bg_jobs: dict[int, tuple[int, threading.Event]] = {}
         self._admin_notice = ""  # non-error status message on Admin Products (e.g. export saved)
         self._discounting = ""  # "", "staff", "code" or "admin"
         self._tax_exempt_open = False
@@ -632,19 +647,44 @@ class Controller(
         self.changed.emit()
         self.weighingChanged.emit()
 
+    def _rotate_backup_executor(self) -> None:
+        """Retire a busy backup executor and start a fresh single-worker pool for a newly chosen folder."""
+        old = self._backup_executor
+        self._retired_backup_executors.append(old)
+        old.shutdown(wait=False, cancel_futures=True)
+        self._backup_executor = DaemonPool(max_workers=1, thread_name_prefix="backup")
+
+    def _cancel_pending_bg_jobs(self) -> None:
+        """Invalidate queued background work and drop all pending UI callbacks."""
+        self._bg_generation += 1
+        for _, token in self._bg_jobs.values():
+            token.set()
+        self._bg_jobs.clear()
+        self._bg_callbacks.clear()
+
     def _run_off_thread(
         self,
         work: Callable[[], Any],
         on_done: Callable[[Any, Exception | None], None],
         *,
-        executor: ThreadPoolExecutor | None = None,
-    ) -> None:
+        executor: DaemonPool | None = None,
+        cancel: threading.Event | None = None,
+    ) -> threading.Event | None:
         """Run file I/O, CSV parsing, validation or Argon2id off the Qt UI thread. Never on the till's own connection."""
+        if self._closed:
+            return None
         self._bg_seq += 1
         job_id = self._bg_seq
+        generation = self._bg_generation
+        token = cancel if cancel is not None else threading.Event()
         self._bg_callbacks[job_id] = on_done
+        self._bg_jobs[job_id] = (generation, token)
 
         if QCoreApplication.instance() is None:
+            if self._closed or token.is_set() or generation != self._bg_generation:
+                self._bg_callbacks.pop(job_id, None)
+                self._bg_jobs.pop(job_id, None)
+                return token
             try:
                 result = work()
                 error: Exception | None = None
@@ -652,27 +692,45 @@ class Controller(
                 result = None
                 error = exc
             self._on_bg_done(job_id, result, error)
-            return
+            return token
+
+        cancellable = executor is not self._drawer_executor
 
         def runner() -> None:
+            if cancellable and (self._closed or token.is_set() or generation != self._bg_generation):
+                if not self._closed:
+                    with suppress(RuntimeError):
+                        self._bg.done.emit(job_id, None, None)
+                return
             try:
                 result = work()
                 error: Exception | None = None
             except Exception as exc:  # noqa: BLE001
                 result = None
                 error = exc
-            self._bg.done.emit(job_id, result, error)
+            if self._closed:
+                return
+            with suppress(RuntimeError):
+                self._bg.done.emit(job_id, result, error)
 
-        if executor is None:
-            threading.Thread(target=runner, daemon=True).start()
-        else:
-            executor.submit(runner)
+        pool = self._bg_executor if executor is None else executor
+        try:
+            pool.submit(runner)
+        except RuntimeError:
+            self._bg_callbacks.pop(job_id, None)
+            self._bg_jobs.pop(job_id, None)
+        return token
 
     @Slot(int, object, object)
     def _on_bg_done(self, job_id: int, result: Any, error: Any) -> None:
+        job = self._bg_jobs.pop(job_id, None)
         callback = self._bg_callbacks.pop(job_id, None)
-        if callback:
-            callback(result, error)
+        if self._closed or job is None or callback is None:
+            return
+        generation, token = job
+        if generation != self._bg_generation or token.is_set():
+            return
+        callback(result, error)
 
     def _emit_drawer_fallback(self, problem: str) -> None:
         """Surface a late cash drawer failure without overwriting the active screen state."""
@@ -848,7 +906,7 @@ class Controller(
             self._screen = "start"
             self._emit()
 
-        self._run_off_thread(lambda: hash_passcode(code), done)
+        self._run_off_thread(lambda: hash_passcode(code), done, executor=self._passcode_executor)
 
     # ----- passcodes -----
 
@@ -1011,7 +1069,11 @@ class Controller(
             else:
                 self._unlocked(lock, lock.name)
 
-        self._run_off_thread(lambda: None if in_use(others, code) else hash_passcode(code), done)
+        self._run_off_thread(
+            lambda: None if in_use(others, code) else hash_passcode(code),
+            done,
+            executor=self._passcode_executor,
+        )
 
     def _try_passcode(self, lock: Lock, code: str) -> None:
         def candidates() -> list[Person]:
@@ -1071,7 +1133,7 @@ class Controller(
             verified = self.till.keep_attempt(updated, attempt)
             self._finish_verified(lock, verified)
 
-        self._run_off_thread(work, done)
+        self._run_off_thread(work, done, executor=self._passcode_executor)
 
     def _finish_verified(self, lock: Lock, verified: tuple[Attempt, str]) -> None:
         result, unsaved = verified
@@ -4452,16 +4514,38 @@ class Controller(
         self._backup_timer.stop()
 
     def close(self) -> None:
-        """Revoke agent access, finish submitted drawer work and give the ports back, for good."""
-        self._agent_poll.stop()
-        self._backup_timer.stop()
+        """Stop timers, cancel pending UI work, finish final backup and drawer work, and release devices."""
+        if self._closed:
+            return
+        self._closed = True
+        self.stop_timers()
+        self._cancel_pending_bg_jobs()
         self._take_last_copy()
         if self._agent is not None:
             try:
                 self._agent.desk.reset(wait=True)  # gives up after a while, so the till can still close
             except (OSError, ValueError) as error:
                 logging.getLogger(__name__).warning("Could not clear the agent exchange: %s", error)
-        self._drawer_executor.shutdown()
+        # Signal every pool to stop accepting work and cancel queued cancellable futures immediately.
+        self._bg_executor.shutdown(wait=False, cancel_futures=True)
+        self._passcode_executor.shutdown(wait=False, cancel_futures=True)
+        self._backup_executor.shutdown(wait=False, cancel_futures=True)
+        for retired in self._retired_backup_executors:
+            retired.shutdown(wait=False, cancel_futures=True)
+        self._retired_backup_executors.clear()
+        self._drawer_executor.shutdown(wait=False, cancel_futures=False)
+        # Wait under a single shared deadline so healthy pulses/jobs drain cleanly while hung I/O is given up on.
+        deadline = monotonic() + BG_CLOSE_WAIT
+        pools = [self._drawer_executor, self._passcode_executor, self._bg_executor]
+        if not self._backup_timed_out:
+            pools.append(self._backup_executor)
+        for pool in pools:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                break
+            pool.shutdown(wait=True, timeout=remaining)
+        self._copying.clear()
+        self._backup_picker = None
         self._close_devices()
 
     def _close_devices(self) -> None:
