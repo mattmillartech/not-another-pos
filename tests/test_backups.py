@@ -915,13 +915,17 @@ def test_a_till_id_that_cannot_be_saved_is_said_on_the_chooser(screens: Screens,
 def test_the_first_copy_is_not_called_overdue_while_it_is_being_made(
     screens: Screens, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    released, _ = held_back(monkeypatch)
+    released, started = held_back(monkeypatch)
     admin(screens.app, "backups")
     screens.app.backupChoose()
     screens.app.backupBrowse(str(tmp_path))
     try:
         screens.app.backupUseHere()
-        pump(screens, 1)
+        # rule20-signal: ends when the first copy starts; fails if nothing is left running to start it
+        while not started:
+            assert screens.app.backup_running, "the folder was never chosen"
+            QCoreApplication.processEvents()
+            time.sleep(PUMP)
         assert screens.view["backups"]["lastGood"] == "Never"
         assert screens.view["backupWarning"] == ""
         screens.clock += backups.OVERDUE_AFTER - 1
