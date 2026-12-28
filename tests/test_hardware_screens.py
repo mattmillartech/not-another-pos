@@ -84,7 +84,6 @@ def open_app(folder: Path, hardware: Hardware) -> Controller:
 def test_a_chosen_printer_gets_the_receipt_and_the_drawer_pulse(tmp_path: Path, app: QCoreApplication) -> None:
     hardware = MadeUp()
     controller = open_app(tmp_path, hardware)
-    controller.till.set_receipt_mode("auto_print")
     assert controller.printer is None and not controller.till.has_drawer
     admin(controller, "devices")
     controller.nextPrinter()
@@ -160,7 +159,6 @@ def test_a_sale_reaches_a_device_file(tmp_path: Path, app: QCoreApplication) -> 
     port.write_bytes(b"")
     till, _ = open_past_setup(tmp_path / "till")
     till.set_devices(DeviceSettings(printer=str(port), drawer=True))
-    till.set_receipt_mode("auto_print")
     controller = controller_for(till, Hardware())
     controller.start(controller.view["clerks"][0])
     sell(controller, "coffee")

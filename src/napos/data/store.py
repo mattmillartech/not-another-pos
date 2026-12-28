@@ -17,7 +17,7 @@ from ..domain.refunds import CARDS, INVOICE, Choice, Method, MethodReturn, Plan,
 from ..domain.refunds import CASH as CASH_KEY
 from ..domain.sale import Line, ParkedCart, Payment, PendingCheckout, Product, Sale
 from ..domain.scale import WeighSettings
-from ..domain.shop import RECEIPT_ASK, RECEIPT_MODES, ShopProfile
+from ..domain.shop import RECEIPT_AUTO_PRINT, RECEIPT_MODES, ShopProfile
 from ..domain.tax import TaxRate, TaxSettings
 from .database import Connection, transaction
 
@@ -668,9 +668,9 @@ class Store:
 
     def shop_profile(self) -> ShopProfile:
         values = dict(self.db.execute("SELECT name, value FROM setting WHERE name LIKE 'shop.%'").fetchall())
-        mode = values.get("shop.receipt_mode", RECEIPT_ASK)
+        mode = values.get("shop.receipt_mode", RECEIPT_AUTO_PRINT)
         if mode not in RECEIPT_MODES:
-            mode = RECEIPT_ASK
+            mode = RECEIPT_AUTO_PRINT
         return ShopProfile(
             name=values.get("shop.name", ""),
             receipt_header=values.get("shop.receipt_header", ""),

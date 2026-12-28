@@ -37,7 +37,6 @@ from napos.ui.window import make_view
 
 def test_a_till_with_hardware_starts_and_reopening_keeps_the_drawer(tmp_path: Path, app: QGuiApplication) -> None:
     till, _ = open_past_setup(tmp_path)
-    till.set_receipt_mode("auto_print")
     hardware = MadeUp()
     controller = Controller(till=till, hardware=hardware)
     try:

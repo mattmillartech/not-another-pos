@@ -104,15 +104,15 @@ Item {
             spacing: 8
             Btn {
                 width: 194; height: 48; size: 16
-                selected: (v.receiptMode || "ask") === "ask"
-                text: "Ask after sale"
-                onTapped: componentRoot.app.setReceiptMode("ask")
+                selected: (v.receiptMode || "auto_print") === "auto_print"
+                text: "Auto-print"
+                onTapped: componentRoot.app.setReceiptMode("auto_print")
             }
             Btn {
                 width: 194; height: 48; size: 16
-                selected: v.receiptMode === "auto_print"
-                text: "Auto-print"
-                onTapped: componentRoot.app.setReceiptMode("auto_print")
+                selected: v.receiptMode === "ask"
+                text: "Ask after sale"
+                onTapped: componentRoot.app.setReceiptMode("ask")
             }
             Btn {
                 width: 194; height: 48; size: 16

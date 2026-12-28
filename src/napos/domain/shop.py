@@ -23,7 +23,7 @@ class ShopProfile:
     receipt_header: str = ""
     receipt_footer: str = ""
     cash_step: int = 1
-    receipt_mode: str = RECEIPT_ASK
+    receipt_mode: str = RECEIPT_AUTO_PRINT
 
     @property
     def header_lines(self) -> tuple[str, ...]:

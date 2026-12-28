@@ -127,13 +127,18 @@ def _rs_remainder(data: Sequence[int], ec_count: int) -> list[int]:
     return reg
 
 
-def _choose_version(byte_len: int, ec: str) -> int:
+def _needs_utf8_eci(payload: bytes) -> bool:
+    return any(b >= 0x80 for b in payload)
+
+
+def _choose_version(byte_len: int, ec: str, *, eci: bool = False) -> int:
     table = _RS_BLOCKS[ec]
+    eci_bits = 12 if eci else 0
     for version in range(1, 17):
         _, _, g1_b, g1_d, g2_b, g2_d = table[version]
         data_capacity = g1_b * g1_d + g2_b * g2_d
         count_bits = 8 if version <= 9 else 16
-        header_bits = 4 + count_bits
+        header_bits = eci_bits + 4 + count_bits
         if header_bits + byte_len * 8 <= data_capacity * 8:
             return version
     raise ValueError(f"payload of {byte_len} bytes exceeds supported QR capacity")
@@ -147,6 +152,11 @@ def _encode_codewords(payload: bytes, version: int, ec: str) -> list[int]:
     def push(val: int, width: int) -> None:
         for shift in range(width - 1, -1, -1):
             bits.append((val >> shift) & 1)
+
+    # Declare UTF-8 via ECI 26 when non-ASCII bytes are present.
+    if _needs_utf8_eci(payload):
+        push(0b0111, 4)
+        push(26, 8)
 
     # Byte mode (0100) + length + payload bytes
     push(0b0100, 4)
@@ -243,16 +253,19 @@ def _place_function_patterns(version: int) -> tuple[list[list[bool]], list[list[
         set_fn(6, i, dark)
         set_fn(i, 6, dark)
 
-    # Alignment patterns
+    # Alignment patterns (skip only the three corners that overlap finder patterns;
+    # alignment patterns along row 6 / column 6 in versions >= 7 overlap timing patterns and must be placed).
     centers = _ALIGNMENT_CENTERS[version]
-    for ar in centers:
-        for ac in centers:
-            if function[ar][ac]:
-                continue
-            for dr in range(-2, 3):
-                for dc in range(-2, 3):
-                    dark = max(abs(dr), abs(dc)) != 1
-                    set_fn(ar + dr, ac + dc, dark)
+    if centers:
+        first, last = centers[0], centers[-1]
+        for ar in centers:
+            for ac in centers:
+                if (ar, ac) in ((first, first), (first, last), (last, first)):
+                    continue
+                for dr in range(-2, 3):
+                    for dc in range(-2, 3):
+                        dark = max(abs(dr), abs(dc)) != 1
+                        set_fn(ar + dr, ac + dc, dark)
 
     # Dark module
     set_fn(4 * version + 9, 8, True)
@@ -416,7 +429,7 @@ def encode_qr(text: str, *, ec: str = "L") -> tuple[int, tuple[tuple[bool, ...],
     if ec not in _RS_BLOCKS:
         raise ValueError(f"unsupported error correction level: {ec}")
     payload = text.encode("utf-8")
-    version = _choose_version(len(payload), ec)
+    version = _choose_version(len(payload), ec, eci=_needs_utf8_eci(payload))
     codewords = _encode_codewords(payload, version, ec)
     base, function = _place_function_patterns(version)
     size = len(base)

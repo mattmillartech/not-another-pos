@@ -84,9 +84,7 @@ def test_cash_sale_prints_receipt_and_pulses_drawer_once_after_commit(app: QGuiA
     printer = ReceiptPrinterSimulator(connected=True)
     drawer = CashDrawerSimulator(connected=True)
     scanner = BarcodeScannerSimulator(connected=True)
-    till = demo_till(drawer)
-    till.set_receipt_mode("auto_print")
-    controller = Controller(till, printer=printer, scanner=scanner)
+    controller = Controller(demo_till(drawer), printer=printer, scanner=scanner)
     view = _mount(controller)
     try:
         controller.start("Alex")
@@ -113,9 +111,7 @@ def test_cash_sale_prints_receipt_and_pulses_drawer_once_after_commit(app: QGuiA
 def test_non_cash_sale_prints_receipt_without_pulsing_drawer(app: QGuiApplication) -> None:
     printer = ReceiptPrinterSimulator(connected=True)
     drawer = CashDrawerSimulator(connected=True)
-    till = demo_till(drawer)
-    till.set_receipt_mode("auto_print")
-    controller = Controller(till, printer=printer)
+    controller = Controller(demo_till(drawer), printer=printer)
     view = _mount(controller)
     try:
         controller.start("Alex")
@@ -140,9 +136,7 @@ def test_unplugged_printer_and_drawer_commit_sale_show_alerts_and_reprint_withou
 ) -> None:
     printer = ReceiptPrinterSimulator(connected=False)
     drawer = CashDrawerSimulator(connected=False)
-    till = demo_till(drawer)
-    till.set_receipt_mode("auto_print")
-    controller = Controller(till, printer=printer)
+    controller = Controller(demo_till(drawer), printer=printer)
     view = _mount(controller)
     try:
         controller.start("Alex")
@@ -306,9 +300,7 @@ def test_a_printer_that_hangs_leaves_the_till_selling(
 
     printer = ReceiptPrinterSimulator()
     monkeypatch.setattr(printer, "print_receipt", print_receipt)
-    till = demo_till()
-    till.set_receipt_mode("auto_print")
-    controller = Controller(till, printer=printer)
+    controller = Controller(printer=printer)
     view = _mount(controller)
     try:
         controller.start("Alex")
@@ -336,9 +328,7 @@ def test_a_printer_that_hangs_leaves_the_till_selling(
 
 def test_the_receipt_adds_up_with_discounts_and_two_payments(app: QGuiApplication) -> None:
     printer = ReceiptPrinterSimulator()
-    till = demo_till()
-    till.set_receipt_mode("auto_print")
-    controller = Controller(till, printer=printer)
+    controller = Controller(printer=printer)
     controller.start("Alex")
     controller.tap("bread")
     controller.sale.set_discount(Discount("code 555", points=1000))
