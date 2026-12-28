@@ -13,7 +13,7 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt, qInstallMessageHandler
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, Qt, qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication, QKeyEvent
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
@@ -412,7 +412,7 @@ def test_a_new_till_is_set_up_and_a_day_closed_by_touch(app: QGuiApplication, tm
         tap(512, 270)  # first clerk
         scanner.scan("777888999")
         for _ in range(3):
-            tap(300, 695)  # Dismiss, and again by mistake
+            tap(308, 414)  # Dismiss, and again by mistake
         assert controller.view["unknownCode"] == "" and controller.view["count"] == 0
         controller.go("close")
         for _ in range(4):
@@ -562,7 +562,7 @@ def test_an_unknown_code_is_given_to_a_product_already_there(app: QGuiApplicatio
         controller.tap("bread")
         scanner.scan("5901234")
         QTest.qWait(40)
-        tap(500, 684)  # Existing product
+        tap(411, 513)  # Assign to product
         assert controller.view["lock"]
         unlock(controller)
         assert controller.view["screen"] == "admin" and controller.view["admin"]["attaching"] == "5901234"
@@ -591,6 +591,82 @@ def test_an_unknown_code_is_given_to_a_product_already_there(app: QGuiApplicatio
         controller.idle()  # an unattended screen forgets it
         unlock(controller)
         assert not controller.view["admin"]["attaching"]
+    finally:
+        _unmount(view)
+
+
+def test_unknown_code_card_centers_over_dimmed_grid_without_clipping(app: QGuiApplication) -> None:
+    scanner = BarcodeScannerSimulator()
+    controller = Controller(scanner=scanner)
+    view = _mount(controller)
+
+    def tap(x: int, y: int) -> None:
+        QTest.mouseClick(view, Qt.MouseButton.LeftButton, pos=QPoint(x, y))
+        QTest.qWait(30)
+
+    try:
+        controller.start("Alex")
+        scanner.scan("0009999")
+        QTest.qWait(40)
+        root = view.rootObject()
+        assert root is not None
+
+        grid_container = root.findChild(QQuickItem, "productGridContainer")
+        card = root.findChild(QQuickItem, "unknownCodeCard")
+        dismiss_btn = root.findChild(QQuickItem, "unknownDismissBtn")
+        sell_message = root.findChild(QQuickItem, "sellMessage")
+        assert grid_container is not None
+        assert card is not None
+        assert dismiss_btn is not None
+        assert sell_message is not None
+
+        grid_pos = grid_container.mapToScene(QPointF(0, 0))
+        card_pos = card.mapToScene(QPointF(0, 0))
+        assert grid_container.height() == 464
+        assert card.isVisible()
+        assert card_pos.x() >= grid_pos.x()
+        assert card_pos.y() >= grid_pos.y()
+        assert card_pos.x() + card.width() <= grid_pos.x() + grid_container.width()
+        assert card_pos.y() + card.height() <= grid_pos.y() + grid_container.height()
+        assert not sell_message.isVisible()
+        assert "No product has the barcode" not in " ".join(texts(view))
+
+        # Tapping the dimmed grid outside the card adds nothing.
+        tap(int(grid_pos.x() + 20), int(grid_pos.y() + 20))
+        assert controller.view["unknownCode"] == "0009999" and controller.view["count"] == 0
+
+        # Triple-tapping Dismiss closes the card and the tap guard prevents hitting a tile underneath.
+        dismiss_pos = dismiss_btn.mapToScene(QPointF(0, 0))
+        dismiss_cx = int(dismiss_pos.x() + dismiss_btn.width() / 2)
+        dismiss_cy = int(dismiss_pos.y() + dismiss_btn.height() / 2)
+        for _ in range(3):
+            tap(dismiss_cx, dismiss_cy)
+        assert controller.view["unknownCode"] == "" and controller.view["count"] == 0
+
+        # After the brief guard expires, tapping a product tile adds an item normally.
+        QTest.qWait(400)
+        tap(int(grid_pos.x() + 70), int(grid_pos.y() + 55))
+        assert controller.view["count"] == 1
+
+        # A very long barcode stays inside the 464px container without overflowing.
+        scanner.scan("9" * 64)
+        QTest.qWait(40)
+        long_card_pos = card.mapToScene(QPointF(0, 0))
+        assert long_card_pos.y() >= grid_pos.y()
+        assert long_card_pos.y() + card.height() <= grid_pos.y() + grid_container.height()
+        controller.dismissUnknownCode()
+        QTest.qWait(40)
+
+        # With zero matching products, "No matching products" stays hidden behind the unknown-code scrim.
+        controller.openSearch()
+        for ch in "zzzznoitem":
+            controller.nameKey(ch)
+        controller.nameOk()
+        QTest.qWait(30)
+        assert "No matching products" in texts(view)
+        scanner.scan("1234567890")
+        QTest.qWait(40)
+        assert "No matching products" not in texts(view)
     finally:
         _unmount(view)
 

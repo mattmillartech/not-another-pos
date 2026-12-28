@@ -65,13 +65,14 @@ Item {
             Btn { visible: v.moreCategories !== ""; width: 113; height: 56; size: 17; text: v.moreCategories; onTapped: componentRoot.app.turnCategories(1) }
         }
         Item {
+            id: productGridContainer
+            objectName: "productGridContainer"
             z: 1
             width: 600
             height: 464
             Grid {
                 columns: 4
                 spacing: 8
-                visible: !v.unknownCode
                 Repeater {
                     model: v.tiles
                     Rectangle {
@@ -123,25 +124,110 @@ Item {
                 font.pixelSize: 22
                 text: "No matching products"
             }
-            Rectangle {  // its buttons lie on the paging row, so a second tap on Dismiss sells nothing
-                y: 300
-                width: 600
-                height: 228
-                radius: 10
-                color: "white"
-                border.color: "#1f3b57"
-                border.width: 2
+            Timer {
+                id: dismissGuard
+                interval: 350
+                repeat: false
+            }
+            // Swallow rapid follow-up taps after Dismiss so a double-tap cannot hit a product tile.
+            MouseArea {
+                anchors.fill: parent
+                visible: dismissGuard.running && !v.unknownCode
+                z: 3
+            }
+            Rectangle {
+                objectName: "unknownCodeScrim"
+                anchors.fill: parent
+                radius: 8
+                color: "#99000000"
                 visible: !!v.unknownCode
+                z: 2
                 MouseArea { anchors.fill: parent }
-                Label { x: 16; y: 16; width: 568; font.pixelSize: 24; font.bold: true; text: "Unknown code: " + (v.unknownCode || "") }
-                Label { x: 16; y: 60; width: 568; wrapMode: Text.WordWrap; color: "#4a545e"; text: "No product has this code. With the admin passcode, add a product or give the code to one that is there. Or dismiss this to go on selling." }
-                Btn { x: 8; y: 164; width: 184; height: 56; primary: true; text: "Add product"; onTapped: componentRoot.app.addUnknownProduct() }
-                Btn { x: 204; y: 164; width: 184; height: 56; text: "Dismiss"; onTapped: componentRoot.app.dismissUnknownCode() }
-                Btn { x: 400; y: 164; width: 184; height: 56; text: "Existing product"; onTapped: componentRoot.app.attachUnknownCode() }
+                Rectangle {
+                    objectName: "unknownCodeCard"
+                    anchors.centerIn: parent
+                    width: 440
+                    height: unknownCardContent.implicitHeight + 40
+                    radius: 12
+                    color: "white"
+                    border.color: "#1f3b57"
+                    border.width: 2
+                    Column {
+                        id: unknownCardContent
+                        x: 20
+                        y: 20
+                        width: parent.width - 40
+                        spacing: 0
+                        Label {
+                            width: parent.width
+                            font.pixelSize: 22
+                            font.bold: true
+                            wrapMode: Text.WrapAnywhere
+                            maximumLineCount: 2
+                            elide: Text.ElideRight
+                            text: "Unknown code: " + (v.unknownCode || "")
+                        }
+                        Item { width: 1; height: 8 }
+                        Label {
+                            width: parent.width
+                            font.pixelSize: 15
+                            color: "#4a545e"
+                            wrapMode: Text.WordWrap
+                            maximumLineCount: 3
+                            text: "No product has this code. Dismiss to keep selling, or use an admin passcode to save it."
+                        }
+                        Item { width: 1; height: 16 }
+                        Btn {
+                            objectName: "unknownDismissBtn"
+                            width: parent.width
+                            height: 48
+                            size: 18
+                            primary: true
+                            text: "Dismiss"
+                            onTapped: {
+                                dismissGuard.restart()
+                                componentRoot.app.dismissUnknownCode()
+                            }
+                        }
+                        Item { width: 1; height: 16 }
+                        Rectangle {
+                            width: parent.width
+                            height: 1
+                            color: "#d5dbe1"
+                        }
+                        Item { width: 1; height: 12 }
+                        Label {
+                            width: parent.width
+                            font.pixelSize: 13
+                            color: "#5b6670"
+                            text: "Admin actions (passcode required)"
+                        }
+                        Item { width: 1; height: 8 }
+                        Row {
+                            spacing: 12
+                            Btn {
+                                objectName: "unknownAddProductBtn"
+                                width: 194
+                                height: 44
+                                size: 15
+                                text: "Add new product"
+                                onTapped: componentRoot.app.addUnknownProduct()
+                            }
+                            Btn {
+                                objectName: "unknownAssignProductBtn"
+                                width: 194
+                                height: 44
+                                size: 15
+                                text: "Assign to product"
+                                onTapped: componentRoot.app.attachUnknownCode()
+                            }
+                        }
+                    }
+                }
             }
         }
         Pager { page: v.page; pages: v.pages; barHeight: 48; onTurned: function(delta) { componentRoot.app.turnPage(delta) } }
-        Message { app: componentRoot.app; width: 600; height: 60; font.pixelSize: 16; maximumLineCount: 3 }
+        Message { objectName: "sellMessage"; app: componentRoot.app; visible: !v.unknownCode; width: 600; height: 60; font.pixelSize: 16; maximumLineCount: 3 }
     }
 
     Item {
