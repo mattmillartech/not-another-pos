@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
@@ -46,11 +46,12 @@ from ..domain.tax import NO_TAX, TaxRate, TaxSettings, tax_on
 from ..services.access import Attempt, check, hash_passcode
 from ..services.agent import AgentDesk
 from ..services.catalog import filter_products
-from ..services.day_close import DayCloseService, DaySummary, format_z_report
+from ..services.day_close import DayCloseService, DaySummary, corrections_listed, corrections_text, format_z_report
 from ..services.refunds import RefundDesk
 from ..services.till import Resumed, SaveFailed, Till, open_demo
 from .agent_review import AgentReview
 from .backing_up import BackingUp
+from .correcting import Correcting
 from .devices import TEST_SLIP, after, devices_view, scale_line
 from .importing import CatalogImportDesk, write_catalog_file, write_errors_file, write_template_file
 from .invoicing import Invoicing
@@ -91,6 +92,7 @@ ADMIN_SCREENS = (
     "methods",
     "staff",
     "refund",
+    "correction",
     "invoices",
     "close",
     "close_done",
@@ -196,7 +198,9 @@ def demo_till(drawer: CashDrawer | None = None) -> Till:
     return till
 
 
-class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, ManagingStaff, BackingUp, QObject):
+class Controller(
+    Paying, PayingOut, Invoicing, Correcting, Reporting, SettingUpMethods, ManagingStaff, BackingUp, QObject
+):
     changed = Signal()
     weighingChanged = Signal()  # apart from `changed`, so a moving scale does not redraw the cart
 
@@ -309,6 +313,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._importer = CatalogImportDesk()
         self._start_paying_out(self.till.cash_step)
         self._start_invoicing(self.till.cash_step)
+        self._start_correcting()
         self._new_methods()
         self._new_staff()
         self._new_reports()
@@ -1380,6 +1385,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             "agent": self._agent.view() if self._screen == "agent" and self._elevated and self._agent else {},
             "importing": self._importer.view() if self._screen == "import" else {},
             "refund": self._refund_view() if self._screen == "refund" else {},
+            "correction": self._corrections.view() if self._screen == "correction" and self._elevated else {},
             "close": self._close_view() if self._screen == "close" else {},
             "closeDone": self._close_done_view() if self._screen == "close_done" else {},
             "payouts": self._payouts_view() if self._screen == "payouts" else {},
@@ -2162,6 +2168,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             "drops": money(day.totals.drops),
             "invoiceCash": money(day.totals.invoice_cash) if day.totals.invoice_cash else "",
             "invoicesPaid": ", ".join(f"{way} {money(paid)}" for way, paid in day.totals.invoices_by_way),
+            "cashCorrections": money(day.totals.drawer_corrections) if day.totals.drawer_corrections else "",
+            **self._corrections_view(day.totals.corrections, day.totals.drawer_corrections),
             "expected": money(day.expected),
             "byMethod": by_method,
             "pagedMethods": paged_methods,
@@ -2180,6 +2188,14 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             "finishReason": blocked,
             "confirming": self._confirming_close and not blocked,
             "parkedCount": len(self.till.parked),
+        }
+
+    def _corrections_view(self, corrections: Sequence[tuple[str, int]], drawer_cash: int) -> dict[str, Any]:
+        note, ways = corrections_listed(corrections, drawer_cash, self._method_name)
+        return {
+            "corrections": corrections_text(corrections, drawer_cash, self._method_name),
+            "correctionNote": note,
+            "correctionWays": [{"way": way, "amount": amount} for way, amount in ways],
         }
 
     def _close_done_view(self) -> dict[str, Any]:
@@ -2286,6 +2302,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         if (
             self.till.needs_setup
             or (screen == "agent" and self._agent is None)
+            or screen == "correction"  # only from a sale, by correctionOpen
             or (screen == "backups" and self.till.backups is None)
         ):
             return
@@ -3944,7 +3961,10 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             tax_total=saved.tax_total,
             rounding=saved.rounding,
             change=saved.change,
-            prefix=("TRIAL: not a real sale",) if self.hardware is not None else (),
+            prefix=(
+                *(("TRIAL: not a real sale",) if self.hardware is not None else ()),
+                *(("Way of paying corrected after the sale",) if saved.corrected else ()),
+            ),
         )
 
     def _clear_past_reprint(self) -> None:
@@ -4975,6 +4995,9 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         view = self._desk.view()
         number = self._desk.number if view.get("mode") == "sale" else None
         view.update(self._past_reprint_view("refund", number))
+        view["canCorrect"] = number is not None and bool(self._desk.past and self._desk.past.tenders)
+        if number is not None and self._corrections.book.history(number):
+            view["paid"] += " (corrected)"
         return view
 
     def _desk_does(self, act: Callable[[], str | None]) -> None:
@@ -5337,6 +5360,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             expected=closed.expected,
             counted=closed.counted,
             invoices_paid=invoices_paid,
+            cash_corrections=day.totals.drawer_corrections,
+            corrections=day.totals.corrections,
             parked_count=parked,
             from_history=False,
             reprint=False,
@@ -5373,6 +5398,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             expected=record.expected,
             counted=record.counted,
             invoices_paid=invoices_paid,
+            cash_corrections=record.cash_corrections,
+            corrections=[(way.method, way.corrected) for way in payments.ways if way.corrected],
             parked_count=0,
             from_history=True,
             reprint=True,
@@ -5398,6 +5425,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         expected: int,
         counted: int,
         invoices_paid: str,
+        cash_corrections: int,
+        corrections: Sequence[tuple[str, int]],
         parked_count: int,
         from_history: bool,
         reprint: bool,
@@ -5424,6 +5453,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             expected=expected,
             counted=counted,
             invoices_paid=invoices_paid,
+            cash_corrections=cash_corrections,
+            corrections=corrections_text(corrections, cash_corrections, self._method_name),
             parked_count=parked_count,
             trial=self.hardware is not None,
         )
@@ -5445,6 +5476,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             "totalSales": money(total_sales),
             "totalRefunds": money(total_refunds),
             "invoicesPaid": invoices_paid,
+            "cashCorrections": money(cash_corrections) if cash_corrections else "",
+            **self._corrections_view(corrections, cash_corrections),
             "float": money(opening_float),
             "sales": money(cash_sales),
             "invoiceCash": money(invoice_cash) if invoice_cash else "",

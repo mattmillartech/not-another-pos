@@ -115,19 +115,31 @@ Item {
         }
         Row {
             x: 8; y: 568; spacing: 8
-            Btn { width: screen.r.canReprint ? 128 : 194; height: 64; text: "Everything"; onTapped: screen.app.refundAll(true) }
-            Btn { width: screen.r.canReprint ? 100 : 194; height: 64; text: "Clear"; onTapped: screen.app.refundAll(false) }
+            id: actions
+            property int count: 3 + (screen.r.canReprint ? 1 : 0) + (screen.r.canCorrect ? 1 : 0)
+            property int each: Math.floor((600 - 8 * (count - 1)) / count)
+            Btn { width: actions.each; height: 64; size: actions.count > 4 ? 16 : 18; text: "Everything"; onTapped: screen.app.refundAll(true) }
+            Btn { width: actions.each; height: 64; size: actions.count > 4 ? 16 : 18; text: "Clear"; onTapped: screen.app.refundAll(false) }
             Btn {
-                width: screen.r.canReprint ? 164 : 196; height: 64
+                width: actions.each; height: 64
+                size: actions.count > 4 ? 16 : 18
                 text: "View receipt"
                 onTapped: screen.app.refundViewReceipt()
             }
             Btn {
                 visible: !!(screen.r.canReprint)
-                width: 184; height: 64
+                width: actions.each; height: 64
+                size: actions.count > 4 ? 16 : 18
                 enabled: !screen.r.printing
                 text: screen.r.printing ? "Printing" : "Reprint receipt"
                 onTapped: screen.app.refundReprint()
+            }
+            Btn {
+                visible: !!(screen.r.canCorrect)
+                width: actions.each; height: 64
+                size: 16
+                text: "Correct payment"
+                onTapped: screen.app.correctionOpen()
             }
         }
         Pager {
