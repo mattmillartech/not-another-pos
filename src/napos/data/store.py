@@ -1003,15 +1003,20 @@ class Store:
         bounds: tuple[int, int] | None = None,
         query: str = "",
         method_keys: Sequence[str] = (),
-    ) -> list[tuple[int, str, str, int, int]]:
-        """Newest first: receipt number, time, clerk, total and how many refunds it has."""
+    ) -> list[tuple[int, str, str, int, int, bool]]:
+        """Newest first: receipt number, time, clerk, total, refund count, and whether it was corrected."""
         where, params = self._sales_where(bounds, query, method_keys)
         rows = self.db.execute(
-            "SELECT s.id, s.at, s.clerk, s.total, (SELECT count(*) FROM refund r WHERE r.sale_id = s.id)"
+            "SELECT s.id, s.at, s.clerk, s.total,"
+            " (SELECT count(*) FROM refund r WHERE r.sale_id = s.id),"
+            " EXISTS (SELECT 1 FROM payment_correction c WHERE c.sale_id = s.id)"
             f" FROM sale s{where} ORDER BY s.id DESC LIMIT ? OFFSET ?",
             (*params, limit, offset),
         ).fetchall()
-        return [(int(n), at, clerk, int(total), int(refunds)) for n, at, clerk, total, refunds in rows]
+        return [
+            (int(n), at, clerk, int(total), int(refunds), bool(corrected))
+            for n, at, clerk, total, refunds, corrected in rows
+        ]
 
     def sale_receipt(self, number: int) -> SavedReceipt:
         """Load all persisted fields needed to rebuild a receipt for `number`."""

@@ -67,7 +67,7 @@ Item {
                 model: screen.mode === "list" ? screen.r.sales : []
                 Btn {
                     width: 600; height: 64
-                    text: "Sale " + modelData.number + "   " + modelData.when + "   " + modelData.clerk + "   " + modelData.total + (modelData.refunded ? "   (has a refund)" : "")
+                    text: "Sale " + modelData.number + "   " + modelData.when + "   " + modelData.clerk + "   " + modelData.total + (modelData.refunded ? "   (has a refund)" : "") + (modelData.corrected ? "   (corrected)" : "")
                     onTapped: screen.app.refundOpen(modelData.number)
                 }
             }
@@ -114,7 +114,7 @@ Item {
         Row {
             x: 8; y: 568; spacing: 8
             id: actions
-            property int each: (600 - 8 * (1 + (screen.r.canReprint ? 1 : 0) + (screen.r.canCorrect ? 1 : 0))) / (2 + (screen.r.canReprint ? 1 : 0) + (screen.r.canCorrect ? 1 : 0))
+            property int each: (600 - 8 * (1 + (screen.r.canReprint ? 1 : 0) + (screen.r.showCorrect ? 1 : 0))) / (2 + (screen.r.canReprint ? 1 : 0) + (screen.r.showCorrect ? 1 : 0))
             Btn { width: actions.each; height: 64; text: "Everything"; onTapped: screen.app.refundAll(true) }
             Btn { width: actions.each; height: 64; text: "Clear"; onTapped: screen.app.refundAll(false) }
             Btn {
@@ -125,9 +125,11 @@ Item {
                 onTapped: screen.app.refundReprint()
             }
             Btn {
-                visible: !!(screen.r.canCorrect)
+                visible: !!(screen.r.showCorrect)
                 width: actions.each; height: 64
                 size: 16
+                enabled: !!(screen.r.canCorrect)
+                reason: screen.r.correctReason || ""
                 text: "Correct payment"
                 onTapped: screen.app.correctionOpen()
             }

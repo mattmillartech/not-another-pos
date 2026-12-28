@@ -22,12 +22,22 @@ Item {
     Item {
         visible: !screen.done
         Column {
-            x: 8; y: 64; spacing: 8
+            x: 8; y: 64
+            property bool compact: (screen.c.pages || 1) > 1 && (screen.c.historyPages || 1) > 1
+            spacing: compact ? 6 : 8
             width: 600
             Label { font.pixelSize: 22; font.bold: true; text: "Which payment was recorded wrongly?" }
             Repeater {
                 model: screen.c.payments || []
-                Btn { width: 600; height: 56; size: 20; selected: modelData.on; text: modelData.text; onTapped: screen.app.correctionPayment(modelData.position) }
+                Btn {
+                    width: 600
+                    height: parent.compact ? 48 : 56
+                    size: 20
+                    selected: modelData.on
+                    enabled: !screen.c.problem && modelData.enabled !== false
+                    text: modelData.text
+                    onTapped: screen.app.correctionPayment(modelData.position)
+                }
             }
             Pager {
                 visible: (screen.c.pages || 1) > 1
@@ -40,9 +50,23 @@ Item {
             Label { visible: (screen.c.history || []).length > 0; font.pixelSize: 18; font.bold: true; color: "#4a545e"; text: "Corrected before" }
             Repeater {
                 model: screen.c.history || []
-                Label { width: 600; wrapMode: Text.WordWrap; maximumLineCount: 3; elide: Text.ElideRight; font.pixelSize: 15; color: "#4a545e"; text: modelData }
+                Label {
+                    width: 600
+                    wrapMode: Text.WordWrap
+                    maximumLineCount: parent.compact ? 2 : 3
+                    elide: Text.ElideRight
+                    font.pixelSize: parent.compact ? 14 : 15
+                    color: "#4a545e"
+                    text: modelData
+                }
             }
-            Label { visible: (screen.c.earlier || 0) > 0; font.pixelSize: 15; color: "#4a545e"; text: "and " + screen.c.earlier + " earlier" }
+            Pager {
+                visible: (screen.c.historyPages || 1) > 1
+                barHeight: 48
+                page: screen.c.historyPage || 0
+                pages: screen.c.historyPages || 1
+                onTurned: function(delta) { screen.app.correctionHistoryTurn(delta) }
+            }
         }
 
         Column {

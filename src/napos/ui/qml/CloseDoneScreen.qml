@@ -8,7 +8,7 @@ Item {
     Header { app: screen.app; title: d.fromHistory ? (d.corrections ? "ADMIN  \u00b7  Z-report" : "ADMIN  \u00b7  Day close Z-report") : "ADMIN  \u00b7  Close day"; admin: true; bannerRight: d.corrections && !screen.listing ? 480 : 688 }
     property bool listing: false
     Btn { x: 488; y: 4; width: 200; height: 48; size: 15; visible: !!d.corrections && !screen.listing; text: d.correctionNote ? "Payments corrected\nincl. closed days" : "Payments corrected"; onTapped: screen.listing = true }
-    CorrectionsList { visible: screen.listing; ways: d.correctionWays || []; note: d.correctionNote || ""; onDone: screen.listing = false }
+    CorrectionsList { visible: screen.listing; ways: d.correctionWays || []; entries: d.correctionEntries || []; note: d.correctionNote || ""; onDone: screen.listing = false }
     Btn { x: 696; y: 4; width: 144; height: 48; text: "Admin"; onTapped: screen.app.go("admin") }
     Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: screen.app.go("sell") }
 
