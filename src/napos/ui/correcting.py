@@ -3,55 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Slot
 
 from ..domain.corrections import REASONS
 from ..services.access import Attempt
 from ..services.corrections import CorrectionDesk
-from ..services.refunds import RefundDesk
-from ..services.till import Till
+from .state import ControllerHost
 
 
-class Correcting:
+class Correcting(ControllerHost):
     """The part of the controller behind CorrectionScreen.qml, reached from a sale on the Sales screen."""
-
-    if TYPE_CHECKING:  # what the controller has
-        till: Till
-        now: Callable[[], float]
-        _screen: str
-        _elevated: bool
-        _clerk: str
-        _desk: RefundDesk
-
-        def _emit(self, message: str = "") -> None: ...
-        def _open_naming(
-            self,
-            purpose: str,
-            text: str = "",
-            *,
-            title: str = "",
-            hint: str = "",
-            done: Callable[[str], str] | None = None,
-        ) -> None: ...
-        def _run_action(
-            self,
-            screen: str,
-            act: Callable[[], str | None],
-            *,
-            allow: bool = True,
-            save_prefix: str = "Not saved: ",
-            before: Callable[[], None] | None = None,
-            after: Callable[[], None] | None = None,
-        ) -> None: ...
-        def _ask_admin(
-            self,
-            then: str,
-            message: str = "",
-            act: Callable[[str], None] | None = None,
-            record: Callable[[tuple[Attempt, str]], tuple[Attempt, str]] | None = None,
-        ) -> None: ...
 
     def _start_correcting(self) -> None:
         self._corrections = CorrectionDesk(self.till)

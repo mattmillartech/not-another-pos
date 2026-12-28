@@ -5,9 +5,16 @@ Item {
     required property var app
     property var v: componentRoot.app.view
     property var d: v.devices
-    Header { app: componentRoot.app; title: "ADMIN  \u00b7  Devices"; admin: true; bannerRight: 736 }
-    Btn { x: 744; y: 4; width: 96; height: 48; text: "Settings"; onTapped: componentRoot.app.go("settings") }
-    Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: componentRoot.app.go("sell") }
+    readonly property string backTarget: topBar.backText
+    Header {
+        id: topBar
+        app: componentRoot.app
+        admin: true
+        section: true
+        title: "Devices"
+        backText: "Settings"
+        onBack: componentRoot.app.go("settings")
+    }
     Column {
         x: 16
         y: 72

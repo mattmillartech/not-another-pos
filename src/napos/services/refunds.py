@@ -363,7 +363,7 @@ class RefundDesk:
             ]
             return {
                 "mode": "list",
-                "title": "Sales",
+                "title": "Sales & refunds",
                 "sales": sales,
                 "page": self.page,
                 "pages": pages,
@@ -439,6 +439,7 @@ class RefundDesk:
         ]
         return {
             "mode": "review" if self.reviewing else "sale",
+            "sale": self.number,
             "title": title,
             "pastRefunds": [{"id": rid} for rid in self.till.sale_refund_ids(self.number)],
             "paid": "Paid with " + paid if paid else "Nothing was paid",
