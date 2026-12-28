@@ -1519,6 +1519,130 @@ def test_the_corrections_button_and_a_backup_warning_share_the_header(shop: Shop
         till.close()
 
 
+def test_backup_header_shortcuts_chooser_busy_and_error_message(
+    shop: Shop, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+    from typing import Any
+
+    from napos.services import backups
+    from napos.ui.state import Good
+
+    till, _ = open_past_setup(tmp_path / "till")
+    shop.view.setSource(QUrl())
+    shop.view.close()
+    shop.app = app = Controller(till)
+    shop.view = make_view(app)
+    shop.view.show()
+    assert till.backups is not None
+    try:
+        # 1. Tapping NO BACKUP SET UP while locked prompts for admin passcode and opens backups.
+        app.start("Alex")
+
+        def open_from_the_warning() -> None:
+            shop.tap("NO BACKUP SET UP")
+            assert app.view["lock"]["title"]
+            while app.view["lock"]:
+                for digit in "1234":
+                    app.lockKey(digit)
+                app.lockOk()
+                wait_for_passcode(app)
+            assert app.view["screen"] == "backups"
+
+        open_from_the_warning()
+
+        # 2. BackupScreen header shows its way back and Exit admin without overlap, and Back goes to Settings.
+        header = [words for words in shop.words() if words.at.bottom() <= 56]
+        for number, one in enumerate(header):
+            assert not one.cut and one.size >= 15, one
+            assert not any(one.at.intersects(other.at) for other in header[number + 1 :]), one
+        shop.read("\u2039 Settings")
+        shop.read("Exit admin")
+        shop.tap("\u2039 Settings")
+        assert app.view["screen"] == "settings"
+
+        # 3. Tapping NO BACKUP SET UP while already elevated jumps straight to backups.
+        shop.tap("NO BACKUP SET UP")
+        assert app.view["screen"] == "backups" and not app.view["lock"]
+
+        # 4. Chooser shows Look again, Checking folder... while busy, and keeps Cancel enabled.
+        released = threading.Event()
+        real_prepare = backups.prepare
+
+        def slow_prepare(*arguments: Any) -> Path:
+            released.wait()  # rule20-signal: set in finally
+            return real_prepare(*arguments)
+
+        monkeypatch.setattr(backups, "prepare", slow_prepare)
+        shop.tap("Choose folder")
+        shop.read("Use this folder")
+        shop.read("Look again")
+        shop.read("Cancel")
+        shop.clear()
+        try:
+            shop.tap("Use this folder")
+            shop.read("Checking folder...")
+            assert shop.button("Cancel").isEnabled()
+            shop.tap("Cancel")
+            assert app.view["screen"] == "backups"
+            assert not app.view["backups"]["choosing"]
+
+            # A folder that never answers must not hold anyone on this screen.
+            for way_out, screens in (("\u2039 Backups", ("backups",)), ("Exit admin", ("start", "sell"))):
+                shop.clear()
+                shop.tap("Choose folder")
+                shop.tap("Use this folder")
+                shop.read("Checking folder...")
+                assert shop.button(way_out).isEnabled()
+                shop.tap(way_out)
+                assert app.view["screen"] in screens
+                if screens == ("backups",):
+                    assert not app.view["backups"]["choosing"]
+        finally:
+            released.set()
+        open_from_the_warning()
+
+        # 5. Positive v.message is hidden when screen.b.error is non-empty.
+        app._backup_timer.stop()
+        till.backups.error = "The backup drive is not connected."
+        app._emit(Good("Backup folder chosen."))
+        shop.read("Last error: The backup drive is not connected.")
+        assert not any(w.text == "Backup folder chosen." for w in shop.words())
+
+        # 6. A fresh day close ends with Done: the warning is not a way out of it.
+        app.go("close")
+        shop.press(app.view["close"]["expected"].lstrip("$").replace(",", "").replace(".", ""))
+        app.saveCount()
+        app.finishDay()
+        if app.view["close"].get("confirming"):
+            app.confirmClose()
+        assert app.view["screen"] == "close_done"
+        shop.clear()
+        shop.tap("NO BACKUP SET UP")
+        assert app.view["screen"] == "close_done"
+        app.closeDone()
+
+        # 7. Nor is it one during a card payment, and Backups stays refused.
+        app.start("Alex")
+        assert app.view["screen"] == "sell"
+        app.tap("coffee")
+        app.go("pay")
+        app.payMode("others")
+        app.stageCard("Debit")
+        app.startCard()
+        assert app.sale.pending
+        shop.clear()
+        shop.tap("NO BACKUP SET UP")
+        assert app.view["screen"] == "pay" and not app.view["message"] and not app.view["lock"]
+        app.go("backups")
+        assert app.view["screen"] == "pay"
+        assert app.view["message"] == "Settle the card payment first."
+    finally:
+        shop.view.setSource(QUrl())
+        app.close()
+        till.close()
+
+
 def test_correction_entry_guard_back_preservation_reason_editing_and_paged_history(shop: Shop) -> None:
     app = shop.app
     # 1. Refunded sale: Correct payment stays visible, disabled, with inline reason.

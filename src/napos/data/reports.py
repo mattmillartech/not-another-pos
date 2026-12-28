@@ -12,7 +12,7 @@ from ..domain.refunds import CASH
 from ..domain.reports import Corrected, Entry, Layout, Payments, VoucherEntry, Way, returned, sold
 from .database import transaction
 from .payouts import COLUMNS as PAYOUT_COLUMNS
-from .store import CHANGE, Store
+from .store import CHANGE, Store, parse_denominations
 
 
 @lru_cache(maxsize=4096)
@@ -50,6 +50,7 @@ class CloseRecord:
     expected: int
     counted: int
     cash_corrections: int = 0  # corrections of its own sales, which its expected cash took in
+    denominations: dict[int, int] | None = None
 
     @property
     def difference(self) -> int:
@@ -104,18 +105,53 @@ class ReportStore:
         """All recorded day closes, newest first."""
         rows = self.db.execute(
             "SELECT id, at, closed_by, opening_float, cash_sales, cash_refunds, top_ups, drops,"
-            " payouts, invoice_cash, expected, counted, cash_corrections FROM day_close ORDER BY id DESC"
+            " payouts, invoice_cash, expected, counted, cash_corrections, denominations FROM day_close ORDER BY id DESC"
         ).fetchall()
-        return [CloseRecord(*row) for row in rows]
+        return [self._close_record(row) for row in rows]
 
     def close_record(self, close_id: int) -> CloseRecord | None:
         """One recorded day close by id, or None if not found."""
         row = self.db.execute(
             "SELECT id, at, closed_by, opening_float, cash_sales, cash_refunds, top_ups, drops,"
-            " payouts, invoice_cash, expected, counted, cash_corrections FROM day_close WHERE id = ?",
+            " payouts, invoice_cash, expected, counted, cash_corrections, denominations FROM day_close WHERE id = ?",
             (close_id,),
         ).fetchone()
-        return CloseRecord(*row) if row else None
+        return self._close_record(row) if row else None
+
+    @staticmethod
+    def _close_record(row: tuple[object, ...]) -> CloseRecord:
+        (
+            close_id,
+            at,
+            closed_by,
+            opening_float,
+            cash_sales,
+            cash_refunds,
+            top_ups,
+            drops,
+            payouts,
+            invoice_cash,
+            expected,
+            counted,
+            cash_corrections,
+            denominations,
+        ) = row
+        return CloseRecord(
+            int(close_id),  # type: ignore[call-overload]
+            str(at),
+            str(closed_by),
+            int(opening_float),  # type: ignore[call-overload]
+            int(cash_sales),  # type: ignore[call-overload]
+            int(cash_refunds),  # type: ignore[call-overload]
+            int(top_ups),  # type: ignore[call-overload]
+            int(drops),  # type: ignore[call-overload]
+            int(payouts),  # type: ignore[call-overload]
+            int(invoice_cash),  # type: ignore[call-overload]
+            int(expected),  # type: ignore[call-overload]
+            int(counted),  # type: ignore[call-overload]
+            int(cash_corrections),  # type: ignore[call-overload]
+            parse_denominations(str(denominations) if denominations is not None else None),
+        )
 
     def close_reach(self, close_id: int) -> Reach:
         """The ledger reach for a specific recorded day close, derived via between_closes()."""
@@ -142,31 +178,39 @@ class ReportStore:
 
     def entries(self, reach: Reach) -> list[Entry]:
         """Every line sold and every line that came back, sales first, each oldest first."""
-        line = "l.product_key, l.name, l.category, CASE WHEN l.gross_weight > 0 THEN l.unit ELSE '' END, l.typed_weight, l.supplier"
+        line = (
+            "l.product_key, l.name, l.category, CASE WHEN l.gross_weight > 0 THEN l.unit ELSE '' END,"
+            " l.typed_weight, l.supplier"
+        )
         where, values = reach.rows("sale", "s")
         found = [
             sold(
-                local(at).date(), clerk, key, name, category, unit, bool(typed), quantity,
-                line_total(price, quantity), net, tax, points, bool(included), supplier,
+                (when := local(at)).date(), clerk, key, name, category, unit, bool(typed), quantity,
+                line_total(price, quantity), net, tax, points, bool(included), supplier, cost, hour=when.hour,
             )
-            for at, clerk, key, name, category, unit, typed, supplier, quantity, price, net, tax, points, included
+            for at, clerk, key, name, category, unit, typed, supplier, cost, quantity, price, net, tax, points, included
             in self.db.execute(
-                f"SELECT s.at, s.clerk, {line}, l.quantity, l.price, l.net, l.tax, l.tax_points, l.tax_included"
+                f"SELECT s.at, s.clerk, {line}, l.cost, l.quantity, l.price, l.net, l.tax, l.tax_points, l.tax_included"
                 f" FROM sale s JOIN sale_line l ON l.sale_id = s.id WHERE {where} ORDER BY s.id, l.position",
                 values,
             )
         ]  # fmt: skip
         where, values = reach.rows("refund", "r")
         found += [
-            returned(local(at).date(), clerk, key, name, category, unit, bool(typed), quantity, amount, tax, supplier)
-            for at, clerk, key, name, category, unit, typed, supplier, quantity, amount, tax in self.db.execute(
-                f"SELECT r.at, r.clerk, {line}, b.quantity, b.amount, b.tax FROM refund r"
+            returned(
+                (when := local(at)).date(), clerk, key, name, category, unit, bool(typed), quantity, amount, tax, supplier, back,
+                hour=when.hour,
+            )
+            for at, clerk, key, name, category, unit, typed, supplier, back, quantity, amount, tax in self.db.execute(
+                f"SELECT r.at, r.clerk, {line},"
+                " CASE WHEN l.cost IS NOT NULL THEN coalesce(b.cost_back, 0) END,"
+                " b.quantity, b.amount, b.tax FROM refund r"
                 " JOIN refund_line b ON b.refund_id = r.id"
                 " JOIN sale_line l ON l.sale_id = r.sale_id AND l.position = b.position"
                 f" WHERE {where} ORDER BY r.id, b.position",
                 values,
             )
-        ]
+        ]  # fmt: skip
         return found
 
     def payments(self, reach: Reach) -> Payments:

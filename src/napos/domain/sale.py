@@ -52,6 +52,8 @@ class Product:
     group_name: str = ""  # optional parent group name for multi-size sell tiles
     size_label: str = ""  # optional size or variant label shown in the size picker and cart
     supplier: str = ""  # optional: where the shop got it
+    low_stock_threshold: int | None = None  # thousandths; None disables low-stock alerts
+    cost: int | None = None  # optional unit cost in cents; None means unset
 
     def __post_init__(self) -> None:
         if len(self.picture) > MAX_PICTURE_BYTES:
@@ -60,6 +62,17 @@ class Product:
             raise ValueError("tare weight cannot be negative")
         if self.tare > 0 and not self.weighed:
             raise ValueError("only weighed products can have a default tare weight")
+        if self.low_stock_threshold is not None and self.low_stock_threshold < 0:
+            raise ValueError("low stock threshold cannot be negative")
+        if self.cost is not None and self.cost < 0:
+            raise ValueError("unit cost cannot be negative")
+
+    @property
+    def is_low_stock(self) -> bool:
+        """Whether this counted product is at or below its configured low-stock threshold."""
+        return (
+            self.stock is not None and self.low_stock_threshold is not None and self.stock <= self.low_stock_threshold
+        )
 
     @property
     def display_name(self) -> str:
@@ -72,6 +85,25 @@ class Product:
     def counted_like(self, weighed: bool, unit: str) -> bool:
         """Whether a quantity sold that way, by piece or by a unit of weight, can go against this product's count."""
         return self.weighed == weighed and (not weighed or self.unit == unit)
+
+
+def part_of_a_piece(quantity: int, weighed: bool) -> bool:
+    """Whether this quantity, in thousandths, splits an item that is sold by count."""
+    return not weighed and quantity % ONE != 0
+
+
+@dataclass(frozen=True)
+class StockMovement:
+    """One recorded stock change with the product's running balance immediately after it."""
+
+    id: int
+    product_key: str
+    at: str
+    kind: str  # "received", "sold", "returned", "corrected", or "thrown out"
+    quantity: int  # signed delta in thousandths
+    balance: int  # running balance after this movement, in thousandths
+    sale_id: int | None = None
+    note: str = ""
 
 
 def scanned(products: Iterable[Product], text: str) -> Product | None:
@@ -100,6 +132,7 @@ def _as_sold(product: Product) -> Product:
     return replace(
         product,
         stock=None,
+        low_stock_threshold=None,
         hidden=False,
         barcode="",
         code="",
@@ -424,8 +457,11 @@ class Sale:
 
     def refuses(self, method: str) -> str:
         """Why this method cannot pay for this sale beside what has paid already, or nothing when it can."""
+        rules = self.rules_for(method)
+        if rules.restricted and rules.change:
+            return "Change would be cash for something other than marked products."
         paid = [payment.rules for payment in self.payments if payment.rules]
-        if clash([*paid, self.rules_for(method)]):
+        if clash([*paid, rules]):
             return "Only one voucher programme can pay for a sale, and one method for marked products."
         return ""
 
@@ -706,8 +742,9 @@ class Sale:
         payment = self.offer(method, received)
         if payment.change > FREE_CHANGE and not admin:
             raise ValueError(f"change above {money(FREE_CHANGE)} needs the admin passcode")
-        if payment.rules and payment.rules.change and received > self.due:
-            self.rounding += payment.applied - self.due  # only change given in cash is ever rounded
+        most = self.due_for(method)
+        if payment.rules and payment.rules.change and received > most:
+            self.rounding += payment.applied - most  # only change given in cash is ever rounded
         self.payments.append(payment)
         return payment
 
