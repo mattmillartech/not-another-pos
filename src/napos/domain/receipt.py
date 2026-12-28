@@ -40,8 +40,8 @@ def format_weight_breakdown(
     )
 
 
-def format_receipt_line(line: ReceiptLine) -> str:
-    """Format one sale line for printed receipts and saved sale summaries."""
+def format_receipt_line_parts(line: ReceiptLine) -> tuple[str, str]:
+    """Split one sale line into its description and formatted price."""
     if line.unit:
         weight = format_weight_breakdown(
             line.quantity,
@@ -51,8 +51,14 @@ def format_receipt_line(line: ReceiptLine) -> str:
             line.unit,
         )
         typed = " · Typed" if line.typed_weight else ""
-        return f"{line.name}  {weight}{typed}  {money(line.total_cents)}"
-    return f"{line.name}  × {quantity_text(line.quantity)}  {money(line.total_cents)}"
+        return f"{line.name}  {weight}{typed}", money(line.total_cents)
+    return f"{line.name}  × {quantity_text(line.quantity)}", money(line.total_cents)
+
+
+def format_receipt_line(line: ReceiptLine) -> str:
+    """Format one sale line for printed receipts and saved sale summaries."""
+    label, price = format_receipt_line_parts(line)
+    return f"{label}  {price}"
 
 
 def format_receipt(

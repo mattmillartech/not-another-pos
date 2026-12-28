@@ -7,6 +7,9 @@ Rectangle {
     id: screen
     property var v: screen.app.view
     property var d: v.drawer
+    readonly property bool customReason: !!screen.d.reason && (screen.d.reasons || []).indexOf(screen.d.reason) === -1
+    readonly property int footerY: 668
+    readonly property int footerHeight: 72
     color: "#eef1f4"
     MouseArea { anchors.fill: parent }  // nothing underneath can be touched
 
@@ -30,26 +33,17 @@ Rectangle {
             y: 152
             spacing: 8
             Label { font.pixelSize: 22; font.bold: true; text: "Reason" }
-            Rectangle {
-                width: 556
-                height: 56
-                radius: 8
-                color: "white"
-                border.color: screen.d.reason ? "#1f3b57" : "#8b949e"
-                Label {
-                    x: 16
-                    width: 524
-                    anchors.verticalCenter: parent.verticalCenter
-                    font.pixelSize: 22
-                    color: screen.d.reason ? "#16202a" : "#5b6670"
-                    text: screen.d.reason || "Pick or type one"
-                }
-            }
             Repeater {
                 model: screen.d.reasons || []
                 Btn { width: 556; selected: screen.d.reason === modelData; text: modelData; onTapped: screen.app.drawerReason(modelData) }
             }
-            Btn { width: 556; text: "Type another reason"; onTapped: screen.app.drawerTypeReason() }
+            Btn {
+                objectName: "drawerCustomReasonBtn"
+                width: 556
+                selected: screen.customReason
+                text: screen.customReason ? screen.d.reason : "Type another reason"
+                onTapped: screen.app.drawerTypeReason()
+            }
         }
 
         Column {
@@ -81,7 +75,24 @@ Rectangle {
             font.bold: !!screen.d.message
             text: screen.d.message || screen.d.hint || ""
         }
-        Btn { x: 620; y: 668; width: 216; height: 72; primary: true; text: screen.d.confirmText || ""; enabled: !!screen.d.canConfirm; onTapped: screen.app.drawerConfirm() }
+        Btn {
+            x: 620
+            y: screen.footerY
+            width: 216
+            height: screen.footerHeight
+            primary: true
+            text: screen.d.confirmText || ""
+            enabled: !!screen.d.canConfirm
+            onTapped: screen.app.drawerConfirm()
+        }
+    }
+
+    Rectangle {
+        x: 24
+        y: screen.footerY - 8
+        width: 976
+        height: 1
+        color: "#d5dbe1"
     }
 
     Column {
@@ -93,7 +104,14 @@ Rectangle {
         Label { width: 600; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: 32; font.bold: true; text: screen.d.done || "" }
         Label { width: 600; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: 22; text: screen.d.message || "" }
     }
-    Btn { x: 212; y: 668; width: 192; height: 72; text: screen.d.done ? "Done" : "Cancel"; onTapped: screen.app.drawerCancel() }
+    Btn {
+        x: 212
+        y: screen.footerY
+        width: 192
+        height: screen.footerHeight
+        text: screen.d.done ? "Done" : "Cancel"
+        onTapped: screen.app.drawerCancel()
+    }
 
     Rectangle {
         anchors.fill: parent
