@@ -33,7 +33,7 @@ Item {
             visible: screen.mode === "payee" && (screen.p.payees || []).length === 0
             text: screen.p.canAdd ? "Nobody of this kind yet." : "First add a kind of payee, such as pickers or suppliers, under Kinds. Then add who is paid."
         }
-        Btn { x: 8; y: 624; width: 296; height: 64; text: screen.p.canAdd ? "Add a payee" : "Set up kinds"; onTapped: screen.p.canAdd ? screen.app.payoutAdd() : screen.app.payoutTab("kinds") }
+        Btn { x: 8; y: 624; width: 296; height: 64; visible: !screen.app.view.clerkPayouts; text: screen.p.canAdd ? "Add a payee" : "Set up kinds"; onTapped: screen.p.canAdd ? screen.app.payoutAdd() : screen.app.payoutTab("kinds") }
         Pager {
             x: 8; y: 696; barHeight: 64
             page: screen.p.payeePage || 0
