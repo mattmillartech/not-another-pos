@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import errno
 import logging
+import os
+import sys
 import threading
 from collections.abc import Callable
 from decimal import Decimal, InvalidOperation
 from functools import reduce
 from operator import xor
+from pathlib import Path
 from sys import platform
 from time import time
 from typing import Protocol
@@ -79,13 +82,24 @@ def open_port(port: str, baud: int) -> Link:
     return serial.Serial(port, baud, timeout=READ_WAIT)  # 8 data bits, no parity, 1 stop bit
 
 
+# How pyserial's Windows backend begins what it says when a port it had open stops working.
+_LOST_ON_WINDOWS = ("ClearCommError failed", "ReadFile failed", "GetOverlappedResult failed", "WriteFile failed")
+
+
 def _port_fault(port: str, error: BaseException) -> str:
-    cause = error.__cause__
+    unplugged = f"{port} was not found or the scale was unplugged."
+    # pyserial raises its own error inside the handler for the system's, mostly without `from`.
+    cause = error.__cause__ or error.__context__
     code = getattr(error, "errno", None)
     if code is None and cause is not None:
         code = getattr(cause, "errno", None)
     # pyserial's Windows backend embeds WinError's repr in SerialException.
     detail = str(error) if isinstance(error, serial.SerialException) else ""
+    # The port was open and was ours, so "access denied" here does not mean that another program has it.
+    if detail.startswith(_LOST_ON_WINDOWS):
+        return unplugged
+    if "device disconnected or multiple access" in detail:  # pyserial cannot tell which
+        return f"{port} was unplugged, or another program is reading it too."
     if (
         isinstance(error, PermissionError)
         or isinstance(cause, PermissionError)
@@ -101,7 +115,7 @@ def _port_fault(port: str, error: BaseException) -> str:
         or code in (errno.ENOENT, errno.ENODEV, errno.EIO)
         or ": FileNotFoundError(" in detail
     ):
-        return f"{port} was not found or the scale was unplugged."
+        return unplugged
     return f"{port} cannot be read. Another program may be using it."
 
 
@@ -164,9 +178,19 @@ class SerialScale:
         return DeviceStatus("Scale", connected=False, message=self._fault or f"Nothing heard on {self.port}.")
 
 
+# Linux's names for a serial adapter that stay the same however it is numbered after being plugged in again.
+# pyserial looks for links only directly in /dev.
+_SERIAL_BY_ID_DIR = Path("/dev/serial/by-id")
+
+
 def list_serial_ports() -> list[str]:
     def number(name: str) -> tuple[str, int, str]:
         head = name.rstrip("0123456789")
         return head, int(name[len(head) :] or 0), name
 
-    return sorted({port.device for port in list_ports.comports(include_links=True)}, key=number)
+    found = {port.device for port in list_ports.comports(include_links=True)}
+    if sys.platform.startswith("linux"):
+        targets = {os.path.realpath(port) for port in found}
+        # A folder that is missing or cannot be read gives nothing.
+        found |= {str(link) for link in _SERIAL_BY_ID_DIR.glob("*") if os.path.realpath(link) in targets}
+    return sorted(found, key=number)

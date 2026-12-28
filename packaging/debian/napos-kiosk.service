@@ -1,13 +1,14 @@
 [Unit]
 Description=Not Another POS (fullscreen kiosk)
 PartOf=graphical-session.target
+After=graphical-session.target
 
 [Service]
 Type=simple
 # Default till data folder inside the till user's private home directory.
 # Override with `systemctl --user edit napos-kiosk.service` to use another
 # private folder. Never store database keys or passwords in this unit.
-Environment=NAPOS_DATA_DIR=%h/.local/share/napos/till
+Environment="NAPOS_DATA_DIR=%h/.local/share/napos/till"
 ExecStart=/usr/bin/napos --trial ${NAPOS_DATA_DIR} --fullscreen
 Restart=on-failure
 RestartSec=3

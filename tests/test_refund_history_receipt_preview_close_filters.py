@@ -315,7 +315,6 @@ def test_day_closes_filters_pagination_totals_and_csv_export(tmp_path: Path) -> 
         assert r["datePreset"] == "all"
         assert r["varianceOnly"] is False
         assert r["filtered"] is False
-        assert r["totalCount"] == 9
         assert r["totalLabel"] == "9 closes"
         assert r["totalDifference"] == "$0.50 short"
         assert r["pages"] == 2
@@ -326,7 +325,6 @@ def test_day_closes_filters_pagination_totals_and_csv_export(tmp_path: Path) -> 
         r = app.view["reports"]
         assert r["datePreset"] == "today"
         assert r["filtered"] is True
-        assert r["totalCount"] == 2
         assert r["totalLabel"] == "2 closes"
         assert r["totalDifference"] == "$0.50 short"
         assert r["pages"] == 1
@@ -335,14 +333,14 @@ def test_day_closes_filters_pagination_totals_and_csv_export(tmp_path: Path) -> 
         # 7 days preset: 5 closes (-25, 0, +75, 0, -50 -> $0.00 net)
         app.reportClosesDatePreset("7d")
         r = app.view["reports"]
-        assert r["totalCount"] == 5
+        assert r["totalLabel"] == "5 closes"
         assert r["totalDifference"] == "$0.00"
         assert r["hasTotalVariance"] is False
 
         # 30 days preset: 8 closes (excludes 45d ago -> +50 - 25 + 75 - 50 = +50 -> $0.50 over), 2 pages
         app.reportClosesDatePreset("30d")
         r = app.view["reports"]
-        assert r["totalCount"] == 8
+        assert r["totalLabel"] == "8 closes"
         assert r["totalDifference"] == "$0.50 over"
         assert r["pages"] == 2
 
@@ -350,7 +348,7 @@ def test_day_closes_filters_pagination_totals_and_csv_export(tmp_path: Path) -> 
         app.reportClosesVarianceOnly()
         r = app.view["reports"]
         assert r["varianceOnly"] is True
-        assert r["totalCount"] == 4
+        assert r["totalLabel"] == "4 closes"
         assert r["totalDifference"] == "$0.50 over"
         assert r["pages"] == 1
         assert all(row["hasVariance"] for row in r["rows"])
@@ -372,7 +370,7 @@ def test_day_closes_filters_pagination_totals_and_csv_export(tmp_path: Path) -> 
         assert r["datePreset"] == "all"
         assert r["varianceOnly"] is False
         assert r["filtered"] is False
-        assert r["totalCount"] == 9
+        assert r["totalLabel"] == "9 closes"
         assert r["pages"] == 2
     finally:
         app.till.close()

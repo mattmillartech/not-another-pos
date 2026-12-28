@@ -30,6 +30,7 @@ from ..data.store import (
     PastSale,
     Quote,
     SavedReceipt,
+    SavedRefundReceipt,
     Store,
     check_drawer_event,
 )
@@ -482,6 +483,22 @@ class Till:
         self._reload(tuple(product.key for product in changed))
         self._switch_off_unmarked(before)
 
+    def set_group(self, keys: Iterable[str], group: str) -> None:
+        """Put these products in the group, or in none when it is blank, all or none."""
+        changed = [
+            replace(product, group_name=group)
+            for product in (self.products.get(key) for key in keys)
+            if product is not None and product.group_name != group
+        ]
+        if not changed:
+            return
+        with writing():
+            self.store.import_products(changed)
+        for product in changed:
+            self.catalog_revisions[product.key] = uuid4().hex  # a proposal made before this is out of date
+            self.products[product.key] = product  # still right if the read below fails
+        self._reload(tuple(product.key for product in changed))
+
     def import_products(
         self, products: Iterable[Product], counts: Mapping[str, int] | None = None, *, add_only: bool = False
     ) -> tuple[int, int]:
@@ -867,11 +884,20 @@ class Till:
         bounds: tuple[int, int] | None = None,
         query: str = "",
         method_keys: Sequence[str] = (),
-    ) -> list[tuple[int, str, str, int, int]]:
+    ) -> list[tuple[int, str, str, int, int, bool]]:
         return self.store.recent_sales(limit, offset, bounds=bounds, query=query, method_keys=method_keys)
 
     def sale_receipt(self, number: int) -> SavedReceipt:
         return self.store.sale_receipt(number)
+
+    def refund_id_for_request(self, request: str) -> int | None:
+        return self.store.refund_id_for_request(request)
+
+    def sale_refund_ids(self, number: int) -> tuple[int, ...]:
+        return self.store.sale_refund_ids(number)
+
+    def refund_receipt(self, refund_id: int) -> SavedRefundReceipt:
+        return self.store.refund_receipt(refund_id)
 
     def past_sale(self, number: int) -> PastSale:
         return self.store.past_sale(number)

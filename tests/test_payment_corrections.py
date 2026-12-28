@@ -18,6 +18,7 @@ from napos.data.keys import create_key, read_key
 from napos.data.reports import Reach, ReportStore
 from napos.data.store import RefundChanged, Store
 from napos.devices import CashDrawerSimulator
+from napos.domain.corrections import corrected_amount
 from napos.domain.methods import OtherMethod
 from napos.domain.payouts import Order, Payee, PayeeKind
 from napos.domain.refunds import CASH, INVOICE
@@ -28,6 +29,7 @@ from napos.services.access import hash_passcode
 from napos.services.corrections import CorrectionDesk
 from napos.services.day_close import DayCloseService, corrections_text
 from napos.services.payouts import PayoutService
+from napos.services.refunds import SALES, RefundDesk
 from napos.services.till import SaveFailed, Till, open_demo, open_trial
 
 LINK = OtherMethod("link", "Pay link")
@@ -177,7 +179,7 @@ def test_a_payment_that_changed_since_it_was_shown_is_not_corrected(till: Till) 
 
 
 def test_a_correction_must_follow_on_from_how_the_payment_stands(till: Till) -> None:
-    number = sell(till, ("Debit", 333), ("Credit", None))
+    number = sell(till, ("Debit", 335), ("Credit", None))
     other = sell(till, ("Debit", None))
     correct(till, number, CASH)
     correct(till, other, CASH)
@@ -194,16 +196,16 @@ def test_a_correction_must_follow_on_from_how_the_payment_stands(till: Till) -> 
         )
 
     for previous, old, amount, position in (
-        (second.id, "Debit", 334, 0),  # not what it stands at
-        (second.id, "Credit", 333, 0),  # not the way it stands
-        (elsewhere.id, "Debit", 333, 0),  # follows another payment's correction
-        (first.id, "Debit", 333, 0),  # follows one already followed
-        (None, "Debit", 333, 0),  # as if it had never been corrected
-        (second.id, "Debit", 333, 1),  # another payment of the same sale
+        (second.id, "Debit", 336, 0),  # not what it stands at
+        (second.id, "Credit", 335, 0),  # not the way it stands
+        (elsewhere.id, "Debit", 335, 0),  # follows another payment's correction
+        (first.id, "Debit", 335, 0),  # follows one already followed
+        (None, "Debit", 335, 0),  # as if it had never been corrected
+        (second.id, "Debit", 335, 1),  # another payment of the same sale
     ):
         with pytest.raises(sqlcipher.IntegrityError):
             insert(previous, old, amount, position)
-    insert(second.id, "Debit", 333)
+    insert(second.id, "Debit", 335)
 
 
 def test_a_correction_leaves_payouts_alone(till: Till) -> None:
@@ -250,13 +252,60 @@ def test_a_split_sale_stands_as_if_it_had_been_rung_up_right(till: Till, step: i
         assert till.past_sale(corrected).rounding == till.past_sale(twin).rounding
 
 
+def test_the_screen_says_why_cash_is_not_offered(till: Till) -> None:
+    number = sell(till, ("Debit", 333), ("Credit", None))
+    desk = CorrectionDesk(till)
+    desk.open(number)
+    desk.choose_payment(0)
+    assert "cannot be paid in coins" in desk.view()["cashNote"]
+    desk.choose_payment(1)
+    assert desk.view()["cashNote"] == ""
+
+
 def test_only_the_last_payment_is_rounded(till: Till) -> None:
-    number = sell(till, ("Debit", 333), ("Credit", None), step=25)
+    number = sell(till, ("Debit", 325), ("Credit", None), step=25)
     correct(till, number, CASH, position=0)
-    assert paid(till, number)[0] == (CASH, 333)
+    assert paid(till, number)[0] == (CASH, 325)
     assert till.past_sale(number).rounding == 0
     ways, rounding, _ = payments_of(till)
-    assert ways[CASH] == 333 and rounding == 0
+    assert ways[CASH] == 325 and rounding == 0
+    # A non-last cash payment corrected away and back again is allowed too.
+    correct(till, number, "Debit", position=0)
+    correct(till, number, CASH, position=0)
+    assert paid(till, number)[0] == (CASH, 325)
+
+
+@pytest.mark.parametrize(("amount", "step"), [(502, 5), (333, 25)])
+def test_a_non_last_payment_that_is_not_a_coin_multiple_cannot_be_corrected_to_cash(
+    till: Till, amount: int, step: int
+) -> None:
+    number = sell(till, ("Debit", amount), ("Credit", None), keys=("pie", "bread"), step=step)
+    refused(till, number, CASH, "coins", position=0)
+    with pytest.raises(ValueError, match="coins"):
+        corrected_amount(amount, CASH, False, 0, step)
+    desk = CorrectionDesk(till)
+    desk.open(number)
+    desk.choose_payment(0)
+    assert CASH not in [choice["key"] for choice in desk.view()["targets"]]
+    desk.choose_method(CASH)
+    assert desk.method == ""
+    # The last payment can still become cash (and be rounded), and non-cash targets remain available.
+    correct(till, number, "link", position=0)
+    assert paid(till, number)[0] == ("link", amount)
+    desk.choose_payment(1)
+    assert CASH in [choice["key"] for choice in desk.view()["targets"]]
+    correct(till, number, CASH, position=1)
+    assert paid(till, number)[1][0] == CASH
+
+
+def test_a_non_last_payment_can_become_cash_at_any_cent_amount_when_step_is_one(till: Till) -> None:
+    number = sell(till, ("Debit", 502), ("Credit", None), keys=("pie", "bread"), step=1)
+    desk = CorrectionDesk(till)
+    desk.open(number)
+    desk.choose_payment(0)
+    assert CASH in [choice["key"] for choice in desk.view()["targets"]]
+    correct(till, number, CASH, position=0)
+    assert paid(till, number)[0] == (CASH, 502)
 
 
 def test_the_day_counts_the_correction_and_expects_the_cash(till: Till) -> None:
@@ -567,3 +616,69 @@ def test_a_backup_from_before_corrections_restores_migrates_and_can_be_corrected
         assert [method for method, _ in paid(till, number)] == [CASH]
     finally:
         till.close()
+
+
+def test_blank_reason_is_rejected_and_previous_reason_kept(till: Till) -> None:
+    number = sell(till, ("Debit", None))
+    desk = CorrectionDesk(till)
+    desk.open(number)
+    desk.set_reason("Customer switched to debit card")
+    for blank in ("", "   ", "\t\n"):
+        with pytest.raises(ValueError, match=r"Type a reason\."):
+            desk.set_reason(blank)
+    assert desk.reason == "Customer switched to debit card"
+
+
+def test_history_is_paged_newest_first_without_static_earlier_label(till: Till) -> None:
+    number = sell(till, ("Debit", None))
+    for method in (CASH, "Credit", "Debit", CASH):
+        correct(till, number, method)
+    desk = CorrectionDesk(till)
+    desk.open(number)
+    first = desk.view()
+    assert first["historyPage"] == 0 and first["historyPages"] == 2
+    assert len(first["history"]) == 3
+    assert "earlier" not in first
+    assert "Debit" in first["history"][0] and "Cash" in first["history"][0]
+    desk.turn_history(1)
+    second = desk.view()
+    assert second["historyPage"] == 1 and second["historyPages"] == 2
+    assert len(second["history"]) == 1
+    assert "Debit" in second["history"][0] and "Cash" in second["history"][0]
+    desk.turn_history(5)
+    assert desk.view()["historyPage"] == 1
+    desk.turn_history(-5)
+    assert desk.view()["historyPage"] == 0
+
+
+def test_recent_sales_marks_corrected_sales(till: Till) -> None:
+    plain = sell(till, ("Debit", None))
+    changed = sell(till, ("Debit", None))
+    correct(till, changed, CASH)
+    by_number = {row[0]: row[5] for row in till.recent_sales(10, 0)}
+    assert by_number[changed] is True
+    assert by_number[plain] is False
+
+
+def test_turning_a_search_of_corrected_sales_counts_them_once(till: Till) -> None:
+    numbers = [sell(till, ("Debit", None)) for _ in range(SALES + 1)]
+    for number in numbers:
+        correct(till, number, "Credit")
+    desk = RefundDesk(till)
+    desk.set_query("Credit")
+
+    asked: list[str] = []
+    till.store.db.set_trace_callback(asked.append)
+    try:
+        desk.turn(5)  # past the last page
+        view = desk.view()
+    finally:
+        till.store.db.set_trace_callback(None)
+
+    assert (view["page"], view["pages"]) == (1, 2)
+    assert [sale["number"] for sale in view["sales"]] == numbers[:1]
+    assert sum(statement.startswith("SELECT count(*) FROM sale s") for statement in asked) == 1
+    desk.turn(-1)
+    assert [sale["number"] for sale in desk.view()["sales"]] == numbers[:0:-1]
+    desk.set_query("Debit")
+    assert desk.view()["sales"] == []

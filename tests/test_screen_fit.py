@@ -3,23 +3,17 @@
 from __future__ import annotations
 
 import base64
-import os
 from collections.abc import Iterator
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ.setdefault("QT_QUICK_BACKEND", "software")
-
-from PySide6.QtCore import QPoint, QRectF, Qt, QUrl, qInstallMessageHandler
+from PySide6.QtCore import QRectF, Qt, QUrl
 from PySide6.QtGui import QGuiApplication, QImage
-from PySide6.QtQml import QQmlExpression, qmlContext
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 from trial import open_past_setup, wait_for_passcode
-from ui_helpers import admin
+from ui_helpers import ScreenHarness, admin
 
 from napos.__main__ import till_for
 from napos.agent.server import Connector
@@ -35,126 +29,26 @@ from napos.services.till import Till
 from napos.ui.controller import Controller, demo_till
 from napos.ui.window import make_view
 
-MESSAGES: list[str] = []
 LONG_CUSTOMER = "Worshipful Company of Mapmakers, Ledgers"  # as long as a customer's name may be
 LONG_PAYEE = "Bartholomew Featherstonehaugh-Wetherby"
 
 
-@dataclass(frozen=True)
-class Words:
-    text: str
-    at: QRectF  # what is drawn, not the space kept for it
-    cut: bool
-    size: int  # as drawn, after any shrinking
-
-
-class Shop:
+class Shop(ScreenHarness):
     """The till's window, and what can be read on it."""
 
-    def __init__(self, till: Till | None = None) -> None:
-        MESSAGES.clear()
-        self.app = Controller(till)
-        self.view = make_view(self.app)
-        self.view.show()
-        if till is None:
-            self.app.start("Alex")
-
-    def button(self, text: str) -> QQuickItem:
-        """The one visible Btn with this label."""
-        QTest.qWait(50)
-        found: list[QQuickItem] = []
-
-        def look(item: QQuickItem) -> None:
-            if not item.isVisible():
-                return
-            if item.metaObject().className().startswith("Btn_") and item.property("text") == text:
-                found.append(item)
-            for child in item.childItems():
-                look(child)
-
-        look(self.view.rootObject())
-        assert len(found) == 1, (text, len(found))
-        return found[0]
-
-    def words(self) -> list[Words]:
-        QTest.qWait(50)
-        found: list[Words] = []
-
-        def look(item: QQuickItem) -> None:
-            if not item.isVisible():
-                return
-            if item.metaObject().className().startswith(("QQuickText", "Label_")) and item.property("text"):
-                wide, high = item.property("contentWidth"), item.property("contentHeight")
-                across, down, size = (
-                    QQmlExpression(qmlContext(item), item, name).evaluate()[0]
-                    for name in ("effectiveHorizontalAlignment", "verticalAlignment", "fontInfo.pixelSize")
-                )
-                left = {2: 1.0, 4: 0.5}.get(across, 0.0) * (item.width() - wide)  # right, or in the middle
-                top = {64: 1.0, 128: 0.5}.get(down, 0.0) * (item.height() - high)  # bottom, or in the middle
-                at = item.mapRectToScene(QRectF(left, top, wide, high))
-                found.append(Words(item.property("text"), at, item.property("truncated"), size))
-            for child in item.childItems():
-                look(child)
-
-        look(self.view.rootObject())
-        return found
-
-    def read(self, text: str) -> Words:
-        """The one place that says this, whole."""
-        found = [words for words in self.words() if words.text == text]
-        assert len(found) == 1, (text, [words.text for words in self.words()])
-        assert not found[0].cut, text
-        return found[0]
-
-    def tap(self, text: str) -> None:
-        QTest.mouseClick(self.view, Qt.MouseButton.LeftButton, pos=self.read(text).at.center().toPoint())
-        QTest.qWait(30)
-
-    def tap_at(self, x: int, y: int) -> None:
-        QTest.mouseClick(self.view, Qt.MouseButton.LeftButton, pos=QPoint(x, y))
-        QTest.qWait(30)
-
-    def clear(self) -> None:
-        """No words are off the screen or over others."""
-        every = self.words()
-        for number, one in enumerate(every):
-            assert QRectF(0, 0, 1024, 768).contains(one.at), one
-            for other in every[number + 1 :]:
-                shared = one.at.intersected(other.at)
-                assert shared.width() <= 1 or shared.height() <= 4, (one, other)
-
-    def write(self, text: str) -> None:
-        for letter in text:
-            self.app.nameKey(letter)
-        self.app.nameOk()
-
-    def press(self, text: str) -> None:
-        for pressed in text:
-            self.app.key(pressed)
-
-    def admin(self, screen: str) -> dict:
-        self.app.go(screen)
-        for digit in "1234" if self.app.view["lock"] else "":
-            self.app.lockKey(digit)
-        self.app.lockOk()
-        wait_for_passcode(self.app)
-        return self.app.view.get(screen, {})
+    def __init__(self, till: Till | None = None, *, messages: list[str] | None = None) -> None:
+        super().__init__(till=till, messages=messages, start_clerk="Alex" if till is None else None)
 
 
 @pytest.fixture
-def shop() -> Iterator[Shop]:
-    app = QGuiApplication.instance() or QGuiApplication([])
-    assert app
-    before = qInstallMessageHandler(lambda kind, context, text: MESSAGES.append(text))
-    shop = Shop()
+def shop(qt_app: QGuiApplication, qt_messages: list[str]) -> Iterator[Shop]:
+    assert qt_app
+    shop = Shop(messages=qt_messages)
     yield shop
-    shop.view.close()
-    qInstallMessageHandler(before)
-    errors = [m for m in MESSAGES if ".qml" in m]
-    assert not errors, errors
+    shop.close()
 
 
-def pay_every_way(shop: Shop) -> list[str]:
+def pay_every_way(shop: ScreenHarness) -> list[str]:
     """Take a payment in as many ways as there can be at once, and give their names."""
     app = shop.app
     names = [f"Harbour market card no {number}" for number in range(8)]
@@ -582,13 +476,13 @@ def test_lock_screen_keypad_renders_and_dispatches_taps(shop: Shop) -> None:
     assert not app.view["lock"] and app.view["screen"] == "admin"
 
 
-def test_setup_screen_keypad_disables_ok_until_ready_and_completes_setup(tmp_path: Path) -> None:
-    gui = QGuiApplication.instance() or QGuiApplication([])
-    assert gui
-    before = qInstallMessageHandler(lambda kind, context, text: MESSAGES.append(text))
+def test_setup_screen_keypad_disables_ok_until_ready_and_completes_setup(
+    qt_app: QGuiApplication, qt_messages: list[str], tmp_path: Path
+) -> None:
+    assert qt_app
     till = till_for(["--trial", str(tmp_path)])
     assert isinstance(till, Till)
-    setup_shop = Shop(till)
+    setup_shop = Shop(till, messages=qt_messages)
     try:
         app = setup_shop.app
         assert app.view["screen"] == "setup"
@@ -632,18 +526,17 @@ def test_setup_screen_keypad_disables_ok_until_ready_and_completes_setup(tmp_pat
         wait_for_passcode(app)
         assert app.view["screen"] == "start" and not till.needs_setup
     finally:
-        setup_shop.view.close()
         till.close()
-        qInstallMessageHandler(before)
-    errors = [m for m in MESSAGES if ".qml" in m]
-    assert not errors, errors
+        setup_shop.close()
 
 
 def test_admin_search_filters_and_new_category_fit_the_screen(shop: Shop) -> None:
     app = shop.app
     shop.admin("admin")
     shop.clear()
-    shop.tap("New")
+    shop.tap("Category: " + app.view["admin"]["category"])
+    shop.clear()
+    shop.tap("New category")
     shop.write("artisan sourdough bakery")
     assert app.view["admin"]["category"] == "Artisan sourdough bakery"
     shop.clear()
@@ -879,8 +772,9 @@ def test_a_long_supplier_fits_the_product_screen_and_its_report(shop: Shop) -> N
     shop.admin("admin")
     app.pick("pie")
     shop.tap("Supplier: none")
-    shop.write(supplier.lower())
-    assert app.products["pie"].supplier == supplier  # spelled as the one already in use
+    shop.clear()
+    shop.tap(supplier)  # picked from those in use
+    assert app.products["pie"].supplier == supplier
     shop.read(f"Supplier: {supplier}")
     shop.read("In stock: 12")
     shop.clear()
@@ -891,9 +785,8 @@ def test_a_long_supplier_fits_the_product_screen_and_its_report(shop: Shop) -> N
 
     assert area("Correct count").bottom() <= area("Import CSV").top()
     shop.tap(f"Supplier: {supplier}")
-    for _ in supplier:
-        app.nameBack()
-    app.nameOk()
+    shop.clear()
+    shop.tap("No supplier")
     shop.read("Supplier: none")
 
     shop.admin("reports")
@@ -946,6 +839,55 @@ def test_the_backup_warning_and_screen_fit(shop: Shop, tmp_path: Path) -> None:
         app.changed.emit()
         shop.read("Change folder")
         shop.read("Back up now")
+        shop.clear()
+    finally:
+        shop.view.setSource(QUrl())
+        app.close()
+        till.close()
+
+
+def test_devices_screen_fit_rescan_print_progress_and_disabled_reasons(shop: Shop, tmp_path: Path) -> None:
+    class DemoHardware(Hardware):
+        def printers(self) -> list[str]:
+            return ["Counter printer"]
+
+        def ports(self) -> list[str]:
+            return ["COM3"]
+
+    till, _ = open_past_setup(tmp_path / "till")
+    shop.view.setSource(QUrl())
+    shop.view.close()
+    shop.app = app = Controller(till, hardware=DemoHardware())
+    shop.view = make_view(app)
+    shop.view.show()
+    try:
+        app.start("Alex")
+        admin(app, "devices")
+        # No printer chosen: Print a test slip and Plugged into the printer show inline reasons.
+        assert not shop.button("Print a test slip").isEnabled()
+        assert not shop.button("Plugged into the printer: no").isEnabled()
+        assert shop.button("Rescan").isEnabled()
+        reasons = [w for w in shop.words() if w.text == "Choose a receipt printer first"]
+        assert len(reasons) == 2 and all(not w.cut for w in reasons), reasons
+        shop.clear()
+
+        # Scanning state disables Rescan and switches label to Scanning...
+        app._device_scan = object()
+        app.changed.emit()
+        assert not shop.button("Scanning...").isEnabled()
+        shop.clear()
+        app._device_scan = None
+
+        # Choosing a printer clears disabled reasons; printing disables Print a test slip with Printing...
+        app.nextPrinter()
+        assert shop.button("Print a test slip").isEnabled()
+        assert shop.button("Plugged into the printer: no").isEnabled()
+        app._test_print = object()
+        app.changed.emit()
+        assert not shop.button("Printing...").isEnabled()
+        shop.clear()
+        app._test_print = None
+        app._emit("Found 1 printer and 1 scale port.")
         shop.clear()
     finally:
         shop.view.setSource(QUrl())
@@ -1181,3 +1123,234 @@ def test_the_corrections_button_and_a_backup_warning_share_the_header(shop: Shop
         shop.view.setSource(QUrl())
         app.close()
         till.close()
+
+
+def test_correction_entry_guard_back_preservation_reason_editing_and_paged_history(shop: Shop) -> None:
+    app = shop.app
+    # 1. Refunded sale: Correct payment stays visible, disabled, with inline reason.
+    refunded_sale = sold_on(shop)
+    quantities = [line.quantity for line in app.till.past_sale(refunded_sale).lines]
+    (quote,) = app.till.quotes(refunded_sale, quantities, False)
+    app.till.refund("ref-1", refunded_sale, "Alex", "Changed their mind", quote, frozenset(), False)
+
+    # 2. Invoice-only sale: disabled with Use Invoices screen.
+    app.tap("pie")
+    app.go("pay")
+    app.sale.pay_invoice(app.sale.due, "Maple Hall")
+    app._finish_or_stay(0)
+    invoice_sale = int(app.view["saved"]["receipt"])
+    app.newSale()
+
+    # 3. Voucher-only sale: disabled with Cannot be corrected.
+    app.till.set_eligible(["pie"], "Voucher", True)
+    app.tap("pie")
+    app.go("pay")
+    while app.sale.due > 0:
+        app.sale.pay_other("Voucher", 500, admin=True)
+    app._finish_or_stay(0)
+    voucher_sale = int(app.view["saved"]["receipt"])
+    app.newSale()
+
+    # 4. Correctable sale with a counted product (so restock toggle is available).
+    counted = replace(app.till.products["pie"], stock=10)
+    app.till.put_product(counted)
+    normal_sale = sold_on(shop)
+
+    shop.admin("refund")
+
+    for number, expected_reason in (
+        (refunded_sale, "Sale has a refund"),
+        (invoice_sale, "Use Invoices screen"),
+        (voucher_sale, "Cannot be corrected"),
+    ):
+        app.refundOpen(number)
+        r = app.view["refund"]
+        assert r["showCorrect"] is True
+        assert r["canCorrect"] is False
+        assert r["correctReason"] == expected_reason
+        shop.read(expected_reason)
+        shop.clear()
+        app.refundBack()
+
+    # Payment buttons on CorrectionScreen are disabled when problem is set (defensive check).
+    app.refundOpen(refunded_sale)
+    app.correctionOpen()
+    assert app.view["correction"]["problem"]
+    assert all(not p["enabled"] for p in app.view["correction"]["payments"])
+    app.correctionBack()
+    app.refundBack()
+
+    # 5. Back without saving preserves in-progress refund selections.
+    app.refundOpen(normal_sale)
+    assert app.view["refund"]["canCorrect"] is True
+    assert app.view["refund"]["correctReason"] == ""
+    app.refundStep(0, 1)
+    app.refundRestock(0)
+    app.refundReason("Damaged or spoiled")
+    before = app.view["refund"]
+    assert before["rows"][0]["back"] == "1"
+    assert before["rows"][0]["restock"] is True
+    assert before["reason"] == "Damaged or spoiled"
+
+    app.correctionOpen()
+    # 6. Custom reason pre-fill and blank validation.
+    app.correctionMethod("Cash")
+    app.correctionTypeReason()
+    assert app.view["naming"]["text"] == ""
+    for ch in "Customer switched to debit card":
+        app.nameKey(ch)
+    app.nameOk()
+    assert app.view["correction"]["reason"] == "Customer switched to debit card"
+
+    # Reopening pre-fills the custom reason.
+    app.correctionTypeReason()
+    assert app.view["naming"]["text"] == "Customer switched to debit card"
+    # Clearing and pressing OK keeps NameScreen open with "Type a reason." in red.
+    app.nameClear()
+    app.nameOk()
+    assert app.view["naming"]["message"] == "Type a reason."
+    # Cancelling leaves previous custom reason intact.
+    app.nameCancel()
+    assert app.view["correction"]["reason"] == "Customer switched to debit card"
+
+    # Returning via The sale without saving preserves RefundDesk state.
+    app.correctionBack()
+    assert app.view["screen"] == "refund"
+    after = app.view["refund"]
+    assert after["rows"][0]["back"] == "1"
+    assert after["rows"][0]["restock"] is True
+    assert after["reason"] == "Damaged or spoiled"
+
+    # 7. Recording 4 corrections shows paged history (Page 1 of 2 / Page 2 of 2) and (corrected) badge in Sales list.
+    app.correctionOpen()
+    for target in ("Cash", "Credit", "Debit", "Cash"):
+        app.correctionMethod(target)
+        app.correctionReason("Wrong button")
+        app.correctionConfirm()
+        passcode(shop)
+        app.correctionBack()
+        # After saving, RefundDesk reloads the sale (selections reset).
+        assert app.view["refund"]["rows"][0]["back"] == "0"
+        app.correctionOpen()
+
+    c = app.view["correction"]
+    assert c["historyPage"] == 0 and c["historyPages"] == 2 and len(c["history"]) == 3
+    shop.read("Page 1 of 2")
+    shop.clear()
+    app.correctionHistoryTurn(1)
+    c2 = app.view["correction"]
+    assert c2["historyPage"] == 1 and len(c2["history"]) == 1
+    shop.read("Page 2 of 2")
+    shop.clear()
+
+    # Back to Sales list -> corrected sale has (corrected) badge.
+    app.correctionBack()
+    app.refundBack()
+    sales = {row["number"]: row for row in app.view["refund"]["sales"]}
+    assert sales[normal_sale]["corrected"] is True
+    assert sales[invoice_sale]["corrected"] is False
+    assert any("(corrected)" in w.text for w in shop.words())
+    shop.clear()
+
+
+def test_day_close_corrections_list_switches_between_totals_and_paged_by_sale(shop: Shop) -> None:
+    app = shop.app
+    sales = [sold_on(shop) for _ in range(7)]
+    book = CorrectionStore(app.till.store)
+    for idx, number in enumerate(sales):
+        book.correct(
+            f"close-corr-{idx}",
+            number,
+            book.standing(number)[0],
+            "Cash",
+            f"Reason number {idx + 1}",
+            "Alex",
+            "Admin",
+        )
+    app.till.saved()
+
+    def check_overlay() -> None:
+        shop.tap("Payments corrected")
+        shop.read("Totals")
+        shop.read("By sale")
+        shop.read("Cash")
+        shop.clear()
+        shop.tap("By sale")
+        shop.read("Page 1 of 2")
+        assert any(w.text.startswith(f"Sale {sales[-1]}  \u00b7  ") for w in shop.words())
+        shop.read("Reason number 7")
+        assert any(w.text == "By Alex, allowed by Admin" for w in shop.words())
+        shop.clear()
+        shop.tap("Next")
+        shop.read("Page 2 of 2")
+        assert any(w.text.startswith(f"Sale {sales[0]}  \u00b7  ") for w in shop.words())
+        shop.read("Reason number 1")
+        shop.clear()
+        shop.tap("Totals")
+        shop.read("Cash")
+        shop.clear()
+        shop.tap("Close list")
+        shop.clear()
+
+    close = shop.admin("close")
+    check_overlay()
+    shop.press(close["expected"].lstrip("$").replace(",", "").replace(".", ""))
+    app.saveCount()
+    app.finishDay()
+    if app.view["close"].get("confirming"):
+        app.confirmClose()
+    assert app.view["screen"] == "close_done"
+    check_overlay()
+    app.closeDone()
+    shop.admin("reports")
+    assert app._open_close_history(1) == ""
+    app._emit()
+    check_overlay()
+
+
+def test_groups_are_made_and_changed_by_tapping_and_everything_fits(shop: Shop) -> None:
+    app = shop.app
+    long = "Hand poured seasonal candle, large size"
+    app.till.put_product(replace(app.products["bread"], name=long, group_name="Winter gift range for the window"))
+    shop.admin("admin")
+    shop.tap("Groups")
+    shop.clear()
+    shop.tap("Winter gift range for the window")
+    shop.clear()
+    shop.read(long)
+    QTest.qWait(QGuiApplication.styleHints().mouseDoubleClickInterval())  # the editor ignores a double tap's second
+    shop.tap("Coffee")
+    assert app.products["coffee"].group_name == "Winter gift range for the window"
+    shop.clear()
+    shop.tap("Remove group")
+    shop.clear()
+    shop.tap("Keep it")
+    shop.tap("Done")
+    shop.tap("Cancel")
+    app.go("sell")
+    app.tap("__group__:Winter gift range for the window")
+    shop.read(long)  # whole, on its choice
+    shop.clear()
+
+
+def test_a_group_that_cannot_be_saved_is_said_on_the_panel(shop: Shop, monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    app = shop.app
+    app.till.put_product(replace(app.products["bread"], group_name="Gifts"))
+    shop.admin("admin")
+    monkeypatch.setattr(app.till.store, "import_products", refuse)
+    for panel in ("Groups", "Gifts"):
+        shop.tap(panel)
+    QTest.qWait(QGuiApplication.styleHints().mouseDoubleClickInterval())  # the editor ignores a double tap's second
+    shop.tap("Coffee")
+    shop.read(app.view["message"])
+    shop.clear()
+    shop.tap("Done")
+    shop.tap("Cancel")
+    app.pick("coffee")
+    shop.tap("Group: none")
+    shop.tap("Gifts")
+    shop.read(app.view["message"])
+    shop.clear()

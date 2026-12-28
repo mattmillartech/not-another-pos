@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-import os
 import threading
 import time
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-
 from PySide6.QtGui import QGuiApplication
 from trial import open_past_setup, wait_for_passcode
 
@@ -22,11 +18,6 @@ from napos.services import access
 from napos.services.till import open_trial
 from napos.ui import controller as controller_mod
 from napos.ui.controller import Controller
-
-
-@pytest.fixture(scope="module")
-def qt_app() -> QGuiApplication:
-    return QGuiApplication.instance() or QGuiApplication([])
 
 
 def _drain_bg(controller: Controller, timeout: float = 5.0) -> None:

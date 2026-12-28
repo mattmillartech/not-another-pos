@@ -343,14 +343,19 @@ def test_payout_and_unpaid_receipt_queries_use_indexes(till: Till, service: Payo
     book.between(bounds, 50, 0)
     book.count(bounds)
     book.totals(bounds)
+    kinds_start = len(spy.plans)
+    book.kinds_between(bounds)
+    kinds_lines = [line for _, lines in spy.plans[kinds_start:] for line in lines]
     payout_lines = [line for _, lines in spy.plans for line in lines]
 
     receipt_start = len(spy.plans)
     book.unpaid_receipts(100)
     receipt_lines = [line for _, lines in spy.plans[receipt_start:] for line in lines]
 
-    assert len([line for line in payout_lines if "SEARCH " in line and "payout_by_epoch" in line]) == 3, payout_lines
+    assert len([line for line in payout_lines if "SEARCH " in line and "payout_by_epoch" in line]) == 4, payout_lines
     assert not any(line.startswith("SCAN ") for line in payout_lines), payout_lines
+    assert any("SEARCH " in line and "payout_by_epoch" in line for line in kinds_lines), kinds_lines
+    assert not any("SCALAR SUBQUERY" in line or "reverses" in line for line in kinds_lines), kinds_lines
     assert any("SEARCH " in line and "stock_by_kind_id" in line for line in receipt_lines), receipt_lines
     assert not any(line.startswith("SCAN ") or "TEMP B-TREE FOR ORDER BY" in line for line in receipt_lines), (
         receipt_lines
@@ -362,3 +367,54 @@ def test_a_renamed_payees_older_payouts_are_still_found(service: PayoutService) 
     service.put_payee(replace(service.payees[1], name="Jo"))
     assert [payout.payee for payout in service.book.between((0, 2**40), 9, payee="Jo")] == ["Robin"]
     assert service.book.count((0, 2**40), payee="Robin") == 1
+
+
+def test_kinds_between_and_kind_filter_preserve_order_across_renames_reversals_and_empty_periods(
+    till: Till, service: PayoutService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    noon = datetime(2026, 3, 14, 12).astimezone()
+    day_bounds = period("day", noon.date()).bounds()
+
+    # Empty period: no recorded kinds, but next_kind_filter still cycles configured kinds and "".
+    assert service.book.kinds_between(day_bounds) == []
+    desk = PayoutDesk(service, lambda: noon.date())
+    desk.choose_tab("history")
+    empty_cycle: list[str] = []
+    for _ in range(3):
+        desk.next_kind_filter()
+        empty_cycle.append(desk.kind_filter)
+    assert empty_cycle == ["Staff", "Suppliers", ""]
+
+    # Out-of-period payout with a distinct historical kind should not appear in today's kinds.
+    till.store.clock = (noon - timedelta(days=1)).isoformat
+    service.put_kind(replace(service.kinds[1], name="YesterdayOnly"))
+    pay(service, Order(1, 500, CASH), "prev")
+
+    # Today's payouts: renamed historical kinds and a reversed payout.
+    till.store.clock = noon.isoformat
+    service.put_kind(replace(service.kinds[1], name="Staff"))
+    pay(service, Order(1, 1000, CASH), "p1")  # Staff
+
+    service.put_kind(replace(service.kinds[1], name="Crew"))
+    sup = pay(service, Order(2, 2000, OTHER), "p2")  # Suppliers
+    assert sup is not None
+    reverse(service, sup.id, "p2-undo")  # Reversed Suppliers payout
+
+    pay(service, Order(1, 1500, CASH), "p3")  # Crew
+    service.put_kind(replace(service.kinds[1], name="Team"))
+    service.put_kind(replace(service.kinds[2], name="Growers"))
+    pay(service, Order(2, 2500, OTHER), "p4")  # Growers
+    pay(service, Order(2, 500, OTHER), "p5")  # Duplicate Growers
+
+    assert service.book.kinds_between(day_bounds) == ["Staff", "Suppliers", "Crew", "Growers"]
+
+    # Cycling kind filters must not call all_between() and must keep configured kinds first,
+    # followed by historical kinds in first-appearance order, then wrap back to "".
+    monkeypatch.setattr(
+        service.book, "all_between", lambda *a, **kw: pytest.fail("next_kind_filter should not call all_between")
+    )
+    cycle: list[str] = []
+    for _ in range(6):
+        desk.next_kind_filter()
+        cycle.append(desk.kind_filter)
+    assert cycle == ["Team", "Growers", "Staff", "Suppliers", "Crew", ""]
