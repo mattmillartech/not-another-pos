@@ -254,14 +254,15 @@ def test_the_recovery_key_is_asked_when_the_key_there_does_not_open_the_backup(
 
 
 def fail_the_rename_into_place(monkeypatch: pytest.MonkeyPatch, folder: Path, error: BaseException) -> None:
-    real = Path.rename
+    for how in ("rename", "replace"):
+        real = getattr(Path, how)
 
-    def fail(path: Path, target: Path) -> Path:
-        if ".restore-" in path.name and Path(target) == folder / "till.db":
-            raise error
-        return real(path, target)
+        def fail(path: Path, target: Path, real: Any = real) -> Any:
+            if path.name.startswith("till.db.restore-") and Path(target) == folder / "till.db":
+                raise error
+            return real(path, target)
 
-    monkeypatch.setattr(Path, "rename", fail)
+        monkeypatch.setattr(Path, how, fail)
 
 
 def test_a_failure_after_the_key_was_changed_puts_the_old_key_back(
@@ -440,22 +441,59 @@ def test_a_failed_restore_takes_back_the_key_it_wrote(
     assert contents(folder) == before
 
 
-def test_the_key_stays_when_files_cannot_be_put_back(
+@pytest.mark.parametrize("cut", ["moving the log", "into place", "putting back", "writing the key"])
+def test_a_till_folder_without_its_key_never_loses_its_database(
+    shop: tuple[Path, Path, bytes, dict[str, Any]], monkeypatch: pytest.MonkeyPatch, cut: str
+) -> None:
+    """With neither a key nor a database, the next start would begin a new ledger."""
+    folder, copy, key, taken = shop
+    (folder / "till.key").unlink()
+    (folder / "till.db-wal").write_bytes(b"left by a crash")
+    with monkeypatch.context() as stopping:
+        for how in ("rename", "replace"):
+            real = getattr(Path, how)
+
+            def fail(path: Path, target: Path, real: Any = real) -> Any:
+                log = path == folder / "till.db-wal"
+                place = path.name.startswith("till.db.restore-") and Path(target) == folder / "till.db"
+                back = path.name == "till.db-wal" and Path(target) == folder / "till.db-wal"
+                key_in = Path(target) == folder / "till.key"
+                if (cut == "moving the log" and log) or (cut in ("into place", "putting back") and place):
+                    raise KeyboardInterrupt
+                if (cut == "putting back" and back) or (cut == "writing the key" and key_in):
+                    raise KeyboardInterrupt
+                return real(path, target)
+
+            stopping.setattr(Path, how, fail)
+        with pytest.raises(KeyboardInterrupt):
+            restore.restore(copy, folder, lambda: recovery_text(key))
+    assert (folder / "till.db").stat().st_size
+    with pytest.raises(FileNotFoundError):
+        open_trial(folder, [], demo.TAX)
+    restore.restore(copy, folder, lambda: recovery_text(key))
+    assert read_totals(folder) == taken
+
+
+def test_a_key_that_cannot_be_written_leaves_the_backup_in_place_and_says_so(
     shop: tuple[Path, Path, bytes, dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    folder, copy, key, _ = shop
+    folder, copy, key, taken = shop
     (folder / "till.key").unlink()
+    old = (folder / "till.db").read_bytes()
     real = Path.rename
 
     def fail(path: Path, target: Path) -> Path:
-        if Path(target) == folder / "till.db":
+        if Path(target) == folder / "till.key":
             raise OSError("the disk is failing")
         return real(path, target)
 
-    monkeypatch.setattr(Path, "rename", fail)
-    with pytest.raises(restore.PutBackFailed):
-        restore.restore(copy, folder, lambda: recovery_text(key))
-    assert read_key(folder / "till.key") == key  # a folder with neither would start a new ledger
+    with monkeypatch.context() as failing:
+        failing.setattr(Path, "rename", fail)
+        done = restore.restore(copy, folder, lambda: recovery_text(key))
+    assert "till.key could not be written" in done.unconfirmed and "again" in done.unconfirmed
+    assert done.kept is not None and (done.kept / "till.db").read_bytes() == old
+    restore.restore(copy, folder, lambda: recovery_text(key))
+    assert read_totals(folder) == taken
 
 
 # ----- whose files they are -----
@@ -497,8 +535,9 @@ def test_the_administrator_does_not_make_a_till_folder_inside_somebody_elses(
 # ----- a check that could not be made -----
 
 
+@pytest.mark.parametrize("code", [10, 266, 13])  # I/O, a failed read, and a full disk
 def test_a_check_the_disk_stopped_is_not_called_a_damaged_backup(
-    shop: tuple[Path, Path, bytes, dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+    shop: tuple[Path, Path, bytes, dict[str, Any]], monkeypatch: pytest.MonkeyPatch, code: int
 ) -> None:
     from sqlcipher3 import dbapi2 as sqlcipher
 
@@ -506,7 +545,9 @@ def test_a_check_the_disk_stopped_is_not_called_a_damaged_backup(
     before = contents(folder)
 
     def stopped(path: Path, key: bytes) -> tuple[int, int]:
-        raise sqlcipher.OperationalError("disk I/O error")
+        error = sqlcipher.OperationalError("disk I/O error")
+        error.sqlite_errorcode = code  # as the driver sets it
+        raise error
 
     monkeypatch.setattr(restore, "check_copy", stopped)
     with pytest.raises(restore.RestoreError, match="could not be checked: disk I/O error") as refused:
@@ -581,7 +622,7 @@ def test_a_key_that_was_written_but_not_confirmed_is_taken_back(
     real = keys.sync_folder
 
     def fail(path: Path) -> None:
-        if path == folder and (folder / "till.key").exists():
+        if path == folder and list(folder.glob("till.key*")):
             raise OSError("the disk did not answer")
         real(path)
 
@@ -589,3 +630,31 @@ def test_a_key_that_was_written_but_not_confirmed_is_taken_back(
     with pytest.raises(OSError, match="did not answer"):
         restore.restore(copy, folder, lambda: recovery_text(key))
     assert contents(folder) == {}
+
+
+def test_a_backup_without_a_column_the_figures_need_is_not_blamed_on_the_disk(
+    shop: tuple[Path, Path, bytes, dict[str, Any]],
+) -> None:
+    from sqlcipher3 import dbapi2 as sqlcipher
+
+    folder, copy, key, _ = shop
+    db = sqlcipher.connect(str(copy), isolation_level=None)
+    db.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
+    db.execute("ALTER TABLE payment RENAME COLUMN applied TO something_else")
+    db.close()
+    before = contents(folder)
+    with pytest.raises(restore.RestoreError, match="cannot be restored.*no such column") as refused:
+        restore.restore(copy, folder, never_asked)
+    assert "disk" not in str(refused.value).replace(str(copy), "")
+    assert contents(folder) == before
+
+
+def test_a_key_link_that_leads_nowhere_is_left_alone(
+    shop: tuple[Path, Path, bytes, dict[str, Any]], tmp_path: Path
+) -> None:
+    folder, copy, key, _ = shop
+    (folder / "till.key").unlink()
+    (folder / "till.key").symlink_to(tmp_path / "on a drive that is not plugged in")
+    with pytest.raises(restore.RestoreError, match="link"):
+        restore.restore(copy, folder, lambda: recovery_text(key))
+    assert (folder / "till.key").is_symlink()

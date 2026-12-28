@@ -57,7 +57,6 @@ class BackingUp:
 
     def _new_backups(self) -> None:
         self._copying: set[Path] = set()  # one to each folder, so a drive that hangs holds up only itself
-        self._choice = 0  # counts the folders chosen: an earlier one still being prepared is dropped
         self._backup_picker: FolderPicker | None = None
         self._last_copied = False
         self._told: tuple[str, dict[str, Any]] = ("", {})  # as the screens were last told
@@ -89,7 +88,7 @@ class BackingUp:
         kept = self.till.backups
         if kept is None or self.till.needs_setup:
             return
-        if not self.backup_running and kept.due(self.now()):
+        if kept.folder not in self._copying and kept.due(self.now()):  # choosing another holds up nothing
             self._back_up()
         self._tell_backups()
 
@@ -97,7 +96,13 @@ class BackingUp:
         return self._backup_warning(), self._backups_view() if self._screen == "backups" else {}
 
     def _note_told(self) -> None:
-        """Remember what a redraw shows. Only `changed` makes every binding read again; a read alone does not."""
+        """Remember what a redraw shows. Only `changed` makes every binding read again; a read alone does not.
+
+        Every change of screen comes through here. A folder picker lasts only while its screen is
+        open and unlocked, and with it any choice still being made.
+        """
+        if self._screen != "backups" or not self._elevated:
+            self._backup_picker = None
         self._told = self._backup_state()
 
     def _backup_view(self) -> dict[str, Any]:
@@ -231,13 +236,11 @@ class BackingUp:
                 till_id = kept.till_id()
             chosen = picker.folder
             picker.busy, picker.error = True, ""
-            self._choice += 1
-            choice = self._choice
 
             def done(folder: Any, error: Exception | None) -> None:
+                if self._backup_picker is not picker:
+                    return  # given up: the admin left, or the screen locked, before it answered
                 picker.busy = False
-                if choice != self._choice:
-                    return  # the admin has chosen again since
                 problem = str(error) if error else ""
                 if not problem:
                     try:
@@ -245,18 +248,12 @@ class BackingUp:
                             kept.chosen(folder)
                     except SaveFailed as failed:
                         problem = f"Not saved: {failed}"
-                here = self._screen == "backups" and self._elevated  # the admin may have left, or the screen locked
                 if problem:
                     picker.error = problem
-                    if here:
-                        self._emit(problem)
-                    else:  # the picker goes when the admin comes back, so keep it where the screen looks
-                        kept.error = f"That folder was not chosen: {problem}"
+                    self._emit(problem)
                     return
-                if self._backup_picker is picker:
-                    self._backup_picker = None
-                if here:
-                    self._emit(Good("Backup folder chosen."))
+                self._backup_picker = None
+                self._emit(Good("Backup folder chosen."))
                 self.tickBackups()
 
             self._off_thread(lambda: backups.prepare(chosen, kept.till_folder, till_id), done)

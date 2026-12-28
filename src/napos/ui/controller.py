@@ -2352,8 +2352,6 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             self._new_methods()
         if screen == "staff" and self._screen != "staff":
             self._new_staff()
-        if screen == "backups" and self._screen != "backups":
-            self._backup_picker = None
         if screen == "import" and self._screen != "import" and not self._importer.busy:
             self._importer.reset()
         self._admin_notice = ""

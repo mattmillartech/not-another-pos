@@ -22,6 +22,7 @@ from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 from trial import open_past_setup
 from ui_helpers import admin
 
+from napos.data import database
 from napos.data.database import check_copy
 from napos.data.keys import read_key
 from napos.domain.sale import Sale
@@ -339,14 +340,14 @@ def full(kind: str) -> Exception:
 
 def room_for(monkeypatch: pytest.MonkeyPatch, held: int, kind: str) -> None:
     """A stick that can take a new copy only while it holds fewer than `held`."""
-    real = backups.backup
+    real = database._deliver
 
-    def limited(source: Any, destination: Path, key: bytes, **options: Any) -> None:
+    def limited(local: Path, destination: Path, key: bytes, expected: tuple[int, int]) -> None:
         if len(copies(destination.parent)) >= held:
             raise full(kind)
-        real(source, destination, key, **options)
+        real(local, destination, key, expected)
 
-    monkeypatch.setattr(backups, "backup", limited)
+    monkeypatch.setattr(database, "_deliver", limited)
 
 
 def older(folder: Path, *ages: int) -> list[str]:
@@ -497,7 +498,7 @@ def test_a_stuck_drive_does_not_keep_the_till_from_closing(
 
 
 @pytest.mark.parametrize("problem", ["", "That drive cannot be written."])
-def test_a_folder_chosen_after_leaving_the_screen_says_nothing_there(
+def test_a_folder_choice_is_given_up_on_leaving_the_screen(
     screens: Screens, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, problem: str
 ) -> None:
     real, released = backups.prepare, threading.Event()
@@ -518,13 +519,12 @@ def test_a_folder_chosen_after_leaving_the_screen_says_nothing_there(
         screens.app._emit("Something else.")
     finally:
         released.set()
-    screens.settle()
+    pump(screens, 0)
     assert screens.view["screen"] == "admin" and screens.view["message"] == "Something else."
-    assert screens.app.till.backups is not None
-    assert (screens.app.till.backups.folder is None) == bool(problem)
+    assert screens.app.till.backups is not None and screens.app.till.backups.folder is None
     screens.app.go("backups")
-    assert problem in screens.view["backups"]["error"]  # still to be seen by whoever comes back
-    assert bool(screens.view["backups"]["error"]) == bool(problem)
+    shown = screens.view["backups"]
+    assert not shown["error"] and not shown["choosing"] and not shown["busy"]
 
 
 def test_retries_redraw_nothing_until_the_warning_changes(screens: Screens, tmp_path: Path) -> None:
@@ -656,7 +656,7 @@ def test_a_folder_that_never_answers_can_be_replaced_by_another(
     assert kept.folder.parent == second  # the old answer came too late to count
 
 
-def test_a_folder_result_is_not_shown_on_the_lock_screen(
+def test_a_folder_choice_is_given_up_when_the_screen_locks(
     screens: Screens, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     real, released = backups.prepare, threading.Event()
@@ -674,8 +674,38 @@ def test_a_folder_result_is_not_shown_on_the_lock_screen(
         screens.app.idle()
     finally:
         released.set()
-    screens.settle()
+    pump(screens, 0)
     assert screens.view["lock"] and screens.view["message"] != "Backup folder chosen."
+    assert screens.app.till.backups is not None and screens.app.till.backups.folder is None
+
+
+def test_a_folder_that_does_not_answer_leaves_the_copies_to_the_old_one(
+    screens: Screens, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    screens.choose(first)
+    assert screens.app.till.backups is not None and screens.app.till.backups.folder is not None
+    folder = screens.app.till.backups.folder
+    real, released = backups.prepare, threading.Event()
+
+    def slow(*arguments: Any) -> Path:
+        released.wait()  # rule20-signal: an event the test sets in its finally block; the thread is a daemon
+        return real(*arguments)
+
+    monkeypatch.setattr(backups, "prepare", slow)
+    screens.app.backupChoose()
+    screens.app.backupBrowse(str(second))
+    try:
+        screens.app.backupUseHere()
+        screens.clock += backups.SNAPSHOT_EVERY
+        screens.app.tickBackups()
+        pump(screens, 1)
+        assert len(copies(folder)) == 2
+    finally:
+        released.set()
+    pump(screens, 0)
 
 
 def test_a_slow_failure_is_not_retried_at_once(
@@ -717,17 +747,72 @@ def test_a_new_folder_and_its_empty_record_are_saved_together(till: Till, tmp_pa
     assert kept.folder == first and kept.last_good == START
 
 
-def test_the_room_a_copy_needs_counts_the_log(till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("short", [1, 0])
+def test_the_room_a_copy_needs_is_the_size_of_the_copy(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, short: int
+) -> None:
+    for number in range(100):  # one row written over and over: a long log, and a database no bigger
+        till.store.put_setting("backup.test", str(number))
     sell(till, 1)
-    database = tmp_path / "till" / "till.db"
-    assert (tmp_path / "till" / "till.db-wal").stat().st_size
+    trial, usb = tmp_path / "trial", tmp_path / "usb"
+    trial.mkdir()
+    usb.mkdir()
+    take(till, trial)
+    size = copies(trial)[0].stat().st_size
+    names = older(usb, 3000, 2000, 1000)
+    freed = sum((usb / name).stat().st_size for name in names[:2])
+    free = size - freed - short
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(free, 0, free))  # type: ignore
+    room_for(monkeypatch, 3, "system")
+    if short:
+        with pytest.raises(OSError, match="No space"):
+            take(till, usb)
+        assert [path.name for path in copies(usb)] == names
+    else:
+        take(till, usb)
+        assert [path.name for path in copies(usb)] == [*names[1:], backups.name_for(START)]
+
+
+# ----- the export is made beside the database, and then copied -----
+
+
+def test_the_database_is_not_being_read_while_the_drive_is_written(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sell(till, 1)
+    real, blocked = shutil.copyfileobj, []
+
+    def copying(incoming: Any, outgoing: Any, *arguments: Any) -> None:
+        blocked.append(till.store.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0])
+        real(incoming, outgoing, *arguments)
+
+    monkeypatch.setattr(shutil, "copyfileobj", copying)
+    take(till, tmp_path)
+    assert blocked == [0]  # the log could be emptied, so a drive that hangs here holds nothing up
+    assert not list((tmp_path / "till").glob("*.partial-*"))
+
+
+def test_no_room_beside_the_database_costs_the_drive_nothing(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     usb = tmp_path / "usb"
     usb.mkdir()
     names = older(usb, 3000, 2000, 1000)
-    freed = sum((usb / name).stat().st_size for name in names[:2])
-    free = database.stat().st_size - freed  # enough for the database alone, not with its log
-    room_for(monkeypatch, 0, "system")
-    monkeypatch.setattr(shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(free, 0, free))  # type: ignore
-    with pytest.raises(OSError, match="No space"):
+
+    def no_room(*arguments: Any) -> None:
+        raise full("database")
+
+    monkeypatch.setattr(database, "_export", no_room)
+    with pytest.raises(RuntimeError, match="no room") as failed:
         take(till, usb)
+    assert backups.problem(failed.value) != "The backup drive is full."
     assert [path.name for path in copies(usb)] == names
+
+
+def test_an_export_left_by_a_power_cut_is_removed_when_the_till_starts(tmp_path: Path) -> None:
+    folder = tmp_path / "till"
+    open_past_setup(folder)[0].close()
+    left = folder / "till.db.export.partial-0123abcd"
+    left.write_bytes(b"half a copy")
+    open_past_setup(folder)[0].close()
+    assert not left.exists()

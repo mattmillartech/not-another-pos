@@ -7,6 +7,7 @@ never copied. `job` returns the work that runs away from the screen thread; the 
 from __future__ import annotations
 
 import errno
+import functools
 import logging
 import re
 import secrets
@@ -16,9 +17,7 @@ from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
-
-from ..data.database import backup, clear_partials
+from ..data.database import backup, clear_partials, is_full
 from ..data.permissions import try_to_restrict
 from ..data.store import Store
 
@@ -104,13 +103,6 @@ def prepare(chosen: Path, till_folder: Path, till_id: str) -> Path:
     return folder
 
 
-def is_full(error: BaseException) -> bool:
-    """Whether a write failed for want of room, as the system or as the database says it."""
-    if isinstance(error, OSError):
-        return error.errno == errno.ENOSPC
-    return isinstance(error, sqlcipher.OperationalError) and "database or disk is full" in str(error)
-
-
 def _removable(folder: Path, made: str) -> list[Path]:
     """This till's copies that may go to make room, oldest first.
 
@@ -122,23 +114,14 @@ def _removable(folder: Path, made: str) -> list[Path]:
     return [folder / name for name in ours if name not in kept]
 
 
-def _write(database: Path, made: Path, key: bytes) -> None:
-    """Make the copy, giving up this till's oldest ones for as long as the drive is too full for it."""
-    while True:
-        try:
-            backup(database, made, key, replace=True)
-            return
-        except Exception as error:
-            if not is_full(error):
-                raise
-            old = _removable(made.parent, made.name)
-            freed = sum(path.stat().st_size for path in old)
-            # Where something else has filled the drive, giving up the history would gain nothing.
-            log = database.with_name(f"{database.name}-wal")
-            needed = database.stat().st_size + (log.stat().st_size if log.exists() else 0)
-            if not old or shutil.disk_usage(made.parent).free + freed < needed:
-                raise
-            old[0].unlink()
+def _make_room(made: Path, size: int) -> bool:
+    """Give up this till's oldest copy for a new one of `size`, where that can make room for it."""
+    old = _removable(made.parent, made.name)
+    # Where something else has filled the drive, giving up the history would gain nothing.
+    if not old or shutil.disk_usage(made.parent).free + sum(path.stat().st_size for path in old) < size:
+        return False
+    old[0].unlink()
+    return True
 
 
 def snapshot(database: Path, key: bytes, folder: Path, when: float) -> None:
@@ -147,7 +130,7 @@ def snapshot(database: Path, key: bytes, folder: Path, when: float) -> None:
         raise NotConnected(errno.ENOENT, f"The backup drive is not connected: {folder} is not there.")
     clear_partials(folder, _NAME.pattern)  # one that a power cut stopped had another name
     made = folder / name_for(when)
-    _write(database, made, key)
+    backup(database, made, key, replace=True, make_room=functools.partial(_make_room, made))
     try:
         for name in doomed((path.name for path in folder.iterdir()), made.name):
             (folder / name).unlink()
@@ -174,6 +157,7 @@ class Backups:
         self._key = key
         # One copy at a time to a folder, as each clears the others' half copies there.
         self._writing: dict[Path, threading.Lock] = {}
+        clear_partials(database.parent, re.escape(f"{database.name}.export"))  # left by a power cut
         folder = store.setting("backup.folder")
         last_good = store.setting("backup.last_good")
         self.folder = Path(folder) if folder else None

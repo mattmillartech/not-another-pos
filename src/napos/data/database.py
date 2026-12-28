@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import re
@@ -9,7 +10,7 @@ import secrets
 import shutil
 import sqlite3
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
@@ -930,12 +931,72 @@ def check_copy(path: Path, key: bytes) -> tuple[int, int]:
         check.close()
 
 
-def backup(connection: Connection | Path, destination: Path, key: bytes, replace: bool = False) -> None:
+def is_full(error: BaseException) -> bool:
+    """Whether a write failed for want of room, as the system or as the database says it."""
+    if isinstance(error, OSError):
+        return error.errno == errno.ENOSPC
+    return isinstance(error, sqlcipher.OperationalError) and "database or disk is full" in str(error)
+
+
+def _private_file(path: Path) -> None:
+    """Private from the start, and not only once it is whole: what is written into it follows."""
+    os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    try_to_restrict(path)  # encrypted, and often on a USB stick
+
+
+def _export(source: str, local: Path, key: bytes) -> tuple[int, int]:
+    """Write one moment of the database at `source` into `local`. Returns its schema version and sales."""
+    _private_file(local)
+    # mode=rw: a database that has been moved or unmounted is an error, not a new empty one.
+    reader = sqlcipher.connect(f"file:{quote(source)}?mode=rw", isolation_level=None, uri=True)
+    try:
+        reader.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
+        version = reader.execute("PRAGMA user_version").fetchone()[0]
+        sales = _sales_in(reader)
+        reader.execute(f"ATTACH DATABASE ? AS copy KEY \"x'{key.hex()}'\"", (str(local),))
+        reader.execute("SELECT sqlcipher_export('copy')").fetchone()
+        reader.execute(f"PRAGMA copy.user_version = {version}")
+        reader.execute("DETACH DATABASE copy")
+    finally:
+        reader.close()
+    return version, sales
+
+
+def _deliver(local: Path, destination: Path, key: bytes, expected: tuple[int, int]) -> None:
+    """Copy the finished export to `destination`, read it back there, and only then give it that name."""
+    # Written beside the destination and renamed, so a half copy never takes its name.
+    partial = destination.with_name(f"{destination.name}.partial-{secrets.token_hex(4)}")
+    try:
+        _private_file(partial)
+        with local.open("rb") as incoming, partial.open("r+b") as copy:
+            shutil.copyfileobj(incoming, copy)
+            copy.flush()
+            os.fsync(copy.fileno())
+        if check_copy(partial, key) != expected:
+            raise RuntimeError("the backup does not read back")
+        partial.replace(destination)
+        sync_folder(destination.parent)
+    finally:
+        partial.unlink(missing_ok=True)
+
+
+def backup(
+    connection: Connection | Path,
+    destination: Path,
+    key: bytes,
+    replace: bool = False,
+    make_room: Callable[[int], bool] | None = None,
+) -> None:
     """Write a consistent, encrypted copy and check that it reads back.
 
     The copy is made on a connection of its own, so a failure cannot leave the
     till's connection with a half-written database attached to it. A path can
     be used for a closed or running till without creating or migrating the source.
+
+    The database is exported to a file beside itself and that file is then copied,
+    so a destination that stops answering never holds a read of the database, which
+    would keep its log from being trimmed. `make_room` is told the size of the copy
+    when the destination is full, and says whether to try again.
     """
     if destination.exists() and not replace:
         raise FileExistsError(destination)
@@ -947,32 +1008,26 @@ def backup(connection: Connection | Path, destination: Path, key: bytes, replace
         source = str(connection)
     else:
         source = next(row[2] for row in connection.execute("PRAGMA database_list").fetchall() if row[1] == "main")
-    # Written beside the destination and renamed, so a half copy never takes its name.
     clear_partials(destination.parent, re.escape(destination.name))
-    partial = destination.with_name(f"{destination.name}.partial-{secrets.token_hex(4)}")
+    local = Path(source).with_name(f"{Path(source).name}.export.partial-{secrets.token_hex(4)}")
     try:
-        with checked:  # a closed till stays held until the reader is closed
-            # Private from the start, and not only once it is whole. The library then writes into it.
-            os.close(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-            try_to_restrict(partial)  # encrypted, and often on a USB stick
-            # mode=rw: a database that has been moved or unmounted is an error, not a new empty one.
-            reader = sqlcipher.connect(f"file:{quote(source)}?mode=rw", isolation_level=None, uri=True)
-            try:
-                reader.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
-                version = reader.execute("PRAGMA user_version").fetchone()[0]
-                sales = _sales_in(reader)
-                reader.execute(f"ATTACH DATABASE ? AS copy KEY \"x'{key.hex()}'\"", (str(partial),))
-                reader.execute("SELECT sqlcipher_export('copy')").fetchone()
-                reader.execute(f"PRAGMA copy.user_version = {version}")
-                reader.execute("DETACH DATABASE copy")
-            finally:
-                reader.close()
-        copied_version, copied_sales = check_copy(partial, key)
-        if copied_sales < sales or copied_version != version:
+        try:
+            with checked:  # a closed till stays held until the reader is closed
+                version, sales = _export(source, local, key)
+            made = check_copy(local, key)
+        except (OSError, sqlcipher.OperationalError) as error:
+            if not is_full(error):
+                raise
+            # Not the destination's fault: nothing there should be given up for it.
+            raise RuntimeError(f"no copy was made: there is no room for one beside {source}") from error
+        if made[0] != version or made[1] < sales:
             raise RuntimeError("the backup is missing data")
-        with partial.open("r+b") as file:
-            os.fsync(file.fileno())
-        partial.replace(destination)
-        sync_folder(destination.parent)
+        while True:
+            try:
+                _deliver(local, destination, key, made)
+                return
+            except (OSError, sqlcipher.OperationalError) as error:
+                if not is_full(error) or make_room is None or not make_room(local.stat().st_size):
+                    raise
     finally:
-        partial.unlink(missing_ok=True)
+        local.unlink(missing_ok=True)
