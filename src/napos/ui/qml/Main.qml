@@ -26,6 +26,7 @@ Rectangle {
     Component { id: devicesScreenComponent; DevicesScreen { app: componentRoot.app } }
     Component { id: sellScreenComponent; SellScreen { app: componentRoot.app } }
     Component { id: drawerScreenComponent; DrawerScreen { app: componentRoot.app } }
+    Component { id: receiptPreviewModalComponent; ReceiptPreviewModal { app: componentRoot.app } }
     Component { id: lockScreenComponent; LockScreen { app: componentRoot.app } }
     Component { id: nameScreenComponent; NameScreen { app: componentRoot.app } }
     width: 1024
@@ -71,6 +72,10 @@ Rectangle {
         Loader {
             anchors.fill: parent
             sourceComponent: componentRoot.app.view.drawer.kind ? drawerScreenComponent : null
+        }
+        Loader {
+            anchors.fill: parent
+            sourceComponent: (componentRoot.app.view.receiptPreview && componentRoot.app.view.receiptPreview.open) ? receiptPreviewModalComponent : null
         }
         Loader {
             anchors.fill: parent
