@@ -1180,7 +1180,8 @@ def test_product_details_are_changed_with_a_tap(screen) -> None:
     controller.start("Alex")
     admin(controller)
     controller.pick("cookie")
-    controller.cycleCategory()
+    controller.openPicker("category")
+    controller.choose("Drinks")
     controller.toggleCounted()  # a counted item cannot change between pieces and weight
     controller.toggleWeighed()
     controller.openMarks()
@@ -2760,9 +2761,11 @@ def test_changing_a_category_goes_through_the_products_own_and_back(screen) -> N
         controller.till.put_product(replace(product, category="Herbs" if key == "tea" else "Preserves"))
     admin(controller)
     controller.pick("tea")
-    controller.cycleCategory()
+    controller.openPicker("category")
+    controller.choose("Preserves")
     assert controller.view["admin"]["category"] == "Preserves"
-    controller.cycleCategory()
+    controller.openPicker("category")
+    controller.choose("Herbs")
     assert controller.view["admin"]["category"] == "Herbs"
     controller.newProduct()
     for pressed in "dill":
@@ -3252,7 +3255,8 @@ def test_admin_search_and_category_filter_find_hidden_items_and_handle_empty_res
     assert view["pages"] == 1
 
     # Combining category filter with search narrows to matching items or shows empty state
-    controller.cycleAdminCategory()  # Food
+    controller.openPicker("filter_category")
+    controller.choose("Food")
     view = controller.view["admin"]
     assert view["categoryFilter"] == "Food"
     assert view["list"] == [] and view["page"] == 0 and view["pages"] == 1
@@ -3264,8 +3268,8 @@ def test_admin_search_and_category_filter_find_hidden_items_and_handle_empty_res
     assert len(view["list"]) == 7 and view["pages"] == 3
 
     # Category filter alone narrows list and includes hidden items in that category
-    while controller.view["admin"]["categoryFilter"] != "Gifts":
-        controller.cycleAdminCategory()
+    controller.openPicker("filter_category")
+    controller.choose("Gifts")
     keys = [row["key"] for row in controller.view["admin"]["list"]]
     assert "tea" in keys and all(controller.products[k].category == "Gifts" for k in keys)
 
@@ -3280,7 +3284,8 @@ def test_admin_barcode_scan_selects_product_and_handles_unknown_codes(screen) ->
     assert controller.view["admin"]["page"] == 0
 
     # Filter to Food, then scan a hidden Gifts item: clears filter, selects product, jumps to its page
-    controller.cycleAdminCategory()
+    controller.openPicker("filter_category")
+    controller.choose("Food")
     assert controller.view["admin"]["categoryFilter"] == "Food"
     controller._on_scan(controller.products["tea"].barcode)
     view = controller.view["admin"]
@@ -3316,20 +3321,20 @@ def test_admin_can_create_a_new_category_on_the_touch_keyboard(screen) -> None:
     controller.nameBack()
     controller.nameBack()
 
-    # Whitespace is normalized and new category persists and joins cycleCategory
+    # Whitespace is normalized and new category persists and joins those offered
     type_name(controller, "bakery   treats  ")
     assert not controller.view["naming"]
     assert controller.products["jam"].category == "Bakery treats"
     assert controller.view["admin"]["category"] == "Bakery treats"
 
-    # Cycling category moves away and comes back to the newly created category
-    controller.cycleCategory()
-    assert controller.view["admin"]["category"] != "Bakery treats"
-    seen = {controller.view["admin"]["category"]}
-    for _ in range(10):
-        controller.cycleCategory()
-        seen.add(controller.view["admin"]["category"])
-    assert "Bakery treats" in seen
+    # Moving away, the newly created category is still offered
+    controller.openPicker("category")
+    controller.choose("Food")
+    assert controller.view["admin"]["category"] == "Food"
+    controller.openPicker("category")
+    assert "Bakery treats" in [c["label"] for c in controller.view["admin"]["picker"]["choices"]]
+    controller.choose("Bakery treats")
+    assert controller.products["jam"].category == "Bakery treats"
 
 
 def test_pinned_favourites_order_and_fallback_on_sell_screen(screen) -> None:
