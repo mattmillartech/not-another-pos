@@ -3571,6 +3571,10 @@ class Controller(
         if self._save(lambda: self.till.set_devices(settings)):
             if printer_changed:
                 self._test_print = None
+            if settings.printer != before.printer:
+                # A call still stuck on the printer chosen before must not hold up this one. Any other
+                # change leaves the same printer, which must not be sent a second job beside the first.
+                self._printer_call = Patience("printer", PRINTER_WAIT)
             self._open_devices()
             self._emit()
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -75,7 +76,7 @@ def until(true: object) -> None:
         time.sleep(0.01)
 
 
-def open_app(folder: Path, hardware: MadeUp) -> Controller:
+def open_app(folder: Path, hardware: Hardware) -> Controller:
     till, _ = open_past_setup(folder)
     return controller_for(till, hardware)
 
@@ -213,3 +214,70 @@ def test_a_cash_reversal_keeps_the_result_and_drawer_guidance(
     ]
     controller.till.close()
     controller.close()
+
+
+def test_switching_printers_clears_a_hung_printer_gate(
+    tmp_path: Path, app: QCoreApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = threading.Event()
+    healthy_sink = Sink()
+
+    class HangingSink:
+        def send(self, data: bytes, *, deadline: float | None = None) -> None:
+            release.wait(timeout=5)
+
+    class TwoPrinters(Hardware):
+        def printers(self) -> list[str]:
+            return ["Hung printer", "Healthy printer"]
+
+        def ports(self) -> list[str]:
+            return []
+
+        def open(self, settings: DeviceSettings) -> Devices:
+            if settings.printer == "Hung printer":
+                printer: EscposPrinter | None = EscposPrinter(HangingSink(), settings.columns)
+            elif settings.printer == "Healthy printer":
+                printer = EscposPrinter(healthy_sink, settings.columns)
+            else:
+                printer = None
+            return Devices(printer, None, None)
+
+    monkeypatch.setattr("napos.ui.controller.PRINTER_WAIT", 0.05)
+    controller = open_app(tmp_path, TwoPrinters())
+    try:
+        admin(controller, "devices")
+        controller.nextPrinter()
+        assert controller.view["devices"]["printer"] == "Hung printer"
+        controller.testPrinter()
+        until(lambda: controller.view["message"] != "")
+        assert controller.view["message"] == (
+            "The printer did not answer. Check the printer and its queue before retrying."
+        )
+
+        # Switch to a healthy replacement printer while the old print call is still hung.
+        controller.nextPrinter()
+        assert controller.view["devices"]["printer"] == "Healthy printer"
+        controller.testPrinter()
+        until(lambda: bool(healthy_sink.sent))
+        until(lambda: controller.view["message"] == "Sent to the printer. Check the paper.")
+        assert b"Test slip" in healthy_sink.sent[0]
+    finally:
+        release.set()
+        controller.till.close()
+        controller.close()
+
+
+def test_another_setting_does_not_send_a_second_job_to_a_hung_printer(tmp_path: Path, app: QCoreApplication) -> None:
+    controller = open_app(tmp_path, MadeUp())
+    try:
+        admin(controller, "devices")
+        controller.nextPrinter()
+        gate = controller._printer_call
+        controller.togglePaper()
+        controller.nextScaleSpeed()
+        assert controller._printer_call is gate
+        controller.nextPrinter()
+        assert controller._printer_call is not gate
+    finally:
+        controller.till.close()
+        controller.close()
