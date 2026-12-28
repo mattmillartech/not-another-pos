@@ -15,9 +15,10 @@ from typing import Any
 import pytest
 from sqlcipher3 import dbapi2 as sqlcipher
 
-from napos.data import database, keys, permissions
+from napos.data import database, keys, lock, permissions
 from napos.data.database import MIGRATIONS, DamagedLog, StaleLog, UncheckedLog, WrongKey, backup, connect
 from napos.data.keys import create_key, key_from_recovery, read_key, recovery_text, restore_key
+from napos.data.lock import FolderLock, TillInUse
 from napos.data.permissions import restrict_dir, restrict_file, try_to_restrict
 from napos.data.store import (
     MAX_DRAWER_CASH,
@@ -1456,7 +1457,7 @@ def sales_in(path: Path, key: bytes) -> int:
 def test_the_log_a_power_cut_leaves_keeps_its_sales(tmp_path: Path, key: bytes) -> None:
     _, stopped = till_stopped_mid_day(tmp_path, key)
     assert sales_in(stopped / "till.db", key) == 2
-    assert not list(stopped.glob("*.check-*"))
+    assert not list(stopped.glob("*logcheck*"))
 
 
 @pytest.mark.parametrize("how", ["open", "back up"])
@@ -1472,7 +1473,7 @@ def test_a_log_left_beside_a_restored_backup_changes_nothing(tmp_path: Path, key
         else:
             backup(database, tmp_path / "again.db", key)
     assert (database.read_bytes(), log.read_bytes()) == before
-    assert not list(stopped.glob("*.check-*")) and not (tmp_path / "again.db").exists()
+    assert not list(stopped.glob("*logcheck*")) and not (tmp_path / "again.db").exists()
 
     log.rename(tmp_path / "kept-wal")
     (stopped / "till.db-shm").unlink()
@@ -1563,6 +1564,8 @@ def test_a_foreign_log_of_later_pages_is_refused(tmp_path: Path, key: bytes, dam
         connect(database_file, key)
     assert isinstance(refused.value, DamagedLog if damaged else StaleLog)
     assert "till.db-wal" in str(refused.value) and "keep" in str(refused.value).lower()
+    if damaged:  # the sales may only be had from the two together
+        assert "copy till.db, till.db-wal" in str(refused.value) and "delete nothing" in str(refused.value)
     assert (database_file.read_bytes(), log.read_bytes()) == before
 
 
@@ -1570,8 +1573,9 @@ def test_a_foreign_log_of_later_pages_is_refused(tmp_path: Path, key: bytes, dam
     "failure",
     [OSError(errno.ENOSPC, "No space left on device"), sqlcipher.OperationalError("database or disk is full")],
 )
+@pytest.mark.parametrize("by", ["start", "backup"])
 def test_a_log_that_cannot_be_checked_for_want_of_space_changes_nothing(
-    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch, failure: Exception
+    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch, failure: Exception, by: str
 ) -> None:
     _, stopped = till_stopped_mid_day(tmp_path, key)
     database_file, log = stopped / "till.db", stopped / "till.db-wal"
@@ -1583,10 +1587,15 @@ def test_a_log_that_cannot_be_checked_for_want_of_space_changes_nothing(
     with monkeypatch.context() as patch:
         patch.setattr(shutil, "copyfile", full)
         with pytest.raises(UncheckedLog, match="MB free") as refused:
-            connect(database_file, key)
+            if by == "start":
+                connect(database_file, key)
+            else:
+                backup(database_file, tmp_path / "copy.db", key)
     assert "nothing was changed" in str(refused.value) and "Do not delete till.db-wal" in str(refused.value)
+    assert "try again" in str(refused.value)  # true of a start and of a backup alike
+    assert "till was not opened" not in str(refused.value) and "start again" not in str(refused.value)
     assert (database_file.read_bytes(), log.read_bytes()) == before
-    assert not list(stopped.glob("*.check-*"))
+    assert not list(stopped.glob("*logcheck*"))
     assert sales_in(database_file, key) == 2
 
 
@@ -1641,26 +1650,44 @@ def test_copies_left_by_a_killed_check_are_removed(tmp_path: Path, key: bytes, l
     if not log_left:  # moved aside since, or written into the database
         connect(stopped / "till.db", key).close()
         assert not (stopped / "till.db-wal").exists()
-    left = stopped / "till.db.check-ab12_xyz"
+    left = stopped / "till.db.napos-logcheck-ab12_xyz"
     left.mkdir()
     (left / "till.db").write_bytes(b"a whole copy")
-    other = stopped / "till.db.check-my-notes"
-    other.mkdir()
     assert sales_in(stopped / "till.db", key) == 2
-    assert not left.exists() and other.exists()
+    assert not left.exists()
+
+
+@pytest.mark.parametrize(
+    ("folder", "inside"),
+    [
+        ("till.db.check-original", "till.db"),
+        ("till.db.check-20261227", "till.db"),
+        ("till.db.napos-logcheck-original", "notes.txt"),
+        ("till.db.napos-logcheck-ab12_xyz", "till.db.of-monday"),
+    ],
+)
+def test_a_folder_someone_made_beside_the_database_is_kept(
+    tmp_path: Path, key: bytes, folder: str, inside: str
+) -> None:
+    _, stopped = till_stopped_mid_day(tmp_path, key)
+    made = stopped / folder
+    made.mkdir()
+    (made / inside).write_bytes(b"put here by a person")
+    assert sales_in(stopped / "till.db", key) == 2
+    assert (made / inside).read_bytes() == b"put here by a person"
 
 
 def test_a_copy_that_cannot_be_removed_does_not_stop_the_till(
     tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _, stopped = till_stopped_mid_day(tmp_path, key)
-    left = stopped / "till.db.check-ab12_xyz"
+    left = stopped / "till.db.napos-logcheck-ab12_xyz"
     left.mkdir()
     (left / "till.db").write_bytes(b"held open by something else")
     unlink = os.unlink
 
     def held(path: Any, *, dir_fd: int | None = None) -> None:
-        if dir_fd is not None or ".check-" in str(path):
+        if dir_fd is not None or ".napos-logcheck-" in str(path):
             raise PermissionError(errno.EACCES, "in use")
         unlink(path)
 
@@ -1686,3 +1713,100 @@ def test_the_log_of_a_running_till_is_not_checked_when_it_is_backed_up(
     finally:
         till.close()
     assert (tmp_path / "copy.db").exists()
+
+
+@pytest.mark.parametrize("opened_before", [False, True])
+def test_a_backup_is_refused_while_the_holder_may_not_have_checked_the_log(
+    tmp_path: Path, key: bytes, opened_before: bool
+) -> None:
+    restored, stopped = till_stopped_mid_day(tmp_path, key)
+    database_file, log = stopped / "till.db", stopped / "till.db-wal"
+    database_file.write_bytes(restored.read_bytes())
+    if opened_before:  # the file a running till marks itself with stays behind
+        (stopped / "till.open").touch()
+    before = database_file.read_bytes(), log.read_bytes()
+
+    holder = FolderLock(stopped)  # a till still starting, or another backup
+    try:
+        with pytest.raises(TillInUse, match="backup was not made.*again shortly"):
+            backup(database_file, tmp_path / "copy.db", key)
+    finally:
+        holder.release()
+    assert (database_file.read_bytes(), log.read_bytes()) == before
+    assert not (tmp_path / "copy.db").exists()
+
+
+def test_a_till_started_while_a_backup_checks_it_says_so(
+    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, stopped = till_stopped_mid_day(tmp_path, key)
+    said: list[str] = []
+
+    def start_a_till(path: Path, key: bytes, with_log: bool) -> str:
+        with pytest.raises(TillInUse) as refused:
+            open_trial(stopped, [BREAD], TaxSettings())
+        said.append(str(refused.value))
+        return "ok"
+
+    with monkeypatch.context() as patch:
+        patch.setattr(database, "_read_copy", start_a_till)
+        backup(stopped / "till.db", tmp_path / "copy.db", key)
+    assert "backup is checking" in said[0] and "again shortly" in said[0]
+    assert "window" not in said[0]
+
+
+def test_a_backup_of_a_folder_that_cannot_be_locked_says_the_log_is_unchecked(
+    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, stopped = till_stopped_mid_day(tmp_path, key)
+    before = (stopped / "till.db").read_bytes(), (stopped / "till.db-wal").read_bytes()
+
+    def unsupported(handle: int) -> None:
+        raise OSError(errno.ENOLCK, "locks are not supported here")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(lock, "_lock", unsupported)
+        with pytest.raises(UncheckedLog, match="backup was not made") as refused:
+            backup(stopped / "till.db", tmp_path / "copy.db", key)
+    assert "till.db-wal" in str(refused.value) and "locks are not supported" in str(refused.value)
+    assert ((stopped / "till.db").read_bytes(), (stopped / "till.db-wal").read_bytes()) == before
+    assert not (tmp_path / "copy.db").exists()
+
+
+@pytest.mark.parametrize("failure", [OSError(errno.ENOSPC, "No space left on device"), TillInUse("held")])
+def test_a_till_that_cannot_mark_itself_open_still_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    folder = tmp_path / "till"
+
+    def cannot(self: FolderLock, name: str) -> None:
+        raise failure
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FolderLock, "mark", cannot)
+        till = open_trial(folder, [BREAD], TaxSettings())
+    try:  # unmarked, so a backup cannot know the log was checked
+        assert (folder / "till.db-wal").stat().st_size
+        with pytest.raises(TillInUse, match="again shortly"):
+            backup(folder / "till.db", tmp_path / "copy.db", read_key(folder / "till.key"))
+    finally:
+        till.close()
+
+
+def test_a_till_does_not_say_it_is_open_before_it_has_checked_its_log(
+    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, stopped = till_stopped_mid_day(tmp_path, key)
+    (stopped / "till.key").write_bytes(key)
+    refused: list[bool] = []
+
+    def back_up_meanwhile(path: Path, key: bytes, with_log: bool) -> str:
+        with pytest.raises(TillInUse, match="again shortly"):
+            backup(path, tmp_path / "copy.db", key)
+        refused.append(True)
+        return "ok"
+
+    with monkeypatch.context() as patch:
+        patch.setattr(database, "_read_copy", back_up_meanwhile)
+        open_trial(stopped, [BREAD], TaxSettings()).close()
+    assert refused

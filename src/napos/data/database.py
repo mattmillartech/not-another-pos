@@ -18,7 +18,7 @@ from urllib.parse import quote
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
 from .keys import sync_folder
-from .lock import FolderLock, TillInUse
+from .lock import CHECKING, OPEN, FolderLock, TillInUse, marked
 from .permissions import try_to_restrict
 
 Connection = Any  # sqlcipher3 ships no type information
@@ -671,9 +671,12 @@ def _log_of(path: Path) -> Path:
     return path.with_name(f"{path.name}-wal")
 
 
+CHECK = ".napos-logcheck-"  # names the folders the check copies into
+
+
 def _read_copy(path: Path, key: bytes, with_log: bool) -> str:
     """Read every page of a private copy: "ok", "damaged", or "unreadable" when it cannot be opened."""
-    prefix = f"{path.name}.check-"
+    prefix = f"{path.name}{CHECK}"
     # A file something else holds open on Windows cannot be removed yet; the next check tries again.
     with tempfile.TemporaryDirectory(dir=path.parent, prefix=prefix, ignore_cleanup_errors=True) as folder:
         copy = Path(folder) / path.name
@@ -697,10 +700,14 @@ def _read_copy(path: Path, key: bytes, with_log: bool) -> str:
 
 def _remove_old_checks(path: Path) -> None:
     """Remove the copies a check left behind when it was killed. Each can be as large as the database."""
-    left = re.compile(rf"{re.escape(path.name)}\.check-[a-z0-9_]{{8}}")  # as tempfile names them
+    left = re.compile(rf"{re.escape(path.name + CHECK)}[a-z0-9_]{{8}}")  # as tempfile names them
+    copies = {path.name, f"{path.name}-wal", f"{path.name}-shm"}
     try:
         for folder in path.parent.iterdir():
-            if left.fullmatch(folder.name):
+            if not left.fullmatch(folder.name) or folder.is_symlink() or not folder.is_dir():
+                continue
+            # Anything else in it was put there by someone, so it is theirs.
+            if all(file.name in copies and file.is_file() and not file.is_symlink() for file in folder.iterdir()):
                 shutil.rmtree(folder, ignore_errors=True)
                 if folder.exists():
                     logging.getLogger(__name__).warning("an old copy could not be removed: %s", folder)
@@ -730,36 +737,57 @@ def _check_log(path: Path, key: bytes) -> None:
         needed = (path.stat().st_size + 2 * log.stat().st_size) // 1_000_000 + 1
         raise UncheckedLog(
             f"{log.name} beside {path} could not be checked: {error}. The check works on a copy, which needs about"
-            f" {needed} MB free in {path.parent}. The till was not opened and nothing was changed. Free some space"
-            f" and start again. Do not delete {log.name}: it may hold sales. If space is not the reason and a"
+            f" {needed} MB free in {path.parent}. It was not opened and nothing was changed. Free some space and"
+            f" try again. Do not delete {log.name}: it may hold sales. If space is not the reason and a"
             f" backup was just put back, move {log.name} and {path.name}-shm to another folder and keep them."
         ) from error
     if alone == "ok":
         raise StaleLog(
             f"{log.name} beside {path} does not belong to it, as when a backup is put back over a till that"
             f" stopped unexpectedly. Nothing was changed. Move {log.name} and {path.name}-shm to another folder"
-            " and start again. Keep them: they may hold sales."
+            " and try again. Keep them: they may hold sales."
         )
     if together == alone == "unreadable":
         raise WrongKey(f"{path} cannot be read with this key")
     raise DamagedLog(
         f"{path} does not read cleanly, either with {log.name} beside it or without. Nothing was changed. Keep"
-        f" {log.name}: it may hold sales. To put back a backup, first move {path.name}, {log.name} and"
-        f" {path.name}-shm together to another folder."
+        f" {log.name}: it may hold sales that can be recovered. Before anything else, copy {path.name}, {log.name}"
+        f" and {path.name}-shm together to another drive, and delete nothing. Only then put back a backup, after"
+        " moving those three out of this folder."
     )
 
 
 def _check_log_of_closed_till(path: Path, key: bytes) -> None:
-    """Check the log unless a till is running in the folder.
+    """Check the log before a backup reads a till's files, unless a running till has done so.
 
-    A running till's log is its own, and the two files copied while it writes may not match each other.
+    A running till's log is its own, and the two files copied while it writes may not match each other. A
+    holder of the folder that has not said it is running may not have checked yet, and reading the files
+    then could write a log left by another copy into the database.
     """
-    if not _log_of(path).is_file():
+    log = _log_of(path)
+    if not log.is_file():
         return
+    folder = path.parent
     try:
-        lock = FolderLock(path.parent)
-    except TillInUse:
-        return
+        try:
+            lock = FolderLock(folder)
+        except TillInUse as error:
+            if marked(folder, OPEN):
+                return
+            raise TillInUse(
+                f"The backup was not made: the till in {folder} is starting, or another backup is checking it."
+                " Try the backup again shortly, or close the till first."
+            ) from error
+        try:
+            lock.mark(CHECKING)
+        except BaseException:
+            lock.release()
+            raise
+    except OSError as error:
+        raise UncheckedLog(
+            f"The backup was not made: {log.name} beside {path} could not be checked, because {error}. Nothing was"
+            f" changed. Do not delete {log.name}: it may hold sales."
+        ) from error
     try:
         _check_log(path, key)
     finally:
