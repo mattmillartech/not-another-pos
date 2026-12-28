@@ -15,7 +15,7 @@ All of them carry the runtime dependencies from `uv.lock`, checked against its h
 
 ## Building
 
-The scripts in `ci/` are what CI runs. Each builds the committed source (`HEAD`) into `build/packages/`, needs [uv](https://docs.astral.sh/uv/) and the network, and is meant for a throwaway machine or container of the target system:
+The scripts in `ci/` are what CI runs. Each builds into `build/packages/`, needs [uv](https://docs.astral.sh/uv/) and the network, and is meant for a throwaway machine or container of the target system. The Linux scripts build the committed source (`HEAD`); the Windows script builds the files as they are in the checkout.
 
 ```bash
 sh packaging/ci/build-deb.sh     # Ubuntu 24.04: git build-essential debhelper
@@ -24,10 +24,10 @@ sh packaging/ci/build-rpm.sh     # Fedora: git rpm-build python3-devel python3-h
 ```
 
 ```powershell
-./packaging/ci/build-windows.ps1   # Windows with Inno Setup 6
+./packaging/ci/build-windows.ps1   # Windows with Inno Setup 6, in PowerShell 7.4 or newer (not Windows PowerShell 5.1)
 ```
 
-The wheels and, for the `.deb`, the Python are fetched first (`prepare-wheelhouse.sh`); the package build itself installs them offline. The `ci/verify-*` scripts are for throwaway machines only: they add users and tools, or install and uninstall.
+The Linux scripts fetch the wheels and, for the `.deb`, the Python first; `dpkg-buildpackage`, `makepkg` and `rpmbuild` then install them offline. The Windows script fetches from the network as it builds. The `ci/verify-*` scripts are for throwaway machines only: they add users and tools, or install and uninstall.
 
 ## What CI verifies
 
@@ -35,10 +35,10 @@ For each of the four packages, one job builds it and a second job installs it on
 
 - The installed Python, `napos`, `sqlcipher3` and PySide6 are the packaged ones.
 - The packaged driver reports a cipher version, opens a fixture with the right key, and refuses a schema read with a wrong key or with plain SQLite.
-- The installed screens load.
+- The installed screens load, from bytecode the package already carried.
 - The installed launcher (Linux) or Startup shortcut (Windows) opens the till's window in fullscreen trial mode, and the database it makes passes the same key checks.
 - Linux: the X11 window plugin finds all its libraries, checked before any display server is installed, and installing does not enable the kiosk for every account (the `.deb` is the one that would).
-- Windows: uninstalling removes the program and its shortcuts and keeps the till's data.
+- Windows: setup and uninstall refuse while the till is running, setting up again without the kiosk box removes the Startup shortcut, and uninstalling removes the program and its shortcuts and keeps the till's data.
 
 ## Still to check on a real machine
 
@@ -72,7 +72,7 @@ Install with the distribution's package manager, for example `sudo apt-get insta
 
 ### Windows 10/11
 
-Run the installer as the till user. It adds a Start menu entry, and ticking "Start the till fullscreen when this account signs in" adds a Startup shortcut. No separate Python is needed.
+Run the installer as the till user. It installs to a fixed folder, and it and the uninstaller ask you to close a running till first. It adds a Start menu entry, and ticking "Start the till fullscreen when this account signs in" adds a Startup shortcut. No separate Python is needed.
 
 To run from source instead, `windows/install-kiosk.ps1` installs into a private virtual environment (it needs Python 3.12 or newer and does not use `uv.lock`), and `windows/napos-kiosk-startup.cmd` is a Startup launcher for that environment. Do not use either alongside the installer.
 

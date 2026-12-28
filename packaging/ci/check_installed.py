@@ -8,6 +8,7 @@ PREFIX is where the package put its Python code. Every check raises on failure.
 
 from __future__ import annotations
 
+import importlib.util
 import secrets
 import sqlite3
 import sys
@@ -34,6 +35,21 @@ def require_installed(prefix: Path) -> None:
         where = Path(str(module.__file__)).resolve()
         require(where.is_relative_to(prefix.resolve()), f"{module.__name__} came from {where}, not {prefix}")
     print(f"ok: napos, sqlcipher3 and PySide6 come from {prefix}")
+
+
+def require_compiled(prefix: Path) -> None:
+    """What the till has loaded was compiled by the package, so no start compiles it again."""
+    for module in list(sys.modules.values()):
+        source = Path(str(getattr(module, "__file__", None)))
+        if source.suffix != ".py" or not source.is_relative_to(prefix):
+            continue
+        compiled = Path(importlib.util.cache_from_source(str(source)))
+        require(compiled.is_file(), f"no bytecode was packaged for {source}")
+        if sys.platform == "win32":
+            # 1 marks bytecode that is used without looking at its source's time.
+            flags = int.from_bytes(compiled.read_bytes()[4:8], "little")
+            require(flags == 1, f"the bytecode for {source} depends on the file's time")
+    print("ok: what was loaded had been compiled by the package")
 
 
 def schema_tables(connection: Any) -> int:
@@ -108,6 +124,7 @@ def main(arguments: list[str]) -> None:
     if mode == "driver":
         check_driver()
         check_screens()
+        require_compiled(prefix)
     elif mode == "till":
         folder = Path(arguments[2])
         check_database(folder / "till.db", read_key(folder / "till.key"))

@@ -20,9 +20,10 @@ rm -f "$prefix/python/lib/python3.15/EXTERNALLY-MANAGED"
 
 # Installed scripts name the staging Python, and nothing but the interpreter is needed here.
 find "$prefix/python/bin" -mindepth 1 ! -name 'python*' -delete
-# Compile now, since the till cannot write under /opt. Record installed paths, not staging ones.
+# Compile now, standard library and all, since the till cannot write under /opt and would
+# otherwise compile at every start. -f replaces what pip's own run left with staging paths.
 # PySide6 ships *.tmpl.py templates that are not Python until it fills them in.
-"$python" -I -m compileall -q -x '\.tmpl\.py$' -s "$staging_root" -p / "$prefix/python/lib/python3.15/site-packages"
+"$python" -I -m compileall -q -f -x '\.tmpl\.py$' -s "$staging_root" -p / "$prefix/python/lib/python3.15"
 
 install -d "$staging_root/usr/bin"
 for launcher in napos napos-gui; do
