@@ -27,14 +27,13 @@ from napos.data.store import (
     DrawerCount,
     Handover,
     LedgerPosition,
-    Quote,
     RefundChanged,
     Store,
 )
 from napos.devices import CashDrawer, DeviceStatus
 from napos.domain.access import Person
 from napos.domain.discount import Discount
-from napos.domain.refunds import Choice, Method
+from napos.domain.refunds import Method
 from napos.domain.sale import Product, Sale
 from napos.domain.tax import TaxRate, TaxSettings
 from napos.services import till as till_service
@@ -63,12 +62,8 @@ def store(tmp_path: Path, key: bytes) -> Store:
 
 
 def refund(store: Store, request: str, number: int, quantities: list[int], **options: object) -> Handover:
-    found = store.db.execute("SELECT 1 FROM refund WHERE request = ?", (request,)).fetchone()
     restock = options.pop("restock", frozenset())
-    if found:
-        quote = Quote(tuple(quantities), Choice(0), Handover(0, (), 0, 0))
-    else:
-        quote = store.quotes(number, quantities, **options)[0]  # type: ignore[arg-type]
+    quote = store.quotes(number, quantities, **options)[0]  # type: ignore[arg-type]
     return store.save_refund(request, number, "Alex", "returned", quote, restock=restock, **options)  # type: ignore[arg-type]
 
 
@@ -127,8 +122,9 @@ def test_an_unpaid_sale_is_not_saved(store: Store) -> None:
 
 def test_refund_restocks_only_when_asked_and_cannot_be_repeated(store: Store) -> None:
     number = store.save_sale("c1", "Alex", paid_sale())
-    paid = refund(store, "r1", number, [1000, 0])
-    assert refund(store, "r1", number, [1000, 0]) == paid
+    shown = store.quotes(number, [1000, 0])[0]
+    paid = store.save_refund("r1", number, "Alex", "returned", shown)
+    assert store.save_refund("r1", number, "Alex", "returned", shown) == paid
     assert store.stock("bread") == 6000
     refund(store, "r2", number, [1000, 0], restock=frozenset({0}))
     assert store.stock("bread") == 7000
