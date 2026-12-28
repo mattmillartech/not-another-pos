@@ -3,46 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from PySide6.QtCore import Slot
 
-from ..domain.sale import Sale
 from ..services.methods import MethodDesk
-from ..services.till import SaveFailed, Till
+from ..services.till import SaveFailed
+from .state import ControllerHost
 
 
-class SettingUpMethods:
+class SettingUpMethods(ControllerHost):
     """The part of the controller behind MethodScreen.qml."""
-
-    if TYPE_CHECKING:  # what the controller has
-        till: Till
-        sale: Sale
-        _screen: str
-        _elevated: bool
-        _entry: str
-
-        def _emit(self, message: str = "") -> None: ...
-        def _open_naming(
-            self,
-            purpose: str,
-            text: str = "",
-            *,
-            title: str = "",
-            hint: str = "",
-            done: Callable[[str], str] | None = None,
-        ) -> None: ...
-        def _run_action(
-            self,
-            screen: str,
-            act: Callable[[], str | None],
-            *,
-            allow: bool = True,
-            save_prefix: str = "Not saved: ",
-            before: Callable[[], None] | None = None,
-            after: Callable[[], None] | None = None,
-        ) -> None: ...
-        def _take_marks(self) -> list[str]: ...
 
     def _new_methods(self) -> None:
         self._methods = MethodDesk(self.till)
