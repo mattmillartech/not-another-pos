@@ -3,6 +3,7 @@ import QtQuick
 Item {
     required property var app
     id: root
+    width: 328
     property bool enteringValue: false
     property bool chooseKind: true
     property bool byAmount: false
@@ -27,7 +28,10 @@ Item {
     }
     Label {
         y: 64
+        width: root.width > 328 ? 280 : root.width
         font.pixelSize: 48
+        fontSizeMode: Text.HorizontalFit
+        minimumPixelSize: 28
         text: !root.enteringValue
             ? (root.entry || "-")
             : root.kind === "override"
@@ -36,5 +40,5 @@ Item {
                     ? "$" + (root.entry || "0")
                     : (root.entry || "0") + "%"
     }
-    Keypad { app: root.app; y: root.keypadY }
+    Keypad { app: root.app; x: Math.round((root.width - 328) / 2); y: root.keypadY }
 }

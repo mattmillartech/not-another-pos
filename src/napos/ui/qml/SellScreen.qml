@@ -19,18 +19,43 @@ Item {
         Row {
             spacing: 8
             Rectangle {
+                id: scanPill
+                objectName: "scanStatusPill"
+                readonly property bool showIcon: !v.scannerProblem && !v.search
                 width: 276; height: 56; radius: 8
-                color: v.scannerProblem ? "#fff8eb" : "white"
-                border.color: v.scannerProblem ? "#d9822b" : "#8b949e"
+                color: v.scannerProblem ? "#fff8eb" : scanPillArea.pressed ? "#d5dbe1" : "#e6ebf0"
+                border.color: v.scannerProblem ? "#d9822b" : "transparent"
+                border.width: v.scannerProblem ? 1 : 0
+                Row {
+                    visible: scanPill.showIcon
+                    x: 12
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 1
+                    Repeater {
+                        model: [2, 1, 3, 1, 2, 1, 1, 3, 1, 2]
+                        Rectangle {
+                            width: modelData
+                            height: 22
+                            color: "#5b6670"
+                        }
+                    }
+                }
                 Label {
-                    x: 12; width: 252
+                    x: scanPill.showIcon ? 48 : 12
+                    width: scanPill.showIcon ? 216 : 252
                     anchors.verticalCenter: parent.verticalCenter
                     wrapMode: v.search ? Text.NoWrap : Text.WordWrap
                     maximumLineCount: 2
-                    font.pixelSize: v.scannerProblem ? 15 : 18
+                    font.pixelSize: v.scannerProblem ? 15 : 16
                     font.bold: !!v.scannerProblem
                     color: v.scannerProblem ? "#8a4b08" : "#5b6670"
                     text: v.scannerProblem || (v.search ? "Found: " + v.search : "Scan a barcode or tap an item")
+                }
+                MouseArea {
+                    id: scanPillArea
+                    anchors.fill: parent
+                    enabled: !v.scannerProblem && !v.search && !v.frozen
+                    onClicked: componentRoot.app.openSearch()
                 }
             }
             Btn {
@@ -44,8 +69,7 @@ Item {
             }
             Btn {
                 width: 184
-                height: 48
-                anchors.verticalCenter: parent.verticalCenter
+                height: 56
                 text: "Custom amount"
                 enabled: !v.frozen
                 reason: "Payment taken"
@@ -265,6 +289,7 @@ Item {
         Label { y: 40; width: 600; color: "#4a545e"; text: off.d.mode === "staff" ? (off.d.hint || "") : off.d.current ? "Now " + off.d.current : (off.d.hint || "") }
         DiscountEntry { app: componentRoot.app;
             y: 80
+            width: 600
             enteringValue: off.d.mode === "admin" || off.d.mode === "staff"
             chooseKind: off.d.mode === "admin"
             byAmount: !!off.d.byAmount
@@ -273,19 +298,45 @@ Item {
             unit: off.d.unit || ""
             entry: off.d.mode === "code" ? (off.d.dots || "") : (v.entry || "")
         }
-        Label { x: 340; y: 236; width: 250; wrapMode: Text.WordWrap; font.pixelSize: 24; text: off.d.preview || "" }
+        Label {
+            x: 288; y: 144; width: 312; height: 64
+            horizontalAlignment: Text.AlignRight
+            verticalAlignment: Text.AlignVCenter
+            wrapMode: Text.WordWrap
+            font.pixelSize: 22
+            color: "#4a545e"
+            text: off.d.preview || ""
+        }
         Row {
             y: 560
             spacing: 8
-            Btn { width: 136; height: 72; text: "Cancel"; onTapped: componentRoot.app.closeDiscount() }
             Btn {
-                width: 136; height: 72; primary: true; text: "Apply"
+                width: off.d.mode === "admin" ? 240 : off.d.mode === "code" ? 160 : 144
+                height: 72
+                text: "Cancel"
+                onTapped: componentRoot.app.closeDiscount()
+            }
+            Btn {
+                width: off.d.mode === "admin" ? 352 : off.d.mode === "code" ? 240 : 144
+                height: 72; primary: true; text: "Apply"
                 enabled: off.d.mode === "code" ? !!off.d.dots : !!off.d.preview
                 reason: off.d.mode === "code" ? "Enter a code" : "Enter a value"
                 onTapped: off.d.mode === "code" ? componentRoot.app.applyCode() : componentRoot.app.applyDiscount()
             }
-            Btn { width: 144; height: 72; visible: off.d.mode !== "admin"; text: "Ask admin"; onTapped: componentRoot.app.adminDiscount() }
-            Btn { width: 160; height: 72; visible: off.d.mode === "staff"; text: "Use code"; onTapped: componentRoot.app.discountCode() }
+            Btn {
+                width: off.d.mode === "code" ? 184 : 144
+                height: 72
+                visible: off.d.mode !== "admin"
+                text: "Ask admin"
+                onTapped: componentRoot.app.adminDiscount()
+            }
+            Btn {
+                width: 144
+                height: 72
+                visible: off.d.mode === "staff"
+                text: "Use code"
+                onTapped: componentRoot.app.discountCode()
+            }
         }
         Btn { y: 640; width: 328; height: 48; visible: off.d.mode === "staff" ? !!off.d.removable : !!off.d.current; danger: true; text: "Remove the discount"; onTapped: componentRoot.app.removeDiscount() }
         Label { x: 340; y: 640; width: 260; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
@@ -304,15 +355,19 @@ Item {
             visible: !w.weighed
             Label { width: 600; font.pixelSize: 28; font.bold: true; text: w.name || "" }
             Label { y: 40; text: w.price || "" }
+            Label { x: 240; y: 40; width: 360; horizontalAlignment: Text.AlignRight; wrapMode: Text.WordWrap; color: "#4a545e"; visible: !!w.discount; text: "Line discount: " + (w.discount || "") }
             Label { y: 84; text: w.help || "" }
             Label { y: 120; font.pixelSize: 48; text: (v.entry || "0") + " " + (w.unit || "") }
-            Label { x: 340; y: 132; font.pixelSize: 36; text: w.total || "" }
-            Keypad { app: componentRoot.app; x: 0; y: 200 }
-            Btn { y: 536; width: 160; height: 72; text: "Cancel"; onTapped: componentRoot.app.cancelEntry() }
-            Btn { x: 168; y: 536; width: 160; height: 72; primary: true; text: w.action || "Add"; enabled: !!w.valid; reason: "Enter a quantity"; onTapped: componentRoot.app.acceptEntry() }
-            Label { y: 624; width: 592; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
-            Label { x: 340; y: 212; width: 252; wrapMode: Text.WordWrap; color: "#4a545e"; visible: !!w.discount; text: "Line discount: " + (w.discount || "") }
-            Btn { x: 340; y: 536; width: 252; height: 72; visible: !!w.replacing; text: "Discount item"; onTapped: componentRoot.app.openLineDiscount() }
+            Label { x: 340; y: 132; width: 260; horizontalAlignment: Text.AlignRight; font.pixelSize: 36; text: w.total || "" }
+            Keypad { app: componentRoot.app; x: 136; y: 200 }
+            Row {
+                y: 536
+                spacing: 8
+                Btn { width: w.replacing ? 160 : 240; height: 72; text: "Cancel"; onTapped: componentRoot.app.cancelEntry() }
+                Btn { width: w.replacing ? 240 : 352; height: 72; primary: true; text: w.action || "Add"; enabled: !!w.valid; reason: "Enter a quantity"; onTapped: componentRoot.app.acceptEntry() }
+                Btn { width: 184; height: 72; visible: !!w.replacing; text: "Discount item"; onTapped: componentRoot.app.openLineDiscount() }
+            }
+            Label { y: 624; width: 600; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
         }
 
         // Weighed product panel (live scale + manual gross + preset/live/manual tare)
@@ -411,14 +466,30 @@ Item {
                 width: 600
                 height: 460
                 visible: w.mode === "manual" || !!w.enteringTare
-                Label { font.pixelSize: 38; font.bold: true; text: (w.enteringTare ? "Tare: " : "Gross: ") + (v.entry || "0") + " " + (w.unit || "") }
-                Keypad { app: componentRoot.app; x: 0; y: 56; keyHeight: 64 }
+                Label {
+                    width: 272
+                    font.pixelSize: w.scaleOffline ? 32 : 38
+                    fontSizeMode: Text.HorizontalFit
+                    minimumPixelSize: 22
+                    font.bold: true
+                    text: (w.enteringTare ? "Tare: " : "Gross: ") + (v.entry || "0") + " " + (w.unit || "")
+                }
+                Label {
+                    x: 280; y: 0; width: 320; height: 44
+                    horizontalAlignment: Text.AlignRight
+                    verticalAlignment: Text.AlignVCenter
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: 15
+                    color: "#a3261b"
+                    font.bold: true
+                    text: v.message || (!w.enteringTare && w.blocked) || ""
+                }
                 Rectangle {
                     visible: !!w.scaleOffline
-                    x: 344
-                    y: 56
-                    width: 256
-                    height: Math.min(280, Math.max(104, offlineCol.implicitHeight + 24))
+                    x: 0
+                    y: 44
+                    width: 600
+                    height: 62
                     radius: 8
                     color: "#fdf0ee"
                     border.color: "#a3261b"
@@ -426,12 +497,12 @@ Item {
                     Column {
                         id: offlineCol
                         x: 12
-                        y: 12
+                        y: 6
                         width: parent.width - 24
-                        spacing: 6
+                        spacing: 2
                         Label {
                             width: parent.width
-                            font.pixelSize: 18
+                            font.pixelSize: 15
                             font.bold: true
                             color: "#a3261b"
                             text: "Scale offline"
@@ -439,30 +510,28 @@ Item {
                         Label {
                             width: parent.width
                             wrapMode: Text.WordWrap
-                            font.pixelSize: 15
+                            maximumLineCount: 2
+                            font.pixelSize: 13
                             color: "#16202a"
                             text: w.scaleWarning || ""
                         }
                     }
                 }
-                Btn {
-                    y: 348; width: 160; height: 72
-                    text: "Cancel"
-                    onTapped: w.enteringTare ? componentRoot.app.cancelTare() : componentRoot.app.cancelEntry()
-                }
-                Btn {
-                    x: 168; y: 348; width: 196; height: 72; primary: true
-                    text: w.enteringTare ? "Set tare" : (w.action || "Add")
-                    enabled: w.enteringTare ? !!w.tareEntryValid : !!w.valid
-                    onTapped: w.enteringTare ? componentRoot.app.acceptTare() : componentRoot.app.acceptEntry()
-                }
-                Label {
-                    x: 376; y: 348; width: 224; height: 72
-                    verticalAlignment: Text.AlignVCenter
-                    wrapMode: Text.WordWrap
-                    color: "#a3261b"
-                    font.bold: true
-                    text: v.message || (!w.enteringTare && w.blocked) || ""
+                Keypad { app: componentRoot.app; x: 136; y: w.scaleOffline ? 112 : 56; keyHeight: w.scaleOffline ? 52 : 64 }
+                Row {
+                    y: 348
+                    spacing: 8
+                    Btn {
+                        width: 240; height: 72
+                        text: "Cancel"
+                        onTapped: w.enteringTare ? componentRoot.app.cancelTare() : componentRoot.app.cancelEntry()
+                    }
+                    Btn {
+                        width: 352; height: 72; primary: true
+                        text: w.enteringTare ? "Set tare" : (w.action || "Add")
+                        enabled: w.enteringTare ? !!w.tareEntryValid : !!w.valid
+                        onTapped: w.enteringTare ? componentRoot.app.acceptTare() : componentRoot.app.acceptEntry()
+                    }
                 }
             }
         }
@@ -491,28 +560,34 @@ Item {
             Btn { width: 168; height: 48; text: "Label"; onTapped: componentRoot.app.editCustomLabel() }
         }
         Label { y: 108; width: 336; font.pixelSize: 48; text: "$" + (v.entry || "0") }
-        Label { x: 344; y: 120; width: 256; font.pixelSize: 36; visible: !!customPanel.c.showTotal; text: customPanel.c.total || "" }
-        Label { x: 344; y: 112; width: 256; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: customPanel.c.problem || "" }
-        Keypad { app: componentRoot.app; x: 0; y: 184 }
-        Btn {
-            x: 344; y: 184; width: 256; height: 72
-            visible: !!customPanel.c.taxEnabled
-            selected: !!customPanel.c.taxOn
-            text: customPanel.c.taxText || "Tax"
-            onTapped: componentRoot.app.toggleCustomTax()
-        }
-        Label {
-            x: 344; y: 268; width: 256; wrapMode: Text.WordWrap; color: "#4a545e"
-            visible: !!customPanel.c.taxEnabled
-            text: customPanel.c.taxNote || ""
-        }
+        Label { x: 344; y: 120; width: 256; horizontalAlignment: Text.AlignRight; font.pixelSize: 36; visible: !!customPanel.c.showTotal; text: customPanel.c.total || "" }
+        Label { x: 344; y: 112; width: 256; horizontalAlignment: Text.AlignRight; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: customPanel.c.problem || "" }
+        Keypad { app: componentRoot.app; x: 136; y: 184 }
         Row {
             y: 520
             spacing: 8
-            Btn { width: 160; height: 72; text: "Cancel"; onTapped: componentRoot.app.cancelCustomAmount() }
-            Btn { width: 240; height: 72; primary: true; text: customPanel.c.action || "Add"; enabled: !!customPanel.c.valid; reason: customPanel.c.problem ? "Check amount" : "Enter an amount"; onTapped: componentRoot.app.acceptCustomAmount() }
+            Btn { width: 240; height: 72; text: "Cancel"; onTapped: componentRoot.app.cancelCustomAmount() }
+            Btn { width: 352; height: 72; primary: true; text: customPanel.c.action || "Add"; enabled: !!customPanel.c.valid; reason: customPanel.c.problem ? "Check amount" : "Enter an amount"; onTapped: componentRoot.app.acceptCustomAmount() }
         }
-        Label { y: 608; width: 592; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
+        Row {
+            y: 604
+            spacing: 8
+            visible: !!customPanel.c.taxEnabled
+            Btn {
+                width: 240; height: 48
+                selected: !!customPanel.c.taxOn
+                text: customPanel.c.taxText || "Tax"
+                onTapped: componentRoot.app.toggleCustomTax()
+            }
+            Label {
+                width: 352; height: 48
+                verticalAlignment: Text.AlignVCenter
+                wrapMode: Text.WordWrap
+                color: "#4a545e"
+                text: customPanel.c.taxNote || ""
+            }
+        }
+        Label { y: customPanel.c.taxEnabled ? 660 : 604; width: 600; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
     }
 
     Item {

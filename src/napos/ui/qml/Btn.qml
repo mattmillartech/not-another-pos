@@ -9,14 +9,15 @@ Rectangle {
     property bool primary: false
     property bool selected: false
     property bool danger: false
+    property bool subtle: false
     property int size: 18
     signal tapped()
     signal pressed()
     width: 120
     height: 56
     radius: 8
-    color: !enabled ? "#e4e4e4" : (danger && selected) ? (area.pressed ? "#871f16" : "#a3261b") : primary ? "#14633f" : selected ? "#1f3b57" : area.pressed ? "#d5dbe1" : "#ffffff"
-    border.color: !enabled ? "#8b949e" : danger ? "#a3261b" : primary || selected ? color : "#8b949e"
+    color: !enabled ? "#e4e4e4" : (danger && selected) ? (area.pressed ? "#871f16" : "#a3261b") : primary ? "#14633f" : selected ? "#1f3b57" : area.pressed ? "#d5dbe1" : subtle ? "#f4f6f8" : "#ffffff"
+    border.color: !enabled ? "#8b949e" : danger ? "#a3261b" : primary || selected ? color : subtle ? "#c3cad1" : "#8b949e"
     border.width: danger ? 2 : 1
     Text {
         id: label
@@ -39,7 +40,7 @@ Rectangle {
         fontSizeMode: btn.rightText ? Text.FixedSize : Text.Fit
         minimumPixelSize: 10
         font.bold: btn.primary || (btn.danger && btn.selected)
-        color: !btn.enabled ? "#606060" : btn.primary || btn.selected ? "#ffffff" : btn.danger ? "#a3261b" : "#16202a"
+        color: !btn.enabled ? "#606060" : btn.primary || btn.selected ? "#ffffff" : btn.danger ? "#a3261b" : btn.subtle ? "#4a545e" : "#16202a"
     }
     Text {
         id: reasonLabel
