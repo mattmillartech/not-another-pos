@@ -3343,8 +3343,10 @@ class Controller(
             self._discounting, self._discount_line, self._entry = "", None, ""
         self.sale.remove(index)
         message = ""
-        if not self.sale.lines:  # a discount does not carry over to the next customer
+        if not self.sale.lines:  # a discount or sale note does not carry over to the next customer
             self.sale.discount, self._discounting = None, ""
+            self.sale.note = ""
+            self._note_line = None
             self._checkout = uuid4().hex
             self._allowed = set()  # nor does the answer to "Sell anyway"
         else:
@@ -3429,11 +3431,8 @@ class Controller(
 
     def _park(self, clerk: str) -> str:
         """Hold the basket on screen for this clerk and put an empty one there. Returns what to say."""
-        note = self.sale.note
         try:
             held = self.till.park(clerk, self.sale, self._checkout, self._active)
-            if not note and held.note:
-                self.till.set_parked_note(held.id, "")
         except SaveFailed as error:
             return f"Not held: {error}"
         self._show_sale(self._new_sale(), uuid4().hex, None, clerk)
@@ -3500,7 +3499,7 @@ class Controller(
                 line = replace(line, product=replace(line.product, stock=product.stock, hidden=product.hidden))
             sale.lines.append(line)
         sale.discount = cart.discount
-        sale.note = cart.note
+        sale.note = cart.sale_note
         self._show_sale(sale, cart.checkout, cart.id, self._clerk)
         (self._notice, self._short), self._notice_page = self._resume_notes(resumed), 0
         if resumed.held:

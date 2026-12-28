@@ -770,6 +770,7 @@ class ParkedCart:
     note: str = ""
     checkout: str = ""  # kept, so payments reversed before it was parked still belong to its sale
     resumed: bool = False  # it was on the sale screen, and its sale was never finished
+    sale_note: str = ""  # printed note on the sale itself, separate from the private hold label `note`
 
     @property
     def item_count(self) -> int:
@@ -778,7 +779,7 @@ class ParkedCart:
     @property
     def sale(self) -> Sale:
         """The basket as it was priced, for its totals."""
-        return Sale(lines=[replace(line) for line in self.lines], discount=self.discount, note=self.note)
+        return Sale(lines=[replace(line) for line in self.lines], discount=self.discount, note=self.sale_note)
 
     @property
     def total(self) -> int:

@@ -55,6 +55,20 @@ def test_migration_34_adds_note_columns_to_existing_database(tmp_path: Path, mon
             "INSERT INTO payment (sale_id, position, method, applied, received, vouchers, denomination,"
             " restricted, same_form, gives_change) VALUES (1, 0, 'Cash', 650, 650, 0, 0, 0, 0, 1)"
         )
+        db.execute(
+            "INSERT INTO parked_cart (id, checkout, at, clerk, note, resumed, discount_label,"
+            " discount_points, discount_amount)"
+            " VALUES (1, 'chk-parked-1', '2026-12-27T10:05:00+00:00', 'Alex', 'Blue jacket, forgot wallet',"
+            " 0, '', 0, 0)"
+        )
+        db.execute(
+            "INSERT INTO parked_line (parked_id, position, product_key, name, price, category, weighed,"
+            " unit, eligible, tax, custom, quantity, typed_weight, tax_points, tax_included, discount_kind,"
+            " discount_value, discount_label, tare_weight, tare_source, barcode, code, group_name, size_label,"
+            " supplier)"
+            " VALUES (1, 0, 'bread', 'Bread loaf', 650, 'Bakery', 0, '', '', '', 0, 1000, 0, 0, 0, '',"
+            " 0, '', 0, '', '', '', '', '', '')"
+        )
         db.close()
 
     upgraded = connect(path, key)
@@ -64,6 +78,8 @@ def test_migration_34_adds_note_columns_to_existing_database(tmp_path: Path, mon
         for table in ("sale", "sale_line", "parked_line", "pending_checkout", "pending_line"):
             cols = {row[1] for row in upgraded.execute(f"PRAGMA table_info({table})").fetchall()}
             assert "note" in cols, f"missing note column on {table}"
+        parked_cols = {row[1] for row in upgraded.execute("PRAGMA table_info(parked_cart)").fetchall()}
+        assert "sale_note" in parked_cols, "missing sale_note column on parked_cart"
         store = Store(upgraded)
         saved = store.sale_receipt(1)
         assert saved.note == ""
@@ -71,6 +87,11 @@ def test_migration_34_adds_note_columns_to_existing_database(tmp_path: Path, mon
         past = store.past_sale(1)
         assert past.note == ""
         assert past.notes == [""]
+        # Pre-upgrade parked carts keep their private hold label in `note` and have an empty `sale_note`.
+        parked = store.parked_carts()[0]
+        assert parked.note == "Blue jacket, forgot wallet"
+        assert parked.sale_note == ""
+        assert parked.sale.note == ""
     finally:
         upgraded.close()
 
@@ -144,24 +165,33 @@ def test_hold_resume_and_parked_note_handoff_survive_sale_completion(tmp_path: P
         controller.holdCart()
         assert len(till.parked) == 1
         parked = till.parked[0]
-        assert parked.note == "Gift wrap, no price"
+        assert parked.note == ""  # private hold label stays separate from the printed sale note
+        assert parked.sale_note == "Gift wrap, no price"
         assert parked.lines[1].note == "Slice thick"
 
-        # Edit the parked basket's note on the Parked screen, then resume.
+        # Edit the parked basket's private hold label on the Parked screen, then resume.
         controller.toggleParked()
         controller.editParkedNote(parked.id)
         controller.nameClear()
-        for ch in "Customer returns at 3pm":
+        for ch in "Blue jacket, returns at 3pm":
             controller.nameKey(ch)
         controller.nameOk()
-        assert till.parked[0].note == "Customer returns at 3pm"
+        assert till.parked[0].note == "Blue jacket, returns at 3pm"
+        assert till.parked[0].sale_note == "Gift wrap, no price"
 
         controller.resumeParked(parked.id)
-        assert controller.sale.note == "Customer returns at 3pm"
+        assert controller.sale.note == "Gift wrap, no price"
         assert controller.sale.lines[1].note == "Slice thick"
-        assert controller.view["saleNote"] == "Customer returns at 3pm"
+        assert controller.view["saleNote"] == "Gift wrap, no price"
 
-        # Complete the sale and verify saved sale, receipt reprint, and RefundDesk.
+        # Re-holding keeps the private hold label intact and persists any updated sale note separately.
+        controller.holdCart()
+        assert till.parked[0].note == "Blue jacket, returns at 3pm"
+        assert till.parked[0].sale_note == "Gift wrap, no price"
+        controller.resumeParked(parked.id)
+        assert controller.sale.note == "Gift wrap, no price"
+
+        # Complete the sale and verify saved sale, receipt reprint, and RefundDesk never leak the hold label.
         controller.go("pay")
         controller.quickCash(0)
         controller.acceptCash()
@@ -169,25 +199,55 @@ def test_hold_resume_and_parked_note_handoff_survive_sale_completion(tmp_path: P
         receipt_num = int(controller.view["saved"]["receipt"])
 
         saved_receipt = till.sale_receipt(receipt_num)
-        assert saved_receipt.note == "Customer returns at 3pm"
+        assert saved_receipt.note == "Gift wrap, no price"
         assert saved_receipt.lines[0].note == ""
         assert saved_receipt.lines[1].note == "Slice thick"
 
         reprint = controller._receipt_for_saved(saved_receipt)
         assert " Note: Slice thick" in reprint
-        assert "Note: Customer returns at 3pm" in reprint
-        assert reprint.index("Note: Customer returns at 3pm") < next(
+        assert "Note: Gift wrap, no price" in reprint
+        assert all("Blue jacket" not in line for line in reprint)
+        assert reprint.index("Note: Gift wrap, no price") < next(
             i for i, line in enumerate(reprint) if line.startswith("Total  ")
         )
 
         desk = RefundDesk(till)
         desk.open(receipt_num)
         refund_view = desk.view()
-        assert refund_view["saleNote"] == "Customer returns at 3pm"
+        assert refund_view["saleNote"] == "Gift wrap, no price"
         assert refund_view["rows"][0]["note"] == ""
         assert refund_view["rows"][1]["note"] == "Slice thick"
     finally:
         store.db.close()
+
+
+def test_removing_last_line_clears_sale_note_and_undo_restores_it() -> None:
+    controller = Controller(till=demo_till())
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.editSaleNote()
+    for ch in "Gift wrap":
+        controller.nameKey(ch)
+    controller.nameOk()
+    assert controller.sale.note == "Gift wrap"
+
+    # Removing the last line clears the sale note so it does not leak onto the next customer's sale.
+    controller.remove(0)
+    assert controller.view["count"] == 0
+    assert controller.sale.note == ""
+    assert controller.view["saleNote"] == ""
+
+    # Undo restores both the removed line and the sale note.
+    controller.undo()
+    assert controller.view["count"] == 1
+    assert controller.sale.note == "Gift wrap"
+    assert controller.view["saleNote"] == "Gift wrap"
+
+    # Removing again and ringing up a new customer starts with an empty sale note.
+    controller.remove(0)
+    controller.tap("coffee")
+    assert controller.sale.note == ""
+    assert controller.view["saleNote"] == ""
 
 
 def test_pending_checkout_recovery_preserves_line_and_sale_notes(tmp_path: Path) -> None:
@@ -261,6 +321,11 @@ def test_ui_line_and_sale_notes_flow_frozen_guard_and_displays(qt_app: QGuiAppli
     harness = ScreenHarness(till=till, messages=qt_messages, start_clerk="Alex")
     try:
         app = harness.app
+        # On an empty basket, every cart footer button's disabled reason must fit without clipping.
+        empty_reasons = [w for w in harness.words() if w.text == "Basket is empty" and w.at.left() >= 616]
+        assert len(empty_reasons) >= 4
+        assert all(not w.cut for w in empty_reasons), empty_reasons
+
         # Add piece, weighed, and custom items.
         app.tap("bread")
         app.tap("cheese")

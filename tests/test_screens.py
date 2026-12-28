@@ -2140,8 +2140,8 @@ def test_hold_and_resume_parked_cart_in_demo_mode(screen) -> None:
     controller.acceptEntry()
     assert controller.view["canHold"]
 
-    # Tap Hold in the 400px four-button cart footer (x=616 + 94 + 8 + 47 = 765, y=64 + 416 + 8 + 48 + 8 + 92 + 6 + 24 = 666)
-    tap(765, 666)
+    # Tap Hold in the 400px three-button primary cart footer row (x=616 + 128 + 8 + 64 = 816, y=64 + 378 + 6 + 48 + 6 + 80 + 6 + 24 = 612)
+    tap(816, 612)
     assert controller.view["count"] == 0
     assert controller.view["parkedCount"] == 1
     assert controller.products["bread"].stock == 8000

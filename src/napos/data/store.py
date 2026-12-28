@@ -1836,15 +1836,15 @@ class Store:
         )  # fmt: skip
         if parked_id is None:
             parked_id = self.db.execute(
-                "INSERT INTO parked_cart (at, clerk, note, discount_label, discount_points, discount_amount, checkout)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (values[0], values[1], sale.note, *values[2:], checkout),
+                "INSERT INTO parked_cart (at, clerk, discount_label, discount_points, discount_amount,"
+                " checkout, sale_note) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (*values, checkout, sale.note),
             ).lastrowid
         else:
             changed = self.db.execute(
-                "UPDATE parked_cart SET at = ?, clerk = ?, note = CASE WHEN ? <> '' THEN ? ELSE note END,"
-                " discount_label = ?, discount_points = ?, discount_amount = ?, resumed = 0 WHERE id = ?",
-                (values[0], values[1], sale.note, sale.note, *values[2:], parked_id),
+                "UPDATE parked_cart SET at = ?, clerk = ?, discount_label = ?, discount_points = ?,"
+                " discount_amount = ?, sale_note = ?, resumed = 0 WHERE id = ?",
+                (*values, sale.note, parked_id),
             ).rowcount
             if not changed:
                 raise ValueError("that parked basket is no longer there")
@@ -1854,16 +1854,16 @@ class Store:
 
     def _parked(self, parked_id: int) -> ParkedCart:
         row = self.db.execute(
-            "SELECT at, clerk, note, checkout, resumed, discount_label, discount_points, discount_amount"
+            "SELECT at, clerk, note, checkout, resumed, discount_label, discount_points, discount_amount, sale_note"
             " FROM parked_cart WHERE id = ?",
             (parked_id,),
         ).fetchone()
         if not row:
             raise ValueError("that parked basket is no longer there")
-        at, clerk, note, checkout, resumed, label, points, amount = row
+        at, clerk, note, checkout, resumed, label, points, amount, sale_note = row
         lines = tuple(self._lines("parked_line", "parked_id", parked_id))
         discount = Discount(label, points, amount) if points or amount else None
-        return ParkedCart(parked_id, at, clerk, lines, discount, note, checkout, bool(resumed))
+        return ParkedCart(parked_id, at, clerk, lines, discount, note, checkout, bool(resumed), sale_note)
 
     def park_cart(self, clerk: str, sale: Sale, checkout: str, parked_id: int | None = None) -> ParkedCart:
         """Set an unpaid basket aside. `parked_id` is the one it was resumed from, if any."""
