@@ -37,7 +37,7 @@ For each of the four packages, one job builds it and a second job installs it on
 - The packaged driver reports a cipher version, opens a fixture with the right key, and refuses a schema read with a wrong key or with plain SQLite.
 - The installed screens load, from bytecode the package already carried.
 - The installed launcher (Linux) or Startup shortcut (Windows) opens the till's window in fullscreen trial mode, and the database it makes passes the same key checks.
-- Linux: the X11 window plugin finds all its libraries, checked before any display server is installed, and installing does not enable the kiosk for every account (the `.deb` is the one that would).
+- Linux: the X11 and Wayland window plugins find all their libraries, checked before any display server is installed, and installing does not enable the kiosk for every account (the `.deb` is the one that would).
 - Windows: setup and uninstall refuse while the till is running, setting up again without the kiosk box removes the Startup shortcut, and uninstalling removes the program and its shortcuts and keeps the till's data.
 
 ## Still to check on a real machine

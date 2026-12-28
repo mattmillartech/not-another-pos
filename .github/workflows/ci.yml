@@ -33,21 +33,24 @@ jobs:
           cache-dependency-glob: "uv.lock"
       - name: Display libraries
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libxkbcommon-x11-0 libfontconfig1 libdbus-1-3 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 libxcb-util1
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libxkbcommon-x11-0 libfontconfig1 libdbus-1-3 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 libxcb-util1 libwayland-client0 libwayland-cursor0 libwayland-egl1
       - run: uv sync --locked --extra agent
-      - name: Check XCB plugin dependencies
+      - name: Check XCB and Wayland plugin dependencies
         if: runner.os == 'Linux'
         run: |
-          plugin=$(uv run --locked python -c "from pathlib import Path; from PySide6.QtCore import QLibraryInfo; print(Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath)) / 'platforms' / 'libqxcb.so')")
-          test -f "$plugin"
-          out=$(ldd "$plugin")
-          printf '%s\n' "$out"
-          case "$out" in
-            *"not found"*)
-              echo "Missing shared library dependencies for $plugin" >&2
-              exit 1
-              ;;
-          esac
+          plugins_dir=$(uv run --locked python -c "from PySide6.QtCore import QLibraryInfo; print(QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath))")
+          for rel in platforms/libqxcb.so platforms/libqwayland.so wayland-graphics-integration-client/libqt-plugin-wayland-egl.so; do
+            plugin="$plugins_dir/$rel"
+            test -f "$plugin"
+            out=$(ldd "$plugin")
+            printf '%s:\n%s\n' "$plugin" "$out"
+            case "$out" in
+              *"not found"*)
+                echo "Missing shared library dependencies for $plugin" >&2
+                exit 1
+                ;;
+            esac
+          done
       - run: uv run --locked ruff check .
       - run: uv run --locked ruff format --check .
       - run: uv run --locked --extra agent mypy src/napos scripts
@@ -63,7 +66,7 @@ jobs:
     container: archlinux:latest
     steps:
       - name: Display libraries
-        run: pacman -Syu --noconfirm --needed git libglvnd libxkbcommon libxkbcommon-x11 fontconfig dbus glib2 libxcb xcb-util xcb-util-cursor xcb-util-image xcb-util-keysyms xcb-util-renderutil xcb-util-wm
+        run: pacman -Syu --noconfirm --needed git libglvnd libxkbcommon libxkbcommon-x11 fontconfig dbus glib2 libxcb xcb-util xcb-util-cursor xcb-util-image xcb-util-keysyms xcb-util-renderutil xcb-util-wm wayland
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -75,18 +78,21 @@ jobs:
           cache-dependency-glob: "uv.lock"
           cache-suffix: "arch"
       - run: uv sync --locked --extra agent
-      - name: Check XCB plugin dependencies
+      - name: Check XCB and Wayland plugin dependencies
         run: |
-          plugin=$(uv run --locked python -c "from pathlib import Path; from PySide6.QtCore import QLibraryInfo; print(Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath)) / 'platforms' / 'libqxcb.so')")
-          test -f "$plugin"
-          out=$(ldd "$plugin")
-          printf '%s\n' "$out"
-          case "$out" in
-            *"not found"*)
-              echo "Missing shared library dependencies for $plugin" >&2
-              exit 1
-              ;;
-          esac
+          plugins_dir=$(uv run --locked python -c "from PySide6.QtCore import QLibraryInfo; print(QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath))")
+          for rel in platforms/libqxcb.so platforms/libqwayland.so wayland-graphics-integration-client/libqt-plugin-wayland-egl.so; do
+            plugin="$plugins_dir/$rel"
+            test -f "$plugin"
+            out=$(ldd "$plugin")
+            printf '%s:\n%s\n' "$plugin" "$out"
+            case "$out" in
+              *"not found"*)
+                echo "Missing shared library dependencies for $plugin" >&2
+                exit 1
+                ;;
+            esac
+          done
       - run: uv run --locked --extra agent pytest -n auto
         env:
           QT_QPA_PLATFORM: offscreen
@@ -98,7 +104,7 @@ jobs:
     container: fedora:45
     steps:
       - name: Display libraries
-        run: dnf install -y git libglvnd-egl libglvnd-glx libxkbcommon libxkbcommon-x11 fontconfig dbus-libs glib2 libxcb xcb-util xcb-util-cursor xcb-util-image xcb-util-keysyms xcb-util-renderutil xcb-util-wm
+        run: dnf install -y git libglvnd-egl libglvnd-glx libxkbcommon libxkbcommon-x11 fontconfig dbus-libs glib2 libxcb xcb-util xcb-util-cursor xcb-util-image xcb-util-keysyms xcb-util-renderutil xcb-util-wm libwayland-client libwayland-cursor libwayland-egl
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -110,18 +116,21 @@ jobs:
           cache-dependency-glob: "uv.lock"
           cache-suffix: "fedora"
       - run: uv sync --locked --extra agent
-      - name: Check XCB plugin dependencies
+      - name: Check XCB and Wayland plugin dependencies
         run: |
-          plugin=$(uv run --locked python -c "from pathlib import Path; from PySide6.QtCore import QLibraryInfo; print(Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath)) / 'platforms' / 'libqxcb.so')")
-          test -f "$plugin"
-          out=$(ldd "$plugin")
-          printf '%s\n' "$out"
-          case "$out" in
-            *"not found"*)
-              echo "Missing shared library dependencies for $plugin" >&2
-              exit 1
-              ;;
-          esac
+          plugins_dir=$(uv run --locked python -c "from PySide6.QtCore import QLibraryInfo; print(QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath))")
+          for rel in platforms/libqxcb.so platforms/libqwayland.so wayland-graphics-integration-client/libqt-plugin-wayland-egl.so; do
+            plugin="$plugins_dir/$rel"
+            test -f "$plugin"
+            out=$(ldd "$plugin")
+            printf '%s:\n%s\n' "$plugin" "$out"
+            case "$out" in
+              *"not found"*)
+                echo "Missing shared library dependencies for $plugin" >&2
+                exit 1
+                ;;
+            esac
+          done
       - run: uv run --locked --extra agent pytest -n auto
         env:
           QT_QPA_PLATFORM: offscreen
