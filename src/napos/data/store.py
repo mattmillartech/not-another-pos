@@ -33,6 +33,12 @@ CHANGE = "CASE WHEN p.gives_change THEN p.received - p.applied ELSE 0 END"
 STANDING = "i.reverses IS NULL AND NOT EXISTS (SELECT 1 FROM invoice_payment u WHERE u.reverses = i.id)"
 
 
+# A sale's cash rounding as its payments stand now: what it was rung up with, and what corrections changed.
+ROUNDING = (
+    "sale.rounding + (SELECT coalesce(sum(new_amount - old_amount), 0) FROM payment_correction WHERE sale_id = sale.id)"
+)
+
+
 def _marks(eligible: Iterable[str]) -> str:
     """The methods for marked products that may pay for something, as they are saved."""
     return ",".join(sorted(eligible))
@@ -1010,7 +1016,7 @@ class Store:
     def sale_receipt(self, number: int) -> SavedReceipt:
         """Load all persisted fields needed to rebuild a receipt for `number`."""
         sale = self.db.execute(
-            "SELECT id, at, clerk, total, rounding, discount FROM sale WHERE id = ?", (number,)
+            f"SELECT id, at, clerk, total, {ROUNDING}, discount FROM sale WHERE id = ?", (number,)
         ).fetchone()
         if not sale:
             raise KeyError(number)
@@ -1060,7 +1066,7 @@ class Store:
             at=sale[1],
             clerk=sale[2],
             total=int(sale[3]),
-            rounding=self.sale_rounding(number, sale[4]),
+            rounding=int(sale[4]),
             discount=discount,
             tax_total=tax_total,
             lines=lines,
@@ -1069,15 +1075,8 @@ class Store:
             corrected=corrected is not None,
         )
 
-    def sale_rounding(self, number: int, rung_up: int) -> int:
-        """The cash rounding of a sale as its payments stand now, from the rounding it was rung up with."""
-        row = self.db.execute(
-            "SELECT coalesce(sum(new_amount - old_amount), 0) FROM payment_correction WHERE sale_id = ?", (number,)
-        ).fetchone()
-        return int(rung_up) + int(row[0])
-
     def _load_past_sale(self, number: int) -> _RefundContext:
-        sale = self.db.execute("SELECT rounding, cash_step FROM sale WHERE id = ?", (number,)).fetchone()
+        sale = self.db.execute(f"SELECT {ROUNDING}, cash_step FROM sale WHERE id = ?", (number,)).fetchone()
         if not sale:
             raise KeyError(number)
         rows = self.db.execute(
@@ -1140,7 +1139,7 @@ class Store:
             [r[1] for r in rows],
             tenders,
             refunds,
-            self.sale_rounding(number, sale[0]),
+            sale[0],
             units=[r[6] for r in rows],
             gross_weights=[int(r[7]) for r in rows],
             tare_weights=[int(r[8]) for r in rows],

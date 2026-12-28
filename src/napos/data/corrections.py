@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from ..domain.corrections import Standing, blocked, corrected_amount, refused_target
 from ..domain.payouts import tidy
 from .database import transaction
-from .store import Store
+from .store import ROUNDING, Store
 
 REASON_LENGTH = 60
 
@@ -87,10 +87,9 @@ class CorrectionStore:
             raise ValueError(problem)
         if method == payment.method:
             raise ValueError("That payment is already recorded that way.")
-        sale = self.db.execute("SELECT rounding, cash_step FROM sale WHERE id = ?", (number,)).fetchone()
-        rounding = self.store.sale_rounding(number, sale[0])
+        rounding, step = self.db.execute(f"SELECT {ROUNDING}, cash_step FROM sale WHERE id = ?", (number,)).fetchone()
         last = payment.position == self.standing(number)[-1].position
-        return corrected_amount(payment.amount, method, last, rounding, sale[1])
+        return corrected_amount(payment.amount, method, last, rounding, step)
 
     def correct(
         self,
