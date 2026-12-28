@@ -719,7 +719,11 @@ MIGRATIONS = (
         WHERE first.group_name = product.group_name COLLATE NOCASE ORDER BY first.rowid LIMIT 1
     ) WHERE group_name <> '';
     """,
-    # 33: checkout tax-exemption overrides on sales, parked carts, and pending checkouts, and per line.
+    # 33: optional cash denomination breakdown recorded when closing the day
+    """
+    ALTER TABLE day_close ADD COLUMN denominations TEXT;
+    """,
+    # 34: checkout tax-exemption overrides on sales, parked carts, and pending checkouts, and per line.
     """
     ALTER TABLE sale ADD COLUMN tax_exempt INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE sale ADD COLUMN tax_exempt_reason TEXT NOT NULL DEFAULT '';
