@@ -965,9 +965,17 @@ def _open_locked(
     agent_dir: Path,
 ) -> Till:
     key_file, database = folder / KEY, folder / DATABASE
-    if database.exists() and not database.stat().st_size and database.with_name(f"{DATABASE}-wal").exists():
+    log = database.with_name(f"{DATABASE}-wal")
+    # What to do with the log and its index before a database is put back beside them.
+    aside = f"first move {log.name} and {DATABASE}-shm to another folder, and keep them: they may hold sales."
+    if database.exists() and not database.stat().st_size and log.exists():
         # A first start never gets this far. Opening it would delete the sales still in the other file.
-        raise FileNotFoundError(f"{database} is empty but {DATABASE}-wal is not. Restore {DATABASE} from a backup.")
+        raise FileNotFoundError(
+            f"{database} is empty but {log.name} is not. Restore {DATABASE} from a backup, but {aside}"
+        )
+    if not database.exists() and log.exists() and log.stat().st_size:
+        # A new database here would delete the log.
+        raise FileNotFoundError(f"{database} is missing. Restore it from a backup, but {aside}")
     if key_file.exists():
         if not database.exists():
             # Never start a second, empty ledger beside an old key.

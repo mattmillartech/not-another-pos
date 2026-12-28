@@ -6,7 +6,9 @@ import logging
 import os
 import re
 import secrets
+import shutil
 import sqlite3
+import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -642,8 +644,63 @@ class WrongKey(Exception):
     pass
 
 
+class StaleLog(Exception):
+    """The write-ahead log beside the database belongs to another copy of it."""
+
+
+def _log_of(path: Path) -> Path:
+    return path.with_name(f"{path.name}-wal")
+
+
+def _read_copy(path: Path, key: bytes, with_log: bool) -> str:
+    """Read every page of a private copy: "ok", "damaged", or "unreadable" when it cannot be opened."""
+    prefix = f"{path.name}.check-"
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=prefix) as folder:
+        copy = Path(folder) / path.name
+        shutil.copyfile(path, copy)
+        if with_log:
+            shutil.copyfile(_log_of(path), _log_of(copy))
+        reader = sqlcipher.connect(str(copy), isolation_level=None)
+        try:
+            reader.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
+            reader.execute("SELECT count(*) FROM sqlite_master").fetchone()
+            reader.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            return "damaged" if reader.execute("PRAGMA cipher_integrity_check").fetchall() else "ok"
+        except sqlcipher.OperationalError:
+            raise  # a busy or failing disk says nothing about the log
+        except sqlcipher.DatabaseError:
+            return "unreadable"
+        finally:
+            reader.close()
+
+
+def _check_log(path: Path, key: bytes) -> None:
+    """Refuse a write-ahead log that does not belong to the database, before anything opens the two.
+
+    A log is left behind by a crash and holds saved sales. Beside a restored copy it is another
+    database's: opening them writes it into the restored file and then deletes it. So the two are
+    tried out as copies first, and the files themselves are only read.
+    """
+    log = _log_of(path)
+    if not path.is_file() or not path.stat().st_size or not log.is_file() or not log.stat().st_size:
+        return
+    together = _read_copy(path, key, with_log=True)
+    if together == "ok":
+        return
+    if _read_copy(path, key, with_log=False) == "ok":
+        raise StaleLog(
+            f"{log.name} beside {path} does not belong to it, as when a backup is put back over a till that"
+            f" stopped unexpectedly. Nothing was changed. Move {log.name} and {path.name}-shm to another folder"
+            " and start again. Keep them: they may hold sales."
+        )
+    if together == "unreadable":
+        raise WrongKey(f"{path} cannot be read with this key")
+
+
 def connect(path: Path, key: bytes) -> Connection:
     """Open the database, creating it if needed, and apply any migrations."""
+    if str(path) != ":memory:":
+        _check_log(path, key)
     connection = sqlcipher.connect(str(path), isolation_level=None)
     try:
         # A raw key: the hex form skips key stretching, which random bytes do not need.
@@ -738,6 +795,7 @@ def backup(connection: Connection | Path, destination: Path, key: bytes, replace
     if isinstance(connection, Path):
         if connection.exists() and connection.stat().st_size == 0:
             raise FileNotFoundError(f"{connection} is empty. Restore the database from a backup.")
+        _check_log(connection, key)
         source = str(connection)
     else:
         source = next(row[2] for row in connection.execute("PRAGMA database_list").fetchall() if row[1] == "main")

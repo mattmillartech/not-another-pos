@@ -923,3 +923,13 @@ def test_writing_preserves_plain_domain_messages(exc: Exception) -> None:
     with pytest.raises(SaveFailed) as caught, writing():
         raise exc
     assert str(caught.value) == str(exc)
+
+
+def test_a_log_without_its_database_is_kept_and_says_to_move_it_aside(tmp_path: Path) -> None:
+    open_trial(tmp_path, demo.PRODUCTS, demo.TAX).close()
+    (tmp_path / "till.db").unlink()
+    (tmp_path / "till.db-wal").write_bytes(b"sales")
+    with pytest.raises(FileNotFoundError, match="move till.db-wal and till.db-shm"):
+        open_trial(tmp_path, demo.PRODUCTS, demo.TAX)
+    assert (tmp_path / "till.db-wal").read_bytes() == b"sales"
+    assert not (tmp_path / "till.db").exists()

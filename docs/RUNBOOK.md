@@ -57,6 +57,12 @@ If `till.key` is missing beside `till.db`, startup stops with `FileNotFoundError
 
 Enter the spaced 64-hex recovery key at the prompt and press Enter. This calls `napos.data.keys.restore_key`, creates `DIR/till.key` in binary mode without overwriting an existing file, restricts permissions before writing the 32 raw bytes (`0o600` owner-only permissions on Linux — Ubuntu 24.04 LTS, Arch Linux and Fedora — and `icacls.exe` owner-only ACLs on Windows 10 and Windows 11, keeping SYSTEM and Administrators), and flushes it to disk. Always pass the recovery key via standard input rather than command arguments; if you ever typed it directly into a shell command, clear your shell history afterward so the secret does not stay in shell logs. Once `DIR/till.key` is restored, run `uv run --locked napos --trial DIR` to reopen `till.db`.
 
+### Putting a backup back
+
+Close the till. Before copying the backup to `DIR/till.db`, move `till.db`, `till.db-wal` and `till.db-shm` together to a folder of their own, and keep them: a till that stopped unexpectedly has saved sales in `till.db-wal` that are not in `till.db`. Then copy the backup in and start the till.
+
+Startup refuses a `till.db-wal` that does not belong to `till.db`, and changes neither file; move `till.db-wal` and `till.db-shm` aside and start again. It can tell this for a backup, which is encrypted with a new salt. It cannot tell it for a plain file copy of the same database put back beside a later log, and would replay that log onto it, so always move the three together.
+
 ## Delivery gates
 
 1. **Sell in demo.** All money rules and tests including vouchers, invoices, discounts, custom amounts, payment reversals on unfinished checkouts and refunds (post-sale payment corrections are planned). Encrypted storage, product sizes, manual weights, stock counts, cash rounding and tax, split checkout and crash recovery. Try the packaged app early on low-end hardware with rapid scans, scrolling photos and an unplugged printer. Check each scan appears exactly once and touch remains responsive.

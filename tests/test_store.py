@@ -1,5 +1,7 @@
 import errno
 import os
+import secrets
+import shutil
 import sqlite3
 import stat
 import subprocess
@@ -14,7 +16,7 @@ import pytest
 from sqlcipher3 import dbapi2 as sqlcipher
 
 from napos.data import keys, permissions
-from napos.data.database import MIGRATIONS, WrongKey, backup, connect
+from napos.data.database import MIGRATIONS, StaleLog, WrongKey, backup, connect
 from napos.data.keys import create_key, key_from_recovery, read_key, recovery_text, restore_key
 from napos.data.permissions import restrict_dir, restrict_file, try_to_restrict
 from napos.data.store import (
@@ -1423,3 +1425,64 @@ def test_save_sale_records_non_secret_discount_code_label(store: Store) -> None:
         ).fetchall()
     )
     assert labels == {code_id: "Discount code", admin_id: "Admin", plain_id: ""}
+
+
+def till_stopped_mid_day(tmp_path: Path, key: bytes) -> tuple[Path, Path]:
+    """A backup of one sale, and the files a till leaves when its power is cut after a second."""
+    live = tmp_path / "live"
+    live.mkdir()
+    running = Store(connect(live / "till.db", key))
+    running.put_product(BREAD)
+    running.put_product(SOAP)
+    running.save_sale("c1", "Alex", paid_sale())
+    backup(running.db, tmp_path / "backup.db", key)
+    running.save_sale("c2", "Alex", paid_sale())
+    stopped = tmp_path / "stopped"
+    stopped.mkdir()
+    for name in ("till.db", "till.db-wal", "till.db-shm"):
+        shutil.copyfile(live / name, stopped / name)
+    running.db.close()
+    return tmp_path / "backup.db", stopped
+
+
+def sales_in(path: Path, key: bytes) -> int:
+    db = connect(path, key)
+    try:
+        return int(db.execute("SELECT count(*) FROM sale").fetchone()[0])
+    finally:
+        db.close()
+
+
+def test_the_log_a_power_cut_leaves_keeps_its_sales(tmp_path: Path, key: bytes) -> None:
+    _, stopped = till_stopped_mid_day(tmp_path, key)
+    assert sales_in(stopped / "till.db", key) == 2
+    assert not list(stopped.glob("*.check-*"))
+
+
+@pytest.mark.parametrize("how", ["open", "back up"])
+def test_a_log_left_beside_a_restored_backup_changes_nothing(tmp_path: Path, key: bytes, how: str) -> None:
+    restored, stopped = till_stopped_mid_day(tmp_path, key)
+    database, log = stopped / "till.db", stopped / "till.db-wal"
+    shutil.copyfile(restored, database)
+    before = database.read_bytes(), log.read_bytes()
+
+    with pytest.raises(StaleLog, match="Move till.db-wal and till.db-shm"):
+        if how == "open":
+            connect(database, key)
+        else:
+            backup(database, tmp_path / "again.db", key)
+    assert (database.read_bytes(), log.read_bytes()) == before
+    assert not list(stopped.glob("*.check-*")) and not (tmp_path / "again.db").exists()
+
+    log.rename(tmp_path / "kept-wal")
+    (stopped / "till.db-shm").unlink()
+    assert sales_in(database, key) == 1
+
+
+def test_a_wrong_key_beside_a_log_is_still_a_wrong_key(tmp_path: Path, key: bytes) -> None:
+    _, stopped = till_stopped_mid_day(tmp_path, key)
+    database, log = stopped / "till.db", stopped / "till.db-wal"
+    before = database.read_bytes(), log.read_bytes()
+    with pytest.raises(WrongKey):
+        connect(database, secrets.token_bytes(32))
+    assert (database.read_bytes(), log.read_bytes()) == before
