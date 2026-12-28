@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 from ..data.store import DayClose, DayTotals, DrawerCount, LedgerPosition
@@ -13,6 +13,35 @@ from .till import Till
 
 # The demo opens in the middle of a made-up day.
 DEMO_FLOAT, DEMO_SALES, DEMO_PAYOUTS = 15000, 42635, 6000
+
+# Standard cash denominations in cents, ordered from largest bill to smallest coin.
+DENOMINATIONS: tuple[int, ...] = (10000, 5000, 2000, 1000, 500, 200, 100, 50, 25, 10, 5, 1)
+
+
+def denomination_label(cents: int) -> str:
+    """Short touch-friendly label for a denomination in cents (e.g. '$100', '25c')."""
+    return f"${cents // 100}" if cents >= 100 and cents % 100 == 0 else f"{cents}c"
+
+
+def denomination_total(counts: Mapping[int, int]) -> int:
+    """Validate non-negative integer denomination counts and return their total in cents."""
+    total = 0
+    for denom, qty in counts.items():
+        if type(denom) is not int or denom <= 0:
+            raise ValueError("denomination value must be a positive integer")
+        if type(qty) is not int or qty < 0:
+            raise ValueError("denomination counts cannot be negative")
+        total += denom * qty
+    return total
+
+
+def denomination_lines(counts: Mapping[int, int] | None) -> list[tuple[str, int, int]]:
+    """Non-zero denomination rows as (label, count, subtotal_cents), largest denomination first."""
+    if not counts:
+        return []
+    return [
+        (denomination_label(denom), qty, denom * qty) for denom, qty in sorted(counts.items(), reverse=True) if qty > 0
+    ]
 
 
 @dataclass(frozen=True)
@@ -50,6 +79,9 @@ class DayCloseService:
         self.till = till
         saved = till.drawer_count()
         self.counted: int | None = saved.counted if saved is not None else None
+        self.denominations: dict[int, int] | None = (
+            dict(saved.denominations) if saved is not None and saved.denominations is not None else None
+        )
         self._counted_activity: int = 0
         self._counted_position: LedgerPosition | None = saved.position if saved is not None else None
 
@@ -65,10 +97,16 @@ class DayCloseService:
     def _position(self) -> LedgerPosition:
         return self.till.day_totals().position
 
-    def save_count(self, cents: int, activity: int) -> None:
+    def save_count(self, cents: int, activity: int, denominations: Mapping[int, int] | None = None) -> None:
+        normalized: dict[int, int] | None = None
+        if denominations is not None:
+            if denomination_total(denominations) != cents:
+                raise ValueError("denomination total does not match counted cash")
+            normalized = {denom: qty for denom, qty in sorted(denominations.items(), reverse=True) if qty > 0}
         position = self._position()
-        self.till.save_drawer_count(DrawerCount(cents, position))
+        self.till.save_drawer_count(DrawerCount(cents, position, normalized))
         self.counted = cents
+        self.denominations = normalized
         self._counted_activity = activity
         self._counted_position = position
 
@@ -95,8 +133,11 @@ class DayCloseService:
         summary = self.summary()
         if summary.totals.position != self._counted_position:
             raise ValueError("The drawer changed after this count. Count again.")
-        closed = self.till.close_day(admin, summary.totals, summary.expected, self.counted)
+        closed = self.till.close_day(
+            admin, summary.totals, summary.expected, self.counted, denominations=self.denominations
+        )
         self.counted = None
+        self.denominations = None
         self._counted_activity = 0
         self._counted_position = None
         return closed
@@ -146,6 +187,7 @@ def format_z_report(
     drops: int,
     expected: int,
     counted: int,
+    denominations: Mapping[int, int] | None = None,
     invoices_paid: str = "",
     cash_corrections: int = 0,
     corrections: str = "",
@@ -191,6 +233,10 @@ def format_z_report(
         f"Cash drops  {money(drops)}",
         f"Expected in drawer  {money(expected)}",
         f"Counted  {money(counted)}",
+    ]
+    for label, qty, subtotal in denomination_lines(denominations):
+        lines.append(f"  {label} x {qty}  {money(subtotal)}")
+    lines += [
         f"Difference  {diff_text}",
         f"Next opening float  {money(counted)}",
     ]

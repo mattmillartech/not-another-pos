@@ -719,7 +719,11 @@ MIGRATIONS = (
         WHERE first.group_name = product.group_name COLLATE NOCASE ORDER BY first.rowid LIMIT 1
     ) WHERE group_name <> '';
     """,
-    # 33: dedicated offline append-only stored-value ledger for gift cards and store credit.
+    # 33: optional cash denomination breakdown recorded when closing the day
+    """
+    ALTER TABLE day_close ADD COLUMN denominations TEXT;
+    """,
+    # 34: dedicated offline append-only stored-value ledger for gift cards and store credit.
     """
     CREATE TABLE stored_value_card (
         code TEXT PRIMARY KEY CHECK (code <> ''),

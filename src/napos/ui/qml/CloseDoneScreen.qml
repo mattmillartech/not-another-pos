@@ -191,7 +191,10 @@ Item {
             Label { font.pixelSize: Theme.fontBody; font.bold: true; text: "Cash drawer" }
 
             // Closer together when there are rows that most days lack, so that all stay in the card.
-            property int rowHeight: (d.invoiceCash ? 1 : 0) + (d.cashCorrections ? 1 : 0) > 0 ? 36 : 44
+            readonly property int extraRows: (d.invoiceCash ? 1 : 0) + (d.cashCorrections ? 1 : 0)
+            readonly property bool hasBreakdown: !!(d.denominationSummary)
+            property int rowHeight: hasBreakdown ? (extraRows > 0 ? 30 : 35) : (extraRows > 0 ? 36 : 44)
+            readonly property int expectedHeight: hasBreakdown ? 38 : 46
 
             id: drawer
             Column {
@@ -207,17 +210,40 @@ Item {
                     Item {
                         width: 400
                         height: drawer.rowHeight
-                        Label { width: 250; height: drawer.rowHeight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; text: modelData[0] }
-                        Label { x: 250; width: 150; height: drawer.rowHeight; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; text: modelData[1] || "" }
+                        Label { width: 250; height: drawer.rowHeight; verticalAlignment: Text.AlignVCenter; font.pixelSize: drawer.hasBreakdown && drawer.extraRows > 0 ? Theme.fontMd : Theme.fontBody; text: modelData[0] }
+                        Label { x: 250; width: 150; height: drawer.rowHeight; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: drawer.hasBreakdown && drawer.extraRows > 0 ? Theme.fontMd : Theme.fontBody; text: modelData[1] || "" }
                         Rectangle { y: drawer.rowHeight - 1; width: 400; height: 1; color: Theme.surfaceRowAlt }
                     }
                 }
                 Rectangle { width: 400; height: 1; color: Theme.borderSubtle }
                 Item {
                     width: 400
-                    height: 46
-                    Label { width: 250; height: 46; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; font.bold: true; text: "Expected in drawer" }
-                    Label { x: 250; width: 150; height: 46; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; font.bold: true; text: d.expected || "" }
+                    height: drawer.expectedHeight
+                    Label { width: 250; height: drawer.expectedHeight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; font.bold: true; text: "Expected in drawer" }
+                    Label { x: 250; width: 150; height: drawer.expectedHeight; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; font.bold: true; text: d.expected || "" }
+                }
+                Rectangle { visible: drawer.hasBreakdown; width: 400; height: 1; color: Theme.surfaceRowAlt }
+                Column {
+                    visible: drawer.hasBreakdown
+                    width: 400
+                    topPadding: 6
+                    spacing: 2
+                    Label {
+                        width: 400
+                        font.pixelSize: Theme.fontSm
+                        font.bold: true
+                        color: Theme.textMuted
+                        text: "Cash breakdown"
+                    }
+                    Label {
+                        width: 400
+                        wrapMode: Text.WordWrap
+                        maximumLineCount: 3
+                        elide: Text.ElideRight
+                        font.pixelSize: Theme.fontSm
+                        color: Theme.textPrimary
+                        text: d.denominationSummary || ""
+                    }
                 }
             }
         }

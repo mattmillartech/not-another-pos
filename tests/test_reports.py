@@ -941,3 +941,93 @@ def test_calendar_date_selection_bounds_and_clamping(till: Till) -> None:
     assert desk.first == today and desk.view()["calendar"]["which"] == "first"
     desk.close_calendar()
     assert desk.view()["calendar"] == {}
+
+
+def test_sales_by_hour_groups_chronologically_aggregates_days_attributes_refunds_and_exports_csv(
+    till: Till, desk: ReportDesk, clock: Clock
+) -> None:
+    # Single-day sales at 23:15, 00:05, and 09:30, plus a same-hour sale on another day and a refund in hour 14.
+    clock.at = datetime(2026, 3, 10, 9, 45)
+    sale_prev = new_sale(till, "bread")
+    sale_prev.pay_exact("Debit", sale_prev.due)
+    ring(till, "prev-9", sale_prev)
+
+    clock.at = datetime(2026, 3, 11, 23, 15)
+    sale_late = new_sale(till, "coffee")
+    sale_late.pay_exact("Debit", sale_late.due)
+    ring(till, "late-23", sale_late)
+
+    clock.at = datetime(2026, 3, 11, 0, 5)
+    sale_midnight = new_sale(till, "tea")
+    sale_midnight.pay_exact("Debit", sale_midnight.due)
+    ring(till, "mid-0", sale_midnight)
+
+    clock.at = datetime(2026, 3, 11, 9, 30)
+    sale_morning = new_sale(till, "bread")
+    sale_morning.pay_exact("Debit", sale_morning.due)
+    morning_id = ring(till, "morn-9", sale_morning)
+
+    clock.at = datetime(2026, 3, 11, 14, 20)
+    give_back(till, "ref-14", morning_id, [1000])
+
+    # Single day ("today" is 2026-03-11): chronological order, empty hours omitted, refund in hour 14.
+    today_table = made(desk, "hour", "today")
+    assert today_table.title == "Sales by hour"
+    assert today_table.columns[0].title == "Hour"
+    assert [row[0] for row in today_table.rows] == [
+        "00:00 - 01:00",
+        "09:00 - 10:00",
+        "14:00 - 15:00",
+        "23:00 - 24:00",
+    ]
+    assert by_name(today_table, "Total") == {
+        "00:00 - 01:00": 999,
+        "09:00 - 10:00": 650,
+        "14:00 - 15:00": -650,
+        "23:00 - 24:00": 275,
+    }
+    assert by_name(today_table, "Refunds") == {
+        "00:00 - 01:00": 0,
+        "09:00 - 10:00": 0,
+        "14:00 - 15:00": 650,
+        "23:00 - 24:00": 0,
+    }
+
+    # CSV export uses sales-by-hour-<when>.csv and includes the Hour column and rows.
+    file_name, csv_text = desk.export()
+    assert file_name == "sales-by-hour-2026-03-11.csv"
+    rows = list(csv.reader(io.StringIO(csv_text)))
+    assert rows[0] == ["Hour", *COLUMNS.values()]
+    assert [row[0] for row in rows[1:5]] == [
+        "00:00 - 01:00",
+        "09:00 - 10:00",
+        "14:00 - 15:00",
+        "23:00 - 24:00",
+    ]
+    assert rows[5][0] == "Total" and rows[5][-1] == "12.74"
+
+    # Multi-day ("week"): both 09:xx sales across Mar 10 and Mar 11 aggregate into 09:00 - 10:00.
+    week_table = made(desk, "hour", "week")
+    assert by_name(week_table, "Total") == {
+        "00:00 - 01:00": 999,
+        "09:00 - 10:00": 1300,
+        "14:00 - 15:00": -650,
+        "23:00 - 24:00": 275,
+    }
+
+
+def test_saved_hour_layout_persists_across_restarts(tmp_path: Path) -> None:
+    till, _ = open_past_setup(tmp_path)
+    desk = ReportDesk(till, lambda: NOON)
+    desk.choose_group("hour")
+    desk.choose_period("today")
+    assert desk.save_as("Peak hours") == ""
+    till.close()
+
+    till, _ = open_past_setup(tmp_path)
+    desk = ReportDesk(till, lambda: NOON)
+    saved = desk.view()["layouts"]
+    assert [layout["name"] for layout in saved] == ["Peak hours"]
+    desk.pick_layout(saved[0]["id"])
+    assert (desk.report, desk.group, desk.period) == (SALES, "hour", "today")
+    till.close()

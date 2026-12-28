@@ -53,6 +53,7 @@ GROUPS = {
         "supplier": "Supplier",
         BY_METHOD: "Way of paying",
         "day": "Day",
+        "hour": "Hour",
         "clerk": "Clerk",
     },
     VOUCHERS: {"payment": "Every payment"},
@@ -146,6 +147,7 @@ class Entry(NamedTuple):
     refunds: int
     tax: int  # below zero when it came back
     supplier: str = ""  # as it was when sold; empty for none
+    hour: int = 0  # local hour of the day, 0..23
 
     @property
     def net(self) -> int:
@@ -171,6 +173,7 @@ def sold(
     points: int,
     included: bool,
     supplier: str = "",
+    hour: int = 0,
 ) -> Entry:
     """A line as sold. `shelf` is its price before any discount; `paid` is what the customer owed for it.
 
@@ -178,7 +181,7 @@ def sold(
     """
     gross = shelf - tax_on(shelf, points, True) if included else shelf
     discounts = gross - (paid - tax)
-    return Entry(day, clerk, key, name, category, unit, typed, quantity, gross, discounts, 0, tax, supplier)
+    return Entry(day, clerk, key, name, category, unit, typed, quantity, gross, discounts, 0, tax, supplier, hour)
 
 
 def returned(
@@ -193,9 +196,10 @@ def returned(
     amount: int,
     tax: int,
     supplier: str = "",
+    hour: int = 0,
 ) -> Entry:
     """Goods that came back, on the day and under the clerk of the refund. `amount` includes the tax."""
-    return Entry(day, clerk, key, name, category, unit, typed, -quantity, 0, 0, amount - tax, -tax, supplier)
+    return Entry(day, clerk, key, name, category, unit, typed, -quantity, 0, 0, amount - tax, -tax, supplier, hour)
 
 
 # ----- what was paid -----
@@ -432,6 +436,7 @@ def _grouping(group: str) -> Callable[[Entry], tuple[Any, Any]]:
         "category": category,
         "supplier": supplier,
         "day": lambda entry: (entry.day, entry.day),
+        "hour": lambda entry: (entry.hour, f"{entry.hour:02d}:00 - {entry.hour + 1:02d}:00"),
         "clerk": lambda entry: (entry.clerk, entry.clerk),
     }
     return rules[group]

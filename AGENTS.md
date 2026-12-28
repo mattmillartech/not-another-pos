@@ -8,8 +8,33 @@ Run these commands from the repository root using the locked `uv` environment be
 uv sync --locked --extra agent
 uv run --locked ruff check .
 uv run --locked ruff format --check .
-uv run --locked --extra agent mypy src/napos scripts
+uv run --locked --extra agent mypy src/napos scripts packaging/ci/check_installed.py
 QT_QPA_PLATFORM=offscreen uv run --locked --extra agent pytest -n auto
+```
+
+On Linux, also check packaging shell scripts (matches the Linux `test` job in `.github/workflows/ci.yml`):
+
+```bash
+find packaging -type f -name '*.sh' -print0 | sort -z | xargs -0 -n 1 sh -n
+find packaging -type f -name '*.sh' -print0 | sort -z | xargs -0 shellcheck
+```
+
+On Windows (`pwsh`), also check packaging PowerShell scripts (matches the Windows `test` job in `.github/workflows/ci.yml`):
+
+```powershell
+Get-ChildItem -Path packaging -Recurse -Filter '*.ps1' | ForEach-Object {
+    $tokens = $null; $errors = $null
+    [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errors)
+    if ($errors.Count -gt 0) { $errors | Format-Table Extent, Message -AutoSize; exit 1 }
+}
+Invoke-ScriptAnalyzer -Path packaging -Recurse -Severity Error, Warning
+```
+
+On Windows (PowerShell), mirror the Windows CI pytest flags (`--dist loadscope` with 4 workers to reduce concurrent SQLCipher file contention):
+
+```powershell
+$env:QT_QPA_PLATFORM = "offscreen"
+uv run --locked --extra agent pytest -n 4 --dist loadscope
 ```
 
 To auto-format Python files with Ruff:
@@ -32,6 +57,6 @@ Or run them without installing globally:
 uvx pre-commit run --all-files
 ```
 
-The local `mypy` hook runs `uv run --locked --extra agent mypy src/napos scripts` on Python changes and requires a synced `uv` environment (`uv sync --locked --extra agent`).
+The local `mypy` hook runs `uv run --locked --extra agent mypy src/napos scripts packaging/ci/check_installed.py` on Python changes and requires a synced `uv` environment (`uv sync --locked --extra agent`). The `shellcheck` hook lints `.sh` scripts under `packaging/`.
 
 When upgrading `ruff` in `uv.lock`, keep `rev` for `astral-sh/ruff-pre-commit` in `.pre-commit-config.yaml` pinned to the same version so local hooks and CI stay aligned.
