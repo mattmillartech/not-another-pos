@@ -20,7 +20,7 @@ from .. import demo
 from ..agent.exchange import ExchangeBusy
 from ..agent.protocol import Proposal
 from ..data.reports import local as local_time
-from ..data.store import MAX_DRAWER_CASH, SavedReceipt
+from ..data.store import MAX_DRAWER_CASH, SavedExchange, SavedReceipt
 from ..devices import BarcodeScanner, CashDrawer, DeviceError, Patience, ReceiptPrinter
 from ..devices.hardware import Devices, Hardware
 from ..devices.printer import EscposPrinter
@@ -29,7 +29,13 @@ from ..domain.catalog_csv import ImportMode, PresetName, parse_csv_bytes, valida
 from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS
 from ..domain.discount import CODE, PERCENT_POINTS, STAFF, Discount, admin_discount_label
 from ..domain.money import CASH_STEPS, ONE, line_total, money, parse_decimal, quantity_text
-from ..domain.receipt import ReceiptLine, format_receipt, format_receipt_line, sample_receipt
+from ..domain.receipt import (
+    ReceiptLine,
+    format_exchange_receipt,
+    format_receipt,
+    format_receipt_line,
+    sample_receipt,
+)
 from ..domain.refunds import CARDS, INVOICE
 from ..domain.sale import CUSTOM_LABEL, MAX_CUSTOM, Line, Payment, Product, Sale, item_count, scanned, supplier_problem
 from ..domain.scale import (
@@ -3838,11 +3844,30 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             and not self._picture_for
         )
 
+    def _exchange_scan_active(self) -> bool:
+        """Whether a barcode scan in Exchange mode adds a replacement item."""
+        return (
+            self._screen == "refund"
+            and self._elevated
+            and self._lock is None
+            and self._naming is None
+            and self._drawer_action is None
+            and self._desk.exchange_mode
+            and self._desk.past is not None
+            and not self._desk.reviewing
+            and self._desk.done is None
+            and self._desk.exchange_done is None
+            and self._desk.typing is None
+        )
+
     def _on_scan(self, code: str) -> None:
         """Add what was scanned, or say why it was not."""
         if self._naming and self._naming.purpose == "barcode" and self._elevated and not self._lock:
             self._naming.text, self._naming.message = code, self._code_taken(code)  # saved only by OK
             self._emit()
+            return
+        if self._exchange_scan_active():
+            self._emit(self._desk.scan_replacement(code))
             return
         if self._admin_scan_active():
             product = scanned(self.products.values(), code)
@@ -3969,17 +3994,53 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             return self._desk.number == number
         return self._invoices.one is not None and self._invoices.one.number == number
 
-    def _reprint_past(self, number: int, screen: str) -> None:
-        """Rebuild and reprint a saved sale receipt off-thread. Never opens the drawer or alters records."""
+    def _receipt_for_exchange(self, saved: SavedExchange) -> tuple[str, ...]:
+        """Format a unified exchange receipt from persisted exchange, refund, and replacement sale rows."""
+        when = datetime.fromisoformat(saved.at).astimezone().strftime("%Y-%m-%d %H:%M")
+        settlement: list[tuple[str, int, str]] = []
+        if saved.net_balance > 0:
+            settlement.append((self._method_name(saved.payment_method), saved.net_balance + saved.rounding, ""))
+        elif saved.net_balance < 0:
+            if saved.handover.cash:
+                settlement.append(("Cash back", saved.handover.cash, ""))
+            for back in saved.handover.other:
+                label = (
+                    "Take off the invoice" if back.method == INVOICE else f"Back on {self._method_name(back.method)}"
+                )
+                settlement.append((label, back.amount, ""))
+        return format_exchange_receipt(
+            self.till.shop_profile,
+            original_number=saved.original_sale_id,
+            replacement_number=saved.replacement_sale_id,
+            clerk=saved.clerk,
+            when=when,
+            returned_lines=saved.returned_lines,
+            replacement_lines=[format_receipt_line(line) for line in saved.replacement_receipt.lines],
+            return_credit=saved.return_credit,
+            replacement_total=saved.replacement_total,
+            net_balance=saved.net_balance,
+            settlement_lines=settlement,
+            reason=saved.reason,
+            tax_total=saved.replacement_receipt.tax_total,
+            rounding=saved.rounding,
+            prefix=("TRIAL: not a real sale",) if self.hardware is not None else (),
+        )
+
+    def _reprint_past(self, number: int, screen: str, *, reprint: bool = True) -> None:
+        """Rebuild and print/reprint a saved sale or exchange receipt off-thread. Never opens the drawer or alters records."""
         printer = self.printer
         if printer is None or self._past_reprint.get("printing"):
             return
-        try:
-            saved = self.till.sale_receipt(number)
-        except KeyError:
-            self._emit(f"There is no sale {number}.")
-            return
-        receipt = self._receipt_for_saved(saved)
+        saved_exchange = self.till.exchange_for_sale(number)
+        if saved_exchange is not None:
+            receipt = self._receipt_for_exchange(saved_exchange)
+        else:
+            try:
+                saved = self.till.sale_receipt(number)
+            except KeyError:
+                self._emit(f"There is no sale {number}.")
+                return
+            receipt = self._receipt_for_saved(saved)
         token = object()
         self._past_reprint = {
             "token": token,
@@ -4003,7 +4064,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
                     "number": number,
                     "printing": False,
                     "printerAlert": problem,
-                    "reprintStatus": "" if problem else "Receipt reprinted.",
+                    "reprintStatus": "" if problem else ("Receipt reprinted." if reprint else "Receipt printed."),
                 }
                 message = self._message
                 if problem and not self._showing_past_sale(screen, number):
@@ -4015,7 +4076,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
                 self._emit(message)
 
         self._emit()
-        self._run_off_thread(lambda: self._send_receipt(printer, receipt, reprint=True), done)
+        self._run_off_thread(lambda: self._send_receipt(printer, receipt, reprint=reprint), done)
 
     def _send_receipt(self, printer: ReceiptPrinter, lines: tuple[str, ...], *, reprint: bool = False) -> None:
         if not isinstance(printer, EscposPrinter):
@@ -4937,7 +4998,12 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     def _refund_view(self) -> dict[str, Any]:
         view = self._desk.view()
-        number = self._desk.number if view.get("mode") == "sale" else None
+        if self._desk.exchange_done is not None:
+            number: int | None = self._desk.exchange_done.replacement_sale_id
+        elif view.get("mode") == "sale":
+            number = self._desk.number
+        else:
+            number = None
         view.update(self._past_reprint_view("refund", number))
         return view
 
@@ -4983,14 +5049,13 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     @Slot()
     def refundReprint(self) -> None:
-        if (
-            self._elevated
-            and self._screen == "refund"
-            and self._desk.number is not None
-            and not self._desk.reviewing
-            and self._desk.done is None
-        ):
-            self._reprint_past(self._desk.number, "refund")
+        if not (self._elevated and self._screen == "refund"):
+            return
+        if self._desk.exchange_done is not None:
+            self._reprint_past(self._desk.exchange_done.replacement_sale_id, "refund", reprint=True)
+            return
+        if self._desk.number is not None and not self._desk.reviewing and self._desk.done is None:
+            self._reprint_past(self._desk.number, "refund", reprint=True)
 
     @Slot()
     def refundOpenTyped(self) -> None:
@@ -5060,17 +5125,78 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     @Slot()
     def refundConfirm(self) -> None:
         pulses: list[Callable[[], str]] = []
+        print_exchange_sale: list[int] = []
 
         def act() -> str:
-            saved = self._desk.done
+            saved_refund = self._desk.done
+            saved_exchange = self._desk.exchange_done
             with self.till.defer_drawer(pulses.append):
                 problem = self._desk.confirm(self._clerk or demo.ADMIN)
-            if saved is None and self._desk.done is not None and self._desk.done.cash:
+            if saved_refund is None and self._desk.done is not None and self._desk.done.cash:
                 self._drawer_activity += 1
+            if saved_exchange is None and self._desk.exchange_done is not None:
+                if self._desk.exchange_done.cash_moved:
+                    self._drawer_activity += 1
+                if self.printer is not None:
+                    print_exchange_sale.append(self._desk.exchange_done.replacement_sale_id)
             return problem
 
         self._desk_does(act)
         self._dispatch_drawer(pulses, self._emit_drawer_fallback)
+        if print_exchange_sale:
+            self._reprint_past(print_exchange_sale[0], "refund", reprint=False)
+
+    @Slot(str)
+    def refundSetFlow(self, flow: str) -> None:
+        self._desk_does(lambda: self._desk.set_flow(flow))
+
+    @Slot(bool)
+    def exchangeBrowse(self, open_picker: bool) -> None:
+        self._desk_does(lambda: self._desk.set_browsing(open_picker))
+
+    @Slot()
+    def exchangeSearch(self) -> None:
+        if self._elevated and self._screen == "refund" and self._desk.exchange_mode and self._desk.past is not None:
+
+            def take(query: str) -> str:
+                return self._desk.set_browse_query(query)
+
+            self._naming = Naming(
+                "exchange_search",
+                self._desk.browse_query,
+                title="Find replacement item",
+                hint="Name, barcode or short code",
+                done=take,
+            )
+            self._emit()
+
+    @Slot()
+    def exchangeClearSearch(self) -> None:
+        self._desk_does(self._desk.clear_browse_query)
+
+    @Slot(int)
+    def exchangeBrowseTurn(self, by: int) -> None:
+        self._desk_does(lambda: self._desk.turn_browse(by))
+
+    @Slot(str)
+    def exchangeAddProduct(self, key: str) -> None:
+        self._desk_does(lambda: self._desk.add_replacement(key))
+
+    @Slot(int, int)
+    def exchangeStepReplacement(self, index: int, by: int) -> None:
+        self._desk_does(lambda: self._desk.step_replacement(index, by))
+
+    @Slot(int)
+    def exchangeRemoveReplacement(self, index: int) -> None:
+        self._desk_does(lambda: self._desk.remove_replacement(index))
+
+    @Slot(int)
+    def exchangeReplacementTurn(self, by: int) -> None:
+        self._desk_does(lambda: self._desk.turn_replacements(by))
+
+    @Slot(str)
+    def exchangePayMethod(self, method: str) -> None:
+        self._desk_does(lambda: self._desk.set_pay_method(method))
 
     # ----- cash drawer actions -----
 

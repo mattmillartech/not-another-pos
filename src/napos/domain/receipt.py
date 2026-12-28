@@ -95,6 +95,63 @@ def format_receipt(
     return tuple(receipt)
 
 
+def format_exchange_receipt(
+    shop: ShopProfile,
+    *,
+    original_number: int,
+    replacement_number: int,
+    clerk: str,
+    when: str,
+    returned_lines: Sequence[tuple[str, str, int]],
+    replacement_lines: Sequence[str],
+    return_credit: int,
+    replacement_total: int,
+    net_balance: int,
+    settlement_lines: Sequence[tuple[str, int, str]],
+    reason: str = "",
+    tax_total: int = 0,
+    rounding: int = 0,
+    prefix: Sequence[str] = (),
+) -> tuple[str, ...]:
+    """Format a unified plain-text exchange receipt listing returned items, replacements, and net settlement."""
+    clean = shop.normalized()
+    receipt: list[str] = [line for line in prefix if line]
+    if clean.name:
+        receipt.append(clean.name)
+    receipt.extend(clean.header_lines)
+    receipt.extend(
+        (
+            f"Exchange  \u00b7  Sale #{original_number} \u2192 #{replacement_number}  \u00b7  {clerk}",
+            when,
+            "Returned items",
+            *(f"{name}  \u00d7 {qty}  -{money(amount)}" for name, qty, amount in returned_lines),
+            "Replacement items",
+            *replacement_lines,
+            f"Return credit  -{money(return_credit)}",
+            f"Replacement total  {money(replacement_total)}",
+        )
+    )
+    if tax_total:
+        receipt.append(f"Replacement tax, included above  {money(tax_total)}")
+    if rounding:
+        receipt.append(f"Cash rounding  {money(rounding)}")
+    if net_balance == 0:
+        receipt.append("Net settlement  $0.00 (Even exchange)")
+    elif net_balance > 0:
+        receipt.append(f"Net balance collected  {money(net_balance + rounding)}")
+    else:
+        receipt.append(f"Net balance refunded  {money(-net_balance)}")
+    for label, amount_cents, note in settlement_lines:
+        receipt.append(f"{label}  {money(amount_cents)}" if amount_cents else label)
+        if note:
+            receipt.append(note)
+    if reason:
+        receipt.append(f"Reason: {reason}")
+    if clean.receipt_footer:
+        receipt.append(clean.receipt_footer)
+    return tuple(receipt)
+
+
 def sample_receipt(shop: ShopProfile, *, when: str = "2026-12-27 14:20", clerk: str = "Alex") -> tuple[str, ...]:
     """Format a sample receipt for live preview and test printing."""
     items = (

@@ -207,8 +207,8 @@ def test_a_refund_is_reviewed_confirmed_once_and_restocked(screen) -> None:
     QTest.qWait(50)
     assert controller.view["refund"]["sales"][0]["total"] == "$15.75"
     tap(308, 152)  # the sale in the list
-    tap(564, 148)  # All on the first line
-    tap(130, 148)  # back into stock
+    tap(564, 194)  # All on the first line (below the Refund/Exchange mode toggle)
+    tap(130, 194)  # back into stock
     assert controller.view["refund"]["gives"] == [{"label": "Cash", "amount": "$13.00"}]
     tap(820, 724)  # Review is off until there is a reason
     assert controller.view["refund"]["mode"] == "sale"

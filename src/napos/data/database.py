@@ -649,6 +649,37 @@ MIGRATIONS = (
         AND EXISTS (SELECT 1 FROM product WHERE product.key = sale_line.product_key
             AND NOT product.weighed AND product.unit = sale_line.unit);
     """,
+    # 31: atomic item exchanges linking an original sale, its return refund, and its replacement sale.
+    # Rows are only ever added, preserving the append-only ledger.
+    """
+    CREATE TABLE exchange (
+        id INTEGER PRIMARY KEY,
+        request TEXT NOT NULL UNIQUE,
+        at TEXT NOT NULL,
+        clerk TEXT NOT NULL,
+        original_sale_id INTEGER NOT NULL REFERENCES sale(id),
+        refund_id INTEGER NOT NULL UNIQUE REFERENCES refund(id),
+        replacement_sale_id INTEGER NOT NULL UNIQUE REFERENCES sale(id),
+        return_credit INTEGER NOT NULL CHECK (return_credit > 0),
+        replacement_total INTEGER NOT NULL CHECK (replacement_total > 0),
+        exchange_credit INTEGER NOT NULL CHECK (exchange_credit > 0),
+        net_balance INTEGER NOT NULL,
+        payment_method TEXT NOT NULL DEFAULT '',
+        rounding INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX exchange_by_original_sale ON exchange(original_sale_id);
+    CREATE TRIGGER exchange_no_update BEFORE UPDATE ON exchange
+    BEGIN SELECT RAISE(ABORT, 'exchanges are never changed'); END;
+    CREATE TRIGGER exchange_no_delete BEFORE DELETE ON exchange
+    BEGIN SELECT RAISE(ABORT, 'exchanges are never deleted'); END;
+    CREATE TRIGGER exchange_no_replace BEFORE INSERT ON exchange
+    WHEN EXISTS (
+        SELECT 1 FROM exchange
+        WHERE id = NEW.id OR request = NEW.request
+           OR refund_id = NEW.refund_id OR replacement_sale_id = NEW.replacement_sale_id
+    )
+    BEGIN SELECT RAISE(ABORT, 'exchanges are never replaced'); END;
+    """,
 )
 
 

@@ -7,16 +7,20 @@ from datetime import date, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
-from ..data.store import Handover, PastSale, Quote, RefundChanged
+from ..data.store import ExchangeQuote, ExchangeResult, Handover, PastSale, Quote, RefundChanged
 from ..domain.invoices import WAYS
 from ..domain.money import ONE, money, parse_decimal, quantity_text
 from ..domain.payouts import Period
 from ..domain.receipt import format_weight_breakdown
 from ..domain.refunds import CARDS, CASH, INVOICE
+from ..domain.sale import Product, Sale, scanned
 from .till import SaveFailed, Till
 
 SALES = 8  # past sales on one page
-LINES = 4  # sale lines on one page
+LINES = 4  # sale lines on one page in refund mode
+EXCHANGE_RETURN_LINES = 2  # return lines on one page in exchange mode
+EXCHANGE_REPLACEMENT_LINES = 2  # replacement lines on one page in exchange mode
+EXCHANGE_BROWSE_ITEMS = 10  # catalog products on one page of the inline replacement picker
 READ_BACK = 12  # returned lines on one page of the review
 REASONS = ("Changed their mind", "Damaged or spoiled", "Rang up wrong", "Something else")
 DATE_PRESETS = ("all", "today", "yesterday", "week")
@@ -46,10 +50,12 @@ class RefundDesk:
         self.number: int | None = None
         self.past: PastSale | None = None
         self.done: Handover | None = None
+        self.exchange_done: ExchangeResult | None = None
         self._made: Quote | None = None  # the quote the saved refund was made from
         self._reset()
 
     def _reset(self) -> None:
+        self.flow = "refund"  # "refund" or "exchange"
         self.back: list[int] = []
         self.restock: set[int] = set()
         self.choice = 0
@@ -58,10 +64,24 @@ class RefundDesk:
         self.reviewing = False
         # What the clerk is looking at while reviewing, with the value of each line. Confirming sends this.
         self.reviewed: tuple[Quote, tuple[int, ...]] | None = None
+        self.reviewed_exchange: tuple[ExchangeQuote, tuple[int, ...], Sale] | None = None
         self.typing: int | None = None
         self.line_page = 0
         self.review_page = 0
-        self.request = uuid4().hex  # one per refund, so a retry cannot pay twice
+        self.replacements: list[tuple[str, int]] = []  # (product_key, quantity_thousandths)
+        self.replacement_page = 0
+        self.pay_method = CASH
+        self.browsing = False
+        self.browse_query = ""
+        self.browse_page = 0
+        self.request = uuid4().hex  # one per refund or exchange, so a retry cannot pay twice
+
+    @property
+    def exchange_mode(self) -> bool:
+        return self.flow == "exchange"
+
+    def _lines_per_page(self) -> int:
+        return EXCHANGE_RETURN_LINES if self.exchange_mode else LINES
 
     # ----- what the clerk does -----
 
@@ -96,7 +116,8 @@ class RefundDesk:
             last = max((sum(map(bool, self.back)) - 1) // READ_BACK, 0)
             self.review_page = max(0, min(self.review_page + by, last))
         elif self.past:
-            last = (len(self.past.lines) - 1) // LINES
+            per_page = self._lines_per_page()
+            last = (len(self.past.lines) - 1) // per_page
             self.line_page = max(0, min(self.line_page + by, last))
 
     def open(self, number: int) -> str:
@@ -105,17 +126,166 @@ class RefundDesk:
         except KeyError:
             return f"There is no sale {number}."
         self._reset()
-        self.number, self.past, self.done = number, past, None
+        self.number, self.past, self.done, self.exchange_done = number, past, None, None
         self.back = [0] * len(past.lines)
         return ""
 
     def leave_sale(self) -> None:
-        """Back one step: from the review to the sale, or from the sale to the list."""
-        if self.reviewing and self.done is None:
-            self.reviewing = False
+        """Back one step: from browse or review to the sale, or from the sale to the list."""
+        if self.browsing and not self.reviewing and self.done is None and self.exchange_done is None:
+            self.browsing = False
             return
-        self.number, self.past, self.done = None, None, None
+        if self.reviewing and self.done is None and self.exchange_done is None:
+            self.reviewing = False
+            self.reviewed = None
+            self.reviewed_exchange = None
+            return
+        self.number, self.past, self.done, self.exchange_done = None, None, None, None
         self._reset()
+
+    def set_flow(self, flow: str) -> None:
+        """Switch between Refund and Exchange modes while editing a past sale."""
+        if (
+            self.past is not None
+            and not self.reviewing
+            and self.done is None
+            and self.exchange_done is None
+            and flow in ("refund", "exchange")
+        ):
+            self.flow = flow
+            self.browsing = False
+            per_page = self._lines_per_page()
+            last = max((len(self.past.lines) - 1) // per_page, 0)
+            self.line_page = min(self.line_page, last)
+
+    def _can_edit_exchange(self) -> bool:
+        return (
+            self.past is not None
+            and self.exchange_mode
+            and not self.reviewing
+            and self.done is None
+            and self.exchange_done is None
+        )
+
+    def set_browsing(self, open_picker: bool) -> None:
+        if self._can_edit_exchange():
+            self.browsing = open_picker
+            if not open_picker:
+                self.browse_page = 0
+
+    def set_browse_query(self, query: str) -> str:
+        """Search or scan for a replacement item by barcode, short code, or name."""
+        if not self._can_edit_exchange():
+            return ""
+        cleaned = " ".join(query.split())
+        if not cleaned:
+            self.browse_query, self.browse_page = "", 0
+            return ""
+        # Exact barcode or short code match adds immediately for fast counter swaps.
+        exact = scanned(self._eligible_catalog(), cleaned)
+        if exact is not None:
+            self.browse_query, self.browse_page, self.browsing = "", 0, False
+            return self.add_replacement(exact.key)
+        self.browse_query, self.browse_page, self.browsing = cleaned, 0, True
+        return ""
+
+    def clear_browse_query(self) -> None:
+        if self._can_edit_exchange():
+            self.browse_query, self.browse_page = "", 0
+
+    def turn_browse(self, by: int) -> None:
+        if self._can_edit_exchange():
+            items = self._filtered_catalog()
+            last = max((len(items) - 1) // EXCHANGE_BROWSE_ITEMS, 0)
+            self.browse_page = max(0, min(self.browse_page + by, last))
+
+    def scan_replacement(self, code: str) -> str:
+        """Add a replacement item from a hardware barcode scan."""
+        if not self._can_edit_exchange():
+            return ""
+        product = scanned(self.till.products.values(), code)
+        if product is None:
+            return f"No product has the barcode {code[:20]}. Nothing was added."
+        if product.weighed:
+            return "Weighed items are not supported in the inline exchange picker."
+        return self.add_replacement(product.key)
+
+    def add_replacement(self, key: str) -> str:
+        if not self._can_edit_exchange():
+            return ""
+        product = self.till.products.get(key)
+        if product is None:
+            return "That product is no longer in the catalogue."
+        if product.weighed:
+            return "Weighed items are not supported in the inline exchange picker."
+        for index, (existing_key, qty) in enumerate(self.replacements):
+            if existing_key == key:
+                self.replacements[index] = (existing_key, qty + ONE)
+                return ""
+        self.replacements.append((key, ONE))
+        self.replacement_page = (len(self.replacements) - 1) // EXCHANGE_REPLACEMENT_LINES
+        return ""
+
+    def step_replacement(self, index: int, by: int) -> None:
+        if not self._can_edit_exchange() or not 0 <= index < len(self.replacements):
+            return
+        key, qty = self.replacements[index]
+        new_qty = qty + by * ONE
+        if new_qty <= 0:
+            self.remove_replacement(index)
+        else:
+            self.replacements[index] = (key, new_qty)
+
+    def remove_replacement(self, index: int) -> None:
+        if not self._can_edit_exchange() or not 0 <= index < len(self.replacements):
+            return
+        self.replacements.pop(index)
+        last = max((len(self.replacements) - 1) // EXCHANGE_REPLACEMENT_LINES, 0)
+        self.replacement_page = min(self.replacement_page, last)
+
+    def turn_replacements(self, by: int) -> None:
+        if self._can_edit_exchange():
+            last = max((len(self.replacements) - 1) // EXCHANGE_REPLACEMENT_LINES, 0)
+            self.replacement_page = max(0, min(self.replacement_page + by, last))
+
+    def set_pay_method(self, method: str) -> None:
+        if self._can_edit_exchange() and method in self._exchange_pay_methods():
+            self.pay_method = method
+
+    def _eligible_catalog(self) -> list[Product]:
+        return sorted(
+            (p for p in self.till.products.values() if not p.hidden and not p.weighed),
+            key=lambda p: (p.display_name.casefold(), p.key),
+        )
+
+    def _filtered_catalog(self) -> list[Product]:
+        items = self._eligible_catalog()
+        cleaned = self.browse_query.strip().casefold()
+        if not cleaned:
+            return items
+        return [
+            p
+            for p in items
+            if cleaned in p.display_name.casefold()
+            or cleaned in p.name.casefold()
+            or (p.code and cleaned in p.code.casefold())
+            or (p.barcode and cleaned in p.barcode.casefold())
+        ]
+
+    def _exchange_pay_methods(self) -> list[str]:
+        methods = [CASH, *CARDS]
+        for key, other in self.till.others.items():
+            if other.active and key not in methods:
+                methods.append(key)
+        return methods
+
+    def _replacement_sale(self) -> Sale:
+        sale = Sale(cash_step=self.till.cash_step, tax=self.till.tax, methods=self.till.methods)
+        for key, qty in self.replacements:
+            product = self.till.products.get(key)
+            if product is not None and qty > 0:
+                sale.add(product, qty)
+        return sale
 
     def _left(self, row: int) -> int:
         assert self.past
@@ -133,7 +303,13 @@ class RefundDesk:
         return f"{quantity_text(quantity)} {unit} net" if unit else quantity_text(quantity)
 
     def _editable(self, row: int) -> bool:
-        return self.past is not None and not self.reviewing and self.done is None and 0 <= row < len(self.back)
+        return (
+            self.past is not None
+            and not self.reviewing
+            and self.done is None
+            and self.exchange_done is None
+            and 0 <= row < len(self.back)
+        )
 
     def set(self, row: int, quantity: int) -> None:
         if self._editable(row):
@@ -184,19 +360,19 @@ class RefundDesk:
             self.restock ^= {row}
 
     def toggle_cash(self) -> str:
-        if self.done is not None:
+        if self.done is not None or self.exchange_done is not None:
             return ""
         self.cash_instead = not self.cash_instead
         return self._look()
 
     def choose(self, index: int) -> str:
-        if self.done is not None:
+        if self.done is not None or self.exchange_done is not None:
             return ""
         self.choice = index
         return self._look()
 
     def set_reason(self, reason: str) -> None:
-        if self.past is not None and not self.reviewing and self.done is None:
+        if self.past is not None and not self.reviewing and self.done is None and self.exchange_done is None:
             self.reason = reason
 
     def _look(self) -> str:
@@ -206,12 +382,22 @@ class RefundDesk:
     def _show_review(self) -> str:
         if self.number is not None and self.till.past_sale(self.number) != self.past:
             self._read_again()
-            return "This sale has changed; look at the refund again."
-        quote = self._quote()[0]
-        self.reviewing = quote is not None
+            noun = "exchange" if self.exchange_mode else "refund"
+            return f"This sale has changed; look at the {noun} again."
+        if self.exchange_mode:
+            self.browsing = False
+            sale = self._replacement_sale()
+            quote, problem = self._exchange_quote(sale)
+            self.reviewing = quote is not None
+            self.reviewed_exchange = None
+            if quote is not None and self.number is not None:
+                self.reviewed_exchange = quote, self.till.line_amounts(self.number, self.back), sale
+            return problem
+        quote_ref = self._quote()[0]
+        self.reviewing = quote_ref is not None
         self.reviewed = None
-        if quote is not None and self.number is not None:
-            self.reviewed = quote, self.till.line_amounts(self.number, self.back)
+        if quote_ref is not None and self.number is not None:
+            self.reviewed = quote_ref, self.till.line_amounts(self.number, self.back)
         return ""
 
     def review(self) -> str:
@@ -223,6 +409,8 @@ class RefundDesk:
         return ""
 
     def confirm(self, clerk: str) -> str:
+        if self.exchange_mode:
+            return self._confirm_exchange(clerk)
         if not self.reviewing or self.reviewed is None or self.number is None or self.done is not None:
             return ""
         quote = self.reviewed[0]
@@ -243,11 +431,41 @@ class RefundDesk:
             return f"Not saved: {error}"
         return self.till.open_for_refund(self.request) if self.done.cash else ""
 
+    def _confirm_exchange(self, clerk: str) -> str:
+        if (
+            not self.reviewing
+            or self.reviewed_exchange is None
+            or self.number is None
+            or self.exchange_done is not None
+        ):
+            return ""
+        quote, _, sale = self.reviewed_exchange
+        try:
+            self.exchange_done = self.till.exchange(
+                self.request,
+                self.number,
+                clerk,
+                self.reason,
+                quote,
+                sale,
+                frozenset(self.restock),
+                self.cash_instead,
+            )
+        except SaveFailed as error:
+            if isinstance(error.__cause__, RefundChanged):
+                self._read_again()
+            return f"Not saved: {error}"
+        if self.exchange_done.cash_collected > 0:
+            return self.till.open_for_sale(self.exchange_done.replacement_sale_id)
+        if self.exchange_done.handover.cash > 0:
+            return self.till.open_for_refund(self.request)
+        return ""
+
     def _read_again(self) -> None:
         """The sale changed after it was reviewed: show it as it is now, to be reviewed again."""
         assert self.number is not None
         self.past = self.till.past_sale(self.number)
-        self.reviewing, self.reviewed, self.choice = False, None, 0
+        self.reviewing, self.reviewed, self.reviewed_exchange, self.choice = False, None, None, 0
         for row in range(len(self.back)):
             self.set(row, self.back[row])
 
@@ -301,11 +519,23 @@ class RefundDesk:
         extra = paid_back(quotes[1]) - paid_back(quotes[0])
         return ["The usual way", f"One voucher fewer, {money(extra)} more money"]
 
+    def _exchange_quote(self, sale: Sale) -> tuple[ExchangeQuote | None, str]:
+        if self.number is None or not any(self.back) or not sale.lines:
+            return None, ""
+        try:
+            return (
+                self.till.quote_exchange(self.number, self.back, sale, self.pay_method, self.cash_instead),
+                "",
+            )
+        except ValueError as error:
+            return None, str(error)
+
     def _rows(self, amounts: tuple[int, ...]) -> list[dict[str, Any]]:
         assert self.past
         rows = []
-        first = self.line_page * LINES
-        for row in range(first, min(first + LINES, len(self.past.lines))):
+        per_page = self._lines_per_page()
+        first = self.line_page * per_page
+        for row in range(first, min(first + per_page, len(self.past.lines))):
             line = self.past.lines[row]
             key = self.past.keys[row]
             product = self.till.products.get(key) if key else None
@@ -364,15 +594,41 @@ class RefundDesk:
                 "query": self.query,
                 "filtered": self.date_preset != "all" or bool(self.query),
             }
-        title = f"Refund  \u00b7  sale {self.number}"
+        title = f"{'Exchange' if self.exchange_mode else 'Refund'}  \u00b7  sale {self.number}"
+        if self.exchange_done is not None:
+            res = self.exchange_done
+            collected = (
+                f"{money(res.net_balance + res.rounding)} by {self.till.method_name(res.payment_method)}"
+                if res.net_balance > 0
+                else ""
+            )
+            return {
+                "mode": "done",
+                "flow": "exchange",
+                "title": title,
+                "gives": self._gives(res.handover, None),
+                "forfeited": money(res.handover.forfeited) if res.handover.forfeited else "",
+                "openByKey": res.cash_moved and not self.till.has_drawer,
+                "exchangeId": res.exchange_id,
+                "replacementNumber": res.replacement_sale_id,
+                "returnCredit": money(res.return_credit),
+                "replacementTotal": money(res.replacement_total),
+                "netBalance": res.net_balance,
+                "netAmount": money(abs(res.net_balance + res.rounding if res.net_balance > 0 else res.net_balance)),
+                "collected": collected,
+                "evenExchange": res.net_balance == 0,
+            }
         if self.done is not None:
             return {
                 "mode": "done",
+                "flow": "refund",
                 "title": title,
                 "gives": self._gives(self.done, self._made),
                 "forfeited": money(self.done.forfeited) if self.done.forfeited else "",
                 "openByKey": bool(self.done.cash) and not self.till.has_drawer,
             }
+        if self.exchange_mode:
+            return self._exchange_view(title)
         quotes, problem = self._quotes()
         quote: Quote | None
         if self.reviewing and self.reviewed is not None:
@@ -397,6 +653,7 @@ class RefundDesk:
         ]
         return {
             "mode": "review" if self.reviewing else "sale",
+            "flow": "refund",
             "title": title,
             "paid": "Paid with " + paid if paid else "Nothing was paid",
             "rows": self._rows(amounts),
@@ -419,6 +676,135 @@ class RefundDesk:
             "reasons": list(REASONS),
             "reason": self.reason,
             "ready": quote is not None and bool(self.reason),
+            "problem": problem,
+            "typing": typing,
+        }
+
+    def _exchange_view(self, title: str) -> dict[str, Any]:
+        assert self.past is not None and self.number is not None
+        ex_quote: ExchangeQuote | None
+        if self.reviewing and self.reviewed_exchange is not None:
+            ex_quote, amounts, sale = self.reviewed_exchange
+            problem = ""
+        else:
+            sale = self._replacement_sale()
+            ex_quote, problem = self._exchange_quote(sale)
+            if any(self.back):
+                try:
+                    amounts = self.till.line_amounts(self.number, self.back)
+                except ValueError:
+                    amounts = ()
+            else:
+                amounts = ()
+        return_credit = ex_quote.return_credit if ex_quote is not None else sum(amounts)
+        replacement_total = ex_quote.replacement_total if ex_quote is not None else sale.total
+        net_balance = replacement_total - return_credit
+        rounding = ex_quote.rounding if ex_quote is not None else 0
+        if ex_quote is None and net_balance > 0 and self.pay_method == CASH:
+            from ..domain.money import round_cash
+
+            rounding = round_cash(net_balance, sale.cash_step) - net_balance
+        by_method: dict[str, int] = {}
+        for tender in self.past.tenders:
+            by_method[tender.method.key] = by_method.get(tender.method.key, 0) + tender.applied
+        paid = ", ".join(f"{self.till.method_name(method)} {money(applied)}" for method, applied in by_method.items())
+        typing = {}
+        if self.typing is not None:
+            left = self._amount(self.typing, self._left(self.typing))
+            asks = "What weight came back, without the container?" if self._unit(self.typing) else "How many came back?"
+            typing = {"name": self.past.names[self.typing], "ask": f"{asks} Up to {left}."}
+        returned = [
+            {"name": self.past.names[row], "quantity": self._amount(row, q), "restock": row in self.restock}
+            for row, q in enumerate(self.back)
+            if q
+        ]
+        priced = sale.priced()
+        all_replacements = [
+            {
+                "index": idx,
+                "key": line.product.key,
+                "name": line.product.display_name,
+                "unitPrice": f"{money(line.product.price)} each",
+                "quantity": quantity_text(line.quantity),
+                "amount": money(line.gross),
+            }
+            for idx, line in enumerate(priced)
+        ]
+        rep_pages = max((len(all_replacements) - 1) // EXCHANGE_REPLACEMENT_LINES + 1, 1)
+        self.replacement_page = max(0, min(self.replacement_page, rep_pages - 1))
+        rep_start = self.replacement_page * EXCHANGE_REPLACEMENT_LINES
+        catalog = self._filtered_catalog()
+        browse_pages = max((len(catalog) - 1) // EXCHANGE_BROWSE_ITEMS + 1, 1)
+        self.browse_page = max(0, min(self.browse_page, browse_pages - 1))
+        browse_start = self.browse_page * EXCHANGE_BROWSE_ITEMS
+        browse_items = [
+            {
+                "key": p.key,
+                "name": p.display_name,
+                "price": money(p.price),
+                "code": p.code or p.barcode,
+            }
+            for p in catalog[browse_start : browse_start + EXCHANGE_BROWSE_ITEMS]
+        ]
+        pay_methods = [{"key": key, "label": self.till.method_name(key)} for key in self._exchange_pay_methods()]
+        if net_balance > 0:
+            net_label = "Net balance to collect"
+            net_display = money(net_balance + rounding)
+        elif net_balance < 0:
+            net_label = "Net balance to give back"
+            net_display = money(-net_balance)
+        elif return_credit > 0 and replacement_total > 0:
+            net_label = "Even exchange"
+            net_display = money(0)
+        else:
+            net_label = "Net balance"
+            net_display = money(0)
+        gives = self._gives(ex_quote.handover, None) if ex_quote is not None and net_balance < 0 else []
+        return {
+            "mode": "review" if self.reviewing else "sale",
+            "flow": "exchange",
+            "title": title,
+            "paid": "Paid with " + paid if paid else "Nothing was paid",
+            "rows": self._rows(amounts),
+            "returned": returned[self.review_page * READ_BACK : (self.review_page + 1) * READ_BACK],
+            "reviewPage": self.review_page,
+            "reviewPages": max((len(returned) - 1) // READ_BACK + 1, 1),
+            "page": self.line_page,
+            "pages": (len(self.past.lines) - 1) // EXCHANGE_RETURN_LINES + 1,
+            "replacements": all_replacements[rep_start : rep_start + EXCHANGE_REPLACEMENT_LINES],
+            "allReplacements": all_replacements,
+            "replacementPage": self.replacement_page,
+            "replacementPages": rep_pages,
+            "browsing": self.browsing,
+            "browseQuery": self.browse_query,
+            "browseItems": browse_items,
+            "browsePage": self.browse_page,
+            "browsePages": browse_pages,
+            "returnCredit": f"-{money(return_credit)}" if return_credit else money(0),
+            "replacementTotal": money(replacement_total),
+            "netBalance": net_balance,
+            "netLabel": net_label,
+            "netDisplay": net_display,
+            "rounding": money(rounding) if rounding else "",
+            "payMethods": pay_methods,
+            "payMethod": self.pay_method,
+            "payMethodLabel": self.till.method_name(self.pay_method),
+            "gives": gives,
+            "forfeited": money(ex_quote.handover.forfeited) if ex_quote and ex_quote.handover.forfeited else "",
+            "choices": [],
+            "choice": 0,
+            "cardPaid": (
+                net_balance < 0
+                and (any(t.method.key in CARDS for t in self.past.tenders) or self.past.invoice_way not in ("", CASH))
+            ),
+            "cashInstead": self.cash_instead,
+            "cashInsteadText": ("Invoice" if self.past.invoice_way else "Card")
+            + " money as cash: "
+            + ("yes" if self.cash_instead else "no"),
+            "keep": "",
+            "reasons": list(REASONS),
+            "reason": self.reason,
+            "ready": ex_quote is not None and bool(self.reason),
             "problem": problem,
             "typing": typing,
         }

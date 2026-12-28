@@ -11,9 +11,22 @@ from ..domain.access import Person
 from ..domain.devices import DeviceSettings
 from ..domain.discount import CODE, DEFAULT_STAFF_LIMIT, PERCENT_POINTS, Discount, code_in
 from ..domain.methods import OtherMethod
-from ..domain.money import CASH_STEPS, ONE, round_cash
+from ..domain.money import CASH_STEPS, ONE, quantity_text, round_cash
 from ..domain.receipt import ReceiptLine
-from ..domain.refunds import CARDS, INVOICE, Choice, Method, MethodReturn, Plan, Refunded, SoldLine, Tender, plan_refund
+from ..domain.refunds import (
+    CARDS,
+    EXCHANGE_CREDIT,
+    INVOICE,
+    Choice,
+    Method,
+    MethodReturn,
+    Plan,
+    Refunded,
+    SoldLine,
+    Tender,
+    net_refund_choice,
+    plan_refund,
+)
 from ..domain.refunds import CASH as CASH_KEY
 from ..domain.sale import Line, ParkedCart, Payment, PendingCheckout, Product, Sale
 from ..domain.scale import WeighSettings
@@ -73,6 +86,68 @@ class Quote:
     quantities: tuple[int, ...]
     choice: Choice
     handover: Handover
+
+
+@dataclass(frozen=True)
+class ExchangeQuote:
+    """One way to settle an exchange, exactly as the clerk is shown and confirms it."""
+
+    quantities: tuple[int, ...]
+    return_credit: int
+    replacement_total: int
+    exchange_credit: int
+    net_balance: int  # replacement_total - return_credit (>0 collect, 0 even, <0 give back)
+    rounding: int  # cash rounding applied when collecting a positive net cash balance
+    payment_method: str  # method used when net_balance > 0, empty otherwise
+    choice: Choice  # net tender-back choice when net_balance < 0, Choice(0) otherwise
+    handover: Handover  # net handover when net_balance < 0, empty Handover otherwise
+
+
+@dataclass(frozen=True)
+class ExchangeResult:
+    """Saved outcome of an atomic exchange."""
+
+    exchange_id: int
+    original_sale_id: int
+    refund_id: int
+    replacement_sale_id: int
+    return_credit: int
+    replacement_total: int
+    exchange_credit: int
+    net_balance: int
+    rounding: int
+    payment_method: str
+    handover: Handover
+
+    @property
+    def cash_collected(self) -> int:
+        return self.net_balance + self.rounding if self.net_balance > 0 and self.payment_method == CASH_KEY else 0
+
+    @property
+    def cash_moved(self) -> bool:
+        return self.cash_collected > 0 or self.handover.cash > 0
+
+
+@dataclass(frozen=True)
+class SavedExchange:
+    """All persisted fields needed to build or reprint a unified exchange receipt."""
+
+    exchange_id: int
+    original_sale_id: int
+    refund_id: int
+    replacement_sale_id: int
+    at: str
+    clerk: str
+    reason: str
+    return_credit: int
+    replacement_total: int
+    exchange_credit: int
+    net_balance: int
+    rounding: int
+    payment_method: str
+    handover: Handover
+    returned_lines: tuple[tuple[str, str, int], ...]
+    replacement_receipt: SavedReceipt
 
 
 def _saved_label(label: str) -> str:
@@ -1494,6 +1569,408 @@ class Store:
                     (refund_id, part.key, held, amount, part.vouchers, part.forfeited, by, part.payment),
                 )
         return handover
+
+    # ----- exchanges -----
+
+    def _exchange_payment_rules(self, replacement_sale: Sale, payment_method: str, net_balance: int) -> Method:
+        if not payment_method:
+            raise ValueError("Choose a payment method for the remaining balance.")
+        if payment_method == INVOICE:
+            raise ValueError("Invoices are not supported for inline exchange balances.")
+        if payment_method == CASH_KEY:
+            return Method(CASH_KEY, change=True)
+        if payment_method in CARDS:
+            return Method(payment_method)
+        rules = replacement_sale.methods.get(payment_method)
+        if rules is None:
+            raise ValueError(f"Unknown payment method: {payment_method}")
+        if rules.restricted and replacement_sale.due_for(payment_method) < net_balance:
+            raise ValueError(f"{payment_method} can only pay for marked products.")
+        if rules.denomination and not rules.change and net_balance % rules.denomination:
+            raise ValueError(f"{payment_method} cannot settle an uneven balance without change.")
+        return rules
+
+    def quote_exchange(
+        self,
+        number: int,
+        quantities: list[int],
+        replacement_sale: Sale,
+        payment_method: str = "",
+        cash_instead_of_card: bool = False,
+    ) -> ExchangeQuote:
+        """Work out the return credit, replacement total, and net settlement for an exchange."""
+        if not any(quantities):
+            raise ValueError("Select at least one returned item.")
+        if not replacement_sale.lines:
+            raise ValueError("Add at least one replacement item.")
+        context = self._load_past_sale(number)
+        past = context.past
+        plan = plan_refund(past.lines, past.tenders, quantities, past.refunds, past.rounding)
+        return_credit = plan.amount
+        replacement_total = replacement_sale.total
+        if return_credit <= 0:
+            raise ValueError("Returned items have no refundable value.")
+        if replacement_total <= 0:
+            raise ValueError("Replacement items must have a value above zero.")
+        exchange_credit = min(return_credit, replacement_total)
+        net_balance = replacement_total - return_credit
+        rounding = 0
+        chosen_method = ""
+        if net_balance > 0:
+            self._exchange_payment_rules(replacement_sale, payment_method, net_balance)
+            chosen_method = payment_method
+            if payment_method == CASH_KEY:
+                rounding = round_cash(net_balance, replacement_sale.cash_step) - net_balance
+            net_choice = Choice(0)
+            handover = Handover(0, (), 0, 0)
+        elif net_balance < 0:
+            net_choice = net_refund_choice(plan.choices[0], exchange_credit)
+            handover = self._hand(context, net_choice, quantities, cash_instead_of_card)
+        else:
+            net_choice = Choice(0)
+            handover = Handover(0, (), 0, 0)
+        return ExchangeQuote(
+            quantities=tuple(quantities),
+            return_credit=return_credit,
+            replacement_total=replacement_total,
+            exchange_credit=exchange_credit,
+            net_balance=net_balance,
+            rounding=rounding,
+            payment_method=chosen_method,
+            choice=net_choice,
+            handover=handover,
+        )
+
+    def save_exchange(
+        self,
+        request: str,
+        number: int,
+        clerk: str,
+        reason: str,
+        confirmed: ExchangeQuote,
+        replacement_sale: Sale,
+        restock: frozenset[int] = frozenset(),
+        cash_instead_of_card: bool = False,
+    ) -> ExchangeResult:
+        """Atomically persist the return refund, replacement sale, stock movements, and exchange link.
+
+        Re-validates the original sale inside the write transaction and aborts with RefundChanged
+        if another refund altered returnable quantities. Repeating the same request key returns
+        the saved ExchangeResult without duplicating any rows or stock movements.
+        """
+        if not reason.strip():
+            raise ValueError("an exchange needs a reason")
+        quantities = list(confirmed.quantities)
+        with transaction(self.db):
+            found = self.db.execute(
+                "SELECT e.id, e.original_sale_id, e.refund_id, e.replacement_sale_id, e.return_credit,"
+                " e.replacement_total, e.exchange_credit, e.net_balance, e.rounding, e.payment_method, r.handover"
+                " FROM exchange e JOIN refund r ON r.id = e.refund_id WHERE e.request = ?",
+                (request,),
+            ).fetchone()
+            if found:
+                return ExchangeResult(
+                    exchange_id=int(found[0]),
+                    original_sale_id=int(found[1]),
+                    refund_id=int(found[2]),
+                    replacement_sale_id=int(found[3]),
+                    return_credit=int(found[4]),
+                    replacement_total=int(found[5]),
+                    exchange_credit=int(found[6]),
+                    net_balance=int(found[7]),
+                    rounding=int(found[8]),
+                    payment_method=str(found[9]),
+                    handover=_handover_from(found[10]),
+                )
+            if not any(quantities):
+                raise ValueError("nothing is being returned")
+            if not replacement_sale.lines:
+                raise ValueError("nothing is replacing the returned items")
+            context = self._load_past_sale(number)
+            past = context.past
+            sold = [line.quantity for line in past.lines]
+            if len(quantities) != len(sold) or any(not 0 <= q <= s for q, s in zip(quantities, sold, strict=True)):
+                raise ValueError("those quantities are not on this sale")
+            for position, (quantity, line) in enumerate(zip(quantities, past.lines, strict=True)):
+                if quantity % ONE and quantity != line.quantity - line.returned and not past.weighed(position):
+                    raise RefundChanged(
+                        "an item sold by the piece comes back in whole numbers, unless it is all that is left;"
+                        " look at the exchange again"
+                    )
+            try:
+                plan = plan_refund(past.lines, past.tenders, quantities, past.refunds, past.rounding)
+            except ValueError as error:
+                raise RefundChanged("this sale has changed; look at the exchange again") from error
+
+            return_credit = plan.amount
+            replacement_total = replacement_sale.total
+            exchange_credit = min(return_credit, replacement_total)
+            net_balance = replacement_total - return_credit
+            if (
+                return_credit != confirmed.return_credit
+                or replacement_total != confirmed.replacement_total
+                or exchange_credit != confirmed.exchange_credit
+                or net_balance != confirmed.net_balance
+            ):
+                raise RefundChanged("the amounts have changed; look at the exchange again")
+
+            rounding = 0
+            net_rules: Method | None = None
+            if net_balance > 0:
+                net_rules = self._exchange_payment_rules(replacement_sale, confirmed.payment_method, net_balance)
+                if confirmed.payment_method == CASH_KEY:
+                    rounding = round_cash(net_balance, replacement_sale.cash_step) - net_balance
+                if rounding != confirmed.rounding:
+                    raise RefundChanged("the rounding has changed; look at the exchange again")
+                net_choice = Choice(0)
+                handover = Handover(0, (), 0, 0)
+            elif net_balance < 0:
+                try:
+                    net_choice = net_refund_choice(plan.choices[0], exchange_credit)
+                except ValueError as error:
+                    raise RefundChanged("this sale has changed; look at the exchange again") from error
+                handover = self._hand(context, net_choice, quantities, cash_instead_of_card)
+                if net_choice != confirmed.choice or handover != confirmed.handover:
+                    raise RefundChanged("the amounts have changed; look at the exchange again")
+            else:
+                net_choice = Choice(0)
+                handover = Handover(0, (), 0, 0)
+
+            at = self.clock()
+            # 1. Return refund record (money_paid is only actual cash handed back; exchange credit is held=1).
+            refund_id = int(
+                self.db.execute(
+                    "INSERT INTO refund (request, sale_id, at, clerk, reason, money, money_paid, handover)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        request,
+                        number,
+                        at,
+                        clerk,
+                        reason,
+                        net_choice.money - net_choice.rounding,
+                        handover.cash,
+                        _handover_text(handover),
+                    ),
+                ).lastrowid
+            )
+            for position, (quantity, amount) in enumerate(zip(quantities, plan.line_amounts, strict=True)):
+                if not quantity:
+                    continue
+                tax = self._tax_back(
+                    context.line_tax[position], context.tax_returned[position], past.lines[position], quantity
+                )
+                self.db.execute(
+                    "INSERT INTO refund_line VALUES (?, ?, ?, ?, ?)", (refund_id, position, quantity, amount, tax)
+                )
+                key = past.keys[position]
+                if position in restock and self._moves(key, past.weighed(position), past.units[position]):
+                    self._movement(key, "returned", quantity, number)
+            # Internal exchange credit row balances the replacement sale's Exchange payment row.
+            self.db.execute(
+                "INSERT INTO refund_method VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (refund_id, EXCHANGE_CREDIT, 1, exchange_credit, 0, 0, EXCHANGE_CREDIT, 0),
+            )
+            if net_balance < 0:
+                to_cards = self._to_cards(context, net_choice, cash_instead_of_card)
+                rows = [(part, 1, part.key) for part in net_choice.methods]
+                rows += [
+                    (part, 0, self._given_by(context, part.key, cash_instead_of_card))
+                    for part in net_choice.money_parts
+                ]
+                for part, held, by in rows:
+                    as_paid = held or by in (CASH_KEY, INVOICE)
+                    amount = part.amount if as_paid else to_cards.get(part.payment, 0)
+                    self.db.execute(
+                        "INSERT INTO refund_method VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        (refund_id, part.key, held, amount, part.vouchers, part.forfeited, by, part.payment),
+                    )
+
+            # 2. Replacement sale record + lines + stock movements + payments.
+            replacement_sale_id = int(
+                self.db.execute(
+                    "INSERT INTO sale (checkout, at, clerk, total, rounding, discount, discount_label, cash_step)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        f"exchange:{request}",
+                        at,
+                        clerk,
+                        replacement_total,
+                        rounding,
+                        0,
+                        "",
+                        replacement_sale.cash_step,
+                    ),
+                ).lastrowid
+            )
+            for position, rep_line in enumerate(replacement_sale.priced()):
+                p = rep_line.product
+                self.db.execute(
+                    "INSERT INTO sale_line (sale_id, position, product_key, name, price, unit, quantity, net,"
+                    " typed_weight, eligible, tax_points, tax, tax_included, discount,"
+                    " discount_kind, discount_value, discount_cents, discount_label,"
+                    " gross_weight, tare_weight, tare_source, category, supplier)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        replacement_sale_id,
+                        position,
+                        p.key,
+                        p.display_name,
+                        p.price,
+                        p.unit,
+                        rep_line.quantity,
+                        rep_line.gross,
+                        rep_line.typed_weight,
+                        _marks(p.eligible),
+                        rep_line.tax_points,
+                        rep_line.tax,
+                        rep_line.tax_included,
+                        rep_line.off,
+                        rep_line.discount_kind,
+                        rep_line.discount_value,
+                        rep_line.discount_cents,
+                        _saved_label(rep_line.discount_label),
+                        rep_line.gross_weight,
+                        rep_line.tare_weight,
+                        rep_line.tare_source,
+                        "" if rep_line.custom else p.category,
+                        "" if rep_line.custom else p.supplier,
+                    ),
+                )
+                if self._moves(p.key, p.weighed, p.unit):
+                    self._movement(p.key, "sold", -rep_line.quantity, replacement_sale_id)
+
+            self.db.execute(
+                "INSERT INTO payment (sale_id, position, method, applied, received, vouchers, denomination,"
+                " restricted, same_form, gives_change) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (replacement_sale_id, 0, EXCHANGE_CREDIT, exchange_credit, exchange_credit, 0, 0, 0, 1, 0),
+            )
+            if net_balance > 0 and net_rules is not None:
+                due_amount = net_balance + rounding
+                count = -(-due_amount // net_rules.denomination) if net_rules.denomination else 0
+                received = count * net_rules.denomination if net_rules.denomination else due_amount
+                self.db.execute(
+                    "INSERT INTO payment (sale_id, position, method, applied, received, vouchers, denomination,"
+                    " restricted, same_form, gives_change) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        replacement_sale_id,
+                        1,
+                        net_rules.key,
+                        due_amount,
+                        received,
+                        count,
+                        net_rules.denomination,
+                        net_rules.restricted,
+                        net_rules.same_form,
+                        net_rules.change,
+                    ),
+                )
+
+            # 3. Exchange link row tying original sale, return refund, and replacement sale.
+            exchange_id = int(
+                self.db.execute(
+                    "INSERT INTO exchange (request, at, clerk, original_sale_id, refund_id, replacement_sale_id,"
+                    " return_credit, replacement_total, exchange_credit, net_balance, payment_method, rounding)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        request,
+                        at,
+                        clerk,
+                        number,
+                        refund_id,
+                        replacement_sale_id,
+                        return_credit,
+                        replacement_total,
+                        exchange_credit,
+                        net_balance,
+                        confirmed.payment_method if net_balance > 0 else "",
+                        rounding,
+                    ),
+                ).lastrowid
+            )
+
+        return ExchangeResult(
+            exchange_id=exchange_id,
+            original_sale_id=number,
+            refund_id=refund_id,
+            replacement_sale_id=replacement_sale_id,
+            return_credit=return_credit,
+            replacement_total=replacement_total,
+            exchange_credit=exchange_credit,
+            net_balance=net_balance,
+            rounding=rounding,
+            payment_method=confirmed.payment_method if net_balance > 0 else "",
+            handover=handover,
+        )
+
+    def _load_saved_exchange(self, where: str, value: int) -> SavedExchange | None:
+        row = self.db.execute(
+            "SELECT e.id, e.original_sale_id, e.refund_id, e.replacement_sale_id, e.at, e.clerk, r.reason,"
+            " e.return_credit, e.replacement_total, e.exchange_credit, e.net_balance, e.rounding,"
+            " e.payment_method, r.handover"
+            f" FROM exchange e JOIN refund r ON r.id = e.refund_id WHERE {where}",
+            (value,),
+        ).fetchone()
+        if not row:
+            return None
+        (
+            exchange_id,
+            original_sale_id,
+            refund_id,
+            replacement_sale_id,
+            at,
+            clerk,
+            reason,
+            return_credit,
+            replacement_total,
+            exchange_credit,
+            net_balance,
+            rounding,
+            payment_method,
+            handover_text,
+        ) = row
+        returned_rows = self.db.execute(
+            "SELECT sl.name, sl.unit, sl.gross_weight, rl.quantity, rl.amount"
+            " FROM refund_line rl"
+            " JOIN sale_line sl ON sl.sale_id = ? AND sl.position = rl.position"
+            " WHERE rl.refund_id = ? ORDER BY rl.position",
+            (original_sale_id, refund_id),
+        ).fetchall()
+        returned_lines = tuple(
+            (
+                str(name),
+                f"{quantity_text(int(qty))} {unit} net" if int(gross_weight) > 0 and unit else quantity_text(int(qty)),
+                int(amount),
+            )
+            for name, unit, gross_weight, qty, amount in returned_rows
+        )
+        return SavedExchange(
+            exchange_id=int(exchange_id),
+            original_sale_id=int(original_sale_id),
+            refund_id=int(refund_id),
+            replacement_sale_id=int(replacement_sale_id),
+            at=str(at),
+            clerk=str(clerk),
+            reason=str(reason),
+            return_credit=int(return_credit),
+            replacement_total=int(replacement_total),
+            exchange_credit=int(exchange_credit),
+            net_balance=int(net_balance),
+            rounding=int(rounding),
+            payment_method=str(payment_method),
+            handover=_handover_from(handover_text),
+            returned_lines=returned_lines,
+            replacement_receipt=self.sale_receipt(int(replacement_sale_id)),
+        )
+
+    def exchange_receipt(self, exchange_id: int) -> SavedExchange:
+        found = self._load_saved_exchange("e.id = ?", exchange_id)
+        if found is None:
+            raise KeyError(exchange_id)
+        return found
+
+    def exchange_for_sale(self, sale_id: int) -> SavedExchange | None:
+        return self._load_saved_exchange("e.replacement_sale_id = ?", sale_id)
 
     # ----- the lines of an unfinished basket, parked or part paid -----
 

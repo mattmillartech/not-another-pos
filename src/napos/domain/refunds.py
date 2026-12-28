@@ -24,6 +24,7 @@ from dataclasses import dataclass, replace
 CASH = "Cash"
 INVOICE = "Invoice"  # money not yet received: until it is paid, a return reduces what is owed
 CARDS = ("Debit", "Credit")  # given back on the card; anything else of this kind is given back as cash
+EXCHANGE_CREDIT = "Exchange"  # internal credit offsetting a return against a replacement sale
 
 
 @dataclass(frozen=True)
@@ -277,3 +278,40 @@ def plan_refund(
     else:
         choices = (more,)
     return Plan(amount, amounts, tuple(as_paid(choice) for choice in choices))
+
+
+def net_refund_choice(choice: Choice, credit_offset: int) -> Choice:
+    """Reduce a refund `Choice` by `credit_offset` cents settled internally as exchange credit.
+
+    When a replacement sale costs less than the returned goods, `credit_offset` equals the
+    replacement total and only the remaining net difference is handed back using the original
+    sale's tender-back priority (invoices, then cards, then cash, then held methods).
+    """
+    if credit_offset <= 0:
+        return choice
+    return_total = choice.money - choice.rounding + sum(p.amount + p.forfeited for p in choice.methods)
+    net_back = return_total - credit_offset
+    if net_back <= 0:
+        return Choice(0)
+
+    remaining = net_back
+    money_parts: list[MethodReturn] = []
+    for part in choice.money_parts:
+        take = min(part.amount, remaining)
+        if take > 0:
+            money_parts.append(MethodReturn(part.key, take, payment=part.payment))
+            remaining -= take
+    money_back = sum(part.amount for part in money_parts)
+
+    methods: list[MethodReturn] = []
+    if remaining > 0:
+        for part in choice.methods:
+            if part.vouchers:
+                raise RefundBlocked("cannot split a fixed-value voucher on a partial net exchange refund")
+            take = min(part.amount, remaining)
+            if take > 0:
+                methods.append(MethodReturn(part.key, take, payment=part.payment))
+                remaining -= take
+    if remaining > 0:
+        raise RefundBlocked("the original payments cannot cover the net exchange refund")
+    return Choice(money_back, tuple(methods), tuple(money_parts))

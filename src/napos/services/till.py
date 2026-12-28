@@ -27,9 +27,12 @@ from ..data.store import (
     DayClose,
     DayTotals,
     DrawerCount,
+    ExchangeQuote,
+    ExchangeResult,
     Handover,
     PastSale,
     Quote,
+    SavedExchange,
     SavedReceipt,
     Store,
     check_drawer_event,
@@ -912,6 +915,61 @@ class Till:
                 ]
                 self._reload(restocked)
         return handover
+
+    def quote_exchange(
+        self,
+        number: int,
+        quantities: list[int],
+        replacement_sale: Sale,
+        payment_method: str = "",
+        cash_instead: bool = False,
+    ) -> ExchangeQuote:
+        return self.store.quote_exchange(number, quantities, replacement_sale, payment_method, cash_instead)
+
+    def exchange(
+        self,
+        request: str,
+        number: int,
+        clerk: str,
+        reason: str,
+        confirmed: ExchangeQuote,
+        replacement_sale: Sale,
+        restock: frozenset[int],
+        cash_instead: bool,
+    ) -> ExchangeResult:
+        with writing():
+            result = self.store.save_exchange(
+                request, number, clerk, reason, confirmed, replacement_sale, restock, cash_instead
+            )
+        self._day_stale = True
+        to_reload: set[str] = set()
+        for line in replacement_sale.lines:
+            current = self.products.get(line.product.key)
+            if current is not None and current.stock is not None:
+                to_reload.add(line.product.key)
+        if restock:
+            try:
+                past = self.store.past_sale(number)
+            except sqlcipher.Error:
+                logging.getLogger(__name__).exception("saved, but the products could not be read again")
+            else:
+                for pos in restock:
+                    if (
+                        pos < len(past.keys)
+                        and confirmed.quantities[pos]
+                        and (current := self.products.get(past.keys[pos])) is not None
+                        and current.stock is not None
+                    ):
+                        to_reload.add(past.keys[pos])
+        if to_reload:
+            self._reload(sorted(to_reload))
+        return result
+
+    def exchange_receipt(self, exchange_id: int) -> SavedExchange:
+        return self.store.exchange_receipt(exchange_id)
+
+    def exchange_for_sale(self, sale_id: int) -> SavedExchange | None:
+        return self.store.exchange_for_sale(sale_id)
 
 
 def open_demo(
