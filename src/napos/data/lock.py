@@ -5,9 +5,12 @@ from __future__ import annotations
 import errno
 import os
 import sys
+import time
 from pathlib import Path
 
 LOCK = "till.lock"
+OPEN = "till.open"  # held by a running till, once it has checked the log beside its database
+CHECKING = "till.checking"  # held by a backup while it checks the log of a closed till
 
 
 class TillInUse(Exception):
@@ -20,8 +23,10 @@ class FolderLock:
     The system keeps the lock, not the file, so the file stays there and an old one means nothing.
     """
 
-    def __init__(self, folder: Path) -> None:
-        handle = os.open(folder / LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+    def __init__(self, folder: Path, name: str = LOCK) -> None:
+        self._folder = folder
+        self._marks: list[FolderLock] = []
+        handle = os.open(folder / name, os.O_RDWR | os.O_CREAT, 0o600)
         self._file = os.fdopen(handle, "r+b")
         try:
             _lock(self._file.fileno())
@@ -33,8 +38,39 @@ class FolderLock:
                 ) from error
             raise OSError(f"{folder} cannot be locked, so it cannot hold a till: {error}") from error
 
+    def mark(self, name: str) -> None:
+        """Say what the holder of the folder is doing, for as long as it holds it."""
+        self._marks.append(_wait_for(self._folder, name))
+
     def release(self) -> None:
+        for mark in self._marks:  # before the folder, so no mark outlives its holder's turn
+            mark.release()
         self._file.close()
+
+
+def _wait_for(folder: Path, name: str) -> FolderLock:
+    """Take a lock that is only ever held for a moment by someone else asking about it."""
+    until = time.monotonic() + 2
+    while True:
+        try:
+            return FolderLock(folder, name)
+        except TillInUse:
+            if time.monotonic() > until:
+                raise
+            time.sleep(0.01)
+
+
+def marked(folder: Path, name: str) -> bool:
+    """Whether the holder of the folder has set this mark."""
+    turn = _wait_for(folder, f"{name}.ask")  # one asks at a time, so none takes another for the holder
+    try:
+        try:
+            FolderLock(folder, name).release()
+        except TillInUse:
+            return True
+        return False
+    finally:
+        turn.release()
 
 
 if sys.platform == "win32":

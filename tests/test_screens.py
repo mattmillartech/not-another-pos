@@ -4030,3 +4030,194 @@ def test_agent_access_turns_off_and_the_till_closes_while_the_exchange_is_busy(
     finally:
         controller.close()
         till.close()
+
+
+def test_a_refund_is_saved_as_reviewed_or_not_at_all(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    sell(controller, "bread", "bread")
+    controller.newSale()
+    admin(controller, "refund")
+    controller.refundOpen(1)
+    controller.refundStep(0, 1)
+    controller.refundReason("Changed their mind")
+    controller.refundReview()
+    reviewed = controller.view["refund"]["gives"]
+    controller.refundReason("Something else")  # not while it is being reviewed
+    assert controller.view["refund"]["reason"] == "Changed their mind"
+
+    # Both loaves come back some other way while this one is being looked at.
+    store = controller.till.store
+    store.save_refund("elsewhere", 1, "Sam", "returned", store.quotes(1, [2000])[0])
+    controller.refundConfirm()
+    assert store.db.execute("SELECT count(*) FROM refund").fetchone()[0] == 1
+    assert "look at the refund again" in controller.view["message"] and reviewed
+    assert controller.view["refund"]["mode"] == "sale" and controller.view["refund"]["rows"][0]["back"] == "0"
+
+    controller.refundBack()
+    controller.go("sell")
+    controller.start("Alex")
+    sell(controller, "bread")
+    controller.newSale()
+    admin(controller, "refund")
+    controller.refundOpen(2)
+    controller.refundStep(0, 1)
+    controller.refundReason("Changed their mind")
+    controller.refundReview()
+    controller.refundConfirm()
+    assert controller.view["refund"]["mode"] == "done"
+    controller.refundReason("Something else")  # nor once it is saved
+    assert controller._desk.reason == "Changed their mind"
+
+
+@pytest.mark.parametrize(
+    ("kind", "typed", "one", "two"), [("percent", "50", "$3.25", "$6.50"), ("amount", "8", "$0.00", "$5.00")]
+)
+def test_more_with_an_admin_line_discount_needs_the_admin_again(screen, kind, typed, one, two) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    line_discount(controller, 0, kind, typed)
+    assert controller.view["total"] == one
+    controller.step(0, 1)
+    assert controller.view["lock"]["title"] == "Admin passcode"
+    controller.lockCancel()
+    controller.typeQuantity(0)
+    controller.key("2")
+    controller.acceptEntry()
+    assert controller.view["lock"] and controller.view["total"] == one
+    enter(controller)
+    assert controller.view["total"] == two and controller.sale.lines[0].discount_label == "Admin"
+    controller.step(0, -1)  # fewer needs nobody
+    assert not controller.view["lock"] and controller.view["total"] == one
+
+
+@pytest.mark.parametrize("by", ["removed", "replaced by a code"])
+@pytest.mark.parametrize("kind", ["percent", "amount"])
+def test_undo_does_not_bring_back_an_admin_line_discount(screen, kind, by) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    line_discount(controller, 0, kind, "5")
+    controller.typeQuantity(0)
+    controller.openLineDiscount()
+    if by == "removed":
+        controller.discountCode()  # the staff panel leaves an admin's discount alone
+        controller.removeDiscount()
+    else:
+        give_code(controller, "555")
+    after = controller.view["total"]
+    assert not controller.view["canUndo"]
+    controller.undo()
+    assert controller.view["total"] == after
+
+
+def test_a_piece_is_sold_and_refunded_in_whole_numbers(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.typeQuantity(0)
+    type_keys(controller, "1.5")
+    assert not controller.view["weigh"]["valid"] and "whole" in controller.view["weigh"]["blocked"]
+    controller.acceptEntry()
+    assert controller.sale.lines[0].quantity == 1000
+    controller.cancelEntry()
+    with pytest.raises(ValueError, match="whole"):
+        controller.sale.set_quantity(0, 1500)
+    with pytest.raises(ValueError, match="whole"):
+        controller.sale.add(controller.products["bread"], 500)
+    sell(controller, "bread")
+    controller.newSale()
+    admin(controller, "refund")
+    controller.refundOpen(1)
+    controller.refundType(0)
+    type_keys(controller, "0.5")
+    controller.refundTyped()
+    assert "whole number" in controller.view["message"]
+    assert controller.view["refund"]["rows"][0]["back"] == "0"
+    store = controller.till.store
+    with pytest.raises(ValueError, match="whole"):
+        store.save_refund("part", 1, "Alex", "returned", store.quotes(1, [500])[0])
+
+
+def test_a_part_piece_sold_before_can_still_all_come_back(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.sale.lines[0].quantity = 1500  # as the till once allowed
+    controller.sale.lines[0].recompute_discount()
+    controller.go("pay")
+    controller.quickCash(0)
+    controller.acceptCash()
+    controller.newSale()
+    admin(controller, "refund")
+    controller.refundOpen(1)
+    controller.refundAll(True)
+    controller.refundStep(0, -1)
+    assert controller.view["refund"]["rows"][0]["back"] == "1"
+    controller.refundType(0)
+    type_keys(controller, "1.5")
+    controller.refundTyped()
+    controller.refundReason("Changed their mind")
+    controller.refundReview()
+    controller.refundConfirm()
+    assert controller.view["refund"]["mode"] == "done"
+
+
+@pytest.mark.parametrize(("held", "less", "more"), [(1500, 1000, 2000), (2500, 2000, 3000)])
+def test_stepping_a_part_piece_goes_to_whole_pieces(screen, held, less, more) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    for by, expected in ((-1, less), (1, more)):
+        controller.tap("bread") if not controller.sale.lines else None
+        controller.sale.lines[0].quantity = held  # as the till once allowed
+        controller.sale.lines[0].recompute_discount()
+        controller.step(0, by)
+        assert controller.sale.lines[0].quantity == expected
+
+
+def part_piece_under_review(controller: Controller) -> None:
+    """One and a half loaves were sold; all of it is being reviewed when one loaf comes back some other way."""
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.sale.lines[0].quantity = 1500  # as the till once allowed
+    controller.sale.lines[0].recompute_discount()
+    controller.go("pay")
+    controller.quickCash(0)
+    controller.acceptCash()
+    controller.newSale()
+    admin(controller, "refund")
+    controller.refundOpen(1)
+    controller.refundAll(True)
+    controller.refundReason("Changed their mind")
+
+
+def test_a_part_piece_changed_after_review_is_shown_again(screen) -> None:
+    controller, _, _ = screen
+    part_piece_under_review(controller)
+    controller.refundReview()
+    store = controller.till.store
+    store.save_refund("elsewhere", 1, "Sam", "returned", store.quotes(1, [1000])[0])
+    controller.refundConfirm()
+    assert "look at the refund again" in controller.view["message"]
+    assert controller.view["refund"]["mode"] == "sale"
+    assert controller.view["refund"]["rows"][0]["back"] == "0.5"
+    controller.refundReview()
+    controller.refundConfirm()
+    assert controller.view["refund"]["mode"] == "done"
+
+
+@pytest.mark.parametrize("by", ["review", "cash instead", "choice"])
+def test_a_sale_that_changed_is_read_again_when_the_review_is_drawn(screen, by) -> None:
+    controller, _, _ = screen
+    part_piece_under_review(controller)
+    if by != "review":
+        controller.refundReview()
+    store = controller.till.store
+    store.save_refund("elsewhere", 1, "Sam", "returned", store.quotes(1, [1000])[0])
+    {"review": controller.refundReview, "cash instead": controller.refundCashInstead,
+     "choice": lambda: controller.refundChoose(0)}[by]()  # fmt: skip
+    assert "look at the refund again" in controller.view["message"]
+    assert controller.view["refund"]["mode"] == "sale"
+    assert "1 already back" in controller.view["refund"]["rows"][0]["sold"]
+    assert controller.view["refund"]["rows"][0]["back"] == "0.5"

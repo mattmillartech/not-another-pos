@@ -1,7 +1,9 @@
 import random
+from dataclasses import replace
 
 import pytest
 
+from napos.domain.money import ONE
 from napos.domain.refunds import Method, Refunded, SoldLine, Tender, line_refund, plan_refund
 
 CASH = Method("cash")
@@ -137,3 +139,38 @@ def test_partial_and_full_returns_of_discounted_voucher_line() -> None:
     second = plan_refund(after, tenders, [1000], [Refunded(first.choices[0].money_parts)])
     assert second.amount == 500
     assert (second.choices[0].money, second.choices[0].vouchers) == (0, 1)
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_a_held_method_that_gave_change_gets_back_what_it_paid(seed: int) -> None:
+    rng = random.Random(seed)
+    card = Method("gift", same_form=True, change=True)
+    for _ in range(300):
+        lines = [SoldLine(rng.choice((1, 2, rng.randint(1, 700))), ONE * rng.randint(1, 3)) for _ in range(3)]
+        total = sum(line.net for line in lines)
+        step = rng.choice((5, 10))
+        rounding = rng.randint(-(step // 2), step // 2)
+        first = rng.choice((0, rng.randint(0, total - 1)))
+        paid = total - first + rounding
+        if paid <= 0:
+            continue
+        tenders = [Tender(Method("Debit"), first)] * bool(first) + [Tender(card, paid, payment=1)]
+        past: list[Refunded] = []
+        gift = cash = 0
+        while any(line.returned < line.quantity for line in lines):
+            left = [(line.quantity - line.returned) // ONE for line in lines]
+            back = [ONE * rng.randint(0, pieces) for pieces in left]
+            if not any(back):
+                continue
+            plan = plan_refund(lines, tenders, back, past, rounding)
+            choice = plan.choices[0]
+            held = sum(part.amount for part in choice.methods)
+            assert choice.money - choice.rounding + held == plan.amount  # what the reports add up
+            gift, cash = gift + held, cash + choice.money
+            assert 0 <= gift <= paid and cash <= first
+            past.append(Refunded(choice.money_parts, choice.methods))
+            lines = [
+                replace(line, returned=line.returned + q, returned_amount=line.returned_amount + amount)
+                for line, q, amount in zip(lines, back, plan.line_amounts)
+            ]
+        assert (gift, cash) == (paid, first)

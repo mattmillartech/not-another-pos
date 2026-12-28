@@ -1707,6 +1707,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
                 quantity = parse_decimal(self._entry, 3)
             except ValueError:
                 quantity = 0
+            whole = quantity > 0 and not quantity % ONE
             return {
                 "name": product.name,
                 "price": money(product.price) + " each",
@@ -1716,8 +1717,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
                 "help": "Type the new quantity.",
                 "action": "Replace " + money(cents(quantity)),
                 "total": money(cents(quantity)),
-                "valid": quantity > 0,
-                "blocked": "" if quantity > 0 else "Type a quantity above zero.",
+                "valid": whole,
+                "blocked": "" if whole else "Type a whole number above zero.",
                 "discount": discount_text,
             }
 
@@ -2525,7 +2526,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             if self.sale.lines[self._discount_line].discount_kind == "override":
                 self._emit("The admin set this price. A code cannot change it.")
                 return
-            self._undo = self._basket()
+            self._undo = self._basket_before_discount(self._discount_line)
             kind = "percent" if discount.points else "amount"
             value = discount.points if discount.points else discount.amount
             self.sale.set_line_discount(self._discount_line, kind, value, discount.label)
@@ -2977,6 +2978,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
                 self._emit()
             return
         quantity = line.quantity + by * ONE
+        if not line.product.weighed and line.quantity % ONE:  # a basket from before may hold part of a piece
+            quantity = (quantity if by > 0 else line.quantity) // ONE * ONE  # to whole pieces
         if self._can_edit() and quantity > 0:
 
             def change() -> str:
@@ -2991,15 +2994,19 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         elif was_confirm:
             self._emit()
 
+    def _admins_line_discount(self, line: Line) -> bool:
+        """Whether an admin, not a code or staff, allowed a price or discount on this line."""
+        return bool(line.discount_kind) and admin_discount_label(line.discount_label)
+
     def _set_quantity(self, index: int, quantity: int, change: Callable[[], str]) -> None:
-        """Change a line's quantity. More at a price the admin set needs the admin again."""
+        """Change a line's quantity. More with what the admin allowed on it needs the admin again."""
         line = self.sale.lines[index]
         key = line.product.key
         now = self.products.get(key)
         wanted = 0  # nothing off the count, when the product is sold another way since
         if now is not None and now.counted_like(line.product.weighed, line.product.unit):
             wanted = self.sale.in_basket(key, now) - line.quantity + quantity
-        if line.discount_kind != "override" or quantity <= line.quantity:
+        if quantity <= line.quantity or not self._admins_line_discount(line):
             self._within_stock(key, wanted, change)
             return
 
@@ -3011,7 +3018,11 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
             self._within_stock(key, wanted, allowed)
 
-        self._ask_admin("", f"More at {money(line.discount_value)} needs the admin.", approved)
+        if line.discount_kind == "override":
+            asked = f"More at {money(line.discount_value)} needs the admin."
+        else:
+            asked = f"More with {self._line_discount_text(line)} needs the admin."
+        self._ask_admin("", asked, approved)
 
     @Slot(int)
     def remove(self, index: int) -> None:
@@ -3056,8 +3067,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._emit()
 
     def _basket_before_discount(self, index: int) -> tuple[list[Line], Discount | None] | None:
-        """What Undo may bring back. Never a price that an admin set and that has been taken off since."""
-        return None if self.sale.lines[index].discount_kind == "override" else self._basket()
+        """What Undo may bring back. Never an admin's price or discount that has been taken off since."""
+        return None if self._admins_line_discount(self.sale.lines[index]) else self._basket()
 
     def _basket(self) -> tuple[list[Line], Discount | None]:
         return [replace(line) for line in self.sale.lines], self.sale.discount
@@ -5024,10 +5035,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     @Slot(str)
     def refundReason(self, reason: str) -> None:
-        def act() -> None:
-            self._desk.reason = reason
-
-        self._desk_does(act)
+        self._desk_does(lambda: self._desk.set_reason(reason))
 
     @Slot()
     def refundReview(self) -> None:

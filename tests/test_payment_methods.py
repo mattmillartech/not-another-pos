@@ -716,11 +716,9 @@ def test_any_run_of_returns_keeps_every_method_to_its_rules(till: Till, seed: in
                 (number,),
             ).fetchall()
         )
-        rounded = sale.payments[-1] if sale.rounding else None
         for method, rule in rules.items():
-            if rule.same_form:
-                off = sale.rounding if rounded and rounded.method == method else 0
-                assert given.get(method, 0) == applied[method] - off, (seed, turn, method)
+            if rule.same_form:  # what it really paid, also when it gave change that was rounded
+                assert given.get(method, 0) == applied[method], (seed, turn, method)
         money_taken = sum(p.applied for p in sale.payments if p.method != INVOICE and p.rules and not p.rules.held)
         assert gave_cash <= money_taken + came_in, (seed, turn)
     assert blocked == 0
@@ -733,3 +731,48 @@ def test_an_older_demo_voucher_can_be_added_by_the_owner(tmp_path: Path) -> None
     sale.pay_other("Voucher", 1000)
     assert sale.complete
     till.close()
+
+
+def test_an_invoice_paid_after_the_review_does_not_turn_into_cash_unseen(
+    till: Till, drawer: CashDrawerSimulator
+) -> None:
+    number = invoiced(till, "tea")
+    desk = RefundDesk(till)
+    desk.open(number)
+    desk.everything(True)
+    desk.set_reason("Changed their mind")
+    desk.review()
+    assert desk.view()["gives"] == [{"label": "Take off the invoice", "amount": "$9.99"}]
+    service = InvoiceService(till, 5)
+    assert service.mark_paid("a", service.book.invoice(number), CASH, "", "Alex", "1234", 0.0)[0]
+    pulses = drawer.pulses
+
+    assert desk.view()["gives"] == [{"label": "Take off the invoice", "amount": "$9.99"}]  # still what was reviewed
+    assert "look at the refund again" in desk.confirm("Alex")
+    assert desk.done is None and till.past_sale(number).refunds == [] and drawer.pulses == pulses
+    assert desk.view()["mode"] == "sale" and desk.view()["gives"] == [{"label": "Cash", "amount": "$10.00"}]
+    desk.review()
+    assert not desk.confirm("Alex") and desk.done is not None and desk.done.cash == 1000
+
+
+@pytest.mark.parametrize(("price", "paid"), [(1002, 1000), (1003, 1005)])  # rounded down, and up
+@pytest.mark.parametrize("returns", [[[1000, 1000]], [[1000, 0], [0, 1000]]])
+def test_a_gift_certificate_that_gave_change_gets_back_what_it_paid(
+    till: Till, price: int, paid: int, returns: list[list[int]]
+) -> None:
+    for key, cents in (("soap", 501), ("tea", price - 501)):
+        till.put_product(replace(till.products[key], price=cents, tax="none", eligible=frozenset()))
+    sale = basket(till, "soap", "tea")
+    payment = sale.pay_other(GIFT.key, 2000, admin=True)
+    assert (payment.applied, sale.due, sale.rounding) == (paid, 0, paid - price)
+    number = till.complete("g", "Alex", sale)
+    backs = []
+    for at, quantities in enumerate(returns):
+        quote = give_back(till, number, quantities, f"r{at}")
+        backs.append(sum(back.amount for back in quote.handover.other))
+        assert quote.handover.cash == 0 and sum(backs) <= paid
+    assert sum(backs) == paid
+    day = till.day_totals()
+    assert dict(day.refunds_by_method) == {GIFT.key: paid} and day.cash_refunds == 0
+    money = ReportStore(till.store).payments(Reach())
+    assert money.settled == money.refunds == price and money.rounding == 0

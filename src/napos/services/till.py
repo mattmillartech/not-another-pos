@@ -18,7 +18,7 @@ from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 from .. import demo
 from ..data.database import connect
 from ..data.keys import create_key, read_key, recovery_text, sync_folder
-from ..data.lock import FolderLock
+from ..data.lock import CHECKING, OPEN, FolderLock, TillInUse, marked
 from ..data.permissions import try_to_restrict
 from ..data.store import (
     CashDrawerEvent,
@@ -947,7 +947,12 @@ def open_trial(
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     if not any(folder.iterdir()):  # one in use already may be shared, or somebody's home
         try_to_restrict(folder)
-    lock = FolderLock(folder)
+    try:
+        lock = FolderLock(folder)
+    except TillInUse as error:
+        if not marked(folder, CHECKING):
+            raise
+        raise TillInUse(f"A backup is checking the till in {folder}. Try again shortly.") from error
     try:
         return _open_locked(folder, lock, products, tax, people, drawer, agent_dir or folder / "agent")
     except BaseException:
@@ -965,9 +970,17 @@ def _open_locked(
     agent_dir: Path,
 ) -> Till:
     key_file, database = folder / KEY, folder / DATABASE
-    if database.exists() and not database.stat().st_size and database.with_name(f"{DATABASE}-wal").exists():
+    log = database.with_name(f"{DATABASE}-wal")
+    # What to do with the log and its index before a database is put back beside them.
+    aside = f"first move {log.name} and {DATABASE}-shm to another folder, and keep them: they may hold sales."
+    if database.exists() and not database.stat().st_size and log.exists():
         # A first start never gets this far. Opening it would delete the sales still in the other file.
-        raise FileNotFoundError(f"{database} is empty but {DATABASE}-wal is not. Restore {DATABASE} from a backup.")
+        raise FileNotFoundError(
+            f"{database} is empty but {log.name} is not. Restore {DATABASE} from a backup, but {aside}"
+        )
+    if not database.exists() and log.exists() and log.stat().st_size:
+        # A new database here would delete the log.
+        raise FileNotFoundError(f"{database} is missing. Restore it from a backup, but {aside}")
     if key_file.exists():
         if not database.exists():
             # Never start a second, empty ledger beside an old key.
@@ -994,6 +1007,10 @@ def _open_locked(
         try_to_restrict(database)
     store = Store(connect(database, key))
     try:
+        try:
+            lock.mark(OPEN)  # the log is checked, so a backup may now read beside this till
+        except (OSError, TillInUse) as error:  # unmarked, a backup is refused, which is no reason to stop selling
+            logging.getLogger(__name__).warning("a backup of this till will be refused while it runs: %s", error)
         if not store.initialised():
             store.initialise((replace(product, eligible=frozenset()) for product in products), tax)
         if not store.people():  # also a database from before there were passcodes

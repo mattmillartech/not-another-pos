@@ -11,7 +11,7 @@ from ..domain.access import Person
 from ..domain.devices import DeviceSettings
 from ..domain.discount import CODE, DEFAULT_STAFF_LIMIT, PERCENT_POINTS, Discount, code_in
 from ..domain.methods import OtherMethod
-from ..domain.money import CASH_STEPS, round_cash
+from ..domain.money import CASH_STEPS, ONE, round_cash
 from ..domain.receipt import ReceiptLine
 from ..domain.refunds import CARDS, INVOICE, Choice, Method, MethodReturn, Plan, Refunded, SoldLine, Tender, plan_refund
 from ..domain.refunds import CASH as CASH_KEY
@@ -1427,6 +1427,13 @@ class Store:
             sold = [line.quantity for line in past.lines]
             if len(quantities) != len(sold) or any(not 0 <= q <= s for q, s in zip(quantities, sold)):
                 raise ValueError("those quantities are not on this sale")
+            for position, (quantity, line) in enumerate(zip(quantities, past.lines)):
+                if quantity % ONE and quantity != line.quantity - line.returned and not past.weighed(position):
+                    # What was left of a part piece could be reviewed, so it has changed since.
+                    raise RefundChanged(
+                        "an item sold by the piece comes back in whole numbers, unless it is all that is left;"
+                        " look at the refund again"
+                    )
             try:
                 plan = plan_refund(past.lines, past.tenders, quantities, past.refunds, past.rounding)
             except ValueError as error:  # it could be quoted before, so something has changed since
@@ -1440,7 +1447,9 @@ class Store:
             refund_id = self.db.execute(
                 "INSERT INTO refund (request, sale_id, at, clerk, reason, money, money_paid, handover)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (request, number, self.clock(), clerk, reason, confirmed.choice.money, handover.cash,
+                # The money and the held methods together come to the value of the goods.
+                (request, number, self.clock(), clerk, reason,
+                 confirmed.choice.money - confirmed.choice.rounding, handover.cash,
                  _handover_text(handover)),
             ).lastrowid  # fmt: skip
             for position, (quantity, amount) in enumerate(zip(quantities, plan.line_amounts)):

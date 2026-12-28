@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
-from ..data.store import Handover, PastSale, Quote
+from ..data.store import Handover, PastSale, Quote, RefundChanged
 from ..domain.invoices import WAYS
 from ..domain.money import ONE, money, parse_decimal, quantity_text
 from ..domain.payouts import Period
@@ -56,6 +56,8 @@ class RefundDesk:
         self.cash_instead = False
         self.reason = ""
         self.reviewing = False
+        # What the clerk is looking at while reviewing, with the value of each line. Confirming sends this.
+        self.reviewed: tuple[Quote, tuple[int, ...]] | None = None
         self.typing: int | None = None
         self.line_page = 0
         self.review_page = 0
@@ -142,7 +144,10 @@ class RefundDesk:
 
     def step(self, row: int, by: int) -> None:
         if self._editable(row):
-            self.set(row, self.back[row] + by * ONE)
+            quantity = self.back[row] + by * ONE
+            if by < 0 and self.back[row] % ONE and not self._unit(row):
+                quantity = self.back[row] - self.back[row] % ONE  # down to whole pieces
+            self.set(row, quantity)
 
     def all(self, row: int) -> None:
         if self._editable(row):
@@ -166,6 +171,10 @@ class RefundDesk:
             return "Type a quantity."
         if quantity > self._left(row):
             return f"Only {self._amount(row, self._left(row))} can come back."
+        assert self.past
+        # Part of a piece that was sold that way before can still all come back.
+        if quantity % ONE and quantity != self._left(row) and not self.past.weighed(row):
+            return "Type a whole number."
         self.typing = None
         self.set(row, quantity)
         return ""
@@ -174,23 +183,49 @@ class RefundDesk:
         if self._editable(row) and self.back[row]:
             self.restock ^= {row}
 
-    def toggle_cash(self) -> None:
+    def toggle_cash(self) -> str:
+        if self.done is not None:
+            return ""
         self.cash_instead = not self.cash_instead
+        return self._look()
 
-    def choose(self, index: int) -> None:
+    def choose(self, index: int) -> str:
+        if self.done is not None:
+            return ""
         self.choice = index
+        return self._look()
+
+    def set_reason(self, reason: str) -> None:
+        if self.past is not None and not self.reviewing and self.done is None:
+            self.reason = reason
+
+    def _look(self) -> str:
+        """While reviewing, what the screen shows after the clerk changes how it goes back."""
+        return self._show_review() if self.reviewing else ""
+
+    def _show_review(self) -> str:
+        if self.number is not None and self.till.past_sale(self.number) != self.past:
+            self._read_again()
+            return "This sale has changed; look at the refund again."
+        quote = self._quote()[0]
+        self.reviewing = quote is not None
+        self.reviewed = None
+        if quote is not None and self.number is not None:
+            self.reviewed = quote, self.till.line_amounts(self.number, self.back)
+        return ""
 
     def review(self) -> str:
         if self.typing is not None:
             return "Press Set or Cancel on the quantity first."
-        if self.reason and self._quote()[0]:
-            self.reviewing, self.review_page = True, 0
+        if self.reason:
+            self.review_page = 0
+            return self._show_review()
         return ""
 
     def confirm(self, clerk: str) -> str:
-        quote, problem = self._quote()
-        if not self.reviewing or quote is None or self.number is None or self.done is not None:
-            return problem
+        if not self.reviewing or self.reviewed is None or self.number is None or self.done is not None:
+            return ""
+        quote = self.reviewed[0]
         try:
             self.done = self.till.refund(
                 self.request,
@@ -203,8 +238,18 @@ class RefundDesk:
             )
             self._made = quote
         except SaveFailed as error:
+            if isinstance(error.__cause__, RefundChanged):
+                self._read_again()
             return f"Not saved: {error}"
         return self.till.open_for_refund(self.request) if self.done.cash else ""
+
+    def _read_again(self) -> None:
+        """The sale changed after it was reviewed: show it as it is now, to be reviewed again."""
+        assert self.number is not None
+        self.past = self.till.past_sale(self.number)
+        self.reviewing, self.reviewed, self.choice = False, None, 0
+        for row in range(len(self.back)):
+            self.set(row, self.back[row])
 
     # ----- what the screen reads -----
 
@@ -329,8 +374,12 @@ class RefundDesk:
                 "openByKey": bool(self.done.cash) and not self.till.has_drawer,
             }
         quotes, problem = self._quotes()
-        quote = quotes[min(self.choice, len(quotes) - 1)] if quotes else None
-        amounts = self.till.line_amounts(self.number, self.back) if quote else ()
+        quote: Quote | None
+        if self.reviewing and self.reviewed is not None:
+            quote, amounts = self.reviewed
+        else:
+            quote = quotes[min(self.choice, len(quotes) - 1)] if quotes else None
+            amounts = self.till.line_amounts(self.number, self.back) if quote else ()
         total = sum(line.net - line.returned_amount for line in self.past.lines)
         by_method: dict[str, int] = {}
         for tender in self.past.tenders:
