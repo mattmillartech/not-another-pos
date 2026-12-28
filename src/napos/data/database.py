@@ -1116,12 +1116,13 @@ def backup(
             local.replace(destination)
             sync_folder(destination.parent)
             return
+        needed = local.stat().st_size
         while True:
             try:
                 _deliver(local, destination, key, made)
                 return
             except (OSError, sqlcipher.OperationalError) as error:
-                if not is_full(error) or make_room is None or not make_room(local.stat().st_size):
+                if not is_full(error) or make_room is None or not make_room(needed):
                     raise
     finally:
         local.unlink(missing_ok=True)
