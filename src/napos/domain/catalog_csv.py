@@ -15,7 +15,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 from .money import ONE, money, parse_decimal, quantity_text
-from .sale import Product, supplier_problem
+from .sale import Product, part_of_a_piece, supplier_problem
 from .tax import NO_TAX
 
 MAX_CSV_BYTES = 5 * 1024 * 1024  # 5 MiB limit for offline till safety
@@ -24,10 +24,12 @@ CANONICAL_HEADERS: tuple[str, ...] = (
     "key",
     "name",
     "price",
+    "cost",
     "category",
     "weighed",
     "unit",
     "stock",
+    "low_stock_threshold",
     "voucher_ok",
     "tax",
     "hidden",
@@ -44,10 +46,12 @@ FIELD_LABELS: dict[str, str] = {
     "key": "Key",
     "name": "Name (required)",
     "price": "Price (required)",
+    "cost": "Unit cost",
     "category": "Category",
     "weighed": "Sold by weight",
     "unit": "Unit",
     "stock": "Stock count",
+    "low_stock_threshold": "Low stock alert",
     "voucher_ok": "Eligible for",
     "tax": "Tax rate key",
     "hidden": "Hidden",
@@ -158,8 +162,17 @@ def _format_price(cents: int) -> str:
 def starter_template_csv() -> str:
     """Return a canonical UTF-8 starter CSV template with sample products."""
     samples = (
-        Product("apple-pie", "Apple pie", 1450, "Food", stock=10000, barcode="0123456789012", code="101"),
-        Product("sourdough", "Sourdough loaf", 725, "Food", stock=6000, code="102"),
+        Product(
+            "apple-pie",
+            "Apple pie",
+            1450,
+            "Food",
+            stock=10000,
+            barcode="0123456789012",
+            code="101",
+            low_stock_threshold=3000,
+        ),
+        Product("sourdough", "Sourdough loaf", 725, "Food", stock=6000, code="102", low_stock_threshold=5000),
         Product("cheddar-kg", "Aged cheddar", 2150, "By weight", weighed=True, unit="kg", tax="none", code="201"),
         Product("canvas-tote", "Canvas tote", 950, "Gifts", barcode="0123456789098", code="301"),
     )
@@ -189,10 +202,12 @@ def export_catalog_csv(
                 sanitize_csv_cell(p.key),
                 sanitize_csv_cell(p.name),
                 _format_price(p.price),
+                "" if p.cost is None else _format_price(p.cost),
                 sanitize_csv_cell(p.category),
                 "true" if p.weighed else "false",
                 sanitize_csv_cell(p.unit),
                 "" if p.stock is None else quantity_text(p.stock),
+                "" if p.low_stock_threshold is None else quantity_text(p.low_stock_threshold),
                 sanitize_csv_cell(_names(p.eligible, methods or {})) or "false",
                 sanitize_csv_cell(p.tax),
                 "true" if p.hidden else "false",
@@ -335,10 +350,16 @@ def build_mapping(headers: tuple[str, ...], preset: PresetName) -> dict[str, str
             "key": key_col,
             "name": _find_header(headers, ("item name", "name", "title")),
             "price": _find_header(headers, ("price", "default unit price", "unit price")),
+            "cost": _find_header(headers, ("unit cost", "default unit cost", "cost", "cost per item")),
             "category": _find_header(headers, ("category", "reporting category")),
             "weighed": _find_header(headers, ("weighed", "sold by weight")),
             "unit": _find_header(headers, ("unit", "sellable unit", "unit and precision")),
             "stock": _find_header(headers, ("current quantity", "stock", "quantity"), prefix="current quantity"),
+            "low_stock_threshold": _find_header(
+                headers,
+                ("stock alert count", "low stock threshold", "low_stock_threshold", "low stock alert", "reorder point"),
+                prefix="stock alert count",
+            ),
             "voucher_ok": _find_header(headers, ("voucher ok", "voucher_ok", "voucher")),
             "tax": _find_header(headers, ("tax", "tax rate", "tax_rate")),
             "hidden": _find_header(headers, ("archived", "hidden")),
@@ -357,10 +378,22 @@ def build_mapping(headers: tuple[str, ...], preset: PresetName) -> dict[str, str
             "key": key_col,
             "name": _find_header(headers, ("title", "name", "item name")),
             "price": _find_header(headers, ("variant price", "price")),
+            "cost": _find_header(headers, ("cost per item", "variant cost", "cost", "unit cost")),
             "category": _find_header(headers, ("type", "product category", "category")),
             "weighed": _find_header(headers, ("weighed", "sold by weight")),
             "unit": _find_header(headers, ("unit",)),  # the variant weight unit is for shipping
             "stock": _find_header(headers, ("variant inventory qty", "stock", "quantity")),
+            "low_stock_threshold": _find_header(
+                headers,
+                (
+                    "reorder point",
+                    "variant reorder point",
+                    "low stock threshold",
+                    "low_stock_threshold",
+                    "low stock alert",
+                    "stock alert count",
+                ),
+            ),
             "voucher_ok": _find_header(headers, ("voucher ok", "voucher_ok", "voucher")),
             "tax": _find_header(headers, ("variant taxable", "tax", "tax rate")),
             "hidden": _find_header(headers, ("status", "archived", "hidden")),
@@ -378,11 +411,25 @@ def build_mapping(headers: tuple[str, ...], preset: PresetName) -> dict[str, str
         "key": _find_header(headers, ("key", "product key", "id", "sku", "handle", "token")),
         "name": _find_header(headers, ("name", "product name", "item name", "title")),
         "price": _find_header(headers, ("price", "unit price", "variant price", "sell price")),
+        "cost": _find_header(headers, ("cost", "unit cost", "cost per item", "default unit cost", "wholesale cost")),
         "category": _find_header(headers, ("category", "department", "type")),
         "weighed": _find_header(headers, ("weighed", "sold by weight", "by weight")),
         "unit": _find_header(headers, ("unit", "measure")),
         "stock": _find_header(
             headers, ("stock", "stock count", "quantity", "qty", "current quantity"), prefix="current quantity"
+        ),
+        "low_stock_threshold": _find_header(
+            headers,
+            (
+                "low_stock_threshold",
+                "low stock threshold",
+                "low stock alert",
+                "low alert",
+                "stock alert count",
+                "reorder point",
+                "variant reorder point",
+            ),
+            prefix="stock alert count",
         ),
         "voucher_ok": _find_header(headers, ("voucher ok", "voucher_ok", "voucher", "voucher eligible")),
         "tax": _find_header(headers, ("tax", "tax key", "tax rate", "tax_rate", "variant taxable")),
@@ -433,6 +480,28 @@ def _parse_price(raw: str) -> int:
         raise ValueError(f"Invalid price '{raw.strip()}'") from error
     if cents > MAX_PRICE:
         raise ValueError(f"Price '{raw.strip()}' is too high")
+    return cents
+
+
+def _parse_cost(raw: str, *, rounded: bool = False) -> int | None:
+    """Unit cost in cents, or None for blank. `rounded` takes more decimal places, to the nearest cent."""
+    text = raw.strip()
+    if not text:
+        return None
+    if text.startswith("$"):
+        text = text[1:].strip()
+    if text.startswith("-"):
+        raise ValueError(f"Negative unit cost '{raw.strip()}'")
+    places = max(len(text.partition(".")[2]), 2) if rounded else 2
+    try:
+        step = int(10 ** (places - 2))
+        cents = (parse_decimal(text, places) + step // 2) // step  # halves up
+    except ValueError as error:
+        if "too many decimal places" in str(error):
+            raise ValueError(f"Too many decimal places in unit cost '{raw.strip()}'") from error
+        raise ValueError(f"Invalid unit cost '{raw.strip()}'") from error
+    if cents > MAX_PRICE:
+        raise ValueError(f"Unit cost '{raw.strip()}' is too high")
     return cents
 
 
@@ -571,6 +640,7 @@ def _read_row(
     tax_keys: frozenset[str],
     methods: Mapping[str, str],
     picture_loader: Callable[[str], bytes] | None,
+    source: PresetName,
 ) -> None:
     """Work out the product a row describes, starting from the one the till has.
 
@@ -619,6 +689,18 @@ def _read_row(
             if "decimal" in str(error)
             else "Enter 0 or a positive price, such as 6.50.",
         )
+    if mapping.get("cost"):  # a file without the column leaves each product's cost alone
+        try:
+            # Shopify keeps costs to more places than money has, such as 3.255.
+            values["cost"] = _parse_cost(cell("cost"), rounded=source == "shopify")
+        except ValueError as error:
+            row.fail(
+                "cost",
+                f"{error}.",
+                "Use at most two decimal places, such as 3.25."
+                if "decimal" in str(error)
+                else "Enter 0 or a positive unit cost, or leave blank.",
+            )
     if cell("category").casefold() == "favourites" and not (base and base.category.casefold() == "favourites"):
         row.fail("category", "Favourites is the till's own tab.", "Give the product another category.")
     elif cell("category"):
@@ -675,6 +757,20 @@ def _read_row(
         if not weighed and stock % ONE and not (base and (base.stock or 0) % ONE):
             row.fail("stock", f"Stock count '{cell('stock')}' is not a whole number.", "Count whole items.")
         values["stock"] = stock
+
+    if mapping.get("low_stock_threshold"):
+        if cell("low_stock_threshold"):
+            threshold = count("low_stock_threshold", "low stock alert", None)
+            if threshold is not None:
+                if part_of_a_piece(threshold, weighed):
+                    problem = f"Low stock alert '{cell('low_stock_threshold')}' is not a whole number."
+                    row.fail("low_stock_threshold", problem, "Count whole items.")
+                values["low_stock_threshold"] = threshold
+        else:
+            values["low_stock_threshold"] = None
+    kept = base.low_stock_threshold if base and "low_stock_threshold" not in values else None
+    if kept is not None and part_of_a_piece(kept, weighed):
+        values["low_stock_threshold"] = None  # an alert at part of a kilogram means nothing for pieces
 
     if mapping.get("tax"):
         try:
@@ -740,11 +836,19 @@ def _changes(old: Product, new: Product, methods: Mapping[str, str]) -> str:
     changes: list[str] = []
     if old.price != new.price:
         changes.append(f"price {money(old.price)} -> {money(new.price)}")
+    if old.cost != new.cost:
+        before = "none" if old.cost is None else money(old.cost)
+        after = "none" if new.cost is None else money(new.cost)
+        changes.append(f"cost {before} -> {after}")
     if old.name != new.name:
         changes.append(f"renamed from {old.name}")
     if old.stock != new.stock:
         before = "not counted" if old.stock is None else quantity_text(old.stock)
         changes.append(f"stock {before} -> {'not counted' if new.stock is None else quantity_text(new.stock)}")
+    if old.low_stock_threshold != new.low_stock_threshold:
+        before = "none" if old.low_stock_threshold is None else quantity_text(old.low_stock_threshold)
+        after = "none" if new.low_stock_threshold is None else quantity_text(new.low_stock_threshold)
+        changes.append(f"low alert {before} -> {after}")
     if old.tax != new.tax:
         changes.append(f"tax {old.tax or 'default'} -> {new.tax or 'default'}")
     if old.barcode != new.barcode:
@@ -822,7 +926,8 @@ def validate_import(
         return DryRunResult((), (), 0, tuple(unmapped), ())
 
     tax_keys = frozenset(valid_tax_keys)
-    rows, skipped = _source_rows(parsed, mapping, source or detect_preset(parsed.headers))
+    source = source or detect_preset(parsed.headers)
+    rows, skipped = _source_rows(parsed, mapping, source)
     seen_keys: dict[str, int] = {}
     for row in rows:
         if row.number in parsed.too_long:
@@ -857,7 +962,7 @@ def validate_import(
                 f"Product key '{row.key}' already exists.",
                 "Switch to 'Update and add' mode or use a new key.",
             )
-        _read_row(row, mapping, base, tax_keys, methods or {}, picture_loader)
+        _read_row(row, mapping, base, tax_keys, methods or {}, picture_loader, source)
     _check_unique([row for row in rows if row.number not in parsed.too_long], existing_products)
     _one_spelling_per_group(rows, existing_products)
 
