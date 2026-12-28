@@ -15,7 +15,7 @@ from ..domain.money import CASH_STEPS, ONE, round_cash
 from ..domain.receipt import ReceiptLine
 from ..domain.refunds import CARDS, INVOICE, Choice, Method, MethodReturn, Plan, Refunded, SoldLine, Tender, plan_refund
 from ..domain.refunds import CASH as CASH_KEY
-from ..domain.sale import Line, ParkedCart, Payment, PendingCheckout, Product, Sale
+from ..domain.sale import Line, ParkedCart, Payment, PendingCheckout, Product, Sale, StockMovement
 from ..domain.scale import WeighSettings
 from ..domain.shop import ShopProfile
 from ..domain.tax import TaxRate, TaxSettings
@@ -525,15 +525,17 @@ class Store:
             raise ValueError(f"there is no tax rate called {product.tax!r}")
         self.db.execute(
             "INSERT INTO product (key, name, price, category, weighed, unit, counted, eligible, tax, hidden, tare,"
-            " barcode, code, picture, favourite, favourite_order, group_name, size_label, supplier)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET"
+            " barcode, code, picture, favourite, favourite_order, group_name, size_label, supplier,"
+            " low_stock_threshold)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET"
             " name = excluded.name,"
             " price = excluded.price, category = excluded.category, weighed = excluded.weighed,"
             " unit = excluded.unit, counted = excluded.counted, eligible = excluded.eligible,"
             " tax = excluded.tax, hidden = excluded.hidden, tare = excluded.tare,"
             " barcode = excluded.barcode, code = excluded.code, picture = excluded.picture,"
             " favourite = excluded.favourite, favourite_order = excluded.favourite_order,"
-            " group_name = excluded.group_name, size_label = excluded.size_label, supplier = excluded.supplier",
+            " group_name = excluded.group_name, size_label = excluded.size_label, supplier = excluded.supplier,"
+            " low_stock_threshold = excluded.low_stock_threshold",
             (
                 product.key,
                 product.name,
@@ -554,6 +556,7 @@ class Store:
                 product.group_name,
                 product.size_label,
                 product.supplier,
+                product.low_stock_threshold,
             ),
         )
         # Counting starts, or starts again, from the count given now: sales made
@@ -575,7 +578,7 @@ class Store:
         rows = self.db.execute(
             "SELECT p.key, p.name, p.price, p.category, p.weighed, p.unit, p.counted, p.eligible, p.tax, p.hidden,"
             " p.tare, p.barcode, p.code, p.picture, p.favourite, p.favourite_order, p.group_name, p.size_label,"
-            " p.supplier,"
+            " p.supplier, p.low_stock_threshold,"
             " CASE WHEN p.counted"
             " THEN (SELECT coalesce(sum(quantity), 0) FROM stock_movement m WHERE m.product_key = p.key)"
             " ELSE NULL END"
@@ -603,6 +606,7 @@ class Store:
                 group_name,
                 size_label,
                 supplier,
+                None if low_stock_threshold is None else int(low_stock_threshold),
             )
             for (
                 key,
@@ -624,6 +628,7 @@ class Store:
                 group_name,
                 size_label,
                 supplier,
+                low_stock_threshold,
                 count,
             ) in rows
         ]
@@ -818,6 +823,37 @@ class Store:
     def stock(self, key: str) -> int:
         row = self.db.execute("SELECT coalesce(sum(quantity), 0) FROM stock_movement WHERE product_key = ?", (key,))
         return int(row.fetchone()[0])
+
+    def stock_history(self, key: str, *, limit: int = 50, offset: int = 0) -> tuple[list[StockMovement], int]:
+        """Paged stock movements for a product, newest first, with running balances matching `stock(key)`."""
+        if limit < 0 or offset < 0:
+            raise ValueError("limit and offset must not be negative")
+        total = int(self.db.execute("SELECT count(*) FROM stock_movement WHERE product_key = ?", (key,)).fetchone()[0])
+        if not total or limit == 0:
+            return [], total
+        rows = self.db.execute(
+            "WITH numbered AS ("
+            " SELECT id, product_key, at, kind, quantity, sale_id, note,"
+            "  sum(quantity) OVER (ORDER BY id ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS balance"
+            " FROM stock_movement WHERE product_key = ?"
+            ")"
+            " SELECT id, product_key, at, kind, quantity, balance, sale_id, note"
+            " FROM numbered ORDER BY id DESC LIMIT ? OFFSET ?",
+            (key, limit, offset),
+        ).fetchall()
+        return [
+            StockMovement(
+                int(movement_id),
+                product_key,
+                at,
+                kind,
+                int(quantity),
+                int(balance),
+                None if sale_id is None else int(sale_id),
+                note,
+            )
+            for movement_id, product_key, at, kind, quantity, balance, sale_id, note in rows
+        ], total
 
     def move_stock(self, key: str, kind: str, quantity: int, note: str = "") -> None:
         """Record stock received or thrown out, or a correction."""

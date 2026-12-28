@@ -35,35 +35,45 @@ Item {
         Row {
             x: 8
             y: 64
-            spacing: 8
+            spacing: 6
             Btn {
-                width: 152
+                width: 96
                 height: 54
-                size: 16
+                size: 14
                 selected: a.search !== ""
                 text: a.search ? "Search: " + a.search : "Search"
                 onTapped: componentRoot.app.openAdminSearch()
             }
             Btn {
-                width: 124
+                width: 104
                 height: 54
-                size: 16
+                size: 14
                 selected: a.categoryFilter !== ""
                 text: a.categoryFilter || "All categories"
                 onTapped: componentRoot.app.openPicker("filter_category")
             }
             Btn {
-                width: 124
+                width: 94
                 height: 54
-                size: 16
+                size: 14
                 selected: a.groupFilter !== ""
                 text: a.groupFilter || "All groups"
                 onTapped: componentRoot.app.openPicker("filter_group")
             }
             Btn {
-                width: 76
+                objectName: "lowStockFilterBtn"
+                width: 118
                 height: 54
-                size: 16
+                size: 14
+                warning: true
+                selected: !!a.lowStockFilter
+                text: "Low stock (" + (a.lowStockCount || 0) + ")"
+                onTapped: componentRoot.app.toggleAdminLowStock()
+            }
+            Btn {
+                width: 64
+                height: 54
+                size: 14
                 enabled: a.filtered
                 text: "Clear"
                 onTapped: componentRoot.app.clearAdminFilters()
@@ -84,6 +94,9 @@ Item {
                     text: modelData.name
                     rightText: modelData.price
                     note: modelData.note
+                    badgeText: modelData.badge || ""
+                    badgeColor: modelData.outOfStock ? "#ffdad6" : "#ffdbcf"
+                    badgeTextColor: modelData.outOfStock ? "#93000a" : "#7b2e10"
                     onTapped: componentRoot.app.pick(modelData.key)
                 }
             }
@@ -140,9 +153,10 @@ Item {
             y: 64
             width: 480
             height: 696
-            property bool busy: a.pricing || a.receiving || a.correcting || !!a.editingTare || !!a.attaching || !!a.marking || !!a.picker.open
+            property bool busy: a.pricing || a.receiving || a.correcting || !!a.editingTare || !!a.editingThreshold || !!a.viewingHistory || !!a.attaching || !!a.marking || !!a.picker.open
             id: detail
             Label {
+                visible: !a.viewingHistory
                 width: 344
                 wrapMode: Text.WordWrap
                 maximumLineCount: 2
@@ -165,6 +179,13 @@ Item {
                 visible: !detail.busy && !!a.key
                 text: a.picture ? "Change picture" : "Add picture"
                 onTapped: { componentRoot.removingPicture = false; componentRoot.app.openPictures() }
+            }
+            Btn {
+                objectName: "stockHistoryBtn"
+                x: 304; y: 68; width: 176; height: 48; size: 16
+                visible: !detail.busy && !!a.key && a.counted
+                text: "Stock history"
+                onTapped: { componentRoot.removingPicture = false; componentRoot.app.openStockHistory() }
             }
 
             Column {
@@ -206,7 +227,20 @@ Item {
                 Row {
                     spacing: 8
                     Btn { width: a.counted ? 232 : 480; height: 48; size: 16; text: "Supplier: " + (a.supplier || "none"); onTapped: componentRoot.app.openPicker("supplier") }
-                    Label { width: 240; height: 48; visible: a.counted; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontTitle; text: "In stock: " + a.stock }
+                    Btn {
+                        objectName: "lowAlertBtn"
+                        width: 120; height: 48; size: 15; visible: a.counted
+                        selected: a.threshold !== ""
+                        text: a.threshold ? "Low alert: " + a.threshold : "Low alert: off"
+                        onTapped: componentRoot.app.editThreshold()
+                    }
+                    Label {
+                        width: 112; height: 48; visible: a.counted
+                        verticalAlignment: Text.AlignVCenter
+                        font.pixelSize: Theme.fontBody; font.bold: true
+                        fontSizeMode: Text.HorizontalFit; minimumPixelSize: 12
+                        text: "In stock: " + a.stock
+                    }
                 }
                 // "Keep picture" stands where "Remove picture" was, so a double tap keeps it.
                 Item {
@@ -277,25 +311,148 @@ Item {
                 y: 64
                 width: 480
                 height: 560
-                visible: detail.busy && !a.correcting && !a.attaching && !a.marking && !a.picker.open
+                visible: detail.busy && !a.correcting && !a.attaching && !a.marking && !a.viewingHistory && !a.picker.open
                 Label {
                     font.pixelSize: Theme.fontH2
-                    text: a.editingTare
-                        ? "Default tare (" + (a.unit || "") + "): " + (v.entry || "0")
-                        : a.receiving
-                            ? "Receive " + (v.entry || "0") + (a.unit ? " " + a.unit : "")
-                            : "Price $" + (v.entry || "0")
+                    text: a.editingThreshold
+                        ? "Low alert" + (a.unit ? " (" + a.unit + ")" : "") + ": " + (v.entry || "off")
+                        : a.editingTare
+                            ? "Default tare (" + (a.unit || "") + "): " + (v.entry || "0")
+                            : a.receiving
+                                ? "Receive " + (v.entry || "0") + (a.unit ? " " + a.unit : "")
+                                : "Price $" + (v.entry || "0")
                 }
                 Keypad { app: componentRoot.app; y: 52; keyHeight: 64 }
                 Btn {
+                    visible: !a.editingThreshold
                     y: 348; width: 328; height: 64; primary: true
                     text: a.editingTare ? "Save tare" : a.receiving ? "Receive stock" : "Save price"
                     enabled: a.editingTare ? v.entry !== "" : a.receiving ? v.entry !== "" : !!a.canSavePrice
                     reason: a.editingTare ? "Enter a tare" : a.receiving ? "Enter a quantity" : (a.priceHint ? "Price must be over $0" : "Enter a price")
                     onTapped: a.editingTare ? componentRoot.app.saveTare() : a.receiving ? componentRoot.app.saveReceive() : componentRoot.app.savePrice()
                 }
-                Btn { x: 336; y: 348; width: 128; height: 64; text: "Cancel"; onTapped: componentRoot.app.pick(a.key) }
+                Btn {
+                    visible: !a.editingThreshold
+                    x: 336; y: 348; width: 128; height: 64; text: "Cancel"; onTapped: componentRoot.app.pick(a.key)
+                }
+                Btn {
+                    visible: !!a.editingThreshold
+                    y: 348; width: 212; height: 64; primary: true
+                    text: "Save alert"
+                    enabled: v.entry !== ""
+                    reason: "Enter a threshold"
+                    onTapped: componentRoot.app.saveThreshold()
+                }
+                Btn {
+                    visible: !!a.editingThreshold
+                    x: 220; y: 348; width: 120; height: 64
+                    text: "Clear alert"
+                    enabled: a.threshold !== "" || v.entry !== ""
+                    onTapped: componentRoot.app.clearThreshold()
+                }
+                Btn {
+                    visible: !!a.editingThreshold
+                    x: 348; y: 348; width: 116; height: 64
+                    text: "Cancel"
+                    onTapped: componentRoot.app.pick(a.key)
+                }
                 Label { y: 424; width: 464; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: v.message || (a.pricing ? (a.priceHint || "") : "") }
+            }
+
+            Item {
+                objectName: "stockHistoryPanel"
+                y: 0
+                width: 480
+                height: 620
+                visible: !!a.viewingHistory
+                Label {
+                    x: 0; y: 0; width: 260
+                    font.pixelSize: 22; font.bold: true
+                    maximumLineCount: 1; elide: Text.ElideRight
+                    text: a.name
+                }
+                Label {
+                    x: 0; y: 28; width: 260
+                    font.pixelSize: 14; color: "#43474e"
+                    maximumLineCount: 1; elide: Text.ElideRight
+                    text: "In stock: " + a.stock + (a.unit ? " " + a.unit : "") + "  \u00b7  Low alert: " + (a.threshold || "off")
+                }
+                Btn { x: 268; y: 0; width: 112; height: 48; size: 16; text: "Edit alert"; onTapped: componentRoot.app.editThreshold() }
+                Btn { x: 388; y: 0; width: 92; height: 48; size: 16; text: "Back"; onTapped: componentRoot.app.closeStockHistory() }
+
+                Rectangle {
+                    x: 0; y: 60; width: 480; height: 488
+                    radius: 10; color: "#ffffff"; border.color: "#c4c6cf"
+                    clip: true
+                    Rectangle {
+                        x: 1; y: 1; width: 478; height: 38; radius: 9
+                        color: "#f0f4f8"
+                        Label { x: 10; y: 0; width: 106; height: 38; verticalAlignment: Text.AlignVCenter; font.pixelSize: 13; font.bold: true; color: "#43474e"; text: "Date/Time" }
+                        Label { x: 120; y: 0; width: 76; height: 38; verticalAlignment: Text.AlignVCenter; font.pixelSize: 13; font.bold: true; color: "#43474e"; text: "Type" }
+                        Label { x: 200; y: 0; width: 58; height: 38; verticalAlignment: Text.AlignVCenter; horizontalAlignment: Text.AlignRight; font.pixelSize: 13; font.bold: true; color: "#43474e"; text: "Change" }
+                        Label { x: 264; y: 0; width: 58; height: 38; verticalAlignment: Text.AlignVCenter; horizontalAlignment: Text.AlignRight; font.pixelSize: 13; font.bold: true; color: "#43474e"; text: "Balance" }
+                        Label { x: 332; y: 0; width: 138; height: 38; verticalAlignment: Text.AlignVCenter; font.pixelSize: 13; font.bold: true; color: "#43474e"; text: "Note" }
+                    }
+                    Rectangle { x: 1; y: 39; width: 478; height: 1; color: "#c4c6cf" }
+                    Column {
+                        objectName: "stockHistoryRows"
+                        x: 1; y: 40; width: 478
+                        Repeater {
+                            model: a.history ? a.history.rows : []
+                            Item {
+                                width: 478; height: 63
+                                Label { x: 10; y: 0; width: 106; height: 62; verticalAlignment: Text.AlignVCenter; font.pixelSize: 13; color: "#171c1f"; elide: Text.ElideRight; text: modelData.at }
+                                Label { x: 120; y: 0; width: 76; height: 62; verticalAlignment: Text.AlignVCenter; font.pixelSize: 13; color: "#171c1f"; elide: Text.ElideRight; text: modelData.kind }
+                                Label {
+                                    x: 200; y: 0; width: 58; height: 62
+                                    verticalAlignment: Text.AlignVCenter; horizontalAlignment: Text.AlignRight
+                                    font.pixelSize: 14; font.bold: true
+                                    color: modelData.positive ? "#09522f" : modelData.negative ? "#ba1a1a" : "#171c1f"
+                                    text: modelData.delta
+                                }
+                                Label { x: 264; y: 0; width: 58; height: 62; verticalAlignment: Text.AlignVCenter; horizontalAlignment: Text.AlignRight; font.pixelSize: 13; color: "#171c1f"; text: modelData.balance }
+                                Label {
+                                    x: 332; y: 4; width: 138; height: 54
+                                    verticalAlignment: Text.AlignVCenter
+                                    wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight
+                                    font.pixelSize: 13; color: "#43474e"
+                                    text: modelData.note
+                                }
+                                Rectangle { x: 0; y: 62; width: 478; height: 1; color: "#dfe3e7" }
+                            }
+                        }
+                    }
+                    Label {
+                        anchors.centerIn: parent
+                        visible: !a.history || a.history.rows.length === 0
+                        font.pixelSize: 18; color: "#5b6670"
+                        text: "No stock movements yet"
+                    }
+                }
+
+                Btn {
+                    x: 0; y: 560; width: 100; height: 52; size: 16
+                    text: "Older"
+                    enabled: !!a.history && a.history.page + 1 < a.history.pages
+                    onTapped: componentRoot.app.turnStockHistory(1)
+                }
+                Btn {
+                    x: 108; y: 560; width: 100; height: 52; size: 16
+                    text: "Newer"
+                    enabled: !!a.history && a.history.page > 0
+                    onTapped: componentRoot.app.turnStockHistory(-1)
+                }
+                Label {
+                    x: 212; y: 560; width: 94; height: 52
+                    horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                    font.pixelSize: 13; color: "#43474e"
+                    text: a.history ? ("Page " + (a.history.page + 1) + " of " + a.history.pages) : "Page 1 of 1"
+                }
+                Btn {
+                    x: 312; y: 560; width: 168; height: 52; primary: true; size: 16
+                    text: "Receive stock"
+                    onTapped: componentRoot.app.startReceive()
+                }
             }
 
             Item {

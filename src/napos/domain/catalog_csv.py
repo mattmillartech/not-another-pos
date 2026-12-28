@@ -28,6 +28,7 @@ CANONICAL_HEADERS: tuple[str, ...] = (
     "weighed",
     "unit",
     "stock",
+    "low_stock_threshold",
     "voucher_ok",
     "tax",
     "hidden",
@@ -48,6 +49,7 @@ FIELD_LABELS: dict[str, str] = {
     "weighed": "Sold by weight",
     "unit": "Unit",
     "stock": "Stock count",
+    "low_stock_threshold": "Low stock alert",
     "voucher_ok": "Eligible for",
     "tax": "Tax rate key",
     "hidden": "Hidden",
@@ -158,8 +160,17 @@ def _format_price(cents: int) -> str:
 def starter_template_csv() -> str:
     """Return a canonical UTF-8 starter CSV template with sample products."""
     samples = (
-        Product("apple-pie", "Apple pie", 1450, "Food", stock=10000, barcode="0123456789012", code="101"),
-        Product("sourdough", "Sourdough loaf", 725, "Food", stock=6000, code="102"),
+        Product(
+            "apple-pie",
+            "Apple pie",
+            1450,
+            "Food",
+            stock=10000,
+            barcode="0123456789012",
+            code="101",
+            low_stock_threshold=3000,
+        ),
+        Product("sourdough", "Sourdough loaf", 725, "Food", stock=6000, code="102", low_stock_threshold=5000),
         Product("cheddar-kg", "Aged cheddar", 2150, "By weight", weighed=True, unit="kg", tax="none", code="201"),
         Product("canvas-tote", "Canvas tote", 950, "Gifts", barcode="0123456789098", code="301"),
     )
@@ -193,6 +204,7 @@ def export_catalog_csv(
                 "true" if p.weighed else "false",
                 sanitize_csv_cell(p.unit),
                 "" if p.stock is None else quantity_text(p.stock),
+                "" if p.low_stock_threshold is None else quantity_text(p.low_stock_threshold),
                 sanitize_csv_cell(_names(p.eligible, methods or {})) or "false",
                 sanitize_csv_cell(p.tax),
                 "true" if p.hidden else "false",
@@ -339,6 +351,11 @@ def build_mapping(headers: tuple[str, ...], preset: PresetName) -> dict[str, str
             "weighed": _find_header(headers, ("weighed", "sold by weight")),
             "unit": _find_header(headers, ("unit", "sellable unit", "unit and precision")),
             "stock": _find_header(headers, ("current quantity", "stock", "quantity"), prefix="current quantity"),
+            "low_stock_threshold": _find_header(
+                headers,
+                ("stock alert count", "low stock threshold", "low_stock_threshold", "low stock alert", "reorder point"),
+                prefix="stock alert count",
+            ),
             "voucher_ok": _find_header(headers, ("voucher ok", "voucher_ok", "voucher")),
             "tax": _find_header(headers, ("tax", "tax rate", "tax_rate")),
             "hidden": _find_header(headers, ("archived", "hidden")),
@@ -361,6 +378,17 @@ def build_mapping(headers: tuple[str, ...], preset: PresetName) -> dict[str, str
             "weighed": _find_header(headers, ("weighed", "sold by weight")),
             "unit": _find_header(headers, ("unit",)),  # the variant weight unit is for shipping
             "stock": _find_header(headers, ("variant inventory qty", "stock", "quantity")),
+            "low_stock_threshold": _find_header(
+                headers,
+                (
+                    "reorder point",
+                    "variant reorder point",
+                    "low stock threshold",
+                    "low_stock_threshold",
+                    "low stock alert",
+                    "stock alert count",
+                ),
+            ),
             "voucher_ok": _find_header(headers, ("voucher ok", "voucher_ok", "voucher")),
             "tax": _find_header(headers, ("variant taxable", "tax", "tax rate")),
             "hidden": _find_header(headers, ("status", "archived", "hidden")),
@@ -383,6 +411,19 @@ def build_mapping(headers: tuple[str, ...], preset: PresetName) -> dict[str, str
         "unit": _find_header(headers, ("unit", "measure")),
         "stock": _find_header(
             headers, ("stock", "stock count", "quantity", "qty", "current quantity"), prefix="current quantity"
+        ),
+        "low_stock_threshold": _find_header(
+            headers,
+            (
+                "low_stock_threshold",
+                "low stock threshold",
+                "low stock alert",
+                "low alert",
+                "stock alert count",
+                "reorder point",
+                "variant reorder point",
+            ),
+            prefix="stock alert count",
         ),
         "voucher_ok": _find_header(headers, ("voucher ok", "voucher_ok", "voucher", "voucher eligible")),
         "tax": _find_header(headers, ("tax", "tax key", "tax rate", "tax_rate", "variant taxable")),
@@ -676,6 +717,14 @@ def _read_row(
             row.fail("stock", f"Stock count '{cell('stock')}' is not a whole number.", "Count whole items.")
         values["stock"] = stock
 
+    if mapping.get("low_stock_threshold"):
+        if cell("low_stock_threshold"):
+            threshold = count("low_stock_threshold", "low stock alert", None)
+            if threshold is not None:
+                values["low_stock_threshold"] = threshold
+        else:
+            values["low_stock_threshold"] = None
+
     if mapping.get("tax"):
         try:
             tax = _parse_tax(cell("tax"), header=mapping["tax"], valid_tax_keys=tax_keys)
@@ -745,6 +794,10 @@ def _changes(old: Product, new: Product, methods: Mapping[str, str]) -> str:
     if old.stock != new.stock:
         before = "not counted" if old.stock is None else quantity_text(old.stock)
         changes.append(f"stock {before} -> {'not counted' if new.stock is None else quantity_text(new.stock)}")
+    if old.low_stock_threshold != new.low_stock_threshold:
+        before = "none" if old.low_stock_threshold is None else quantity_text(old.low_stock_threshold)
+        after = "none" if new.low_stock_threshold is None else quantity_text(new.low_stock_threshold)
+        changes.append(f"low alert {before} -> {after}")
     if old.tax != new.tax:
         changes.append(f"tax {old.tax or 'default'} -> {new.tax or 'default'}")
     if old.barcode != new.barcode:

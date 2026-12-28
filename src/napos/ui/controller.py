@@ -28,7 +28,7 @@ from ..devices import BarcodeScanner, CashDrawer, DeviceError, Patience, Receipt
 from ..devices.hardware import Devices, Hardware
 from ..devices.printer import EscposPrinter
 from ..domain.access import Person, usable, wait_after
-from ..domain.catalog_csv import ImportMode, PresetName, parse_csv_bytes, validate_import
+from ..domain.catalog_csv import MAX_COUNT, ImportMode, PresetName, parse_csv_bytes, validate_import
 from ..domain.corrections import blocked as correction_blocked
 from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS
 from ..domain.discount import CODE, PERCENT_POINTS, STAFF, Discount, admin_discount_label
@@ -97,6 +97,14 @@ NOTICE_ROWS = 6  # things listed on one page about a resumed basket
 FAVOURITES = "Favourites"  # pinned favourites in tile order, or every product when none are pinned
 TABS = 5  # category buttons on the sale screen, Favourites and More included
 ADMIN_ROWS = 7  # products on one page of the admin list
+HISTORY_ROWS = 7  # stock movement rows on one page of inline stock history
+_MOVEMENT_LABELS = {
+    "received": "Received",
+    "sold": "Sold",
+    "returned": "Returned",
+    "corrected": "Corrected",
+    "thrown out": "Thrown out",
+}
 # Those that need the admin passcode.
 ADMIN_SCREENS = (
     "admin_home",
@@ -307,6 +315,9 @@ class Controller(
         self._weight_admin_ok = False
         self._pricing = False
         self._editing_tare = False
+        self._editing_threshold = False
+        self._viewing_history = False
+        self._history_page = 0
         self._ask: tuple[str, Callable[[], str]] | None = None  # waiting on "Sell anyway"
         self._allowed: set[str] = set()  # items already allowed past their count in this sale
         self._pay = "cash"
@@ -325,6 +336,7 @@ class Controller(
         self._admin_page = 0
         self._admin_query = ""
         self._admin_category = ""
+        self._admin_low_stock = False
         self._admin_group = ""  # a group to show, or UNGROUPED
         self._choosing: Picking | None = None
         self._picture_for = ""
@@ -1049,6 +1061,7 @@ class Controller(
         self._editing_staff_limit = False
         self._drop_new_rate()
         self._pricing, self._editing_tare, self._entry, self._new_code = False, False, "", None
+        self._editing_threshold, self._viewing_history, self._history_page = False, False, 0
         self._naming, self._new_name, self._new_barcode = None, "", ""
         self._attaching, self._attach_picked = "", False
         self._receiving, self._correcting, self._correction_reason = False, False, ""
@@ -1572,10 +1585,20 @@ class Controller(
     def _pages(self) -> int:
         return max((len(self._shown()) - 1) // PAGE + 1, 1)
 
-    def _left(self, product: Product) -> str:
+    def _remaining(self, product: Product) -> int | None:
         if product.stock is None:
+            return None
+        return max(product.stock - self.sale.in_basket(product.key, product), 0)
+
+    def _left(self, product: Product) -> str:
+        rem = self._remaining(product)
+        if rem is None:
             return ""
-        return quantity_text(max(product.stock - self.sale.in_basket(product.key, product), 0)) + " left"
+        return quantity_text(rem) + " left"
+
+    def _tile_low_stock(self, product: Product) -> bool:
+        rem = self._remaining(product)
+        return rem is not None and product.low_stock_threshold is not None and 0 < rem <= product.low_stock_threshold
 
     def _tile(self, entry: list[Product]) -> dict[str, Any]:
         if len(entry) > 1:
@@ -1586,6 +1609,7 @@ class Controller(
                 "name": first.group_name,
                 "price": f"{len(self._grouped(first.group_name))} choices",
                 "left": "",
+                "lowStock": False,
                 "grouped": True,
                 "group": first.group_name,
                 "category": first.category,
@@ -1598,6 +1622,7 @@ class Controller(
             "name": p.display_name,
             "price": price,
             "left": self._left(p),
+            "lowStock": self._tile_low_stock(p),
             "grouped": False,
             "group": p.group_name,
             "category": p.category,
@@ -1633,6 +1658,7 @@ class Controller(
                     "label": (p.size_label or p.name) if one_thing else p.display_name,
                     "price": money(p.price) + (f" / {p.unit}" if p.weighed else ""),
                     "left": self._left(p),
+                    "lowStock": self._tile_low_stock(p),
                 }
                 for p in shown
             ],
@@ -2027,8 +2053,12 @@ class Controller(
             key=lambda product: product.favourite_order,
         )
 
+    def _low_stock_count(self) -> int:
+        """How many counted products are currently at or below their low-stock threshold."""
+        return sum(1 for p in self.products.values() if p.is_low_stock)
+
     def _admin_products(self) -> list[Product]:
-        """The products shown in Admin Products, including hidden ones, narrowed by category and search."""
+        """The products shown in Admin Products, including hidden ones, narrowed by category, low stock, and search."""
         items: Iterable[Product] = self.products.values()
         if self._admin_category:
             category = self._admin_category.casefold()
@@ -2038,6 +2068,8 @@ class Controller(
         elif self._admin_group:
             wanted = self._admin_group.casefold()
             items = (p for p in items if p.group_name.casefold() == wanted)
+        if self._admin_low_stock:
+            items = (p for p in items if p.is_low_stock)
         return filter_products(items, self._admin_query, include_hidden=True)
 
     def _supplier_names(self) -> list[str]:
@@ -2055,6 +2087,53 @@ class Controller(
 
     def _admin_pages(self, count: int) -> int:
         return max((count - 1) // ADMIN_ROWS + 1, 1)
+
+    def _low_stock_badge(self, product: Product) -> str:
+        if not product.is_low_stock or product.stock is None or product.low_stock_threshold is None:
+            return ""
+        if product.stock <= 0:
+            return f"{quantity_text(max(product.stock, 0))} left \u00b7 Out"
+        return f"{quantity_text(product.stock)} left \u00b7 Alert {quantity_text(product.low_stock_threshold)}"
+
+    def _format_movement_at(self, iso: str) -> str:
+        dt = datetime.fromisoformat(iso).astimezone()
+        today = datetime.fromtimestamp(self.now()).date()
+        if dt.date() == today:
+            return f"Today {dt:%H:%M}"
+        if (today - dt.date()).days == 1:
+            return f"Yesterday {dt:%H:%M}"
+        return f"{dt:%b} {dt.day} {dt:%H:%M}"
+
+    def _stock_history_view(self, product: Product) -> dict[str, Any]:
+        if product.stock is None:
+            return {"rows": [], "page": 0, "pages": 1, "total": 0}
+        _, total = self.till.stock_history(product.key, limit=0, offset=0)
+        pages = max((total - 1) // HISTORY_ROWS + 1, 1)
+        page = max(0, min(self._history_page, pages - 1))
+        movements, _ = self.till.stock_history(product.key, limit=HISTORY_ROWS, offset=page * HISTORY_ROWS)
+        rows = []
+        for m in movements:
+            sign = "+" if m.quantity > 0 else "-" if m.quantity < 0 else ""
+            bal_sign = "-" if m.balance < 0 else ""
+            if m.sale_id is not None and m.note:
+                note = f"Sale #{m.sale_id} \u00b7 {m.note}"
+            elif m.sale_id is not None:
+                note = f"Sale #{m.sale_id}"
+            else:
+                note = m.note
+            rows.append(
+                {
+                    "id": m.id,
+                    "at": self._format_movement_at(m.at),
+                    "kind": _MOVEMENT_LABELS.get(m.kind, m.kind.capitalize()),
+                    "delta": f"{sign}{quantity_text(abs(m.quantity))}",
+                    "positive": m.quantity > 0,
+                    "negative": m.quantity < 0,
+                    "balance": f"{bal_sign}{quantity_text(abs(m.balance))}",
+                    "note": note,
+                }
+            )
+        return {"rows": rows, "page": page, "pages": pages, "total": total}
 
     @property
     def _admin_export_busy(self) -> bool:
@@ -2103,13 +2182,18 @@ class Controller(
                     "price": money(q.price),
                     "note": f"Group: {q.group_name}" if q.group_name else "",
                     "on": q.key == p.key and (self._attach_picked or not self._attaching),
+                    "lowStock": q.is_low_stock,
+                    "outOfStock": q.stock is not None and q.stock <= 0,
+                    "badge": self._low_stock_badge(q),
                 }
                 for q in shown
             ],
             "search": self._admin_query,
             "categoryFilter": self._admin_category,
             "groupFilter": "Not grouped" if self._admin_group == UNGROUPED else self._admin_group,
-            "filtered": bool(self._admin_query or self._admin_category or self._admin_group),
+            "lowStockFilter": self._admin_low_stock,
+            "lowStockCount": self._low_stock_count(),
+            "filtered": bool(self._admin_query or self._admin_category or self._admin_group or self._admin_low_stock),
             "newName": self._new_name,
             "newBarcode": self._new_barcode,
             "attaching": self._attaching,
@@ -2129,6 +2213,12 @@ class Controller(
             "unit": p.unit,
             "tareText": f"{quantity_text(p.tare)} {p.unit}" if p.tare else "none",
             "editingTare": self._editing_tare,
+            "threshold": "" if p.low_stock_threshold is None else quantity_text(p.low_stock_threshold),
+            "editingThreshold": self._editing_threshold,
+            "viewingHistory": self._viewing_history and p.stock is not None,
+            "history": self._stock_history_view(p)
+            if self._viewing_history and p.stock is not None
+            else {"rows": [], "page": 0, "pages": 1, "total": 0},
             "marking": self._marking,
             "marks": [{"key": k, "name": name, "on": k in p.eligible} for k, name in self.till.markable.items()],
             "marksText": self._marks_text(p),
@@ -2530,6 +2620,7 @@ class Controller(
         self._search_for("")
         self._size_group, self._size_page = None, 0
         self._pay, self._pricing, self._editing_tare = "card" if self.sale.pending else "cash", False, False
+        self._editing_threshold, self._viewing_history, self._history_page = False, False, 0
         self._staged_card, self._reversing = "", False
         self._parked_open, self._confirm_discard, self._note_for = False, None, None
         self._confirm_clear = False
@@ -3037,6 +3128,7 @@ class Controller(
                 or self._correcting
                 or self._receiving
                 or self._editing_tare
+                or self._editing_threshold
             )
             places = 3 if quantity else 2
             try:
@@ -3973,7 +4065,7 @@ class Controller(
             return True
         if screen == "admin":
             return (
-                (self._pricing or self._receiving or self._correcting or self._editing_tare)
+                (self._pricing or self._receiving or self._correcting or self._editing_tare or self._editing_threshold)
                 and not self._attaching
                 and not self._marking
                 and not self._choosing
@@ -4090,6 +4182,8 @@ class Controller(
             and not self._receiving
             and not self._correcting
             and not self._editing_tare
+            and not self._editing_threshold
+            and not self._viewing_history
             and not self._attaching
             and not self._marking
             and not self._choosing
@@ -4122,7 +4216,7 @@ class Controller(
                 return
             keys = [item.key for item in self._admin_products()]
             if product.key not in keys:
-                self._admin_query, self._admin_category, self._admin_group = "", "", ""
+                self._admin_query, self._admin_category, self._admin_group, self._admin_low_stock = "", "", "", False
                 keys = [item.key for item in self._admin_products()]
             self._admin = product.key
             self._admin_page = keys.index(product.key) // ADMIN_ROWS
@@ -4686,6 +4780,7 @@ class Controller(
     @Slot(str)
     def pick(self, key: str) -> None:
         self._admin, self._pricing, self._editing_tare, self._entry = key, False, False, ""
+        self._editing_threshold, self._viewing_history, self._history_page = False, False, 0
         self._attach_picked = bool(self._attaching)
         self._new_name, self._new_barcode, self._receiving = "", "", False
         self._correcting, self._correction_reason, self._admin_notice = False, "", ""
@@ -4712,8 +4807,15 @@ class Controller(
     @Slot()
     def clearAdminFilters(self) -> None:
         if self._elevated and self._screen == "admin":
-            self._admin_query, self._admin_category, self._admin_group = "", "", ""
+            self._admin_query, self._admin_category, self._admin_group, self._admin_low_stock = "", "", "", False
             self._admin_page, self._admin_notice = 0, ""
+            self._emit()
+
+    @Slot()
+    def toggleAdminLowStock(self) -> None:
+        if self._elevated and self._screen == "admin":
+            self._admin_low_stock = not self._admin_low_stock
+            self._admin_page = 0
             self._emit()
 
     @Slot()
@@ -4725,6 +4827,7 @@ class Controller(
             False,
             "",
         )
+        self._editing_threshold, self._viewing_history = False, False
         self._emit()
 
     @Slot()
@@ -4761,6 +4864,7 @@ class Controller(
     def editTare(self) -> None:
         if self._elevated and self._admin in self.products and self.products[self._admin].weighed:
             self._editing_tare, self._pricing, self._receiving, self._correcting = True, False, False, False
+            self._editing_threshold, self._viewing_history = False, False
             self._entry, self._new_name, self._new_barcode, self._correction_reason = "", "", "", ""
             self._emit()
 
@@ -4776,6 +4880,70 @@ class Controller(
         if self._save(lambda: self.till.put_product(changed)):
             self._editing_tare, self._entry = False, ""
             self._emit()
+
+    @Slot()
+    def editThreshold(self) -> None:
+        if self._elevated and self._admin in self.products and self.products[self._admin].stock is not None:
+            p = self.products[self._admin]
+            self._editing_threshold, self._viewing_history = True, False
+            self._pricing, self._editing_tare, self._receiving, self._correcting = False, False, False, False
+            self._new_name, self._new_barcode, self._correction_reason = "", "", ""
+            self._entry = "" if p.low_stock_threshold is None else quantity_text(p.low_stock_threshold)
+            self._emit()
+
+    @Slot()
+    def saveThreshold(self) -> None:
+        if not self._elevated or not self._editing_threshold or self._admin not in self.products:
+            return
+        if self._entry == "":
+            threshold: int | None = None
+        else:
+            try:
+                parsed = parse_decimal(self._entry, 3)
+            except ValueError:
+                self._emit("Type a valid low-stock threshold.")
+                return
+            if parsed < 0 or parsed > MAX_COUNT:
+                self._emit("Low alert threshold is out of range.")
+                return
+            threshold = parsed
+        changed = replace(self.products[self._admin], low_stock_threshold=threshold)
+        if self._save(lambda: self.till.put_product(changed)):
+            self._editing_threshold, self._entry = False, ""
+            self._emit()
+
+    @Slot()
+    def clearThreshold(self) -> None:
+        if not self._elevated or not self._editing_threshold or self._admin not in self.products:
+            return
+        changed = replace(self.products[self._admin], low_stock_threshold=None)
+        if self._save(lambda: self.till.put_product(changed)):
+            self._editing_threshold, self._entry = False, ""
+            self._emit()
+
+    @Slot()
+    def openStockHistory(self) -> None:
+        if self._elevated and self._admin in self.products and self.products[self._admin].stock is not None:
+            self._viewing_history, self._history_page = True, 0
+            self._pricing, self._editing_tare, self._editing_threshold = False, False, False
+            self._receiving, self._correcting, self._marking = False, False, False
+            self._entry, self._new_name, self._new_barcode, self._correction_reason = "", "", "", ""
+            self._emit()
+
+    @Slot()
+    def closeStockHistory(self) -> None:
+        if self._viewing_history:
+            self._viewing_history, self._history_page = False, 0
+            self._emit()
+
+    @Slot(int)
+    def turnStockHistory(self, by: int) -> None:
+        if not (self._elevated and self._viewing_history and self._admin in self.products):
+            return
+        _, total = self.till.stock_history(self._admin, limit=0, offset=0)
+        last = max((total - 1) // HISTORY_ROWS, 0)
+        self._history_page = max(0, min(min(self._history_page, last) + by, last))
+        self._emit()
 
     @Slot()
     def savePrice(self) -> None:
@@ -4796,7 +4964,7 @@ class Controller(
             self._admin, self._new_name, self._new_barcode = changed.key, "", ""
             keys = [item.key for item in self._admin_products()]
             if changed.key not in keys:
-                self._admin_query, self._admin_category, self._admin_group = "", "", ""
+                self._admin_query, self._admin_category, self._admin_group, self._admin_low_stock = "", "", "", False
                 keys = [item.key for item in self._admin_products()]
             self._admin_page = keys.index(changed.key) // ADMIN_ROWS
             self._pricing, self._entry = False, ""
@@ -4820,6 +4988,7 @@ class Controller(
         if self._elevated and self._screen == "admin":
             self._naming = Naming("new")
             self._pricing, self._editing_tare, self._receiving, self._correcting = False, False, False, False
+            self._editing_threshold, self._viewing_history, self._history_page = False, False, 0
             self._entry, self._new_name, self._new_barcode, self._correction_reason = "", "", "", ""
             self._marking = False
             self._emit()
@@ -5110,6 +5279,7 @@ class Controller(
     def startReceive(self) -> None:
         if self._elevated and self.products[self._admin].stock is not None:
             self._receiving, self._pricing, self._editing_tare, self._correcting = True, False, False, False
+            self._editing_threshold, self._viewing_history = False, False
             self._entry, self._new_name, self._new_barcode, self._correction_reason = "", "", "", ""
             self._emit()
 
@@ -5135,6 +5305,7 @@ class Controller(
     def startCorrection(self) -> None:
         if self._elevated and self.products[self._admin].stock is not None:
             self._correcting, self._receiving, self._pricing, self._editing_tare = True, False, False, False
+            self._editing_threshold, self._viewing_history = False, False
             self._entry, self._new_name, self._new_barcode, self._correction_reason = "", "", "", ""
             self._emit()
 
@@ -5331,6 +5502,8 @@ class Controller(
         p = self.products[self._admin]
         changed = replace(p, stock=0 if p.stock is None else None)
         if self._save(lambda: self.till.put_product(changed)):
+            if changed.stock is None:
+                self._editing_threshold, self._viewing_history, self._history_page = False, False, 0
             self._emit()
 
     # ----- past sales and refunds -----
