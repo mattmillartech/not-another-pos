@@ -67,11 +67,10 @@ Item {
             x: 8; y: 176; spacing: 6
             Repeater {
                 model: screen.i.rows || []
-                Rectangle {
-                    width: 600; height: 80; radius: Theme.radiusMd; clip: true
-                    color: modelData.on ? Theme.surfaceSelected : Theme.surface
-                    border.color: modelData.on ? Theme.selected : Theme.border
-                    border.width: modelData.on ? 2 : 1
+                ListRow {
+                    width: 600; height: 80; clip: true
+                    selected: !!modelData.on
+                    onTapped: screen.app.invoiceLook(modelData.on ? 0 : modelData.id)
                     Label { id: who; x: 12; y: 6; width: 416; wrapMode: Text.Wrap; maximumLineCount: 2; lineHeight: 0.92; font.pixelSize: 17; font.bold: true; text: modelData.customer }
                     Label { x: 12; y: who.lineCount > 1 ? 42 : 30; width: 416; elide: Text.ElideRight; font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: modelData.detail }
                     Label {
@@ -83,7 +82,6 @@ Item {
                     }
                     Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 12; font.pixelSize: Theme.fontLg; font.bold: true; text: modelData.amount }
                     Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 42; font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: modelData.state }
-                    MouseArea { anchors.fill: parent; onClicked: screen.app.invoiceLook(modelData.on ? 0 : modelData.id) }
                 }
             }
         }
