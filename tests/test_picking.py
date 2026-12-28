@@ -326,3 +326,60 @@ def test_emptying_the_group_being_shown_stops_showing_it() -> None:
         if group == "Gifts":
             app.toggleMember(key)
     assert app._admin_group == ""
+
+
+def test_group_picker_choices_and_turn_picker_index_without_members_scans(monkeypatch: pytest.MonkeyPatch) -> None:
+    from napos.ui.picking import UNGROUPED, Picking
+
+    products: list[Product] = [
+        Product("solo", "Solo", 100, "Misc"),
+        Product("a1", "A1", 100, "Cat", group_name="Alpha"),
+        Product("a2", "A2", 100, "Cat", group_name="alpha"),
+        Product("a3", "A3", 100, "Cat", hidden=True, group_name="ALPHA"),
+        Product("z1", "Z1", 100, "Cat", group_name="zebra"),
+    ]
+    for i in range(1, 23):
+        products.extend(
+            [
+                Product(f"m{i:02d}-1", f"M{i:02d} 1", 100, "Cat", group_name=f"Group {i:02d}"),
+                Product(f"m{i:02d}-2", f"M{i:02d} 2", 100, "Cat", group_name=f"group {i:02d}"),
+            ]
+        )
+
+    app = controller(products)
+    calls = 0
+
+    def forbid_members(group: str) -> list[Product]:
+        nonlocal calls
+        calls += 1
+        raise AssertionError(f"Unexpected _members({group!r}) scan")
+
+    monkeypatch.setattr(app, "_members", forbid_members)
+
+    # _choices("groups") preserves first-seen casing, includes hidden products, and sorts by folded key
+    group_choices = app._choices(Picking("groups"))
+    assert len(group_choices) == 24
+    assert group_choices[0] == ("Alpha", "Alpha", "3 products")
+    assert group_choices[1] == ("Group 01", "Group 01", "2 products")
+    assert group_choices[-1] == ("zebra", "zebra", "1 product")
+
+    # _choices("filter_group") prepends UNGROUPED
+    filter_choices = app._choices(Picking("filter_group"))
+    assert filter_choices[0] == (UNGROUPED, "Not grouped", "")
+    assert filter_choices[1] == ("Alpha", "Alpha", "3 products")
+
+    # openPicker, picker view, and turnPicker do not invoke _members
+    app.openPicker("groups")
+    page1 = picker(app)
+    assert page1["pages"] == 2
+    assert page1["page"] == 0
+    assert page1["choices"][0]["label"] == "Alpha"
+    assert page1["choices"][0]["note"] == "3 products"
+
+    app.turnPicker(1)
+    page2 = picker(app)
+    assert page2["page"] == 1
+    assert [c["label"] for c in page2["choices"]] == ["Group 21", "Group 22", "zebra"]
+    assert [c["note"] for c in page2["choices"]] == ["2 products", "2 products", "1 product"]
+
+    assert calls == 0

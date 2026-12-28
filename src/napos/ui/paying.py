@@ -36,6 +36,9 @@ class Billing:
     page: int = 0
     query: str = ""
     customer_id: int | None = None
+    cached_key: tuple[str, int] | None = None
+    cached_names: tuple[str, ...] = ()
+    cached_total: int = 0
 
 
 class PayingSession(Protocol):
@@ -436,8 +439,21 @@ class PayingController(QObject):
         self._session.entry = ""
         self._session.emit()
 
-    def _customers(self, query: str = "") -> list[str]:
-        return InvoiceStore(self._session.till.store).customers(query)
+    def _customer_page(self, bill: Billing) -> tuple[tuple[str, ...], int]:
+        key = (bill.query, bill.page)
+        if bill.cached_key == key:
+            return bill.cached_names, bill.cached_total
+        names, total = InvoiceStore(self._session.till.store).customer_page(
+            bill.query,
+            limit=CUSTOMERS,
+            offset=bill.page * CUSTOMERS,
+        )
+        pages = max((total - 1) // CUSTOMERS + 1, 1)
+        bill.page = min(max(bill.page, 0), pages - 1)
+        bill.cached_names = tuple(names)
+        bill.cached_total = total
+        bill.cached_key = (bill.query, bill.page)
+        return bill.cached_names, bill.cached_total
 
     def _invoice_today(self) -> datetime:
         return datetime.fromtimestamp(self._session.now()).astimezone()
@@ -446,9 +462,8 @@ class PayingController(QObject):
         bill = self._billing
         if bill is None or self._session.pay_mode != "invoice":
             return {}
-        saved = self._customers(bill.query)
-        pages = max((len(saved) - 1) // CUSTOMERS + 1, 1)
-        page = min(bill.page, pages - 1)
+        names, total = self._customer_page(bill)
+        pages = max((total - 1) // CUSTOMERS + 1, 1)
         due_iso = due_date_for(self._invoice_today().date(), bill.term)
         due_date = datetime.fromisoformat(due_iso)
         return {
@@ -459,10 +474,8 @@ class PayingController(QObject):
             "dueText": f"Due {due_date:%b} {due_date.day}, {due_date.year}",
             "terms": [{"key": key, "label": label, "on": key == bill.term} for key, label, _ in TERMS],
             "filter": bill.query,
-            "saved": [
-                {"name": name, "on": name == bill.customer} for name in saved[page * CUSTOMERS : (page + 1) * CUSTOMERS]
-            ],
-            "page": page,
+            "saved": [{"name": name, "on": name == bill.customer} for name in names],
+            "page": bill.page,
             "pages": pages,
             "remaining": money(self._session.sale.due - bill.amount) if self._session.sale.due > bill.amount else "",
         }
@@ -475,16 +488,19 @@ class PayingController(QObject):
 
     @Slot(str)
     def invoiceCustomer(self, name: str) -> None:
-        if self._billing and name in self._customers():
-            found = CustomerStore(self._session.till.store).find_by_name(name)
-            self._billing.customer = found.name if found else name
-            self._billing.customer_id = found.id if found else None
+        if not self._billing:
+            return
+        found = CustomerStore(self._session.till.store).find_by_name(name)
+        if found is not None and found.active and found.name == name:
+            self._billing.customer = found.name
+            self._billing.customer_id = found.id
             self._session.emit()
 
     @Slot(int)
     def invoiceCustomersTurn(self, by: int) -> None:
         if self._billing:
-            last = max(len(self._customers(self._billing.query)) - 1, 0) // CUSTOMERS
+            _, total = self._customer_page(self._billing)
+            last = max(total - 1, 0) // CUSTOMERS
             self._billing.page = max(0, min(self._billing.page + by, last))
             self._session.emit()
 
@@ -518,13 +534,17 @@ class PayingController(QObject):
                 return f"Use {CUSTOMER_LENGTH} letters or fewer."
             if self._billing:
                 # Someone in the directory stays one customer, however their name is typed.
-                found = CustomerStore(self._session.till.store).find_by_name(name)
+                customers = CustomerStore(self._session.till.store)
+                found = customers.find_by_name(name)
+                if found is None and not name.isascii():
+                    canonical = InvoiceStore(self._session.till.store).canonical_customer(name)
+                    if canonical is not None:
+                        found = customers.find_by_name(canonical)
                 if found is not None:
                     self._billing.customer = found.name
                     self._billing.customer_id = found.id
                 else:
-                    known = (saved for saved in self._customers() if saved.casefold() == name.casefold())
-                    self._billing.customer = next(known, name)
+                    self._billing.customer = name
                     self._billing.customer_id = None
             return ""
 

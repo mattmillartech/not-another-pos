@@ -144,10 +144,10 @@ def test_controller_view_calls_shown_once_and_skips_admin_off_screen(monkeypatch
             real_shown = controller._shown
             real_admin = controller._admin_view
 
-            def spy_shown() -> list[list[Product]]:
+            def spy_shown(visible_groups: dict[str, list[Product]] | None = None) -> list[list[Product]]:
                 nonlocal shown_calls
                 shown_calls += 1
-                return real_shown()
+                return real_shown(visible_groups)
 
             def spy_admin() -> dict[str, Any]:
                 nonlocal admin_calls

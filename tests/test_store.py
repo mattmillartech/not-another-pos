@@ -384,6 +384,40 @@ def test_a_link_is_not_followed(tmp_path: Path) -> None:
     assert stat.S_IMODE(target.stat().st_mode) == 0o644
 
 
+@pytest.mark.skipif(os.name == "nt", reason="links need extra rights on Windows")
+def test_a_directory_link_is_not_followed(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    target = tmp_path / "somebody"
+    target.mkdir()
+    os.chmod(target, 0o755)
+    link = tmp_path / "till-link"
+    link.symlink_to(target, target_is_directory=True)
+    with pytest.raises(OSError, match="is a link"):
+        restrict_dir(link)
+    assert stat.S_IMODE(target.stat().st_mode) == 0o755
+
+    with caplog.at_level("WARNING"):
+        try_to_restrict(link)
+    assert "is a link" in caplog.text
+    assert stat.S_IMODE(target.stat().st_mode) == 0o755
+
+
+def test_a_junction_is_not_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    target = tmp_path / "junction-target"
+    target.mkdir()
+    if os.name != "nt":
+        os.chmod(target, 0o755)
+    monkeypatch.setattr(Path, "is_junction", lambda self: self == target)
+    with pytest.raises(OSError, match="is a link"):
+        restrict_dir(target)
+    with caplog.at_level("WARNING"):
+        try_to_restrict(target)
+    assert "is a link" in caplog.text
+    if os.name != "nt":
+        assert stat.S_IMODE(target.stat().st_mode) == 0o755
+
+
 def refuse(path: Path) -> None:
     raise OSError("this disk cannot hold permissions")
 

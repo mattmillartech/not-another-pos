@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ..data.database import backup, clear_partials, is_full
-from ..data.permissions import try_to_restrict
+from ..data.permissions import is_link, try_to_restrict
 from ..data.store import Store
 
 # Every half hour while the till is on, so a dead computer costs at most half an hour of sales,
@@ -99,7 +99,14 @@ def prepare(chosen: Path, till_folder: Path, till_id: str) -> Path:
         raise ValueError("Choose a folder other than the till's own, best on a USB stick.")
     name = f"{_SUBFOLDER}-{till_id}"
     folder = real if real.name == name else real / name
+    if is_link(folder):
+        raise ValueError(f"The backup folder cannot be a link: {folder}")
     folder.mkdir(exist_ok=True)
+    if is_link(folder):
+        raise ValueError(f"The backup folder cannot be a link: {folder}")
+    resolved = folder.resolve()
+    if resolved == own or own in resolved.parents:
+        raise ValueError("Choose a folder other than the till's own, best on a USB stick.")
     try_to_restrict(folder)
     return folder
 

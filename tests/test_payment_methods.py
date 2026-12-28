@@ -546,6 +546,51 @@ def test_invoice_queries_drive_from_invoice_table_and_use_composite_index(till: 
     assert any("invoice_payment_by_invoice_reverses" in step for step in one_plan)
     assert not any(step == "SCAN s" or step.startswith("SCAN s ") for step in one_plan)
 
+    page_plan = plan_for(lambda: book.customer_page("", limit=4, offset=0))
+    assert any("SEARCH s USING COVERING INDEX sale_by_customer" in step for step in page_plan)
+    assert not any("LEFT-JOIN" in step for step in page_plan)
+
+    canonical_plan = plan_for(lambda: book.canonical_customer("Maple Hall"))
+    assert any("SEARCH customer USING INDEX customer_by_name" in step for step in canonical_plan)
+
+
+def test_invoice_customer_page_and_canonical_customer(till: Till) -> None:
+    from napos.data.customers import CustomerStore
+
+    cstore = CustomerStore(till.store)
+    book = InvoiceStore(till.store)
+
+    invoiced(till, "tea", customer="Maple Hall")
+    invoiced(till, "tea", customer="Café Crème")
+    invoiced(till, "tea", customer="Ash")
+    invoiced(till, "tea", customer="Birch")
+    invoiced(till, "tea", customer="Cedar")
+    cstore.create("Dormant Co", phone="0400 111 222", email="dormant@example.com")
+    dormant = cstore.find_by_name("Dormant Co")
+    assert dormant is not None
+    cstore.update(dormant.id, active=False)
+    cstore.create("Elm Studio", phone="0400 999 888", email="hello@elm.test")
+
+    # Recently used first, then unused active customers alphabetically; inactive excluded.
+    assert book.customers() == ["Cedar", "Birch", "Ash", "Café Crème", "Maple Hall", "Elm Studio"]
+    assert book.customer_page("", limit=4, offset=0) == (["Cedar", "Birch", "Ash", "Café Crème"], 6)
+    assert book.customer_page("", limit=4, offset=4) == (["Maple Hall", "Elm Studio"], 6)
+    # Out-of-range offset clamps to the last page.
+    assert book.customer_page("", limit=4, offset=20) == (["Maple Hall", "Elm Studio"], 6)
+    # ASCII filter matches name, phone, and email.
+    assert book.customer_page("999", limit=4, offset=0) == (["Elm Studio"], 1)
+    assert book.customer_page("elm.test", limit=4, offset=0) == (["Elm Studio"], 1)
+    # Non-ASCII filter preserves Unicode casefold() matching.
+    assert book.customer_page("CAFÉ", limit=4, offset=0) == (["Café Crème"], 1)
+    assert book.customers("CAFÉ") == ["Café Crème"]
+    assert book.customer_page("no-such-customer", limit=4, offset=8) == ([], 0)
+
+    # Canonical active customer resolution for ASCII and non-ASCII names.
+    assert book.canonical_customer("  maple   hall ") == "Maple Hall"
+    assert book.canonical_customer("CAFÉ CRÈME") == "Café Crème"
+    assert book.canonical_customer("Dormant Co") is None
+    assert book.canonical_customer("Unknown") is None
+
 
 def test_invoice_desk_view_runs_counts_only_once(till: Till) -> None:
     service = InvoiceService(till, 5)
