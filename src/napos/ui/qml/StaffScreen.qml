@@ -26,25 +26,24 @@ Item {
         x: 16; y: 124; spacing: 10
         Repeater {
             model: screen.s.rows || []
-            Rectangle {
-                width: 488; height: 68; radius: 8
-                color: modelData.on ? "#1f3b57" : "white"
-                border.color: modelData.on ? color : "#8b949e"
+            ListRow {
+                width: 488; height: 68
+                selected: !!modelData.on
+                onTapped: screen.app.staffPick(modelData.name)
                 Label {
                     x: 14; y: 10; width: 460
                     font.pixelSize: 18; font.bold: true
                     elide: Text.ElideRight
-                    color: modelData.on ? "white" : "#16202a"
+                    color: "#16202a"
                     text: modelData.name
                 }
                 Label {
                     x: 14; y: 38; width: 460
                     font.pixelSize: 15
                     elide: Text.ElideRight
-                    color: modelData.on ? "#cbd5e1" : "#4a545e"
+                    color: "#4a545e"
                     text: modelData.detail
                 }
-                MouseArea { anchors.fill: parent; onClicked: screen.app.staffPick(modelData.name) }
             }
         }
     }

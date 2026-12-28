@@ -15,7 +15,7 @@ Rectangle {
     width: 120
     height: 56
     radius: 8
-    color: !enabled ? "#e4e4e4" : (danger && selected) ? (area.pressed ? "#871f16" : "#a3261b") : primary ? "#14633f" : selected ? "#1f3b57" : area.pressed ? "#d5dbe1" : "#ffffff"
+    color: !enabled ? "#e4e4e4" : (danger && selected) ? (area.pressed ? "#871f16" : "#a3261b") : primary ? (area.pressed ? "#0e472d" : "#14633f") : selected ? (area.pressed ? "#15283b" : "#1f3b57") : area.pressed ? "#d5dbe1" : "#ffffff"
     border.color: !enabled ? "#8b949e" : danger ? "#a3261b" : primary || selected ? color : "#8b949e"
     border.width: danger ? 2 : 1
     Text {

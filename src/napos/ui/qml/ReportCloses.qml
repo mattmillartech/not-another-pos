@@ -36,14 +36,13 @@ Item {
         y: 158
         Repeater {
             model: screen.r.rows || []
-            Rectangle {
+            ListRow {
                 width: 1008
                 height: 54
-                color: index % 2 ? "#e6eaee" : "transparent"
-                MouseArea {
-                    anchors.fill: parent
-                    onClicked: screen.app.reportOpenClose(modelData.id)
-                }
+                radius: 0
+                bordered: false
+                baseColor: index % 2 ? "#e6eaee" : "transparent"
+                onTapped: screen.app.reportOpenClose(modelData.id)
                 Label { x: 8; width: 224; height: 54; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: 18; text: modelData.when }
                 Label { x: 240; width: 150; height: 54; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: 18; text: modelData.admin }
                 Label { x: 398; width: 136; height: 54; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: 18; text: modelData.expected }

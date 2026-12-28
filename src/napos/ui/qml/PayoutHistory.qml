@@ -54,15 +54,14 @@ Item {
             x: 8; y: 240; spacing: 6
             Repeater {
                 model: screen.p.rows || []
-                Rectangle {
-                    width: 600; height: 57; radius: 8
-                    color: modelData.on ? "#dce6ef" : "white"
-                    border.color: modelData.on ? "#1f3b57" : "#8b949e"
+                ListRow {
+                    width: 600; height: 57
+                    selected: !!modelData.on
+                    onTapped: screen.app.payoutLook(modelData.on ? 0 : modelData.id)
                     Label { x: 12; y: 6; width: 392; font.bold: true; text: modelData.payee + (modelData.state ? "  (" + modelData.state + ")" : "") }
                     Label { x: 12; y: 31; width: 392; font.pixelSize: 16; color: "#4a545e"; text: modelData.when + "   " + modelData.what }
                     Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 6; font.pixelSize: 20; font.bold: true; text: modelData.paid }
                     Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 32; font.pixelSize: 16; color: "#4a545e"; text: modelData.source }
-                    MouseArea { anchors.fill: parent; onClicked: screen.app.payoutLook(modelData.on ? 0 : modelData.id) }
                 }
             }
         }
