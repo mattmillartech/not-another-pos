@@ -487,6 +487,24 @@ def test_the_restore_figures_are_as_corrected(tmp_path: Path) -> None:
         till.close()
 
 
+def test_the_restore_figures_take_off_change_given_as_the_day_does(tmp_path: Path) -> None:
+    folder, saved = tmp_path / "till", tmp_path / "saved.db"
+    till, _ = open_past_setup(folder)
+    till.put_method(GIFT)
+    sale = Sale(cash_step=5, methods=till.methods)
+    sale.add(till.products["pie"])
+    sale.pay_other("gift", sale.due + 200, admin=True)  # two dollars of cash go back
+    number = till.complete("gift", "Alex", sale)
+    trial_sale(till, "jam", card=True)
+    day = dict(DayCloseService(till).summary().totals.sales_by_method)
+    assert day[CASH] == -200
+    database.backup(till.store.db, saved, read_key(folder / "till.key"))
+    till.close()
+    done = restore.restore(saved, folder, lambda: pytest.fail("no key should be asked for"))
+    assert dict(done.tenders) == {{"gift": GIFT.name}.get(way, way): amount for way, amount in day.items()}
+    assert number
+
+
 def test_a_backup_from_before_corrections_restores_migrates_and_can_be_corrected(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

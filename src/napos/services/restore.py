@@ -25,6 +25,7 @@ from ..data.database import MIGRATIONS, WrongKey, check_copy
 from ..data.keys import key_from_recovery, read_key, restore_key, sync_folder
 from ..data.lock import FolderLock
 from ..data.permissions import try_to_restrict
+from ..data.store import CHANGE
 from ..domain.refunds import CASH as CASH_KEY
 from .till import DATABASE, KEY, RESTORING
 
@@ -51,7 +52,7 @@ class Restored:
     sales: int
     total: int  # cents
     last_sale: str  # when, or empty without any
-    tenders: tuple[tuple[str, int], ...]  # cents applied to sales by each way of paying
+    tenders: tuple[tuple[str, int], ...]  # cents kept from sales by each way of paying, change taken off cash
     refunds: tuple[tuple[str, int], ...]  # cents given back by each way, as the day's totals count them
     invoices: tuple[tuple[str, int], ...]  # cents paid on invoices by each way, less payments undone
     kept: Path | None  # where the files that were there are now
@@ -70,17 +71,24 @@ def _figures(path: Path, key: bytes) -> Figures:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'sale'").fetchone():
             raise RestoreError("That is not a till database.")
         sales, total, last = db.execute("SELECT count(*), coalesce(sum(total), 0), max(at) FROM sale").fetchone()
-        paid = "SELECT method, applied AS amount FROM payment"
+        # Change given for a voucher or certificate left the drawer: its method paid for that much more, and cash
+        # kept that much less. A backup from before there was such a method has no column to say so.
+        columns = {row[1] for row in db.execute("PRAGMA table_info(payment)")}
+        change = CHANGE if "gives_change" in columns else "0"
+        paid = (
+            f"SELECT p.method, p.applied + {change} AS amount, 0 AS corrected FROM payment p"
+            f" UNION ALL SELECT '{CASH_KEY}', -({change}), 0 FROM payment p WHERE {change} <> 0"
+        )
         # A backup from before payments could be corrected has no table of corrections.
         if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'payment_correction'").fetchone():
             paid += (
-                " UNION ALL SELECT old_method, -old_amount FROM payment_correction"
-                " UNION ALL SELECT new_method, new_amount FROM payment_correction"
+                " UNION ALL SELECT old_method, -old_amount, 1 FROM payment_correction"
+                " UNION ALL SELECT new_method, new_amount, 1 FROM payment_correction"
             )
         # A way that corrections took everything from is left out; one nothing was corrected on stays at zero.
         tenders = db.execute(
             f"SELECT method, sum(amount) FROM ({paid}) GROUP BY method"
-            " HAVING sum(amount) <> 0 OR min(amount) >= 0 ORDER BY method"
+            " HAVING sum(amount) <> 0 OR max(corrected) = 0 ORDER BY method"
         ).fetchall()
         # Cash is what was handed over, after rounding, so its unrounded parts are left out of the rest.
         cash = db.execute("SELECT coalesce(sum(money_paid), 0) FROM refund").fetchone()[0]
