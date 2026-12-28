@@ -11,11 +11,11 @@ from ..domain.access import Person
 from ..domain.devices import DeviceSettings
 from ..domain.discount import CODE, DEFAULT_STAFF_LIMIT, PERCENT_POINTS, Discount, code_in
 from ..domain.methods import OtherMethod
-from ..domain.money import CASH_STEPS, ONE, round_cash
+from ..domain.money import CASH_STEPS, ONE, line_total, round_cash
 from ..domain.receipt import ReceiptLine
 from ..domain.refunds import CARDS, INVOICE, Choice, Method, MethodReturn, Plan, Refunded, SoldLine, Tender, plan_refund
 from ..domain.refunds import CASH as CASH_KEY
-from ..domain.sale import Line, ParkedCart, Payment, PendingCheckout, Product, Sale
+from ..domain.sale import Line, ParkedCart, Payment, PendingCheckout, Product, Sale, StockMovement
 from ..domain.scale import WeighSettings
 from ..domain.shop import ShopProfile
 from ..domain.tax import TaxRate, TaxSettings
@@ -25,7 +25,7 @@ from .database import Connection, transaction
 LINE_COLUMNS = (
     "product_key, name, price, category, weighed, unit, eligible, tax, custom, quantity,"
     " typed_weight, tax_points, tax_included, discount_kind, discount_value, discount_label,"
-    " tare_weight, tare_source, barcode, code, group_name, size_label, supplier, note"
+    " tare_weight, tare_source, barcode, code, group_name, size_label, supplier, cost, note"
 )
 # The cash a payment in another method gave back as change. It came out of the drawer.
 CHANGE = "CASE WHEN p.gives_change THEN p.received - p.applied ELSE 0 END"
@@ -168,6 +168,8 @@ class _RefundContext:
     past: PastSale
     line_tax: tuple[int, ...]
     tax_returned: tuple[int, ...]
+    line_cost: tuple[int | None, ...]  # unit cost as sold; None if unknown
+    restocked: tuple[int, ...]  # how much of each line has been put back into stock
     cash_before: int  # given back as cash, before rounding
     cards_before: int  # given back on a card, or the way a paid invoice was
     paid_before: int  # cash handed over, after rounding
@@ -348,6 +350,7 @@ def _audit_product(
     unit: str,
     hidden: int,
     has_picture: int,
+    cost: int | None,
 ) -> str:
     return json.dumps(
         {
@@ -358,6 +361,7 @@ def _audit_product(
             "unit": unit,
             "hidden": bool(hidden),
             "has_picture": bool(has_picture),
+            "cost_cents": cost,
         }
     )
 
@@ -375,7 +379,7 @@ class Store:
             before = None
             if actor:
                 before = self.db.execute(
-                    "SELECT name, price, category, weighed, unit, hidden, length(picture) > 0"
+                    "SELECT name, price, category, weighed, unit, hidden, length(picture) > 0, cost"
                     " FROM product WHERE key = ?",
                     (product.key,),
                 ).fetchone()
@@ -389,10 +393,13 @@ class Store:
                     product.unit,
                     product.hidden,
                     bool(product.picture),
+                    product.cost,
                 )
-                self._catalog_audit(
-                    actor, product.key, proposal, "approved", _audit_product(*before) if before else None, after
-                )
+                was = _audit_product(*before) if before else None
+                # A save that changes nothing is not an event. A decided proposal always is: its row is what
+                # says it was decided.
+                if proposal or was != after:
+                    self._catalog_audit(actor, product.key, proposal, "approved", was, after)
 
     def reject_product_proposal(self, actor: str, proposal: CatalogDecision) -> None:
         with transaction(self.db):
@@ -561,15 +568,17 @@ class Store:
             raise ValueError(f"there is no tax rate called {product.tax!r}")
         self.db.execute(
             "INSERT INTO product (key, name, price, category, weighed, unit, counted, eligible, tax, hidden, tare,"
-            " barcode, code, picture, favourite, favourite_order, group_name, size_label, supplier)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET"
+            " barcode, code, picture, favourite, favourite_order, group_name, size_label, supplier,"
+            " low_stock_threshold, cost)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET"
             " name = excluded.name,"
             " price = excluded.price, category = excluded.category, weighed = excluded.weighed,"
             " unit = excluded.unit, counted = excluded.counted, eligible = excluded.eligible,"
             " tax = excluded.tax, hidden = excluded.hidden, tare = excluded.tare,"
             " barcode = excluded.barcode, code = excluded.code, picture = excluded.picture,"
             " favourite = excluded.favourite, favourite_order = excluded.favourite_order,"
-            " group_name = excluded.group_name, size_label = excluded.size_label, supplier = excluded.supplier",
+            " group_name = excluded.group_name, size_label = excluded.size_label, supplier = excluded.supplier,"
+            " low_stock_threshold = excluded.low_stock_threshold, cost = excluded.cost",
             (
                 product.key,
                 product.name,
@@ -590,6 +599,8 @@ class Store:
                 product.group_name,
                 product.size_label,
                 product.supplier,
+                product.low_stock_threshold,
+                product.cost,
             ),
         )
         # Counting starts, or starts again, from the count given now: sales made
@@ -611,7 +622,7 @@ class Store:
         rows = self.db.execute(
             "SELECT p.key, p.name, p.price, p.category, p.weighed, p.unit, p.counted, p.eligible, p.tax, p.hidden,"
             " p.tare, p.barcode, p.code, p.picture, p.favourite, p.favourite_order, p.group_name, p.size_label,"
-            " p.supplier,"
+            " p.supplier, p.low_stock_threshold, p.cost,"
             " CASE WHEN p.counted"
             " THEN (SELECT coalesce(sum(quantity), 0) FROM stock_movement m WHERE m.product_key = p.key)"
             " ELSE NULL END"
@@ -639,6 +650,8 @@ class Store:
                 group_name,
                 size_label,
                 supplier,
+                None if low_stock_threshold is None else int(low_stock_threshold),
+                cost,
             )
             for (
                 key,
@@ -660,6 +673,8 @@ class Store:
                 group_name,
                 size_label,
                 supplier,
+                low_stock_threshold,
+                cost,
                 count,
             ) in rows
         ]
@@ -855,6 +870,37 @@ class Store:
         row = self.db.execute("SELECT coalesce(sum(quantity), 0) FROM stock_movement WHERE product_key = ?", (key,))
         return int(row.fetchone()[0])
 
+    def stock_history(self, key: str, *, limit: int = 50, offset: int = 0) -> tuple[list[StockMovement], int]:
+        """Paged stock movements for a product, newest first, with running balances matching `stock(key)`."""
+        if limit < 0 or offset < 0:
+            raise ValueError("limit and offset must not be negative")
+        total = int(self.db.execute("SELECT count(*) FROM stock_movement WHERE product_key = ?", (key,)).fetchone()[0])
+        if not total or limit == 0:
+            return [], total
+        rows = self.db.execute(
+            "WITH numbered AS ("
+            " SELECT id, product_key, at, kind, quantity, sale_id, note,"
+            "  sum(quantity) OVER (ORDER BY id ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS balance"
+            " FROM stock_movement WHERE product_key = ?"
+            ")"
+            " SELECT id, product_key, at, kind, quantity, balance, sale_id, note"
+            " FROM numbered ORDER BY id DESC LIMIT ? OFFSET ?",
+            (key, limit, offset),
+        ).fetchall()
+        return [
+            StockMovement(
+                int(movement_id),
+                product_key,
+                at,
+                kind,
+                int(quantity),
+                int(balance),
+                None if sale_id is None else int(sale_id),
+                note,
+            )
+            for movement_id, product_key, at, kind, quantity, balance, sale_id, note in rows
+        ], total
+
     def move_stock(self, key: str, kind: str, quantity: int, note: str = "") -> None:
         """Record stock received or thrown out, or a correction."""
         if kind not in ("received", "corrected", "thrown out"):
@@ -937,13 +983,13 @@ class Store:
                     "INSERT INTO sale_line (sale_id, position, product_key, name, price, unit, quantity, net,"
                     " typed_weight, eligible, tax_points, tax, tax_included, discount,"
                     " discount_kind, discount_value, discount_cents, discount_label,"
-                    " gross_weight, tare_weight, tare_source, category, supplier, note)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " gross_weight, tare_weight, tare_source, category, supplier, cost, note)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (number, position, p.key, p.display_name, p.price, p.unit, line.quantity, line.gross,
                      line.typed_weight, _marks(p.eligible), line.tax_points, line.tax, line.tax_included, line.off,
                      line.discount_kind, line.discount_value, line.discount_cents, _saved_label(line.discount_label),
                      line.gross_weight, line.tare_weight, line.tare_source, "" if line.custom else p.category,
-                     "" if line.custom else p.supplier, line.note),
+                     "" if line.custom else p.supplier, None if line.custom else p.cost, line.note),
                 )  # fmt: skip
                 if self._moves(p.key, p.weighed, p.unit):
                     self._movement(p.key, "sold", -line.quantity, number)
@@ -1221,7 +1267,7 @@ class Store:
             raise KeyError(number)
         rows = self.db.execute(
             "SELECT position, product_key, name, net, quantity, eligible, unit, gross_weight, tare_weight,"
-            " tare_source, tax, note FROM sale_line WHERE sale_id = ? ORDER BY position",
+            " tare_source, tax, cost, note FROM sale_line WHERE sale_id = ? ORDER BY position",
             (number,),
         ).fetchall()
         tender_rows = self.db.execute(
@@ -1239,9 +1285,10 @@ class Store:
                 f"SELECT i.way, i.paid FROM invoice_payment i WHERE i.invoice_id = ? AND {STANDING}", (number,)
             ).fetchone()
         returned_by_pos = {
-            int(position): (int(returned), int(amount), int(tax))
-            for position, returned, amount, tax in self.db.execute(
-                "SELECT l.position, coalesce(sum(l.quantity), 0), coalesce(sum(l.amount), 0), coalesce(sum(l.tax), 0)"
+            int(position): (int(returned), int(amount), int(tax), int(restocked))
+            for position, returned, amount, tax, restocked in self.db.execute(
+                "SELECT l.position, coalesce(sum(l.quantity), 0), coalesce(sum(l.amount), 0), coalesce(sum(l.tax), 0),"
+                " coalesce(sum(CASE WHEN l.restocked THEN l.quantity END), 0)"
                 " FROM refund r JOIN refund_line l ON l.refund_id = r.id"
                 " WHERE r.sale_id = ? GROUP BY l.position",
                 (number,),
@@ -1250,8 +1297,12 @@ class Store:
         lines = []
         line_tax = []
         tax_returned = []
-        for position, _, _, net, quantity, eligible, _, _, _, _, tax, _ in rows:
-            returned, amount, already_tax = returned_by_pos.get(position, (0, 0, 0))
+        line_cost = []
+        restocked_before = []
+        for position, _, _, net, quantity, eligible, _, _, _, _, tax, cost, _ in rows:
+            returned, amount, already_tax, restocked = returned_by_pos.get(position, (0, 0, 0, 0))
+            line_cost.append(cost)
+            restocked_before.append(restocked)
             lines.append(SoldLine(net, quantity, _marked(eligible), returned, amount))
             line_tax.append(int(tax))
             tax_returned.append(already_tax)
@@ -1288,9 +1339,18 @@ class Store:
             invoice_paid=invoice[1] if invoice else 0,
             cash_step=sale[1],
             note=sale[2],
-            notes=[r[11] for r in rows],
+            notes=[r[12] for r in rows],
         )
-        return _RefundContext(past, tuple(line_tax), tuple(tax_returned), cash_before, cards_before, paid_before)
+        return _RefundContext(
+            past,
+            tuple(line_tax),
+            tuple(tax_returned),
+            tuple(line_cost),
+            tuple(restocked_before),
+            cash_before,
+            cards_before,
+            paid_before,
+        )
 
     def past_sale(self, number: int) -> PastSale:
         return self._load_past_sale(number).past
@@ -1526,6 +1586,19 @@ class Store:
         after = line.returned + quantity
         return int((tax * after * 2 + line.quantity) // (line.quantity * 2) - already)
 
+    @staticmethod
+    def _cost_back(cost: int | None, before: int, quantity: int, restocked: bool) -> int | None:
+        """The cost, in cents, that comes back with this much of a sale line. None if its cost is unknown.
+
+        Only goods put back into stock bring their cost back. It is worked out on all of the line put back so
+        far (`before` and these), less what came back before, so that part returns never leave a cent behind.
+        """
+        if cost is None:
+            return None
+        if not restocked:
+            return 0
+        return line_total(cost, before + quantity) - line_total(cost, before)
+
     def plan(self, number: int, quantities: list[int]) -> Plan:
         past = self.past_sale(number)
         return plan_refund(past.lines, past.tenders, quantities, past.refunds, past.rounding)
@@ -1676,11 +1749,17 @@ class Store:
                 tax = self._tax_back(
                     context.line_tax[position], context.tax_returned[position], past.lines[position], quantity
                 )
-                self.db.execute(
-                    "INSERT INTO refund_line VALUES (?, ?, ?, ?, ?)", (refund_id, position, quantity, amount, tax)
-                )
                 key = past.keys[position]
-                if position in restock and self._moves(key, past.weighed(position), past.units[position]):
+                restocked = position in restock and self._moves(key, past.weighed(position), past.units[position])
+                cost_back = self._cost_back(
+                    context.line_cost[position], context.restocked[position], quantity, restocked
+                )
+                self.db.execute(
+                    "INSERT INTO refund_line (refund_id, position, quantity, amount, tax, restocked, cost_back)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (refund_id, position, quantity, amount, tax, restocked, cost_back),
+                )
+                if restocked:
                     self._movement(key, "returned", quantity, number)
             to_cards = self._to_cards(context, confirmed.choice, cash_instead_of_card)
             rows = [(part, 1, part.key) for part in confirmed.choice.methods]
@@ -1707,7 +1786,7 @@ class Store:
                 _marks(p.eligible), p.tax, line.custom, line.quantity, line.typed_weight, line.tax_points,
                 line.tax_included, line.discount_kind, line.discount_value, line.discount_label,
                 line.tare_weight, line.tare_source, p.barcode, p.code, p.group_name, p.size_label,
-                p.supplier, line.note,
+                p.supplier, None if line.custom else p.cost, line.note,
             )  # fmt: skip
             self.db.execute(
                 f"INSERT INTO {table} ({owner}, position, {LINE_COLUMNS})"
@@ -1720,7 +1799,7 @@ class Store:
             Line(
                 Product(
                     key, name, price, category, bool(weighed), unit, eligible=_marked(eligible), tax=tax,
-                    barcode=barcode, code=code, group_name=group, size_label=size, supplier=supplier,
+                    barcode=barcode, code=code, group_name=group, size_label=size, supplier=supplier, cost=cost,
                 ),
                 quantity,
                 bool(typed),
@@ -1735,7 +1814,7 @@ class Store:
                 note=note,
             )
             for key, name, price, category, weighed, unit, eligible, tax, custom, quantity, typed, tax_points,
-            tax_included, kind, value, by, tare, source, barcode, code, group, size, supplier, note in self.db.execute(
+            tax_included, kind, value, by, tare, source, barcode, code, group, size, supplier, cost, note in self.db.execute(
                 f"SELECT {LINE_COLUMNS} FROM {table} WHERE {owner} = ? ORDER BY position",
                 (owned_by,),
             ).fetchall()

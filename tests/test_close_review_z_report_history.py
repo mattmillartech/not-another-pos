@@ -547,6 +547,8 @@ def test_a_count_is_typed_on_the_keypad(qshop: ScreenHarness) -> None:
     assert app.view["close"]["typingCount"] == 9999
     app.stepDenomination(1, 1)
     assert app.view["close"]["typingCount"] == 9999
+    app.denominationKey(".")  # a count is whole notes and coins
+    assert app.view["close"]["typingCount"] == 9999
     app.setCloseMode("lump_sum")
     app.denominationKey("1")
     assert app.view["close"]["typing"] == 0
@@ -646,5 +648,8 @@ def test_a_day_close_from_before_denominations_survives_the_upgrade(
         assert db.execute("SELECT * FROM day_close").fetchall() == [(*before[0], None)]
         record = ReportStore(Store(db)).close_record(1)
         assert record is not None and record.counted == 340 and record.denominations is None
+        for change in ("UPDATE day_close SET counted = 0", "DELETE FROM day_close"):
+            with pytest.raises(Exception, match=r"never (changed|deleted)"):
+                db.execute(change)
     finally:
         db.close()

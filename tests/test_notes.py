@@ -34,10 +34,10 @@ def _open_store(tmp_path: Path) -> tuple[Path, bytes, Store]:
     return path, key, store
 
 
-def test_migration_34_adds_note_columns_to_existing_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_migration_37_adds_note_columns_to_existing_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path, key = tmp_path / "till.db", secrets.token_bytes(32)
     with monkeypatch.context() as old:
-        old.setattr(database, "MIGRATIONS", MIGRATIONS[:33])
+        old.setattr(database, "MIGRATIONS", MIGRATIONS[:36])
         db = connect(path, key)
         db.execute(
             "INSERT INTO sale (id, checkout, at, clerk, total, rounding, discount, discount_label, cash_step)"
@@ -74,7 +74,7 @@ def test_migration_34_adds_note_columns_to_existing_database(tmp_path: Path, mon
     upgraded = connect(path, key)
     try:
         assert upgraded.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS)
-        assert (tmp_path / f"till.db.before-{len(MIGRATIONS)}-from-33").exists()
+        assert (tmp_path / f"till.db.before-{len(MIGRATIONS)}-from-36").exists()
         for table in ("sale", "sale_line", "parked_line", "pending_checkout", "pending_line"):
             cols = {row[1] for row in upgraded.execute(f"PRAGMA table_info({table})").fetchall()}
             assert "note" in cols, f"missing note column on {table}"

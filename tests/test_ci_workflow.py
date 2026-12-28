@@ -1,15 +1,136 @@
-"""Security regression tests for GitHub Actions CI workflow."""
+"""Regression tests for GitHub Actions CI workflow security and merge gating."""
 
 from __future__ import annotations
 
+import json
+import os
 import re
+import subprocess
+import sys
+import textwrap
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 
 USES_LINE_RE = re.compile(r"^(?P<indent>\s*)(?:-\s+)?uses:\s*(?P<value>.+?)\s*$")
 PINNED_ACTION_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}(?:\s+#.*)?$")
+JOB_KEY_RE = re.compile(r"^(?P<key>[A-Za-z0-9_-]+):\s*(?:#.*)?$")
+
+
+def _strip_yaml_comment(value: str) -> str:
+    return value.split("#", 1)[0].strip()
+
+
+def _parse_workflow_jobs(text: str) -> dict[str, list[str]]:
+    """Return a mapping of job key -> raw body lines from a GitHub Actions workflow."""
+    lines = text.splitlines()
+    jobs: dict[str, list[str]] = {}
+    in_jobs = False
+    jobs_indent = 0
+    job_indent: int | None = None
+    current_job: str | None = None
+
+    for raw_line in lines:
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            if current_job is not None:
+                jobs[current_job].append(raw_line)
+            continue
+
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+
+        if not in_jobs:
+            if re.match(r"^\s*jobs:\s*(?:#.*)?$", raw_line):
+                in_jobs = True
+                jobs_indent = indent
+            continue
+
+        if indent <= jobs_indent:
+            break
+
+        if job_indent is None:
+            job_indent = indent
+
+        if indent == job_indent:
+            match = JOB_KEY_RE.match(stripped)
+            assert match, f"Expected job key under jobs:, got: {raw_line!r}"
+            current_job = match.group("key")
+            jobs[current_job] = []
+        elif current_job is not None:
+            jobs[current_job].append(raw_line)
+
+    return jobs
+
+
+def _parse_job_needs(job_lines: list[str]) -> list[str]:
+    """Extract the list of job keys declared in a job's `needs` field."""
+    needs: list[str] = []
+    in_needs = False
+    needs_indent = 0
+
+    for raw_line in job_lines:
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+
+        if in_needs:
+            if indent <= needs_indent:
+                break
+            if stripped.startswith("- "):
+                item = _strip_yaml_comment(stripped[2:]).strip("\"'")
+                if item:
+                    needs.append(item)
+            continue
+
+        match = re.match(r"^\s*needs:\s*(?P<value>.*)$", raw_line)
+        if not match:
+            continue
+
+        value = _strip_yaml_comment(match.group("value"))
+        if not value:
+            in_needs = True
+            needs_indent = indent
+        elif value.startswith("[") and value.endswith("]"):
+            inner = value[1:-1].strip()
+            if inner:
+                needs.extend(part.strip().strip("\"'") for part in inner.split(",") if part.strip())
+            break
+        else:
+            needs.append(value.strip("\"'"))
+            break
+
+    return needs
+
+
+def _missing_ci_gate_needs(workflow_text: str) -> list[str]:
+    """Return sorted upstream CI job keys omitted from `ci-gate` `needs`."""
+    jobs = _parse_workflow_jobs(workflow_text)
+    assert "ci-gate" in jobs, "Expected a `ci-gate` job in .github/workflows/ci.yml"
+    upstream_jobs = {job for job in jobs if job != "ci-gate"}
+    gate_needs = set(_parse_job_needs(jobs["ci-gate"]))
+    return sorted(upstream_jobs - gate_needs)
+
+
+def _extract_ci_gate_python_script(job_lines: list[str]) -> str:
+    """Extract the inline python3 heredoc script from the `ci-gate` job."""
+    in_heredoc = False
+    script_lines: list[str] = []
+    for raw_line in job_lines:
+        stripped = raw_line.strip()
+        if not in_heredoc:
+            if stripped == "python3 - <<'PY'":
+                in_heredoc = True
+            continue
+        if stripped == "PY":
+            break
+        script_lines.append(raw_line)
+
+    assert in_heredoc and script_lines, "Expected an inline python3 heredoc script in `ci-gate`"
+    return textwrap.dedent("\n".join(script_lines)) + "\n"
 
 
 def _iter_step_blocks(lines: list[str]) -> list[list[tuple[int, str]]]:
@@ -118,4 +239,152 @@ def test_ci_workflow_disables_checkout_credential_persistence() -> None:
     assert checkout_steps > 0, "Expected at least one actions/checkout step in .github/workflows/ci.yml"
     assert not missing_disable, (
         f"actions/checkout steps missing `with: persist-credentials: false` at lines: {missing_disable}"
+    )
+
+
+def test_ci_gate_covers_every_ci_job() -> None:
+    workflow_text = CI_WORKFLOW.read_text(encoding="utf-8")
+    jobs = _parse_workflow_jobs(workflow_text)
+    assert "ci-gate" in jobs, "Expected a `ci-gate` job in .github/workflows/ci.yml"
+
+    upstream_jobs = {job for job in jobs if job != "ci-gate"}
+    gate_needs_list = _parse_job_needs(jobs["ci-gate"])
+    gate_needs = set(gate_needs_list)
+
+    missing = _missing_ci_gate_needs(workflow_text)
+    assert not missing, f"CI jobs missing from `ci-gate` `needs`: {missing}"
+
+    unknown = sorted(gate_needs - upstream_jobs)
+    assert not unknown, f"Unknown or self-referential jobs listed in `ci-gate` `needs`: {unknown}"
+    assert len(gate_needs_list) == len(gate_needs), f"Duplicate entries in `ci-gate` `needs`: {gate_needs_list}"
+
+
+def test_ci_gate_missing_job_detector_catches_unwired_job() -> None:
+    sample_workflow = textwrap.dedent(
+        """\
+        name: CI
+        jobs:
+          test:
+            runs-on: ubuntu-24.04
+          arch:
+            runs-on: ubuntu-24.04
+          new-distro:
+            runs-on: ubuntu-24.04
+          ci-gate:
+            if: always()
+            needs:
+              - test
+              - arch
+            runs-on: ubuntu-24.04
+        """
+    )
+    assert _missing_ci_gate_needs(sample_workflow) == ["new-distro"]
+
+
+def test_ci_gate_job_configuration_is_lightweight_and_always_runs() -> None:
+    jobs = _parse_workflow_jobs(CI_WORKFLOW.read_text(encoding="utf-8"))
+    gate_lines = jobs["ci-gate"]
+    gate_body = "\n".join(gate_lines)
+
+    assert any(re.match(r"^\s*if:\s*always\(\)\s*(?:#.*)?$", line) for line in gate_lines)
+    assert any(re.match(r"^\s*runs-on:\s*ubuntu-24\.04\s*(?:#.*)?$", line) for line in gate_lines)
+
+    timeout_matches = [
+        int(match.group("minutes"))
+        for line in gate_lines
+        if (match := re.match(r"^\s*timeout-minutes:\s*(?P<minutes>\d+)\s*(?:#.*)?$", line))
+    ]
+    assert len(timeout_matches) == 1 and 1 <= timeout_matches[0] <= 10
+
+    assert "actions/checkout" not in gate_body
+    assert "uv sync" not in gate_body
+    assert not any(re.match(r"^\s*container:", line) for line in gate_lines)
+
+
+@pytest.mark.parametrize(
+    ("results", "should_pass"),
+    [
+        ({"test": "success", "arch": "success", "install-windows": "success"}, True),
+        ({"test": "success", "package-deb": "skipped", "install-deb": "skipped"}, True),
+        ({"test": "success", "package-windows": "failure", "install-windows": "skipped"}, False),
+        ({"test": "success", "arch": "failure"}, False),
+        ({"test": "success", "fedora": "cancelled"}, False),
+        ({"test": "success", "install-rpm": "timed_out"}, False),
+        ({}, False),
+    ],
+)
+def test_ci_gate_script_enforces_upstream_results(results: dict[str, str], should_pass: bool) -> None:
+    jobs = _parse_workflow_jobs(CI_WORKFLOW.read_text(encoding="utf-8"))
+    script = _extract_ci_gate_python_script(jobs["ci-gate"])
+    payload = {job: {"result": result} for job, result in results.items()}
+
+    proc = subprocess.run(
+        [sys.executable, "-"],
+        input=script,
+        text=True,
+        capture_output=True,
+        env={**os.environ, "NEEDS_JSON": json.dumps(payload)},
+        check=False,
+    )
+
+    if should_pass:
+        assert proc.returncode == 0, f"Expected exit 0, got {proc.returncode}: {proc.stderr}"
+    else:
+        assert proc.returncode != 0, f"Expected non-zero exit for {results}, stdout={proc.stdout!r}"
+
+
+def test_ci_workflow_limits_upload_artifact_retention_and_compression() -> None:
+    lines = CI_WORKFLOW.read_text(encoding="utf-8").splitlines()
+    upload_steps = 0
+    invalid_retention: list[int] = []
+    missing_zero_compression: list[int] = []
+
+    for step in _iter_step_blocks(lines):
+        upload_line_no: int | None = None
+        for line_no, line in step:
+            match = USES_LINE_RE.match(line)
+            if match and match.group("value").startswith("actions/upload-artifact@"):
+                upload_line_no = line_no
+                break
+
+        if upload_line_no is None:
+            continue
+
+        upload_steps += 1
+        in_with = False
+        with_indent = 0
+        retention_days: int | None = None
+        has_zero_compression = False
+
+        for _, line in step:
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            indent = len(line) - len(line.lstrip(" "))
+            if in_with and indent <= with_indent:
+                in_with = False
+            if re.match(r"^\s*with:\s*(?:#.*)?$", line):
+                in_with = True
+                with_indent = indent
+                continue
+            if not in_with:
+                continue
+
+            retention_match = re.match(r"^\s*retention-days:\s*(\d+)\s*(?:#.*)?$", line)
+            if retention_match:
+                retention_days = int(retention_match.group(1))
+            if re.match(r"^\s*compression-level:\s*0\s*(?:#.*)?$", line):
+                has_zero_compression = True
+
+        if retention_days is None or not (1 <= retention_days <= 7):
+            invalid_retention.append(upload_line_no)
+        if not has_zero_compression:
+            missing_zero_compression.append(upload_line_no)
+
+    assert upload_steps > 0, "Expected at least one actions/upload-artifact step in .github/workflows/ci.yml"
+    assert not invalid_retention, (
+        f"actions/upload-artifact steps missing small positive `with: retention-days` at lines: {invalid_retention}"
+    )
+    assert not missing_zero_compression, (
+        f"actions/upload-artifact steps missing `with: compression-level: 0` at lines: {missing_zero_compression}"
     )
