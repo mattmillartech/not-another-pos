@@ -51,11 +51,37 @@ Optionally run `pre-commit install` to check formatting and basic file hygiene l
 
 ### Recovering a missing `till.key`
 
-If `till.key` is missing beside `till.db`, startup stops with `FileNotFoundError` (`till.db has no key file beside it. Restore till.key from the recovery key.`). To recreate `DIR/till.key` from the written 64-hex recovery key without putting the key in command arguments or shell history, pass it on standard input from the repository root:
+If `till.key` is missing beside `till.db`, startup stops with `FileNotFoundError` (`till.db has no key file beside it. Restore till.key from the recovery key.`). To recreate `DIR/till.key` from the written 64-hex recovery key without putting the key in command arguments or shell history, pass it on standard input (the packaged kiosk keeps `DIR` in `~/.local/share/napos/till` on Linux, and the Windows shortcuts use `%LOCALAPPDATA%\napos\till`):
 
-    uv run --locked python -c "import pathlib, sys; from napos.data.keys import restore_key; restore_key(pathlib.Path(sys.argv[1]) / 'till.key', input('Recovery key: '))" DIR
+- Source checkout (from the repository root):
 
-Enter the spaced 64-hex recovery key at the prompt and press Enter. This calls `napos.data.keys.restore_key`, creates `DIR/till.key` in binary mode without overwriting an existing file, restricts permissions before writing the 32 raw bytes (`0o600` owner-only permissions on Linux — Ubuntu 24.04 LTS, Arch Linux and Fedora — and `icacls.exe` owner-only ACLs on Windows 10 and Windows 11, keeping SYSTEM and Administrators), and flushes it to disk. Always pass the recovery key via standard input rather than command arguments; if you ever typed it directly into a shell command, clear your shell history afterward so the secret does not stay in shell logs. Once `DIR/till.key` is restored, run `uv run --locked napos --trial DIR` to reopen `till.db`.
+  ```
+  uv run --locked python -c "import pathlib, sys; from napos.data.keys import restore_key; restore_key(pathlib.Path(sys.argv[1]) / 'till.key', input('Recovery key: '))" DIR
+  ```
+
+- Packaged Ubuntu 24.04 LTS:
+
+  ```
+  /opt/napos/python/bin/python3 -I -c "import pathlib, sys; from napos.data.keys import restore_key; restore_key(pathlib.Path(sys.argv[1]) / 'till.key', input('Recovery key: '))" DIR
+  ```
+
+- Packaged Arch Linux and Fedora:
+
+  ```
+  PYTHONPATH=/usr/lib/napos-runtime /usr/bin/python3 -P -c "import pathlib, sys; from napos.data.keys import restore_key; restore_key(pathlib.Path(sys.argv[1]) / 'till.key', input('Recovery key: '))" DIR
+  ```
+
+- Packaged Windows 10 and Windows 11 (Command Prompt):
+
+  ```
+  "%LOCALAPPDATA%\Programs\Not Another POS\napos-runtime\python.exe" -I -c "import pathlib, sys; from napos.data.keys import restore_key; restore_key(pathlib.Path(sys.argv[1]) / 'till.key', input('Recovery key: '))" DIR
+  ```
+
+Enter the spaced 64-hex recovery key at the prompt and press Enter. This calls `napos.data.keys.restore_key`, creates `DIR/till.key` in binary mode without overwriting an existing file, restricts permissions before writing the 32 raw bytes (`0o600` owner-only permissions on Linux — Ubuntu 24.04 LTS, Arch Linux and Fedora — and `icacls.exe` owner-only ACLs on Windows 10 and Windows 11, keeping SYSTEM and Administrators), and flushes it to disk. Always pass the recovery key via standard input rather than command arguments; if you ever typed it directly into a shell command, clear your shell history afterward so the secret does not stay in shell logs. Once `DIR/till.key` is restored, reopen `till.db`:
+
+- Source checkout (from the repository root): `uv run --locked napos --trial DIR`
+- Packaged Ubuntu 24.04 LTS, Arch Linux and Fedora: `napos --trial DIR`
+- Packaged Windows 10 and Windows 11 (Command Prompt): `"%LOCALAPPDATA%\Programs\Not Another POS\napos-runtime\python.exe" -I -m napos --trial DIR` (or the Start Menu shortcut for the default `%LOCALAPPDATA%\napos\till` folder)
 
 ### Automatic backups
 
@@ -65,9 +91,25 @@ A drive that stops answering holds up only the copies to that folder: choose ano
 
 ### Putting a backup back
 
-Close the till, then from the repository root:
+Close the till, then run the restore command for your install (the packaged kiosk keeps `DIR` in `~/.local/share/napos/till` on Linux, and the Windows shortcuts use `%LOCALAPPDATA%\napos\till`):
 
-    uv run --locked napos --restore BACKUP.db --trial DIR
+- Source checkout (from the repository root):
+
+  ```
+  uv run --locked napos --restore BACKUP.db --trial DIR
+  ```
+
+- Packaged Ubuntu 24.04 LTS, Arch Linux and Fedora:
+
+  ```
+  napos --restore BACKUP.db --trial DIR
+  ```
+
+- Packaged Windows 10 and Windows 11 (Command Prompt):
+
+  ```
+  "%LOCALAPPDATA%\Programs\Not Another POS\napos-runtime\python.exe" -I -m napos --restore BACKUP.db --trial DIR
+  ```
 
 It refuses while a till has `DIR` open. It first makes everything it will put in place in `DIR/till.restoring.part` and checks the database there: it opens with the key, SQLCipher's page check and SQLite's integrity and foreign key checks pass, and this version of the till knows its schema. A backup that fails a check, or a restore stopped up to this point, changes none of the till's files. A check that the disk stops is reported as not made, not as a bad backup. A backup opens only with the key of the till that made it. That key is `DIR/till.key`. Where there is none, or it does not open the backup, as on a new computer whose till was already started once, the command asks for the recovery key of the till that made the backup, without showing it.
 
@@ -96,10 +138,32 @@ Each gate requires passing CI, hands-on checks of its screens at 1024×768 and u
 
 1. Image the existing disk and prove restoration on separate media. Install the trial OS with a dedicated unprivileged auto-login account. Install the tagged package, which carries its locked dependencies (under /opt/napos on Ubuntu), and keep writable data separate. Use device-specific udev permissions (`lp` for USB printers, `dialout` or Arch `uucp` for serial scales) and stable udev symlinks (for serial scales and for USB printers in `/dev` or `/dev/usb` pointing to `/dev/usb/lp*`); after hot-plugging a device, leave and reopen `Devices` to refresh the choices. Launch in the graphical session with supervised restart. Disable suspend during trading.
 2. Set the admin passcode and test recovery on another machine. In training mode check scale units and unstable readings, scanner suffix, print, drawer, sale, refund, payout and report. Verify a restart with an unresolved checkout.
-3. At opening settle any **Unfinished checkout** on the Start screen against the terminal record and the drawer. Plug in the backup stick. The first time, choose its folder under **Admin → Settings → Backups** ([Automatic backups](#automatic-backups)). Look for a backup warning in the header now and at close. Swap in the off-site stick on a regular day. A verified encrypted copy can also be taken by hand while the till is closed, from the repository root:
+3. At opening settle any **Unfinished checkout** on the Start screen against the terminal record and the drawer. Plug in the backup stick. The first time, choose its folder under **Admin → Settings → Backups** ([Automatic backups](#automatic-backups)). Look for a backup warning in the header now and at close. Swap in the off-site stick on a regular day. A verified encrypted copy can also be taken by hand while the till is closed (the packaged kiosk keeps `DIR` in `~/.local/share/napos/till` on Linux, and the Windows shortcuts use `%LOCALAPPDATA%\napos\till`):
 
-       uv run --locked python -c "import pathlib, sys; from napos.data.database import backup; from napos.data.keys import read_key; d = pathlib.Path(sys.argv[1]); backup(d / 'till.db', pathlib.Path(sys.argv[2]), read_key(d / 'till.key'))" DIR BACKUP.db
+   - Source checkout (from the repository root):
+
+     ```
+     uv run --locked python -c "import pathlib, sys; from napos.data.database import backup; from napos.data.keys import read_key; d = pathlib.Path(sys.argv[1]); backup(d / 'till.db', pathlib.Path(sys.argv[2]), read_key(d / 'till.key'))" DIR BACKUP.db
+     ```
+
+   - Packaged Ubuntu 24.04 LTS:
+
+     ```
+     /opt/napos/python/bin/python3 -I -c "import pathlib, sys; from napos.data.database import backup; from napos.data.keys import read_key; d = pathlib.Path(sys.argv[1]); backup(d / 'till.db', pathlib.Path(sys.argv[2]), read_key(d / 'till.key'))" DIR BACKUP.db
+     ```
+
+   - Packaged Arch Linux and Fedora:
+
+     ```
+     PYTHONPATH=/usr/lib/napos-runtime /usr/bin/python3 -P -c "import pathlib, sys; from napos.data.database import backup; from napos.data.keys import read_key; d = pathlib.Path(sys.argv[1]); backup(d / 'till.db', pathlib.Path(sys.argv[2]), read_key(d / 'till.key'))" DIR BACKUP.db
+     ```
+
+   - Packaged Windows 10 and Windows 11 (Command Prompt):
+
+     ```
+     "%LOCALAPPDATA%\Programs\Not Another POS\napos-runtime\python.exe" -I -c "import pathlib, sys; from napos.data.database import backup; from napos.data.keys import read_key; d = pathlib.Path(sys.argv[1]); backup(d / 'till.db', pathlib.Path(sys.argv[2]), read_key(d / 'till.key'))" DIR BACKUP.db
+     ```
 
    Never copy `till.key` into database backups. At close reconcile cash, terminal totals, vouchers, invoices and payouts.
-4. Never copy only the live database because [committed changes can remain in WAL](https://www.sqlite.org/wal.html#the_wal_file). A consistent [SQLCipher export](https://www.zetetic.net/sqlcipher/sqlcipher-api/#sqlcipher_export) to a fresh keyed destination, as the till's backups are, needs no pause in selling. It copies `user_version`, and is reopened and checked (pages, integrity, foreign keys, schema version, no sales missing) before it takes its name and before any older copy is removed. Before every release, and before switching from the incumbent, prove a restore on an isolated second machine: `napos --restore BACKUP.db --trial NEWDIR` with the written recovery key, compare the printed count and totals with the till's own report, start it and test a simulated sale (resealing for replacement hardware is planned future behavior once TPM 2.0 sealing is built). Keep the shop's backup sticks out of that machine: the restored till still has the same folder setting, and would write its copies there and rotate the till's own.
+4. Never copy only the live database because [committed changes can remain in WAL](https://www.sqlite.org/wal.html#the_wal_file). A consistent [SQLCipher export](https://www.zetetic.net/sqlcipher/sqlcipher-api/#sqlcipher_export) to a fresh keyed destination, as the till's backups are, needs no pause in selling. It copies `user_version`, and is reopened and checked (pages, integrity, foreign keys, schema version, no sales missing) before it takes its name and before any older copy is removed. Before every release, and before switching from the incumbent, prove a restore on an isolated second machine with `--restore` and the written recovery key (the command for each install is under [Putting a backup back](#putting-a-backup-back)), compare the printed count and totals with the till's own report, start it and test a simulated sale (resealing for replacement hardware is planned future behavior once TPM 2.0 sealing is built). Keep the shop's backup sticks out of that machine: the restored till still has the same folder setting, and would write its copies there and rotate the till's own.
 5. Update outside trading. Resolve pending tenders, block new sales, retain the old package and verify a pre-update snapshot. Install, migrate, reopen and compare schema and totals before unlocking. On failure keep the failed state separately, reinstall the old package and restore the matched snapshot into a clean directory, then verify again. A package from before `--restore` needs the files copied by hand, as under [Putting a backup back](#putting-a-backup-back). If trading resumed, stop and preserve later records for reconciliation before any rollback.

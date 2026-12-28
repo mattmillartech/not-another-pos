@@ -31,9 +31,9 @@ Clerks can apply percentage discounts within the till's staff limit, which start
 
 `napos --trial DIR` creates both `till.db` and `till.key` in `DIR`. Never copy `till.key` into database backups. The till limits both files to its own account, and `DIR` too when it was new or empty; a folder already in use keeps its permissions. Only one till can have `DIR` open at a time. On Windows 10 and Windows 11 the system and administrators keep access, and `DIR` still belongs inside the user's private profile folder. A disk that cannot hold permissions, such as a FAT USB stick, is refused for a new `till.key` but works for backups, which are encrypted.
 
-The first start of a trial shows a 64-digit recovery key on its setup screen. Write it down, store it away from the till, and choose the admin passcode. The key is shown again at each start until both are done, and never after that. A till that was upgraded with no admin passcode goes through the same setup. It is not printed or logged. If `till.key` is lost, see [docs/RUNBOOK.md](docs/RUNBOOK.md) for recovery steps.
+The first start of a trial shows a 64-digit recovery key on its setup screen. Write it down, store it away from the till, and choose the admin passcode. The key is shown again at each start until both are done, and never after that. A till that was upgraded with no admin passcode goes through the same setup. It is not printed or logged. If `till.key` is lost, see [docs/RUNBOOK.md](docs/RUNBOOK.md#recovering-a-missing-tillkey) for recovery steps.
 
-Choose a folder, best on a USB stick, under Admin, Settings, Backups and a trial keeps encrypted copies there. `napos --restore BACKUP.db --trial DIR` puts one back into a closed till. See the runbook.
+Choose a folder, best on a USB stick, under Admin, Settings, Backups and a trial keeps encrypted copies there. `napos --restore BACKUP.db --trial DIR` puts one back into a closed till. The runbook gives [the command for each kind of install](docs/RUNBOOK.md#putting-a-backup-back).
 
 ## Licence
 
