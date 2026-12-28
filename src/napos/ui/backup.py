@@ -102,7 +102,7 @@ class BackingUp:
             then: str,
             message: str = "",
             act: Callable[[str], None] | None = None,
-            record: Callable[[str], tuple[Attempt, str]] | None = None,
+            record: Callable[[tuple[Attempt, str]], tuple[Attempt, str]] | None = None,
         ) -> None: ...
         def _reload_after_restore(self) -> None: ...
         def _adopt_recovered_till(self, till: Till) -> None: ...
@@ -437,9 +437,9 @@ class BackingUp:
             self._emit()
             return
 
-        def do_restore(code: str) -> tuple[Attempt, str]:
+        def do_restore(verified: tuple[Attempt, str]) -> tuple[Attempt, str]:
             try:
-                attempt, problem = self.till.restore_from(candidate, code, self.now())
+                attempt, problem = self.till.restore_from(candidate, "", self.now(), verified=verified)
             except SaveFailed as err:
                 self._backup_error = str(err)
                 raise

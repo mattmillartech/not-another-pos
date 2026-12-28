@@ -66,8 +66,8 @@ def basket(till: Till, *keys: str, step: int = 5) -> Sale:
 
 
 def give_back(till: Till, number: int, quantities: list[int], request: str, instead: bool = False) -> Quote:
-    quote = till.quotes(number, quantities, 5, instead)[0]
-    till.refund(request, number, "Alex", "Changed their mind", quote, frozenset(), 5, instead)
+    quote = till.quotes(number, quantities, instead)[0]
+    till.refund(request, number, "Alex", "Changed their mind", quote, frozenset(), instead)
     return quote
 
 
@@ -201,7 +201,7 @@ def test_old_sales_keep_their_rules_and_reports_the_new_name(till: Till) -> None
     number = till.complete("old", "Alex", sale)
     till.put_method(replace(demo.VOUCHER, name="County voucher", face=2000, active=False))
     till.put_product(replace(till.products["bread"], eligible=frozenset()))
-    desk = RefundDesk(till, 5)
+    desk = RefundDesk(till)
     desk.open(number)
     assert desk.view()["paid"] == "Paid with County voucher $6.50, Cash $2.75"
     desk.everything(True)
@@ -252,9 +252,56 @@ def test_the_owner_sets_the_rules_one_by_one(till: Till) -> None:
     for barred in ("same_form", "change"):
         with pytest.raises(ValueError):
             desk.toggle(barred)
+    assert desk.view()["one"]["marked"].startswith("0 products are marked")
+    with pytest.raises(ValueError, match="Mark products"):
+        desk.toggle("active")
+    assert desk.one and not desk.one.active
+    desk.open_marking()
+    desk.toggle_product("bread")
+    desk.close_marking()
     desk.toggle("active")
     assert till.methods[one.key] == Method(one.key, 250, True, True)
-    assert desk.view()["one"]["marked"].startswith("0 products are marked")
+    assert desk.view()["one"]["marked"].startswith("1 product is marked")
+
+
+def test_bulk_category_marking_and_restricted_guard(till: Till) -> None:
+    desk = MethodDesk(till)
+    desk.add("Food pass")
+    key = desk.picked
+    desk.toggle("active")  # unrestricted can be activated right away
+    assert desk.one and desk.one.active
+    desk.toggle("restricted")  # switching restricted ON with 0 marked products switches it off
+    assert desk.one and desk.one.restricted and not desk.one.active
+
+    desk.open_marking()
+    view = desk.view()
+    assert view["marking"] and view["markPages"] > 1
+    food_keys = [p.key for p in till.products.values() if p.category == "Food"]
+    assert food_keys
+
+    # Partial mark first, then category toggle marks all remaining products in the category.
+    desk.toggle_product(food_keys[0])
+    assert key in till.products[food_keys[0]].eligible
+    desk.toggle_category("Food")
+    assert all(key in till.products[k].eligible for k in food_keys)
+    food_row = next(c for c in desk.view()["markCategories"] if c["name"] == "Food")
+    assert food_row["all"] and food_row["marked"] == len(food_keys)
+
+    # Tapping the fully marked category clears all products in it.
+    desk.toggle_category("Food")
+    assert all(key not in till.products[k].eligible for k in food_keys)
+    with pytest.raises(ValueError, match="Mark products"):
+        desk.toggle("active")
+
+    # Mark across pages individually, then activate.
+    desk.turn_products(1)
+    assert desk.view()["markPage"] == 1
+    page_two_key = desk.view()["markProducts"][0]["key"]
+    desk.toggle_product(page_two_key)
+    assert key in till.products[page_two_key].eligible
+    desk.close_marking()
+    desk.toggle("active")
+    assert desk.one and desk.one.active
 
 
 # ----- marks in product files -----
@@ -390,10 +437,10 @@ def test_a_refund_takes_off_an_unpaid_invoice_and_gives_money_back_on_a_paid_one
     assert (now.returned, now.owed) == (999, 1850)
     with pytest.raises(SaveFailed, match="has changed"):  # the admin was still looking at the old amount
         service.mark_paid("p", shown, "Cheque", "", "Alex", "1234", 0.0)
-    quote = till.quotes(number, [0, 1000, 0], 5, False)[0]
+    quote = till.quotes(number, [0, 1000, 0], False)[0]
     service.mark_paid("p", now, "Cheque", "", "Alex", "1234", 0.0)
     with pytest.raises(SaveFailed, match="have changed"):  # and so is the clerk's refund
-        till.refund("b", number, "Alex", "Damaged", quote, frozenset(), 5, False)
+        till.refund("b", number, "Alex", "Damaged", quote, frozenset(), False)
     back = give_back(till, number, [0, 1000, 0], "b").handover
     assert (back.cash, [(b.method, b.amount) for b in back.other]) == (0, [("Cheque", 1200)])
     assert give_back(till, number, [0, 0, 1000], "c", instead=True).handover.cash == 650
@@ -423,6 +470,75 @@ def test_an_invoice_and_a_card_on_one_sale_are_each_given_back_their_own(till: T
     service.mark_paid("p", service.book.invoice(number), "Debit", "", "Alex", "1234", 0.0)
     back = give_back(till, number, [1000, 1000], "a").handover.other
     assert [(b.method, b.amount, b.originally) for b in back] == [("Debit", 1649, 1649), ("Debit", 1000, 1000)]
+
+
+def test_invoice_queries_drive_from_invoice_table_and_use_composite_index(till: Till) -> None:
+    number = invoiced(till, "tea")
+    book = InvoiceStore(till.store)
+    db = till.store.db
+
+    def plan_for(action: object) -> list[str]:
+        seen: list[str] = []
+        db.set_trace_callback(seen.append)
+        try:
+            assert callable(action)
+            action()
+        finally:
+            db.set_trace_callback(None)
+        assert len(seen) == 1
+        return [str(row[3]) for row in db.execute(f"EXPLAIN QUERY PLAN {seen[0]}")]
+
+    counts_plan = plan_for(book.counts)
+    assert "MATERIALIZE summary" in counts_plan
+    assert "SCAN v" in counts_plan
+    assert not any(
+        step == "SCAN s" or step.startswith(("SCAN s ", "SEARCH s ")) or "sale" in step.split() for step in counts_plan
+    )
+    assert any("invoice_payment_by_invoice_reverses" in step for step in counts_plan)
+    assert sum("SEARCH r USING COVERING INDEX refund_by_sale" in step for step in counts_plan) == 1
+
+    for owed in (True, False):
+        list_plan = plan_for(lambda owed=owed: book.invoices(owed, 8))
+        assert "MATERIALIZE page" in list_plan
+        assert "CO-ROUTINE base" in list_plan
+        assert "SCAN v" in list_plan
+        assert not any(step == "SCAN s" or step.startswith("SCAN s ") for step in list_plan)
+        assert any("SEARCH s USING INTEGER PRIMARY KEY" in step for step in list_plan)
+        assert any("invoice_payment_by_invoice_reverses" in step for step in list_plan)
+        # Returned amounts are computed during page selection. Refunded status is computed only for the page.
+        assert sum("SEARCH r USING COVERING INDEX refund_by_sale" in step for step in list_plan) == 2
+
+    one_plan = plan_for(lambda: book.invoice(number))
+    assert any("SEARCH v USING INTEGER PRIMARY KEY" in step for step in one_plan)
+    assert any("invoice_payment_by_invoice_reverses" in step for step in one_plan)
+    assert not any(step == "SCAN s" or step.startswith("SCAN s ") for step in one_plan)
+
+
+def test_invoice_desk_view_runs_counts_only_once(till: Till) -> None:
+    service = InvoiceService(till, 5)
+    unpaid = invoiced(till, "tea", customer="Ash")
+    paid = invoiced(till, "pie", customer="Birch")
+    returned = invoiced(till, "tea", customer="Cedar")
+    service.mark_paid("p1", service.book.invoice(paid), "Debit", "", "Alex", "1234", 0.0)
+    give_back(till, returned, [1000], "r1")
+
+    desk = InvoiceDesk(service)
+    queries: list[str] = []
+    till.store.db.set_trace_callback(queries.append)
+    try:
+        view = desk.view()
+    finally:
+        till.store.db.set_trace_callback(None)
+
+    assert len(queries) == 2
+    assert view["tabs"] == ["Unpaid (1)", "Paid (2)"]
+    assert view["pages"] == 1
+    assert [row["id"] for row in view["rows"]] == [unpaid]
+
+    desk.show(False)
+    paid_view = desk.view()
+    assert paid_view["pages"] == 1
+    assert [row["id"] for row in paid_view["rows"]] == [returned, paid]
 
 
 # ----- upgrading -----
@@ -571,11 +687,11 @@ def test_any_run_of_returns_keeps_every_method_to_its_rules(till: Till, seed: in
                 continue
             instead = chance.random() < 0.5
             try:
-                quote = chance.choice(till.quotes(number, back, 5, instead))
+                quote = chance.choice(till.quotes(number, back, instead))
             except RefundBlocked:
                 blocked += 1
                 break
-            till.refund(f"{turn}.{step}", number, "Alex", "Damaged", quote, frozenset(), 5, instead)
+            till.refund(f"{turn}.{step}", number, "Alex", "Damaged", quote, frozenset(), instead)
             gave_cash += quote.handover.cash
             past = till.past_sale(number)
             held = [part for refund in past.refunds for part in refund.methods]

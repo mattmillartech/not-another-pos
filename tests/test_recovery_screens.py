@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from PySide6.QtCore import QCoreApplication, QThread, QUrl
 from PySide6.QtGui import QGuiApplication
-from trial import open_past_setup
+from trial import open_past_setup, wait_for_passcode
 
 from napos import __main__ as start
 from napos import demo
@@ -46,6 +46,7 @@ def _enter_lock(controller: Controller, code: str = "1234") -> None:
     for digit in code:
         controller.lockKey(digit)
     controller.lockOk()
+    wait_for_passcode(controller)
 
 
 def _admin(controller: Controller, screen: str = "backup", code: str = "1234") -> None:
@@ -400,7 +401,8 @@ def test_main_launches_recovery_screen_instead_of_crashing_on_missing_key(
         def setSource(self, _url: object) -> None:
             pass
 
-    def fake_make_view(ctrl: Controller) -> FakeView:
+    def fake_make_view(ctrl: Controller, *, mode: object = None) -> FakeView:
+        assert mode == "trial"
         captured.append(ctrl)
         return FakeView()
 

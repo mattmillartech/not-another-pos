@@ -139,7 +139,7 @@ def test_store_persists_custom_amount_and_full_refund_without_stock(tmp_path: Pa
     assert store.stock("bread") == 4000
     assert store.db.execute("SELECT count(*) FROM stock_movement WHERE product_key = ''").fetchone()[0] == 0
 
-    quote = store.quotes(receipt, [0, ONE], cash_step=1)[0]
+    quote = store.quotes(receipt, [0, ONE])[0]
     handover = store.save_refund("r-custom", receipt, "Alex", "Rang up wrong", quote, restock=frozenset({1}))
     assert handover.cash == 1100
     refund_tax = store.db.execute("SELECT tax FROM refund_line WHERE position = 1").fetchone()[0]

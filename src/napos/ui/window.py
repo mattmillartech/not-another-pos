@@ -4,13 +4,16 @@ from __future__ import annotations
 
 from pathlib import Path
 from time import monotonic
+from typing import Literal
 
-from PySide6.QtCore import QUrl
-from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication, QKeyEvent
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QCloseEvent, QFont, QFontDatabase, QGuiApplication, QKeyEvent
 from PySide6.QtQuick import QQuickView
 
 from ..devices import KeyboardScanner
 from .controller import Controller
+
+RunMode = Literal["demo", "trial"]
 
 QML = Path(__file__).parent / "qml" / "Main.qml"
 FONTS = Path(__file__).parent / "fonts"
@@ -33,28 +36,189 @@ def use_bundled_font() -> str:
 
 
 class TillView(QQuickView):
-    """The window. No screen takes typed text, so all that keys can do is scan."""
+    """The window. Routes physical keys by active input mode, and listens for the scanner in every one."""
 
     def __init__(self, controller: Controller) -> None:
         super().__init__()
         self.controller = controller  # must outlive the screens
+        self._before_burst = controller.field_snapshot()
+        self._scan_ended: int | None = None  # when the Enter or Tab that ended the last scan came
+
+    def _teardown(self) -> None:
+        self.controller.stop_timers()
+        if not self.source().isEmpty():
+            self.setSource(QUrl())
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        self._teardown()
+        super().closeEvent(event)
+
+    def close(self) -> bool:
+        self._teardown()
+        return super().close()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
-        scanner = self.controller.scanner
-        if isinstance(scanner, KeyboardScanner):
+        controller = self.controller
+        scanner = controller.scanner
+        kb_scanner = scanner if isinstance(scanner, KeyboardScanner) else None
+        mode = controller.input_mode
+        key = event.key()
+        text = event.text()
+        mods = event.modifiers()
+        ctrl = bool(mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.MetaModifier))
+        repeated = event.isAutoRepeat()
+        is_enter = key in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+        is_clear = key == Qt.Key.Key_Delete or (ctrl and key in (Qt.Key.Key_Backspace, Qt.Key.Key_U, Qt.Key.Key_K))
+
+        if kb_scanner is not None:
             # The time of the press, not of its arrival: a busy till hands over many at once.
-            scanner.key(event.text(), event.timestamp() or int(monotonic() * 1000), event.isAutoRepeat())
+            at = event.timestamp() or int(monotonic() * 1000)
+            editing = key in (Qt.Key.Key_Escape, Qt.Key.Key_Backspace) or is_clear
+            if is_enter or text in ("\t", "\n", "\r"):
+                # A scanner types wherever the keyboard does. Its code is taken back out of the field
+                # before the scan is delivered, and its Enter confirms nothing: a field
+                # that wants scans is given the code instead. Nor does the second of
+                # the two ends that some send.
+                if self._scan_ended is not None and 0 <= at - self._scan_ended <= kb_scanner.GAP:
+                    self._scan_ended = at
+                    event.accept()
+                    return
+                burst = kb_scanner.ends_burst(at)
+                if burst:
+                    controller.field_restore(self._before_burst)
+                if burst and controller.field_takes_scan:
+                    controller.scan_field(kb_scanner.take())
+                else:
+                    kb_scanner.key(text or "\r", at, repeated)
+                if burst:
+                    self._scan_ended = at
+                    event.accept()
+                    return
+            elif editing and mode not in ("scan", "none"):
+                kb_scanner.reset()
+            elif text:
+                if kb_scanner.starts_burst(at):
+                    self._before_burst = controller.field_snapshot()
+                kb_scanner.key(text, at, repeated)
+
+        if mode == "barcode":
+            if key == Qt.Key.Key_Escape:
+                if not repeated:
+                    controller.nameCancel()
+                event.accept()
+                return
+            if is_clear:
+                controller.nameClear()
+                event.accept()
+                return
+            if key == Qt.Key.Key_Backspace:
+                controller.nameBack()
+                event.accept()
+                return
+            if is_enter:
+                if not repeated:
+                    controller.nameOk()
+                event.accept()
+                return
+            if text == "\t":
+                event.accept()
+                return
+            if not ctrl and len(text) == 1 and text.isprintable():
+                controller.nameKey(text)
+                event.accept()
+                return
+            super().keyPressEvent(event)
+            return
+
+        if mode == "name":
+            if key == Qt.Key.Key_Escape:
+                if not repeated:
+                    controller.nameCancel()
+                event.accept()
+                return
+            if is_enter:
+                if not repeated:
+                    controller.nameOk()
+                event.accept()
+                return
+            if is_clear:
+                controller.nameClear()
+                event.accept()
+                return
+            if key == Qt.Key.Key_Backspace:
+                controller.nameBack()
+                event.accept()
+                return
+            if not ctrl and len(text) == 1 and text.isprintable():
+                controller.nameKey(text)
+                event.accept()
+                return
+            super().keyPressEvent(event)
+            return
+
+        if mode == "lock":
+            if key == Qt.Key.Key_Escape:
+                if not repeated:
+                    controller.lockCancel()
+                event.accept()
+                return
+            if is_enter:
+                if not repeated:
+                    controller.lockOk()
+                event.accept()
+                return
+            if key == Qt.Key.Key_Backspace:
+                controller.lockBack()
+                event.accept()
+                return
+            if not ctrl and len(text) == 1 and text in "0123456789":
+                controller.lockKey(text)
+                event.accept()
+                return
+            super().keyPressEvent(event)
+            return
+
+        if mode == "setup":
+            if is_enter:
+                if not repeated:
+                    controller.setupOk()
+                event.accept()
+                return
+            if key == Qt.Key.Key_Backspace:
+                controller.setupBack()
+                event.accept()
+                return
+            if not ctrl and len(text) == 1 and text in "0123456789":
+                controller.setupKey(text)
+                event.accept()
+                return
+            super().keyPressEvent(event)
+            return
+
+        if mode == "keypad":
+            if key == Qt.Key.Key_Backspace:
+                controller.key("back")
+                event.accept()
+                return
+            if not ctrl and len(text) == 1 and text in "0123456789.":
+                controller.key(text)
+                event.accept()
+                return
+            super().keyPressEvent(event)
+            return
+
         super().keyPressEvent(event)
 
 
-def make_view(controller: Controller) -> QQuickView:
+def make_view(controller: Controller, mode: RunMode | None = None) -> QQuickView:
     use_bundled_font()
-    view = TillView(controller)
-    view.setTitle(
-        f"Not Another POS ({'trial' if controller.till.saves or controller._recovery is not None else 'demo'})"
+    resolved_mode: RunMode = (
+        mode if mode is not None else ("trial" if controller.till.saves or controller._recovery is not None else "demo")
     )
+    view = TillView(controller)
+    view.setTitle(f"Not Another POS ({resolved_mode})")
     view.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
-    view.rootContext().setContextProperty("app", controller)
+    view.setInitialProperties({"app": controller})
     view.setSource(QUrl.fromLocalFile(str(QML)))
     if view.status() != QQuickView.Status.Ready:
         raise RuntimeError("; ".join(error.toString() for error in view.errors()))

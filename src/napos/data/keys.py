@@ -31,7 +31,7 @@ def sync_folder(folder: Path) -> None:
         os.close(handle)
 
 
-def write_key(path: Path, key: bytes) -> None:
+def write_key(path: Path, key: bytes) -> bytes:
     """Write a 32-byte key file with owner-only permissions. Fails if one is already there."""
     if len(key) != LENGTH:
         raise ValueError("a database key must be 32 bytes")
@@ -47,13 +47,17 @@ def write_key(path: Path, key: bytes) -> None:
         path.unlink(missing_ok=True)
         raise
     sync_folder(path.parent)
+    return key
 
 
 def create_key(path: Path) -> bytes:
     """Make a new key file. Fails if one is already there."""
-    key = secrets.token_bytes(LENGTH)
-    write_key(path, key)
-    return key
+    return write_key(path, secrets.token_bytes(LENGTH))
+
+
+def restore_key(path: Path, text: str) -> bytes:
+    """Recreate a missing key file from recovery text. Fails if one is already there."""
+    return write_key(path, key_from_recovery(text))
 
 
 def read_key(path: Path) -> bytes:

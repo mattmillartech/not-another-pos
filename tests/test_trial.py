@@ -1,15 +1,21 @@
 """The screens on a real encrypted database: what is sold stays sold."""
 
+import ctypes
+import errno
+import logging
 import os
 import stat
 import subprocess
 import sys
+import tomllib
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sqlcipher3 import dbapi2 as sqlcipher
 from trial import open_past_setup
+from ui_helpers import admin, enter, sell, type_keys
 
 from napos import __main__ as start
 from napos import demo
@@ -18,29 +24,8 @@ from napos.data.keys import create_key, read_key, recovery_text
 from napos.data.lock import TillInUse
 from napos.domain.sale import Sale
 from napos.services.access import hash_passcode
-from napos.services.till import open_trial
+from napos.services.till import SaveFailed, open_trial, writing
 from napos.ui.controller import Controller
-
-
-def enter(controller: Controller, code: str = "1234") -> None:
-    for digit in code:
-        controller.lockKey(digit)
-    controller.lockOk()
-
-
-def admin(controller: Controller, screen: str = "admin") -> None:
-    """Open an admin screen, giving the passcode (or choosing it) when asked."""
-    controller.go(screen)
-    while controller.view["lock"]:
-        enter(controller)
-
-
-def sell(controller: Controller, *keys: str) -> None:
-    for key in keys:
-        controller.tap(key)
-    controller.go("pay")
-    controller.quickCash(0)
-    controller.acceptCash()
 
 
 def test_sales_stock_prices_and_tax_survive_a_restart(tmp_path: Path) -> None:
@@ -54,8 +39,7 @@ def test_sales_stock_prices_and_tax_survive_a_restart(tmp_path: Path) -> None:
     admin(controller)
     controller.pick("coffee")
     controller.editPrice()
-    for pressed in "3.10":
-        controller.key(pressed)
+    type_keys(controller, "3.10")
     controller.savePrice()
     admin(controller, "settings")
     controller.toggleTax()
@@ -69,14 +53,18 @@ def test_sales_stock_prices_and_tax_survive_a_restart(tmp_path: Path) -> None:
     assert again.store.db.execute("SELECT count(*), sum(total) FROM sale").fetchone() == (1, 925)
 
 
-def test_a_sale_that_cannot_be_saved_stays_on_screen(tmp_path: Path) -> None:
+def test_a_sale_that_cannot_be_saved_stays_on_screen(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     till, _ = open_past_setup(tmp_path)
     till.store.db.execute("CREATE TRIGGER fail BEFORE INSERT ON sale BEGIN SELECT RAISE(ABORT, 'disk full'); END")
     controller = Controller(till)
     controller.start("Alex")
-    sell(controller, "coffee")
+    with caplog.at_level(logging.ERROR, logger="napos.services.till"):
+        sell(controller, "coffee")
     view = controller.view
-    assert view["screen"] == "pay" and view["pay"]["unsaved"] and "disk full" in view["message"]
+    assert view["screen"] == "pay" and view["pay"]["unsaved"]
+    assert "The disk is full. Free some space and try again." in view["message"]
+    assert "disk full" not in view["message"]
+    assert any("disk full" in (r.exc_text or "") or "disk full" in str(r.exc_info) for r in caplog.records)
     controller.go("sell")
     assert controller.view["screen"] == "pay"
     till.store.db.execute("DROP TRIGGER fail")
@@ -107,15 +95,19 @@ def test_a_database_without_its_key_is_not_given_a_new_one(tmp_path: Path) -> No
     assert not (tmp_path / "till.key").exists()
 
 
-def test_an_admin_change_that_cannot_be_saved_says_so(tmp_path: Path) -> None:
+def test_an_admin_change_that_cannot_be_saved_says_so(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     till, _ = open_past_setup(tmp_path)
     till.store.db.execute("CREATE TRIGGER fail BEFORE UPDATE ON product BEGIN SELECT RAISE(ABORT, 'disk full'); END")
     controller = Controller(till)
     controller.start("Alex")
     admin(controller)
     controller.pick("coffee")
-    controller.toggleCounted()
-    assert "disk full" in controller.view["message"] and not controller.view["admin"]["counted"]
+    with caplog.at_level(logging.ERROR, logger="napos.services.till"):
+        controller.toggleCounted()
+    assert "The disk is full. Free some space and try again." in controller.view["message"]
+    assert "disk full" not in controller.view["message"]
+    assert not controller.view["admin"]["counted"]
+    assert any("disk full" in (r.exc_text or "") or "disk full" in str(r.exc_info) for r in caplog.records)
 
 
 def test_change_owed_stays_on_screen_when_a_cash_sale_cannot_be_saved(tmp_path: Path) -> None:
@@ -309,8 +301,8 @@ def test_a_version_4_database_with_sales_is_upgraded(tmp_path: Path, monkeypatch
     assert till.store.db.execute("PRAGMA user_version").fetchone()[0] == len(database.MIGRATIONS)
     assert till.products["ham"].stock == -500
     assert till.store.db.execute("SELECT discount_kind, discount_label FROM sale_line").fetchone() == ("", "")
-    quote = till.quotes(1, [500], 5, False)[0]
-    till.refund("r1", 1, "Alex", "Damaged", quote, frozenset({0}), 5, False)
+    quote = till.quotes(1, [500], False)[0]
+    till.refund("r1", 1, "Alex", "Damaged", quote, frozenset({0}), False)
     assert quote.handover.cash == 1000 and till.products["ham"].stock == 0
     # What later versions added works on it too.
     day = till.day_totals()  # no day was ever closed, so the old sale is in it
@@ -340,7 +332,7 @@ def test_a_count_that_cannot_be_saved_is_said_on_the_lock_screen(tmp_path: Path)
     till.store.db.execute("CREATE TRIGGER fail BEFORE UPDATE ON person BEGIN SELECT RAISE(ABORT, 'disk full'); END")
     controller.go("admin")
     enter(controller, "0000")
-    assert "disk full" in controller.view["lock"]["message"]
+    assert "The disk is full. Free some space and try again." in controller.view["lock"]["message"]
 
 
 def test_a_new_trial_has_a_passcode_chosen_before_an_admin_discount(tmp_path: Path) -> None:
@@ -453,16 +445,16 @@ def test_post_write_refreshes_only_affected_products_and_preserves_order(tmp_pat
 
     # Refunding without restock skips reload; refunding with restock refreshes only the restocked counted key.
     calls.clear()
-    quote = till.quotes(2, [1000, 0], demo.CASH_STEP, False)[0]
-    till.refund("r1", 2, "Alex", "returned", quote, frozenset(), demo.CASH_STEP, False)
+    quote = till.quotes(2, [1000, 0], False)[0]
+    till.refund("r1", 2, "Alex", "returned", quote, frozenset(), False)
     assert calls == []
 
     # A second sale to test restocking on refund.
     controller.newSale()
     sell(controller, "bread")
     calls.clear()
-    quote = till.quotes(3, [1000], demo.CASH_STEP, False)[0]
-    till.refund("r2", 3, "Alex", "returned", quote, frozenset({0}), demo.CASH_STEP, False)
+    quote = till.quotes(3, [1000], False)[0]
+    till.refund("r2", 3, "Alex", "returned", quote, frozenset({0}), False)
     assert calls == [("bread",)]
     assert till.products["bread"].stock == 9000
 
@@ -496,8 +488,7 @@ def test_the_drawers_cash_is_right_after_a_restart(tmp_path: Path) -> None:
     sell(controller, "bread")  # $6.50 in cash
     controller.newSale()
     controller.openDrawer("float_top_up")
-    for pressed in "100":
-        controller.key(pressed)
+    type_keys(controller, "100")
     controller.drawerReason("Add change")
     controller.drawerConfirm()
     while controller.view["lock"]:  # chosen, typed again, and that same typing allows the top-up
@@ -510,8 +501,7 @@ def test_the_drawers_cash_is_right_after_a_restart(tmp_path: Path) -> None:
     controller.start("Alex")
     assert controller._day().expected == 10650
     controller.openDrawer("cash_drop")
-    for pressed in "106.51":
-        controller.key(pressed)
+    type_keys(controller, "106.51")
     controller.drawerReason("Safe drop")
     controller.drawerConfirm()
     asking = controller.view["drawer"]["asking"]
@@ -529,8 +519,7 @@ def test_parked_carts_survive_a_restart_as_they_were(tmp_path: Path) -> None:
     # Basket 1: piece item + weighed typed item + note
     controller.tap("bread")
     controller.tap("cheese")
-    for ch in "0.35":
-        controller.key(ch)
+    type_keys(controller, "0.35")
     controller.acceptEntry()
     controller.holdCart()
     controller.editParkedNote(1)
@@ -549,8 +538,7 @@ def test_parked_carts_survive_a_restart_as_they_were(tmp_path: Path) -> None:
     admin(controller)
     controller.pick("coffee")
     controller.editPrice()
-    for ch in "4.00":
-        controller.key(ch)
+    type_keys(controller, "4.00")
     controller.savePrice()
     controller.toggleHidden()
     till.close()
@@ -661,6 +649,86 @@ def test_a_missing_key_opens_recovery_and_corrupt_key_is_reported_without_termin
 def test_the_null_device_is_not_a_terminal() -> None:
     with open(os.devnull, "w") as nowhere:
         assert not start.in_terminal(nowhere)
+
+
+def test_pyproject_defines_napos_gui_entry_point() -> None:
+    pyproject = tomllib.loads((Path(__file__).resolve().parent.parent / "pyproject.toml").read_text(encoding="utf-8"))
+    project = pyproject["project"]
+    assert project["scripts"]["napos"] == "napos.__main__:main"
+    assert project["gui-scripts"]["napos-gui"] == "napos.__main__:main"
+
+
+def _fake_tty_stream() -> SimpleNamespace:
+    return SimpleNamespace(isatty=lambda: True, fileno=lambda: 2)
+
+
+def _simulate_windows_console(monkeypatch: pytest.MonkeyPatch, console_mode_result: int) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setitem(sys.modules, "msvcrt", SimpleNamespace(get_osfhandle=lambda _fd: 42))
+    monkeypatch.setattr(
+        ctypes,
+        "windll",
+        SimpleNamespace(kernel32=SimpleNamespace(GetConsoleMode=lambda _handle, _mode: console_mode_result)),
+        raising=False,
+    )
+
+
+def test_windows_console_mode_controls_in_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    stream = _fake_tty_stream()
+    _simulate_windows_console(monkeypatch, 0)
+    assert not start.in_terminal(stream)  # type: ignore[arg-type]
+
+    _simulate_windows_console(monkeypatch, 1)
+    assert start.in_terminal(stream)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("consoleless_mode", ["stderr_none", "win32_no_console"])
+def test_consoleless_launch_shows_window_for_till_in_use_and_missing_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, consoleless_mode: str
+) -> None:
+    if consoleless_mode == "stderr_none":
+        monkeypatch.setattr(sys, "stderr", None)
+    else:
+        _simulate_windows_console(monkeypatch, 0)
+        monkeypatch.setattr(sys, "stderr", _fake_tty_stream())
+
+    said: list[str] = []
+    monkeypatch.setattr(start, "show_problem", said.append)
+
+    till, _ = open_past_setup(tmp_path)
+    try:
+        assert start.main(["--trial", str(tmp_path)]) == 1
+        assert len(said) == 1 and "already open" in said[0]
+    finally:
+        till.close()
+
+    (tmp_path / "till.key").write_bytes(b"short")
+    with pytest.raises(ValueError):
+        start.main(["--trial", str(tmp_path)])
+    assert len(said) == 2 and "not a database key" in said[1]
+
+
+def test_show_problem_handles_missing_stdio_streams(monkeypatch: pytest.MonkeyPatch) -> None:
+    created_apps: list[list[str]] = []
+    dialogs: list[tuple[object, str, str]] = []
+
+    class FakeApp:
+        def __init__(self, argv: list[str]) -> None:
+            created_apps.append(argv)
+
+    class FakeMessageBox:
+        @staticmethod
+        def critical(parent: object, title: str, text: str) -> None:
+            dialogs.append((parent, title, text))
+
+    monkeypatch.setattr(sys, "stderr", None)
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(start, "QApplication", FakeApp)
+    monkeypatch.setattr(start, "QMessageBox", FakeMessageBox)
+
+    start.show_problem("Restore till.key")
+    assert len(created_apps) == 1
+    assert dialogs == [(None, "Not Another POS", "Restore till.key")]
 
 
 def test_open_trial_restricts_existing_folder_key_and_database(tmp_path: Path) -> None:
@@ -793,3 +861,65 @@ def test_an_upgraded_till_without_an_admin_passcode_goes_through_setup(
     again = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.people())
     assert not again.needs_setup and again.admins()[0].passcode
     again.close()
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected", "raw"),
+    [
+        (
+            OSError(errno.ENOSPC, "No space left on device"),
+            "The disk is full. Free some space and try again.",
+            "No space",
+        ),
+        (
+            sqlcipher.OperationalError("database is locked"),
+            "The database is busy. Wait a moment and try again.",
+            "database is locked",
+        ),
+        (
+            PermissionError(errno.EACCES, "Permission denied"),
+            "Cannot write to the till folder. Check permissions and try again.",
+            "Permission denied",
+        ),
+        (
+            sqlcipher.OperationalError("attempt to write a readonly database"),
+            "Cannot write to the till folder. Check permissions and try again.",
+            "readonly",
+        ),
+        (
+            sqlcipher.DatabaseError("file is not a database"),
+            "Could not save to the till database. Try again.",
+            "not a database",
+        ),
+        (
+            sqlcipher.IntegrityError("UNIQUE constraint failed: product.barcode"),
+            "Could not save to the till database. Try again.",
+            "UNIQUE constraint failed",
+        ),
+    ],
+)
+def test_writing_translates_errors_and_logs_technical_details(
+    caplog: pytest.LogCaptureFixture, exc: Exception, expected: str, raw: str
+) -> None:
+    with (
+        caplog.at_level(logging.ERROR, logger="napos.services.till"),
+        pytest.raises(SaveFailed) as caught,
+        writing(),
+    ):
+        raise exc
+    assert str(caught.value) == expected
+    assert raw not in str(caught.value)
+    assert any(raw in (r.exc_text or "") or raw in str(r.exc_info) for r in caplog.records)
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        ValueError("something was saved since the count; count again"),
+        sqlcipher.IntegrityError("only stock received and not paid for yet can go with a payout"),
+    ],
+)
+def test_writing_preserves_plain_domain_messages(exc: Exception) -> None:
+    with pytest.raises(SaveFailed) as caught, writing():
+        raise exc
+    assert str(caught.value) == str(exc)

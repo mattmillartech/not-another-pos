@@ -1,0 +1,389 @@
+"""Tests for reversal button styling, setup validation feedback, report export overlay/breadcrumbs, and payout review paging."""
+
+from __future__ import annotations
+
+import os
+import threading
+from pathlib import Path
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("QT_QUICK_BACKEND", "software")
+
+from PySide6.QtCore import QPoint, QRectF, Qt, qInstallMessageHandler
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQml import QQmlExpression, qmlContext
+from PySide6.QtQuick import QQuickItem, QQuickView
+from PySide6.QtTest import QTest
+from trial import wait_for_passcode
+
+from napos.__main__ import till_for
+from napos.ui import importing, reporting
+from napos.ui.controller import Controller
+from napos.ui.window import make_view
+
+MESSAGES: list[str] = []
+
+
+@pytest.fixture(scope="module")
+def app() -> QGuiApplication:
+    qInstallMessageHandler(lambda kind, context, text: MESSAGES.append(text))
+    return QGuiApplication.instance() or QGuiApplication([])
+
+
+def _walk(item: QQuickItem) -> list[QQuickItem]:
+    items = [item]
+    for child in item.childItems():
+        items.extend(_walk(child))
+    return items
+
+
+def _find_visible_text(view: QQuickView, text: str) -> QQuickItem | None:
+    for item in _walk(view.rootObject()):
+        if (
+            item.isVisible()
+            and item.metaObject().className().startswith(("QQuickText", "Label_"))
+            and item.property("text") == text
+        ):
+            return item
+    return None
+
+
+def _find_visible_btn(view: QQuickView, text: str) -> QQuickItem:
+    for item in _walk(view.rootObject()):
+        if item.isVisible() and item.metaObject().className().startswith("Btn_") and item.property("text") == text:
+            return item
+    raise AssertionError(f"Visible Btn with text {text!r} not found")
+
+
+def _tap_item(view: QQuickView, item: QQuickItem) -> None:
+    QTest.qWait(30)
+    center = item.mapToScene(QPoint(int(item.width() / 2), int(item.height() / 2))).toPoint()
+    QTest.mouseClick(view, Qt.MouseButton.LeftButton, pos=center)
+    QTest.qWait(30)
+
+
+def _enter_lock(controller: Controller, code: str = "1234") -> None:
+    for digit in code:
+        controller.lockKey(digit)
+    controller.lockOk()
+    wait_for_passcode(controller)
+
+
+def _assert_no_text_overlap(view: QQuickView) -> None:
+    QTest.qWait(50)
+    boxes: list[tuple[str, QRectF]] = []
+    for item in _walk(view.rootObject()):
+        if not item.isVisible():
+            continue
+        if item.metaObject().className().startswith(("QQuickText", "Label_")) and item.property("text"):
+            wide, high = item.property("contentWidth"), item.property("contentHeight")
+            across, down = (
+                QQmlExpression(qmlContext(item), item, name).evaluate()[0]
+                for name in ("effectiveHorizontalAlignment", "verticalAlignment")
+            )
+            left = {2: 1.0, 4: 0.5}.get(across, 0.0) * (item.width() - wide)
+            top = {64: 1.0, 128: 0.5}.get(down, 0.0) * (item.height() - high)
+            at = item.mapRectToScene(QRectF(left, top, wide, high))
+            assert QRectF(0, 0, 1024, 768).contains(at), (item.property("text"), at)
+            boxes.append((item.property("text"), at))
+    for i, (text_a, rect_a) in enumerate(boxes):
+        for text_b, rect_b in boxes[i + 1 :]:
+            shared = rect_a.intersected(rect_b)
+            assert shared.width() <= 1 or shared.height() <= 4, (text_a, rect_a, text_b, rect_b)
+
+
+def test_setup_ok_enabled_before_recovery_confirmation_shows_reminder(app: QGuiApplication, tmp_path: Path) -> None:
+    till = till_for(["--trial", str(tmp_path)])
+    assert till.needs_setup
+    controller = Controller(till)
+    MESSAGES.clear()
+    view = make_view(controller)
+    view.show()
+    QTest.qWait(50)
+    try:
+        assert controller.view["screen"] == "setup"
+        assert controller.view["setup"]["canSubmit"] is False
+        ok_btn = _find_visible_btn(view, "OK")
+        assert not ok_btn.isEnabled()
+
+        for digit in "1234":
+            controller.setupKey(digit)
+        QTest.qWait(30)
+
+        assert controller.view["setup"]["canSubmit"] is True
+        assert ok_btn.isEnabled()
+
+        _tap_item(view, ok_btn)
+        assert controller.view["setup"]["message"] == "Confirm that you have recorded the recovery key first."
+        assert controller.view["setup"]["confirming"] is False
+        assert till.needs_setup is True
+        assert _find_visible_text(view, "Confirm that you have recorded the recovery key first.") is not None
+
+        controller.setupToggleConfirm()
+        controller.setupOk()
+        wait_for_passcode(controller)
+        assert controller.view["setup"]["confirming"] is True
+        for digit in "1234":
+            controller.setupKey(digit)
+        controller.setupOk()
+        wait_for_passcode(controller)
+        assert till.needs_setup is False
+        assert controller.view["screen"] == "start"
+    finally:
+        view.close()
+        till.close()
+    assert not [m for m in MESSAGES if ".qml" in m]
+
+
+def test_folder_picker_folder_label_maps_home_usb_and_outside_paths(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    home = tmp_path / "home"
+    books = home / "Books" / "2026"
+    books.mkdir(parents=True)
+    usb = tmp_path / "usb_stick"
+    usb_sub = usb / "Reports"
+    usb_sub.mkdir(parents=True)
+    outside = tmp_path / "other"
+    outside.mkdir()
+
+    monkeypatch.setattr(importing, "_usb_roots", lambda: [("USB: STICK", usb)])
+    picker = importing.FolderPicker(home)
+
+    view = picker.folder_view()
+    assert view["folder"] == str(home.resolve())
+    assert view["folderLabel"] == "Home"
+
+    picker.browse(books)
+    view = picker.folder_view()
+    assert view["folder"] == str(books.resolve())
+    assert view["folderLabel"] == "Home / Books / 2026"
+
+    picker.browse(usb)
+    view = picker.folder_view()
+    assert view["folder"] == str(usb.resolve())
+    assert view["folderLabel"] == "USB: STICK"
+
+    picker.browse(usb_sub)
+    view = picker.folder_view()
+    assert view["folder"] == str(usb_sub.resolve())
+    assert view["folderLabel"] == "USB: STICK / Reports"
+
+    picker.browse(outside)
+    view = picker.folder_view()
+    assert view["folder"] == str(outside.resolve())
+    assert view["folderLabel"] == str(outside.resolve())
+
+
+def test_report_screen_shows_folder_label_and_busy_overlay_during_export(
+    app: QGuiApplication, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(importing, "_usb_roots", list)
+    books = tmp_path / "Books"
+    books.mkdir()
+    started = threading.Event()
+    release = threading.Event()
+    original_write = reporting.write_report_file
+
+    def slow_write(folder: Path, name: str, text: str) -> Path:
+        started.set()
+        release.wait(timeout=5)
+        return original_write(folder, name, text)
+
+    monkeypatch.setattr(reporting, "write_report_file", slow_write)
+
+    controller = Controller()
+    controller.set_import_folder(tmp_path)
+    controller.start("Alex")
+    MESSAGES.clear()
+    view = make_view(controller)
+    view.show()
+    QTest.qWait(50)
+    try:
+        controller.go("reports")
+        _enter_lock(controller)
+        controller.reportShow()
+        controller.reportExport()
+        controller.reportBrowse(str(books))
+        QTest.qWait(50)
+
+        assert _find_visible_text(view, "Folder: Home / Books") is not None
+        assert _find_visible_text(view, "Saving the report...") is None
+
+        save_btn = _find_visible_btn(view, "Save here")
+        _tap_item(view, save_btn)
+        assert started.wait(timeout=2)
+        QTest.qWait(30)
+
+        assert _find_visible_text(view, "Saving the report...") is not None
+        # Tapping underlying Cancel while modal overlay is active does not cancel export
+        cancel_btn = _find_visible_btn(view, "Cancel")
+        _tap_item(view, cancel_btn)
+        assert controller.view["reports"]["mode"] == "files"
+        assert controller.view["reports"]["files"]["busy"] is True
+
+        release.set()
+        for _ in range(300):
+            if not controller._report_busy:
+                break
+            QTest.qWait(10)
+        assert not controller._report_busy
+        QTest.qWait(30)
+        assert _find_visible_text(view, "Saving the report...") is None
+        assert controller.view["reports"]["mode"] == "table"
+    finally:
+        release.set()
+        view.close()
+    assert not [m for m in MESSAGES if ".qml" in m]
+
+
+def test_reversal_confirmation_buttons_use_danger_style_and_pay_keeps_primary(app: QGuiApplication) -> None:
+    controller = Controller()
+    controller.start("Alex")
+    MESSAGES.clear()
+    view = make_view(controller)
+    view.show()
+    QTest.qWait(50)
+    try:
+        # 1. PayoutHistory reversal confirmation button
+        controller.go("payouts")
+        _enter_lock(controller)
+        kit = next(p.id for p in controller._payout_service.payees.values() if p.name == "Kit")
+        controller.payoutPayee(kit)
+        controller.payoutRate(0)
+        for ch in "20":
+            controller.key(ch)
+        controller.payoutReview()
+        controller.payoutConfirm()
+        _enter_lock(controller)
+        controller.payoutDone()
+        controller.payoutTab("history")
+        controller.payoutLook(1)
+        controller.payoutReverse()
+        controller.payoutReason("Wrong amount")
+        QTest.qWait(50)
+
+        rev_btn = _find_visible_btn(view, "Reverse $20.00")
+        assert rev_btn.property("danger") is True
+        assert rev_btn.property("primary") is False
+        controller.payoutKeep()
+
+        # 2. InvoiceScreen pay confirmation (primary) vs undo confirmation (danger)
+        controller.go("sell")
+        controller.tap("tea")
+        controller.go("pay")
+        controller.sale.pay_invoice(controller.sale.due, "Acme Co")
+        controller._finish_or_stay(0)
+        controller.newSale()
+
+        controller.go("invoices")
+        _enter_lock(controller)
+        controller.invoiceLook(1)
+        controller.invoicePay()
+        controller.invoiceWay("Cash")
+        QTest.qWait(50)
+
+        pay_btn = _find_visible_btn(view, "Paid by cash")
+        assert pay_btn.property("primary") is True
+        assert pay_btn.property("danger") is False
+
+        controller.invoiceConfirm()
+        _enter_lock(controller)
+        controller.invoiceDone()
+        controller.invoicesShow(False)
+        controller.invoiceLook(1)
+        controller.invoiceUndo()
+        controller.invoiceReason("Paid by mistake")
+        QTest.qWait(50)
+
+        undo_btn = _find_visible_btn(view, "It is still owed")
+        assert undo_btn.property("danger") is True
+        assert undo_btn.property("primary") is False
+    finally:
+        view.close()
+    assert not [m for m in MESSAGES if ".qml" in m]
+
+
+def test_payout_review_pages_stock_lines_and_hides_pager_for_five_or_fewer(app: QGuiApplication) -> None:
+    controller = Controller()
+    controller.start("Alex")
+    MESSAGES.clear()
+    view = make_view(controller)
+    view.show()
+    QTest.qWait(50)
+    try:
+        controller.go("payouts")
+        _enter_lock(controller)
+        supplier = next(p.id for p in controller._payout_service.payees.values() if "Preserves" in p.name)
+        controller.payoutPayee(supplier)
+        controller.payoutRate(0)
+        for ch in "120":
+            controller.key(ch)
+        controller.payoutNote()
+        for ch in "delivery":
+            controller.nameKey(ch)
+        controller.nameOk()
+
+        # Add 5 stock lines -> pager must stay hidden
+        stock_keys = [p.key for p in controller.products.values() if not p.weighed and p.stock is not None][:7]
+        assert len(stock_keys) == 7
+        controller.payoutStock()
+        for key in stock_keys[:5]:
+            controller.payoutStockPick(key)
+            controller.key("2")
+            controller.payoutStockSet()
+        controller.payoutStockDone()
+        controller.payoutReview()
+        QTest.qWait(50)
+
+        lines_5 = controller.view["payouts"]["lines"]
+        assert len(lines_5) == 5
+        for line in lines_5:
+            assert _find_visible_text(view, line) is not None
+        assert _find_visible_text(view, "Page 1 of 1") is None
+        _assert_no_text_overlap(view)
+
+        # Add 2 more stock lines (7 total) -> 5 per page with working Pager.qml
+        controller.payoutChange()
+        controller.payoutStock()
+        for key in stock_keys[5:7]:
+            controller.payoutStockPick(key)
+            controller.key("3")
+            controller.payoutStockSet()
+        controller.payoutStockDone()
+        controller.payoutReview()
+        QTest.qWait(50)
+
+        lines_7 = controller.view["payouts"]["lines"]
+        assert len(lines_7) == 7
+        for line in lines_7[:5]:
+            assert _find_visible_text(view, line) is not None
+        for line in lines_7[5:]:
+            assert _find_visible_text(view, line) is None
+        assert _find_visible_text(view, "Page 1 of 2") is not None
+        prev_btn = _find_visible_btn(view, "Previous")
+        next_btn = _find_visible_btn(view, "Next")
+        assert not prev_btn.isEnabled()
+        assert next_btn.isEnabled()
+        _assert_no_text_overlap(view)
+
+        # Go to page 2
+        _tap_item(view, next_btn)
+        assert _find_visible_text(view, "Page 2 of 2") is not None
+        for line in lines_7[:5]:
+            assert _find_visible_text(view, line) is None
+        for line in lines_7[5:]:
+            assert _find_visible_text(view, line) is not None
+        assert prev_btn.isEnabled()
+        assert not next_btn.isEnabled()
+        _assert_no_text_overlap(view)
+
+        # Go back to page 1
+        _tap_item(view, prev_btn)
+        assert _find_visible_text(view, "Page 1 of 2") is not None
+        assert _find_visible_text(view, lines_7[0]) is not None
+    finally:
+        view.close()
+    assert not [m for m in MESSAGES if ".qml" in m]

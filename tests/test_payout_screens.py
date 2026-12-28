@@ -13,7 +13,7 @@ os.environ.setdefault("QT_QUICK_BACKEND", "software")
 from PySide6.QtCore import QPoint, Qt, qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
-from trial import open_past_setup
+from trial import open_past_setup, wait_for_passcode
 
 from napos.devices import CashDrawerSimulator
 from napos.ui.controller import Controller, demo_till
@@ -26,6 +26,7 @@ def enter(controller: Controller, code: str = "1234") -> None:
     for digit in code:
         controller.lockKey(digit)
     controller.lockOk()
+    wait_for_passcode(controller)
 
 
 def write(controller: Controller, text: str) -> None:
@@ -114,6 +115,7 @@ def test_hours_are_paid_by_touch_and_only_once(app) -> None:
     assert controller.view["lock"]["message"] == "Pay $129.40 to Sam" and rows(controller) == []
     passcode_by_touch(tap)
     tap(624, 492)  # OK twice
+    wait_for_passcode(controller)
     tap(220, 724)
     controller.payoutConfirm()
     assert rows(controller) == [("Sam", 12940, "cash", None)] and drawer.pulses == 1
@@ -153,7 +155,10 @@ def test_cash_payouts_are_in_the_close_and_make_a_count_stale(screen) -> None:
     controller.go("payouts")
     pay(controller, "Kit", "20", source="other")
     enter(controller)
-    assert not close()["stale"] and close()["payouts"] == "$60.00"  # the drawer was not touched
+    assert close()["stale"] and close()["payouts"] == "$60.00"  # ledger moved, drawer cash unchanged
+    press(controller, "516.35")
+    controller.saveCount()
+    assert not close()["stale"]
     controller.go("payouts")
     pay(controller, "Kit", "20")
     enter(controller)
@@ -161,6 +166,8 @@ def test_cash_payouts_are_in_the_close_and_make_a_count_stale(screen) -> None:
     press(controller, "496.35")
     controller.saveCount()
     controller.finishDay()
+    assert controller.view["screen"] == "close_done"
+    controller.closeDone()
     assert "as expected" in controller.view["message"]
 
 
@@ -172,7 +179,7 @@ def test_a_payout_is_reversed_from_the_history(screen) -> None:
     tap(308, 92)  # History
     p = payouts(controller)
     assert [row["paid"] for row in p["rows"]] == ["$33.35"] and p["all"]["cash"] == "$33.35"
-    tap(300, 212)  # the payout
+    tap(300, 268)  # the payout
     assert payouts(controller)["looking"]["title"] == "Payout 1: Kit"
     tap(820, 648)  # Reverse this payout
     assert payouts(controller)["mode"] == "reverse"
@@ -182,6 +189,7 @@ def test_a_payout_is_reversed_from_the_history(screen) -> None:
     tap(220, 724)  # Reverse
     assert controller.view["lock"]["message"] == "Reverse $33.35 paid to Kit"
     passcode_by_touch(tap)
+    wait_for_passcode(controller)
     assert rows(controller) == [("Kit", 3335, "cash", None), ("Kit", -3335, "cash", 1)]
     assert "back in the drawer" in payouts(controller)["done"]["do"]
     tap(512, 676)
@@ -375,7 +383,10 @@ def test_a_payout_that_does_not_save_can_be_tried_again(screen, monkeypatch: pyt
         broken.setattr(controller._payout_service.book, "save", full)
         pay(controller, "Kit", "20")
         enter(controller)
-    assert controller.view["message"] == "Not saved: disk full" and payouts(controller)["mode"] == "review"
+    assert (
+        controller.view["message"] == "Not saved: The disk is full. Free some space and try again."
+        and payouts(controller)["mode"] == "review"
+    )
     controller.payoutConfirm()
     enter(controller)
     assert rows(controller) == [("Kit", 2000, "cash", None)]

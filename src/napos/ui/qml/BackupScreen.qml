@@ -1,14 +1,21 @@
 import QtQuick
 
 Item {
-    id: screen
-    property var v: app.view
+    id: componentRoot
+    required property var app
+    property var v: componentRoot.app.view
     property var b: v.backup
 
-    Header { title: "ADMIN  \u00b7  Backup & restore"; admin: true; bannerRight: 640 }
-    Btn { x: 648; y: 4; width: 88; height: 48; text: "Admin"; enabled: !b.busy; onTapped: app.go("admin") }
-    Btn { x: 744; y: 4; width: 96; height: 48; text: "Settings"; enabled: !b.busy; onTapped: app.go("settings") }
-    Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; enabled: !b.busy; onTapped: app.go("sell") }
+    Header {
+        app: componentRoot.app
+        title: "ADMIN  \u00b7  Backup & restore"
+        admin: true
+        adminNav: true
+        navEnabled: !b.busy
+        actions: [
+            Btn { width: 96; height: 48; text: "Settings"; enabled: !b.busy; onTapped: componentRoot.app.go("settings") }
+        ]
+    }
 
     // MAIN VIEW: Encrypted backups (left) + Restore and recovery (right)
     Item {
@@ -59,7 +66,7 @@ Item {
                     size: 16
                     enabled: !!b.saves && !b.busy
                     text: "Choose folder"
-                    onTapped: app.backupOpenFolder()
+                    onTapped: componentRoot.app.backupOpenFolder()
                 }
                 Btn {
                     width: 274
@@ -68,7 +75,7 @@ Item {
                     selected: !!b.saves
                     enabled: !!b.saves && !b.busy
                     text: b.intervalText || "Reminder: every 24 hours"
-                    onTapped: app.backupCycleInterval()
+                    onTapped: componentRoot.app.backupCycleInterval()
                 }
             }
 
@@ -79,7 +86,7 @@ Item {
                 primary: true
                 enabled: !!b.canBackup
                 text: b.busy ? (b.busyText || "Backing up...") : "Back up now"
-                onTapped: app.backupRunNow()
+                onTapped: componentRoot.app.backupRunNow()
             }
 
             Label {
@@ -124,7 +131,7 @@ Item {
                 size: 16
                 enabled: !!b.canRestore
                 text: "Restore from backup..."
-                onTapped: app.backupOpenRestore()
+                onTapped: componentRoot.app.backupOpenRestore()
             }
 
             Label {
@@ -143,7 +150,7 @@ Item {
                 size: 16
                 enabled: !!b.canVerify
                 text: "Verify recovery key"
-                onTapped: app.backupOpenVerify()
+                onTapped: componentRoot.app.backupOpenVerify()
             }
 
             Label {
@@ -175,10 +182,10 @@ Item {
             x: 8
             f: b.folderPicker || ({})
             empty: "No subfolders here. Tap Use this folder to save backups here."
-            onUp: app.backupFolderUp()
-            onRoot: function(path) { app.backupFolderRoot(path) }
-            onPicked: function(path) { app.backupFolderPick(path) }
-            onTurned: function(delta) { app.backupFolderTurn(delta) }
+            onUp: componentRoot.app.backupFolderUp()
+            onRoot: function(path) { componentRoot.app.backupFolderRoot(path) }
+            onPicked: function(path) { componentRoot.app.backupFolderPick(path) }
+            onTurned: function(delta) { componentRoot.app.backupFolderTurn(delta) }
         }
 
         Column {
@@ -200,14 +207,14 @@ Item {
                 primary: true
                 enabled: !b.busy
                 text: "Use this folder"
-                onTapped: app.backupChooseFolder()
+                onTapped: componentRoot.app.backupChooseFolder()
             }
             Btn {
                 width: 392
                 height: 64
                 enabled: !b.busy
                 text: "Back"
-                onTapped: app.backupBack()
+                onTapped: componentRoot.app.backupBack()
             }
             Label {
                 width: 392
@@ -228,10 +235,10 @@ Item {
             x: 8
             f: b.restorePicker || ({})
             empty: "No .db backup files or folders here."
-            onUp: app.backupRestoreUp()
-            onRoot: function(path) { app.backupRestoreRoot(path) }
-            onPicked: function(path) { app.backupRestorePick(path) }
-            onTurned: function(delta) { app.backupRestoreTurn(delta) }
+            onUp: componentRoot.app.backupRestoreUp()
+            onRoot: function(path) { componentRoot.app.backupRestoreRoot(path) }
+            onPicked: function(path) { componentRoot.app.backupRestorePick(path) }
+            onTurned: function(delta) { componentRoot.app.backupRestoreTurn(delta) }
         }
 
         Column {
@@ -271,14 +278,14 @@ Item {
                 primary: true
                 enabled: !!b.canConfirmRestore
                 text: "Restore this backup"
-                onTapped: app.backupConfirmRestore()
+                onTapped: componentRoot.app.backupConfirmRestore()
             }
             Btn {
                 width: 392
                 height: 64
                 enabled: !b.busy
                 text: "Back"
-                onTapped: app.backupBack()
+                onTapped: componentRoot.app.backupBack()
             }
         }
     }
@@ -338,7 +345,7 @@ Item {
                 width: 200
                 height: 64
                 text: "Back"
-                onTapped: app.backupBack()
+                onTapped: componentRoot.app.backupBack()
             }
         }
 
@@ -350,9 +357,9 @@ Item {
 
             HexKeypad {
                 keysEnabled: !b.busy
-                onTapped: function(key) { app.backupVerifyKey(key) }
-                onBack: app.backupVerifyBack()
-                onCleared: app.backupVerifyClear()
+                onTapped: function(key) { componentRoot.app.backupVerifyKey(key) }
+                onBack: componentRoot.app.backupVerifyBack()
+                onCleared: componentRoot.app.backupVerifyClear()
             }
             Btn {
                 width: 392
@@ -360,7 +367,7 @@ Item {
                 primary: true
                 enabled: !!b.verifyReady
                 text: "Verify key"
-                onTapped: app.backupVerifyCheck()
+                onTapped: componentRoot.app.backupVerifyCheck()
             }
         }
     }

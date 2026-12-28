@@ -1,24 +1,25 @@
 import QtQuick
 
 Item {
-    id: recovery
-    property var v: app.view
+    id: componentRoot
+    required property var app
+    property var v: componentRoot.app.view
     property var r: v.recovery
 
-    Header { title: v.shop + "  \u00b7  Recovery"; bannerRight: 640 }
+    Header { app: componentRoot.app; title: v.shop + "  \u00b7  Recovery"; bannerRight: 640 }
     Btn {
         x: 648; y: 4; width: 176; height: 48; size: 16
         primary: r.mode === "key"
         enabled: !r.busy
         text: "Recover key"
-        onTapped: app.recoverySetMode("key")
+        onTapped: componentRoot.app.recoverySetMode("key")
     }
     Btn {
         x: 832; y: 4; width: 184; height: 48; size: 16
         primary: r.mode === "db"
         enabled: !r.busy
         text: "Restore backup"
-        onTapped: app.recoverySetMode("db")
+        onTapped: componentRoot.app.recoverySetMode("db")
     }
 
     // MODE 1: Recreate missing till.key from 64-hex recovery key
@@ -83,9 +84,9 @@ Item {
 
             HexKeypad {
                 keysEnabled: !r.busy
-                onTapped: function(key) { app.recoveryKey(key) }
-                onBack: app.recoveryBack()
-                onCleared: app.recoveryClear()
+                onTapped: function(key) { componentRoot.app.recoveryKey(key) }
+                onBack: componentRoot.app.recoveryBack()
+                onCleared: componentRoot.app.recoveryClear()
             }
             Btn {
                 width: 392
@@ -93,7 +94,7 @@ Item {
                 primary: true
                 enabled: !!r.keyReady
                 text: r.busy ? "Verifying key..." : "Recreate key and open till"
-                onTapped: app.recoverySubmitKey()
+                onTapped: componentRoot.app.recoverySubmitKey()
             }
         }
     }
@@ -107,10 +108,10 @@ Item {
             x: 8
             f: r.picker || ({})
             empty: "No .db backup files or folders here."
-            onUp: app.recoveryUp()
-            onRoot: function(path) { app.recoveryRoot(path) }
-            onPicked: function(path) { app.recoveryPick(path) }
-            onTurned: function(delta) { app.recoveryTurn(delta) }
+            onUp: componentRoot.app.recoveryUp()
+            onRoot: function(path) { componentRoot.app.recoveryRoot(path) }
+            onPicked: function(path) { componentRoot.app.recoveryPick(path) }
+            onTurned: function(delta) { componentRoot.app.recoveryTurn(delta) }
         }
 
         Column {
@@ -149,7 +150,7 @@ Item {
                 primary: true
                 enabled: !!r.canRestoreDb
                 text: r.busy ? "Verifying backup..." : "Restore backup and open till"
-                onTapped: app.recoverySubmitDb()
+                onTapped: componentRoot.app.recoverySubmitDb()
             }
             Label {
                 visible: !!(r.error || r.busy)
