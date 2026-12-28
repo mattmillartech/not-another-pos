@@ -601,10 +601,30 @@ def test_a_backup_from_before_corrections_restores_migrates_and_can_be_corrected
         db = database.connect(folder / "till.db", key)
         store = Store(db)
         store.initialise(demo.PRODUCTS, demo.TAX)
+        pie = store.products(["pie"])[0]
         sale = Sale(cash_step=5)
-        sale.add(store.products(["pie"])[0])
+        sale.add(pie)
         sale.pay_exact("Debit", sale.due)
-        number = store.save_sale("old", "Alex", sale)
+        line = sale.lines[0]
+        number = db.execute(
+            "INSERT INTO sale (checkout, at, clerk, total, rounding, discount, discount_label, cash_step)"
+            " VALUES ('old', ?, 'Alex', ?, 0, 0, '', 5)",
+            (store.clock(), sale.total),
+        ).lastrowid
+        assert number is not None
+        db.execute(
+            "INSERT INTO sale_line (sale_id, position, product_key, name, price, unit, quantity, net,"
+            " typed_weight, eligible, tax_points, tax, tax_included, discount, discount_kind,"
+            " discount_value, discount_cents, discount_label, gross_weight, tare_weight, tare_source,"
+            " category, supplier)"
+            " VALUES (?, 0, ?, ?, ?, ?, ?, ?, 0, '', 0, 0, 0, 0, '', 0, 0, '', 0, 0, '', ?, ?)",
+            (number, pie.key, pie.name, pie.price, pie.unit, line.quantity, line.total, pie.category, pie.supplier),
+        )
+        db.execute(
+            "INSERT INTO payment (sale_id, position, method, applied, received, vouchers, denomination,"
+            " restricted, same_form, gives_change) VALUES (?, 0, 'Debit', ?, ?, 0, 0, 0, 0, 0)",
+            (number, sale.total, sale.total),
+        )
         database.backup(db, saved, key)
         db.close()
     assert main(["--restore", str(saved), "--trial", str(folder)]) == 0
