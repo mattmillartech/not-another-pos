@@ -144,10 +144,13 @@ class AgentReview:
 
 
 def _product_fields(p: Product) -> dict[str, str]:
+    pack = f"{p.pack_name} of {p.pack_size} for {money(p.pack_price)}" if p.pack_size else "None"
     return {
         "Name": p.name,
         "Price": money(p.price),
         "Category": p.category,
         "Sale screen": "Hidden" if p.hidden else "Visible",
         "Sold by": p.unit if p.weighed else "Piece",
+        "Pack": pack,
+        "Quantities": "Any weight" if p.weighed else "Up to 2 decimals" if p.decimals else "Whole",
     }

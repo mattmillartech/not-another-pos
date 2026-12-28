@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from functools import lru_cache
 
-from ..domain.money import line_total
+from ..domain.money import shelf_total
 from ..domain.payouts import Payout
 from ..domain.refunds import CASH
 from ..domain.reports import Corrected, Entry, Layout, Payments, VoucherEntry, Way, returned, sold
@@ -196,12 +196,13 @@ class ReportStore:
         found = [
             sold(
                 (when := local(at)).date(), clerk, key, name, category, unit, bool(typed), quantity,
-                line_total(price, quantity), net, tax, points, bool(included), supplier, cost,
+                shelf_total(price, quantity, size, pack), net, tax, points, bool(included), supplier, cost,
                 hour=when.hour, tax_exempt=bool(exempt),
             )
-            for at, clerk, key, name, category, unit, typed, supplier, exempt, cost, quantity, price, net, tax, points, included
+            for at, clerk, key, name, category, unit, typed, supplier, exempt, cost, quantity, price, net, tax, points, included, size, pack
             in self.db.execute(
-                f"SELECT s.at, s.clerk, {line}, l.cost, l.quantity, l.price, l.net, l.tax, l.tax_points, l.tax_included"
+                f"SELECT s.at, s.clerk, {line}, l.cost, l.quantity, l.price, l.net, l.tax, l.tax_points, l.tax_included,"
+                " l.pack_size, l.pack_price"
                 f" FROM sale s JOIN sale_line l ON l.sale_id = s.id WHERE {where} AND l.gift_card_code = '' ORDER BY s.id, l.position",
                 values,
             )

@@ -13,6 +13,7 @@ from ..domain.money import ONE, money, parse_decimal, quantity_text
 from ..domain.payouts import Period
 from ..domain.receipt import format_weight_breakdown
 from ..domain.refunds import CARDS, CASH, GIFT_CARD, INVOICE, store_credit_eligible
+from ..domain.sale import part_of_a_piece
 from ..domain.stored_value import validate_code
 from .till import SaveFailed, Till
 
@@ -147,9 +148,14 @@ class RefundDesk:
     def step(self, row: int, by: int) -> None:
         if self._editable(row):
             quantity = self.back[row] + by * ONE
-            if by < 0 and self.back[row] % ONE and not self._unit(row):
+            if by < 0 and self.back[row] % ONE and not self._unit(row) and not self._decimal(row):
                 quantity = self.back[row] - self.back[row] % ONE  # down to whole pieces
             self.set(row, quantity)
+
+    def _decimal(self, row: int) -> bool:
+        """Whether the line was sold in amounts with decimals."""
+        assert self.past
+        return self.past.decimals[row]
 
     def all(self, row: int) -> None:
         if self._editable(row):
@@ -166,7 +172,8 @@ class RefundDesk:
         """Whether the refund line currently being typed accepts fractional input."""
         if self.typing is None or self.past is None:
             return False
-        return self.past.weighed(self.typing) or self._left(self.typing) % ONE != 0
+        row = self.typing
+        return self.past.weighed(row) or self._decimal(row) or self._left(row) % ONE != 0
 
     def typed(self, entry: str) -> str:
         """Take the keypad's quantity for the line being typed."""
@@ -181,8 +188,9 @@ class RefundDesk:
             return f"Only {self._amount(row, self._left(row))} can come back."
         assert self.past
         # Part of a piece that was sold that way before can still all come back.
-        if quantity % ONE and quantity != self._left(row) and not self.past.weighed(row):
-            return "Type a whole number."
+        fine = not part_of_a_piece(quantity, self.past.weighed(row), self._decimal(row))
+        if not fine and quantity != self._left(row):
+            return "Use at most two decimal places." if self._decimal(row) else "Type a whole number."
         self.typing = None
         self.set(row, quantity)
         return ""
@@ -344,6 +352,13 @@ class RefundDesk:
             gives.append({"label": f"{handover.vouchers} \u00d7 {name}", "amount": amount})
         return gives
 
+    def _gives_shown(self, quote: Quote, amounts: tuple[int, ...]) -> list[dict[str, str]]:
+        """What goes back. Pieces from a pack can come back for nothing, which is said rather than left blank."""
+        gives = self._gives(quote.handover, quote)
+        if not gives and not sum(amounts):
+            gives = [{"label": "Nothing to give back at the pack price", "amount": money(0)}]
+        return gives
+
     def _choices(self, quotes: list[Quote]) -> list[str]:
         if len(quotes) < 2:
             return []
@@ -498,7 +513,7 @@ class RefundDesk:
             "reviewPages": max((len(returned) - 1) // READ_BACK + 1, 1),
             "page": self.line_page,
             "pages": (len(self.past.lines) - 1) // LINES + 1,
-            "gives": self._gives(quote.handover, quote) if quote else [],
+            "gives": self._gives_shown(quote, amounts) if quote else [],
             "forfeited": money(quote.handover.forfeited) if quote and quote.handover.forfeited else "",
             "choices": self._choices(quotes),
             "choice": min(self.choice, max(len(quotes) - 1, 0)),

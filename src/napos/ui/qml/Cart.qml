@@ -35,17 +35,21 @@ Item {
                         Label { id: lineTotal; anchors.right: parent.right; anchors.rightMargin: 8; y: 2; text: modelData.total; font.bold: true }
                         Label { x: 8; y: 22; width: 384; elide: Text.ElideRight; font.pixelSize: Theme.fontBodySm; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 10; color: Theme.textMuted; text: modelData.detail }
                         Row {
+                            id: lineButtons
+                            readonly property bool packed: !!modelData.packName
                             x: 8
                             y: 40
-                            spacing: 8
+                            spacing: packed ? 4 : 8
                             enabled: !v.frozen
-                            Btn { visible: !modelData.weighed && !modelData.custom && !modelData.giftCard; width: 56; height: 48; size: 24; text: "\u2212"; onTapped: componentRoot.app.step(modelData.index, -1) }
-                            Btn { visible: !modelData.custom && !modelData.giftCard; width: modelData.weighed ? 216 : 88; height: 48; size: modelData.weights ? 15 : 18; text: modelData.weights ? modelData.quantity + " net" : modelData.quantity; note: modelData.weights; onTapped: componentRoot.app.typeQuantity(modelData.index) }
-                            Btn { visible: !modelData.weighed && !modelData.custom && !modelData.giftCard; width: 56; height: 48; size: 24; text: "+"; onTapped: componentRoot.app.step(modelData.index, 1) }
+                            Btn { objectName: "dropPackBtn"; visible: lineButtons.packed; width: 64; height: 48; size: 14; text: "\u2212 " + modelData.packName; enabled: modelData.canDropPack; onTapped: componentRoot.app.stepPack(modelData.index, -1) }
+                            Btn { visible: !modelData.weighed && !modelData.custom && !modelData.giftCard; width: lineButtons.packed ? 40 : 56; height: 48; size: 24; text: "\u2212"; onTapped: componentRoot.app.step(modelData.index, -1) }
+                            Btn { visible: !modelData.custom && !modelData.giftCard; width: modelData.weighed ? 216 : lineButtons.packed ? 48 : 88; height: 48; size: modelData.weights ? 15 : 18; text: modelData.weights ? modelData.quantity + " net" : modelData.quantity; note: modelData.weights; onTapped: componentRoot.app.typeQuantity(modelData.index) }
+                            Btn { visible: !modelData.weighed && !modelData.custom && !modelData.giftCard; width: lineButtons.packed ? 40 : 56; height: 48; size: 24; text: "+"; onTapped: componentRoot.app.step(modelData.index, 1) }
+                            Btn { objectName: "addPackBtn"; visible: lineButtons.packed; width: 64; height: 48; size: 14; text: "+ " + modelData.packName; onTapped: componentRoot.app.stepPack(modelData.index, 1) }
                             Btn { visible: modelData.custom; width: 168; height: 48; text: "Discount item"; onTapped: componentRoot.app.discountCustom(modelData.index) }
                             Item { width: modelData.custom ? 28 : 0; height: 1; visible: modelData.custom }
-                            Btn { width: 68; height: 48; selected: !!modelData.note; text: "Note"; onTapped: componentRoot.app.editLineNote(modelData.index) }
-                            Btn { width: 84; height: 48; text: "Remove"; onTapped: componentRoot.app.remove(modelData.index) }
+                            Btn { width: lineButtons.packed ? 48 : 68; height: 48; selected: !!modelData.note; text: "Note"; onTapped: componentRoot.app.editLineNote(modelData.index) }
+                            Btn { width: lineButtons.packed ? 56 : 84; height: 48; text: "Remove"; onTapped: componentRoot.app.remove(modelData.index) }
                         }
                     }
                 }

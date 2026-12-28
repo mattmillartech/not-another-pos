@@ -33,7 +33,7 @@ from ..domain.corrections import blocked as correction_blocked
 from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS
 from ..domain.discount import CODE, PERCENT_POINTS, STAFF, Discount, admin_discount_label
 from ..domain.invoices import TERM_DAYS, TERMS, WAYS
-from ..domain.money import CASH_STEPS, ONE, line_total, money, parse_decimal, quantity_text
+from ..domain.money import CASH_STEPS, ONE, line_total, money, pack_text, parse_decimal, quantity_text
 from ..domain.payouts import MAX_RATE
 from ..domain.receipt import (
     ReceiptLine,
@@ -50,11 +50,13 @@ from ..domain.sale import (
     CUSTOM_LABEL,
     MAX_CUSTOM,
     MAX_NOTE,
+    MAX_PACK_NAME,
     Line,
     Payment,
     Product,
     Sale,
     item_count,
+    pack_problem,
     part_of_a_piece,
     scanned,
     supplier_problem,
@@ -372,6 +374,9 @@ class Controller(
         self._editing_cost = False
         self._editing_tare = False
         self._editing_threshold = False
+        self._editing_selling = False  # the panel for decimal quantities and the pack
+        self._pack_name, self._pack_size, self._pack_price = "", "", ""  # the pack as typed, not yet saved
+        self._pack_field = "size"  # which of the two the keypad types
         self._threshold_prefilled = False  # the keypad holds the saved alert, and the next key replaces it
         self._viewing_history = False
         self._history_page = 0
@@ -1179,6 +1184,7 @@ class Controller(
         self._pricing, self._editing_cost, self._editing_tare, self._entry = False, False, False, ""
         self._new_code = None
         self._editing_threshold, self._viewing_history, self._history_page = False, False, 0
+        self._editing_selling = False
         self._naming, self._new_name, self._new_barcode = None, "", ""
         self._attaching, self._attach_picked = "", False
         self._receiving, self._correcting, self._correction_reason = False, False, ""
@@ -1247,7 +1253,8 @@ class Controller(
             # A capital starts each name; Shift gives one anywhere else.
             "upper": naming.shift
             or (
-                not naming.cursor and naming.purpose not in ("search", "admin_search", "pick_search", "barcode", "unit")
+                not naming.cursor
+                and naming.purpose not in ("search", "admin_search", "pick_search", "barcode", "unit", "pack_name")
             ),
             "shift": naming.shift,
             "hint": "Scan it, or type it here."
@@ -1950,7 +1957,7 @@ class Controller(
     def _row(self, index: int) -> dict[str, Any]:
         line = self.sale.lines[index]
         unit = f" {line.product.unit}" if line.product.weighed else ""
-        parts = [f"{money(line.product.price)}{' / ' + line.product.unit if line.product.weighed else ' each'}"]
+        parts = self._price_parts(line)
         weights = ""
         if line.tare_weight:
             weights = (
@@ -1982,11 +1989,32 @@ class Controller(
             "quantity": quantity_text(line.quantity) + unit,
             "weights": weights,
             "weighed": line.product.weighed,
+            "packName": line.product.pack_name,
+            "canDropPack": bool(line.product.pack_size) and line.quantity > line.product.pack_size * ONE,
             "custom": line.custom,
             "taxExempt": line.tax_exempt or self.sale.tax_exempt,
             "giftCard": line.is_gift_card,
             "total": money(shown_total),
         }
+
+    def _price_parts(self, line: Line) -> list[str]:
+        """How a cart line is priced. A pack line must not read as a multiplication that does not add up."""
+        product = line.product
+        if product.weighed:
+            return [f"{money(product.price)} / {product.unit}"]
+        each = f"{money(product.price)} each"
+        if not product.pack_size or line.discount_kind == "override":
+            return [each]
+        size = product.pack_size * ONE
+        if packs := pack_text(line.quantity, product.pack_name, product.pack_size):
+            return [packs, f"{money(product.pack_price)} a {product.pack_name}"]
+        # Buying up to the pack can come to less than the pieces now in the basket.
+        full = self._line_shown_subtotal(replace(line, quantity=size))
+        if full >= self._line_shown_subtotal(line):
+            return [each]
+        article = "an" if product.pack_name[0].lower() in "aeiou" else "a"
+        more = quantity_text(size - line.quantity)
+        return [f"{more} more makes {article} {product.pack_name}, {money(full)}", each]
 
     def _scale_connected(self) -> bool:
         return self.scale is not None and self.scale.connected
@@ -2084,18 +2112,27 @@ class Controller(
                 quantity = parse_decimal(self._entry, 3)
             except ValueError:
                 quantity = 0
-            whole = quantity > 0 and not quantity % ONE
+            valid = quantity > 0 and not part_of_a_piece(quantity, False, product.decimals)
+            price = money(product.price) + " each"
+            if product.pack_size:
+                price += f"  \u00b7  {money(product.pack_price)} for {product.pack_size} ({product.pack_name})"
+            wanted = (
+                "Type a quantity with at most two decimal places."
+                if product.decimals
+                else "Type a whole number above zero."
+            )
             return {
                 "name": product.name,
-                "price": money(product.price) + " each",
+                "price": price,
+                "allowDecimal": product.decimals,
                 "unit": product.unit,
                 "weighed": False,
                 "replacing": replacing,
                 "help": "Type the new quantity.",
                 "action": "Replace " + money(cents(quantity)),
                 "total": money(cents(quantity)),
-                "valid": whole,
-                "blocked": "" if whole else "Type a whole number above zero.",
+                "valid": valid,
+                "blocked": "" if valid else wanted,
                 "discount": discount_text,
                 "taxExempt": line_tax_exempt,
                 "canToggleTax": can_toggle_tax,
@@ -2467,6 +2504,18 @@ class Controller(
             "unit": p.unit,
             "tareText": f"{quantity_text(p.tare)} {p.unit}" if p.tare else "none",
             "editingTare": self._editing_tare,
+            "sellingText": f"Pack: {p.pack_size} a {p.pack_name}"
+            if p.pack_size
+            else "Decimal quantities"
+            if p.decimals
+            else "Whole numbers",
+            "editingSelling": self._editing_selling,
+            "decimals": p.decimals,
+            "hasPack": bool(p.pack_size),
+            "packName": self._pack_name,
+            "packSize": self._entry if self._pack_field == "size" else self._pack_size,
+            "packPrice": self._entry if self._pack_field == "price" else self._pack_price,
+            "packField": self._pack_field,
             "threshold": "" if p.low_stock_threshold is None else quantity_text(p.low_stock_threshold),
             "editingThreshold": self._editing_threshold,
             "viewingHistory": self._viewing_history and p.stock is not None,
@@ -2926,6 +2975,7 @@ class Controller(
         self._pay, self._pricing = "card" if self.sale.pending else "cash", False
         self._editing_cost, self._editing_tare = False, False
         self._editing_threshold, self._viewing_history, self._history_page = False, False, 0
+        self._editing_selling = False
         self._staged_card, self._reversing = "", False
         self._parked_open, self._confirm_discard, self._note_for = False, None, None
         self._reset_sell_customer()
@@ -3554,10 +3604,25 @@ class Controller(
             return True
         if self._screen == "sell" and self._line is not None:
             product = self._weighing_product()
-            return product is not None and not product.weighed
+            return product is not None and not product.weighed and not product.decimals
+        if self._screen == "admin" and self._editing_selling:
+            return self._pack_field == "size"
         if self._screen == "refund":
             return not self._desk.typing_allows_decimal()
         return False
+
+    def _quantity_places(self) -> int:
+        """Decimal places the quantity being typed may have: two for a product sold in decimal amounts."""
+        product = None
+        if self._screen == "sell":
+            product = self._weighing_product()
+        elif self._screen == "admin":
+            product = self.products.get(self._admin)
+        elif self._screen == "payouts":
+            product = self.products.get(self._payouts.counting)
+        elif self._screen == "refund" and self._desk.typing is not None and self._desk.past is not None:
+            return 2 if self._desk.past.decimals[self._desk.typing] else 3
+        return 2 if product is not None and product.decimals else 3
 
     @Slot(str)
     def key(self, pressed: str) -> None:
@@ -3585,7 +3650,7 @@ class Controller(
                 or self._editing_tare
                 or self._editing_threshold
             )
-            places = 3 if quantity else 2
+            places = self._quantity_places() if quantity else 2
             try:
                 parse_decimal(candidate if candidate != "." else "0.", places)
             except ValueError:
@@ -3762,8 +3827,23 @@ class Controller(
                 self._emit()
             return
         quantity = line.quantity + by * ONE
-        if not line.product.weighed and line.quantity % ONE:  # a basket from before may hold part of a piece
+        product = line.product
+        # A basket from before may hold part of a piece.
+        if not (product.weighed or product.decimals) and line.quantity % ONE:
             quantity = (quantity if by > 0 else line.quantity) // ONE * ONE  # to whole pieces
+        self._step_to(index, quantity, by, was_confirm)
+
+    @Slot(int, int)
+    def stepPack(self, index: int, by: int) -> None:
+        """Add or take off one pack's worth of pieces."""
+        was_confirm = self._confirm_clear
+        self._confirm_clear = False
+        line = self.sale.lines[index]
+        if not line.product.pack_size or by not in (-1, 1):
+            return
+        self._step_to(index, line.quantity + by * line.product.pack_size * ONE, by, was_confirm)
+
+    def _step_to(self, index: int, quantity: int, by: int, was_confirm: bool) -> None:
         if self._can_edit() and quantity > 0:
 
             def change() -> str:
@@ -4017,7 +4097,10 @@ class Controller(
         short: set[str] = set()
 
         def price(product: Product) -> str:
-            return money(product.price) + (f" / {product.unit}" if product.weighed else "")
+            text = money(product.price) + (f" / {product.unit}" if product.weighed else "")
+            if product.pack_size:
+                text += f", {money(product.pack_price)} for {product.pack_size}"
+            return text
 
         for line in self.sale.lines:
             name, now = line.product.name, None if line.custom else self.products.get(line.product.key)
@@ -4594,6 +4677,7 @@ class Controller(
                     or self._correcting
                     or self._editing_tare
                     or self._editing_threshold
+                    or self._editing_selling
                 )
                 and not self._attaching
                 and not self._marking
@@ -4714,6 +4798,7 @@ class Controller(
             and not self._correcting
             and not self._editing_tare
             and not self._editing_threshold
+            and not self._editing_selling
             and not self._viewing_history
             and not self._attaching
             and not self._marking
@@ -4803,6 +4888,8 @@ class Controller(
                     if line.is_gift_card
                     else ""
                 ),
+                pack_name=line.product.pack_name,
+                pack_size=line.product.pack_size,
             )
             for line in self.sale.priced()
         ]
@@ -5373,6 +5460,7 @@ class Controller(
     def pick(self, key: str) -> None:
         self._admin, self._pricing, self._editing_cost, self._editing_tare, self._entry = key, False, False, False, ""
         self._editing_threshold, self._viewing_history, self._history_page = False, False, 0
+        self._editing_selling = False
         self._attach_picked = bool(self._attaching)
         self._new_name, self._new_barcode, self._receiving = "", "", False
         self._correcting, self._correction_reason, self._admin_notice = False, "", ""
@@ -5421,6 +5509,7 @@ class Controller(
             "",
         )
         self._editing_threshold, self._viewing_history = False, False
+        self._editing_selling = False
         self._emit()
 
     @Slot()
@@ -5434,6 +5523,7 @@ class Controller(
                 False,
             )
             self._editing_threshold, self._viewing_history = False, False
+            self._editing_selling = False
             self._entry, self._new_name, self._new_barcode, self._correction_reason = "", "", "", ""
             self._emit()
 
@@ -5500,6 +5590,7 @@ class Controller(
                 False,
             )
             self._editing_threshold, self._viewing_history = False, False
+            self._editing_selling = False
             self._entry, self._new_name, self._new_barcode, self._correction_reason = "", "", "", ""
             self._emit()
 
@@ -5521,6 +5612,7 @@ class Controller(
         if self._elevated and self._admin in self.products and self.products[self._admin].stock is not None:
             p = self.products[self._admin]
             self._editing_threshold, self._viewing_history = True, False
+            self._editing_selling = False
             self._pricing, self._editing_tare, self._receiving, self._correcting = False, False, False, False
             self._editing_cost = False
             self._new_name, self._new_barcode, self._correction_reason = "", "", ""
@@ -5543,13 +5635,16 @@ class Controller(
             if parsed < 0 or parsed > MAX_COUNT:
                 self._emit("Low alert threshold is out of range.")
                 return
-            if part_of_a_piece(parsed, self.products[self._admin].weighed):
-                self._emit("Set the alert in whole items.")
+            product = self.products[self._admin]
+            if part_of_a_piece(parsed, product.weighed, product.decimals):
+                places = "Use at most two decimal places."
+                self._emit(places if product.decimals else "Set the alert in whole items.")
                 return
             threshold = parsed
         changed = replace(self.products[self._admin], low_stock_threshold=threshold)
         if self._save(lambda: self.till.put_product(changed)):
             self._editing_threshold, self._entry = False, ""
+            self._editing_selling = False
             self._emit()
 
     @Slot()
@@ -5559,6 +5654,7 @@ class Controller(
         changed = replace(self.products[self._admin], low_stock_threshold=None)
         if self._save(lambda: self.till.put_product(changed)):
             self._editing_threshold, self._entry = False, ""
+            self._editing_selling = False
             self._emit()
 
     @Slot()
@@ -5566,6 +5662,7 @@ class Controller(
         if self._elevated and self._admin in self.products and self.products[self._admin].stock is not None:
             self._viewing_history, self._history_page = True, 0
             self._pricing, self._editing_tare, self._editing_threshold = False, False, False
+            self._editing_selling = False
             self._editing_cost = False
             self._receiving, self._correcting, self._marking = False, False, False
             self._entry, self._new_name, self._new_barcode, self._correction_reason = "", "", "", ""
@@ -5636,6 +5733,7 @@ class Controller(
                 False,
             )
             self._editing_threshold, self._viewing_history, self._history_page = False, False, 0
+            self._editing_selling = False
             self._entry, self._new_name, self._new_barcode, self._correction_reason = "", "", "", ""
             self._marking = False
             self._emit()
@@ -5898,10 +5996,119 @@ class Controller(
             threshold = None  # an alert at part of a kilogram means nothing for pieces
         self._change_product(
             weighed=not product.weighed,
+            pack_name="",
+            pack_size=0,
+            pack_price=0,
+            decimals=False,
             unit="" if product.weighed else self.till.weigh.unit,
             tare=0 if product.weighed else product.tare,
             low_stock_threshold=threshold,
         )
+
+    # ----- decimal quantities and the pack -----
+
+    @Slot()
+    def editSelling(self) -> None:
+        if not (self._elevated and self._screen == "admin" and self._admin in self.products):
+            return
+        p = self.products[self._admin]
+        if p.weighed:
+            return
+        self._pricing, self._editing_cost, self._editing_tare, self._receiving, self._correcting = (
+            False,
+            False,
+            False,
+            False,
+            False,
+        )
+        self._editing_threshold, self._viewing_history = False, False
+        self._editing_selling = True
+        self._new_name, self._new_barcode, self._correction_reason = "", "", ""
+        self._pack_name = p.pack_name
+        self._pack_size = str(p.pack_size) if p.pack_size else ""
+        self._pack_price = f"{p.pack_price // 100}.{p.pack_price % 100:02d}" if p.pack_size else ""
+        self._pack_field, self._entry = "size", self._pack_size
+        self._emit()
+
+    @Slot(bool)
+    def setDecimals(self, decimals: bool) -> None:
+        if not (self._elevated and self._editing_selling):
+            return
+        p = self.products[self._admin]
+        if decimals and p.pack_size:
+            self._emit("Remove the pack first.")
+            return
+        threshold = p.low_stock_threshold
+        if threshold is not None and part_of_a_piece(threshold, p.weighed, decimals):
+            threshold = None  # an alert at part of a piece means nothing for whole ones
+        self._change_product(decimals=decimals, low_stock_threshold=threshold)
+
+    @Slot(str)
+    def pickPackField(self, field: str) -> None:
+        if not (self._elevated and self._editing_selling) or field not in ("size", "price"):
+            return
+        self._keep_pack_entry()
+        self._pack_field = field
+        self._entry = self._pack_size if field == "size" else self._pack_price
+        self._emit()
+
+    def _keep_pack_entry(self) -> None:
+        if self._pack_field == "size":
+            self._pack_size = self._entry
+        else:
+            self._pack_price = self._entry
+
+    @Slot()
+    def editPackName(self) -> None:
+        if not (self._elevated and self._editing_selling):
+            return
+
+        def take(name: str) -> str:
+            self._pack_name = " ".join(name.split())
+            return ""
+
+        self._naming = Naming(
+            "pack_name",
+            self._pack_name,
+            title="Name of the pack",
+            hint="Such as dozen.",
+            done=take,
+            max_length=MAX_PACK_NAME,
+        )
+        self._emit()
+
+    @Slot()
+    def savePack(self) -> None:
+        if not (self._elevated and self._editing_selling):
+            return
+        p = self.products[self._admin]
+        if p.decimals:
+            self._emit("Choose whole numbers first.")
+            return
+        self._keep_pack_entry()
+        try:
+            size = parse_decimal(self._pack_size, 0)
+        except ValueError:
+            size = 0
+        try:
+            price = parse_decimal(self._pack_price, 2)
+        except ValueError:
+            price = 0
+        problem = pack_problem(self._pack_name, size, price)
+        if not (self._pack_name or size or price):
+            problem = "Type a name, size and price for the pack."
+        if problem:
+            self._emit(problem)
+            return
+        self._change_product(pack_name=self._pack_name, pack_size=size, pack_price=price)
+
+    @Slot()
+    def removePack(self) -> None:
+        if not (self._elevated and self._editing_selling):
+            return
+        if self._change_product(pack_name="", pack_size=0, pack_price=0):
+            self._pack_name, self._pack_size, self._pack_price, self._entry = "", "", "", ""
+            self._emit()
 
     @Slot()
     def openMarks(self) -> None:
@@ -5992,6 +6199,7 @@ class Controller(
                 False,
             )
             self._editing_threshold, self._viewing_history = False, False
+            self._editing_selling = False
             self._entry, self._new_name, self._new_barcode, self._correction_reason = "", "", "", ""
             self._emit()
 
@@ -6006,8 +6214,9 @@ class Controller(
         if quantity <= 0:
             self._emit("Type a quantity above zero.")
             return
-        if quantity % ONE and not self.products[self._admin].weighed:
-            self._emit("Receive whole items.")
+        product = self.products[self._admin]
+        if part_of_a_piece(quantity, product.weighed, product.decimals):
+            self._emit("Use at most two decimal places." if product.decimals else "Receive whole items.")
             return
         if self._save(lambda: self.till.receive_stock(self._admin, quantity)):
             self._receiving, self._entry = False, ""
@@ -6024,6 +6233,7 @@ class Controller(
                 False,
             )
             self._editing_threshold, self._viewing_history = False, False
+            self._editing_selling = False
             self._entry, self._new_name, self._new_barcode, self._correction_reason = "", "", "", ""
             self._emit()
 
@@ -6049,8 +6259,8 @@ class Controller(
             return
         product = self.products[self._admin]
         # Pieces are whole unless parts of one have already been sold.
-        if counted % ONE and not product.weighed and not (product.stock or 0) % ONE:
-            self._emit("Count whole items.")
+        if part_of_a_piece(counted, product.weighed, product.decimals) and not (product.stock or 0) % ONE:
+            self._emit("Use at most two decimal places." if product.decimals else "Count whole items.")
             return
         reason = self._correction_reason
         if not reason:
@@ -6303,6 +6513,7 @@ class Controller(
         if self._save(lambda: self.till.put_product(changed)):
             if changed.stock is None:
                 self._editing_threshold, self._viewing_history, self._history_page = False, False, 0
+                self._editing_selling = False
             self._emit()
 
     # ----- past sales and refunds -----

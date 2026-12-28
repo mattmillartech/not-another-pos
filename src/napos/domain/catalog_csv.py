@@ -15,7 +15,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 from .money import ONE, money, parse_decimal, quantity_text
-from .sale import Product, part_of_a_piece, supplier_problem
+from .sale import Product, pack_problem, part_of_a_piece, supplier_problem
 from .tax import NO_TAX
 
 MAX_CSV_BYTES = 5 * 1024 * 1024  # 5 MiB limit for offline till safety
@@ -40,6 +40,10 @@ CANONICAL_HEADERS: tuple[str, ...] = (
     "group_name",
     "size_label",
     "supplier",
+    "pack_name",
+    "pack_size",
+    "pack_price",
+    "decimals",
 )
 
 FIELD_LABELS: dict[str, str] = {
@@ -62,6 +66,10 @@ FIELD_LABELS: dict[str, str] = {
     "group_name": "Group name",
     "size_label": "Option label",
     "supplier": "Supplier",
+    "pack_name": "Pack name",
+    "pack_size": "Pieces in a pack",
+    "pack_price": "Pack price",
+    "decimals": "Decimal quantities",
 }
 
 PRESET_LABELS: dict[str, str] = {
@@ -218,6 +226,10 @@ def export_catalog_csv(
                 sanitize_csv_cell(p.group_name),
                 sanitize_csv_cell(p.size_label),
                 sanitize_csv_cell(p.supplier),
+                sanitize_csv_cell(p.pack_name),
+                str(p.pack_size) if p.pack_size else "",
+                _format_price(p.pack_price) if p.pack_size else "",
+                "true" if p.decimals else "false",
             ]
         )
     return buf.getvalue()
@@ -335,6 +347,16 @@ def detect_preset(headers: tuple[str, ...]) -> PresetName:
     return "custom"
 
 
+def _selling_columns(headers: tuple[str, ...]) -> dict[str, str]:
+    """The columns for packs and decimal quantities. Other tills have none, so only our own names match."""
+    return {
+        "pack_name": _find_header(headers, ("pack name", "pack_name")),
+        "pack_size": _find_header(headers, ("pack size", "pack_size", "pieces in a pack")),
+        "pack_price": _find_header(headers, ("pack price", "pack_price")),
+        "decimals": _find_header(headers, ("decimals", "decimal quantities")),
+    }
+
+
 def build_mapping(headers: tuple[str, ...], preset: PresetName) -> dict[str, str]:
     """Build a field -> CSV header mapping for the given preset."""
     if preset == "square":
@@ -370,6 +392,7 @@ def build_mapping(headers: tuple[str, ...], preset: PresetName) -> dict[str, str
             "group_name": _find_header(headers, ("group name", "group_name", "group")),
             "size_label": _find_header(headers, ("size label", "size_label", "size", "option label")),
             "supplier": _find_header(headers, ("supplier",)),
+            **_selling_columns(headers),
         }
 
     if preset == "shopify":
@@ -404,6 +427,7 @@ def build_mapping(headers: tuple[str, ...], preset: PresetName) -> dict[str, str
             "group_name": _find_header(headers, ("group name", "group_name", "group")),
             "size_label": _find_header(headers, ("size label", "size_label", "size", "option label")),
             "supplier": _find_header(headers, ("supplier",)),
+            **_selling_columns(headers),
         }
 
     # Native or custom: match canonical names and common aliases.
@@ -441,6 +465,7 @@ def build_mapping(headers: tuple[str, ...], preset: PresetName) -> dict[str, str
         "group_name": _find_header(headers, ("group name", "group_name", "group", "parent")),
         "size_label": _find_header(headers, ("size label", "size_label", "size", "option label", "variant", "option")),
         "supplier": _find_header(headers, ("supplier",)),
+        **_selling_columns(headers),
     }
 
 
@@ -744,6 +769,7 @@ def _read_row(
             "Turn Count stock off in Admin first, or leave how it is sold as it is.",
         )
     values["weighed"], values["unit"] = weighed, unit
+    decimals = _read_selling(row, mapping, base, weighed, flag("decimals"), values)
     tare = count("tare", "container weight", None)
     if tare and not weighed:
         row.fail("tare", "Only a product sold by weight has a container weight.", "Leave the container weight blank.")
@@ -754,22 +780,26 @@ def _read_row(
     stock = count("stock", "stock count", base.stock if base else None)
     if stock is not None:
         # Pieces are whole unless parts of one have already been sold.
-        if not weighed and stock % ONE and not (base and (base.stock or 0) % ONE):
-            row.fail("stock", f"Stock count '{cell('stock')}' is not a whole number.", "Count whole items.")
+        if part_of_a_piece(stock, weighed, decimals) and not (base and (base.stock or 0) % ONE):
+            fix = "Use at most two decimal places." if decimals else "Count whole items."
+            what = "has too many decimal places" if decimals else "is not a whole number"
+            row.fail("stock", f"Stock count '{cell('stock')}' {what}.", fix)
         values["stock"] = stock
 
     if mapping.get("low_stock_threshold"):
         if cell("low_stock_threshold"):
             threshold = count("low_stock_threshold", "low stock alert", None)
             if threshold is not None:
-                if part_of_a_piece(threshold, weighed):
-                    problem = f"Low stock alert '{cell('low_stock_threshold')}' is not a whole number."
-                    row.fail("low_stock_threshold", problem, "Count whole items.")
+                if part_of_a_piece(threshold, weighed, decimals):
+                    what = "has too many decimal places" if decimals else "is not a whole number"
+                    problem = f"Low stock alert '{cell('low_stock_threshold')}' {what}."
+                    fix = "Use at most two decimal places." if decimals else "Count whole items."
+                    row.fail("low_stock_threshold", problem, fix)
                 values["low_stock_threshold"] = threshold
         else:
             values["low_stock_threshold"] = None
     kept = base.low_stock_threshold if base and "low_stock_threshold" not in values else None
-    if kept is not None and part_of_a_piece(kept, weighed):
+    if kept is not None and part_of_a_piece(kept, weighed, decimals):
         values["low_stock_threshold"] = None  # an alert at part of a kilogram means nothing for pieces
 
     if mapping.get("tax"):
@@ -805,6 +835,66 @@ def _read_row(
         row.product = (
             replace(base, **values) if base else Product(**{"category": _DEFAULT_CATEGORY, **values, "key": row.key})
         )
+
+
+def _read_selling(
+    row: _Row,
+    mapping: Mapping[str, str],
+    base: Product | None,
+    weighed: bool,
+    said_decimals: bool | None,
+    values: dict[str, Any],
+) -> bool:
+    """Work out the pack and whether quantities have decimals. Returns the latter, as the product will have it.
+
+    A file without a pack column leaves that part of the pack alone; a blank one in a file that has it says
+    there is none. What a weighed product cannot have is dropped, unless the file asks for it.
+    """
+
+    def cell(name: str) -> str:
+        return row.cells.get(mapping.get(name, ""), "")
+
+    mapped = [name for name in ("pack_name", "pack_size", "pack_price") if mapping.get(name)]
+    name, size, price = (base.pack_name, base.pack_size, base.pack_price) if base else ("", 0, 0)
+    bad = False
+    if "pack_name" in mapped:
+        name = " ".join(cell("pack_name").split())
+    if "pack_size" in mapped:
+        text = cell("pack_size")
+        size = int(text) if text.isascii() and text.isdigit() and len(text) <= 8 else 0
+        if text and not size:
+            bad = True
+            row.fail("pack_size", f"Pack size '{text}' is not a whole number.", "Enter 2 or more, or leave it blank.")
+    if "pack_price" in mapped:
+        try:
+            price = _parse_price(cell("pack_price")) if cell("pack_price") else 0
+        except ValueError as error:
+            bad = True
+            row.fail("pack_price", f"{error}.", "Enter a price with at most two decimal places.")
+    asked_pack = any(cell(column) for column in mapped)
+    decimals = said_decimals if said_decimals is not None else bool(base and base.decimals)
+    if weighed:
+        if asked_pack:
+            row.fail("pack_size", "A weighed product has no pack.", "Leave the pack columns blank.")
+        if said_decimals:
+            row.fail("decimals", "A weighed product is already sold in any amount.", "Use false, or leave it blank.")
+        name, size, price, decimals = "", 0, 0, False
+    else:
+        # Turning one on turns off the other the till had, when the file does not say both.
+        if asked_pack and said_decimals is None:
+            decimals = False
+        elif said_decimals and not asked_pack:
+            name, size, price = "", 0, 0
+        if not bad and (problem := pack_problem(name, size, price)):
+            row.fail("pack_size", problem, "Give a pack name, size and price, or leave all three blank.")
+            name, size, price = "", 0, 0
+        elif size and decimals:
+            row.fail("decimals", "A product has a pack or decimal quantities, not both.", "Keep only one of them.")
+            decimals = False
+    if bad:
+        name, size, price = "", 0, 0
+    values.update(pack_name=name, pack_size=size, pack_price=price, decimals=decimals)
+    return decimals
 
 
 def _check_unique(rows: list[_Row], existing: Mapping[str, Product]) -> None:
@@ -873,6 +963,14 @@ def _changes(old: Product, new: Product, methods: Mapping[str, str]) -> str:
         changes.append(f"group {said(old.group_name)} -> {said(new.group_name)}")
     if old.size_label != new.size_label:
         changes.append(f"option {said(old.size_label)} -> {said(new.size_label)}")
+    if (old.pack_name, old.pack_size, old.pack_price) != (new.pack_name, new.pack_size, new.pack_price):
+
+        def pack(p: Product) -> str:
+            return f"{p.pack_name} of {p.pack_size} for {money(p.pack_price)}" if p.pack_size else "none"
+
+        changes.append(f"pack {pack(old)} -> {pack(new)}")
+    if old.decimals != new.decimals:
+        changes.append("decimal quantities" if new.decimals else "whole quantities")
     if old.supplier != new.supplier:
         changes.append(f"supplier {said(old.supplier)} -> {said(new.supplier)}")
     return ", ".join(changes)
