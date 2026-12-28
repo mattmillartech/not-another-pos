@@ -1627,9 +1627,9 @@ def test_the_passcode_setting_is_on_screen_with_four_discount_codes(screen) -> N
         controller.key("5")
         controller.saveCode()
     assert len(controller.view["codes"]) == 4
-    tap(697, 700)
+    tap(130, 464)  # the switch for custom amounts, clear of the codes beside it
     assert not controller.view["customPasscode"]
-    tap(697, 640)  # the fourth code's row is above it, not under it
+    tap(900, 464)  # nothing of the switches reaches under the codes
     assert not controller.view["customPasscode"]
 
 
@@ -2965,7 +2965,7 @@ def test_a_long_payment_message_shows_two_lines_clear_of_the_buttons(screen) -> 
 
 def test_a_tax_rate_can_be_cancelled_and_a_wrong_one_says_why(screen) -> None:
     controller, _, tap = screen
-    admin(controller, "settings")
+    admin(controller, "tax")
     controller.toggleTax()
     controller.editRate("standard")
     for wrong in ("101", "."):
@@ -2976,7 +2976,7 @@ def test_a_tax_rate_can_be_cancelled_and_a_wrong_one_says_why(screen) -> None:
         for _ in wrong:
             controller.key("back")
     controller.key("9")
-    tap(700, 572)  # Cancel
+    tap(596, 552)  # Cancel
     assert controller.view["taxSettings"]["editing"] == "" and controller.view["entry"] == ""
     assert controller.tax.rates[0].points == 1000
     controller.addRate()
@@ -3222,12 +3222,12 @@ def test_every_discount_choice_and_its_keypad_answer_to_touch(screen) -> None:
     admin(controller, "settings")
     controller.startCode()
     for _ in range(3):
-        tap(670, 287)
+        tap(566, 287)
     controller.saveCode()
-    tap(868, 140)
-    tap(670, 287)
+    tap(764, 140)
+    tap(566, 287)
     assert controller.view["newCode"]["byAmount"] and controller.view["entry"] == "7"
-    tap(700, 140)
+    tap(596, 140)
     assert not controller.view["newCode"]["byAmount"] and controller.view["entry"] == ""
 
 
@@ -3604,8 +3604,8 @@ def test_staff_limit_setting_clears_an_unpaid_discount_and_zero_requires_admin(s
     controller.applyDiscount()
     assert controller.sale.discount is not None
 
-    admin(controller, "settings")
-    tap(405, 94)
+    admin(controller, "staff")
+    tap(654, 724)
     assert controller.view["editingStaffLimit"]
     controller.key("0")
     controller.saveStaffDiscountLimit()
@@ -3875,7 +3875,7 @@ def test_picture_picker_paging_change_and_removal_on_a_new_product(screen, tmp_p
     controller.savePrice()
     key = controller.view["admin"]["key"]
     assert controller.products[key].name.casefold() == "paper cup"
-    tap(869, 154)  # Add picture, in the product detail header
+    tap(869, 90)  # Add picture, in the product detail header
     wait_idle(controller)
     assert controller.view["admin"]["pictures"]["choices"] == []
 
@@ -3901,7 +3901,7 @@ def test_picture_picker_paging_change_and_removal_on_a_new_product(screen, tmp_p
     image.fill(Qt.GlobalColor.blue)
     assert image.save(str(tmp_path / "newest.png"))
     os.utime(tmp_path / "newest.png", ns=(100 * 10**9, 100 * 10**9))  # newer than every cup, by the same clock
-    tap(765, 154)  # Picture button in the product detail header
+    tap(765, 90)  # Picture button in the product detail header
     wait_idle(controller)
     assert controller.view["admin"]["pictures"]["choices"][0]["name"] == "newest.png"
     QTest.qWait(100)  # a slow machine needs a moment to draw the thumbnails before one can be tapped
@@ -3915,16 +3915,17 @@ def test_picture_picker_paging_change_and_removal_on_a_new_product(screen, tmp_p
     assert len(tiles) == 1 and tiles[0]["picture"].startswith("data:image/jpeg;base64,")
     assert tiles[0]["price"] == "$2.00"
     admin(controller)
+    controller.pick(key)
     # Tapping Remove picture enters confirmation; a second tap at the same coordinates hits Keep it
-    tap(869, 154)  # Remove picture
+    tap(869, 90)  # Remove picture
     assert controller.view["admin"]["confirmingRemovePicture"] is True
     assert controller.products[key].picture != b""
-    tap(869, 154)  # Keep it (same slot as Remove picture)
+    tap(869, 90)  # Keep it (same slot as Remove picture)
     assert controller.view["admin"]["confirmingRemovePicture"] is False
     assert controller.products[key].picture != b""
     # Explicit two-step confirmation removes the picture
-    tap(869, 154)  # Remove picture
-    tap(753, 154)  # Remove it
+    tap(869, 90)  # Remove picture
+    tap(753, 90)  # Remove it
     assert controller.view["admin"]["confirmingRemovePicture"] is False
     assert controller.products[key].picture == b""
 
@@ -4350,7 +4351,7 @@ def test_disabled_buttons_show_inline_reasons_without_overlap(screen) -> None:
     texts = visible_texts()
     assert "Turn on in Settings" in texts
 
-    controller.go("settings")
+    controller.go("tax")
     controller.toggleTax()
     while len(controller.view["taxSettings"]["rates"]) < 5:
         controller.addRate()
@@ -4397,7 +4398,7 @@ def test_zero_price_disables_save_and_shows_inline_error(screen) -> None:
 def test_over_100_tax_rate_disables_save_and_shows_inline_error(screen) -> None:
     controller, view, _ = screen
     controller.start("Alex")
-    admin(controller, "settings")
+    admin(controller, "tax")
     controller.toggleTax()
     controller.editRate("standard")
     assert not controller.view["taxSettings"]["canSaveRate"]

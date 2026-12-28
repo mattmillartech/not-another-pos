@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, cast
 
-from PySide6.QtCore import QPoint, QRectF, Qt, QUrl
+from PySide6.QtCore import QObject, QPoint, QRectF, Qt, QUrl
 from PySide6.QtQml import QQmlExpression, qmlContext
 from PySide6.QtQuick import QQuickItem, QQuickView
 from PySide6.QtTest import QTest
@@ -48,10 +48,24 @@ def sell(controller: Controller, *keys: str, new_sale: bool = False) -> None:
         controller.newSale()
 
 
+def shield_up(view: QQuickView) -> bool:
+    """Whether touches are being swallowed because an admin screen has just changed."""
+    root = view.rootObject()
+    shield = root.findChild(QObject, "inputShield") if root is not None else None
+    return shield is not None and bool(shield.property("enabled"))
+
+
+def wait_out_shield(view: QQuickView) -> None:
+    """Wait until a touch reaches the screen again, as a person's next one would."""
+    while shield_up(view):
+        QTest.qWait(20)
+
+
 def tap(view: QQuickView, x: int, y: int, *, before_ms: int = 0, after_ms: int = 30) -> None:
     """Click ``(x, y)`` on ``view`` with optional pre-click and post-click Qt event waits."""
     if before_ms > 0:
         QTest.qWait(before_ms)
+    wait_out_shield(view)
     QTest.mouseClick(view, Qt.MouseButton.LeftButton, pos=QPoint(x, y))
     if after_ms > 0:
         QTest.qWait(after_ms)
@@ -228,3 +242,24 @@ class ScreenHarness:
         if self.messages is not None:
             errors = [m for m in self.messages if ".qml" in m]
             assert not errors, errors
+
+
+def header_buttons(view: QQuickView) -> dict[str, tuple[QRectF, bool]]:
+    """What can be tapped in the header: where, and whether it is enabled."""
+    QTest.qWait(50)
+    found: dict[str, tuple[QRectF, bool]] = {}
+
+    def walk(item: QQuickItem) -> None:
+        if not item.isVisible():
+            return
+        if item.metaObject().className().startswith("Btn_"):
+            rect = item.mapRectToScene(QRectF(0, 0, item.width(), item.height()))
+            if rect.bottom() <= 56:
+                found[item.property("text")] = (rect, item.isEnabled())
+        for child in item.childItems():
+            walk(child)
+
+    root = view.rootObject()
+    assert root is not None
+    walk(root)
+    return found

@@ -7,40 +7,31 @@ Item {
     property var a: v.admin
     property bool exporting: !!a.exportFiles
     property bool exportBusy: !!(a.exportFiles && a.exportFiles.busy)
+    readonly property bool picturing: !exporting && !!a.pictures.open
+    readonly property string backTarget: topBar.backText
+    Header {
+        id: topBar
+        app: componentRoot.app
+        admin: true
+        section: true
+        title: componentRoot.picturing ? "Product picture" : "Products"
+        backText: a.groupEdit.open && !componentRoot.exporting ? "Groups"
+            : componentRoot.exporting || componentRoot.picturing || a.picker.open ? "Products" : "Admin"
+        navEnabled: !componentRoot.exportBusy
+        onBack: {
+            if (componentRoot.exporting) componentRoot.app.adminExportCancel()
+            else if (componentRoot.picturing) componentRoot.app.closePictures()
+            else if (a.groupEdit.open) componentRoot.app.closeGroup()
+            else if (a.picker.open) componentRoot.app.closePicker()
+            else componentRoot.app.go("admin_home")
+        }
+    }
     Item {
         anchors.fill: parent
-        visible: !a.pictures.open
-
-    Header { app: componentRoot.app; title: "ADMIN  \u00b7  Products"; admin: true; navEnabled: !componentRoot.exportBusy; bannerRight: 840 }
-    Btn { x: 848; y: 4; width: 168; height: 48; enabled: !componentRoot.exportBusy; text: "Back to sales"; onTapped: componentRoot.app.go("sell") }
-    Item {
-        anchors.fill: parent
-        visible: !componentRoot.exporting && !a.picker.open  // nothing shows round a list being chosen from
+        visible: !componentRoot.exporting && !a.picker.open && !componentRoot.picturing  // nothing shows round a list being chosen from
         Row {
             x: 8
             y: 64
-            spacing: 8
-            Repeater {
-                model: v.hasAgent ? ["Products", "Sales", "Invoices", "Payouts", "Reports", "Settings", "Agent proposals"]
-                                  : ["Products", "Sales", "Invoices", "Payouts", "Reports", "Settings"]
-                Btn {
-                    width: v.hasAgent ? 137 : 161
-                    text: modelData === "Agent proposals" && v.agentPending ? modelData + " (" + v.agentPending + ")" : modelData
-                    selected: modelData === "Products"
-                    onTapped: {
-                        if (modelData === "Reports") componentRoot.app.go("reports")
-                        if (modelData === "Sales") componentRoot.app.go("refund")
-                        if (modelData === "Invoices") componentRoot.app.go("invoices")
-                        if (modelData === "Payouts") componentRoot.app.go("payouts")
-                        if (modelData === "Settings") componentRoot.app.go("settings")
-                        if (modelData === "Agent proposals") componentRoot.app.go("agent")
-                    }
-                }
-            }
-        }
-        Row {
-            x: 8
-            y: 128
             spacing: 8
             Btn {
                 width: 152
@@ -78,7 +69,7 @@ Item {
         Column {
             objectName: "adminProductList"
             x: 8
-            y: 190
+            y: 126
             spacing: 8
             Repeater {
                 model: a.list
@@ -96,7 +87,7 @@ Item {
         }
         Column {
             x: 8
-            y: 280
+            y: 216
             width: 500
             spacing: 16
             visible: a.list.length === 0
@@ -143,9 +134,9 @@ Item {
         }
         Item {
             x: 532
-            y: 128
+            y: 64
             width: 480
-            height: 630
+            height: 696
             property bool busy: a.pricing || a.receiving || a.correcting || !!a.editingTare || !!a.attaching || !!a.marking || !!a.picker.open
             id: detail
             Rectangle {
@@ -264,7 +255,7 @@ Item {
                 }
             }
             Row {
-                y: 496
+                y: 568
                 spacing: 8
                 visible: !detail.busy
                 Btn { width: 114; height: 56; size: 16; text: "Import CSV"; onTapped: componentRoot.app.go("import") }
@@ -272,8 +263,8 @@ Item {
                 Btn { width: 114; height: 56; size: 16; text: "Export CSV"; onTapped: componentRoot.app.exportCatalog() }
                 Btn { width: 114; height: 56; size: 16; text: "Groups"; onTapped: componentRoot.app.openPicker("groups") }
             }
-            Btn { y: 556; width: 232; height: 64; primary: true; visible: !detail.busy; text: "New product"; onTapped: componentRoot.app.newProduct() }
-            Label { x: 244; y: 556; width: 236; height: 64; visible: !detail.busy && v.adminNotice !== ""; wrapMode: Text.WordWrap; maximumLineCount: 3; color: Theme.primary; font.bold: true; text: v.adminNotice }
+            Btn { y: 632; width: 232; height: 64; primary: true; visible: !detail.busy; text: "New product"; onTapped: componentRoot.app.newProduct() }
+            Label { x: 244; y: 632; width: 236; height: 64; visible: !detail.busy && v.adminNotice !== ""; wrapMode: Text.WordWrap; maximumLineCount: 3; color: Theme.primary; font.bold: true; text: v.adminNotice }
 
             Column {
                 y: 72
@@ -423,11 +414,12 @@ Item {
         Btn { x: 624; y: 392; width: 392; height: 64; text: "Cancel"; enabled: !componentRoot.exportBusy; onTapped: componentRoot.app.adminExportCancel() }
         Btn { x: 624; y: 480; width: 392; height: 64; primary: true; text: "Save here"; enabled: !componentRoot.exportBusy; onTapped: componentRoot.app.adminExportSaveHere() }
     }
-    }
     PicturePicker { app: componentRoot.app;
-        anchors.fill: parent
+        y: 56
+        width: 1024
+        height: 712
         z: 2
-        visible: !!a.pictures.open
+        visible: componentRoot.picturing
         pictures: a.pictures
         productName: a.name
         hasPicture: !!a.picture

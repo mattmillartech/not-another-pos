@@ -49,8 +49,16 @@ Item {
         }
     }
 
-    Header { app: screen.app; title: "ADMIN  ·  Agent proposals"; admin: true }
-    Btn { x: 836; y: 4; width: 180; height: 48; text: "Back to products"; onTapped: screen.app.go("admin") }
+    readonly property string backTarget: topBar.backText
+    Header {
+        id: topBar
+        app: screen.app
+        admin: true
+        section: true
+        title: "Agent proposals"
+        backText: "Admin"
+        onBack: screen.app.go("admin_home")
+    }
 
     Row {
         x: 16; y: 68; spacing: 12
