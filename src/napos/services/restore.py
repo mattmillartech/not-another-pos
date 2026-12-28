@@ -9,6 +9,7 @@ A key is never taken away, only put in place from a staged file, and a folder ne
 key nor a database, which would start a new ledger. So where a folder has a database and no key,
 the database stays, copied aside, until the backup takes its name in one rename, and the key is
 put there after that. A database without its key does not open, so a stop between the two is safe.
+Its logs are moved before the rename, so a marker is there meanwhile, which a till refuses to start on.
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ from ..data.keys import key_from_recovery, read_key, restore_key, sync_folder, w
 from ..data.lock import FolderLock
 from ..data.permissions import try_to_restrict
 from ..domain.refunds import CASH as CASH_KEY
-from .till import DATABASE, KEY
+from .till import DATABASE, KEY, RESTORING
 
 # The database first; see above.
 _SET = ("", "-wal", "-shm", "-journal")
@@ -82,6 +83,13 @@ def _figures(path: Path, key: bytes) -> Figures:
             (CASH_KEY,),
         ).fetchall()
         refunds = ([(CASH_KEY, cash)] if cash else []) + others
+        names = {}
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'payment_method'").fetchone():
+            names = dict(db.execute("SELECT key, name FROM payment_method").fetchall())
+
+        def named(amounts: list[tuple[str, int]]) -> Amounts:
+            return tuple((str(names.get(way, way)), int(amount)) for way, amount in amounts)
+
         invoices = []  # a till from before invoices could be paid later has no table of them
         if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'invoice_payment'").fetchone():
             invoices = db.execute(
@@ -91,15 +99,31 @@ def _figures(path: Path, key: bytes) -> Figures:
             sales,
             total,
             last or "",
-            tuple((str(method), int(applied)) for method, applied in tenders),
-            tuple((str(way), int(amount)) for way, amount in refunds),
-            tuple((str(way), int(amount)) for way, amount in invoices),
+            named(tenders),
+            named(refunds),
+            named(invoices),
         )
     finally:
         db.close()
 
 
-def _move_aside(folder: Path, old_key: bytes | None, keep_database: bool) -> tuple[Path | None, list[Path]]:
+def _mark(folder: Path) -> Path | None:
+    """Have the marker on the disk. Returns it, or None where an earlier restore left one."""
+    marker = folder / RESTORING
+    if marker.exists():
+        return None
+    marker.touch(mode=0o600)
+    try:
+        sync_folder(folder)
+    except BaseException:
+        marker.unlink()
+        raise
+    return marker
+
+
+def _move_aside(
+    folder: Path, old_key: bytes | None, keep_database: bool, marker: Path | None
+) -> tuple[Path | None, list[Path]]:
     """Move the database and its logs into a folder of their own, all or none.
 
     A key that is about to be replaced is copied there too, and with `keep_database` the database is
@@ -110,7 +134,12 @@ def _move_aside(folder: Path, old_key: bytes | None, keep_database: bool) -> tup
     if not present and old_key is None:
         return None, []
     kept = folder / f"replaced-{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)}"
-    kept.mkdir(mode=0o700)
+    try:
+        kept.mkdir(mode=0o700)
+    except OSError:
+        if marker is not None:
+            marker.unlink()  # nothing has moved
+        raise
     moved: list[Path] = []
     try:
         for path in present:
@@ -124,7 +153,7 @@ def _move_aside(folder: Path, old_key: bytes | None, keep_database: bool) -> tup
         sync_folder(kept)
         sync_folder(folder)
     except BaseException:
-        _put_back(folder, kept, moved)
+        _put_back(folder, kept, moved, marker)
         raise
     return kept, moved
 
@@ -143,7 +172,7 @@ def _copy_private(source: Path, destination: Path) -> None:
         raise
 
 
-def _put_back(folder: Path, kept: Path, moved: list[Path]) -> None:
+def _put_back(folder: Path, kept: Path, moved: list[Path], marker: Path | None) -> None:
     try:
         if (kept / KEY).exists():  # first, so the database never comes back without its key
             (kept / KEY).replace(folder / KEY)
@@ -154,10 +183,13 @@ def _put_back(folder: Path, kept: Path, moved: list[Path]) -> None:
             copied.unlink()  # only a copy of what is still there
         if not any(kept.iterdir()):
             kept.rmdir()
+        if marker is not None:
+            marker.unlink()  # all is as it was
     except OSError as error:
         raise PutBackFailed(
             f"The restore failed, and the earlier files could not be put back: {error}. They are in {kept}."
-            f" Do not delete them. Run the restore again, or move them back into {folder} before opening the till."
+            f" Do not delete them. Run the restore again, or move them back into {folder} before opening the till,"
+            f" and then remove {RESTORING} there if it is."
         ) from error
 
 
@@ -269,17 +301,20 @@ def _restore_locked(source: Path, folder: Path, recovery: Callable[[], str]) -> 
             raise RestoreError(f"{key_file} is a link to a file that is not there. Remove it or restore the file.")
         if text:
             restore_key(new_key, text)
-        kept, moved = _move_aside(folder, old_key, keep_database=keyless)
+        marker = _mark(folder) if keyless and database.exists() else None
+        kept, moved = _move_aside(folder, old_key, keyless, marker)
         try:
             if old_key is not None:
                 new_key.replace(key_file)
             (staged.replace if keyless else staged.rename)(database)
         except BaseException:
             if kept is not None:
-                _put_back(folder, kept, moved)
+                _put_back(folder, kept, moved, marker)
             raise
         unconfirmed = ""
         try:  # it is in place all the same from here, and must be said to be
+            sync_folder(folder)  # before the marker goes
+            (folder / RESTORING).unlink(missing_ok=True)
             if keyless:
                 try:
                     new_key.rename(key_file)

@@ -781,17 +781,18 @@ def _lock_for_check(folder: Path) -> FolderLock | None:
 
 @contextmanager
 def _check_log_of_closed_till(path: Path, key: bytes) -> Iterator[None]:
-    """Check the log before a backup reads a till's files, unless a running till has done so.
+    """Hold a closed till while a backup reads it, and first check any log beside it.
 
-    A closed till stays held until the block ends, so that none starts while its files are being read.
-    A running till's log is its own, and the two files copied while it writes may not match each other. A
-    holder of the folder that has not said it is running may not have checked yet, and reading the files
-    then could write a log left by another copy into the database.
+    It is held until the block ends, so that none starts while its files are being read, or clears away the
+    export being made beside them. A running till's log is its own, and the two files copied while it writes
+    may not match each other. A holder of the folder that has not said it is running may not have checked
+    yet, and reading the files then could write a log left by another copy into the database.
     """
-    log = _log_of(path)
-    if not log.is_file() or not log.stat().st_size:  # an empty one holds nothing to write into the database
+    if not path.is_file():  # nothing to read, which opening it will say
         yield
         return
+    log = _log_of(path)
+    logged = log.is_file() and log.stat().st_size > 0  # an empty one holds nothing to write into the database
     folder = path.parent
     try:
         lock = _lock_for_check(folder)
@@ -802,18 +803,20 @@ def _check_log_of_closed_till(path: Path, key: bytes) -> Iterator[None]:
             " again, close the till first."
         ) from error
     except OSError as error:
+        unchecked = f" Do not delete {log.name}: it may hold sales." if logged else ""
         raise UncheckedLog(
             f"The backup was not made: {log.name} beside {path} could not be checked, because {error}. Nothing was"
-            f" changed. Do not delete {log.name}: it may hold sales."
+            f" changed.{unchecked}"
         ) from error
     if lock is None:
         yield
         return
     try:
-        try:
-            _check_log(path, key)
-        except (StaleLog, DamagedLog, UncheckedLog, WrongKey) as error:
-            raise type(error)(f"No backup was written. {error}") from error
+        if logged:
+            try:
+                _check_log(path, key)
+            except (StaleLog, DamagedLog, UncheckedLog, WrongKey) as error:
+                raise type(error)(f"No backup was written. {error}") from error
         yield
     finally:
         lock.release()
@@ -898,11 +901,15 @@ def clear_partials(folder: Path, name: str) -> None:
     """Remove half copies that a crash or a power cut left behind. `name` is a pattern for the finished one."""
     left = re.compile(rf"{name}\.partial-[0-9a-f]{{8}}(-journal|-wal|-shm)?")
     try:
-        for path in folder.iterdir():
-            if left.fullmatch(path.name):
-                path.unlink()
+        found = [path for path in folder.iterdir() if left.fullmatch(path.name)]
     except OSError as error:  # it only costs space; the backup itself says if the folder is no good
-        logging.getLogger(__name__).warning("a half copy could not be removed: %s", error)
+        logging.getLogger(__name__).warning("half copies could not be looked for: %s", error)
+        return
+    for path in found:
+        try:
+            path.unlink()
+        except OSError as error:
+            logging.getLogger(__name__).warning("a half copy could not be removed: %s", error)
 
 
 def check_copy(path: Path, key: bytes) -> tuple[int, int]:
@@ -1009,7 +1016,10 @@ def backup(
     else:
         source = next(row[2] for row in connection.execute("PRAGMA database_list").fetchall() if row[1] == "main")
     clear_partials(destination.parent, re.escape(destination.name))
-    local = Path(source).with_name(f"{Path(source).name}.export.partial-{secrets.token_hex(4)}")
+    # Beside the database, as before an upgrade, the export is the copy: a second one would only need the room.
+    beside = destination.parent.resolve() == Path(source).parent.resolve()
+    exported = destination.name if beside else f"{Path(source).name}.export"
+    local = Path(source).with_name(f"{exported}.partial-{secrets.token_hex(4)}")
     try:
         try:
             with checked:  # a closed till stays held until the reader is closed
@@ -1022,6 +1032,12 @@ def backup(
             raise RuntimeError(f"no copy was made: there is no room for one beside {source}") from error
         if made[0] != version or made[1] < sales:
             raise RuntimeError("the backup is missing data")
+        if beside:
+            with local.open("r+b") as file:
+                os.fsync(file.fileno())
+            local.replace(destination)
+            sync_folder(destination.parent)
+            return
         while True:
             try:
                 _deliver(local, destination, key, made)

@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 from trial import open_past_setup
 
+from napos import __main__ as command
 from napos import demo
 from napos.__main__ import main
 from napos.data import keys
@@ -680,3 +681,80 @@ def test_a_database_that_cannot_be_copied_aside_leaves_nothing_behind(
         restore.restore(copy, folder, lambda: recovery_text(key))
     assert contents(folder) == before
     assert not list(folder.glob("replaced-*"))
+
+
+def test_the_figures_name_the_ways_of_paying(
+    shop: tuple[Path, Path, bytes, dict[str, Any]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    from sqlcipher3 import dbapi2 as sqlcipher
+
+    folder, copy, key, _ = shop
+    db = sqlcipher.connect(str(copy), isolation_level=None)
+    db.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
+    db.execute("INSERT INTO payment_method VALUES ('other-3fa91c22', 'Market token', 0, 0, 0, 0, 1)")
+    db.execute("UPDATE payment SET method = 'other-3fa91c22' WHERE method = 'Debit'")
+    db.execute("UPDATE payment SET method = 'other-gone' WHERE method = 'Cash'")
+    db.close()
+    assert main(["--restore", str(copy), "--trial", str(folder)]) == 0
+    said = capsys.readouterr().out
+    assert "Market token: $" in said and "other-3fa91c22" not in said
+    assert "other-gone: $" in said  # nothing better to call it
+
+
+@pytest.mark.parametrize("key_put_back_by_hand", [False, True])
+def test_a_till_without_its_key_does_not_open_after_a_restore_was_cut_off(
+    shop: tuple[Path, Path, bytes, dict[str, Any]], monkeypatch: pytest.MonkeyPatch, key_put_back_by_hand: bool
+) -> None:
+    """Its log is aside by then, and the sales in it would be left out."""
+    folder, copy, key, taken = shop
+    (folder / "till.key").unlink()
+    (folder / "till.db-wal").write_bytes(b"sales not yet in the database")
+    with monkeypatch.context() as cut:
+        fail_the_rename_into_place(cut, folder, KeyboardInterrupt())
+        cut.setattr(restore, "_put_back", lambda *arguments: None)  # a power cut undoes nothing
+        with pytest.raises(KeyboardInterrupt):
+            restore.restore(copy, folder, lambda: recovery_text(key))
+    assert not (folder / "till.db-wal").exists() and (folder / "till.db").exists()
+    if key_put_back_by_hand:  # what startup would otherwise ask for
+        (folder / "till.key").write_bytes(key)
+    with pytest.raises(FileNotFoundError, match="restore .* did not finish"):
+        open_trial(folder, [], demo.TAX)
+    restore.restore(copy, folder, lambda: recovery_text(key))
+    assert read_totals(folder) == taken
+
+
+def test_a_restore_that_fails_leaves_the_till_free_to_open(
+    shop: tuple[Path, Path, bytes, dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder, copy, key, _ = shop
+    (folder / "till.key").unlink()
+    before = contents(folder)
+    with monkeypatch.context() as failing:
+        fail_the_rename_into_place(failing, folder, OSError("the disk is failing"))
+        with pytest.raises(OSError, match="failing"):
+            restore.restore(copy, folder, lambda: recovery_text(key))
+    assert contents(folder) == before
+
+
+@pytest.mark.parametrize("pressed", [EOFError, KeyboardInterrupt])
+def test_leaving_the_recovery_key_prompt_is_not_a_crash(
+    shop: tuple[Path, Path, bytes, dict[str, Any]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    pressed: type[BaseException],
+) -> None:
+    _, copy, _, _ = shop
+
+    def stop(prompt: str) -> str:
+        raise pressed
+
+    monkeypatch.setattr(command, "in_terminal", lambda stream: True)
+    monkeypatch.setattr(command.getpass, "getpass", stop)
+    try:
+        status = main(["--restore", str(copy), "--trial", str(tmp_path / "clean")])
+    except KeyboardInterrupt:  # would stop the whole test run
+        pytest.fail("the interrupt was not caught")
+    assert status == 1
+    assert "Nothing was restored. No recovery key was given." in capsys.readouterr().err
+    assert contents(tmp_path / "clean") == {}

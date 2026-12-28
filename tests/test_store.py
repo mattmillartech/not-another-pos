@@ -1858,17 +1858,41 @@ def test_a_backup_that_cannot_tell_who_holds_the_till_says_it_was_not_made(
     FolderLock(stopped).release()
 
 
-def test_an_empty_log_needs_no_check(tmp_path: Path, key: bytes) -> None:
+def test_an_empty_log_needs_no_check(tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch) -> None:
     restored, stopped = till_stopped_mid_day(tmp_path, key)
     (stopped / "till.db").write_bytes(restored.read_bytes())
     (stopped / "till.db-wal").write_bytes(b"")
     (stopped / "till.db-shm").unlink()
-    holder = FolderLock(stopped)
-    try:
-        backup(stopped / "till.db", tmp_path / "copy.db", key)
-    finally:
-        holder.release()
+
+    def checked(path: Path, key: bytes) -> None:
+        raise AssertionError("an empty log was checked")
+
+    monkeypatch.setattr(database, "_check_log", checked)
+    backup(stopped / "till.db", tmp_path / "copy.db", key)
     assert (tmp_path / "copy.db").exists()
+
+
+@pytest.mark.parametrize("log", ["none", "empty"])
+def test_a_closed_till_is_held_while_it_is_backed_up_with_or_without_a_log(
+    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch, log: str
+) -> None:
+    folder = tmp_path / "till"
+    open_trial(folder, [BREAD], TaxSettings()).close()
+    (folder / "till.db-wal").unlink(missing_ok=True)
+    if log == "empty":
+        (folder / "till.db-wal").write_bytes(b"")
+    real, refused = database._sales_in, []
+
+    def while_reading(connection: Any) -> int:
+        if not refused:
+            with pytest.raises(TillInUse, match="backup is checking"):
+                open_trial(folder, [BREAD], TaxSettings())
+            refused.append(True)
+        return real(connection)
+
+    monkeypatch.setattr(database, "_sales_in", while_reading)
+    backup(folder / "till.db", tmp_path / "copy.db", read_key(folder / "till.key"))
+    assert refused
 
 
 @pytest.mark.parametrize("why", ["stale", "no room"])

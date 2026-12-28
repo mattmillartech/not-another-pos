@@ -130,7 +130,10 @@ def ask_recovery_key() -> str:
     """Read the recovery key from the keyboard without showing it, or from a pipe. Never from the arguments."""
     prompt = "Recovery key of the till that made the backup: "
     if in_terminal(sys.stdin):
-        return getpass.getpass(prompt)
+        try:
+            return getpass.getpass(prompt)
+        except (EOFError, KeyboardInterrupt):  # nothing has been changed by now
+            raise RestoreError("No recovery key was given.") from None
     return sys.stdin.readline()
 
 

@@ -28,7 +28,7 @@ from napos.data.keys import read_key
 from napos.domain.sale import Sale
 from napos.services import backups
 from napos.services.till import Till
-from napos.ui import backing_up
+from napos.ui import backing_up, importing
 from napos.ui.controller import Controller, demo_till
 
 START = datetime(2026, 3, 14, 10, 0).timestamp()
@@ -816,3 +816,142 @@ def test_an_export_left_by_a_power_cut_is_removed_when_the_till_starts(tmp_path:
     left.write_bytes(b"half a copy")
     open_past_setup(folder)[0].close()
     assert not left.exists()
+
+
+# ----- a copy that cannot be removed -----
+
+
+def stuck(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
+    real = Path.unlink
+
+    def unlink(path: Path, missing_ok: bool = False) -> None:
+        if path.name in names:
+            raise OSError(errno.EPERM, "Operation not permitted")
+        real(path, missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+
+
+def test_one_copy_that_cannot_be_removed_does_not_stop_the_rotation(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    monkeypatch.setattr(backups, "KEEP_SNAPSHOTS", 1)
+    monkeypatch.setattr(backups, "KEEP_DAYS", 1)
+    names = older(usb, 3000, 2000, 1000)
+    stuck(monkeypatch, names[0])
+    take(till, usb)
+    assert [path.name for path in copies(usb)] == [names[0], backups.name_for(START)]
+
+
+def test_a_full_drive_gives_up_the_next_copy_when_the_oldest_will_not_go(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    names = older(usb, 4000, 3000, 2000, 1000)
+    stuck(monkeypatch, names[0])
+    room_for(monkeypatch, 4, "system")
+    take(till, usb)
+    assert [path.name for path in copies(usb)] == [names[0], *names[2:], backups.name_for(START)]
+
+
+def test_one_half_copy_that_cannot_be_removed_does_not_keep_the_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    left = [tmp_path / f"copy.db.partial-{n}" for n in ("aaaaaaaa", "bbbbbbbb", "cccccccc")]
+    for path in left:
+        path.write_bytes(b"x")
+    first = next(path for path in tmp_path.iterdir())
+    stuck(monkeypatch, first.name)
+    database.clear_partials(tmp_path, r"copy\.db")
+    assert list(tmp_path.iterdir()) == [first]
+
+
+# ----- the chooser -----
+
+
+def test_redraws_do_not_look_at_the_drives_again_while_choosing(
+    screens: Screens, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    looked: list[int] = []
+    real = importing._usb_roots
+
+    def look() -> Any:
+        looked.append(1)
+        return real()
+
+    monkeypatch.setattr(importing, "_usb_roots", look)
+    admin(screens.app, "backups")
+    screens.app.backupChoose()
+    assert screens.view["backups"]["files"]["roots"]
+    before = len(looked)
+    for _ in range(3):
+        screens.tick(after=backups.RETRY_EVERY)
+        screens.app._emit()
+        assert screens.view["backups"]["files"]["roots"]
+    assert len(looked) == before
+    screens.app.backupBrowse(str(tmp_path))
+    assert screens.view["backups"]["files"]["folder"] == str(tmp_path)
+    assert len(looked) > before
+
+
+def test_a_till_id_that_cannot_be_saved_is_said_on_the_chooser(screens: Screens, tmp_path: Path) -> None:
+    screens.app.till.store.db.execute(
+        "CREATE TEMP TRIGGER stopped BEFORE INSERT ON setting WHEN NEW.name = 'backup.till'"
+        " BEGIN SELECT RAISE(ABORT, 'stopped here'); END"
+    )
+    admin(screens.app, "backups")
+    screens.app.backupChoose()
+    screens.app.backupBrowse(str(tmp_path))
+    screens.app.backupUseHere()
+    screens.settle()
+    assert screens.view["backups"]["files"]["error"].startswith("Not saved")
+
+
+# ----- the first copy to a folder -----
+
+
+def test_the_first_copy_is_not_called_overdue_while_it_is_being_made(
+    screens: Screens, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    released, _ = held_back(monkeypatch)
+    admin(screens.app, "backups")
+    screens.app.backupChoose()
+    screens.app.backupBrowse(str(tmp_path))
+    try:
+        screens.app.backupUseHere()
+        pump(screens, 1)
+        assert screens.view["backups"]["lastGood"] == "Never"
+        assert screens.view["backupWarning"] == ""
+        screens.clock += backups.RETRY_EVERY  # long past what a first copy takes
+        screens.app.tickBackups()
+        assert screens.view["backupWarning"] == "BACKUP OVERDUE"
+    finally:
+        released.set()
+    pump(screens, 0)
+    assert screens.view["backupWarning"] == ""
+
+
+def test_stopping_the_timers_stops_the_backup_timer(screens: Screens) -> None:
+    assert screens.app._backup_timer.isActive()
+    screens.app.stop_timers()
+    assert not screens.app._backup_timer.isActive()
+
+
+def test_a_copy_beside_the_database_takes_room_for_only_one(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As before an upgrade: the export itself takes the name."""
+    sell(till, 1)
+    assert till.backups is not None
+    folder = till.backups.till_folder
+
+    def second(*arguments: Any) -> None:
+        raise AssertionError("a second copy was made")
+
+    monkeypatch.setattr(shutil, "copyfileobj", second)
+    database.backup(till.store.db, folder / "till.db.before-99-from-1", read_key(folder / "till.key"))
+    assert sales_in(folder / "till.db.before-99-from-1", till) == 1
+    assert not list(folder.glob("*.partial-*"))

@@ -120,8 +120,14 @@ def _make_room(made: Path, size: int) -> bool:
     # Where something else has filled the drive, giving up the history would gain nothing.
     if not old or shutil.disk_usage(made.parent).free + sum(path.stat().st_size for path in old) < size:
         return False
-    old[0].unlink()
-    return True
+    for path in old:
+        try:
+            path.unlink()
+        except OSError as error:
+            logging.getLogger(__name__).warning("an old backup could not be removed: %s", error)
+        else:
+            return True
+    return False
 
 
 def snapshot(database: Path, key: bytes, folder: Path, when: float) -> None:
@@ -131,11 +137,17 @@ def snapshot(database: Path, key: bytes, folder: Path, when: float) -> None:
     clear_partials(folder, _NAME.pattern)  # one that a power cut stopped had another name
     made = folder / name_for(when)
     backup(database, made, key, replace=True, make_room=functools.partial(_make_room, made))
+    # The new copy is safe whatever happens here; old ones only cost space.
     try:
-        for name in doomed((path.name for path in folder.iterdir()), made.name):
+        gone = doomed((path.name for path in folder.iterdir()), made.name)
+    except OSError as error:
+        logging.getLogger(__name__).warning("old backups could not be looked for: %s", error)
+        return
+    for name in gone:
+        try:
             (folder / name).unlink()
-    except OSError as error:  # the new copy is safe; old ones only cost space
-        logging.getLogger(__name__).warning("an old backup could not be removed: %s", error)
+        except OSError as error:  # one that will not go does not keep the others
+            logging.getLogger(__name__).warning("an old backup could not be removed: %s", error)
 
 
 def problem(error: BaseException) -> str:

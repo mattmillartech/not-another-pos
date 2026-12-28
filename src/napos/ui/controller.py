@@ -3473,6 +3473,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._idle.stop()
         self._poll.stop()
         self._agent_poll.stop()
+        self._backup_timer.stop()
 
     def close(self) -> None:
         """Revoke agent access, finish submitted drawer work and give the ports back, for good."""

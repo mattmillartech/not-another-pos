@@ -56,8 +56,10 @@ class BackingUp:
         ) -> None: ...
 
     def _new_backups(self) -> None:
-        self._copying: set[Path] = set()  # one to each folder, so a drive that hangs holds up only itself
+        # When the copy now being made to each folder began: one each, so a drive that hangs holds up itself only.
+        self._copying: dict[Path, float] = {}
         self._backup_picker: FolderPicker | None = None
+        self._picker_files: dict[str, Any] = {}  # read when the chooser is used: listing drives can be slow
         self._last_copied = False
         self._told: tuple[str, dict[str, Any]] = ("", {})  # as the screens were last told
         self.changed.connect(self._note_told)
@@ -81,7 +83,13 @@ class BackingUp:
         kept = self.till.backups
         if kept is None or self.till.needs_setup or not kept.overdue(self.now()):
             return ""
-        return "NO BACKUP SET UP" if kept.folder is None else "BACKUP OVERDUE"
+        if kept.folder is None:
+            return "NO BACKUP SET UP"
+        since = self._copying.get(kept.folder)
+        first = kept.last_good is None and not kept.error  # a new folder, with its first copy under way
+        if first and since is not None and 0 <= self.now() - since < backups.RETRY_EVERY:
+            return ""
+        return "BACKUP OVERDUE"
 
     @Slot()
     def tickBackups(self) -> None:
@@ -157,10 +165,10 @@ class BackingUp:
         started, folder = self.now(), kept.folder
         job = kept.job(started)
         assert folder is not None
-        self._copying.add(folder)
+        self._copying[folder] = started
 
         def done(result: Any, error: Exception | None) -> None:
-            self._copying.discard(folder)
+            self._copying.pop(folder, None)
             if kept.folder == folder:  # not if the admin has chosen another since
                 kept.finished(started, error, self.now())
             self._tell_backups()
@@ -184,11 +192,15 @@ class BackingUp:
             "error": kept.error,
             "busy": self.backup_running,
             "choosing": self._backup_picker is not None,
-            "files": self._backup_picker.folder_view() if self._backup_picker else {},
+            "files": self._chooser_view(),
             "minutes": backups.SNAPSHOT_EVERY // 60,
             "newest": backups.KEEP_SNAPSHOTS,
             "days": backups.KEEP_DAYS,
         }
+
+    def _chooser_view(self) -> dict[str, Any]:
+        picker = self._backup_picker
+        return {} if picker is None else {**self._picker_files, "busy": picker.busy, "error": picker.error}
 
     def _backup_does(self, act: Callable[[], str | None]) -> None:
         picker = self._backup_picker
@@ -197,14 +209,21 @@ class BackingUp:
 
     def _picking(self, act: Callable[[FolderPicker], None]) -> None:
         picker = self._backup_picker
+
+        def do() -> None:
+            assert picker is not None
+            act(picker)
+            self._picker_files = picker.folder_view()
+
         if picker is not None:
-            self._backup_does(lambda: act(picker))
+            self._backup_does(do)
 
     @Slot()
     def backupChoose(self) -> None:
         def ask() -> None:
             self._backup_picker = FolderPicker(self._importer.default_folder)
             self._backup_picker.browse(self._importer.folder)
+            self._picker_files = self._backup_picker.folder_view()
 
         self._backup_does(ask)
 
@@ -232,8 +251,12 @@ class BackingUp:
         def use(picker: FolderPicker) -> None:
             kept = self.till.backups
             assert kept is not None
-            with writing():
-                till_id = kept.till_id()
+            try:
+                with writing():
+                    till_id = kept.till_id()
+            except SaveFailed as failed:
+                picker.error = f"Not saved: {failed}"  # the message line is hidden while choosing
+                return
             chosen = picker.folder
             picker.busy, picker.error = True, ""
 
