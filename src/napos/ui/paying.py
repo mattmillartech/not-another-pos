@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from PySide6.QtCore import Slot
 
 from ..data.customers import CustomerStore
 from ..data.invoices import InvoiceStore
-from ..domain.invoices import CUSTOMER_LENGTH
+from ..domain.invoices import CUSTOMER_LENGTH, DEFAULT_TERM, TERM_DAYS, TERMS, due_date_for
 from ..domain.methods import EXCEPTIONS, FREE_CHANGE, MAX_CHANGE, OtherMethod
 from ..domain.money import money
 from ..domain.refunds import CARDS
@@ -21,7 +22,7 @@ from ..services.till import SaveFailed
 from .state import ControllerHost
 
 MOST_VOUCHERS = 40  # in one payment
-CUSTOMERS = 6  # saved customers on one page
+CUSTOMERS = 4  # saved customers on one page
 
 
 @dataclass
@@ -31,6 +32,7 @@ class Billing:
     amount: int
     customer: str = ""
     note: str = ""
+    term: str = DEFAULT_TERM
     page: int = 0
     query: str = ""
     customer_id: int | None = None
@@ -225,10 +227,12 @@ class Paying(ControllerHost):
             return
         amount = self._split() if self._pay == "others" else self.sale.due
         self._reset_paying()
+        default_term = self.till.invoice_default_terms
         self._pay = "invoice"
         self._billing = Billing(
             amount,
             customer=self.sale.customer_name,
+            term=default_term,
             customer_id=self.sale.customer_id,
         )
         self._staged_card, self._reversing, self._entry = "", False, ""
@@ -237,6 +241,9 @@ class Paying(ControllerHost):
     def _customers(self, query: str = "") -> list[str]:
         return InvoiceStore(self.till.store).customers(query)
 
+    def _invoice_today(self) -> datetime:
+        return datetime.fromtimestamp(self.now()).astimezone()
+
     def _invoice_view(self) -> dict[str, Any]:
         bill = self._billing
         if bill is None or self._pay != "invoice":
@@ -244,10 +251,15 @@ class Paying(ControllerHost):
         saved = self._customers(bill.query)
         pages = max((len(saved) - 1) // CUSTOMERS + 1, 1)
         page = min(bill.page, pages - 1)
+        due_iso = due_date_for(self._invoice_today().date(), bill.term)
+        due_date = datetime.fromisoformat(due_iso)
         return {
             "amount": money(bill.amount),
             "customer": bill.customer,
             "note": bill.note,
+            "term": bill.term,
+            "dueText": f"Due {due_date:%b} {due_date.day}, {due_date.year}",
+            "terms": [{"key": key, "label": label, "on": key == bill.term} for key, label, _ in TERMS],
             "filter": bill.query,
             "saved": [
                 {"name": name, "on": name == bill.customer} for name in saved[page * CUSTOMERS : (page + 1) * CUSTOMERS]
@@ -256,6 +268,12 @@ class Paying(ControllerHost):
             "pages": pages,
             "remaining": money(self.sale.due - bill.amount) if self.sale.due > bill.amount else "",
         }
+
+    @Slot(str)
+    def invoiceTerm(self, term: str) -> None:
+        if self._billing and self._pay == "invoice" and term in TERM_DAYS:
+            self._billing.term = term
+            self._emit()
 
     @Slot(str)
     def invoiceCustomer(self, name: str) -> None:
@@ -342,7 +360,16 @@ class Paying(ControllerHost):
             except (SaveFailed, ValueError) as error:
                 self._emit(f"Invoice not recorded. Try again: {error}")
                 return
-        problem = self._pay_step(lambda: self.sale.pay_invoice(bill.amount, customer_name, bill.note, customer_id))
+        due_at = due_date_for(self._invoice_today().date(), bill.term)
+        problem = self._pay_step(
+            lambda: self.sale.pay_invoice(
+                bill.amount,
+                customer_name,
+                bill.note,
+                due_at,
+                customer_id=customer_id,
+            )
+        )
         if problem:
             self._emit(f"Invoice not recorded. Try again: {problem}")
             return

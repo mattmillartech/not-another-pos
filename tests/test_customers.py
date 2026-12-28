@@ -544,3 +544,44 @@ def test_sell_customer_panel_closes_other_sell_panels_and_vice_versa() -> None:
     app.toggleParked()
     assert app.view["parkedOpen"]
     assert not app.view["sellCustomer"]["open"]
+
+
+def test_customer_summary_and_history_with_invoice_part_payments() -> None:
+    app = Controller(demo_till())
+    cs = CustomerStore(app.till.store)
+    book = InvoiceStore(app.till.store)
+    cafe = cs.create("Harbour Cafe")
+
+    app.start("Alex")
+    app.openSellCustomer()
+    app.sellCustomerPick(cafe.id)
+    app.tap("coffee")
+    app.tap("bread")
+    total = app.sale.due
+    assert total >= 200
+    app.go("pay")
+    app.payInvoice()
+    app.acceptInvoice()
+    sale_id = app.till.sale_count()
+
+    # Before any payment: 1 unpaid invoice, history shows Unpaid
+    assert cs.summary(cafe.id).unpaid_invoices == 1
+    history = cs.history(cafe.id, limit=10)
+    assert len(history) == 1
+    assert history[0].invoice_state == "Unpaid"
+
+    # First installment: still 1 unpaid invoice, 1 history row showing Part paid
+    first = total // 2
+    assert book.mark_paid("p1", sale_id, "Cash", total, first, "part 1", "Alex", "Admin", amount=first)
+    assert cs.summary(cafe.id).unpaid_invoices == 1
+    history = cs.history(cafe.id, limit=10)
+    assert len(history) == 1
+    assert history[0].invoice_state == "Part paid"
+
+    # Second installment settles the rest: 0 unpaid invoices, still 1 history row showing Paid
+    rest = total - first
+    assert book.mark_paid("p2", sale_id, "Debit", rest, rest, "part 2", "Alex", "Admin", amount=rest)
+    assert cs.summary(cafe.id).unpaid_invoices == 0
+    history = cs.history(cafe.id, limit=10)
+    assert len(history) == 1
+    assert history[0].invoice_state == "Paid"

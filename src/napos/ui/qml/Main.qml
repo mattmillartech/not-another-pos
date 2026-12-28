@@ -45,6 +45,9 @@ Rectangle {
         wasAdmin = admin
     }
     Timer { id: shieldTimer; interval: Qt.styleHints.mouseDoubleClickInterval }
+    // The passcode asked from the unknown-code card opens, and cancels back, under the same finger.
+    readonly property bool askedFromCard: !!app.view.lock.title && !!app.view.unknownCode
+    onAskedFromCardChanged: shieldTimer.restart()
 
     Rectangle {
         anchors.centerIn: parent
