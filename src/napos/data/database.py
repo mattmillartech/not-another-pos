@@ -710,6 +710,15 @@ MIGRATIONS = (
     ALTER TABLE day_close ADD COLUMN cash_corrections INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE day_close ADD COLUMN last_payment_correction INTEGER NOT NULL DEFAULT 0;
     """,
+    # 32: groups are now picked from those in use, so each needs one spelling: that of its oldest product.
+    # NOCASE folds only ASCII; the screens also compare without case, so another spelling does no harm.
+    """
+    UPDATE product SET group_name = trim(group_name) WHERE group_name <> trim(group_name);
+    UPDATE product SET group_name = (
+        SELECT first.group_name FROM product AS first
+        WHERE first.group_name = product.group_name COLLATE NOCASE ORDER BY first.rowid LIMIT 1
+    ) WHERE group_name <> '';
+    """,
 )
 
 
