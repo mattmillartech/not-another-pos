@@ -16,13 +16,13 @@ from ui_helpers import tap as click_view
 from napos import demo
 from napos.agent.exchange import CATALOG, Exchange
 from napos.data.reports import Reach, ReportStore
-from napos.domain.access import Person
+from napos.domain.access import MAX_WAIT, Person
 from napos.domain.discount import CODE, Discount
 from napos.domain.sale import Product
 from napos.domain.tax import TaxSettings
 from napos.services import agent as agent_service
 from napos.services.access import hash_passcode
-from napos.services.till import open_demo
+from napos.services.till import CODE_QUIET, open_demo
 from napos.ui.controller import ADMIN_ROWS, Controller, demo_till
 from napos.ui.window import make_view
 
@@ -414,7 +414,7 @@ def test_nothing_is_changed_without_the_passcode(screen) -> None:
 def test_wrong_tries_make_the_next_one_wait(screen) -> None:
     controller, _, _ = screen
     now = [1000.0]
-    controller.now = lambda: now[0]
+    controller.monotonic = lambda: now[0]
     controller.start("Alex")
     controller.go("admin")
     for _attempt in range(5):
@@ -427,6 +427,37 @@ def test_wrong_tries_make_the_next_one_wait(screen) -> None:
     enter(controller)
     assert controller.view["screen"] == "sell"
     now[0] += 31
+    enter(controller)
+    assert controller.view["screen"] == "admin"
+
+
+def test_wall_clock_jumps_do_not_bypass_passcode_lockout(screen) -> None:
+    controller, _, _ = screen
+    wall = [1000.0]
+    mono = [500.0]
+    controller.now = lambda: wall[0]
+    controller.monotonic = lambda: mono[0]
+    controller.start("Alex")
+    controller.go("admin")
+    for _attempt in range(5):
+        enter(controller, "0000")
+    assert "Wait 30 seconds" in controller.view["lock"]["message"]
+
+    # Forward wall-clock jumps (31s, 900s, 9 hours) must not clear the active lockout.
+    for jump in (31.0, 900.0, 9 * 3600.0):
+        wall[0] += jump
+        enter(controller)
+        assert controller.view["screen"] == "sell"
+        assert "Wait" in controller.view["lock"]["message"]
+
+    # Backward wall-clock jump must not extend the wait.
+    wall[0] -= 86400.0
+    enter(controller)
+    assert controller.view["screen"] == "sell"
+    assert "Wait 31 seconds" in controller.view["lock"]["message"]
+
+    # Advancing monotonic time unlocks normally.
+    mono[0] += 31.0
     enter(controller)
     assert controller.view["screen"] == "admin"
 
@@ -496,7 +527,7 @@ def test_no_two_people_share_a_passcode(screen, taken: str) -> None:
 def test_guessing_at_taken_passcodes_makes_one_wait(screen) -> None:
     controller, _, _ = screen
     now = [1000.0]
-    controller.now = lambda: now[0]
+    controller.monotonic = lambda: now[0]
     controller.start("Alex")
     admin(controller, "settings")
     controller.choosePasscode("Riley")
@@ -517,6 +548,103 @@ def test_guessing_at_taken_passcodes_makes_one_wait(screen) -> None:
     enter(controller, "6677")
     enter(controller, "6677")
     assert not controller.view["lock"]
+
+
+def test_clash_lockout_ignores_wall_clock_jumps_and_clamps_to_max_wait(screen) -> None:
+    controller, _, _ = screen
+    wall = [100_000.0]
+    mono = [500.0]
+    controller.now = lambda: wall[0]
+    controller.monotonic = lambda: mono[0]
+    controller.start("Alex")
+    admin(controller, "settings")
+    controller.choosePasscode("Riley")
+    for _attempt in range(5):
+        enter(controller, "1234")
+        enter(controller, "1234")
+
+    # Forward wall-clock jump does not bypass clash lockout.
+    wall[0] += 9 * 3600.0
+    enter(controller, "4455")
+    assert controller.view["lock"]["message"] == "Wait 30 seconds."
+
+    # Backward wall-clock jump of 1 day does not extend clash lockout past 30 seconds.
+    wall[0] -= 86400.0
+    enter(controller, "4455")
+    assert controller.view["lock"]["message"] == "Wait 30 seconds."
+
+    # A manually skewed _clash_until clamps to MAX_WAIT (900 seconds).
+    controller._clash_until = mono[0] + 86430.0
+    enter(controller, "4455")
+    assert controller.view["lock"]["message"] == f"Wait {MAX_WAIT} seconds."
+    assert controller._clash_until == mono[0] + MAX_WAIT
+
+    # Advancing monotonic time past MAX_WAIT unlocks clash checks.
+    mono[0] += MAX_WAIT + 1
+    enter(controller, "4455")
+    enter(controller, "4455")
+    assert not controller.view["lock"]
+
+
+def test_passcode_set_remove_and_staff_rename_manage_monotonic_lockout(screen) -> None:
+    controller, _, _ = screen
+    wall = [1000.0]
+    mono = [500.0]
+    controller.now = lambda: wall[0]
+    controller.monotonic = lambda: mono[0]
+    controller.start("Alex")
+    admin(controller, "settings")
+    controller.choosePasscode("Sam")
+    enter(controller, "7788")
+    enter(controller, "7788")
+
+    # Trigger lockout for Sam.
+    controller.go("start")
+    controller.start("Sam")
+    for _attempt in range(5):
+        enter(controller, "0000")
+    assert "Wait 30 seconds" in controller.view["lock"]["message"]
+    controller.lockCancel()
+
+    # Renaming Sam to Jordan preserves the active monotonic lockout under Jordan.
+    admin(controller, "staff")
+    controller.staffPick("Sam")
+    controller.staffRename()
+    for _ in range(len("Sam")):
+        controller.nameBack()
+    for ch in "Jordan":
+        controller.nameKey(ch)
+    controller.nameOk()
+    controller.go("start")
+    wall[0] += 900.0  # wall-clock jump must still be blocked under the new name
+    controller.start("Jordan")
+    enter(controller, "7788")
+    assert controller.view["screen"] == "start" and "Wait" in controller.view["lock"]["message"]
+    controller.lockCancel()
+
+    # Saving a new passcode clears Jordan's in-process monotonic lockout immediately.
+    admin(controller, "settings")
+    controller.choosePasscode("Jordan")
+    enter(controller, "6677")
+    enter(controller, "6677")
+    controller.go("start")
+    controller.start("Jordan")
+    enter(controller, "6677")
+    assert controller.view["screen"] == "sell" and controller.view["clerk"] == "Jordan"
+
+    # Trigger lockout again, then removePasscode and set a new one: lockout is cleared.
+    controller.go("start")
+    controller.start("Jordan")
+    for _attempt in range(5):
+        enter(controller, "0000")
+    assert "Wait 30 seconds" in controller.view["lock"]["message"]
+    controller.lockCancel()
+    admin(controller, "settings")
+    controller.removePasscode("Jordan")
+    assert "Jordan" not in controller._locked_monotonic
+    controller.go("start")
+    controller.start("Jordan")
+    assert controller.view["screen"] == "sell" and controller.view["clerk"] == "Jordan"
 
 
 def test_setting_a_passcode_signs_nobody_in(screen) -> None:
@@ -562,7 +690,7 @@ def test_the_demo_passcode_hint_goes_once_it_is_changed(screen) -> None:
 def test_changing_an_admin_passcode_requires_reauth_on_settings(screen) -> None:
     controller, _, _ = screen
     now = [1000.0]
-    controller.now = lambda: now[0]
+    controller.monotonic = lambda: now[0]
     controller.start("Alex")
 
     # Elevated on non-settings admin screens: rejected without opening a lock prompt.
@@ -729,7 +857,7 @@ def test_an_admin_discount_needs_the_passcode_and_opens_no_admin_screen(screen) 
 def test_wrong_codes_make_the_next_one_wait(screen) -> None:
     controller, _, _ = screen
     now = [100.0]
-    controller.now = lambda: now[0]
+    controller.monotonic = lambda: now[0]
     controller.start("Alex")
     controller.tap("bread")
     controller.openDiscount()
@@ -744,6 +872,47 @@ def test_wrong_codes_make_the_next_one_wait(screen) -> None:
     type_code("555")
     assert "Wait" in controller.view["message"] and controller.view["total"] == "$6.50"
     now[0] += 31
+    type_code("555")
+    assert controller.view["total"] == "$5.85"
+
+
+def test_wall_clock_jumps_do_not_bypass_discount_lockout_or_quiet_window(screen) -> None:
+    controller, _, _ = screen
+    wall = [1000.0]
+    mono = [100.0]
+    controller.now = lambda: wall[0]
+    controller.monotonic = lambda: mono[0]
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.openDiscount()
+    controller.discountCode()
+
+    def type_code(code: str) -> None:
+        type_keys(controller, code)
+        controller.applyCode()
+
+    for _attempt in range(5):
+        type_code("9")
+
+    # Forward wall-clock jumps (31s, 900s, 9 hours) do not clear discount lockout.
+    for jump in (31.0, 900.0, CODE_QUIET + 3600.0):
+        wall[0] += jump
+        type_code("555")
+        assert "Wait" in controller.view["message"] and controller.view["total"] == "$6.50"
+
+    # After monotonic passes the 30s wait, the 9-hour wall-clock jump must NOT have reset CODE_QUIET.
+    mono[0] += 31.0
+    type_code("9")  # 6th wrong code -> 60s wait (not reset to 1)
+    type_code("555")
+    assert "Wait 61 seconds" in controller.view["message"] and controller.view["total"] == "$6.50"
+
+    # Backward wall-clock jump does not extend the 60s wait.
+    wall[0] -= 86400.0
+    type_code("555")
+    assert "Wait 61 seconds" in controller.view["message"]
+
+    # Advancing monotonic past 60s unlocks the valid discount code.
+    mono[0] += 61.0
     type_code("555")
     assert controller.view["total"] == "$5.85"
 
@@ -855,7 +1024,7 @@ def test_an_admin_discount_panel_locks_when_left(screen) -> None:
 
 def test_a_known_code_does_not_wipe_the_count_of_wrong_ones(screen) -> None:
     controller, _, _ = screen
-    controller.now = lambda: 100.0
+    controller.monotonic = lambda: 100.0
     controller.start("Alex")
     controller.tap("bread")
     controller.openDiscount()

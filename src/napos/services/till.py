@@ -146,6 +146,7 @@ class Till:
         self.auto_off: set[str] = set()  # those of them the owner has not changed since
         self.codes = store.discount_codes()
         self._code_tries = store.code_tries()
+        self._code_tries_monotonic: tuple[int, float, float] | None = None
         self.custom_passcode = store.custom_amount_passcode()
         self.staff_discount_limit = store.staff_discount_limit()
         self.clerk_payout_limit = int(store.setting("payouts.clerk_limit") or 0)  # cents; 0: admins only
@@ -338,13 +339,32 @@ class Till:
             self.store.update_parked_note(parked_id, clean)
         self.parked = [replace(cart, note=clean) if cart.id == parked_id else cart for cart in self.parked]
 
-    def try_code(self, code: str, now: float) -> tuple[Discount | None, int]:
+    def _anchor_code_tries(self, now: float, wall_now: float) -> tuple[int, float, float]:
+        """Anchor persisted wall-clock discount code lockout state onto monotonic time."""
+        count, wall_until, wall_last = self._code_tries
+        if count == 0:
+            return 0, 0.0, 0.0
+        if wall_until > wall_last and wall_until > wall_now:
+            mono_until = now + min(wall_until - wall_now, float(MAX_WAIT))
+        elif wall_until <= wall_now:
+            mono_until = now - (wall_now - wall_until)
+        else:
+            mono_until = now
+        mono_last = now - max(wall_now - wall_last, 0.0)
+        return count, mono_until, mono_last
+
+    def try_code(self, code: str, now: float, wall_now: float | None = None) -> tuple[Discount | None, int]:
         """The discount for a typed code, or how many seconds to wait first.
 
         A right code does not wipe the count of wrong ones, so it cannot be used
         to go on guessing. The count lapses after a quiet spell.
         """
-        count, until, last = self._code_tries
+        if wall_now is None:
+            count, until, last = self._code_tries
+        else:
+            if self._code_tries_monotonic is None:
+                self._code_tries_monotonic = self._anchor_code_tries(now, wall_now)
+            count, until, last = self._code_tries_monotonic
         until = min(until, now + MAX_WAIT)  # the clock may have been set back
         if now < until:
             return None, int(until - now) + 1
@@ -352,7 +372,12 @@ class Till:
         if discount is None:
             # Quiet is measured from the end of the last wait, so sitting one out does not start afresh.
             count = 1 if now - max(until, last) > CODE_QUIET else count + 1
-            self._code_tries = (count, now + wait_after(count), now)
+            wait = wait_after(count)
+            if wall_now is None:
+                self._code_tries = (count, now + wait, now)
+            else:
+                self._code_tries_monotonic = (count, now + wait, now)
+                self._code_tries = (count, wall_now + wait, wall_now)
             try:
                 self.store.put_code_tries(*self._code_tries)
             except sqlcipher.Error:

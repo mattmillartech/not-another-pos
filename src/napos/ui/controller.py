@@ -27,7 +27,7 @@ from ..data.store import MAX_DRAWER_CASH, SavedReceipt, SavedRefundReceipt
 from ..devices import BarcodeScanner, CashDrawer, DeviceError, Patience, ReceiptPrinter
 from ..devices.hardware import Devices, Hardware
 from ..devices.printer import EscposPrinter
-from ..domain.access import DIGITS, Person, usable, wait_after
+from ..domain.access import DIGITS, MAX_WAIT, Person, usable, wait_after
 from ..domain.catalog_csv import MAX_COUNT, ImportMode, PresetName, parse_csv_bytes, validate_import
 from ..domain.corrections import blocked as correction_blocked
 from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS
@@ -313,6 +313,8 @@ class Controller(
         if self.scanner is not None:
             self.scanner.subscribe(self._on_scan)
         self.now: Callable[[], float] = time
+        self.monotonic: Callable[[], float] = monotonic
+        self._locked_monotonic: dict[str, float] = {}
         self._lock: Lock | None = None
         self._elevated = False  # the admin passcode has been given
         self._demo_hint = not self.till.saves  # until the demo's admin passcode is changed
@@ -832,6 +834,7 @@ class Controller(
                 self._setup_message = f"Not saved: {save_error}"
                 self._emit()
                 return
+            self._locked_monotonic.clear()
             self._setup_confirmed = False
             self._setup_first = ""
             self._setup_message = ""
@@ -933,9 +936,22 @@ class Controller(
         else:
             self._try_passcode(lock, code)
 
+    def _person_locked_monotonic(self, person: Person, mono_now: float, wall_now: float) -> float:
+        """In-process monotonic lockout deadline for a person, lazily anchored from persisted wall-clock time."""
+        if person.name in self._locked_monotonic:
+            return self._locked_monotonic[person.name]
+        if person.locked_until <= 0.0:
+            return 0.0
+        remaining = min(max(person.locked_until - wall_now, 0.0), float(MAX_WAIT))
+        return mono_now + remaining if remaining > 0.0 else 0.0
+
     def _set_passcode(self, lock: Lock, code: str) -> None:
         # Being told a passcode is taken is a right guess at someone's, so clashes make one wait too.
-        if (left := self._clash_until - self.now()) > 0:
+        mono = self.monotonic()
+        if (left := self._clash_until - mono) > 0:
+            if left > MAX_WAIT:
+                left = float(MAX_WAIT)
+                self._clash_until = mono + MAX_WAIT
             lock.first, lock.message = "", f"Wait {math.ceil(left)} seconds."
             self._emit()
             return
@@ -970,7 +986,8 @@ class Controller(
                 return
             if hashed is None:
                 self._clashes += 1
-                self._clash_until = self.now() + wait_after(self._clashes)
+                wait = wait_after(self._clashes)
+                self._clash_until = self.monotonic() + wait if wait else 0.0
                 lock.first, lock.message = "", "That passcode is already used. Choose another."
                 self._emit()
                 return
@@ -979,6 +996,7 @@ class Controller(
                 lock.first, lock.message = "", "Not saved. Try again."
                 self._emit()
                 return
+            self._locked_monotonic.pop(lock.name, None)
             self._lock = None
             if person.admin:
                 self._demo_hint = False
@@ -1003,8 +1021,12 @@ class Controller(
             self._lock = None
             self._emit("No active account can authorize this action.")
             return
-        copies = [replace(person) for person in snapshot]
-        now = self.now()
+        mono_now = self.monotonic()
+        wall_now = self.now()
+        copies = [
+            replace(person, locked_until=self._person_locked_monotonic(person, mono_now, wall_now))
+            for person in snapshot
+        ]
         self._passcode_verifying = True
         lock.busy = True
         lock.token += 1
@@ -1013,7 +1035,7 @@ class Controller(
         self._emit()
 
         def work() -> tuple[Attempt, list[Person]]:
-            return check(copies, code, now), copies
+            return check(copies, code, mono_now), copies
 
         def done(outcome: Any, error: Exception | None) -> None:
             self._passcode_verifying = False
@@ -1026,11 +1048,19 @@ class Controller(
                     self._emit()
                 return
             attempt, updated = outcome
+            if not current and attempt.person is not None:
+                return
+            for person in updated:
+                mono_deadline = person.locked_until
+                self._locked_monotonic[person.name] = mono_deadline
+                if mono_deadline > mono_now:
+                    person.locked_until = wall_now + min(mono_deadline - mono_now, float(MAX_WAIT))
+                else:
+                    person.locked_until = 0.0
             if not current:
-                if attempt.person is None:
-                    _, warning = self.till.keep_attempt(updated, attempt)
-                    if warning:
-                        self._emit(warning)
+                _, warning = self.till.keep_attempt(updated, attempt)
+                if warning:
+                    self._emit(warning)
                 return
             verified = self.till.keep_attempt(updated, attempt)
             self._finish_verified(lock, verified)
@@ -1212,6 +1242,7 @@ class Controller(
             return  # the admin always has one
         cleared = replace(person, passcode="", failures=0, locked_until=0.0)
         if self._save(lambda: self.till.keep([cleared])):
+            self._locked_monotonic.pop(name, None)
             self._emit()
 
     # ----- what the screens read -----
@@ -3280,7 +3311,7 @@ class Controller(
         if self._discounting != "code" or not self._can_edit() or not self._entry:
             return
         code, self._entry = self._entry, ""
-        discount, wait = self.till.try_code(code, self.now())
+        discount, wait = self.till.try_code(code, self.monotonic(), wall_now=self.now())
         if wait:
             self._emit(f"Too many wrong codes. Wait {wait} seconds.")
             return
