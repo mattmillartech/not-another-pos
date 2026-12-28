@@ -4,19 +4,23 @@ Rectangle {
     id: btn
     property alias text: label.text
     property string rightText: ""
+    property string badgeText: ""
+    property color badgeColor: "#ffdbcf"
+    property color badgeTextColor: "#7b2e10"
     property string reason: ""
     readonly property bool showReason: !enabled && reason !== ""
     property bool primary: false
     property bool selected: false
     property bool danger: false
+    property bool warning: false
     property int size: 18
     signal tapped()
     signal pressed()
     width: 120
     height: 56
     radius: 8
-    color: !enabled ? "#e4e4e4" : (danger && selected) ? (area.pressed ? "#871f16" : "#a3261b") : primary ? "#14633f" : selected ? "#1f3b57" : area.pressed ? "#d5dbe1" : "#ffffff"
-    border.color: !enabled ? "#8b949e" : danger ? "#a3261b" : primary || selected ? color : "#8b949e"
+    color: !enabled ? "#e4e4e4" : (danger && selected) ? (area.pressed ? "#871f16" : "#a3261b") : (warning && selected) ? (area.pressed ? "#f5c5b3" : "#ffdbcf") : primary ? "#14633f" : selected ? "#1f3b57" : area.pressed ? "#d5dbe1" : "#ffffff"
+    border.color: !enabled ? "#8b949e" : danger ? "#a3261b" : (warning && selected) ? "#ffb59c" : primary || selected ? color : "#8b949e"
     border.width: danger ? 2 : 1
     Text {
         id: label
@@ -25,9 +29,9 @@ Rectangle {
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.bottom: parent.bottom
-        anchors.right: btn.rightText ? rightLabel.left : parent.right
+        anchors.right: btn.badgeText !== "" ? badgePill.left : btn.rightText ? rightLabel.left : parent.right
         anchors.leftMargin: btn.rightText ? 12 : 4
-        anchors.rightMargin: btn.rightText ? 8 : 4
+        anchors.rightMargin: (btn.rightText || btn.badgeText !== "") ? 8 : 4
         anchors.topMargin: 4
         anchors.bottomMargin: btn.showReason ? reasonLabel.height + 6 : 4
         horizontalAlignment: btn.rightText ? Text.AlignLeft : Text.AlignHCenter
@@ -38,8 +42,29 @@ Rectangle {
         font.pixelSize: btn.size
         fontSizeMode: btn.rightText ? Text.FixedSize : Text.Fit
         minimumPixelSize: 10
-        font.bold: btn.primary || (btn.danger && btn.selected)
-        color: !btn.enabled ? "#606060" : btn.primary || btn.selected ? "#ffffff" : btn.danger ? "#a3261b" : "#16202a"
+        font.bold: btn.primary || (btn.danger && btn.selected) || (btn.warning && btn.selected)
+        color: !btn.enabled ? "#606060" : (btn.warning && btn.selected) ? "#7b2e10" : btn.primary || btn.selected ? "#ffffff" : btn.danger ? "#a3261b" : "#16202a"
+    }
+    Rectangle {
+        id: badgePill
+        objectName: "btnBadge"
+        visible: btn.badgeText !== ""
+        anchors.right: btn.rightText ? rightLabel.left : parent.right
+        anchors.rightMargin: 10
+        anchors.verticalCenter: parent.verticalCenter
+        height: 26
+        width: badgeLabel.implicitWidth + 16
+        radius: 13
+        color: btn.badgeColor
+        Text {
+            id: badgeLabel
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: btn.badgeText
+            font.pixelSize: 12
+            font.bold: true
+            color: btn.badgeTextColor
+        }
     }
     Text {
         id: reasonLabel

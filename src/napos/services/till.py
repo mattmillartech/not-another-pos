@@ -41,7 +41,7 @@ from ..domain.devices import DeviceSettings
 from ..domain.discount import Discount
 from ..domain.methods import MAX_ACTIVE, OtherMethod
 from ..domain.refunds import CARDS, Method
-from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale
+from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale, StockMovement
 from ..domain.scale import WeighSettings
 from ..domain.shop import ShopProfile
 from ..domain.tax import TaxSettings
@@ -512,6 +512,10 @@ class Till:
         with writing():
             self.store.correct_stock(key, counted, reason)
         self._reload((key,))
+
+    def stock_history(self, key: str, *, limit: int = 50, offset: int = 0) -> tuple[list[StockMovement], int]:
+        """Paged stock movements for a product, newest first, with running balances."""
+        return self.store.stock_history(key, limit=limit, offset=offset)
 
     def set_tax(self, settings: TaxSettings) -> None:
         with writing():

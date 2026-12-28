@@ -52,6 +52,7 @@ class Product:
     group_name: str = ""  # optional parent group name for multi-size sell tiles
     size_label: str = ""  # optional size or variant label shown in the size picker and cart
     supplier: str = ""  # optional: where the shop got it
+    low_stock_threshold: int | None = None  # thousandths; None disables low-stock alerts
 
     def __post_init__(self) -> None:
         if len(self.picture) > MAX_PICTURE_BYTES:
@@ -60,6 +61,15 @@ class Product:
             raise ValueError("tare weight cannot be negative")
         if self.tare > 0 and not self.weighed:
             raise ValueError("only weighed products can have a default tare weight")
+        if self.low_stock_threshold is not None and self.low_stock_threshold < 0:
+            raise ValueError("low stock threshold cannot be negative")
+
+    @property
+    def is_low_stock(self) -> bool:
+        """Whether this counted product is at or below its configured low-stock threshold."""
+        return (
+            self.stock is not None and self.low_stock_threshold is not None and self.stock <= self.low_stock_threshold
+        )
 
     @property
     def display_name(self) -> str:
@@ -72,6 +82,20 @@ class Product:
     def counted_like(self, weighed: bool, unit: str) -> bool:
         """Whether a quantity sold that way, by piece or by a unit of weight, can go against this product's count."""
         return self.weighed == weighed and (not weighed or self.unit == unit)
+
+
+@dataclass(frozen=True)
+class StockMovement:
+    """One recorded stock change with the product's running balance immediately after it."""
+
+    id: int
+    product_key: str
+    at: str
+    kind: str  # "received", "sold", "returned", "corrected", or "thrown out"
+    quantity: int  # signed delta in thousandths
+    balance: int  # running balance after this movement, in thousandths
+    sale_id: int | None = None
+    note: str = ""
 
 
 def scanned(products: Iterable[Product], text: str) -> Product | None:
@@ -98,7 +122,15 @@ def scanned(products: Iterable[Product], text: str) -> Product | None:
 def _as_sold(product: Product) -> Product:
     """The product without what a sale line does not depend on."""
     return replace(
-        product, stock=None, hidden=False, barcode="", code="", picture=b"", favourite=False, favourite_order=0
+        product,
+        stock=None,
+        low_stock_threshold=None,
+        hidden=False,
+        barcode="",
+        code="",
+        picture=b"",
+        favourite=False,
+        favourite_order=0,
     )
 
 

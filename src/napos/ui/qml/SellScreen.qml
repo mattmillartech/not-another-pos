@@ -104,13 +104,32 @@ Item {
                             font.pixelSize: modelData.picture ? 16 : 18
                             text: modelData.price
                         }
-                        Label { visible: !modelData.picture; y: 86; width: 144; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 16; color: modelData.left === "0 left" ? "#a3261b" : "#4a545e"; text: modelData.left }
+                        Rectangle {
+                            visible: !modelData.picture && !!modelData.lowStock && !!modelData.left
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            y: 84; width: Math.min(lowText.implicitWidth + 14, 132); height: 22; radius: 11
+                            color: "#ffdbcf"
+                            border.color: "#ffb59c"
+                            Label { id: lowText; anchors.centerIn: parent; font.pixelSize: 13; font.bold: true; color: "#7b2e10"; text: modelData.left || "" }
+                        }
+                        Label {
+                            visible: !modelData.picture && !modelData.lowStock
+                            y: 86; width: 144; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 16
+                            font.bold: modelData.left === "0 left"
+                            color: modelData.left === "0 left" ? "#a3261b" : "#4a545e"
+                            text: modelData.left
+                        }
                         Rectangle {
                             visible: !!modelData.picture && !!modelData.left
                             x: 140 - width; y: 4; width: corner.implicitWidth + 8; height: 18; radius: 4
-                            color: "white"
-                            border.color: "#8b949e"
-                            Label { id: corner; anchors.centerIn: parent; font.pixelSize: 13; color: modelData.left === "0 left" ? "#a3261b" : "#4a545e"; text: modelData.left || "" }
+                            color: modelData.lowStock ? "#ffdbcf" : "white"
+                            border.color: modelData.left === "0 left" ? "#a3261b" : modelData.lowStock ? "#ffb59c" : "#8b949e"
+                            Label {
+                                id: corner; anchors.centerIn: parent; font.pixelSize: 13
+                                font.bold: modelData.left === "0 left" || !!modelData.lowStock
+                                color: modelData.left === "0 left" ? "#a3261b" : modelData.lowStock ? "#7b2e10" : "#4a545e"
+                                text: modelData.left || ""
+                            }
                         }
                         MouseArea { id: area; anchors.fill: parent; onClicked: componentRoot.app.tap(modelData.key) }
                     }
@@ -215,8 +234,8 @@ Item {
                         width: 272
                         horizontalAlignment: Text.AlignHCenter
                         font.pixelSize: 15
-                        font.bold: modelData.left === "0 left"
-                        color: modelData.left === "0 left" ? "#a3261b" : "#4a545e"
+                        font.bold: modelData.left === "0 left" || !!modelData.lowStock
+                        color: modelData.left === "0 left" ? "#a3261b" : modelData.lowStock ? "#9a4525" : "#4a545e"
                         text: modelData.left
                     }
                     MouseArea {
