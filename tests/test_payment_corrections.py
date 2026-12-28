@@ -618,6 +618,48 @@ def test_a_backup_from_before_corrections_restores_migrates_and_can_be_corrected
         till.close()
 
 
+def test_blank_reason_is_rejected_and_previous_reason_kept(till: Till) -> None:
+    number = sell(till, ("Debit", None))
+    desk = CorrectionDesk(till)
+    desk.open(number)
+    desk.set_reason("Customer switched to debit card")
+    for blank in ("", "   ", "\t\n"):
+        with pytest.raises(ValueError, match=r"Type a reason\."):
+            desk.set_reason(blank)
+    assert desk.reason == "Customer switched to debit card"
+
+
+def test_history_is_paged_newest_first_without_static_earlier_label(till: Till) -> None:
+    number = sell(till, ("Debit", None))
+    for method in (CASH, "Credit", "Debit", CASH):
+        correct(till, number, method)
+    desk = CorrectionDesk(till)
+    desk.open(number)
+    first = desk.view()
+    assert first["historyPage"] == 0 and first["historyPages"] == 2
+    assert len(first["history"]) == 3
+    assert "earlier" not in first
+    assert "Debit" in first["history"][0] and "Cash" in first["history"][0]
+    desk.turn_history(1)
+    second = desk.view()
+    assert second["historyPage"] == 1 and second["historyPages"] == 2
+    assert len(second["history"]) == 1
+    assert "Debit" in second["history"][0] and "Cash" in second["history"][0]
+    desk.turn_history(5)
+    assert desk.view()["historyPage"] == 1
+    desk.turn_history(-5)
+    assert desk.view()["historyPage"] == 0
+
+
+def test_recent_sales_marks_corrected_sales(till: Till) -> None:
+    plain = sell(till, ("Debit", None))
+    changed = sell(till, ("Debit", None))
+    correct(till, changed, CASH)
+    by_number = {row[0]: row[5] for row in till.recent_sales(10, 0)}
+    assert by_number[changed] is True
+    assert by_number[plain] is False
+
+
 def test_turning_a_search_of_corrected_sales_counts_them_once(till: Till) -> None:
     numbers = [sell(till, ("Debit", None)) for _ in range(SALES + 1)]
     for number in numbers:

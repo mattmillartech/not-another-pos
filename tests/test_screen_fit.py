@@ -1121,3 +1121,186 @@ def test_the_corrections_button_and_a_backup_warning_share_the_header(shop: Shop
         shop.view.setSource(QUrl())
         app.close()
         till.close()
+
+
+def test_correction_entry_guard_back_preservation_reason_editing_and_paged_history(shop: Shop) -> None:
+    app = shop.app
+    # 1. Refunded sale: Correct payment stays visible, disabled, with inline reason.
+    refunded_sale = sold_on(shop)
+    quantities = [line.quantity for line in app.till.past_sale(refunded_sale).lines]
+    (quote,) = app.till.quotes(refunded_sale, quantities, False)
+    app.till.refund("ref-1", refunded_sale, "Alex", "Changed their mind", quote, frozenset(), False)
+
+    # 2. Invoice-only sale: disabled with Use Invoices screen.
+    app.tap("pie")
+    app.go("pay")
+    app.sale.pay_invoice(app.sale.due, "Maple Hall")
+    app._finish_or_stay(0)
+    invoice_sale = int(app.view["saved"]["receipt"])
+    app.newSale()
+
+    # 3. Voucher-only sale: disabled with Cannot be corrected.
+    app.till.set_eligible(["pie"], "Voucher", True)
+    app.tap("pie")
+    app.go("pay")
+    while app.sale.due > 0:
+        app.sale.pay_other("Voucher", 500, admin=True)
+    app._finish_or_stay(0)
+    voucher_sale = int(app.view["saved"]["receipt"])
+    app.newSale()
+
+    # 4. Correctable sale with a counted product (so restock toggle is available).
+    counted = replace(app.till.products["pie"], stock=10)
+    app.till.put_product(counted)
+    normal_sale = sold_on(shop)
+
+    shop.admin("refund")
+
+    for number, expected_reason in (
+        (refunded_sale, "Sale has a refund"),
+        (invoice_sale, "Use Invoices screen"),
+        (voucher_sale, "Cannot be corrected"),
+    ):
+        app.refundOpen(number)
+        r = app.view["refund"]
+        assert r["showCorrect"] is True
+        assert r["canCorrect"] is False
+        assert r["correctReason"] == expected_reason
+        shop.read(expected_reason)
+        shop.clear()
+        app.refundBack()
+
+    # Payment buttons on CorrectionScreen are disabled when problem is set (defensive check).
+    app.refundOpen(refunded_sale)
+    app.correctionOpen()
+    assert app.view["correction"]["problem"]
+    assert all(not p["enabled"] for p in app.view["correction"]["payments"])
+    app.correctionBack()
+    app.refundBack()
+
+    # 5. Back without saving preserves in-progress refund selections.
+    app.refundOpen(normal_sale)
+    assert app.view["refund"]["canCorrect"] is True
+    assert app.view["refund"]["correctReason"] == ""
+    app.refundStep(0, 1)
+    app.refundRestock(0)
+    app.refundReason("Damaged or spoiled")
+    before = app.view["refund"]
+    assert before["rows"][0]["back"] == "1"
+    assert before["rows"][0]["restock"] is True
+    assert before["reason"] == "Damaged or spoiled"
+
+    app.correctionOpen()
+    # 6. Custom reason pre-fill and blank validation.
+    app.correctionMethod("Cash")
+    app.correctionTypeReason()
+    assert app.view["naming"]["text"] == ""
+    for ch in "Customer switched to debit card":
+        app.nameKey(ch)
+    app.nameOk()
+    assert app.view["correction"]["reason"] == "Customer switched to debit card"
+
+    # Reopening pre-fills the custom reason.
+    app.correctionTypeReason()
+    assert app.view["naming"]["text"] == "Customer switched to debit card"
+    # Clearing and pressing OK keeps NameScreen open with "Type a reason." in red.
+    app.nameClear()
+    app.nameOk()
+    assert app.view["naming"]["message"] == "Type a reason."
+    # Cancelling leaves previous custom reason intact.
+    app.nameCancel()
+    assert app.view["correction"]["reason"] == "Customer switched to debit card"
+
+    # Returning via The sale without saving preserves RefundDesk state.
+    app.correctionBack()
+    assert app.view["screen"] == "refund"
+    after = app.view["refund"]
+    assert after["rows"][0]["back"] == "1"
+    assert after["rows"][0]["restock"] is True
+    assert after["reason"] == "Damaged or spoiled"
+
+    # 7. Recording 4 corrections shows paged history (Page 1 of 2 / Page 2 of 2) and (corrected) badge in Sales list.
+    app.correctionOpen()
+    for target in ("Cash", "Credit", "Debit", "Cash"):
+        app.correctionMethod(target)
+        app.correctionReason("Wrong button")
+        app.correctionConfirm()
+        passcode(shop)
+        app.correctionBack()
+        # After saving, RefundDesk reloads the sale (selections reset).
+        assert app.view["refund"]["rows"][0]["back"] == "0"
+        app.correctionOpen()
+
+    c = app.view["correction"]
+    assert c["historyPage"] == 0 and c["historyPages"] == 2 and len(c["history"]) == 3
+    shop.read("Page 1 of 2")
+    shop.clear()
+    app.correctionHistoryTurn(1)
+    c2 = app.view["correction"]
+    assert c2["historyPage"] == 1 and len(c2["history"]) == 1
+    shop.read("Page 2 of 2")
+    shop.clear()
+
+    # Back to Sales list -> corrected sale has (corrected) badge.
+    app.correctionBack()
+    app.refundBack()
+    sales = {row["number"]: row for row in app.view["refund"]["sales"]}
+    assert sales[normal_sale]["corrected"] is True
+    assert sales[invoice_sale]["corrected"] is False
+    assert any("(corrected)" in w.text for w in shop.words())
+    shop.clear()
+
+
+def test_day_close_corrections_list_switches_between_totals_and_paged_by_sale(shop: Shop) -> None:
+    app = shop.app
+    sales = [sold_on(shop) for _ in range(7)]
+    book = CorrectionStore(app.till.store)
+    for idx, number in enumerate(sales):
+        book.correct(
+            f"close-corr-{idx}",
+            number,
+            book.standing(number)[0],
+            "Cash",
+            f"Reason number {idx + 1}",
+            "Alex",
+            "Admin",
+        )
+    app.till.saved()
+
+    def check_overlay() -> None:
+        shop.tap("Payments corrected")
+        shop.read("Totals")
+        shop.read("By sale")
+        shop.read("Cash")
+        shop.clear()
+        shop.tap("By sale")
+        shop.read("Page 1 of 2")
+        assert any(w.text.startswith(f"Sale {sales[-1]}  \u00b7  ") for w in shop.words())
+        shop.read("Reason number 7")
+        assert any(w.text == "By Alex, allowed by Admin" for w in shop.words())
+        shop.clear()
+        shop.tap("Next")
+        shop.read("Page 2 of 2")
+        assert any(w.text.startswith(f"Sale {sales[0]}  \u00b7  ") for w in shop.words())
+        shop.read("Reason number 1")
+        shop.clear()
+        shop.tap("Totals")
+        shop.read("Cash")
+        shop.clear()
+        shop.tap("Close list")
+        shop.clear()
+
+    close = shop.admin("close")
+    check_overlay()
+    shop.press(close["expected"].lstrip("$").replace(",", "").replace(".", ""))
+    app.saveCount()
+    app.finishDay()
+    if app.view["close"].get("confirming"):
+        app.confirmClose()
+    assert app.view["screen"] == "close_done"
+    check_overlay()
+    app.closeDone()
+    shop.admin("reports")
+    assert app._open_close_history(1) == ""
+    app._emit()
+    check_overlay()

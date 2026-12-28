@@ -34,6 +34,7 @@ class CorrectionDesk:
         self.shown: Standing | None = None  # the payment picked, as the admin sees it
         self.method = self.reason = ""
         self.page = 0
+        self.history_page = 0
         self.done: dict[str, str] = {}
         self.request = uuid4().hex  # one for each entry, so that a retry cannot record it twice
 
@@ -57,6 +58,8 @@ class CorrectionDesk:
 
     def set_reason(self, reason: str) -> None:
         reason = tidy(reason)
+        if not reason:
+            raise ValueError("Type a reason.")
         if len(reason) > REASON_LENGTH:
             raise ValueError(f"Use {REASON_LENGTH} letters or fewer.")
         if not self.done:
@@ -65,6 +68,10 @@ class CorrectionDesk:
     def turn(self, by: int) -> None:
         pages = max((len(self.book.standing(self.number)) - 1) // ROWS + 1, 1)
         self.page = max(0, min(self.page + by, pages - 1))
+
+    def turn_history(self, by: int) -> None:
+        pages = max((len(self.book.history(self.number)) - 1) // HISTORY + 1, 1)
+        self.history_page = max(0, min(self.history_page + by, pages - 1))
 
     def question(self) -> str:
         """What the passcode will allow, or nothing while it is not all chosen."""
@@ -166,12 +173,15 @@ class CorrectionDesk:
         payments = self.book.standing(self.number)
         try:
             self.book.check(self.number)
-            problem = "" if payments else "Nothing was paid on this sale."
+            sale_problem = "" if payments else "Nothing was paid on this sale."
         except ValueError as error:
-            problem = str(error)
+            sale_problem = str(error)
+        problem = sale_problem
         shown = self.shown
         if shown and not problem:
             problem = blocked(shown, self._name(shown.method))
+        elif payments and not problem and all(blocked(p, self._name(p.method)) for p in payments):
+            problem = blocked(payments[0], self._name(payments[0].method))
         preview, notes = "", []
         if shown and self.method and not problem and not self.done:
             try:
@@ -188,7 +198,9 @@ class CorrectionDesk:
                 if {shown.method, self.method} & set(CARDS):
                     notes.append("Check the card terminal's slip. Nothing is charged or refunded by this.")
                 notes.append(self._cash_note(shown.method, shown.amount, self.method, amount))
-        history = self.book.history(self.number)
+        history = list(reversed(self.book.history(self.number)))
+        history_pages = max((len(history) - 1) // HISTORY + 1, 1)
+        history_page = min(self.history_page, history_pages - 1)
         return {
             "title": f"ADMIN  \u00b7  Correct payment  \u00b7  sale {self.number}",
             "payments": [
@@ -196,6 +208,7 @@ class CorrectionDesk:
                     "position": p.position,
                     "text": f"{self._name(p.method)}   {money(p.amount)}" + ("   (corrected)" if p.correction else ""),
                     "on": shown is not None and p.position == shown.position,
+                    "enabled": not sale_problem and not blocked(p, self._name(p.method)),
                 }
                 for p in payments[self.page * ROWS : (self.page + 1) * ROWS]
             ],
@@ -211,8 +224,9 @@ class CorrectionDesk:
             "notes": " ".join(notes),
             "problem": problem,
             "cashNote": self._cash_missing(shown) if shown and not problem else "",
-            "history": [self._line(made) for made in reversed(history[-HISTORY:])],
-            "earlier": max(len(history) - HISTORY, 0),
+            "history": [self._line(made) for made in history[history_page * HISTORY : (history_page + 1) * HISTORY]],
+            "historyPage": history_page,
+            "historyPages": history_pages,
             "ready": bool(self.question()),
             "done": self.done,
         }

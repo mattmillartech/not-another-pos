@@ -27,6 +27,7 @@ from ..devices.hardware import Devices, Hardware
 from ..devices.printer import EscposPrinter
 from ..domain.access import Person, usable, wait_after
 from ..domain.catalog_csv import ImportMode, PresetName, parse_csv_bytes, validate_import
+from ..domain.corrections import blocked as correction_blocked
 from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS
 from ..domain.discount import CODE, PERCENT_POINTS, STAFF, Discount, admin_discount_label
 from ..domain.invoices import WAYS
@@ -39,6 +40,7 @@ from ..domain.receipt import (
     sample_receipt,
 )
 from ..domain.refunds import CARDS, INVOICE
+from ..domain.reports import Corrected
 from ..domain.sale import CUSTOM_LABEL, MAX_CUSTOM, Line, Payment, Product, Sale, item_count, scanned, supplier_problem
 from ..domain.scale import (
     TARE_MANUAL,
@@ -2237,7 +2239,11 @@ class Controller(
             "invoiceCash": money(day.totals.invoice_cash) if day.totals.invoice_cash else "",
             "invoicesPaid": ", ".join(f"{way} {money(paid)}" for way, paid in day.totals.invoices_by_way),
             "cashCorrections": money(day.totals.drawer_corrections) if day.totals.drawer_corrections else "",
-            **self._corrections_view(day.totals.corrections, day.totals.drawer_corrections),
+            **self._corrections_view(
+                day.totals.corrections,
+                day.totals.drawer_corrections,
+                self._reports.book.corrections(self._reports.book.between_closes(0)),
+            ),
             "expected": money(day.expected),
             "byMethod": by_method,
             "pagedMethods": paged_methods,
@@ -2258,12 +2264,31 @@ class Controller(
             "parkedCount": len(self.till.parked),
         }
 
-    def _corrections_view(self, corrections: Sequence[tuple[str, int]], drawer_cash: int) -> dict[str, Any]:
+    def _corrections_view(
+        self,
+        corrections: Sequence[tuple[str, int]],
+        drawer_cash: int,
+        entries: Sequence[Corrected] = (),
+    ) -> dict[str, Any]:
         note, ways = corrections_listed(corrections, drawer_cash, self._method_name)
+        items = [
+            {
+                "sale": f"Sale {each.sale}",
+                "when": f"{each.at:%b} {each.at.day}, {each.at:%H:%M}",
+                "change": (
+                    f"{self._method_name(each.old_method)} {money(each.old_amount)}"
+                    f" to {self._method_name(each.new_method)} {money(each.new_amount)}"
+                ),
+                "reason": each.reason,
+                "by": f"By {each.clerk}, allowed by {each.authorised_by}",
+            }
+            for each in reversed(entries)
+        ]
         return {
             "corrections": corrections_text(corrections, drawer_cash, self._method_name),
             "correctionNote": note,
             "correctionWays": [{"way": way, "amount": amount} for way, amount in ways],
+            "correctionEntries": items,
         }
 
     def _close_done_view(self) -> dict[str, Any]:
@@ -5206,6 +5231,22 @@ class Controller(
 
     # ----- past sales and refunds -----
 
+    def _correction_eligibility(self, number: int) -> tuple[bool, str]:
+        """Whether any payment on `number` can be corrected, and a short inline reason when not."""
+        book = self._corrections.book
+        try:
+            book.check(number)
+        except ValueError as error:
+            return False, "Sale has a refund" if "refund" in str(error).lower() else "Cannot be corrected"
+        standing = book.standing(number)
+        if not standing:
+            return False, "Cannot be corrected"
+        if any(not correction_blocked(p, self._method_name(p.method)) for p in standing):
+            return True, ""
+        if all(p.method == INVOICE for p in standing):
+            return False, "Use Invoices screen"
+        return False, "Cannot be corrected"
+
     def _refund_view(self) -> dict[str, Any]:
         view = self._desk.view()
         mode = view.get("mode")
@@ -5238,7 +5279,13 @@ class Controller(
                 reprint["printerAlert"] = str(self._refund_print.get("printerAlert", ""))
                 reprint["reprintStatus"] = str(self._refund_print.get("reprintStatus", ""))
         view.update(reprint)
-        view["canCorrect"] = number is not None and bool(self._desk.past and self._desk.past.tenders)
+        has_tenders = number is not None and bool(self._desk.past and self._desk.past.tenders)
+        can_correct, correct_reason = (
+            self._correction_eligibility(number) if has_tenders and number is not None else (False, "")
+        )
+        view["showCorrect"] = has_tenders
+        view["canCorrect"] = can_correct
+        view["correctReason"] = correct_reason
         if number is not None and self._corrections.book.history(number):
             view["paid"] += " (corrected)"
         return view
@@ -5662,6 +5709,7 @@ class Controller(
             invoices_paid=invoices_paid,
             cash_corrections=day.totals.drawer_corrections,
             corrections=day.totals.corrections,
+            correction_entries=self._reports.book.corrections(self._reports.book.between_closes(1)),
             parked_count=parked,
             from_history=False,
             reprint=False,
@@ -5700,6 +5748,7 @@ class Controller(
             invoices_paid=invoices_paid,
             cash_corrections=record.cash_corrections,
             corrections=[(way.method, way.corrected) for way in payments.ways if way.corrected],
+            correction_entries=payments.corrections,
             parked_count=0,
             from_history=True,
             reprint=True,
@@ -5727,6 +5776,7 @@ class Controller(
         invoices_paid: str,
         cash_corrections: int,
         corrections: Sequence[tuple[str, int]],
+        correction_entries: Sequence[Corrected] = (),
         parked_count: int,
         from_history: bool,
         reprint: bool,
@@ -5777,7 +5827,7 @@ class Controller(
             "totalRefunds": money(total_refunds),
             "invoicesPaid": invoices_paid,
             "cashCorrections": money(cash_corrections) if cash_corrections else "",
-            **self._corrections_view(corrections, cash_corrections),
+            **self._corrections_view(corrections, cash_corrections, correction_entries),
             "float": money(opening_float),
             "sales": money(cash_sales),
             "invoiceCash": money(invoice_cash) if invoice_cash else "",

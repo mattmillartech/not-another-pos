@@ -355,8 +355,9 @@ class RefundDesk:
                     "clerk": clerk,
                     "total": money(total),
                     "refunded": bool(refunds),
+                    "corrected": bool(corrected),
                 }
-                for number, at, clerk, total, refunds in self.till.recent_sales(
+                for number, at, clerk, total, refunds, corrected in self.till.recent_sales(
                     SALES, self.page * SALES, bounds=bounds, query=self.query, method_keys=method_keys
                 )
             ]
