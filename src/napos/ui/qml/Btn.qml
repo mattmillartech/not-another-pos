@@ -10,14 +10,14 @@ Rectangle {
     property bool primary: false
     property bool selected: false
     property bool danger: false
-    property int size: 18
+    property int size: Theme.fontBody
     signal tapped()
     signal pressed()
     width: 120
     height: 56
-    radius: 8
-    color: !enabled ? "#e4e4e4" : (danger && selected) ? (area.pressed ? "#871f16" : "#a3261b") : primary ? "#14633f" : selected ? "#1f3b57" : area.pressed ? "#d5dbe1" : "#ffffff"
-    border.color: !enabled ? "#8b949e" : danger ? "#a3261b" : primary || selected ? color : "#8b949e"
+    radius: Theme.radiusMd
+    color: !enabled ? Theme.surfaceDisabled : (danger && selected) ? (area.pressed ? Theme.dangerPressed : Theme.danger) : primary ? Theme.primary : selected ? Theme.selected : area.pressed ? Theme.surfacePressed : Theme.surface
+    border.color: !enabled ? Theme.border : danger ? Theme.danger : primary || selected ? color : Theme.border
     border.width: danger ? 2 : 1
     Text {
         id: label
@@ -40,7 +40,7 @@ Rectangle {
         fontSizeMode: btn.rightText ? Text.FixedSize : Text.Fit
         minimumPixelSize: 10
         font.bold: btn.primary || (btn.danger && btn.selected)
-        color: !btn.enabled ? "#606060" : btn.primary || btn.selected ? "#ffffff" : btn.danger ? "#a3261b" : "#16202a"
+        color: !btn.enabled ? Theme.textDisabled : btn.primary || btn.selected ? Theme.textOnDark : btn.danger ? Theme.danger : Theme.textPrimary
     }
     Text {
         id: reasonLabel
@@ -56,10 +56,10 @@ Rectangle {
         wrapMode: Text.WordWrap
         maximumLineCount: 2
         elide: Text.ElideRight
-        font.pixelSize: 12
+        font.pixelSize: Theme.fontXs
         fontSizeMode: Text.Fit
         minimumPixelSize: 9
-        color: "#5b6670"
+        color: Theme.textSubtle
         text: btn.reason
     }
     Text {
@@ -75,8 +75,8 @@ Rectangle {
         horizontalAlignment: label.horizontalAlignment
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
-        font.pixelSize: 13
-        color: !btn.enabled ? "#606060" : btn.primary || btn.selected ? "#ffffff" : "#4a545e"
+        font.pixelSize: Theme.fontXs
+        color: !btn.enabled ? Theme.textDisabled : btn.primary || btn.selected ? Theme.textOnDark : Theme.textMuted
         text: btn.note
     }
     Text {

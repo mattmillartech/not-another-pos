@@ -11,13 +11,13 @@ Item {
     property int cellWidth: Math.min(132, Math.floor(700 / count))
     property int nameWidth: 1000 - cellWidth * count
 
-    Label { x: 12; y: 64; width: 500; font.pixelSize: 24; font.bold: true; text: screen.r.title || "" }
-    Label { x: 12; y: 96; width: 500; height: 22; font.pixelSize: 16; color: "#4a545e"; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 12; text: screen.r.when || "" }
+    Label { x: 12; y: 64; width: 500; font.pixelSize: Theme.fontHeading; font.bold: true; text: screen.r.title || "" }
+    Label { x: 12; y: 96; width: 500; height: 22; font.pixelSize: Theme.fontMd; color: Theme.textMuted; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 12; text: screen.r.when || "" }
     Label {
         x: 520; y: 62; width: 492; height: 58
-        wrapMode: Text.WordWrap; fontSizeMode: Text.Fit; minimumPixelSize: 12; font.pixelSize: 16
+        wrapMode: Text.WordWrap; fontSizeMode: Text.Fit; minimumPixelSize: 12; font.pixelSize: Theme.fontMd
         font.bold: !!screen.r.problem || !!screen.v.message
-        color: screen.r.problem || (screen.v.message && !screen.v.messageGood) ? "#a3261b" : screen.v.message ? "#14633f" : "#4a545e"
+        color: screen.r.problem || (screen.v.message && !screen.v.messageGood) ? Theme.danger : screen.v.message ? Theme.primary : Theme.textMuted
         text: screen.r.problem || screen.v.message || [screen.r.notes, screen.r.unfinished].filter(Boolean).join(" ")
     }
 
@@ -26,14 +26,14 @@ Item {
         property var row: ({})
         property bool strong: false
         width: 1008; height: 44
-        Label { x: 4; y: line.row.below ? 3 : 0; height: line.row.below ? 22 : 44; verticalAlignment: Text.AlignVCenter; width: screen.nameWidth - 12; font.pixelSize: 17; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 13; font.bold: line.strong; text: line.row.name || "" }
-        Label { x: 4; y: 24; width: screen.nameWidth - 12; font.pixelSize: 14; color: "#4a545e"; text: line.row.below || "" }
+        Label { x: 4; y: line.row.below ? 3 : 0; height: line.row.below ? 22 : 44; verticalAlignment: Text.AlignVCenter; width: screen.nameWidth - 12; font.pixelSize: Theme.fontMd; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 13; font.bold: line.strong; text: line.row.name || "" }
+        Label { x: 4; y: 24; width: screen.nameWidth - 12; font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: line.row.below || "" }
         Repeater {
             model: line.row.cells || []
             Label {
                 x: screen.nameWidth + index * screen.cellWidth; width: screen.cellWidth - 6; height: 44
                 horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter
-                font.pixelSize: 17; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 10; font.bold: line.strong
+                font.pixelSize: Theme.fontMd; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 10; font.bold: line.strong
                 text: modelData
             }
         }
@@ -45,10 +45,10 @@ Item {
             x: index === 0 ? 12 : 8 + screen.nameWidth + (index - 1) * screen.cellWidth
             y: 126; width: index === 0 ? screen.nameWidth - 12 : screen.cellWidth - 6
             horizontalAlignment: index === 0 ? Text.AlignLeft : Text.AlignRight
-            font.pixelSize: 16; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 11; font.bold: true; color: "#1f3b57"; text: modelData
+            font.pixelSize: Theme.fontMd; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 11; font.bold: true; color: Theme.selected; text: modelData
         }
     }
-    Rectangle { x: 8; y: 150; width: 1008; height: 1; color: "#8b949e" }
+    Rectangle { x: 8; y: 150; width: 1008; height: 1; color: Theme.border }
     Label { x: 12; y: 168; visible: (screen.r.rows || []).length === 0; text: "Nothing in these days." }
     Column {
         x: 8; y: 152
@@ -56,12 +56,12 @@ Item {
             model: screen.r.rows || []
             Rectangle {
                 width: 1008; height: 44
-                color: index % 2 ? "#e6eaee" : "transparent"
+                color: index % 2 ? Theme.surfaceRowAlt : "transparent"
                 Line { row: modelData }
             }
         }
     }
-    Rectangle { x: 8; y: 550; width: 1008; height: 1; color: "#8b949e" }
+    Rectangle { x: 8; y: 550; width: 1008; height: 1; color: Theme.border }
     Line { x: 8; y: 552; strong: true; row: screen.r.total || ({}) }
 
     // Down one column, then the other. What does not fit is on further pages, so that all of it can be read.
@@ -74,8 +74,8 @@ Item {
             model: screen.r.lines || []
             Item {
                 width: sums.lineWidth; height: 22
-                Label { width: parent.width - 112; font.pixelSize: 16; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 13; color: "#4a545e"; text: modelData.label }
-                Label { x: parent.width - 108; width: 108; horizontalAlignment: Text.AlignRight; font.pixelSize: 16; text: modelData.amount }
+                Label { width: parent.width - 112; font.pixelSize: Theme.fontMd; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 13; color: Theme.textMuted; text: modelData.label }
+                Label { x: parent.width - 108; width: 108; horizontalAlignment: Text.AlignRight; font.pixelSize: Theme.fontMd; text: modelData.amount }
             }
         }
     }

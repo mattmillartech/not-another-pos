@@ -1303,7 +1303,7 @@ def test_other_methods_inline_split_and_staged_debit_cancel(screen) -> None:
     assert controller.view["pay"]["stagedCard"] == "Debit"
     assert controller.sale.pending is None and not controller.sale.frozen and not controller.view["pay"]["locked"]
     # Accidental Debit tap can be cancelled freely.
-    tap(552, 716)  # Cancel
+    tap(86, 724)  # Cancel
     assert controller.view["pay"]["stagedCard"] == ""
     assert controller.sale.pending is None and not controller.sale.frozen and not controller.view["pay"]["locked"]
     assert controller.view["pay"]["mode"] == "others"
@@ -2481,9 +2481,15 @@ def test_export_template_and_reimport_unchanged_end_to_end(screen, tmp_path) -> 
     controller.set_import_folder(tmp_path)
     admin(controller)
     controller.exportTemplate()
+    admin_view = controller.view["admin"]
+    assert admin_view["exportFiles"] is not None
+    assert admin_view["exportKind"] == "template"
+    assert admin_view["exportFileName"] == "napos-catalogue-template.csv"
+    controller.adminExportSaveHere()
     wait_idle(controller)
     template = tmp_path / "napos-catalogue-template.csv"
     assert template.exists()
+    assert controller.view["admin"]["exportFiles"] is None
     assert "napos-catalogue-template.csv" in controller.view["adminNotice"]
 
     controller.go("import")
@@ -2595,10 +2601,172 @@ def test_export_catalog_csv_from_admin_products(screen, tmp_path) -> None:
     controller.set_import_folder(tmp_path)
     admin(controller)
     controller.exportCatalog()
+    admin_view = controller.view["admin"]
+    assert admin_view["exportFiles"] is not None
+    assert admin_view["exportKind"] == "catalogue"
+    assert admin_view["exportFileName"] == "napos-catalogue-export.csv"
+    controller.adminExportSaveHere()
     wait_idle(controller)
     dest = tmp_path / "napos-catalogue-export.csv"
     assert dest.exists()
+    assert controller.view["admin"]["exportFiles"] is None
     assert "bread,Bread loaf,6.50" in dest.read_text(encoding="utf-8")
+
+
+def _visible_texts(root) -> list[str]:
+    texts: list[str] = []
+
+    def walk(item) -> None:
+        if item is None or not item.isVisible():
+            return
+        text = item.property("text")
+        if isinstance(text, str) and text:
+            texts.append(text)
+        for child in item.childItems():
+            walk(child)
+
+    walk(root)
+    return texts
+
+
+def test_admin_export_folder_picker_busy_overlay_guards_and_error_recovery(
+    screen, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from napos.ui import controller as controller_mod
+
+    controller, view, _ = screen
+    dest_dir = tmp_path / "exports"
+    dest_dir.mkdir()
+    controller.set_import_folder(tmp_path)
+    admin(controller)
+
+    # Opening picker, browsing, going up, and canceling
+    controller.exportTemplate()
+    assert controller.view["admin"]["exportFiles"] is not None
+    assert controller.view["admin"]["exportKind"] == "template"
+    controller.adminExportBrowse(str(dest_dir))
+    assert controller.view["admin"]["exportFiles"]["folder"] == str(dest_dir.resolve())
+    controller.adminExportUp()
+    assert controller.view["admin"]["exportFiles"]["folder"] == str(tmp_path.resolve())
+    controller.adminExportCancel()
+    assert controller.view["admin"]["exportFiles"] is None
+
+    # Leaving admin via go() resets an open picker so it never reappears on return
+    controller.exportCatalog()
+    assert controller.view["admin"]["exportFiles"] is not None
+    controller.go("reports")
+    assert controller.view["screen"] == "reports"
+    controller.go("admin")
+    assert controller.view["screen"] == "admin"
+    assert controller.view["admin"]["exportFiles"] is None
+
+    # Blocking write verifies busy state, overlay text, concurrent tap guards, and go() blocking
+    started = Event()
+    release = Event()
+    calls = 0
+    original_write = controller_mod.write_catalog_file
+
+    def slow_write(folder: Path, products, methods) -> Path:
+        nonlocal calls
+        calls += 1
+        started.set()
+        release.wait(timeout=5)
+        return original_write(folder, products, methods)
+
+    monkeypatch.setattr(controller_mod, "write_catalog_file", slow_write)
+
+    controller.exportCatalog()
+    controller.adminExportBrowse(str(dest_dir))
+    controller.adminExportSaveHere()
+    try:
+        assert started.wait(timeout=2)
+        QTest.qWait(30)
+
+        files = controller.view["admin"]["exportFiles"]
+        assert files is not None
+        assert files["busy"] is True
+        assert files["busyText"] == "Exporting catalogue..."
+        assert "Exporting catalogue..." in _visible_texts(view.rootObject())
+
+        # Concurrent taps and navigation must be blocked while busy
+        controller.adminExportSaveHere()
+        controller.exportCatalog()
+        controller.exportTemplate()
+        controller.adminExportCancel()
+        controller.go("sell")
+        controller.go("reports")
+        assert controller.view["screen"] == "admin"
+        assert controller.view["admin"]["exportFiles"] is not None
+        assert controller.view["admin"]["exportFiles"]["busy"] is True
+        assert calls == 1
+    finally:
+        release.set()
+
+    wait_idle(controller)
+    assert controller.view["admin"]["exportFiles"] is None
+    assert controller._importer.folder == dest_dir.resolve()
+    assert (dest_dir / "napos-catalogue-export.csv").exists()
+    assert "napos-catalogue-export.csv" in controller.view["adminNotice"]
+    assert "Exporting catalogue..." not in _visible_texts(view.rootObject())
+
+    # Write failure clears busy, keeps picker open, and exposes error in picker.error
+    def failing_write(folder: Path) -> Path:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(controller_mod, "write_template_file", failing_write)
+    controller.exportTemplate()
+    controller.adminExportSaveHere()
+    wait_idle(controller)
+    files = controller.view["admin"]["exportFiles"]
+    assert files is not None
+    assert files["busy"] is False
+    assert "disk full" in files["error"]
+
+
+def test_import_screen_export_blocks_concurrent_taps(screen, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from napos.ui import controller as controller_mod
+
+    controller, _, _ = screen
+    controller.set_import_folder(tmp_path)
+    admin(controller, "import")
+
+    started = Event()
+    release = Event()
+    template_calls = 0
+    catalog_calls = 0
+    original_template = controller_mod.write_template_file
+    original_catalog = controller_mod.write_catalog_file
+
+    def slow_template(folder: Path) -> Path:
+        nonlocal template_calls
+        template_calls += 1
+        started.set()
+        release.wait(timeout=5)
+        return original_template(folder)
+
+    def counted_catalog(folder: Path, products, methods) -> Path:
+        nonlocal catalog_calls
+        catalog_calls += 1
+        return original_catalog(folder, products, methods)
+
+    monkeypatch.setattr(controller_mod, "write_template_file", slow_template)
+    monkeypatch.setattr(controller_mod, "write_catalog_file", counted_catalog)
+
+    controller.exportTemplate()
+    try:
+        assert started.wait(timeout=2)
+        assert controller.view["importing"]["busy"] is True
+        assert controller.view["importing"]["busyText"] == "Exporting template..."
+        controller.exportTemplate()
+        controller.exportCatalog()
+        assert template_calls == 1
+        assert catalog_calls == 0
+    finally:
+        release.set()
+
+    wait_idle(controller)
+    assert controller.view["importing"]["busy"] is False
+    assert (tmp_path / "napos-catalogue-template.csv").exists()
 
 
 def preview_file(controller: Controller, path: Path, text: str) -> dict:
