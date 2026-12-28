@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import os
 import shutil
+import stat
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -243,6 +244,54 @@ def test_the_recovery_key_is_asked_when_the_key_there_does_not_open_the_backup(
     assert done.kept is not None and (done.kept / "till.key").read_bytes() == old
     assert (done.kept / "till.db").exists() == (state != "key only")
     assert not list(folder.glob("*.restore-*"))
+
+
+def test_the_recovery_key_is_asked_when_reading_the_key_file_raises_os_error(
+    shop: tuple[Path, Path, bytes, dict[str, Any]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, copy, key, taken = shop
+    folder = new_computer(tmp_path)
+    old = (folder / "till.key").read_bytes()
+
+    def refuse(_path: Path) -> bytes:
+        raise PermissionError("unsafe permissions")
+
+    monkeypatch.setattr(restore, "read_key", refuse)
+    done = restore.restore(copy, folder, lambda: recovery_text(key))
+    assert read_key(folder / "till.key") == key
+    assert read_totals(folder) == taken
+    assert done.kept is not None and (done.kept / "till.key").read_bytes() == old
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks and file modes")
+@pytest.mark.parametrize("state", ["symlink", "untightenable mode"])
+def test_the_recovery_key_is_asked_for_symlink_or_untightenable_key_on_posix(
+    shop: tuple[Path, Path, bytes, dict[str, Any]], tmp_path: Path, state: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, copy, key, taken = shop
+    folder = new_computer(tmp_path)
+    key_file = folder / "till.key"
+    if state == "symlink":
+        other = tmp_path / "elsewhere.key"
+        other.write_bytes(key_file.read_bytes())
+        key_file.unlink()
+        key_file.symlink_to(other)
+    else:
+        os.chmod(key_file, 0o644)
+
+        def fail_fchmod(_handle: int, _mode: int) -> None:
+            raise OSError("cannot change mode")
+
+        monkeypatch.setattr(keys.os, "fchmod", fail_fchmod)
+
+    done = restore.restore(copy, folder, lambda: recovery_text(key))
+    assert not key_file.is_symlink()
+    assert stat.S_IMODE(key_file.stat().st_mode) == 0o600
+    assert read_key(key_file) == key
+    assert read_totals(folder) == taken
+    assert done.kept is not None
+    kept_key = done.kept / "till.key"
+    assert kept_key.is_symlink() if state == "symlink" else kept_key.exists()
 
 
 # ----- what the restore reports -----

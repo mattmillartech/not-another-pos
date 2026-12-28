@@ -90,6 +90,100 @@ def test_key_file_is_private_and_never_overwritten(tmp_path: Path, key: bytes) -
         create_key(path)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits are not enforced on Windows")
+@pytest.mark.parametrize("mode", [0o644, 0o640])
+def test_read_key_tightens_owned_group_or_world_accessible_posix_modes(tmp_path: Path, key: bytes, mode: int) -> None:
+    path = tmp_path / "till.key"
+    os.chmod(path, mode)
+    assert read_key(path) == key
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits are not enforced on Windows")
+@pytest.mark.parametrize("mode", [0o644, 0o640])
+def test_read_key_refuses_unsafe_posix_modes_when_tightening_fails(
+    tmp_path: Path, key: bytes, mode: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "till.key"
+    os.chmod(path, mode)
+
+    def fail_fchmod(_handle: int, _mode: int) -> None:
+        raise OSError(errno.EPERM, "operation not permitted")
+
+    monkeypatch.setattr(keys.os, "fchmod", fail_fchmod)
+    with pytest.raises(PermissionError, match="0600"):
+        read_key(path)
+    assert stat.S_IMODE(path.stat().st_mode) == mode
+
+    monkeypatch.setattr(keys.os, "fchmod", lambda _handle, _mode: None)
+    with pytest.raises(PermissionError, match="0600"):
+        read_key(path)
+    assert stat.S_IMODE(path.stat().st_mode) == mode
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits are not enforced on Windows")
+def test_read_key_refuses_unsafe_posix_modes_when_not_owned_by_current_user(
+    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "till.key"
+    os.chmod(path, 0o644)
+    called: list[tuple[int, int]] = []
+    monkeypatch.setattr(keys.os, "geteuid", lambda: path.stat().st_uid + 1)
+    monkeypatch.setattr(keys.os, "fchmod", lambda handle, mode: called.append((handle, mode)))
+    with pytest.raises(PermissionError, match="0600"):
+        read_key(path)
+    assert called == []
+    assert stat.S_IMODE(path.stat().st_mode) == 0o644
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need extra rights on Windows")
+def test_read_key_rejects_symlinks_on_posix_and_simulated_windows(
+    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "till.key"
+    link = tmp_path / "link.key"
+    link.symlink_to(target)
+
+    with pytest.raises(OSError) as posix_error:
+        read_key(link)
+    assert posix_error.value.errno == errno.ELOOP
+
+    monkeypatch.setattr(keys.os, "name", "nt")
+    with pytest.raises(OSError, match="is a link"):
+        read_key(link)
+
+
+def test_read_key_accepts_regular_file_on_simulated_windows(
+    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "till.key"
+    if os.name != "nt":
+        os.chmod(path, 0o644)
+    monkeypatch.setattr(keys.os, "name", "nt")
+    assert read_key(path) == key
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory open and mkfifo semantics")
+def test_read_key_rejects_non_regular_files(tmp_path: Path) -> None:
+    folder = tmp_path / "keydir"
+    folder.mkdir(mode=0o700)
+    with pytest.raises(ValueError, match="not a regular file"):
+        read_key(folder)
+
+    fifo = tmp_path / "key.fifo"
+    os.mkfifo(fifo, 0o600)
+    with pytest.raises(ValueError, match="not a regular file"):
+        read_key(fifo)
+
+
+@pytest.mark.parametrize("payload", [b"", b"short", b"x" * (keys.LENGTH - 1), b"x" * (keys.LENGTH + 1)])
+def test_read_key_rejects_wrong_length_files(tmp_path: Path, key: bytes, payload: bytes) -> None:
+    path = tmp_path / "till.key"
+    path.write_bytes(payload)
+    with pytest.raises(ValueError, match="not a database key"):
+        read_key(path)
+
+
 def test_the_file_on_disk_is_encrypted(tmp_path: Path, store: Store, key: bytes) -> None:
     store.save_sale("c1", "Alex", paid_sale())
     store.db.close()
