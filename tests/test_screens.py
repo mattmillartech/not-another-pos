@@ -505,11 +505,86 @@ def test_the_demo_passcode_hint_goes_once_it_is_changed(screen) -> None:
     controller.start("Alex")
     admin(controller, "settings")
     controller.choosePasscode("Admin")
+    assert controller.view["lock"]["title"] == "Admin passcode"
+    enter(controller)
+    assert controller.view["lock"]["title"] == "Choose a passcode for Admin"
     enter(controller, "5555")
     enter(controller, "5555")
     controller.go("sell")
     controller.go("admin")
     assert controller.view["lock"]["hint"] == ""
+    enter(controller)  # old demo passcode no longer works
+    assert controller.view["screen"] == "sell"
+    enter(controller, "5555")
+    assert controller.view["screen"] == "admin"
+
+
+def test_changing_an_admin_passcode_requires_reauth_on_settings(screen) -> None:
+    controller, _, _ = screen
+    now = [1000.0]
+    controller.now = lambda: now[0]
+    controller.start("Alex")
+
+    # Elevated on non-settings admin screens: rejected without opening a lock prompt.
+    for other_screen in ("admin", "staff", "reports", "close"):
+        admin(controller, other_screen)
+        controller.choosePasscode("Admin")
+        assert not controller.view["lock"]
+
+    # On settings, changing an existing admin passcode requires current admin passcode first.
+    controller.go("settings")
+    controller.choosePasscode("Admin")
+    assert controller.view["lock"]["title"] == "Admin passcode"
+
+    # Wrong passcodes increment failures, enforce lockout, and never open Lock("set").
+    for _attempt in range(5):
+        enter(controller, "0000")
+    assert controller.view["lock"]["title"] == "Admin passcode"
+    assert "Wait 30 seconds" in controller.view["lock"]["message"]
+    assert controller.till.people["Admin"].failures == 5
+
+    # Cancelling closes the lock modal, stays on settings, and leaves passcode unchanged.
+    controller.lockCancel()
+    assert not controller.view["lock"] and controller.view["screen"] == "settings"
+
+    # After lockout expires, valid current passcode transitions to Lock("set", "Admin").
+    now[0] += 31
+    controller.choosePasscode("Admin")
+    assert controller.view["lock"]["title"] == "Admin passcode"
+    enter(controller)
+    assert controller.view["lock"]["title"] == "Choose a passcode for Admin"
+    enter(controller, "9876")
+    enter(controller, "9876")
+    assert not controller.view["lock"] and controller.view["screen"] == "settings"
+    assert not controller._demo_hint
+
+    # Old passcode is rejected and new passcode is accepted.
+    controller.go("sell")
+    controller.go("admin")
+    enter(controller)
+    assert controller.view["screen"] == "sell"
+    enter(controller, "9876")
+    assert controller.view["screen"] == "admin"
+
+
+def test_first_time_admin_passcode_setup_on_settings_skips_reauth(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "settings")
+    unset_admin = replace(controller.till.people["Admin"], passcode="", failures=0, locked_until=0.0)
+    controller.till.keep([unset_admin])
+
+    controller.choosePasscode("Admin")
+    assert controller.view["lock"]["title"] == "Choose a passcode for Admin"
+    enter(controller, "6789")
+    enter(controller, "6789")
+    assert not controller.view["lock"] and controller.view["screen"] == "settings"
+    assert controller.till.people["Admin"].passcode
+
+    controller.go("sell")
+    controller.go("admin")
+    enter(controller, "6789")
+    assert controller.view["screen"] == "admin"
 
 
 def test_an_unset_typed_quantity_cannot_be_reviewed(screen) -> None:
