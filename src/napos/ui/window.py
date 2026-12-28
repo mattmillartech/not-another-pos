@@ -88,8 +88,8 @@ class TillView(QQuickView):
                     controller.field_restore(self._before_burst)
                 if burst and controller.field_takes_scan:
                     controller.scan_field(kb_scanner.take())
-                else:
-                    kb_scanner.key(text or "\r", at, repeated)
+                elif not kb_scanner.key(text or "\r", at, repeated) and burst:
+                    controller.scan_not_read()
                 if burst:
                     self._scan_ended = at
                     event.accept()

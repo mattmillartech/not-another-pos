@@ -226,7 +226,7 @@ class Controller(
             self._open_devices()
         self._simulated = self.till.drawer_simulated or (self.printer is not None and self.printer.status().simulated)
         self._test_print: object | None = None
-        self._printer_call = Patience("printer", PRINTER_WAIT)
+        self._printer_calls: dict[str, Patience] = {}  # by printer name, kept while the till runs
         self.scanner = scanner
         self._last_receipt: tuple[str, ...] = ()
         if self.scanner is not None:
@@ -2584,10 +2584,19 @@ class Controller(
         if discount.amount and self.sale.amount_used(discount.label, self._discount_line):
             self._emit(f"{discount.label} is already used on this sale.")
             return
+        index = self._discount_line
+        if (
+            index is not None
+            and 0 <= index < len(self.sale.lines)
+            and self.sale.lines[index].discount_kind == "override"
+        ):
+            self._emit("The admin set this price. A code cannot change it.")
+            return
+        label = self._discount_label()
+        if label is not None and admin_discount_label(label):
+            self._emit("Ask the admin to change this discount.")
+            return
         if self._discount_line is not None and 0 <= self._discount_line < len(self.sale.lines):
-            if self.sale.lines[self._discount_line].discount_kind == "override":
-                self._emit("The admin set this price. A code cannot change it.")
-                return
             self._undo = self._basket_before_discount(self._discount_line)
             kind = "percent" if discount.points else "amount"
             value = discount.points if discount.points else discount.amount
@@ -3571,10 +3580,6 @@ class Controller(
         if self._save(lambda: self.till.set_devices(settings)):
             if printer_changed:
                 self._test_print = None
-            if settings.printer != before.printer:
-                # A call still stuck on the printer chosen before must not hold up this one. Any other
-                # change leaves the same printer, which must not be sent a second job beside the first.
-                self._printer_call = Patience("printer", PRINTER_WAIT)
             self._open_devices()
             self._emit()
 
@@ -3623,8 +3628,9 @@ class Controller(
             else:
                 self._emit(str(error) if isinstance(error, DeviceError) else "The test slip did not print.")
 
+        gate = self._printer_gate()
         self._emit()
-        self._run_off_thread(lambda: self._send_receipt(printer, TEST_SLIP), done)
+        self._run_off_thread(lambda: self._send_receipt(printer, gate, TEST_SLIP), done)
 
     # ----- shop & receipts -----
 
@@ -3740,8 +3746,9 @@ class Controller(
             else:
                 self._emit(str(error) if isinstance(error, DeviceError) else "The test receipt did not print.")
 
+        gate = self._printer_gate()
         self._emit()
-        self._run_off_thread(lambda: self._send_receipt(printer, lines), done)
+        self._run_off_thread(lambda: self._send_receipt(printer, gate, lines), done)
 
     # ----- scanner, receipt printer -----
 
@@ -3890,6 +3897,18 @@ class Controller(
             and not self._marking
             and not self._picture_for
         )
+
+    def scan_not_read(self) -> None:
+        """Say that a scan was lost, wherever one that was read would have said or done something."""
+        message = "Not read. Scan again."
+        if self._naming and self._naming.purpose == "barcode" and self._elevated and not self._lock:
+            self._naming.message = message
+            self._emit()
+        elif self._admin_scan_active():
+            self._admin_notice = message
+            self._emit()
+        elif self._screen in ("sell", "pay", "saved") and not (self._lock or self._naming or self._drawer_action):
+            self._emit(message)
 
     def _on_scan(self, code: str) -> None:
         """Add what was scanned, or say why it was not."""
@@ -4070,18 +4089,27 @@ class Controller(
                     message = f"{message} {note}".strip()
                 self._emit(message)
 
+        gate = self._printer_gate()
         self._emit()
-        self._run_off_thread(lambda: self._send_receipt(printer, receipt, reprint=True), done)
+        self._run_off_thread(lambda: self._send_receipt(printer, gate, receipt, reprint=True), done)
 
-    def _send_receipt(self, printer: ReceiptPrinter, lines: tuple[str, ...], *, reprint: bool = False) -> None:
+    def _printer_gate(self) -> Patience:
+        """The wait that belongs to the chosen printer. Take it along with the printer itself.
+
+        A call stuck on one printer does not hold up another, and coming back to it, or changing
+        something else about it, does not send it a second job beside the first.
+        """
+        return self._printer_calls.setdefault(self.till.devices.printer, Patience("printer", PRINTER_WAIT))
+
+    def _send_receipt(
+        self, printer: ReceiptPrinter, gate: Patience, lines: tuple[str, ...], *, reprint: bool = False
+    ) -> None:
         if not isinstance(printer, EscposPrinter):
-            self._printer_call.call(lambda: printer.print_receipt(lines, reprint=reprint))
+            gate.call(lambda: printer.print_receipt(lines, reprint=reprint))
             return
         deadline = monotonic() + PRINTER_WAIT
         try:
-            self._printer_call.call(
-                lambda: printer.print_receipt(lines, reprint=reprint, deadline=deadline), deadline=deadline
-            )
+            gate.call(lambda: printer.print_receipt(lines, reprint=reprint, deadline=deadline), deadline=deadline)
         except DeviceError as error:
             if error.code == "timeout":
                 raise DeviceError(
@@ -4096,9 +4124,11 @@ class Controller(
         if printer is None:
             return
         self._saved = {**self._saved, "printing": True, "printerAlert": "", "reprintStatus": ""}
-        self._print_receipt(printer, receipt, number, reprint=reprint)
+        self._print_receipt(printer, self._printer_gate(), receipt, number, reprint=reprint)
 
-    def _print_receipt(self, printer: ReceiptPrinter, receipt: tuple[str, ...], number: str, *, reprint: bool) -> None:
+    def _print_receipt(
+        self, printer: ReceiptPrinter, gate: Patience, receipt: tuple[str, ...], number: str, *, reprint: bool
+    ) -> None:
         def done(_: Any, error: Exception | None) -> None:
             problem = code = ""
             if error is not None:
@@ -4115,7 +4145,7 @@ class Controller(
                 else:
                     self._emit(f"The receipt for sale {number} did not print. The sale is saved.")
 
-        self._run_off_thread(lambda: self._send_receipt(printer, receipt, reprint=reprint), done)
+        self._run_off_thread(lambda: self._send_receipt(printer, gate, receipt, reprint=reprint), done)
 
     def _finish_or_stay(self, change: int) -> None:
         if not self.sale.complete:
@@ -4136,7 +4166,7 @@ class Controller(
         with self.till.defer_drawer(pulses.append):
             drawer_alert = self.till.open_for_sale(number)
         receipt_no = str(number)
-        printer, receipt = self.printer, self._last_receipt
+        printer, receipt, gate = self.printer, self._last_receipt, self._printer_gate()
         self._saved = {
             "receipt": receipt_no,
             "total": money(self.sale.total),
@@ -4164,7 +4194,9 @@ class Controller(
                 self._emit_drawer_fallback(problem)
 
         start_print = (
-            (lambda: self._print_receipt(printer, receipt, receipt_no, reprint=False)) if printer is not None else None
+            (lambda: self._print_receipt(printer, gate, receipt, receipt_no, reprint=False))
+            if printer is not None
+            else None
         )
         # Pulse the drawer before the receipt prints: the clerk owes change, and a shared transport must not drop it.
         self._dispatch_drawer(pulses, on_sale_drawer_problem, then=start_print)
@@ -5508,7 +5540,8 @@ class Controller(
                     }
                 self._emit(self._message)
 
-        self._run_off_thread(lambda: self._send_receipt(printer, lines, reprint=reprint), done)
+        gate = self._printer_gate()
+        self._run_off_thread(lambda: self._send_receipt(printer, gate, lines, reprint=reprint), done)
 
     @Slot(int)
     def closeDoneTurnMethods(self, by: int) -> None:

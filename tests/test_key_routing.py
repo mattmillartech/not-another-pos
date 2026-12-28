@@ -451,3 +451,27 @@ def test_manual_typing_at_90ms_with_quick_enter_submits_normally(
     _send_key(view, Qt.Key.Key_Return, "\r", gap=40)
     assert not controller.view["naming"]
     assert controller._query == "bread"
+
+
+def test_a_stalled_scan_on_the_sell_screen_asks_for_another(mounted: tuple[Controller, QQuickView]) -> None:
+    controller, view = mounted
+    controller.start("Alex")
+    assert controller.input_mode == "scan"
+
+    _send_split_scan(view, "000", "1005")
+    assert controller.view["message"] == "Not read. Scan again."
+    assert not controller.sale.lines
+
+
+def test_what_was_typed_just_before_a_scan_is_kept(mounted: tuple[Controller, QQuickView]) -> None:
+    controller, view = mounted
+    controller.start("Alex")
+    controller.openSearch()
+
+    _type_text(view, "br", gap=100)
+    for number, digit in enumerate("0001005"):
+        _send_key(view, Qt.Key(ord(digit)), digit, gap=100 if number == 0 else 10)
+    _send_key(view, Qt.Key.Key_Return, "\r", gap=10)
+
+    assert controller.view["naming"]["text"].casefold() == "br"
+    assert controller.view["naming"]["message"] == "Not read. Scan again."

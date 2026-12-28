@@ -529,12 +529,6 @@ def read_failed_after_an_error() -> serial.SerialException:
 
 # The words pyserial uses, on each system, once a port that was open goes away.
 UNPLUGGED = [
-    (
-        "linux",
-        serial.SerialException(
-            "device reports readiness to read but returned no data (device disconnected or multiple access on port?)"
-        ),
-    ),
     ("linux", read_failed_after_an_error()),
     ("win32", serial.SerialException("ClearCommError failed (PermissionError(13, 'Access is denied.', None, 5))")),
     ("win32", serial.SerialException("ClearCommError failed (OSError(22, 'Not recognized.', None, 22))")),
@@ -557,6 +551,23 @@ def test_serial_scale_says_that_a_port_which_went_away_was_unplugged(
     try:
         until(lambda: scale.status().message == "PORT9 was not found or the scale was unplugged.")
         assert not scale.status().connected
+    finally:
+        scale.close()
+
+
+def test_serial_scale_names_both_causes_when_pyserial_cannot_tell_them_apart() -> None:
+    error = serial.SerialException(
+        "device reports readiness to read but returned no data (device disconnected or multiple access on port?)"
+    )
+
+    class Silent(Port):
+        def read(self, size: int = 1) -> bytes:
+            raise error
+
+    scale = SerialScale("PORT9", 9600, opener=lambda name, baud: Silent(b""))
+    try:
+        until(lambda: "unplugged" in scale.status().message and "another program" in scale.status().message)
+        assert "PORT9" in scale.status().message
     finally:
         scale.close()
 

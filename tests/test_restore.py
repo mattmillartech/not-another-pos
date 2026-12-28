@@ -776,3 +776,12 @@ def test_a_finishing_run_that_cannot_name_the_old_files_still_says_to_keep_them(
     (folder / "till.restoring").mkdir()  # stopped between removing its note and removing it
     assert main(["--restore", str(copy), "--trial", str(folder)]) == 0
     assert "replaced-" in capsys.readouterr().out
+
+
+def test_a_restore_to_a_drive_that_is_not_there_says_so(
+    shop: tuple[Path, Path, bytes, dict[str, Any]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, copy, _, _ = shop
+    monkeypatch.setattr(Path, "exists", lambda path, **kwargs: False)  # as for Q:\\till where there is no Q:
+    with pytest.raises(restore.RestoreError, match="no drive"):
+        restore.restore(copy, tmp_path / "till", never_asked)

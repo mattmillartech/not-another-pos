@@ -80,7 +80,11 @@ class KeyboardScanner(_ScannerListeners):
 
     def starts_burst(self, at: int) -> bool:
         """Whether a key at this time would be the first of what may turn out to be a scan."""
-        return not self._typed or not 0 <= at - self._last <= self.SPLIT_GUARD
+        gap = at - self._last
+        if not self._typed or not 0 <= gap <= self.SPLIT_GUARD:
+            return True
+        # Later than GAP, it goes on a scan that stalled only if the keys before came faster than a hand types.
+        return gap > self.GAP and not self._split_prefix and len(self._typed.strip()) < 2
 
     def ends_burst(self, at: int) -> bool:
         """Whether Enter or Tab at this time would end a scan, good or spoilt, rather than typing."""

@@ -4194,7 +4194,7 @@ def test_more_with_an_admin_line_discount_needs_the_admin_again(screen, kind, ty
     assert not controller.view["lock"] and controller.view["total"] == one
 
 
-@pytest.mark.parametrize("by", ["removed", "replaced by a code"])
+@pytest.mark.parametrize("by", ["removed", "replaced by the admin"])
 @pytest.mark.parametrize("kind", ["percent", "amount"])
 def test_undo_does_not_bring_back_an_admin_line_discount(screen, kind, by) -> None:
     controller, _, _ = screen
@@ -4208,7 +4208,10 @@ def test_undo_does_not_bring_back_an_admin_line_discount(screen, kind, by) -> No
         enter(controller)
         controller.removeDiscount()
     else:
-        give_code(controller, "555")
+        controller.adminDiscount()
+        enter(controller)
+        type_keys(controller, "1")
+        controller.applyDiscount()
     after = controller.view["total"]
     assert not controller.view["canUndo"]
     controller.undo()
@@ -4444,3 +4447,36 @@ def test_clerk_can_remove_staff_and_code_discounts_in_staff_and_code_modes(
         assert controller.view["total"] == "$20.00"
     finally:
         controller.close()
+
+
+@pytest.mark.parametrize("place", ["sale", "line"])
+@pytest.mark.parametrize("kind", ["percent", "amount"])
+def test_a_code_does_not_replace_what_the_admin_allowed(screen, kind, place) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+
+    def open_panel() -> None:
+        if place == "sale":
+            controller.openDiscount()
+        else:
+            controller.typeQuantity(0)
+            controller.openLineDiscount()
+
+    open_panel()
+    controller.adminDiscount()
+    enter(controller)
+    if place == "sale":
+        controller.discountByAmount(kind == "amount")
+    else:
+        controller.discountKind(kind)
+    type_keys(controller, "5")
+    controller.applyDiscount()
+    total = controller.view["total"]
+
+    open_panel()
+    give_code(controller, "555")
+
+    assert controller.view["message"] == "Ask the admin to change this discount."
+    assert controller.view["total"] == total
+    assert controller.view["discount"]["removable"] is False

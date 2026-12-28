@@ -96,8 +96,10 @@ def _port_fault(port: str, error: BaseException) -> str:
     # pyserial's Windows backend embeds WinError's repr in SerialException.
     detail = str(error) if isinstance(error, serial.SerialException) else ""
     # The port was open and was ours, so "access denied" here does not mean that another program has it.
-    if detail.startswith(_LOST_ON_WINDOWS) or "device disconnected" in detail:
+    if detail.startswith(_LOST_ON_WINDOWS):
         return unplugged
+    if "device disconnected or multiple access" in detail:  # pyserial cannot tell which
+        return f"{port} was unplugged, or another program is reading it too."
     if (
         isinstance(error, PermissionError)
         or isinstance(cause, PermissionError)

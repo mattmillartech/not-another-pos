@@ -149,7 +149,9 @@ def _owner(path: Path) -> int:
 def _refuse_another_account(folder: Path) -> None:
     """Stop before making files the till could not open, as when the administrator runs the restore."""
     account = _account()
-    there = next(path for path in (folder, *folder.parents) if path.exists())
+    there = next((path for path in (folder, *folder.parents) if path.exists()), None)
+    if there is None:
+        raise RestoreError(f"There is no drive for {folder}. Connect it, or choose another folder.")
     if account is None:  # Windows
         another = owned_by_another_windows_user(there) and (there == folder or windows_is_admin())
     else:

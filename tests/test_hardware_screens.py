@@ -272,12 +272,55 @@ def test_another_setting_does_not_send_a_second_job_to_a_hung_printer(tmp_path: 
     try:
         admin(controller, "devices")
         controller.nextPrinter()
-        gate = controller._printer_call
+        gate = controller._printer_gate()
         controller.togglePaper()
         controller.nextScaleSpeed()
-        assert controller._printer_call is gate
+        assert controller._printer_gate() is gate
         controller.nextPrinter()
-        assert controller._printer_call is not gate
+        assert controller._printer_gate() is not gate
     finally:
+        controller.till.close()
+        controller.close()
+
+
+def test_coming_back_to_a_hung_printer_does_not_send_it_a_second_job(
+    tmp_path: Path, app: QCoreApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = threading.Event()
+    jobs: list[bytes] = []
+
+    class HangingSink:
+        def send(self, data: bytes, *, deadline: float | None = None) -> None:
+            jobs.append(data)
+            release.wait(timeout=30)
+
+    class TwoPrinters(Hardware):
+        def printers(self) -> list[str]:
+            return ["Hung printer", "Other printer"]
+
+        def ports(self) -> list[str]:
+            return []
+
+        def open(self, settings: DeviceSettings) -> Devices:
+            sink = HangingSink() if settings.printer == "Hung printer" else Sink()
+            printer = EscposPrinter(sink, settings.columns) if settings.printer else None
+            return Devices(printer, None, None)
+
+    monkeypatch.setattr("napos.ui.controller.PRINTER_WAIT", 0.05)
+    controller = open_app(tmp_path, TwoPrinters())
+    try:
+        admin(controller, "devices")
+        controller.nextPrinter()
+        controller.testPrinter()
+        until(lambda: controller.view["message"] != "")
+        for _ in range(3):  # the other one, none, and round to the hung one
+            controller.nextPrinter()
+        assert controller.view["devices"]["printer"] == "Hung printer"
+        controller.testPrinter()
+        until(lambda: controller.view["message"] != "")
+        assert controller.view["message"] == "The printer is still not answering."
+        assert len(jobs) == 1
+    finally:
+        release.set()
         controller.till.close()
         controller.close()

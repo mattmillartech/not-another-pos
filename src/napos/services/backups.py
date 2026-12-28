@@ -134,7 +134,7 @@ def _make_room(made: Path, size: int) -> bool:
             return True
         # Where something else has filled the drive, or what is left will not go, giving up the history
         # would gain nothing. Asked again before each one, without those that could not be removed.
-        if free + reclaimable < size:
+        if max(free, at_first + freed) + reclaimable < size:
             break
         reclaimable -= bytes_
         try:

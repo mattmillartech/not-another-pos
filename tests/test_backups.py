@@ -766,7 +766,8 @@ def test_the_room_a_copy_needs_is_the_size_of_the_copy(
         assert [path.name for path in copies(usb)] == names
     else:
         take(till, usb)
-        assert [path.name for path in copies(usb)] == [*names[1:], backups.name_for(START)]
+        # Both go: the copy needs the room of both, and the first one's counts although the drive has not said so.
+        assert [path.name for path in copies(usb)] == [*names[2:], backups.name_for(START)]
 
 
 # ----- the export is made beside the database, and then copied -----
@@ -1104,3 +1105,17 @@ def test_a_drive_slow_to_report_freed_room_does_not_lose_more_copies_than_needed
     assert backups._make_room(tmp_path / backups.name_for(START), 2_000)
 
     assert [path.name for path in copies(tmp_path)] == names[2:]
+
+
+def test_a_drive_slow_to_report_freed_room_is_still_given_everything_a_large_copy_needs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    names = older(tmp_path, 5000, 4000, 3000, 2000, 1000)
+    for name in names:
+        (tmp_path / name).write_bytes(bytes(1_000))
+    full_drive = shutil._ntuple_diskusage(5_000, 5_000, 0)  # type: ignore[attr-defined]
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: full_drive)  # says full whatever is removed
+
+    assert backups._make_room(tmp_path / backups.name_for(START), 4_000)
+
+    assert [path.name for path in copies(tmp_path)] == names[4:]
