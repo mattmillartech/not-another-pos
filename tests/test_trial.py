@@ -723,9 +723,59 @@ def test_show_problem_handles_missing_stdio_streams(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(sys, "stdout", None)
     monkeypatch.setattr(start, "QApplication", FakeApp)
     monkeypatch.setattr(start, "QMessageBox", FakeMessageBox)
+    monkeypatch.setattr(start, "use_bundled_font", lambda: "Inter")
 
     start.show_problem("Restore till.key")
     assert len(created_apps) == 1
+    assert dialogs == [(None, "Not Another POS", "Restore till.key")]
+
+
+def test_show_problem_loads_bundled_font_before_dialog(monkeypatch: pytest.MonkeyPatch) -> None:
+    events: list[str] = []
+
+    class FakeApp:
+        def __init__(self, argv: list[str]) -> None:
+            events.append("app")
+
+    class FakeMessageBox:
+        @staticmethod
+        def critical(parent: object, title: str, text: str) -> None:
+            events.append("dialog")
+
+    def fake_font() -> str:
+        events.append("font")
+        return "Inter"
+
+    monkeypatch.setattr(sys, "stderr", None)
+    monkeypatch.setattr(start, "QApplication", FakeApp)
+    monkeypatch.setattr(start, "QMessageBox", FakeMessageBox)
+    monkeypatch.setattr(start, "use_bundled_font", fake_font)
+
+    start.show_problem("Restore till.key")
+    assert events == ["app", "font", "dialog"]
+
+
+def test_show_problem_opens_dialog_when_bundled_font_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    dialogs: list[tuple[object, str, str]] = []
+
+    class FakeApp:
+        def __init__(self, argv: list[str]) -> None:
+            pass
+
+    class FakeMessageBox:
+        @staticmethod
+        def critical(parent: object, title: str, text: str) -> None:
+            dialogs.append((parent, title, text))
+
+    def broken_font() -> str:
+        raise RuntimeError("the font Inter-Regular.otf could not be loaded")
+
+    monkeypatch.setattr(sys, "stderr", None)
+    monkeypatch.setattr(start, "QApplication", FakeApp)
+    monkeypatch.setattr(start, "QMessageBox", FakeMessageBox)
+    monkeypatch.setattr(start, "use_bundled_font", broken_font)
+
+    start.show_problem("Restore till.key")
     assert dialogs == [(None, "Not Another POS", "Restore till.key")]
 
 
