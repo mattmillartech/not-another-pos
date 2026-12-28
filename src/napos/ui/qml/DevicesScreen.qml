@@ -47,7 +47,7 @@ Item {
         Label { text: "Scale port (tap to change)" }
         Btn { width: 480; height: 64; text: d.port || ""; onTapped: componentRoot.app.nextScalePort() }
         Btn { width: 480; height: 56; text: "Scale speed: " + (d.speed || ""); onTapped: componentRoot.app.nextScaleSpeed() }
-        Label { width: 480; height: 64; font.pixelSize: 32; fontSizeMode: Text.Fit; minimumPixelSize: 14; wrapMode: Text.WordWrap; text: componentRoot.app.scaleLine }
+        Label { width: 480; height: 64; font.pixelSize: Theme.fontH1; fontSizeMode: Text.Fit; minimumPixelSize: 14; wrapMode: Text.WordWrap; text: componentRoot.app.scaleLine }
         Item { width: 1; height: 16 }
         Label { text: "Items sold by weight" }
         Btn { width: 480; height: 56; text: "New weighed items are priced per " + (d.unit || ""); onTapped: componentRoot.app.toggleWeightUnit() }
@@ -62,5 +62,5 @@ Item {
         text: d.scanning ? "Scanning..." : "Rescan"
         onTapped: componentRoot.app.rescanDevices()
     }
-    Label { x: 16; y: 720; width: 990; wrapMode: Text.WordWrap; color: v.messageGood ? "#14633f" : "#a3261b"; font.bold: true; text: v.message }
+    Label { x: 16; y: 720; width: 990; wrapMode: Text.WordWrap; color: v.messageGood ? Theme.primary : Theme.danger; font.bold: true; text: v.message }
 }

@@ -33,8 +33,8 @@ Item {
         width: 600
         height: 32
         verticalAlignment: Text.AlignVCenter
-        font.pixelSize: 16
-        color: "#374151"
+        font.pixelSize: Theme.fontMd
+        color: Theme.textSecondary
         elide: Text.ElideLeft
         text: "Folder: " + (list.f.folderLabel || list.f.folder || "")
     }
@@ -59,19 +59,17 @@ Item {
         y: 120
         width: 600
         wrapMode: Text.WordWrap
-        color: "#4a5568"
+        color: Theme.textMuted
         text: list.empty
     }
-    Row {
+    Pager {
         y: 576
-        spacing: 8
-        Btn { width: 160; height: 64; text: "Previous"; enabled: list.f.filePage > 0 && !list.f.busy; onTapped: list.turned(-1) }
-        Label {
-            width: 264; height: 64
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-            text: "Page " + ((list.f.filePage || 0) + 1) + " of " + (list.f.filePages || 1)
-        }
-        Btn { width: 160; height: 64; text: "Next"; enabled: (list.f.filePage || 0) + 1 < (list.f.filePages || 1) && !list.f.busy; onTapped: list.turned(1) }
+        page: list.f.filePage || 0
+        pages: list.f.filePages || 1
+        buttonWidth: 160
+        labelWidth: 264
+        barHeight: 64
+        controlsEnabled: !list.f.busy
+        onTurned: function(delta) { list.turned(delta) }
     }
 }

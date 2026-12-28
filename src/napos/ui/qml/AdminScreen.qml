@@ -5,26 +5,28 @@ Item {
     required property var app
     property var v: componentRoot.app.view
     property var a: v.admin
-    Header { app: componentRoot.app; title: "ADMIN  \u00b7  Products"; admin: true; bannerRight: 444 }
+    property bool exporting: !!a.exportFiles
+    property bool exportBusy: !!(a.exportFiles && a.exportFiles.busy)
+    Header { app: componentRoot.app; title: "ADMIN  \u00b7  Products"; admin: true; navEnabled: !componentRoot.exportBusy; bannerRight: componentRoot.exporting ? 840 : 444 }
     Image {
         x: 452; y: 4; width: 48; height: 48; source: a.picture || ""
         fillMode: Image.PreserveAspectFit
-        visible: !detail.busy
+        visible: !componentRoot.exporting && !detail.busy
     }
     Btn {
-        x: 508; y: 4; width: 162; height: 48; visible: !detail.busy && !!a.key
+        x: 508; y: 4; width: 162; height: 48; visible: !componentRoot.exporting && !detail.busy && !!a.key
         text: a.picture ? "Change picture" : "Add picture"
         onTapped: componentRoot.app.openPictures()
     }
     Btn {
-        x: 678; y: 4; width: 162; height: 48; visible: !detail.busy && !!a.picture
+        x: 678; y: 4; width: 162; height: 48; visible: !componentRoot.exporting && !detail.busy && !!a.picture
         text: "Remove picture"
         onTapped: componentRoot.app.removePicture()
     }
-    Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: componentRoot.app.go("sell") }
+    Btn { x: 848; y: 4; width: 168; height: 48; enabled: !componentRoot.exportBusy; text: "Back to sales"; onTapped: componentRoot.app.go("sell") }
     Item {
         anchors.fill: parent
-        visible: !a.picker.open  // nothing shows round a list being chosen from
+        visible: !componentRoot.exporting && !a.picker.open  // nothing shows round a list being chosen from
         Row {
             x: 8
             y: 64
@@ -125,8 +127,8 @@ Item {
             Label {
                 width: 500
                 horizontalAlignment: Text.AlignHCenter
-                color: "#5b6670"
-                font.pixelSize: 22
+                color: Theme.textSubtle
+                font.pixelSize: Theme.fontTitle
                 text: "No matching products"
             }
             Btn {
@@ -148,7 +150,7 @@ Item {
             maximumLineCount: 3
             elide: Text.ElideRight
             verticalAlignment: Text.AlignVCenter
-            color: "#a3261b"
+            color: Theme.danger
             font.bold: true
             text: v.message
         }
@@ -176,7 +178,7 @@ Item {
                 wrapMode: Text.WordWrap
                 maximumLineCount: 2
                 elide: Text.ElideRight
-                font.pixelSize: 24
+                font.pixelSize: Theme.fontHeading
                 font.bold: true
                 text: a.newName ? ("New: " + a.newName + (a.newBarcode ? " (" + a.newBarcode + ")" : "")) : a.attaching && !a.attachPicked ? "Pick a product on the left" : a.name
             }
@@ -231,7 +233,7 @@ Item {
                     Label {
                         width: 152; height: 48; visible: a.counted
                         verticalAlignment: Text.AlignVCenter
-                        font.pixelSize: 18; font.bold: true
+                        font.pixelSize: Theme.fontBody; font.bold: true
                         fontSizeMode: Text.HorizontalFit; minimumPixelSize: 12
                         text: "In stock: " + a.stock
                     }
@@ -254,18 +256,18 @@ Item {
                 Btn { width: 114; height: 56; size: 16; text: "Groups"; onTapped: componentRoot.app.openPicker("groups") }
             }
             Btn { y: 556; width: 232; height: 64; primary: true; visible: !detail.busy; text: "New product"; onTapped: componentRoot.app.newProduct() }
-            Label { x: 244; y: 556; width: 236; height: 64; visible: !detail.busy && v.adminNotice !== ""; wrapMode: Text.WordWrap; maximumLineCount: 3; color: "#14633f"; font.bold: true; text: v.adminNotice }
+            Label { x: 244; y: 556; width: 236; height: 64; visible: !detail.busy && v.adminNotice !== ""; wrapMode: Text.WordWrap; maximumLineCount: 3; color: Theme.primary; font.bold: true; text: v.adminNotice }
 
             Column {
                 y: 72
                 width: 480
                 spacing: 16
                 visible: !!a.attaching
-                Label { width: 480; font.pixelSize: 22; text: "Scanned code " + a.attaching }
+                Label { width: 480; font.pixelSize: Theme.fontTitle; text: "Scanned code " + a.attaching }
                 Label {
                     width: 480
                     wrapMode: Text.WordWrap
-                    color: "#4a545e"
+                    color: Theme.textMuted
                     text: !a.attachPicked ? "Its barcode will be this code from then on."
                         : a.barcode ? "Its barcode is " + a.barcode + " now. This one will replace it, and the old one stops working."
                         : "It has no barcode yet."
@@ -288,7 +290,7 @@ Item {
                     Btn { width: 480; height: 48; selected: modelData.on; text: modelData.name + (modelData.on ? ": yes" : ": no"); onTapped: componentRoot.app.markProduct(modelData.key) }
                 }
                 Btn { width: 480; height: 56; primary: true; text: "Done"; onTapped: componentRoot.app.closeMarks() }
-                Label { width: 480; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
+                Label { width: 480; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: v.message }
             }
 
             Item {
@@ -297,7 +299,7 @@ Item {
                 height: 560
                 visible: detail.busy && !a.correcting && !a.attaching && !a.marking && !a.viewingHistory && !a.picker.open
                 Label {
-                    font.pixelSize: 30
+                    font.pixelSize: Theme.fontH2
                     text: a.editingThreshold
                         ? "Low alert" + (a.unit ? " (" + a.unit + ")" : "") + ": " + (v.entry || "off")
                         : a.editingTare
@@ -340,7 +342,7 @@ Item {
                     text: "Cancel"
                     onTapped: componentRoot.app.pick(a.key)
                 }
-                Label { y: 424; width: 464; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message || (a.pricing ? (a.priceHint || "") : "") }
+                Label { y: 424; width: 464; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: v.message || (a.pricing ? (a.priceHint || "") : "") }
             }
 
             Item {
@@ -444,7 +446,7 @@ Item {
                 width: 480
                 height: 560
                 visible: a.correcting
-                Label { font.pixelSize: 28; font.bold: true; text: "New count: " + (v.entry || "0") + (a.unit ? " " + a.unit : "") }
+                Label { font.pixelSize: Theme.fontH2; font.bold: true; text: "New count: " + (v.entry || "0") + (a.unit ? " " + a.unit : "") }
                 Row {
                     y: 40
                     spacing: 6
@@ -471,7 +473,7 @@ Item {
                     y: 150
                     width: 472
                     elide: Text.ElideRight
-                    color: a.correctionReason ? "#16202a" : "#a3261b"
+                    color: a.correctionReason ? Theme.textPrimary : Theme.danger
                     text: a.correctionReason ? "Reason: " + a.correctionReason : "Choose or type a reason (required)"
                 }
                 Keypad { app: componentRoot.app; y: 180; keyHeight: 54 }
@@ -483,7 +485,7 @@ Item {
                     onTapped: componentRoot.app.saveCorrection()
                 }
                 Btn { x: 336; y: 432; width: 128; height: 60; text: "Cancel"; onTapped: componentRoot.app.pick(a.key) }
-                Label { y: 500; width: 464; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
+                Label { y: 500; width: 464; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: v.message }
             }
         }
         PicturePicker { app: componentRoot.app;
@@ -495,6 +497,66 @@ Item {
             message: v.message
         }
     }
-    ChoicePicker { app: componentRoot.app; p: a.picker || ({}); visible: !!p.open && !a.groupEdit.open }
-    GroupEditor { app: componentRoot.app; g: a.groupEdit || ({}); visible: !!g.open }
+    ChoicePicker { app: componentRoot.app; p: a.picker || ({}); visible: !componentRoot.exporting && !!p.open && !a.groupEdit.open }
+    GroupEditor { app: componentRoot.app; g: a.groupEdit || ({}); visible: !componentRoot.exporting && !!g.open }
+
+    // ----- where to save exported CSV -----
+    Item {
+        y: 120
+        visible: componentRoot.exporting
+        Label {
+            x: 16; y: -48; width: 992; font.pixelSize: Theme.fontTitle; font.bold: true
+            text: a.exportKind === "template" ? "Where should the template be saved?" : "Where should the catalogue be saved?"
+        }
+        FolderList {
+            x: 8
+            f: a.exportFiles || ({})
+            empty: a.exportKind === "template"
+                ? "No folders in here. The template can still be saved here."
+                : "No folders in here. The catalogue can still be saved here."
+            onUp: componentRoot.app.adminExportUp()
+            onPicked: function(path) { componentRoot.app.adminExportBrowse(path) }
+            onRoot: function(path) { componentRoot.app.adminExportBrowse(path) }
+            onTurned: function(delta) { componentRoot.app.adminExportFolderTurn(delta) }
+        }
+        Column {
+            x: 624
+            width: 392
+            spacing: 16
+            Label { width: 392; font.bold: true; text: "File" }
+            Label { width: 392; wrapMode: Text.WrapAnywhere; text: a.exportFileName || "" }
+            Label {
+                width: 392; wrapMode: Text.WordWrap; color: Theme.textMuted
+                text: a.exportKind === "template"
+                    ? "A starter CSV file with example columns and rows."
+                    : "If there is one of that name already, this one gets a number and nothing is replaced."
+            }
+            Label { width: 392; wrapMode: Text.WordWrap; color: Theme.textMuted; text: "The file is not encrypted: anyone who has it can read it." }
+            Label { width: 392; wrapMode: Text.WordWrap; font.bold: true; color: Theme.danger; text: a.exportFiles ? a.exportFiles.error : "" }
+        }
+        Btn { x: 624; y: 392; width: 392; height: 64; text: "Cancel"; enabled: !componentRoot.exportBusy; onTapped: componentRoot.app.adminExportCancel() }
+        Btn { x: 624; y: 480; width: 392; height: 64; primary: true; text: "Save here"; enabled: !componentRoot.exportBusy; onTapped: componentRoot.app.adminExportSaveHere() }
+    }
+
+    // Busy overlay while off-UI-thread work runs
+    Rectangle {
+        anchors.fill: parent
+        z: 3
+        visible: componentRoot.exportBusy
+        color: Theme.scrimBusy
+        MouseArea { anchors.fill: parent }
+        Rectangle {
+            anchors.centerIn: parent
+            width: 420; height: 120; radius: Theme.radiusLg
+            color: Theme.surface
+            border.color: Theme.selected
+            border.width: 2
+            Label {
+                anchors.centerIn: parent
+                font.pixelSize: Theme.fontTitle
+                font.bold: true
+                text: (a.exportFiles && a.exportFiles.busyText) || "Working..."
+            }
+        }
+    }
 }

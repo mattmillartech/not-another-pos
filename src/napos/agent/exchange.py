@@ -296,6 +296,11 @@ class Exchange:
     def write(self, name: str, value: object) -> None:
         write_json(self.folder / name, value, MAX_CATALOG_BYTES)
 
+    def remove(self, name: str) -> None:
+        path = self.folder / name
+        _remove(path)
+        _remove(_staging(path))
+
     def revoke(self) -> None:
         """Stop new tool calls even when an in-flight call still holds the lock."""
         self._parents()

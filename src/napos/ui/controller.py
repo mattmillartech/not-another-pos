@@ -64,7 +64,7 @@ from .agent_review import AgentReview
 from .backing_up import BackingUp
 from .correcting import Correcting
 from .devices import TEST_SLIP, after, devices_view, scale_line, scan_summary
-from .importing import CatalogImportDesk, write_catalog_file, write_errors_file, write_template_file
+from .importing import CatalogImportDesk, FolderPicker, write_catalog_file, write_errors_file, write_template_file
 from .invoicing import Invoicing
 from .methods import SettingUpMethods
 from .paying import Paying
@@ -325,6 +325,7 @@ class Controller(
         self._saved: dict[str, Any] = {}
         self._past_reprint: dict[str, Any] = {}
         self._refund_print: dict[str, Any] = {}
+        self._receipt_preview: dict[str, Any] = {}
         self._message = ""
         self._admin = next(iter(self.products), "")
         self._admin_page = 0
@@ -340,6 +341,8 @@ class Controller(
         self._picture_error = ""
         self._desk = self._new_desk()
         self._importer = CatalogImportDesk()
+        self._admin_export_picker: FolderPicker | None = None
+        self._admin_export_kind = ""
         self._start_paying_out(self.till.cash_step)
         self._start_invoicing(self.till.cash_step)
         self._start_correcting()
@@ -1397,6 +1400,7 @@ class Controller(
             "lock": self._lock_view(),
             "naming": self._naming_view(),
             "drawer": self._drawer_view(),
+            "receiptPreview": self._receipt_preview_view(),
             "drawerPasscode": self.till.drawer_passcode,
             "people": [{"name": p.name, "set": bool(p.passcode), "admin": p.admin} for p in self.till.people.values()],
             "message": str(self._message),
@@ -2114,6 +2118,17 @@ class Controller(
             )
         return {"rows": rows, "page": page, "pages": pages, "total": total}
 
+    @property
+    def _admin_export_busy(self) -> bool:
+        return self._admin_export_picker is not None and self._admin_export_picker.busy
+
+    def _admin_export_file_name(self) -> str:
+        if self._admin_export_kind == "template":
+            return "napos-catalogue-template.csv"
+        if self._admin_export_kind == "catalogue":
+            return "napos-catalogue-export.csv"
+        return ""
+
     def _admin_view(self) -> dict[str, Any]:
         p = self.products.get(self._admin)
         if p is None:
@@ -2192,6 +2207,9 @@ class Controller(
             "taxChoice": "Tax: " + self._choice_name(p.tax),
             "counted": p.stock is not None,
             "stock": "" if p.stock is None else quantity_text(p.stock),
+            "exportFiles": self._admin_export_picker.folder_view() if self._admin_export_picker is not None else None,
+            "exportKind": self._admin_export_kind,
+            "exportFileName": self._admin_export_file_name(),
         }
 
     def _picture_view(self) -> dict[str, Any]:
@@ -2525,6 +2543,7 @@ class Controller(
             (self._screen == "import" and self._importer.busy)
             or (self._screen == "reports" and self._report_busy)
             or (self._screen == "payouts" and self._payout_busy)
+            or (self._screen == "admin" and self._admin_export_busy)
         ):
             return  # a file is being read or written; it takes a moment
         if screen == "pay" and not self.sale.lines:
@@ -2553,7 +2572,9 @@ class Controller(
         self._naming, self._new_name, self._new_barcode = None, "", ""
         self._attaching, self._attach_picked = "", False
         self._receiving, self._correcting, self._correction_reason = False, False, ""
+        self._admin_export_picker, self._admin_export_kind = None, ""
         self._drawer_action = None
+        self._receipt_preview = {}
         self._confirming_close = False
         if screen == "close" and self._screen != "close":
             self._close_method_page = 0
@@ -4360,6 +4381,38 @@ class Controller(
         if not self._past_reprint.get("printing"):
             self._past_reprint = {}
 
+    def _clear_receipt_preview(self) -> None:
+        self._receipt_preview = {}
+
+    def _open_receipt_preview(self, number: int, screen: str) -> None:
+        """Build an on-screen receipt preview from persisted data without touching printer or drawer."""
+        try:
+            saved = self.till.sale_receipt(number)
+        except KeyError:
+            self._emit(f"There is no sale {number}.")
+            return
+        lines = self._receipt_for_saved(saved)
+        self._receipt_preview = {
+            "screen": screen,
+            "number": number,
+            "title": f"Receipt #{number}",
+            "text": "\n".join(lines),
+        }
+        self._emit()
+
+    def _receipt_preview_view(self) -> dict[str, Any]:
+        if not self._receipt_preview:
+            return {"open": False}
+        screen = str(self._receipt_preview["screen"])
+        number = int(self._receipt_preview["number"])
+        return {
+            "open": True,
+            "number": number,
+            "title": str(self._receipt_preview["title"]),
+            "text": str(self._receipt_preview["text"]),
+            **self._past_reprint_view(screen, number),
+        }
+
     def _past_reprint_view(self, screen: str, number: int | None) -> dict[str, Any]:
         same = (
             number is not None
@@ -4367,6 +4420,7 @@ class Controller(
             and self._past_reprint.get("number") == number
         )
         return {
+            "canViewReceipt": number is not None,
             "canReprint": self.printer is not None and number is not None,
             # One at a time, whichever sale it is for.
             "printing": bool(self._past_reprint.get("printing") or self._refund_print.get("printing")),
@@ -4614,6 +4668,17 @@ class Controller(
         except (ValueError, OSError, SaveFailed) as error:
             self._emit(f"Could not request pictures: {error}")
 
+    @Slot()
+    def cancelAgentRequest(self) -> None:
+        panel = self._agent_admin()
+        if panel is None or not panel.desk.epoch or not panel.desk.request:
+            return
+        try:
+            panel.desk.cancel_request()
+            self._emit(Good("Cancelled the open picture request."))
+        except (ValueError, OSError, SaveFailed) as error:
+            self._emit(f"Could not cancel the picture request: {error}")
+
     @Slot(int)
     def turnAgent(self, step: int) -> None:
         panel = self._agent_admin()
@@ -4631,7 +4696,7 @@ class Controller(
     def approveAgentPictures(self) -> None:
         panel = self._agent_admin()
         if panel is not None:
-            pictures = [item for item in panel.desk.proposals.values() if item.kind == "picture"]
+            pictures = panel.valid_pictures()
             if pictures:
                 self._authorize_agent_decision(pictures, True)
 
@@ -4660,7 +4725,8 @@ class Controller(
         self.pollAgent()
         action = "Approved" if approve else "Rejected"
         if problems:
-            self._emit(f"{action} {count}. {problems[0]}")
+            failed = len(items) - count or len(problems)
+            self._emit(f"{action} {count}, {failed} failed. {problems[0]}")
         else:
             self._emit(Good(f"{action} {count} proposal(s)."))
 
@@ -5499,10 +5565,11 @@ class Controller(
         self._entry = ""
         self._clear_past_reprint()
         self._clear_refund_print()
+        self._clear_receipt_preview()
         self._desk_does(lambda: self._desk.open(number))
 
     @Slot()
-    def refundReprint(self) -> None:
+    def refundViewReceipt(self) -> None:
         if (
             self._elevated
             and self._screen == "refund"
@@ -5510,7 +5577,22 @@ class Controller(
             and not self._desk.reviewing
             and self._desk.done is None
         ):
-            self._reprint_past(self._desk.number, "refund")
+            self._open_receipt_preview(self._desk.number, "refund")
+
+    @Slot()
+    def closeReceiptPreview(self) -> None:
+        if self._receipt_preview:
+            self._receipt_preview = {}
+            self._emit()
+
+    @Slot()
+    def reprintReceiptPreview(self) -> None:
+        if not self._elevated or not self._receipt_preview:
+            return
+        screen = str(self._receipt_preview["screen"])
+        number = int(self._receipt_preview["number"])
+        if self._showing_past_sale(screen, number):
+            self._reprint_past(number, screen)
 
     @Slot(int)
     def refundReprintSlip(self, refund_id: int = 0) -> None:
@@ -5573,6 +5655,7 @@ class Controller(
         self._entry = ""
         self._clear_past_reprint()
         self._clear_refund_print()
+        self._clear_receipt_preview()
         self._desk_does(self._desk.leave_sale)
 
     @Slot(int, int)
@@ -6094,33 +6177,105 @@ class Controller(
         self._importer.default_folder = folder.resolve()
         self._importer.browse(folder)
 
+    def _open_admin_export_picker(self, kind: str) -> None:
+        if self._admin_export_busy or self._admin_export_picker is not None:
+            return
+        picker = FolderPicker(self._importer.default_folder)
+        picker.browse(self._importer.folder)
+        self._admin_export_picker = picker
+        self._admin_export_kind = kind
+        self._emit()
+
+    def _admin_export_picker_does(self, act: Callable[[FolderPicker], None]) -> None:
+        picker = self._admin_export_picker
+        if not self._elevated or self._screen != "admin" or self._admin_export_busy or picker is None:
+            return
+        act(picker)
+        self._emit()
+
+    @Slot(str)
+    def adminExportBrowse(self, folder: str) -> None:
+        self._admin_export_picker_does(lambda picker: picker.browse(Path(folder)))
+
+    @Slot()
+    def adminExportUp(self) -> None:
+        self._admin_export_picker_does(lambda picker: picker.go_up())
+
+    @Slot(int)
+    def adminExportFolderTurn(self, by: int) -> None:
+        self._admin_export_picker_does(lambda picker: picker.turn(by))
+
+    @Slot()
+    def adminExportCancel(self) -> None:
+        def cancel(_picker: FolderPicker) -> None:
+            self._admin_export_picker = None
+            self._admin_export_kind = ""
+
+        self._admin_export_picker_does(cancel)
+
+    @Slot()
+    def adminExportSaveHere(self) -> None:
+        picker = self._admin_export_picker
+        if not self._elevated or self._screen != "admin" or picker is None or picker.busy:
+            return
+        kind = self._admin_export_kind
+        folder = picker.folder
+        if kind == "template":
+            picker.busy, picker.busy_text, picker.error = True, "Exporting template...", ""
+            err_prefix = "Could not export template"
+
+            def work() -> Path:
+                return write_template_file(folder)
+
+        else:
+            snapshot, methods = list(self.products.values()), self.till.for_marked
+            picker.busy, picker.busy_text, picker.error = True, "Exporting catalogue...", ""
+            err_prefix = "Could not export catalogue"
+
+            def work() -> Path:
+                return write_catalog_file(folder, snapshot, methods)
+
+        self._emit()
+
+        def done(result: Any, error: Exception | None) -> None:
+            picker.busy = False
+            if error is not None:
+                picker.error = f"{err_prefix}: {error}"
+                self._emit()
+                return
+            dest: Path = result
+            self._admin_export_picker = None
+            self._admin_export_kind = ""
+            self._importer.browse(folder)
+            self._admin_notice = f"Saved {dest.name} in {dest.parent.name or dest.parent}"
+            self._emit()
+
+        self._run_off_thread(work, done)
+
     @Slot()
     def exportTemplate(self) -> None:
         if not self._elevated or self._screen not in ("admin", "import"):
             return
+        if self._screen == "admin":
+            self._open_admin_export_picker("template")
+            return
+        if self._importer.busy:
+            return
         folder = self._importer.folder
-        if self._screen == "import":
-            self._importer.busy, self._importer.busy_text = True, "Exporting template..."
-            self._importer.error, self._importer.notice = "", ""
-            self._emit()
+        self._importer.busy, self._importer.busy_text = True, "Exporting template..."
+        self._importer.error, self._importer.notice = "", ""
+        self._emit()
 
         def done(result: Any, error: Exception | None) -> None:
             self._importer.busy = False
             if error is not None:
-                if self._screen == "import":
-                    self._importer.error = f"Could not export template: {error}"
-                    self._emit()
-                else:
-                    self._emit(f"Could not export template: {error}")
+                self._importer.error = f"Could not export template: {error}"
+                self._emit()
                 return
             dest: Path = result
             self._importer.refresh_entries()
-            if self._screen == "import":
-                self._importer.notice = f"Saved template: {dest.name}"
-                self._emit()
-            else:
-                self._admin_notice = f"Saved {dest.name} in {dest.parent.name or dest.parent}"
-                self._emit()
+            self._importer.notice = f"Saved template: {dest.name}"
+            self._emit()
 
         self._run_off_thread(lambda: write_template_file(folder), done)
 
@@ -6128,30 +6283,27 @@ class Controller(
     def exportCatalog(self) -> None:
         if not self._elevated or self._screen not in ("admin", "import"):
             return
+        if self._screen == "admin":
+            self._open_admin_export_picker("catalogue")
+            return
+        if self._importer.busy:
+            return
         folder = self._importer.folder
         snapshot, methods = list(self.products.values()), self.till.for_marked
-        if self._screen == "import":
-            self._importer.busy, self._importer.busy_text = True, "Exporting catalogue..."
-            self._importer.error, self._importer.notice = "", ""
-            self._emit()
+        self._importer.busy, self._importer.busy_text = True, "Exporting catalogue..."
+        self._importer.error, self._importer.notice = "", ""
+        self._emit()
 
         def done(result: Any, error: Exception | None) -> None:
             self._importer.busy = False
             if error is not None:
-                if self._screen == "import":
-                    self._importer.error = f"Could not export catalogue: {error}"
-                    self._emit()
-                else:
-                    self._emit(f"Could not export catalogue: {error}")
+                self._importer.error = f"Could not export catalogue: {error}"
+                self._emit()
                 return
             dest: Path = result
             self._importer.refresh_entries()
-            if self._screen == "import":
-                self._importer.notice = f"Exported {len(snapshot)} products to {dest.name}"
-                self._emit()
-            else:
-                self._admin_notice = f"Saved {dest.name} in {dest.parent.name or dest.parent}"
-                self._emit()
+            self._importer.notice = f"Exported {len(snapshot)} products to {dest.name}"
+            self._emit()
 
         self._run_off_thread(lambda: write_catalog_file(folder, snapshot, methods), done)
 
