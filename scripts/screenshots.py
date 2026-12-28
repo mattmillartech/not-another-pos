@@ -683,6 +683,28 @@ def administration(folder: Path) -> None:
             app.tap(key)
         shop.picture("38-sale-with-tax")
 
+        shop.admin()
+        app.pick("bread")
+        app.openPicker("category")
+        shop.picture("78-category-picker")
+        app.openPicker("groups")
+        app.newChoice()
+        shop.write("bakery")
+        app.nameOk()
+        for key in ("bread", "pie"):
+            app.toggleMember(key)
+        shop.picture("79-group-editor")
+        app.closeGroup()
+        app.closePicker()
+        app.openPicker("filter_group")
+        app.choose("Bakery")
+        app.pick("bread")
+        shop.picture("80-grouped-products")
+        app.clearAdminFilters()
+        app.go("sell")
+        app.tap("__group__:Bakery")
+        shop.picture("81-sell-group")
+
 
 def reporting(folder: Path) -> None:
     with demo_shop(folder) as shop, tempfile.TemporaryDirectory() as files:

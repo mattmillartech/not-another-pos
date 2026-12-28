@@ -167,7 +167,7 @@ Item {
             width: 472
             font.pixelSize: 16
             color: "#4a545e"
-            text: "Choose a size"
+            text: "Choose one"
         }
         Btn {
             x: 480
@@ -191,18 +191,24 @@ Item {
                     border.color: "#8b949e"
                     Label {
                         x: 12
-                        y: 16
+                        y: 6
                         width: 272
+                        height: 52
                         horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
                         font.pixelSize: 20
+                        fontSizeMode: Text.Fit
+                        minimumPixelSize: 14
                         font.bold: true
                         color: "#16202a"
+                        wrapMode: Text.WordWrap
+                        maximumLineCount: 2
                         elide: Text.ElideRight
                         text: modelData.label
                     }
                     Label {
                         x: 12
-                        y: 50
+                        y: 60
                         width: 272
                         horizontalAlignment: Text.AlignHCenter
                         font.pixelSize: 18
@@ -211,7 +217,7 @@ Item {
                     }
                     Label {
                         x: 12
-                        y: 82
+                        y: 90
                         width: 272
                         horizontalAlignment: Text.AlignHCenter
                         font.pixelSize: 15
@@ -241,7 +247,7 @@ Item {
             visible: !v.message
             font.pixelSize: 15
             color: "#5b6670"
-            text: "Or scan a size barcode to add directly."
+            text: "Or scan its barcode to add it directly."
         }
         Message { app: componentRoot.app;
             y: 648
