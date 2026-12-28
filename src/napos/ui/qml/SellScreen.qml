@@ -15,27 +15,28 @@ Item {
         x: 8
         y: 64
         spacing: 5
-        visible: !v.weigh.name && !v.discount.mode && !v.custom.open && !v.parkedOpen && !v.sizes.open
+        visible: !v.weigh.name && !v.discount.mode && !v.custom.open && !v.parkedOpen && !v.sizes.open && !(v.sellCustomer && v.sellCustomer.open)
         Row {
             spacing: 8
             Rectangle {
-                width: 276; height: 56; radius: Theme.radiusMd
+                width: 172; height: 56; radius: Theme.radiusMd
                 color: v.scannerProblem ? Theme.warningSurface : Theme.surface
                 border.color: v.scannerProblem ? Theme.warningBorder : Theme.border
                 Label {
-                    x: 12; width: 252
+                    x: 10; width: 152
                     anchors.verticalCenter: parent.verticalCenter
                     wrapMode: v.search ? Text.NoWrap : Text.WordWrap
                     maximumLineCount: 2
-                    font.pixelSize: v.scannerProblem ? Theme.fontBodySm : Theme.fontBody
+                    font.pixelSize: Theme.fontBodySm
                     font.bold: !!v.scannerProblem
                     color: v.scannerProblem ? Theme.warningText : Theme.textSubtle
                     text: v.scannerProblem || (v.search ? "Found: " + v.search : "Scan a barcode or tap an item")
                 }
             }
             Btn {
-                width: 124
+                width: 96
                 height: 56
+                size: 16
                 selected: v.search !== ""
                 text: v.search ? "Show all" : "Search"
                 enabled: !v.frozen || v.search !== ""
@@ -43,8 +44,20 @@ Item {
                 onTapped: v.search ? componentRoot.app.clearSearch() : componentRoot.app.openSearch()
             }
             Btn {
-                width: 184
+                objectName: "sellCustomerBtn"
+                width: 132
+                height: 56
+                size: 16
+                selected: !!(v.customerName)
+                text: v.customerName ? v.customerName : "Customer"
+                enabled: !v.frozen
+                reason: "Payment taken"
+                onTapped: componentRoot.app.openSellCustomer()
+            }
+            Btn {
+                width: 176
                 height: 48
+                size: 16
                 anchors.verticalCenter: parent.verticalCenter
                 text: "Custom amount"
                 enabled: !v.frozen
@@ -256,6 +269,208 @@ Item {
             visible: !!v.message
             font.pixelSize: Theme.fontMd
             maximumLineCount: 2
+        }
+    }
+
+    Item {
+        id: sellCustomerPanel
+        property var sc: v.sellCustomer || ({})
+        x: 8
+        y: 64
+        width: 600
+        height: 696
+        visible: !!sc.open && !v.weigh.name && !v.discount.mode && !v.custom.open && !v.parkedOpen && !v.sizes.open
+
+        // ----- Pick an active customer -----
+        Item {
+            anchors.fill: parent
+            visible: !sellCustomerPanel.sc.creating
+            Label {
+                x: 0
+                y: 8
+                width: 344
+                font.pixelSize: Theme.fontH2
+                font.bold: true
+                text: "Customer"
+            }
+            Btn {
+                objectName: "sellCustomerNewBtn"
+                x: 352
+                y: 0
+                width: 148
+                height: 52
+                size: 16
+                primary: true
+                text: "New customer"
+                onTapped: componentRoot.app.sellCustomerStartNew()
+            }
+            Btn {
+                objectName: "sellCustomerBackBtn"
+                x: 508
+                y: 0
+                width: 92
+                height: 52
+                size: 16
+                text: "Back"
+                onTapped: componentRoot.app.closeSellCustomer()
+            }
+            Row {
+                y: 60
+                spacing: 8
+                Btn {
+                    objectName: "sellCustomerSearchBtn"
+                    width: 280
+                    height: 52
+                    size: 16
+                    selected: !!(sellCustomerPanel.sc.query)
+                    text: sellCustomerPanel.sc.query ? sellCustomerPanel.sc.query : "Search name, phone or email"
+                    onTapped: componentRoot.app.sellCustomerSearch()
+                }
+                Btn {
+                    width: 140
+                    height: 52
+                    size: 16
+                    enabled: !!(sellCustomerPanel.sc.query)
+                    text: "Clear search"
+                    onTapped: componentRoot.app.sellCustomerClearSearch()
+                }
+                Btn {
+                    objectName: "sellCustomerClearBtn"
+                    width: 164
+                    height: 52
+                    size: 16
+                    enabled: !!(v.customerName)
+                    text: "Remove customer"
+                    onTapped: componentRoot.app.sellCustomerClear()
+                }
+            }
+            Column {
+                y: 120
+                spacing: 8
+                Repeater {
+                    model: sellCustomerPanel.sc.rows || []
+                    ListRow {
+                        objectName: "sellCustomerRow_" + modelData.id
+                        width: 600
+                        height: 74
+                        selected: !!modelData.on
+                        onTapped: componentRoot.app.sellCustomerPick(modelData.id)
+                        Label {
+                            x: 16
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: modelData.detail ? 340 : 568
+                            font.pixelSize: Theme.fontBody
+                            font.bold: true
+                            elide: Text.ElideRight
+                            color: Theme.textPrimary
+                            text: modelData.name || ""
+                        }
+                        Label {
+                            visible: !!modelData.detail
+                            x: 364
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 220
+                            horizontalAlignment: Text.AlignRight
+                            font.pixelSize: Theme.fontBodySm
+                            elide: Text.ElideRight
+                            color: Theme.textMuted
+                            text: modelData.detail || ""
+                        }
+                    }
+                }
+            }
+            Label {
+                y: 144
+                width: 600
+                visible: (sellCustomerPanel.sc.rows || []).length === 0
+                wrapMode: Text.WordWrap
+                color: Theme.textMuted
+                text: sellCustomerPanel.sc.query ? "No matching active customers." : "No active customers yet. Tap New customer to add one."
+            }
+            Pager {
+                y: 616
+                barHeight: 52
+                page: sellCustomerPanel.sc.page || 0
+                pages: sellCustomerPanel.sc.pages || 1
+                onTurned: function(delta) { componentRoot.app.sellCustomerTurn(delta) }
+            }
+        }
+
+        // ----- Quick-create a customer without leaving checkout -----
+        Item {
+            anchors.fill: parent
+            visible: !!sellCustomerPanel.sc.creating
+            Label {
+                x: 0
+                y: 8
+                width: 600
+                font.pixelSize: Theme.fontH2
+                font.bold: true
+                text: "New customer"
+            }
+            Column {
+                y: 60
+                spacing: 12
+                Btn {
+                    objectName: "sellCustomerNewNameBtn"
+                    width: 600
+                    height: 64
+                    selected: !!(sellCustomerPanel.sc.newName)
+                    text: sellCustomerPanel.sc.newName ? "Name: " + sellCustomerPanel.sc.newName : "Name (required)"
+                    onTapped: componentRoot.app.sellCustomerNewField("name")
+                }
+                Btn {
+                    objectName: "sellCustomerNewPhoneBtn"
+                    width: 600
+                    height: 64
+                    selected: !!(sellCustomerPanel.sc.newPhone)
+                    text: sellCustomerPanel.sc.newPhone ? "Phone: " + sellCustomerPanel.sc.newPhone : "Phone (optional)"
+                    onTapped: componentRoot.app.sellCustomerNewField("phone")
+                }
+                Btn {
+                    objectName: "sellCustomerNewEmailBtn"
+                    width: 600
+                    height: 64
+                    selected: !!(sellCustomerPanel.sc.newEmail)
+                    text: sellCustomerPanel.sc.newEmail ? "Email: " + sellCustomerPanel.sc.newEmail : "Email (optional)"
+                    onTapped: componentRoot.app.sellCustomerNewField("email")
+                }
+                Btn {
+                    objectName: "sellCustomerNewNoteBtn"
+                    width: 600
+                    height: 64
+                    selected: !!(sellCustomerPanel.sc.newNote)
+                    text: sellCustomerPanel.sc.newNote ? "Note: " + sellCustomerPanel.sc.newNote : "Note (optional)"
+                    onTapped: componentRoot.app.sellCustomerNewField("note")
+                }
+            }
+            Message {
+                app: componentRoot.app
+                y: 364
+                width: 600
+                height: 52
+                font.pixelSize: Theme.fontMd
+                maximumLineCount: 2
+            }
+            Row {
+                y: 428
+                spacing: 12
+                Btn {
+                    width: 180
+                    height: 64
+                    text: "Cancel"
+                    onTapped: componentRoot.app.sellCustomerCancelNew()
+                }
+                Btn {
+                    objectName: "sellCustomerSaveNewBtn"
+                    width: 408
+                    height: 64
+                    primary: true
+                    enabled: !!(sellCustomerPanel.sc.newName)
+                    text: "Save & attach"
+                    onTapped: componentRoot.app.sellCustomerSaveNew()
+                }
+            }
         }
     }
 

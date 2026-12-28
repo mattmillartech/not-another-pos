@@ -20,6 +20,7 @@ Rectangle {
     Component { id: payoutScreenComponent; PayoutScreen { app: componentRoot.app } }
     Component { id: reportScreenComponent; ReportScreen { app: componentRoot.app } }
     Component { id: invoiceScreenComponent; InvoiceScreen { app: componentRoot.app } }
+    Component { id: customersScreenComponent; CustomersScreen { app: componentRoot.app } }
     Component { id: methodScreenComponent; MethodScreen { app: componentRoot.app } }
     Component { id: staffScreenComponent; StaffScreen { app: componentRoot.app } }
     Component { id: settingsScreenComponent; SettingsScreen { app: componentRoot.app } }
@@ -73,6 +74,7 @@ Rectangle {
                 case "payouts": return payoutScreenComponent
                 case "reports": return reportScreenComponent
                 case "invoices": return invoiceScreenComponent
+                case "customers": return customersScreenComponent
                 case "methods": return methodScreenComponent
                 case "staff": return staffScreenComponent
                 case "settings": return settingsScreenComponent

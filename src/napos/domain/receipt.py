@@ -75,6 +75,7 @@ def format_receipt(
     rounding: int = 0,
     change: int = 0,
     prefix: Sequence[str] = (),
+    customer: str = "",
 ) -> tuple[str, ...]:
     """Format a complete plain-text receipt from shop identity, sale lines, totals, and payments."""
     clean = shop.normalized()
@@ -82,7 +83,10 @@ def format_receipt(
     if clean.name:
         receipt.append(clean.name)
     receipt.extend(clean.header_lines)
-    receipt.extend((f"Receipt #{number}  \u00b7  {clerk}", when, *lines))
+    receipt.extend((f"Receipt #{number}  \u00b7  {clerk}", when))
+    if customer:
+        receipt.append(f"Customer: {customer}")
+    receipt.extend(lines)
     if discounts > 0:
         receipt.append(f"Discounts, taken off above  {money(discounts)}")
     receipt.append(f"Total  {money(total)}")

@@ -22,7 +22,7 @@ Item {
         admin: true
         section: true
         title: screen.r.title || "Sales & refunds"
-        backText: screen.mode === "list" ? "Admin" : screen.mode === "sale" ? "Sales list" : screen.mode === "review" ? "Sale " + screen.r.sale : ""
+        backText: screen.mode === "list" ? "Admin" : screen.mode === "sale" ? (screen.r.fromCustomers ? "Customers" : "Sales list") : screen.mode === "review" ? "Sale " + screen.r.sale : ""
         onBack: screen.mode === "list" ? screen.app.go("admin_home") : screen.app.refundBack()
     }
 

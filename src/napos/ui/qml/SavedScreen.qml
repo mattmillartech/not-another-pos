@@ -39,6 +39,13 @@ Item {
             text: v.saved.invoice || ""
         }
         Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: Theme.fontHeading; text: "Total " + (v.saved.total || "") }
+        Label {
+            visible: !!(v.saved.customer)
+            anchors.horizontalCenter: parent.horizontalCenter
+            font.pixelSize: Theme.fontBody
+            color: Theme.textSecondary
+            text: "Customer: " + (v.saved.customer || "")
+        }
         Rectangle {
             anchors.horizontalCenter: parent.horizontalCenter
             width: 720

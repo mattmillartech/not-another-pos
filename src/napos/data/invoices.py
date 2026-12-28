@@ -107,15 +107,23 @@ class InvoiceStore:
         return source, params
 
     def customers(self, query: str = "") -> list[str]:
-        """Everyone who has had an invoice, the latest first, each as they were last written."""
+        """Active customers from the unified directory, matching name, phone, or email; recently used first."""
+        cleaned = query.strip()
+        params: list[object] = []
+        where = "WHERE c.active = 1"
+        if cleaned:
+            pattern = self._like(cleaned)
+            where += " AND (c.name LIKE ? ESCAPE '\\' OR c.phone LIKE ? ESCAPE '\\' OR c.email LIKE ? ESCAPE '\\')"
+            params.extend([pattern, pattern, pattern])
         rows = self.db.execute(
-            "SELECT customer, max(sale_id) FROM invoice GROUP BY customer COLLATE NOCASE ORDER BY max(sale_id) DESC"
-        )
-        names = [name for name, _ in rows]
-        cleaned = query.strip().casefold()
-        if not cleaned:
-            return names
-        return [name for name in names if cleaned in name.casefold()]
+            f"SELECT c.name FROM customer c"
+            f" LEFT JOIN sale s ON s.customer_id = c.id"
+            f" {where}"
+            f" GROUP BY c.id"
+            f" ORDER BY coalesce(max(s.id), 0) DESC, c.name COLLATE NOCASE",
+            params,
+        ).fetchall()
+        return [str(name) for (name,) in rows]
 
     def invoice(self, number: int) -> Invoice:
         row = self.db.execute(SINGLE, (number,)).fetchone()

@@ -66,6 +66,7 @@ from ..services.till import Resumed, SaveFailed, Till, open_demo
 from .agent_review import AgentReview
 from .backing_up import BackingUp
 from .correcting import Correcting
+from .customers import ManagingCustomers
 from .devices import TEST_SLIP, after, devices_view, scale_line, scan_summary
 from .importing import CatalogImportDesk, FolderPicker, write_catalog_file, write_errors_file, write_template_file
 from .invoicing import Invoicing
@@ -109,6 +110,7 @@ ADMIN_SCREENS = (
     "methods",
     "staff",
     "refund",
+    "customers",
     "correction",
     "invoices",
     "close",
@@ -217,7 +219,17 @@ def demo_till(drawer: CashDrawer | None = None) -> Till:
 
 
 class Controller(
-    Paying, PayingOut, Invoicing, Correcting, Reporting, SettingUpMethods, ManagingStaff, BackingUp, Choosing, QObject
+    Paying,
+    PayingOut,
+    Invoicing,
+    ManagingCustomers,
+    Correcting,
+    Reporting,
+    SettingUpMethods,
+    ManagingStaff,
+    BackingUp,
+    Choosing,
+    QObject,
 ):
     changed = Signal()
     weighingChanged = Signal()  # apart from `changed`, so a moving scale does not redraw the cart
@@ -333,11 +345,13 @@ class Controller(
         self._picture_page = 0
         self._picture_error = ""
         self._desk = self._new_desk()
+        self._refund_return = ""  # "customers" when a receipt was opened from CustomersScreen
         self._importer = CatalogImportDesk()
         self._admin_export_picker: FolderPicker | None = None
         self._admin_export_kind = ""
         self._start_paying_out(self.till.cash_step)
         self._start_invoicing(self.till.cash_step)
+        self._start_customers()
         self._start_correcting()
         self._new_methods()
         self._new_staff()
@@ -1437,6 +1451,9 @@ class Controller(
             "notice": self._notice_view(),
             "parkedPage": min(self._parked_page, self._parked_pages() - 1),
             "parkedPages": self._parked_pages(),
+            "customerId": sale.customer_id or 0,
+            "customerName": sale.customer_name,
+            "sellCustomer": self._sell_customer_view(),
             "subtotal": money(sale.subtotal),
             "total": money(sale.total),
             "taxAdded": money(sale.tax_added),
@@ -1478,6 +1495,7 @@ class Controller(
             "payouts": self._payouts_view() if self._screen == "payouts" else {},
             "reports": self._reports_view() if self._screen == "reports" else {},
             "invoices": self._invoices_view() if self._screen == "invoices" else {},
+            "customers": self._customers_view() if self._screen == "customers" and self._elevated else {},
             "methods": self._methods_view() if self._screen == "methods" else {},
             "staff": self._staff_view() if self._screen == "staff" else {},
             "shopSettings": self._shop_view() if self._screen == "shop" else {},
@@ -1653,6 +1671,8 @@ class Controller(
             held = datetime.fromisoformat(cart.at).astimezone()
             count = cart.item_count
             parts = [f"{held:%H:%M}", f"{count} item" if count == 1 else f"{count} items", cart.clerk]
+            if cart.customer_name:
+                parts.append(cart.customer_name)
             if held.date() < today:
                 parts[0] = f"Held on an earlier day: {held:%b} {held.day}, {held:%H:%M}"
             sale = cart.sale
@@ -1975,6 +1995,7 @@ class Controller(
         return {
             "unsaved": self._unsaved is not None,
             "mode": self._pay,
+            "customerName": sale.customer_name,
             "total": money(sale.total),
             "itemCountText": f"{items} {'item' if items == 1 else 'items'} in basket",
             "remainingDue": money(sale.due),
@@ -2073,10 +2094,12 @@ class Controller(
         closes = ReportStore(self.till.store).close_history()
         last = datetime.fromisoformat(closes[0].at).astimezone() if closes else None
         waiting = len(self._agent.desk.proposals) if self._agent else 0
+        active_customers = self._customer_service.count_customers("", active_only=True)
         return {
             "admin": f"{len(self.products)} products",
             "refund": "Refund or correct a past sale",
             "invoices": f"{unpaid} unpaid" if unpaid else "Nothing unpaid",
+            "customers": f"{active_customers} active" if active_customers else "No customers yet",
             "payouts": "Pay out, and what was paid",
             "reports": f"Last close {last:%b} {last.day}" if last else "Not closed yet",
             "settings": "No backup set up" if self._backup_warning() else "Staff, shop, devices, backups",
@@ -2532,9 +2555,12 @@ class Controller(
         self._pay, self._pricing, self._editing_tare = "card" if self.sale.pending else "cash", False, False
         self._staged_card, self._reversing = "", False
         self._parked_open, self._confirm_discard, self._note_for = False, None, None
+        self._reset_sell_customer()
         self._confirm_clear = False
         self._notice, self._short, self._marking, self._choosing = [], set(), False, None
         self._reset_paying()
+        if screen != "refund" or self._screen != "refund":
+            self._refund_return = ""
         if screen == "reports" and self._screen != "reports":
             self._new_reports()  # before the passcode, so that an old report never comes back as today's
         if screen == "devices" and self._screen != "devices":
@@ -2553,6 +2579,8 @@ class Controller(
             self._new_payouts()
         if screen == "invoices" and self._screen != "invoices":
             self._new_invoices()
+        if screen == "customers" and self._screen != "customers":
+            self._new_customers()
         if screen == "methods" and self._screen != "methods":
             self._new_methods()
         if screen == "staff" and self._screen != "staff":
@@ -2680,6 +2708,7 @@ class Controller(
             self._start_discount(None)
             self._custom, self._custom_label, self._custom_tax = False, "", ""
             self._parked_open, self._confirm_discard = False, None
+            self._reset_sell_customer()
             self._emit()
 
     @Slot()
@@ -2690,6 +2719,7 @@ class Controller(
             self._reset_weighing()
             self._start_discount(index)
             self._parked_open, self._confirm_discard = False, None
+            self._reset_sell_customer()
             self._emit()
 
     def _start_discount(self, index: int | None) -> None:
@@ -2849,6 +2879,7 @@ class Controller(
         self._reset_weighing()
         self._size_group, self._size_page = None, 0
         self._discounting, self._discount_line = "", None
+        self._reset_sell_customer()
 
     @Slot()
     def openCustomAmount(self) -> None:
@@ -3201,6 +3232,7 @@ class Controller(
             self._weigh_by("scale" if line.product.weighed and self._scale_connected() else "manual")
             self._size_group, self._size_page = None, 0
             self._parked_open, self._confirm_discard = False, None
+            self._reset_sell_customer()
             self._emit()
 
     @Slot()
@@ -3348,6 +3380,7 @@ class Controller(
         self._discounting, self._discount_line = "", None
         self._custom, self._custom_label, self._custom_tax = False, "", ""
         self._parked_open, self._confirm_discard = False, None
+        self._reset_sell_customer()
         self._confirm_clear = False
         self._notice, self._short = [], set()
         self._unsaved, self._kept, self._restored, self._settling = None, True, False, ""
@@ -3379,6 +3412,7 @@ class Controller(
             self._size_group, self._size_page = None, 0
             self._discounting, self._discount_line = "", None
             self._custom, self._custom_label, self._custom_tax = False, "", ""
+            self._reset_sell_customer()
             self._parked_page = 0
         self._emit()
 
@@ -3428,6 +3462,8 @@ class Controller(
                 line = replace(line, product=replace(line.product, stock=product.stock, hidden=product.hidden))
             sale.lines.append(line)
         sale.discount = cart.discount
+        sale.customer_id = cart.customer_id
+        sale.customer_name = cart.customer_name
         self._show_sale(sale, cart.checkout, cart.id, self._clerk)
         (self._notice, self._short), self._notice_page = self._resume_notes(resumed), 0
         if resumed.held:
@@ -3957,7 +3993,7 @@ class Controller(
             return not action.done and not action.asking and action.kind != "no_sale"
         screen = self._screen
         if screen == "sell":
-            if self._ask is not None or self._notice or self._parked_open:
+            if self._ask is not None or self._notice or self._parked_open or self._sell_customer_open:
                 return False
             if self._discounting or self._custom:
                 return True
@@ -4069,6 +4105,7 @@ class Controller(
             and not self._discounting
             and not self._custom
             and not self._parked_open
+            and not self._sell_customer_open
         )
 
     def _scanner_problem(self) -> str:
@@ -4190,6 +4227,7 @@ class Controller(
             rounding=sale.rounding,
             change=change,
             prefix=prefix,
+            customer=sale.customer_name,
         )
 
     def _receipt_for_saved(self, saved: SavedReceipt) -> tuple[str, ...]:
@@ -4217,6 +4255,7 @@ class Controller(
                 *(("TRIAL: not a real sale",) if self.hardware is not None else ()),
                 *(("Way of paying corrected after the sale",) if saved.corrected else ()),
             ),
+            customer=saved.customer_name,
         )
 
     def _refund_receipt_for_saved(self, saved: SavedRefundReceipt) -> tuple[str, ...]:
@@ -4510,6 +4549,7 @@ class Controller(
         printer, receipt, gate = self.printer, self._last_receipt, self._printer_gate()
         self._saved = {
             "receipt": receipt_no,
+            "customer": self.sale.customer_name,
             "total": money(self.sale.total),
             "change": money(change),
             "hasChange": change > 0,
@@ -5392,9 +5432,32 @@ class Controller(
         view["showCorrect"] = has_tenders
         view["canCorrect"] = can_correct
         view["correctReason"] = correct_reason
+        view["fromCustomers"] = self._refund_return == "customers"
         if number is not None and self._corrections.book.history(number):
             view["paid"] += " (corrected)"
         return view
+
+    def _close_sell_panels_for_customer(self) -> None:
+        self._confirm_clear = False
+        self._reset_weighing()
+        self._size_group, self._size_page = None, 0
+        self._discounting, self._discount_line = "", None
+        self._custom, self._custom_label, self._custom_tax = False, "", ""
+        self._parked_open, self._confirm_discard = False, None
+
+    def _open_sale_from_customers(self, number: int) -> None:
+        self._desk = self._new_desk()
+        self._entry = ""
+        self._clear_past_reprint()
+        self._clear_refund_print()
+        self._clear_receipt_preview()
+        problem = self._desk.open(number)
+        if problem:
+            self._emit(problem)
+            return
+        self._refund_return = "customers"
+        self._screen = "refund"
+        self._emit()
 
     def _desk_does(self, act: Callable[[], str | None]) -> None:
         """Run one action on the Sales screen, which needs the admin passcode."""
@@ -5417,7 +5480,7 @@ class Controller(
                 "refund_search",
                 self._desk.query,
                 title="Search sales",
-                hint="Clerk, payment method, product or amount",
+                hint="Customer, clerk, payment method, product or amount",
                 done=take,
             )
             self._emit()
@@ -5526,6 +5589,19 @@ class Controller(
         self._clear_past_reprint()
         self._clear_refund_print()
         self._clear_receipt_preview()
+        if (
+            self._elevated
+            and self._screen == "refund"
+            and self._refund_return == "customers"
+            and self._desk.number is not None
+            and not self._desk.reviewing
+            and self._desk.done is None
+        ):
+            self._refund_return = ""
+            self._desk = self._new_desk()
+            self._screen = "customers"
+            self._emit()
+            return
         self._desk_does(self._desk.leave_sale)
 
     @Slot(int, int)
