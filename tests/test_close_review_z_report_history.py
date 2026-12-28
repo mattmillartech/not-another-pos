@@ -11,13 +11,16 @@ from pathlib import Path
 import pytest
 from PySide6.QtCore import QCoreApplication, QPoint, QRectF, Qt, QThread
 from PySide6.QtGui import QGuiApplication
+from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 from test_screen_fit import pay_every_way
 from trial import wait_for_passcode
 from ui_helpers import ScreenHarness, header_buttons, wait_out_shield
 
 from napos.__main__ import till_for
+from napos.data import database
 from napos.data.reports import ReportStore
+from napos.data.store import Store
 from napos.devices.printer import REPRINT_MARKER, ReceiptPrinterSimulator
 from napos.services.day_close import DENOMINATIONS, denomination_total, format_z_report
 from napos.services.till import Till
@@ -510,3 +513,138 @@ def test_denomination_persistence_across_restart_and_legacy_null_reprint(tmp_pat
         assert "  $2 x 1  $2.00" in printer.printed[0].lines
     finally:
         till2.close()
+
+
+def _closes(app: Controller) -> int:
+    return int(app.till.store.db.execute("SELECT count(*) FROM day_close").fetchone()[0])
+
+
+def _counting(shop: ScreenHarness) -> Controller:
+    shop.admin("close")
+    shop.tap("Count bills & coins")
+    return shop.app
+
+
+def test_a_count_is_typed_on_the_keypad(qshop: ScreenHarness) -> None:
+    app = _counting(qshop)
+    app.stepDenomination(2000, 1)
+    qshop.tap("$20 \u00d7 1")
+    qshop.clear()
+    qshop.tap("8")  # the first digit replaces what was there
+    qshop.tap("0")
+    assert app.view["close"]["denominationTotal"] == "$1,600.00"
+    qshop.tap("\u232b")
+    assert app.view["close"]["denominationTotal"] == "$160.00"
+    qshop.tap("0")
+    qshop.tap("OK")
+    qshop.tap("$20 \u00d7 80")  # the rows are back
+    qshop.tap("OK")
+    assert app.view["entry"] == ""  # none of it went into the lump sum
+
+    app.typeDenomination(1)
+    for digit in "99999":  # a fifth digit is more than a drawer holds
+        app.denominationKey(digit)
+    assert app.view["close"]["typingCount"] == 9999
+    app.stepDenomination(1, 1)
+    assert app.view["close"]["typingCount"] == 9999
+    app.setCloseMode("lump_sum")
+    app.denominationKey("1")
+    assert app.view["close"]["typing"] == 0
+
+
+@pytest.mark.parametrize("mode", ["Lump sum", "Count bills & coins"])
+def test_close_count_buttons_are_big_enough_to_touch(qshop: ScreenHarness, mode: str) -> None:
+    qshop.admin("close")
+    qshop.tap(mode)
+    QTest.qWait(50)
+    small: list[tuple[str, float, float]] = []
+    seen: list[str] = []
+
+    def look(item: QQuickItem) -> None:
+        if not item.isVisible():
+            return
+        if item.metaObject().className().startswith("Btn_"):
+            at = item.mapRectToScene(QRectF(0, 0, item.width(), item.height()))
+            if at.left() >= 600:
+                seen.append(item.property("text"))
+                if at.width() < 48 or at.height() < 48:
+                    small.append((item.property("text"), at.width(), at.height()))
+        for child in item.childItems():
+            look(child)
+
+    root = qshop.view.rootObject()
+    assert root is not None
+    look(root)
+    assert "Finish day" in seen
+    assert not small
+    qshop.clear()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        [("stepDenomination", 100, 1)],
+        [("clearDenominations",)],
+        [("stepDenomination", 100, 1), ("setCloseMode", "lump_sum")],
+        [("setCloseMode", "lump_sum"), ("key", "7")],
+    ],
+    ids=["stepped", "cleared", "stepped-then-lump-sum", "amount-typed"],
+)
+def test_a_count_changed_after_saving_stops_the_finish(qshop: ScreenHarness, change: list[tuple]) -> None:
+    app = _counting(qshop)
+    app.stepDenomination(500, 1)
+    app.saveCount()
+    for name, *arguments in change:
+        getattr(app, name)(*arguments)
+    close = app.view["close"]
+    assert close["canFinish"] is False
+    assert close["finishReason"] == "The count changed after Save count. Save it again."
+    app.finishDay()
+    app.confirmClose()
+    assert app.view["screen"] == "close"
+    assert _closes(app) == 0
+    qshop.clear()
+
+    app.setCloseMode("denominations")
+    app.saveCount()  # saved again, it is what the day closes with
+    assert app.view["close"]["canFinish"] is True
+
+
+def test_a_count_changed_while_confirming_is_not_closed_over(qshop: ScreenHarness) -> None:
+    app = _counting(qshop)
+    app.stepDenomination(500, 1)
+    app.saveCount()
+    app.finishDay()  # $5.00 is not what is expected, so it asks
+    assert app.view["close"]["confirming"] is True
+    app.stepDenomination(500, 1)
+    app.confirmClose()
+    assert _closes(app) == 0
+    app.stepDenomination(500, -1)  # back to what was saved
+    assert app.view["close"]["canFinish"] is True and app.view["close"]["confirming"] is False
+    app.finishDay()
+    app.confirmClose()
+    assert _closes(app) == 1
+
+
+def test_a_day_close_from_before_denominations_survives_the_upgrade(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path, key = tmp_path / "till.db", bytes(range(32))
+    with monkeypatch.context() as old:
+        old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:32])
+        db = database.connect(path, key)
+        db.execute(
+            "INSERT INTO day_close (at, closed_by, opening_float, cash_sales, cash_refunds, top_ups, drops,"
+            " expected, counted, last_sale, last_refund, last_event)"
+            " VALUES ('2026-01-05T18:00:00+00:00', 'Admin', 100, 250, 0, 0, 0, 350, 340, 0, 0, 0)"
+        )
+        before = db.execute("SELECT * FROM day_close").fetchall()
+        db.close()
+    db = database.connect(path, key)
+    try:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == len(database.MIGRATIONS)
+        assert db.execute("SELECT * FROM day_close").fetchall() == [(*before[0], None)]
+        record = ReportStore(Store(db)).close_record(1)
+        assert record is not None and record.counted == 340 and record.denominations is None
+    finally:
+        db.close()
