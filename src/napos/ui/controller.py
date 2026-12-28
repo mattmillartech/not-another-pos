@@ -26,7 +26,7 @@ from ..devices.hardware import Devices, Hardware
 from ..devices.printer import EscposPrinter
 from ..domain.access import Person, usable
 from ..domain.catalog_csv import ImportMode, PresetName, parse_csv_bytes, validate_import
-from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS
+from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS, DeviceSettings
 from ..domain.discount import CODE, PERCENT_POINTS, STAFF, Discount, admin_discount_label
 from ..domain.money import CASH_STEPS, ONE, line_total, money, parse_decimal, quantity_text
 from ..domain.receipt import ReceiptLine, format_receipt, format_receipt_line, sample_receipt
@@ -210,6 +210,12 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     ) -> None:
         super().__init__()
         self._drawer_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="drawer")
+        self._device_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="devices")
+        self._discover_token = 0
+        self._devices_token = 0
+        self._closed = False
+        self._pending_devices_lock = threading.Lock()
+        self._pending_devices: list[Devices] = []
         self.till = till or demo_till()
         self.scale = scale
         self.printer = printer
@@ -970,7 +976,10 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             self._weight_admin_ok = True
             self._weigh_by("manual")
         elif screen:
+            entering_devices = screen == "devices" and self._screen != "devices"
             self._screen = screen
+            if entering_devices:
+                self._discover_devices()
         self._emit(message)
 
     @Slot()
@@ -2336,16 +2345,16 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._reset_paying()
         if screen == "reports" and self._screen != "reports":
             self._new_reports()  # before the passcode, so that an old report never comes back as today's
-        if screen == "devices" and self._screen != "devices":
-            if self.hardware is None:
-                return
-            self._found_printers, self._found_ports = self.hardware.printers(), self.hardware.ports()
+        if screen == "devices" and self._screen != "devices" and self.hardware is None:
+            return
         if screen not in ADMIN_SCREENS:
             self._elevated = False  # leaving the admin screens locks them
             self._admin_actor = ""
         elif not self._elevated:
             self._ask_admin(screen)
             return
+        if screen == "devices" and self._screen != "devices":
+            self._discover_devices()
         if screen == "refund" and self._screen != "refund":
             self._desk = self._new_desk()
         if screen == "payouts" and self._screen != "payouts":
@@ -3464,6 +3473,28 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     # ----- devices -----
 
+    def _discover_devices(self) -> None:
+        """Probe this computer's printers and serial ports off the Qt UI thread."""
+        if self.hardware is None or self._closed:
+            return
+        hardware = self.hardware
+        self._discover_token += 1
+        token = self._discover_token
+
+        def work() -> tuple[list[str], list[str]]:
+            return hardware.printers(), hardware.ports()
+
+        def done(result: Any, error: Exception | None) -> None:
+            if self._closed or token != self._discover_token:
+                return
+            if error is not None:
+                logging.getLogger(__name__).warning("Could not list devices: %s", error)
+                return
+            printers, ports = result
+            self._found_printers, self._found_ports = printers, ports
+
+        self._run_off_thread(work, done, executor=self._device_executor)
+
     def _open_devices(self) -> None:
         """Set up the printer, drawer and scale as the settings say, letting go of the ones before."""
         assert self.hardware is not None
@@ -3471,6 +3502,65 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._devices = self.hardware.open(self.till.devices)
         self.printer, self.scale = self._devices.printer, self._devices.scale
         self.till.use_drawer(self._devices.drawer)
+
+    def _reopen_devices(self, settings: DeviceSettings) -> None:
+        """Close the previous devices and open the new ones off the Qt UI thread."""
+        if self.hardware is None or self._closed:
+            return
+        hardware = self.hardware
+        old = self._devices
+        self._devices = None
+        self.printer, self.scale = None, None
+        self.till.use_drawer(None)
+        with self._pending_devices_lock:
+            self._devices_token += 1
+            token = self._devices_token
+
+        def work() -> Devices | None:
+            with self._pending_devices_lock:
+                stale, self._pending_devices = self._pending_devices, []
+            if old is not None or stale:
+                with suppress(RuntimeError):  # shut down already, which waited for them
+                    # One worker, so the pulses submitted before this are done once it is.
+                    self._drawer_executor.submit(lambda: None).result()
+            for devices in stale:
+                devices.close()
+            if old is not None:
+                old.close()
+            with self._pending_devices_lock:
+                if self._closed or token != self._devices_token:
+                    return None
+            opened = hardware.open(settings)
+            with self._pending_devices_lock:
+                if self._closed:
+                    close_now = True
+                else:
+                    self._pending_devices.append(opened)
+                    close_now = False
+            if close_now:
+                opened.close()
+                return None
+            return opened
+
+        def done(result: Any, error: Exception | None) -> None:
+            if error is not None:
+                logging.getLogger(__name__).warning("Could not open devices: %s", error)
+                return
+            if result is None:
+                return
+            opened: Devices = result
+            with self._pending_devices_lock:
+                if self._closed or token != self._devices_token:
+                    return
+                if opened not in self._pending_devices:
+                    return
+                self._pending_devices.remove(opened)
+            self._devices = opened
+            self.printer, self.scale = opened.printer, opened.scale
+            self.till.use_drawer(opened.drawer)
+            self._emit(self._message)
+
+        self._run_off_thread(work, done, executor=self._device_executor)
 
     def stop_timers(self) -> None:
         """Stop the UI timers so a closed window does not leave active timers behind."""
@@ -3481,6 +3571,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     def close(self) -> None:
         """Revoke agent access, finish submitted drawer work and give the ports back, for good."""
+        with self._pending_devices_lock:
+            self._closed = True
         self._agent_poll.stop()
         self._backup_timer.stop()
         self._take_last_copy()
@@ -3489,7 +3581,12 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
                 self._agent.desk.reset(wait=True)  # gives up after a while, so the till can still close
             except (OSError, ValueError) as error:
                 logging.getLogger(__name__).warning("Could not clear the agent exchange: %s", error)
-        self._drawer_executor.shutdown()
+        self._drawer_executor.shutdown(wait=True)
+        self._device_executor.shutdown(wait=True)
+        with self._pending_devices_lock:
+            undelivered, self._pending_devices = self._pending_devices, []
+        for devices in undelivered:
+            devices.close()
         self._close_devices()
 
     def _close_devices(self) -> None:
@@ -3522,7 +3619,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         if self._save(lambda: self.till.set_devices(settings)):
             if printer_changed:
                 self._test_print = None
-            self._open_devices()
+            self._reopen_devices(settings)
             self._emit()
 
     @Slot()

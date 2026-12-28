@@ -50,8 +50,10 @@ def test_a_till_with_hardware_starts_and_reopening_keeps_the_drawer(tmp_path: Pa
     controller = Controller(till=till, hardware=hardware)
     try:
         admin(controller, "devices")
+        until(lambda: controller._found_printers)
         controller.nextPrinter()  # opens the devices again
         controller.toggleDrawerPluggedIn()  # and again
+        until(lambda: controller.printer is not None and controller.till.has_drawer)
         controller.go("sell")
         if controller.view["screen"] == "start":
             controller.start(controller.view["clerks"][0])
