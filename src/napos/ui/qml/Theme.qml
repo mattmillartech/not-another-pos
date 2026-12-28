@@ -32,6 +32,7 @@ QtObject {
 
     // Status and alert surfaces, borders, and text
     readonly property color dangerSurface: "#fdf0ee"
+    readonly property color dangerBorder: "#f5c2be"
     readonly property color warningSurface: "#fff8eb"
     readonly property color warningBanner: "#fff3cd"
     readonly property color warningBorder: "#b35900"

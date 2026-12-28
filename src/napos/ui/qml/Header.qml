@@ -17,6 +17,14 @@ Rectangle {
     property real bannerCenter: section ? (bannerLeft + bannerRight) / 2 : width / 2
     // A passcode, keyboard or cash drawer panel has its own Cancel.
     readonly property bool covered: !!(app.view.lock.title || app.view.naming.title || app.view.drawer.kind)
+    // Only where leaving is free: Pay has its own way back, and a fresh day close ends with Done.
+    readonly property bool warningTappable: (header.app.view.backupWarning || "") !== ""
+        && header.navEnabled
+        && !header.covered
+        && !!header.app.view.canBackUp
+        && header.app.view.screen !== "backups"
+        && (header.section ? header.exitShown : ["start", "sell"].indexOf(header.app.view.screen) >= 0)
+        && !(header.app.view.receiptPreview && header.app.view.receiptPreview.open)
     width: 1024
     height: 56
     color: admin ? Theme.adminHeader : Theme.selected
@@ -66,7 +74,7 @@ Rectangle {
         id: banner
         readonly property real maxWidth: Math.max(0, header.bannerRight - header.bannerLeft)
         readonly property string warning: header.app.view.backupWarning
-        width: Math.min(Math.max(note.implicitWidth, warning ? warningText.implicitWidth + 20 : 0), maxWidth)
+        width: Math.min(Math.max(note.implicitWidth, warning ? warningRow.implicitWidth + 20 : 0), maxWidth)
         x: Math.max(header.bannerLeft, Math.min(Math.round(header.bannerCenter - width / 2), header.bannerRight - width))
         anchors.verticalCenter: parent.verticalCenter
         spacing: 2
@@ -85,19 +93,42 @@ Rectangle {
             width: banner.width
             height: warningText.implicitHeight + 8
             radius: Theme.radiusSm
-            color: Theme.danger
+            color: warningArea.pressed ? Theme.dangerPressed : Theme.danger
             border.color: Theme.textOnDark
             border.width: 2
-            Label {
-                id: warningText
+            Row {
+                id: warningRow
                 anchors.centerIn: parent
-                width: Math.min(implicitWidth, parent.width - 8)
-                font.pixelSize: Theme.fontMd
-                font.bold: true
-                color: Theme.textOnDark
-                text: banner.warning
+                spacing: Theme.spaceXs
+                Label {
+                    id: warningText
+                    font.pixelSize: Theme.fontMd
+                    font.bold: true
+                    color: Theme.textOnDark
+                    width: Math.min(implicitWidth, banner.width - 24)
+                    fontSizeMode: Text.HorizontalFit
+                    minimumPixelSize: Theme.fontSm
+                    text: banner.warning
+                }
+                Label {
+                    visible: header.warningTappable
+                    font.pixelSize: Theme.fontMd
+                    font.bold: true
+                    color: Theme.textOnDark
+                    text: "\u203a"
+                }
             }
         }
+    }
+    MouseArea {
+        id: warningArea
+        visible: header.warningTappable
+        enabled: header.warningTappable
+        x: banner.x
+        width: banner.width
+        height: 48
+        anchors.verticalCenter: parent.verticalCenter
+        onClicked: header.app.go("backups")
     }
     Btn {
         x: 864; y: 4; width: 152; height: 48

@@ -16,7 +16,6 @@ Item {
         title: "Backups"
         backText: screen.b.choosing ? "Backups" : "Settings"
         onBack: screen.b.choosing ? screen.app.backupCancelChoose() : screen.app.go("settings")
-        navEnabled: !(screen.b.files && screen.b.files.busy)
     }
 
     Column {
@@ -67,14 +66,15 @@ Item {
     }
     Column {
         x: 640
-        y: 160
+        y: 64
         spacing: 16
         visible: !!screen.b.choosing
         Label { width: 360; wrapMode: Text.WordWrap; text: "Choose where the copies go, best on a USB stick. The till makes a folder of its own there." }
-        Btn { width: 360; height: 72; primary: true; text: "Use this folder"; enabled: !(screen.b.files || {}).busy; onTapped: screen.app.backupUseHere() }
-        Btn { width: 360; height: 64; text: "Cancel"; enabled: !(screen.b.files || {}).busy; onTapped: screen.app.backupCancelChoose() }
+        Btn { width: 360; height: 72; primary: true; text: (screen.b.files || {}).busy ? "Checking folder..." : "Use this folder"; enabled: !(screen.b.files || {}).busy; onTapped: screen.app.backupUseHere() }
+        Btn { width: 360; height: 64; text: "Look again"; enabled: !(screen.b.files || {}).busy; onTapped: screen.app.backupRefreshChooser() }
+        Btn { width: 360; height: 64; text: "Cancel"; onTapped: screen.app.backupCancelChoose() }
         Label { width: 360; wrapMode: Text.Wrap; maximumLineCount: 6; elide: Text.ElideRight; color: Theme.danger; font.bold: true; text: (screen.b.files || {}).error || "" }
     }
 
-    Label { x: 16; y: 724; width: 992; elide: Text.ElideRight; color: screen.v.messageGood ? Theme.primary : Theme.danger; font.bold: true; visible: !screen.b.choosing; text: screen.v.message }
+    Label { x: 16; y: 724; width: 992; elide: Text.ElideRight; color: screen.v.messageGood ? Theme.primary : Theme.danger; font.bold: true; visible: !screen.b.choosing && !(screen.v.messageGood && !!screen.b.error); text: screen.v.message }
 }

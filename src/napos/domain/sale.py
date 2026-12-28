@@ -424,8 +424,11 @@ class Sale:
 
     def refuses(self, method: str) -> str:
         """Why this method cannot pay for this sale beside what has paid already, or nothing when it can."""
+        rules = self.rules_for(method)
+        if rules.restricted and rules.change:
+            return "Change would be cash for something other than marked products."
         paid = [payment.rules for payment in self.payments if payment.rules]
-        if clash([*paid, self.rules_for(method)]):
+        if clash([*paid, rules]):
             return "Only one voucher programme can pay for a sale, and one method for marked products."
         return ""
 
@@ -706,8 +709,9 @@ class Sale:
         payment = self.offer(method, received)
         if payment.change > FREE_CHANGE and not admin:
             raise ValueError(f"change above {money(FREE_CHANGE)} needs the admin passcode")
-        if payment.rules and payment.rules.change and received > self.due:
-            self.rounding += payment.applied - self.due  # only change given in cash is ever rounded
+        most = self.due_for(method)
+        if payment.rules and payment.rules.change and received > most:
+            self.rounding += payment.applied - most  # only change given in cash is ever rounded
         self.payments.append(payment)
         return payment
 
