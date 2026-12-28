@@ -126,7 +126,8 @@ Item {
             }
             Timer {
                 id: dismissGuard
-                interval: 350
+                objectName: "dismissGuard"
+                interval: Qt.styleHints.mouseDoubleClickInterval
                 repeat: false
             }
             // Swallow rapid follow-up taps after Dismiss so a double-tap cannot hit a product tile.
@@ -180,7 +181,7 @@ Item {
                         Btn {
                             objectName: "unknownDismissBtn"
                             width: parent.width
-                            height: 48
+                            height: 64
                             size: Theme.fontBody
                             primary: true
                             text: "Dismiss"
@@ -198,7 +199,7 @@ Item {
                         Item { width: 1; height: Theme.spaceMd }
                         Label {
                             width: parent.width
-                            font.pixelSize: 13
+                            font.pixelSize: Theme.fontSm
                             color: Theme.textSubtle
                             text: "Admin actions (passcode required)"
                         }
@@ -208,7 +209,7 @@ Item {
                             Btn {
                                 objectName: "unknownAddProductBtn"
                                 width: 194
-                                height: 44
+                                height: 56
                                 size: Theme.fontBodySm
                                 text: "Add new product"
                                 onTapped: componentRoot.app.addUnknownProduct()
@@ -216,7 +217,7 @@ Item {
                             Btn {
                                 objectName: "unknownAssignProductBtn"
                                 width: 194
-                                height: 44
+                                height: 56
                                 size: Theme.fontBodySm
                                 text: "Assign to product"
                                 onTapped: componentRoot.app.attachUnknownCode()
@@ -227,7 +228,7 @@ Item {
             }
         }
         Pager { page: v.page; pages: v.pages; barHeight: 48; onTurned: function(delta) { componentRoot.app.turnPage(delta) } }
-        Message { objectName: "sellMessage"; app: componentRoot.app; visible: !v.unknownCode; width: 600; height: 60; font.pixelSize: Theme.fontMd; maximumLineCount: 3 }
+        Message { objectName: "sellMessage"; app: componentRoot.app; width: 600; height: 60; font.pixelSize: Theme.fontMd; maximumLineCount: 3 }
     }
 
     Item {
