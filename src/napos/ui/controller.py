@@ -34,7 +34,7 @@ from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS
 from ..domain.discount import CODE, PERCENT_POINTS, STAFF, Discount, admin_discount_label
 from ..domain.invoices import TERM_DAYS, TERMS, WAYS
 from ..domain.money import CASH_STEPS, ONE, line_total, money, pack_text, parse_decimal, quantity_text
-from ..domain.payouts import MAX_RATE
+from ..domain.payouts import MAX_RATE, clock_minutes
 from ..domain.receipt import (
     ReceiptLine,
     format_receipt,
@@ -3697,6 +3697,14 @@ class Controller(
             if prefilled:
                 self._entry = ""
             candidate = self._entry + pressed
+            if self._screen == "payouts" and self._drawer_action is None and self._payouts.wants_time:
+                try:
+                    clock_minutes(candidate)
+                except ValueError:
+                    return
+                self._entry = candidate
+                self._emit()
+                return
             if self._integer_only():
                 if pressed.isascii() and pressed.isdigit() and len(candidate) <= 8:
                     self._entry = candidate

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
@@ -15,6 +16,9 @@ MAX_RATE = 1_000_000
 NAME_LENGTH = 40
 NOTE_LENGTH = 80
 PERIODS = ("day", "week", "month")
+TIME_UNITS = ("hour", "hours", "hr", "hrs")  # a rate by one of these is entered as hours and minutes
+_CLOCK = re.compile(r"(\d{1,4})(?::([0-5]?\d)?)?")
+_DECIMAL_HOURS = re.compile(r"(\d{1,4})\.(\d{0,2})")  # a physical keyboard has no other habit than this
 
 
 @dataclass(frozen=True)
@@ -105,6 +109,40 @@ class PayeeTotal:
         return self.cash + self.other
 
 
+def by_time(unit: str) -> bool:
+    return unit.casefold() in TIME_UNITS
+
+
+def clock_minutes(text: str) -> int:
+    """Minutes in typed hours: hours:minutes, or decimal hours. Raises ValueError for anything else."""
+    if typed := _CLOCK.fullmatch(text):
+        return int(typed[1]) * 60 + int(typed[2] or 0)
+    if typed := _DECIMAL_HOURS.fullmatch(text):
+        return int(typed[1]) * 60 + (int(typed[2].ljust(2, "0")) * 60 + 50) // 100
+    raise ValueError("type hours, or hours:minutes")
+
+
+def hours_of(minutes: int) -> int:
+    """Minutes as a quantity of hours in thousandths, near enough to give the same minutes back."""
+    return (minutes * 1000 + 30) // 60
+
+
+def minutes_in(quantity: int) -> int:
+    return (quantity * 60 + 500) // 1000
+
+
+def time_text(quantity: int) -> str:
+    hours, minutes = divmod(minutes_in(quantity), 60)
+    return f"{hours} h {minutes} min"
+
+
+def pay_for(rate: int, unit: str, quantity: int) -> int:
+    """What a quantity comes to. Time is paid to the minute, rounded once, halves up."""
+    if by_time(unit):
+        return (rate * minutes_in(quantity) + 30) // 60
+    return line_total(rate, quantity)
+
+
 def tidy(text: str) -> str:
     return " ".join(text.split())
 
@@ -125,7 +163,7 @@ def check_order(order: Order, cash_step: int) -> int:
     if order.rate is not None and order.quantity is not None:
         if order.quantity <= 0 or not order.unit:
             raise ValueError("a rate needs a unit and a quantity above zero")
-        if order.amount != line_total(order.rate, order.quantity):
+        if order.amount != pay_for(order.rate, order.unit, order.quantity):
             raise ValueError("the amount is not the rate times the quantity")
     if order.amount > order.most:
         raise ValueError(f"the most for one payout is {money(order.most)}")
