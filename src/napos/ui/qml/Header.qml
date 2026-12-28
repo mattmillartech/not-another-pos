@@ -102,7 +102,7 @@ Rectangle {
             visible: header.showAdmin
             enabled: header.navEnabled
             text: "Admin"
-            onTapped: header.app.go("admin")
+            onTapped: header.app.go("admin_home")
         }
         Row {
             id: extraActions

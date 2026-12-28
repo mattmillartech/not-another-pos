@@ -20,6 +20,8 @@ from PySide6.QtCore import Property, QCoreApplication, QObject, QTimer, Signal, 
 from .. import demo
 from ..agent.exchange import ExchangeBusy
 from ..agent.protocol import Proposal
+from ..data.invoices import InvoiceStore
+from ..data.reports import ReportStore
 from ..data.reports import local as local_time
 from ..data.store import MAX_DRAWER_CASH, SavedReceipt, SavedRefundReceipt
 from ..devices import BarcodeScanner, CashDrawer, DeviceError, Patience, ReceiptPrinter
@@ -36,6 +38,7 @@ from ..domain.receipt import (
     ReceiptLine,
     format_receipt,
     format_receipt_line,
+    format_receipt_line_parts,
     format_refund_receipt,
     sample_receipt,
 )
@@ -96,6 +99,7 @@ TABS = 5  # category buttons on the sale screen, Favourites and More included
 ADMIN_ROWS = 7  # products on one page of the admin list
 # Those that need the admin passcode.
 ADMIN_SCREENS = (
+    "admin_home",
     "admin",
     "agent",
     "settings",
@@ -748,8 +752,17 @@ class Controller(
             demo_hint = lock.kind == "admin" and self._demo_hint
             hint = f"Demo passcode: {demo.ADMIN_PASSCODE}" if demo_hint else ""
         # Only the number of digits typed ever reaches the screen.
-        dots = "\u25cf " * len(lock.entry)
-        return {"title": title, "hint": hint, "dots": dots, "message": lock.message, "cancel": lock.cancel or "Cancel"}
+        digit_count = len(lock.entry)
+        dots = "\u25cf " * digit_count
+        return {
+            "title": title,
+            "hint": hint,
+            "dots": dots,
+            "digitCount": digit_count,
+            "canSubmit": digit_count > 0 and not lock.busy and not self._passcode_verifying,
+            "message": lock.message,
+            "cancel": lock.cancel or "Cancel",
+        }
 
     @Slot(str)
     def lockKey(self, digit: str) -> None:
@@ -1449,6 +1462,7 @@ class Controller(
             "saved": self._saved,
             "scannerProblem": self._scanner_problem(),
             "admin": self._admin_view(),
+            "adminHome": self._admin_home_view() if self._screen == "admin_home" and self._elevated else {},
             "hasAgent": self._agent is not None,
             "agentPending": len(self._agent.desk.proposals) if self._agent else 0,
             "agentError": self._agent_error,
@@ -1964,7 +1978,7 @@ class Controller(
             "cashDue": money(sale.cash_due),
             "cashRounded": rounded,
             "paidTotal": money(sale.paid),
-            "headline": "Cash due" if rounded and cash_view else "Still to pay",
+            "headline": "Cash due (rounded)" if rounded and cash_view else "Still to pay",
             "due": money(sale.cash_due if rounded and cash_view else sale.due),
             "rounded": f"{money(sale.due)} before rounding" if rounded and cash_view else "",
             "received": money(received),
@@ -2049,6 +2063,22 @@ class Controller(
         if self._admin_export_kind == "catalogue":
             return "napos-catalogue-export.csv"
         return ""
+
+    def _admin_home_view(self) -> dict[str, str]:
+        """The line under each tile: what is waiting there."""
+        unpaid = InvoiceStore(self.till.store).counts()[0]
+        closes = ReportStore(self.till.store).close_history()
+        last = datetime.fromisoformat(closes[0].at).astimezone() if closes else None
+        waiting = len(self._agent.desk.proposals) if self._agent else 0
+        return {
+            "admin": f"{len(self.products)} products",
+            "refund": "Refund or correct a past sale",
+            "invoices": f"{unpaid} unpaid" if unpaid else "Nothing unpaid",
+            "payouts": "Pay out, and what was paid",
+            "reports": f"Last close {last:%b} {last.day}" if last else "Not closed yet",
+            "settings": "No backup set up" if self._backup_warning() else "Staff, shop, devices, backups",
+            "agent": f"{waiting} to review" if waiting else "Nothing waiting",
+        }
 
     def _admin_view(self) -> dict[str, Any]:
         p = self.products.get(self._admin)
@@ -4110,23 +4140,25 @@ class Controller(
         else:
             self.tap(product.key)
 
-    def _receipt_lines(self) -> list[str]:
-        """Each line of the sale on screen as the customer pays it."""
+    def _sale_receipt_lines(self) -> list[ReceiptLine]:
+        """Structured receipt lines for the current sale."""
         return [
-            format_receipt_line(
-                ReceiptLine(
-                    name=line.product.display_name,
-                    unit=line.product.unit if line.product.weighed else "",
-                    quantity=line.quantity,
-                    gross_weight=line.gross_weight,
-                    tare_weight=line.tare_weight,
-                    tare_source=line.tare_source,
-                    typed_weight=line.typed_weight,
-                    total_cents=line.gross,
-                )
+            ReceiptLine(
+                name=line.product.display_name,
+                unit=line.product.unit if line.product.weighed else "",
+                quantity=line.quantity,
+                gross_weight=line.gross_weight,
+                tare_weight=line.tare_weight,
+                tare_source=line.tare_source,
+                typed_weight=line.typed_weight,
+                total_cents=line.gross,
             )
             for line in self.sale.priced()
         ]
+
+    def _receipt_lines(self) -> list[str]:
+        """Each line of the sale on screen as the customer pays it."""
+        return [format_receipt_line(line) for line in self._sale_receipt_lines()]
 
     def _receipt(self, number: int, lines: list[str], change: int) -> tuple[str, ...]:
         """The whole receipt for the sale on screen, for the printer."""
@@ -4456,7 +4488,12 @@ class Controller(
             self._emit(f"Not saved: {error}")
             return
         self._unsaved, self._recorded, self._active, self._restored = None, True, None, False
-        lines = self._receipt_lines()
+        receipt_lines = self._sale_receipt_lines()
+        lines = [format_receipt_line(line) for line in receipt_lines]
+        items = [
+            {"label": label, "price": price}
+            for label, price in (format_receipt_line_parts(line) for line in receipt_lines[:RECEIPT_ROWS])
+        ]
         self._last_receipt = self._receipt(number, lines, change)
         more = len(lines) - RECEIPT_ROWS
         bill = self.sale.invoice
@@ -4469,8 +4506,10 @@ class Controller(
             "receipt": receipt_no,
             "total": money(self.sale.total),
             "change": money(change),
+            "hasChange": change > 0,
             "invoice": f"{money(bill.applied)} on an invoice to {bill.customer}, not paid yet" if bill else "",
             "lines": lines[:RECEIPT_ROWS],
+            "items": items,
             "more": f"and {more} more {'line' if more == 1 else 'lines'}" if more > 0 else "",
             "drawerAlert": drawer_alert,
             "printerAlert": "",

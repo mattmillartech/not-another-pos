@@ -12,14 +12,14 @@ import threading
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 
 from PySide6.QtCore import QCoreApplication, QObject, QTimer, Slot
 
 from ..services import backups
-from ..services.till import SaveFailed, Till, writing
-from .importing import CatalogImportDesk, FolderPicker
-from .state import Good
+from ..services.till import SaveFailed, writing
+from .importing import FolderPicker
+from .state import ControllerHost, Good
 
 # How often the till looks whether a backup is due or overdue: milliseconds. Looking costs nothing,
 # and ten seconds late is nothing beside the minute between retries.
@@ -29,32 +29,8 @@ CHECK_EVERY = 10_000
 CLOSE_WAIT = 15.0
 
 
-class BackingUp:
+class BackingUp(ControllerHost):
     """The part of the controller behind BackupScreen.qml and the warning in the header."""
-
-    if TYPE_CHECKING:  # what the controller has
-        till: Till
-        now: Callable[[], float]
-        changed: Any
-        _screen: str
-        _elevated: bool
-        _importer: CatalogImportDesk
-        _message: str
-
-        def _emit(self, message: str = "") -> None: ...
-        def _run_action(
-            self,
-            screen: str,
-            act: Callable[[], str | None],
-            *,
-            allow: bool = True,
-            save_prefix: str = "Not saved: ",
-            before: Callable[[], None] | None = None,
-            after: Callable[[], None] | None = None,
-        ) -> None: ...
-        def _run_off_thread(
-            self, work: Callable[[], Any], on_done: Callable[[Any, Exception | None], None]
-        ) -> None: ...
 
     def _new_backups(self) -> None:
         # When the copy now being made to each folder began: one each, so a drive that hangs holds up itself only.
