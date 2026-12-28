@@ -212,10 +212,27 @@ class Way:
     payments: int
     taken: int
     back: int
+    corrected: int = 0  # gained or lost by payments put right in the period, of sales made in it or before
 
     @property
     def kept(self) -> int:
-        return self.taken - self.back
+        return self.taken - self.back + self.corrected
+
+
+@dataclass(frozen=True)
+class Corrected:
+    """One correction of the way a sale was paid, as a report lists it."""
+
+    sale: int
+    sold: datetime
+    at: datetime
+    old_method: str
+    old_amount: int
+    new_method: str
+    new_amount: int
+    reason: str
+    clerk: str
+    authorised_by: str
 
 
 @dataclass(frozen=True)
@@ -232,6 +249,12 @@ class Payments:
     reversed: int = 0  # and their amount. It is in no total: the money went back
     invoices: tuple[tuple[str, int], ...] = ()  # invoices paid, by how, less what was undone. The sales are in
     # the totals of the day they were made, so this is in none
+    corrections: tuple[Corrected, ...] = ()  # payments put right in the period; the sales are not counted again
+
+    @property
+    def corrected(self) -> int:
+        """What corrections added to the money in all: only cash is rounded, so not always nothing."""
+        return sum(way.corrected for way in self.ways)
 
     @property
     def taken(self) -> int:
@@ -244,7 +267,7 @@ class Payments:
     @property
     def rounding(self) -> int:
         """Cash rounding kept, less what was given away by it, on sales and refunds together."""
-        return self.sale_rounding + self.refunds - self.forfeited - self.back
+        return self.sale_rounding + self.corrected + self.refunds - self.forfeited - self.back
 
 
 @dataclass(frozen=True)
@@ -256,6 +279,7 @@ class Check:
     forfeited: int
     kept: int
     missing: int  # zero, unless the records do not agree with each other
+    corrected_any: bool = False
 
     def lines(self) -> list[tuple[str, int]]:
         found = [("Total of the goods, tax included", self.goods), ("Cash rounding", self.rounding)]
@@ -263,7 +287,10 @@ class Check:
             found.append(("Voucher value given up on refunds", self.forfeited))
         if self.missing:
             found.append(("Does not add up", self.missing))
-        return [*found, ("Taken less given back", self.kept)]
+        return [
+            *found,
+            ("Taken less given back, as corrected" if self.corrected_any else "Taken less given back", self.kept),
+        ]
 
 
 def _invoice_lines(paid: Payments) -> list[tuple[str, int]]:
@@ -274,13 +301,13 @@ def _invoice_lines(paid: Payments) -> list[tuple[str, int]]:
 def reconcile(entries: Iterable[Entry], paid: Payments) -> Check:
     """Add the goods up to the money, and say how far apart they are when the records disagree."""
     goods = sum(entry.total for entry in entries)
-    kept = paid.taken - paid.back
+    kept = paid.taken - paid.back + paid.corrected
     missing = (
         (paid.sales + paid.sale_rounding - paid.taken)
         or (paid.settled - paid.refunds)
         or (paid.sales - paid.refunds - goods)
     )
-    return Check(goods, paid.rounding, paid.forfeited, kept, missing)
+    return Check(goods, paid.rounding, paid.forfeited, kept, missing, bool(paid.corrections))
 
 
 def in_order(ways: Iterable[Way]) -> tuple[Way, ...]:
@@ -291,7 +318,7 @@ def in_order(ways: Iterable[Way]) -> tuple[Way, ...]:
         last = len(known) + (way.method == INVOICE)
         return (known.index(way.method) if way.method in known else last, way.method)
 
-    return tuple(sorted((way for way in ways if way.payments or way.taken or way.back), key=place))
+    return tuple(sorted((way for way in ways if way.payments or way.taken or way.back or way.corrected), key=place))
 
 
 # ----- a finished table -----
@@ -317,6 +344,7 @@ class Table:
     lines: tuple[tuple[str, int], ...] = ()  # what follows the total, each with an amount
     notes: tuple[str, ...] = ()
     problem: str = ""  # why it must not be relied on
+    detail: tuple[tuple[Any, ...], ...] = ()  # listed only in a file, under its own heading row
 
 
 @dataclass
@@ -401,6 +429,9 @@ def sales_table(
         notes.append(f"{some} of {money(paid.reversed)} reversed before the sale was finished: in no total.")
     if paid.invoices:
         notes.append("Invoice money came in for sales that are in the report of their own day: in no total.")
+    if paid.corrections:
+        some = "1 payment correction" if len(paid.corrections) == 1 else f"{len(paid.corrections)} payment corrections"
+        notes.append(f"Ways of paying include {some} made in this period. Export the report to see each.")
     problem = (
         f"The saved records differ from each other by {money(check.missing)}. Do not use this report."
         if check.missing
@@ -409,22 +440,33 @@ def sales_table(
     title = f"Sales by {GROUPS[SALES][group].lower()}"
     offered = columns_for(group)
     wanted = [column for column in offered if column in columns] or list(offered)
+    detail = _correction_rows(paid.corrections, method_name)
     if group == BY_METHOD:
         ways = in_order(paid.ways)
         whole_way = (sum(way.payments for way in ways), paid.taken, paid.back, check.kept)
         places = [list(offered).index(column) for column in wanted]
 
-        def chosen(name: str, amounts: tuple[int, ...]) -> tuple[Any, ...]:
-            return (name, *(amounts[place] for place in places))
+        figures = [Column(offered[c], "count" if c == "quantity" else "money") for c in wanted]
+        # Shown whenever there is one, whatever columns are chosen, and beside what is kept.
+        before = wanted.index("net") if "net" in wanted else len(wanted)
+        if paid.corrections:
+            figures.insert(before, Column("Corrected", "money"))
+
+        def chosen(name: str, amounts: tuple[int, ...], corrected: int) -> tuple[Any, ...]:
+            cells = [amounts[place] for place in places]
+            if paid.corrections:
+                cells.insert(before, corrected)
+            return (name, *cells)
 
         return Table(
             title,
-            (Column("Way of paying"), *(Column(offered[c], "count" if c == "quantity" else "money") for c in wanted)),
-            tuple(chosen(method_name(w.method), (w.payments, w.taken, w.back, w.kept)) for w in ways),
-            chosen("Total", whole_way),
+            (Column("Way of paying"), *figures),
+            tuple(chosen(method_name(w.method), (w.payments, w.taken, w.back, w.kept), w.corrected) for w in ways),
+            chosen("Total", whole_way, paid.corrected),
             (*check.lines(), *_invoice_lines(paid)),
             tuple(notes),
             problem,
+            detail,
         )
 
     group_of = _grouping(group)
@@ -459,7 +501,26 @@ def sales_table(
         (*check.lines(), *ways_kept, *_invoice_lines(paid)),
         tuple(notes),
         problem,
+        detail,
     )
+
+
+def _correction_rows(
+    corrections: Sequence[Corrected], method_name: Callable[[str], str]
+) -> tuple[tuple[Any, ...], ...]:
+    """Each correction in full for a file, under a heading row; nothing without one."""
+    if not corrections:
+        return ()
+    heads = ("Correction of sale", "Sold", "Corrected", "Was", "Was amount", "Now", "Now amount", "Reason",
+             "Made by", "Allowed by")  # fmt: skip
+    return (
+        heads,
+        *(
+            (c.sale, c.sold, c.at, method_name(c.old_method), c.old_amount, method_name(c.new_method), c.new_amount,
+             c.reason, c.clerk, c.authorised_by)
+            for c in corrections
+        ),
+    )  # fmt: skip
 
 
 # ----- vouchers to claim -----
@@ -573,13 +634,14 @@ def payout_table(group: str, payouts: Sequence[Payout], at: Callable[[str], date
 
 
 def closes_table(
-    records: Sequence[tuple[int, str, str, int, int, int, int, int, int, int, int, int]],
+    records: Sequence[tuple[int, str, str, int, int, int, int, int, int, int, int, int, int]],
     at: Callable[[str], datetime],
 ) -> Table:
     """Historical day closes, newest first, for the Day closes tab and CSV export.
 
     Each tuple is:
-    (id, at, closed_by, opening_float, cash_sales, cash_refunds, top_ups, drops, payouts, invoice_cash, expected, counted).
+    (id, at, closed_by, opening_float, cash_sales, cash_refunds, top_ups, drops, payouts, invoice_cash, expected,
+    counted, cash_corrections).
     """
     heads = (
         Column("Date", "time"),
@@ -594,6 +656,7 @@ def closes_table(
         Column("Cash refunds", "money", "file"),
         Column("Cash payouts", "money", "file"),
         Column("Cash drops", "money", "file"),
+        Column("Cash corrections", "money", "file"),
     )
     entries = tuple(
         (
@@ -609,6 +672,7 @@ def closes_table(
             cash_refunds,
             payouts,
             drops,
+            cash_corrections,
         )
         for (
             _id,
@@ -623,9 +687,10 @@ def closes_table(
             invoice_cash,
             expected,
             counted,
+            cash_corrections,
         ) in records
     )
-    net_variance = sum(counted - expected for *_, expected, counted in records)
+    net_variance = sum(counted - expected for *_, expected, counted, _corrections in records)
     count_label = f"{len(records)} close" if len(records) == 1 else f"{len(records)} closes"
     total = (
         f"Total ({count_label})",
@@ -640,6 +705,7 @@ def closes_table(
         sum(row[5] for row in records),
         sum(row[8] for row in records),
         sum(row[7] for row in records),
+        sum(row[12] for row in records),
     )
     return Table("Day closes", heads, entries, total)
 
@@ -727,5 +793,15 @@ def export_csv(table: Table, about: Sequence[tuple[str, str]] = ()) -> str:
     writer.writerows([sanitize_csv_cell(label), _amount(cents)] for label, cents in table.lines)
     notes = [note for note in (*table.notes, table.problem) if note]
     writer.writerows([sanitize_csv_cell(note)] for note in notes)
+    if table.detail:
+        writer.writerow([])
+        for record in table.detail:
+            # The only numbers that are not money are the sale's.
+            writer.writerow(
+                [
+                    _written(value, "money" if at and isinstance(value, int) else "count")
+                    for at, value in enumerate(record)
+                ]
+            )
     writer.writerows([sanitize_csv_cell(label), sanitize_csv_cell(text)] for label, text in about)
     return buffer.getvalue()
