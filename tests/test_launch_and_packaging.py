@@ -204,13 +204,15 @@ def test_starter_packaging_templates_exist_and_match_pyproject() -> None:
         assert path.is_file(), f"Missing packaging template: {path}"
 
     # Verify systemd user service units
-    for unit_path in (
-        ROOT / "packaging" / "linux" / "napos-kiosk.service",
-        ROOT / "packaging" / "debian" / "napos-kiosk.service",
-    ):
+    linux_unit_path = ROOT / "packaging" / "linux" / "napos-kiosk.service"
+    debian_unit_path = ROOT / "packaging" / "debian" / "napos-kiosk.service"
+    assert linux_unit_path.read_bytes() == debian_unit_path.read_bytes()
+    for unit_path in (linux_unit_path, debian_unit_path):
         unit = unit_path.read_text(encoding="utf-8")
+        assert "After=graphical-session.target" in unit
         assert "Restart=on-failure" in unit
         assert "ExecStart=/usr/bin/napos --trial ${NAPOS_DATA_DIR} --fullscreen" in unit
+        assert 'Environment="NAPOS_DATA_DIR=%h/.local/share/napos/till"' in unit
         assert "NAPOS_DATA_DIR=%h/" in unit
         assert "till.key" not in unit
         assert "PRAGMA key" not in unit
