@@ -87,7 +87,7 @@ def test_any_run_of_returns_keeps_the_rules(seed: int) -> None:
             assert sum(p.amount for p in choice.money_parts) == choice.money
             lines = [
                 SoldLine(s.net, s.quantity, s.eligible, s.returned + q, s.returned_amount + back)
-                for s, q, back in zip(lines, quantities, plan.line_amounts)
+                for s, q, back in zip(lines, quantities, plan.line_amounts, strict=True)
             ]
             # Everything coming back is accounted for.
             assert choice.money + sum(p.amount + p.forfeited for p in choice.methods) == plan.amount
@@ -171,6 +171,6 @@ def test_a_held_method_that_gave_change_gets_back_what_it_paid(seed: int) -> Non
             past.append(Refunded(choice.money_parts, choice.methods))
             lines = [
                 replace(line, returned=line.returned + q, returned_amount=line.returned_amount + amount)
-                for line, q, amount in zip(lines, back, plan.line_amounts)
+                for line, q, amount in zip(lines, back, plan.line_amounts, strict=True)
             ]
         assert (gift, cash) == (paid, first)

@@ -147,10 +147,8 @@ class BoundedInput(anyio.AsyncFile[str]):
         found = _ID_FIRST.match(head) or _ID_LAST.search(tail)
         request_id: types.RequestId | None = None
         if found:
-            try:
+            with suppress(ValueError):
                 request_id = json.loads(found[1])
-            except ValueError:
-                pass
         error = types.ErrorData(code=types.INVALID_REQUEST, message="Request exceeds the size limit.")
         with suppress(anyio.ClosedResourceError, anyio.BrokenResourceError):  # keep reading
             await self.replies.send(SessionMessage(types.JSONRPCError(jsonrpc="2.0", id=request_id, error=error)))

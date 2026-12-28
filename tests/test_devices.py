@@ -262,10 +262,7 @@ def test_scale_simulator_coexists_with_devices_package() -> None:
 def test_scanner_listener_subscribe_unsubscribe_and_removal_during_notify(kind: str) -> None:
     scanner: BarcodeScannerSimulator | KeyboardScanner
     at = 1000
-    if kind == "simulator":
-        scanner = BarcodeScannerSimulator()
-    else:
-        scanner = KeyboardScanner()
+    scanner = BarcodeScannerSimulator() if kind == "simulator" else KeyboardScanner()
     assert isinstance(scanner, BarcodeScanner)
 
     def deliver(code: str) -> None:

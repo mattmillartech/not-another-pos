@@ -4,13 +4,13 @@ import gc
 import threading
 import weakref
 
-from PySide6.QtCore import QCoreApplication
+from PySide6.QtGui import QGuiApplication
 
 from napos.ui.controller import Controller
 
 
 def test_a_dropped_window_is_not_collected_on_a_passcode_thread() -> None:
-    assert QCoreApplication.instance() or QCoreApplication([])
+    assert QGuiApplication.instance() or QGuiApplication([])
     controller = Controller()
     freed_on: list[threading.Thread] = []
     weakref.finalize(controller, lambda: freed_on.append(threading.current_thread()))

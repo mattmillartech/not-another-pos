@@ -57,7 +57,14 @@ from .invoicing import Invoicing
 from .methods import SettingUpMethods
 from .paying import Paying
 from .paying_out import PayingOut, demo_payees
-from .pictures import PICTURES_PER_PAGE, decode_picture, find_pictures, picture_roots, picture_source, read_csv_picture
+from .pictures import (
+    PICTURES_PER_PAGE,
+    decode_picture,
+    find_pictures,
+    picture_source,
+    read_csv_picture,
+)
+from .pictures import picture_roots as picture_roots  # noqa: PLC0414 - re-exported for tests and scripts
 from .reporting import Reporting
 from .staff import ManagingStaff
 from .state import Good, Naming
@@ -1660,8 +1667,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._weigh_mode, self._tare_weight, self._tare_source = "manual", 0, TARE_NONE
         self._entering_tare, self._tare_admin_ok, self._weight_admin_ok = False, False, False
 
-    def _evaluate_weigh(self) -> tuple[int, int, str, str, bool, str]:
-        """Return (gross, net, mode, blocked_reason, can_tare, tare_fault) for a weighed item."""
+    def _evaluate_weigh(self) -> tuple[int, int, str, str, bool]:
+        """Return (gross, net, mode, blocked_reason, can_tare) for a weighed item."""
         scale_connected, scale_weight, scale_fault = self._live
         mode = "scale" if scale_connected and self._weigh_mode == "scale" else "manual"
 
@@ -1689,8 +1696,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         if not blocked and not self._entering_tare and gross <= self._tare_weight:
             blocked = "Gross weight must be more than the tare."
         can_tare = scale_connected and scale_weight is not None
-        tare_fault = "" if not scale_connected or scale_weight is not None else scale_fault
-        return gross, net, mode, blocked, can_tare, tare_fault
+        return gross, net, mode, blocked, can_tare
 
     def _entry_view(self) -> dict[str, Any]:
         """The keypad/weighing panel: a weight for a new line, or a new quantity for an old one."""
@@ -1727,7 +1733,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
                 "discount": discount_text,
             }
 
-        gross, net, mode, blocked, can_tare, tare_fault = self._evaluate_weigh()
+        gross, net, mode, blocked, can_tare = self._evaluate_weigh()
         valid = not blocked and not self._entering_tare and net > 0
         total_cents = cents(net)
         unit = product.unit
@@ -1766,7 +1772,6 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             "hasTare": self._tare_weight > 0,
             "netText": f"{quantity_text(net)} {unit}",
             "canTare": can_tare,
-            "tareFault": tare_fault,
             "help": help_text,
             "action": ("Replace " if replacing else "Add ") + money(total_cents),
             "total": money(total_cents),
@@ -1869,7 +1874,6 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             "unsaved": self._unsaved is not None,
             "mode": self._pay,
             "total": money(sale.total),
-            "itemCount": items,
             "itemCountText": f"{items} {'item' if items == 1 else 'items'} in basket",
             "remainingDue": money(sale.due),
             "cashDue": money(sale.cash_due),
@@ -2920,7 +2924,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
         # Only the weight on the screen is ever billed. Read the scale again, and refuse if it has moved.
         shown, self._live = self._live, self._sample()
-        _, net, mode, blocked, _, _ = self._evaluate_weigh()
+        _, net, mode, blocked, _ = self._evaluate_weigh()
         if not blocked and self._weigh_mode == "scale" and self._live != shown:
             blocked = "The weight changed. Check it, then tap Add again."
         if blocked or self._entering_tare or net <= 0:

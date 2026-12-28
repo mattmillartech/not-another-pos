@@ -9,7 +9,7 @@ import stat
 import sys
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from .protocol import MAX_CATALOG_BYTES, MAX_PENDING, MAX_PROPOSAL, Proposal
@@ -212,10 +212,8 @@ def _unlink(path: Path) -> None:
 
 
 def _remove(path: Path) -> None:
-    try:
+    with suppress(FileNotFoundError):
         _unlink(path)
-    except FileNotFoundError:
-        pass
 
 
 class Exchange:

@@ -25,6 +25,7 @@ napos-gui = "napos.__main__:main"
 [dependency-groups]
 dev = [
     "pytest",
+    "pytest-xdist",
     "ruff",
     "mypy",
     "types-pyserial>=3.5.0.20261227",
@@ -39,6 +40,10 @@ packages = ["src/napos"]
 
 [tool.ruff]
 line-length = 120
+
+[tool.ruff.lint]
+extend-select = ["B", "C4", "I", "RUF", "SIM", "UP", "W"]
+allowed-confusables = ["×", "’"]
 
 [tool.mypy]
 strict = true

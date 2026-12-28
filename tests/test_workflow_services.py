@@ -748,8 +748,9 @@ def test_money_given_back_opens_the_drawer_once_after_it_is_recorded(shop) -> No
     import time
 
     from PySide6.QtCore import QCoreApplication
+    from PySide6.QtGui import QGuiApplication
 
-    QCoreApplication.instance() or QCoreApplication([])
+    QGuiApplication.instance() or QGuiApplication([])
 
     def drain() -> None:
         deadline = time.monotonic() + 5

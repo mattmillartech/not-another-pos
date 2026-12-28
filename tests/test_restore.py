@@ -136,7 +136,7 @@ def contents(folder: Path) -> dict[str, bytes]:
     return {path.name: path.read_bytes() for path in folder.iterdir() if path.is_file() and path.name != "till.lock"}
 
 
-@pytest.mark.parametrize("spoil", ["damaged", "other key", "newer", "not finished", "empty", "itself"])
+@pytest.mark.parametrize("spoil", ["damaged", "other key", "newer", "broken links", "not finished", "empty", "itself"])
 def test_a_bad_backup_leaves_the_till_as_it_was(
     shop: tuple[Path, Path, bytes, dict[str, Any]], tmp_path: Path, spoil: str
 ) -> None:
@@ -157,6 +157,14 @@ def test_a_bad_backup_leaves_the_till_as_it_was(
         db = sqlcipher.connect(str(copy))
         db.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
         db.execute(f"PRAGMA user_version = {len(MIGRATIONS) + 1}")
+        db.close()
+    elif spoil == "broken links":
+        from sqlcipher3 import dbapi2 as sqlcipher
+
+        db = sqlcipher.connect(str(copy), isolation_level=None)
+        db.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
+        db.execute("PRAGMA foreign_keys = OFF")
+        db.execute("INSERT INTO invoice (sale_id, customer, note, amount) VALUES (999, 'No name', '', 100)")
         db.close()
     elif spoil == "not finished":
         copy.with_name("copy.db-wal").write_bytes(b"later sales")
@@ -394,7 +402,7 @@ def test_a_backup_without_a_column_the_figures_need_is_not_blamed_on_the_disk(
     db.execute("ALTER TABLE payment RENAME COLUMN applied TO something_else")
     db.close()
     before = contents(folder)
-    with pytest.raises(restore.RestoreError, match="cannot be restored.*no such column") as refused:
+    with pytest.raises(restore.RestoreError, match=r"cannot be restored.*no such column") as refused:
         restore.restore(copy, folder, never_asked)
     assert "disk" not in str(refused.value).replace(str(copy), "")
     assert contents(folder) == before

@@ -354,8 +354,8 @@ def test_start_screen_pages_eight_active_clerks_in_two_column_grid_without_clipp
     assert len({round(r.center().y()) for r in clerk_rects}) == 3
     for text, rect, cut in page1_texts:
         assert not cut, text
-        assert 0 <= rect.left() and rect.right() <= 1024, (text, rect)
-        assert 0 <= rect.top() and rect.bottom() <= 768, (text, rect)
+        assert rect.left() >= 0 and rect.right() <= 1024, (text, rect)
+        assert rect.top() >= 0 and rect.bottom() <= 768, (text, rect)
     assert any(text == "Page 1 of 2" for text, _, _ in page1_texts)
 
     # Tap Next on Pager to go to page 2 (2 clerks).
@@ -383,8 +383,8 @@ def test_staff_screen_pages_five_rows_and_fits_1024x768(shop: StaffShop) -> None
 
     for text, rect, cut in shop.visible_texts():
         assert not cut, text
-        assert 0 <= rect.left() and rect.right() <= 1024, (text, rect)
-        assert 0 <= rect.top() and rect.bottom() <= 768, (text, rect)
+        assert rect.left() >= 0 and rect.right() <= 1024, (text, rect)
+        assert rect.top() >= 0 and rect.bottom() <= 768, (text, rect)
 
     app.staffTurn(1)
     assert app.view["staff"]["page"] == 1

@@ -651,10 +651,7 @@ def _read_row(
     said = _WEIGHT_UNITS.get(said.casefold(), said)
     by_flag = flag("weighed")
     weighed = by_flag if by_flag is not None else said in _WEIGHT_UNITS if said else was_weighed
-    if said.casefold() in _PIECE_UNITS:
-        unit = ""
-    else:
-        unit = said or (was_unit if weighed == was_weighed else "")
+    unit = "" if said.casefold() in _PIECE_UNITS else said or (was_unit if weighed == was_weighed else "")
     if weighed:
         unit = unit or "kg"
     changed_unit = (weighed, unit if weighed else "") != (was_weighed, was_unit if was_weighed else "")
