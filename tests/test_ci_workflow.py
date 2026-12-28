@@ -119,3 +119,60 @@ def test_ci_workflow_disables_checkout_credential_persistence() -> None:
     assert not missing_disable, (
         f"actions/checkout steps missing `with: persist-credentials: false` at lines: {missing_disable}"
     )
+
+
+def test_ci_workflow_limits_upload_artifact_retention_and_compression() -> None:
+    lines = CI_WORKFLOW.read_text(encoding="utf-8").splitlines()
+    upload_steps = 0
+    invalid_retention: list[int] = []
+    missing_zero_compression: list[int] = []
+
+    for step in _iter_step_blocks(lines):
+        upload_line_no: int | None = None
+        for line_no, line in step:
+            match = USES_LINE_RE.match(line)
+            if match and match.group("value").startswith("actions/upload-artifact@"):
+                upload_line_no = line_no
+                break
+
+        if upload_line_no is None:
+            continue
+
+        upload_steps += 1
+        in_with = False
+        with_indent = 0
+        retention_days: int | None = None
+        has_zero_compression = False
+
+        for _, line in step:
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            indent = len(line) - len(line.lstrip(" "))
+            if in_with and indent <= with_indent:
+                in_with = False
+            if re.match(r"^\s*with:\s*(?:#.*)?$", line):
+                in_with = True
+                with_indent = indent
+                continue
+            if not in_with:
+                continue
+
+            retention_match = re.match(r"^\s*retention-days:\s*(\d+)\s*(?:#.*)?$", line)
+            if retention_match:
+                retention_days = int(retention_match.group(1))
+            if re.match(r"^\s*compression-level:\s*0\s*(?:#.*)?$", line):
+                has_zero_compression = True
+
+        if retention_days is None or not (1 <= retention_days <= 7):
+            invalid_retention.append(upload_line_no)
+        if not has_zero_compression:
+            missing_zero_compression.append(upload_line_no)
+
+    assert upload_steps > 0, "Expected at least one actions/upload-artifact step in .github/workflows/ci.yml"
+    assert not invalid_retention, (
+        f"actions/upload-artifact steps missing small positive `with: retention-days` at lines: {invalid_retention}"
+    )
+    assert not missing_zero_compression, (
+        f"actions/upload-artifact steps missing `with: compression-level: 0` at lines: {missing_zero_compression}"
+    )

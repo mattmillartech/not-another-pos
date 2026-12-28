@@ -162,6 +162,8 @@ jobs:
           name: package-deb
           path: build/packages/*.deb
           if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
 
   install-deb:
     name: install (deb)
@@ -207,6 +209,8 @@ jobs:
           name: package-arch
           path: build/packages/*.pkg.tar.*
           if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
 
   install-arch:
     name: install (arch)
@@ -252,6 +256,8 @@ jobs:
           name: package-rpm
           path: build/packages/*.rpm
           if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
 
   install-rpm:
     name: install (rpm)
@@ -295,6 +301,8 @@ jobs:
           name: package-windows
           path: build/packages/*.exe
           if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
 
   install-windows:
     name: install (windows)
