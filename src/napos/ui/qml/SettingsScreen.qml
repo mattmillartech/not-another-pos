@@ -58,6 +58,26 @@ Item {
             onTapped: componentRoot.app.toggleDrawerPasscode()
         }
     }
+    Label { x: 8; y: 512; text: "Default invoice terms" }
+    Row {
+        x: 8
+        y: 536
+        spacing: 8
+        Repeater {
+            model: v.invoiceTerms || []
+            Btn {
+                width: 119; height: 56; size: Theme.fontMd
+                selected: (v.invoiceDefaultTerm || "net_30") === modelData.key
+                text: modelData.label
+                onTapped: componentRoot.app.setInvoiceDefaultTerm(modelData.key)
+            }
+        }
+    }
+    Label {
+        x: 8; y: 600; width: 500; wrapMode: Text.WordWrap
+        font.pixelSize: Theme.fontSm; color: Theme.textMuted
+        text: "Pre-selected when putting a sale on an invoice. Can still be changed at checkout."
+    }
 
     Column {
         x: 516

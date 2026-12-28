@@ -238,6 +238,8 @@ class InvoiceStore:
                 raise ValueError("what is owed has changed; look at the invoice again")
             if pay_amount <= 0 or pay_amount > invoice.owed:
                 raise ValueError("payment amount must be more than zero and at most what is owed")
+            if pay_amount < invoice.owed and paid <= 0:
+                raise ValueError("a partial payment must take more than $0.00")
             self._insert(request, number, way, pay_amount, paid, note, clerk, authorised_by, None)
             return True
 

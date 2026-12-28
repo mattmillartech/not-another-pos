@@ -106,10 +106,11 @@ Item {
 
     // ----- one invoice -----
     Column {
+        id: detailCol
         x: screen.mode === "list" ? 624 : 24
-        y: screen.mode === "list" ? 136 : 80
+        y: screen.mode === "list" ? 136 : 68
         width: screen.mode === "list" ? 392 : 560
-        spacing: 6
+        spacing: 4
         visible: !!screen.one.title && screen.mode !== "done"
         Label { width: parent.width; wrapMode: Text.Wrap; maximumLineCount: 2; font.pixelSize: Theme.fontTitle; font.bold: true; text: screen.one.title || "" }
         Label { width: parent.width; font.pixelSize: Theme.fontDisplaySm; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 18; font.bold: true; text: (screen.one.amount || "") + "  " + (screen.one.label || "") }
@@ -126,8 +127,8 @@ Item {
             Item {
                 width: parent.width
                 height: said.height
-                Label { width: 112; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: modelData.label }
-                Label { id: said; x: 116; width: parent.width - 116; font.pixelSize: Theme.fontBodySm; wrapMode: Text.WordWrap; maximumLineCount: 2; text: modelData.text }
+                Label { width: 128; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: modelData.label }
+                Label { id: said; x: 132; width: parent.width - 132; font.pixelSize: Theme.fontBodySm; wrapMode: Text.WordWrap; maximumLineCount: 2; text: modelData.text }
             }
         }
         Label {
@@ -137,20 +138,25 @@ Item {
             text: "Payments received (" + (screen.one.paymentCount || 0) + ")"
         }
         Flickable {
+            id: paymentsFlick
+            readonly property real bottomLimit: screen.mode === "list" ? (screen.i.canViewReceipt ? 544 : 608) : 616
+            readonly property real reservedBelow: standsLabel.visible ? standsLabel.implicitHeight + detailCol.spacing : 0
+            readonly property real maxFlickHeight: Math.max(0, bottomLimit - detailCol.y - y - reservedBelow)
             width: parent.width
-            height: Math.min(paymentsCol.implicitHeight, screen.mode === "list" ? 136 : 168)
+            height: Math.min(paymentsCol.implicitHeight, maxFlickHeight)
             contentWidth: width
             contentHeight: paymentsCol.implicitHeight
             clip: true
+            boundsBehavior: Flickable.StopAtBounds
             visible: (screen.one.paymentCount || 0) > 0 && !(screen.mode === "pay" && !!screen.i.customAmount)
             Column {
                 id: paymentsCol
                 width: parent.width
-                spacing: 6
+                spacing: 4
                 Repeater {
                     model: screen.one.payments || []
                     Rectangle {
-                        width: paymentsCol.width; height: 50; radius: 6
+                        width: paymentsCol.width; height: 44; radius: 6
                         color: Theme.surfaceMuted; border.color: Theme.borderSubtle
                         Label {
                             x: 10; anchors.verticalCenter: parent.verticalCenter
@@ -160,7 +166,7 @@ Item {
                         }
                         Btn {
                             anchors.right: parent.right; anchors.rightMargin: 6; anchors.verticalCenter: parent.verticalCenter
-                            width: 74; height: 38; size: 14; danger: true
+                            width: 74; height: 34; size: 14; danger: true
                             visible: screen.mode === "list" && !!modelData.canUndo
                             text: "Undo"
                             onTapped: screen.app.invoiceUndoPayment(modelData.id)
@@ -169,7 +175,7 @@ Item {
                 }
             }
         }
-        Label { width: parent.width; visible: !!screen.one.stands; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: screen.one.stands || "" }
+        Label { id: standsLabel; width: parent.width; visible: !!screen.one.stands; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: screen.one.stands || "" }
     }
     Row {
         x: 624; y: 552; spacing: 8
@@ -198,8 +204,8 @@ Item {
     // ----- custom amount keypad (left side in pay mode) -----
     Keypad {
         app: screen.app
-        x: 24; y: 328
-        keyWidth: 120; keyHeight: 62; spacing: 8
+        x: 24; y: Math.min(378, Math.max(348, detailCol.y + detailCol.implicitHeight + 12))
+        keyWidth: 120; keyHeight: 56; spacing: 6
         visible: screen.mode === "pay" && !!(screen.i.customAmount)
         keyHandler: function(k) { screen.app.invoiceAmountKey(k) }
     }

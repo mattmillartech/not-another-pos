@@ -559,6 +559,13 @@ class Till:
             self.store.put_weigh_settings(settings)
         self.weigh = settings
 
+    def invoice_default_terms(self) -> str:
+        return self.store.invoice_default_terms()
+
+    def set_invoice_default_terms(self, term: str) -> None:
+        with writing():
+            self.store.put_invoice_default_terms(term)
+
     def set_devices(self, settings: DeviceSettings) -> None:
         with writing():
             self.store.put_device_settings(settings)

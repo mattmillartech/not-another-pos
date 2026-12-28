@@ -364,3 +364,297 @@ def test_checkout_terms_and_invoice_screen_installment_ui_flow() -> None:
     app.invoiceDone()
     assert app.view["invoices"]["one"]["paymentCount"] == 0
     assert app.view["invoices"]["one"]["amount"] == "$33.00"
+
+
+def test_full_refund_of_multi_method_invoice_splits_across_methods_capped_per_method(tmp_path: Path) -> None:
+    """Issue 1: full and partial refunds of multi-method invoices split across payments, capped per method."""
+    from napos.services.refunds import RefundDesk
+
+    till, _ = _make_till(tmp_path, cash_step=1)
+    service = InvoiceService(till, cash_step=1)
+    book = InvoiceStore(till.store)
+
+    # Case 1: $100 invoice paid $50 Cash then $50 Debit -> full refund must be $50 Debit + $50 Cash (not $100 Debit).
+    sale_id = _invoiced_sale(till, "beans", "beans", "pie", customer="Split Refund Co", checkout="split-1")
+    inv = book.invoice(sale_id)
+    assert inv.owed == 10000
+    assert service.mark_paid("sp-cash", inv, CASH, "", "Alex", "1234", 1.0, amount=5000)[0]
+    inv = book.invoice(sale_id)
+    assert service.mark_paid("sp-debit", inv, "Debit", "", "Alex", "1234", 2.0, amount=5000)[0]
+
+    quotes = till.quotes(sale_id, [2000, 1000], False)
+    handover = till.refund("ref-split-1", sale_id, "Alex", "Damaged", quotes[0], frozenset(), False)
+    assert handover.cash == 5000
+    assert len(handover.other) == 1
+    assert handover.other[0].method == "Debit"
+    assert handover.other[0].amount == 5000
+    assert handover.other[0].originally == 5000
+
+    # Case 2: sequential partial refunds across $50 Debit + $50 Cash (with Cash recorded last).
+    sale2 = _invoiced_sale(till, "tea", "tea", "beans", customer="Seq Refund Co", checkout="split-2")
+    inv2 = book.invoice(sale2)
+    assert service.mark_paid("s2-debit", inv2, "Debit", "", "Alex", "1234", 3.0, amount=5000)[0]
+    inv2 = book.invoice(sale2)
+    assert service.mark_paid("s2-cash", inv2, CASH, "", "Alex", "1234", 4.0, amount=5000)[0]
+
+    # RefundDesk must offer "Invoice money as cash" even though Cash was the last payment.
+    desk = RefundDesk(till)
+    assert desk.open(sale2) == ""
+    view = desk.view()
+    assert view["cardPaid"] is True
+    assert view["cashInsteadText"].startswith("Invoice money as cash")
+
+    # First partial refund of $30 goes to Debit (non-cash before cash).
+    q1 = till.quotes(sale2, [1000, 0], False)[0]
+    h1 = till.refund("ref-s2-1", sale2, "Alex", "Part 1", q1, frozenset(), False)
+    assert h1.cash == 0
+    assert [(b.method, b.amount, b.originally) for b in h1.other] == [("Debit", 3000, 5000)]
+
+    # Second refund of remaining $70 caps Debit at remaining $20 and gives $50 in Cash.
+    q2 = till.quotes(sale2, [1000, 1000], False)[0]
+    h2 = till.refund("ref-s2-2", sale2, "Alex", "Part 2", q2, frozenset(), False)
+    assert h2.cash == 5000
+    assert [(b.method, b.amount, b.originally) for b in h2.other] == [("Debit", 2000, 5000)]
+
+    # Case 3: two non-cash methods ($40 Debit + $60 Bank transfer) split cleanly without double-counting.
+    sale3 = _invoiced_sale(till, "beans", "beans", "pie", customer="Two NonCash Co", checkout="split-3")
+    inv3 = book.invoice(sale3)
+    assert service.mark_paid("s3-debit", inv3, "Debit", "", "Alex", "1234", 5.0, amount=4000)[0]
+    inv3 = book.invoice(sale3)
+    assert service.mark_paid("s3-bank", inv3, "Bank transfer", "", "Alex", "1234", 6.0, amount=6000)[0]
+
+    q3 = till.quotes(sale3, [2000, 1000], False)[0]
+    h3 = till.refund("ref-s3", sale3, "Alex", "Full return", q3, frozenset(), False)
+    assert h3.cash == 0
+    assert [(b.method, b.amount, b.originally) for b in h3.other] == [
+        ("Debit", 4000, 4000),
+        ("Bank transfer", 6000, 6000),
+    ]
+
+    # Case 4: partially paid invoice ($150 total: $50 Cash, $50 Debit, $50 unpaid) full refund.
+    sale4 = _invoiced_sale(till, "beans", "beans", "beans", "tea", customer="Part Paid Co", checkout="split-4")
+    inv4 = book.invoice(sale4)
+    assert inv4.owed == 15000
+    assert service.mark_paid("s4-cash", inv4, CASH, "", "Alex", "1234", 7.0, amount=5000)[0]
+    inv4 = book.invoice(sale4)
+    assert service.mark_paid("s4-debit", inv4, "Debit", "", "Alex", "1234", 8.0, amount=5000)[0]
+
+    q4 = till.quotes(sale4, [3000, 1000], False)[0]
+    h4 = till.refund("ref-s4", sale4, "Alex", "Full return", q4, frozenset(), False)
+    assert h4.cash == 5000
+    assert [(b.method, b.amount) for b in h4.other] == [(INVOICE, 5000), ("Debit", 5000)]
+
+
+def test_full_refund_of_five_rounded_cash_parts_returns_all_cash_taken(tmp_path: Path) -> None:
+    """Issue 2: with 5-cent rounding, a full refund of 5 cash parts returns all cash taken ($10.20, not $10.10)."""
+    till, _ = _make_till(tmp_path, cash_step=5)
+    service = InvoiceService(till, cash_step=5)
+    book = InvoiceStore(till.store)
+
+    # 5 x $2.02 jam = $10.10 invoice.
+    sale_id = _invoiced_sale(till, "jam", "jam", "jam", "jam", "jam", customer="Rounding Cafe", checkout="round-5")
+    inv = book.invoice(sale_id)
+    assert inv.owed == 1010
+
+    # Pay in 5 cash parts that each round up by 2 cents (total principal $10.10, total cash taken $10.20):
+    # 5 parts: 203 (+2), 203 (+2), 203 (+2), 203 (+2), 198 (+2) -> paid = 205*4 + 200 = 1020.
+    for idx, part in enumerate((203, 203, 203, 203, 198)):
+        inv = book.invoice(sale_id)
+        assert service.mark_paid(f"rc-{idx}", inv, CASH, "", "Alex", "1234", float(idx + 1), amount=part)[0]
+
+    paid_inv = book.invoice(sale_id)
+    assert paid_inv.owed == 0
+    assert paid_inv.paid_amount == 1010
+    assert paid_inv.paid_received == 1020
+
+    # Full refund must return all $10.20 cash taken (not $10.10).
+    quote = till.quotes(sale_id, [5000], False)[0]
+    handover = till.refund("ref-round-5", sale_id, "Alex", "Full return", quote, frozenset(), False)
+    assert handover.cash == 1020
+
+
+def test_small_cash_parts_that_round_to_zero_are_rejected(tmp_path: Path) -> None:
+    """Issue 4: with 5-cent rounding, cash part payments of 1 or 2 cents cannot clear debt while taking nothing."""
+    till, _ = _make_till(tmp_path, cash_step=5)
+    service = InvoiceService(till, cash_step=5)
+    book = InvoiceStore(till.store)
+
+    sale_id = _invoiced_sale(till, "bun", customer="Penny Cafe", checkout="penny-1")
+    inv = book.invoice(sale_id)
+    assert inv.owed == 1000
+
+    # InvoiceService rejects 1c and 2c partial cash payments.
+    for cents in (1, 2):
+        with pytest.raises(ValueError, match="rounding"):
+            service.mark_paid(f"tiny-{cents}", inv, CASH, "", "Alex", "1234", 1.0, amount=cents)
+        with pytest.raises(ValueError, match=r"\$0\.00"):
+            book.mark_paid(f"tiny-store-{cents}", sale_id, CASH, inv.owed, 0, "", "Alex", "Admin", amount=cents)
+
+    # InvoiceDesk shows an amount problem and disables confirmation for 1c/2c Cash parts.
+    desk = InvoiceDesk(service)
+    desk.look_at(sale_id)
+    desk.start_paying()
+    desk.choose_way(CASH)
+    desk.choose_amount_preset("custom")
+    for key in ("0", ".", "0", "2"):
+        desk.type_amount_key(key)
+    view = desk.view()
+    assert view["ready"] is False
+    assert "rounding" in view["amountProblem"].lower()
+    assert view["take"] == ""
+
+    # Switching to Debit allows the exact 2c part payment.
+    desk.choose_way("Debit")
+    assert desk.view()["ready"] is True
+    assert desk.view()["amountProblem"] == ""
+
+    # Full settlement of a 2c remaining balance in cash (rounding to $0.00) is still allowed.
+    assert service.mark_paid("most-debit", inv, "Debit", "", "Alex", "1234", 2.0, amount=998)[0]
+    inv = book.invoice(sale_id)
+    assert inv.owed == 2
+    assert service.mark_paid("final-2c-cash", inv, CASH, "", "Alex", "1234", 3.0, amount=2)[0]
+    assert book.invoice(sale_id).owed == 0
+
+
+def test_default_invoice_terms_configurable_from_settings_screen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 5: default invoice terms can be changed on the Settings screen and apply to new checkout invoices."""
+    QGuiApplication.instance() or QGuiApplication([])
+    monkeypatch.setenv("NAPOS_DATA_DIR", str(tmp_path))
+
+    app = Controller()
+    app.start("Alex")
+    app.go("settings")
+    for d in "1234":
+        app.lockKey(d)
+    app.lockOk()
+    deadline = datetime.now().timestamp() + 2.0
+    while app.view["screen"] != "settings" and datetime.now().timestamp() < deadline:
+        QTest.qWait(10)
+    assert app.view["screen"] == "settings"
+    assert app.view["invoiceDefaultTerm"] == "net_30"
+    assert [t["key"] for t in app.view["invoiceTerms"]] == ["due_today", "net_7", "net_15", "net_30"]
+
+    # Change default invoice terms to Net 7 via SettingsScreen slot.
+    app.setInvoiceDefaultTerm("net_7")
+    assert app.view["invoiceDefaultTerm"] == "net_7"
+    assert app.till.invoice_default_terms() == "net_7"
+
+    # Exit admin and verify checkout payInvoice pre-selects Net 7.
+    app.go("sell")
+    app.tap("pie")
+    app.go("pay")
+    app.payMode("others")
+    app.payInvoice()
+    assert app.view["pay"]["invoice"]["term"] == "net_7"
+
+
+def test_invoice_screen_layout_no_overlap_with_two_line_customer_returns_and_custom_keypad(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 3: View receipt never covers payments/Undo, and custom keypad never clips Goods returned."""
+    from PySide6.QtCore import QPointF, QRectF, QUrl
+    from PySide6.QtQuick import QQuickItem, QQuickView
+
+    from napos.ui.window import QML
+
+    QGuiApplication.instance() or QGuiApplication([])
+    monkeypatch.setenv("NAPOS_DATA_DIR", str(tmp_path))
+
+    app = Controller()
+    app.start("Alex")
+    # Create an invoice with a long two-line customer name, a note, 3 items, a partial return, and 2 payments.
+    sale = Sale(cash_step=app.till.shop_profile.cash_step)
+    sale.add(app.till.products["pie"])
+    sale.add(app.till.products["pie"])
+    sale.add(app.till.products["pie"])
+    sale.pay_invoice(
+        sale.due,
+        "North Harbour Artisanal Bakery & Roasters",
+        "Deliver before 9am at the back loading dock",
+        due_date_for(date.today() - timedelta(days=5), "due_today"),
+    )
+    sale_id = app.till.complete("layout-test-sale", "Alex", sale)
+    # Return one item so "Goods returned" row appears.
+    q = app.till.quotes(sale_id, [1000], False)[0]
+    app.till.refund("layout-test-refund", sale_id, "Alex", "Damaged", q, frozenset(), False)
+    # Record 2 partial payments so multiple payment rows with Undo buttons appear.
+    inv = InvoiceStore(app.till.store).invoice(sale_id)
+    assert app._invoice_service.mark_paid("lp-1", inv, CASH, "", "Alex", "1234", 1.0, amount=1000)[0]
+    inv = InvoiceStore(app.till.store).invoice(sale_id)
+    assert app._invoice_service.mark_paid("lp-2", inv, "Debit", "", "Alex", "1234", 2.0, amount=1000)[0]
+
+    # Open Invoices screen and select the invoice.
+    app.go("invoices")
+    for d in "1234":
+        app.lockKey(d)
+    app.lockOk()
+    deadline = datetime.now().timestamp() + 2.0
+    while app.view["screen"] != "invoices" and datetime.now().timestamp() < deadline:
+        QTest.qWait(10)
+    app.invoiceLook(sale_id)
+
+    view = QQuickView()
+    try:
+        view.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
+        view.setInitialProperties({"app": app})
+        view.setSource(QUrl.fromLocalFile(str(QML)))
+        view.resize(1024, 768)
+        view.show()
+        QTest.qWait(50)
+
+        root = view.rootObject()
+        assert root is not None
+
+        def scene_rect(item: QQuickItem) -> QRectF:
+            tl = item.mapToScene(QPointF(0, 0))
+            return QRectF(tl.x(), tl.y(), item.width(), item.height())
+
+        def find_items(item: QQuickItem, pred: Any) -> list[QQuickItem]:
+            found: list[QQuickItem] = []
+            if not item.isVisible():
+                return found
+            if pred(item):
+                found.append(item)
+            for child in item.childItems():
+                found.extend(find_items(child, pred))
+            return found
+
+        # In list mode: payments Flickable must stay above "View receipt" button.
+        view_receipt_btns = find_items(
+            root, lambda it: it.property("text") == "View receipt" and it.objectName() != "btnLabel"
+        )
+        assert len(view_receipt_btns) == 1
+        vr_rect = scene_rect(view_receipt_btns[0])
+
+        flickables = find_items(root, lambda it: it.metaObject().className().startswith("QQuickFlickable"))
+        assert flickables
+        flick_rect = scene_rect(flickables[0])
+        assert flick_rect.bottom() <= vr_rect.top(), (
+            f"Payments Flickable bottom {flick_rect.bottom()} overlaps View receipt top {vr_rect.top()}"
+        )
+
+        # Enter pay mode with Custom amount -> Keypad must not clip "Goods returned".
+        app.invoicePay()
+        app.invoiceAmountPreset("custom")
+        QTest.qWait(50)
+
+        goods_labels = find_items(root, lambda it: it.property("text") == "Goods returned")
+        assert len(goods_labels) == 1
+        goods_rect = scene_rect(goods_labels[0])
+
+        keypad_keys = find_items(
+            root, lambda it: it.property("text") == "1" and it.width() == 120 and it.objectName() != "btnLabel"
+        )
+        assert len(keypad_keys) == 1
+        key1_rect = scene_rect(keypad_keys[0])
+        assert key1_rect.top() >= goods_rect.bottom(), (
+            f"Custom keypad top {key1_rect.top()} clips Goods returned bottom {goods_rect.bottom()}"
+        )
+    finally:
+        app._idle.stop()
+        app._poll.stop()
+        view.setSource(QUrl())
+        view.close()
+        app.close()

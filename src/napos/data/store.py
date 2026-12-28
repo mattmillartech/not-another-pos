@@ -153,6 +153,7 @@ class PastSale:
     invoice_way: str = ""  # how the invoice on the sale was paid; empty while no payment stands, or without one
     invoice_paid: int = 0  # total taken across standing invoice payments (after cash rounding)
     invoice_unpaid: int = 0  # remaining unpaid balance on the invoice before this refund
+    invoice_payments: tuple[tuple[str, int, int], ...] = ()  # standing (way, amount, paid) rows, oldest first
     cash_step: int = 1  # what its cash was rounded to
 
     def weighed(self, position: int) -> bool:
@@ -170,6 +171,7 @@ class _RefundContext:
     cash_before: int  # given back as cash, before rounding
     cards_before: int  # given back on a card, or the way a paid invoice was
     paid_before: int  # cash handed over, after rounding
+    invoice_refunded_by_way: tuple[tuple[str, int], ...] = ()  # prior invoice refunds by given_by (excluding INVOICE)
 
 
 DRAWER_EVENT_KINDS = ("no_sale", "cash_drop", "float_top_up")
@@ -1217,17 +1219,19 @@ class Store:
         invoice_way = ""
         invoice_paid = 0
         invoice_unpaid = 0
+        invoice_payments: tuple[tuple[str, int, int], ...] = ()
         if any(tender.method.key == INVOICE for tender in tenders):
             inv_rows = self.db.execute(
                 f"SELECT i.way, i.amount, i.paid FROM invoice_payment i"
                 f" WHERE i.invoice_id = ? AND {STANDING} ORDER BY i.id",
                 (number,),
             ).fetchall()
-            invoice_settled = sum(int(r[1]) for r in inv_rows)
-            invoice_paid = sum(int(r[2]) for r in inv_rows)
-            if inv_rows:
-                ways = {str(r[0]) for r in inv_rows}
-                invoice_way = next(iter(ways)) if len(ways) == 1 else str(inv_rows[-1][0])
+            invoice_payments = tuple((str(r[0]), int(r[1]), int(r[2])) for r in inv_rows)
+            invoice_settled = sum(amount for _, amount, _ in invoice_payments)
+            invoice_paid = sum(paid for _, _, paid in invoice_payments)
+            if invoice_payments:
+                ways = {way for way, _, _ in invoice_payments}
+                invoice_way = next(iter(ways)) if len(ways) == 1 else invoice_payments[-1][0]
             inv_row = self.db.execute("SELECT amount FROM invoice WHERE sale_id = ?", (number,)).fetchone()
             inv_returned = self.db.execute(
                 "SELECT coalesce(sum(m.amount), 0) FROM refund r JOIN refund_method m ON m.refund_id = r.id"
@@ -1255,6 +1259,7 @@ class Store:
             tax_returned.append(already_tax)
         by_refund: dict[int, dict[int, list[MethodReturn]]] = {}
         cash_before = cards_before = paid_before = 0
+        inv_refunded: dict[str, int] = {}
         for refund_id, money_paid, method, held, amount_back, vouchers, forfeited, given_by, payment in self.db.execute(
             "SELECT r.id, r.money_paid, m.method, m.held, m.amount, m.vouchers, m.forfeited, m.given_by, m.payment"
             " FROM refund r LEFT JOIN refund_method m ON m.refund_id = r.id"
@@ -1270,6 +1275,8 @@ class Store:
                     cash_before += int(amount_back)
                 elif held == 0 and given_by != INVOICE:
                     cards_before += int(amount_back)
+                if held == 0 and method == INVOICE and given_by != INVOICE:
+                    inv_refunded[str(given_by)] = inv_refunded.get(str(given_by), 0) + int(amount_back)
         refunds = [Refunded(tuple(parts[0]), tuple(parts[1])) for parts in by_refund.values()]
         past = PastSale(
             lines,
@@ -1285,9 +1292,18 @@ class Store:
             invoice_way=invoice_way,
             invoice_paid=invoice_paid,
             invoice_unpaid=invoice_unpaid,
+            invoice_payments=invoice_payments,
             cash_step=sale[1],
         )
-        return _RefundContext(past, tuple(line_tax), tuple(tax_returned), cash_before, cards_before, paid_before)
+        return _RefundContext(
+            past,
+            tuple(line_tax),
+            tuple(tax_returned),
+            cash_before,
+            cards_before,
+            paid_before,
+            tuple(inv_refunded.items()),
+        )
 
     def past_sale(self, number: int) -> PastSale:
         return self._load_past_sale(number).past
@@ -1533,46 +1549,88 @@ class Store:
         return paid + context.past.invoice_paid
 
     @staticmethod
+    def _invoice_way_caps(context: _RefundContext) -> list[tuple[str, int, int]]:
+        """Remaining refundable invoice principal per payment way, ordered non-cash before cash.
+
+        Returns `(way, remaining_principal, total_paid_by_way)` tuples.
+        """
+        by_way_amount: dict[str, int] = {}
+        by_way_paid: dict[str, int] = {}
+        for way, amount, paid in context.past.invoice_payments:
+            by_way_amount[way] = by_way_amount.get(way, 0) + amount
+            by_way_paid[way] = by_way_paid.get(way, 0) + paid
+        ordered = sorted(by_way_amount, key=lambda w: 0 if w in CARDS else 1 if w != CASH_KEY else 2)
+        refunded = dict(context.invoice_refunded_by_way)
+        remaining: dict[str, int] = {}
+        overflow = 0
+        for way in ordered:
+            used = refunded.pop(way, 0)
+            if used <= by_way_amount[way]:
+                remaining[way] = by_way_amount[way] - used
+            else:
+                remaining[way] = 0
+                overflow += used - by_way_amount[way]
+        overflow += sum(refunded.values())
+        for way in ordered:
+            if overflow <= 0:
+                break
+            take = min(remaining[way], overflow)
+            remaining[way] -= take
+            overflow -= take
+        return [(way, remaining[way], by_way_paid[way]) for way in ordered if remaining[way] > 0]
+
+    @staticmethod
     def _money_allocations(
         context: _RefundContext, choice: Choice, cash_instead_of_card: bool
     ) -> list[tuple[MethodReturn, str, int]]:
         """Split each refund money_part into (part, given_by, amount).
 
         For a partially paid invoice, the refund first reduces remaining unpaid balance (`INVOICE`)
-        and only gives money back (`invoice_way` or cash) for any remainder beyond what is owed.
+        and then splits any remainder across the standing invoice payments, capped per method
+        (cards/non-cash before cash).
         """
         allocations: list[tuple[MethodReturn, str, int]] = []
         for part in choice.money_parts:
             if part.key == INVOICE:
                 unpaid = context.past.invoice_unpaid
-                if not context.past.invoice_way:
+                if not context.past.invoice_payments:
                     allocations.append((part, INVOICE, part.amount))
-                elif unpaid > 0:
-                    reduced = min(part.amount, unpaid)
-                    allocations.append((part, INVOICE, reduced))
-                    excess = part.amount - reduced
-                    if excess > 0:
-                        via = CASH_KEY if cash_instead_of_card else context.past.invoice_way
-                        allocations.append((part, via, excess))
                 else:
-                    via = CASH_KEY if cash_instead_of_card else context.past.invoice_way
-                    allocations.append((part, via, part.amount))
+                    excess = part.amount
+                    if unpaid > 0:
+                        reduced = min(excess, unpaid)
+                        allocations.append((part, INVOICE, reduced))
+                        excess -= reduced
+                    if excess > 0:
+                        for way, cap, _ in Store._invoice_way_caps(context):
+                            if excess <= 0:
+                                break
+                            share = min(excess, cap)
+                            via = CASH_KEY if cash_instead_of_card else way
+                            allocations.append((part, via, share))
+                            excess -= share
+                        if excess > 0:
+                            via = CASH_KEY if cash_instead_of_card else (context.past.invoice_way or CASH_KEY)
+                            allocations.append((part, via, excess))
             else:
                 allocations.append((part, Store._given_by(context, part.key, cash_instead_of_card), part.amount))
         return allocations
 
-    def _to_cards(self, context: _RefundContext, choice: Choice, cash_instead_of_card: bool) -> dict[int, int]:
-        """What goes back on each card payment, or the way an invoice was paid, by its position on the sale.
+    def _to_cards(
+        self, context: _RefundContext, choice: Choice, cash_instead_of_card: bool
+    ) -> dict[tuple[int, str], int]:
+        """What goes back on each card payment, or each non-cash invoice payment way, by (position, way).
 
         Card money given as cash before may have been rounded up. That came out of what was
         taken too, so a card gets no more than is left of it.
         """
         left = max(self._taken(context) - context.cards_before - context.paid_before, 0)
-        amounts: dict[int, int] = {}
+        amounts: dict[tuple[int, str], int] = {}
         for part, via, part_amount in self._money_allocations(context, choice, cash_instead_of_card):
             if via not in (CASH_KEY, INVOICE):
                 given = min(part_amount, left)
-                amounts[part.payment] = amounts.get(part.payment, 0) + given
+                key = (part.payment, via)
+                amounts[key] = amounts.get(key, 0) + given
                 left -= given
         return amounts
 
@@ -1581,10 +1639,13 @@ class Store:
     ) -> Handover:
         tenders = context.past.tenders
         cash_step = context.past.cash_step  # the sale's own rounding, whatever the till's is now
+        invoice_paid_by_way: dict[str, int] = {}
+        for way, _, paid in context.past.invoice_payments:
+            invoice_paid_by_way[way] = invoice_paid_by_way.get(way, 0) + paid
 
         def back(method: str, amount: int, payment: int, via: str = "") -> Back:
-            if method == INVOICE and via != INVOICE and context.past.invoice_way:
-                return Back(context.past.invoice_way, amount, payment, context.past.invoice_paid)
+            if method == INVOICE and via not in ("", INVOICE):
+                return Back(via, amount, payment, invoice_paid_by_way.get(via, context.past.invoice_paid))
             mine = [(tender.payment, tender.applied) for tender in tenders if tender.method.key == method]
             position = payment if method in CARDS else mine[0][0]
             originally = sum(applied for p, applied in mine if method not in CARDS or p == position)
@@ -1596,7 +1657,7 @@ class Store:
         other = [
             back(part.key, amount, part.payment, via)
             for part, via, part_amount in allocations
-            if via != CASH_KEY and (amount := part_amount if via == INVOICE else to_cards.get(part.payment, 0))
+            if via != CASH_KEY and (amount := part_amount if via == INVOICE else to_cards.get((part.payment, via), 0))
         ]
         # The most cash this sale may give back in all: the money taken for it that has not gone back on
         # a card, rounded down to a coin.
@@ -1607,13 +1668,15 @@ class Store:
         cash = 0
         if cash_now:
             cash = max(0, min(round_cash(context.cash_before + cash_now, cash_step), most) - context.paid_before)
-            # An invoice paid in cash was rounded as the till did on the day it was paid, which the sale's
-            # step says nothing about. With everything back, what is left of the cash taken goes back.
+            # An invoice paid in cash (possibly across multiple parts) was rounded as the till did on each
+            # payment, which the sale's step says nothing about. With everything back, all remaining cash
+            # taken for the sale goes back.
             everything = all(
                 line.returned + q == line.quantity for line, q in zip(context.past.lines, quantities, strict=True)
             )
             left = self._taken(context) - on_cards - context.paid_before
-            if everything and context.past.invoice_way == CASH_KEY and abs(left - cash) < max(CASH_STEPS):
+            has_invoice_cash = any(way == CASH_KEY for way, _, _ in context.past.invoice_payments)
+            if everything and has_invoice_cash:
                 cash = max(left, 0)
         return Handover(cash, tuple(other), choice.vouchers, choice.forfeited)
 
@@ -1691,7 +1754,7 @@ class Store:
             ]
             for part, held, by, part_amount in rows:
                 as_paid = held or by in (CASH_KEY, INVOICE)
-                amount = part_amount if as_paid else to_cards.get(part.payment, 0)
+                amount = part_amount if as_paid else to_cards.get((part.payment, by), 0)
                 self.db.execute(
                     "INSERT INTO refund_method VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     (refund_id, part.key, held, amount, part.vouchers, part.forfeited, by, part.payment),

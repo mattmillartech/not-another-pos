@@ -32,7 +32,7 @@ from ..domain.catalog_csv import ImportMode, PresetName, parse_csv_bytes, valida
 from ..domain.corrections import blocked as correction_blocked
 from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS
 from ..domain.discount import CODE, PERCENT_POINTS, STAFF, Discount, admin_discount_label
-from ..domain.invoices import WAYS
+from ..domain.invoices import TERM_DAYS, TERMS, WAYS
 from ..domain.money import CASH_STEPS, ONE, line_total, money, parse_decimal, quantity_text
 from ..domain.receipt import (
     ReceiptLine,
@@ -1448,6 +1448,8 @@ class Controller(
                 "manualWeightAdmin": self.till.weigh.manual_weight_admin,
                 "manualTareAdmin": self.till.weigh.manual_tare_admin,
             },
+            "invoiceDefaultTerm": self.till.invoice_default_terms(),
+            "invoiceTerms": [{"key": key, "label": label} for key, label, _ in TERMS],
             "frozen": not self._can_edit(),
             "discount": self._discount_view(),
             "discountText": self._discount_text(),
@@ -5271,6 +5273,13 @@ class Controller(
             return
         changed = replace(self.till.weigh, manual_tare_admin=not self.till.weigh.manual_tare_admin)
         if self._save(lambda: self.till.set_weigh(changed)):
+            self._emit()
+
+    @Slot(str)
+    def setInvoiceDefaultTerm(self, term: str) -> None:
+        if not self._elevated or term not in TERM_DAYS:
+            return
+        if self._save(lambda: self.till.set_invoice_default_terms(term)):
             self._emit()
 
     @Slot(str)
