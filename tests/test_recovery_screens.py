@@ -429,3 +429,100 @@ def test_verify_backup_rejects_wrong_key_directly(tmp_path: Path) -> None:
     with pytest.raises(WrongKey):
         verify_backup(backup_file, other_key)
     assert recovery_text(other_key)
+
+
+def test_restore_from_verifies_staged_copy_before_replacing_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from napos.services import till as till_service
+
+    data = tmp_path / "till"
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    till = _open_trial(data)
+    try:
+        controller = Controller(till)
+        controller.start("Alex")
+        _sell(controller, "coffee")
+        backup_file = till.backup_to(usb)
+        _sell(controller, "bread")
+        assert till.sale_count() == 2
+
+        real_stage = till_service._stage_file
+        staged_paths: list[Path] = []
+        verified_paths: list[Path] = []
+        real_verify = till_service.verify_backup
+
+        def corrupting_stage(source: Path, folder: Path, name: str) -> Path:
+            staged = real_stage(source, folder, name)
+            staged_paths.append(staged)
+            # Simulate corruption occurring during copy from removable media
+            raw = bytearray(staged.read_bytes())
+            raw[0] ^= 0xFF
+            staged.write_bytes(bytes(raw))
+            return staged
+
+        def spy_verify(source: Path, key: bytes) -> object:
+            verified_paths.append(source)
+            return real_verify(source, key)
+
+        monkeypatch.setattr(till_service, "_stage_file", corrupting_stage)
+        monkeypatch.setattr(till_service, "verify_backup", spy_verify)
+
+        with pytest.raises(SaveFailed):
+            till.restore_from(backup_file, "1234", 0.0)
+
+        # Must verify the staged copy, not the source file, and clean up the staged file
+        assert len(staged_paths) == 1
+        assert verified_paths == [staged_paths[0]]
+        assert not staged_paths[0].exists()
+        # Live database and its sales must remain completely untouched
+        assert till.sale_count() == 2
+        assert not any(p.name.startswith("till.db.before-restore-") for p in data.iterdir())
+    finally:
+        till.close()
+
+
+def test_recover_database_file_verifies_staged_copy_before_replacing_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from napos.services import till as till_service
+
+    data = tmp_path / "till"
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    till = _open_trial(data)
+    controller = Controller(till)
+    controller.start("Alex")
+    _sell(controller, "bread")
+    backup_file = till.backup_to(usb)
+    till.close()
+    (data / "till.db").unlink()
+
+    real_stage = till_service._stage_file
+    staged_paths: list[Path] = []
+    verified_paths: list[Path] = []
+    real_verify = till_service.verify_backup
+
+    def corrupting_stage(source: Path, folder: Path, name: str) -> Path:
+        staged = real_stage(source, folder, name)
+        staged_paths.append(staged)
+        raw = bytearray(staged.read_bytes())
+        raw[0] ^= 0xFF
+        staged.write_bytes(bytes(raw))
+        return staged
+
+    def spy_verify(source: Path, key: bytes) -> object:
+        verified_paths.append(source)
+        return real_verify(source, key)
+
+    monkeypatch.setattr(till_service, "_stage_file", corrupting_stage)
+    monkeypatch.setattr(till_service, "verify_backup", spy_verify)
+
+    with pytest.raises(WrongKey):
+        till_service.recover_database_file(data, backup_file)
+
+    assert len(staged_paths) == 1
+    assert verified_paths == [staged_paths[0]]
+    assert not staged_paths[0].exists()
+    assert not (data / "till.db").exists()

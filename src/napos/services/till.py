@@ -644,7 +644,7 @@ class Till:
         *,
         verified: tuple[Attempt, str] | None = None,
     ) -> tuple[Attempt, str]:
-        """Verify `source`, check the admin passcode, save a safety copy, swap atomically, and reload."""
+        """Check the admin passcode, stage and verify the copy, save a safety copy, swap atomically, and reload."""
         if not self.saves or self._folder is None or self._key is None:
             raise SaveFailed("Restore is disabled in demo mode.")
         if self.has_pending_checkouts():
@@ -652,17 +652,21 @@ class Till:
         attempt, problem = verified if verified is not None else self.try_passcode(self.admins(), code, now)
         if attempt.person is None:
             return attempt, problem
-        self.verify_backup_file(source)
+        if not source.is_file():
+            raise SaveFailed("The selected backup file could not be found.")
         db_path = self._folder / DATABASE
-        stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
-        safety = self._folder / f"{DATABASE}.before-restore-{stamp}"
         try:
-            backup(self.store.db, safety, self._key, replace=True)
-        except (sqlcipher.Error, OSError, RuntimeError, ValueError) as error:
-            raise SaveFailed(f"Could not save safety copy before restore: {error}") from error
-        staged = _stage_file(source, self._folder, f"{DATABASE}.restore-{secrets.token_hex(4)}")
+            staged = _stage_file(source, self._folder, f"{DATABASE}.restore-{secrets.token_hex(4)}")
+        except OSError as error:
+            raise SaveFailed(f"Could not stage backup file: {error}") from error
         try:
             self.verify_backup_file(staged)
+            stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+            safety = self._folder / f"{DATABASE}.before-restore-{stamp}"
+            try:
+                backup(self.store.db, safety, self._key, replace=True)
+            except (sqlcipher.Error, OSError, RuntimeError, ValueError) as error:
+                raise SaveFailed(f"Could not save safety copy before restore: {error}") from error
         except BaseException:
             staged.unlink(missing_ok=True)
             raise
@@ -1194,10 +1198,12 @@ def recover_key_file(folder: Path, text: str) -> None:
 
 
 def recover_database_file(folder: Path, source: Path) -> BackupInfo:
-    """Verify `source` against `folder/till.key` and atomically restore it as `folder/till.db`."""
+    """Stage `source`, verify the staged copy against `folder/till.key`, and atomically restore it as `folder/till.db`."""
     key_file = folder / KEY
     if not key_file.exists():
         raise ValueError(f"{key_file} is missing. Recover the key file first.")
+    if not source.is_file():
+        raise ValueError("The selected backup file could not be found.")
     key = read_key(key_file)
     db_path = folder / DATABASE
     lock = FolderLock(folder)
