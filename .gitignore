@@ -28,3 +28,8 @@ dist/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Fetched while building packages
+packaging/wheelhouse/
+packaging/python/
+packaging/wheelhouse-app/

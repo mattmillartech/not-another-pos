@@ -1,0 +1,102 @@
+#!/bin/sh
+# Verify an installed Linux package. Run as root on a clean system that has had nothing
+# added but the package: this script adds a display server only after the library checks.
+#
+#   verify-linux.sh deb|arch|fedora
+set -eu
+
+format="$1"
+here=$(cd "$(dirname "$0")" && pwd)
+case "$format" in
+    deb)
+        prefix=/opt/napos
+        run_python="/opt/napos/python/bin/python3 -I"
+        ;;
+    arch | fedora)
+        prefix=/usr/lib/napos-runtime
+        run_python="env PYTHONPATH=$prefix /usr/bin/python3 -P"
+        ;;
+    *)
+        echo "unknown format: $format" >&2
+        exit 2
+        ;;
+esac
+
+# Away from the checkout, with a copy of the check an unprivileged user can read.
+work=$(mktemp -d)
+chmod 755 "$work"
+cp "$here/check_installed.py" "$work/"
+cd "$work"
+useradd -m tilltest
+as_till() { runuser -u tilltest -- "$@"; }
+
+test -x /usr/bin/napos
+test -x /usr/bin/napos-gui
+test ! -e /usr/bin/napos-mcp
+test -f /usr/lib/systemd/user/napos-kiosk.service
+# Installing must not start the till for every account.
+test ! -L /etc/systemd/user/graphical-session.target.wants/napos-kiosk.service
+as_till /usr/bin/napos --help
+
+# shellcheck disable=SC2086  # run_python is a command with its arguments
+as_till env QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software $run_python "$work/check_installed.py" "$prefix" driver
+
+# The window system plugin is what a till uses, and offscreen never loads it.
+plugin=$(find "$prefix" -name libqxcb.so -path '*platforms*')
+test -f "$plugin"
+libraries=$(ldd "$plugin")
+printf '%s\n' "$libraries"
+case "$libraries" in
+    *"not found"*)
+        echo "The package does not depend on everything $plugin needs" >&2
+        exit 1
+        ;;
+esac
+
+case "$format" in
+    deb) apt-get install -y --no-install-recommends xvfb xauth xdotool ;;
+    arch) pacman -S --noconfirm --needed xorg-server-xvfb xorg-xauth xdotool ;;
+    fedora) dnf install -y xorg-x11-server-Xvfb xorg-x11-xauth xdotool ;;
+esac
+
+# Start the installed launcher as the kiosk unit does, on a real X server, and wait for the
+# till's own window.
+cat > "$work/start.sh" <<'START'
+#!/bin/sh
+set -eu
+/usr/bin/napos --trial "$HOME/till" --fullscreen >"$HOME/napos.log" 2>&1 &
+till_pid=$!
+trap 'kill "$till_pid" 2>/dev/null || true; wait "$till_pid" 2>/dev/null || true; cat "$HOME/napos.log"' EXIT
+fail() {
+    echo "FAILED: $1" >&2
+    exit 1
+}
+used=
+# rule20-signal: ends on the till's window, its error dialog, the process exiting, or the
+# process using no CPU between two looks while no window has appeared.
+until xdotool search --name '^Not Another POS \(trial\)$' >/dev/null; do
+    if xdotool search --name '^Not Another POS$' >/dev/null; then fail "the till showed an error dialog"; fi
+    kill -0 "$till_pid" 2>/dev/null || fail "the till exited before opening its window"
+    now=$(awk '{print $14 + $15}' "/proc/$till_pid/stat")
+    test "$now" != "$used" || fail "the till stopped working without opening its window"
+    used=$now
+    # Ten seconds: several times the whole start of the installed screens, measured at about
+    # 2 s offscreen, so a till that is still loading has always used more CPU time.
+    sleep 10
+done
+kill -0 "$till_pid" || fail "the till exited after opening its window"
+echo "ok: the installed till opened its window"
+START
+chmod 755 "$work/start.sh"
+# The X server runs as the till user and cannot make its socket folder itself.
+install -d -m 1777 /tmp/.X11-unix
+as_till env QT_QUICK_BACKEND=software xvfb-run -a "$work/start.sh"
+
+home=$(getent passwd tilltest | cut -d: -f6)
+if grep -E 'Traceback|\.qml:[0-9]+' "$home/napos.log"; then
+    echo "The installed till reported errors" >&2
+    exit 1
+fi
+# shellcheck disable=SC2086
+as_till $run_python "$work/check_installed.py" "$prefix" till "$home/till"
+echo "ok: $format package verified"
