@@ -15,8 +15,12 @@ from ui_helpers import tap as click_view
 
 from napos import demo
 from napos.agent.exchange import CATALOG, Exchange
+from napos.data.reports import Reach, ReportStore
+from napos.domain.access import Person
 from napos.domain.discount import Discount
 from napos.services import agent as agent_service
+from napos.services.access import hash_passcode
+from napos.services.till import open_demo
 from napos.ui.controller import ADMIN_ROWS, Controller, demo_till
 from napos.ui.window import make_view
 
@@ -569,6 +573,9 @@ def test_a_receipt_that_does_not_exist_is_said(screen) -> None:
     assert controller.view["message"] == "There is no sale 9."
     controller.key("1")
     controller.key(".")
+    assert controller.view["entry"] == "1"
+    # Defensive guardrail if a non-digit receipt entry is ever submitted directly.
+    controller._entry = "1."
     controller.refundOpenTyped()
     assert controller.view["message"] == "Type a whole receipt number."
 
@@ -1096,7 +1103,8 @@ def test_product_details_are_changed_with_a_tap(screen) -> None:
     controller.start("Alex")
     admin(controller)
     controller.pick("cookie")
-    controller.cycleCategory()
+    controller.openPicker("category")
+    controller.choose("Drinks")
     controller.toggleCounted()  # a counted item cannot change between pieces and weight
     controller.toggleWeighed()
     controller.openMarks()
@@ -2674,9 +2682,11 @@ def test_changing_a_category_goes_through_the_products_own_and_back(screen) -> N
         controller.till.put_product(replace(product, category="Herbs" if key == "tea" else "Preserves"))
     admin(controller)
     controller.pick("tea")
-    controller.cycleCategory()
+    controller.openPicker("category")
+    controller.choose("Preserves")
     assert controller.view["admin"]["category"] == "Preserves"
-    controller.cycleCategory()
+    controller.openPicker("category")
+    controller.choose("Herbs")
     assert controller.view["admin"]["category"] == "Herbs"
     controller.newProduct()
     for pressed in "dill":
@@ -3169,7 +3179,8 @@ def test_admin_search_and_category_filter_find_hidden_items_and_handle_empty_res
     assert view["pages"] == 1
 
     # Combining category filter with search narrows to matching items or shows empty state
-    controller.cycleAdminCategory()  # Food
+    controller.openPicker("filter_category")
+    controller.choose("Food")
     view = controller.view["admin"]
     assert view["categoryFilter"] == "Food"
     assert view["list"] == [] and view["page"] == 0 and view["pages"] == 1
@@ -3181,8 +3192,8 @@ def test_admin_search_and_category_filter_find_hidden_items_and_handle_empty_res
     assert len(view["list"]) == ADMIN_ROWS and view["pages"] == 3
 
     # Category filter alone narrows list and includes hidden items in that category
-    while controller.view["admin"]["categoryFilter"] != "Gifts":
-        controller.cycleAdminCategory()
+    controller.openPicker("filter_category")
+    controller.choose("Gifts")
     keys = [row["key"] for row in controller.view["admin"]["list"]]
     assert "tea" in keys and all(controller.products[k].category == "Gifts" for k in keys)
 
@@ -3197,7 +3208,8 @@ def test_admin_barcode_scan_selects_product_and_handles_unknown_codes(screen) ->
     assert controller.view["admin"]["page"] == 0
 
     # Filter to Food, then scan a hidden Gifts item: clears filter, selects product, jumps to its page
-    controller.cycleAdminCategory()
+    controller.openPicker("filter_category")
+    controller.choose("Food")
     assert controller.view["admin"]["categoryFilter"] == "Food"
     controller._on_scan(controller.products["tea"].barcode)
     view = controller.view["admin"]
@@ -3233,20 +3245,20 @@ def test_admin_can_create_a_new_category_on_the_touch_keyboard(screen) -> None:
     controller.nameBack()
     controller.nameBack()
 
-    # Whitespace is normalized and new category persists and joins cycleCategory
+    # Whitespace is normalized and new category persists and joins those offered
     type_name(controller, "bakery   treats  ")
     assert not controller.view["naming"]
     assert controller.products["jam"].category == "Bakery treats"
     assert controller.view["admin"]["category"] == "Bakery treats"
 
-    # Cycling category moves away and comes back to the newly created category
-    controller.cycleCategory()
-    assert controller.view["admin"]["category"] != "Bakery treats"
-    seen = {controller.view["admin"]["category"]}
-    for _ in range(10):
-        controller.cycleCategory()
-        seen.add(controller.view["admin"]["category"])
-    assert "Bakery treats" in seen
+    # Moving away, the newly created category is still offered
+    controller.openPicker("category")
+    controller.choose("Food")
+    assert controller.view["admin"]["category"] == "Food"
+    controller.openPicker("category")
+    assert "Bakery treats" in [c["label"] for c in controller.view["admin"]["picker"]["choices"]]
+    controller.choose("Bakery treats")
+    assert controller.products["jam"].category == "Bakery treats"
 
 
 def test_pinned_favourites_order_and_fallback_on_sell_screen(screen) -> None:
@@ -4141,6 +4153,9 @@ def test_a_piece_is_sold_and_refunded_in_whole_numbers(screen) -> None:
     controller.tap("bread")
     controller.typeQuantity(0)
     type_keys(controller, "1.5")
+    assert controller.view["entry"] == "15"
+    # Defensive guardrail if a fractional entry is ever evaluated directly.
+    controller._entry = "1.5"
     assert not controller.view["weigh"]["valid"] and "whole" in controller.view["weigh"]["blocked"]
     controller.acceptEntry()
     assert controller.sale.lines[0].quantity == 1000
@@ -4155,6 +4170,9 @@ def test_a_piece_is_sold_and_refunded_in_whole_numbers(screen) -> None:
     controller.refundOpen(1)
     controller.refundType(0)
     type_keys(controller, "0.5")
+    assert controller.view["entry"] == "05"
+    # Defensive guardrail in RefundDesk.typed() if fractional entry is ever submitted directly.
+    controller._entry = "0.5"
     controller.refundTyped()
     assert "whole number" in controller.view["message"]
     assert controller.view["refund"]["rows"][0]["back"] == "0"
@@ -4244,3 +4262,54 @@ def test_a_sale_that_changed_is_read_again_when_the_review_is_drawn(screen, by) 
     assert controller.view["refund"]["mode"] == "sale"
     assert "1 already back" in controller.view["refund"]["rows"][0]["sold"]
     assert controller.view["refund"]["rows"][0]["back"] == "0.5"
+
+
+def test_refund_from_start_screen_records_approver_as_clerk(app) -> None:
+    till = open_demo(
+        demo.PRODUCTS,
+        demo.TAX,
+        demo.METHODS,
+        [Person("Morgan"), Person("Jordan", admin=True, passcode=hash_passcode("1234"))],
+    )
+    try:
+        controller = Controller(till)
+        controller.start("Morgan")
+        sell(controller, "bread", new_sale=True)
+        controller.go("start")
+        admin(controller, "refund")
+        controller.refundOpen(1)
+        controller.refundAll(True)
+        controller.refundReason("Changed their mind")
+        controller.refundReview()
+        controller.refundConfirm()
+        assert controller.view["refund"]["mode"] == "done"
+        assert till.store.db.execute("SELECT clerk, money_paid FROM refund").fetchall() == [("Jordan", 650)]
+        returned_entries = [entry for entry in ReportStore(till.store).entries(Reach()) if entry.quantity < 0]
+        assert [(entry.clerk, -entry.total) for entry in returned_entries] == [("Jordan", 650)]
+    finally:
+        till.store.db.close()
+
+
+def test_refund_from_sell_screen_records_signed_in_clerk(app) -> None:
+    till = open_demo(
+        demo.PRODUCTS,
+        demo.TAX,
+        demo.METHODS,
+        [Person("Morgan"), Person("Jordan", admin=True, passcode=hash_passcode("1234"))],
+    )
+    try:
+        controller = Controller(till)
+        controller.start("Morgan")
+        sell(controller, "bread", new_sale=True)
+        admin(controller, "refund")
+        controller.refundOpen(1)
+        controller.refundAll(True)
+        controller.refundReason("Changed their mind")
+        controller.refundReview()
+        controller.refundConfirm()
+        assert controller.view["refund"]["mode"] == "done"
+        assert till.store.db.execute("SELECT clerk, money_paid FROM refund").fetchall() == [("Morgan", 650)]
+        returned_entries = [entry for entry in ReportStore(till.store).entries(Reach()) if entry.quantity < 0]
+        assert [(entry.clerk, -entry.total) for entry in returned_entries] == [("Morgan", 650)]
+    finally:
+        till.store.db.close()
