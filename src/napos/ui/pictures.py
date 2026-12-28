@@ -155,6 +155,11 @@ def read_picture(path: Path) -> bytes:
             data = file.read(MAX_FILE_BYTES + 1)
     except OSError as error:
         raise ValueError("Cannot read the picture file.") from error
+    return decode_picture(data)
+
+
+def decode_picture(data: bytes) -> bytes:
+    """Decode bounded JPEG, PNG or WebP bytes into a metadata-free catalogue JPEG."""
     if not data or len(data) > MAX_FILE_BYTES:
         raise ValueError("The picture file is empty or too large.")
     buffer = QBuffer()
