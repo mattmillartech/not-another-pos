@@ -17,7 +17,7 @@ import sys
 import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -770,7 +770,8 @@ def reporting(folder: Path) -> None:
         app.reportChange()
         app.reportGroup("product")
         app.reportPeriod("dates")
-        app.reportStep("first", "day", -13)
+        app.reportOpenCalendar("first")
+        app.reportPickDate((OPENED.date() - timedelta(days=13)).isoformat())
         save("two weeks by product")
         shop.picture("49-reports")
         app.reportShow()
