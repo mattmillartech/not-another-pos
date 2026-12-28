@@ -1183,3 +1183,49 @@ def test_the_corrections_button_and_a_backup_warning_share_the_header(shop: Shop
         shop.view.setSource(QUrl())
         app.close()
         till.close()
+
+
+def test_groups_are_made_and_changed_by_tapping_and_everything_fits(shop: Shop) -> None:
+    app = shop.app
+    long = "Hand poured seasonal candle, large size"
+    app.till.put_product(replace(app.products["bread"], name=long, group_name="Winter gift range for the window"))
+    shop.admin("admin")
+    shop.tap("Groups")
+    shop.clear()
+    shop.tap("Winter gift range for the window")
+    shop.clear()
+    shop.read(long)
+    shop.tap("Coffee")
+    assert app.products["coffee"].group_name == "Winter gift range for the window"
+    shop.clear()
+    shop.tap("Remove group")
+    shop.clear()
+    shop.tap("Keep it")
+    shop.tap("Done")
+    shop.tap("Cancel")
+    app.go("sell")
+    app.tap("__group__:Winter gift range for the window")
+    shop.read(long)  # whole, on its choice
+    shop.clear()
+
+
+def test_a_group_that_cannot_be_saved_is_said_on_the_panel(shop: Shop, monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    app = shop.app
+    app.till.put_product(replace(app.products["bread"], group_name="Gifts"))
+    shop.admin("admin")
+    monkeypatch.setattr(app.till.store, "import_products", refuse)
+    for panel in ("Groups", "Gifts"):
+        shop.tap(panel)
+    shop.tap("Coffee")
+    shop.read(app.view["message"])
+    shop.clear()
+    shop.tap("Done")
+    shop.tap("Cancel")
+    app.pick("coffee")
+    shop.tap("Group: none")
+    shop.tap("Gifts")
+    shop.read(app.view["message"])
+    shop.clear()

@@ -39,6 +39,15 @@ Rectangle {
         pages: picker.p.pages || 1
         onTurned: function(delta) { picker.app.turnPicker(delta) }
     }
+    Label {
+        x: 620; y: 576; width: 396; height: 56
+        verticalAlignment: Text.AlignVCenter
+        wrapMode: Text.WordWrap
+        maximumLineCount: 3
+        font.bold: true
+        color: "#a3261b"
+        text: picker.app.view.message
+    }
     Btn {
         x: 8; y: 640; width: 330; height: 56
         visible: !!picker.p.noneLabel

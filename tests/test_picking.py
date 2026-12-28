@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 
+import pytest
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
@@ -255,3 +257,54 @@ def test_members_that_share_a_label_are_told_apart_by_name() -> None:
     app.go("sell")
     app.tap(app.view["tiles"][0]["key"])
     assert [o["label"] for o in app.view["sizes"]["options"]] == ["Mug (Large)", "Tote (Large)"]
+
+
+def full_disk(app: Controller, monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(app.till.store, "put_product", refuse)
+    monkeypatch.setattr(app.till.store, "import_products", refuse)
+
+
+def test_a_change_that_cannot_be_saved_leaves_the_panel_open_and_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = controller(gifts())
+    full_disk(app, monkeypatch)
+    app.pick("tea")
+    app.openPicker("group")
+    app.choose("Gifts")
+    assert picker(app)["open"] and app.view["message"].startswith("Not saved")
+    app.manageGroups()
+    app.choose("Gifts")
+    app.toggleMember("tea")
+    assert editor(app)["open"] and app.view["message"].startswith("Not saved")
+    app.askRemoveGroup(True)
+    app.removeGroup()
+    assert editor(app)["open"] and groups(app)["mug"] == "Gifts"
+
+
+def test_the_group_editor_searches_like_every_product_search() -> None:
+    app = controller([*gifts(), Product("cup", "Cup", 1, "Crockery", supplier="Southgate", hidden=True)])
+    app.openPicker("groups")
+    app.choose("Gifts")
+    for query, found in (("southgate", ["cup"]), ("crockery", ["mug", "cup", "pot"]), ("kitchen", ["pot"])):
+        app.searchMembers()
+        name(app, query)
+        assert [p["value"] for p in editor(app)["products"]] == found, query
+        app.searchMembers()  # Show all
+    assert "Cup (hidden)" in [p["label"] for p in editor(app)["products"]]
+
+
+def test_the_category_filter_takes_a_category_however_it_was_spelled() -> None:
+    app = controller([Product("a", "A", 1, "Drinks"), Product("b", "B", 1, "drinks")])
+    app.openPicker("filter_category")
+    assert labels(app) == ["Drinks"]
+    app.choose("Drinks")
+    assert [row["key"] for row in app.view["admin"]["list"]] == ["a", "b"]
+
+
+def test_a_new_supplier_is_typed_into_an_empty_field() -> None:
+    app = controller([Product("a", "A", 1, "C", supplier="Southgate")])
+    app.openPicker("supplier")
+    app.newChoice()
+    assert app.view["naming"]["text"] == ""

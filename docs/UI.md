@@ -36,7 +36,7 @@ Every product search (the Sell screen and Admin Products) matches the name, barc
 
 A group is any set of products that should share one tile on Sell: sizes, flavours, a gift range. Each member keeps its own name, price, barcode and stock, and a product is in one group at most. A category's tile for a group opens the whole group, members from other categories included. A search or a pinned favourite that finds only one member offers that product itself. A choice is named by its **option label** when all members share a name, and otherwise by name and label.
 
-In Admin Products a group is tapped, never retyped: **Group** on a product lists those in use, with **No group**, **New group** and **Manage groups**. **Groups** below the list opens one to tap several products in or out, **Rename group** or **Remove group**. Removing a group keeps its products. A group lasts as long as it has a product. Each row of the product list says its group, and **All groups** shows one group or those in none. Two groups cannot share a name, whatever the capitals.
+In Admin Products a group is tapped, never retyped: **Group** on a product lists those in use, with **No group**, **New group** and **Manage groups**. **Groups** below the list opens one to tap several products in or out, **Rename group** or **Remove group**. Removing a group keeps its products. A group lasts as long as it has a product. Search in the group editor matches as every product search does. Each row of the product list says its group, and **All groups** shows one group or those in none. Two groups cannot share a name, whatever the capitals.
 
 ## Choosing from a list
 

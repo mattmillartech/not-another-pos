@@ -306,7 +306,7 @@ class Controller(
         self._admin_query = ""
         self._admin_category = ""
         self._admin_group = ""  # a group to show, or UNGROUPED
-        self._picking: Picking | None = None
+        self._choosing: Picking | None = None
         self._picture_for = ""
         self._picture_busy = False
         self._picture_choices: list[tuple[str, bytes]] = []
@@ -1002,7 +1002,7 @@ class Controller(
         self._naming, self._new_name, self._new_barcode = None, "", ""
         self._attaching, self._attach_picked = "", False
         self._receiving, self._correcting, self._correction_reason = False, False, ""
-        self._drawer_action, self._marking, self._picking = None, False, None
+        self._drawer_action, self._marking, self._choosing = None, False, None
         self._lock = Lock("admin", then=self._screen)
         self._emit()
 
@@ -1938,7 +1938,8 @@ class Controller(
         """The products shown in Admin Products, including hidden ones, narrowed by category and search."""
         items: Iterable[Product] = self.products.values()
         if self._admin_category:
-            items = (p for p in items if p.category == self._admin_category)
+            category = self._admin_category.casefold()
+            items = (p for p in items if p.category.casefold() == category)
         if self._admin_group == UNGROUPED:
             items = (p for p in items if not p.group_name)
         elif self._admin_group:
@@ -2052,7 +2053,7 @@ class Controller(
             and self._screen == "admin"
             and not self._new_name
             and not self._pricing
-            and not self._picking
+            and not self._choosing
         ):
             return
         self._picture_for = self._admin
@@ -2380,7 +2381,7 @@ class Controller(
         self._staged_card, self._reversing = "", False
         self._parked_open, self._confirm_discard, self._note_for = False, None, None
         self._confirm_clear = False
-        self._notice, self._short, self._marking, self._picking = [], set(), False, None
+        self._notice, self._short, self._marking, self._choosing = [], set(), False, None
         self._reset_paying()
         if screen == "reports" and self._screen != "reports":
             self._new_reports()  # before the passcode, so that an old report never comes back as today's
@@ -3767,7 +3768,7 @@ class Controller(
                 (self._pricing or self._receiving or self._correcting or self._editing_tare)
                 and not self._attaching
                 and not self._marking
-                and not self._picking
+                and not self._choosing
                 and not self._picture_for
             )
         if screen == "settings":
@@ -3883,7 +3884,7 @@ class Controller(
             and not self._editing_tare
             and not self._attaching
             and not self._marking
-            and not self._picking
+            and not self._choosing
             and not self._picture_for
         )
 
@@ -4298,7 +4299,7 @@ class Controller(
         self._attach_picked = bool(self._attaching)
         self._new_name, self._new_barcode, self._receiving = "", "", False
         self._correcting, self._correction_reason, self._admin_notice = False, "", ""
-        self._picking = None
+        self._choosing = None
         self._emit()
 
     @Slot(int)
@@ -4354,12 +4355,13 @@ class Controller(
             )
             self._emit()
 
-    def editSupplier(self) -> None:
+    def editSupplier(self, text: str | None = None) -> None:
+        """Type the product's supplier, starting from the one it has unless `text` is given."""
         if self._elevated and self._screen == "admin" and self._admin in self.products:
             p = self.products[self._admin]
             self._naming = Naming(
                 "supplier",
-                p.supplier,
+                p.supplier if text is None else text,
                 title=f"Supplier of {p.display_name}",
                 hint="Where this product comes from. Leave blank for none.",
             )
@@ -4537,7 +4539,7 @@ class Controller(
             category = next((c for c in known if c.casefold() == name.casefold()), name)
             if self._change_product(category=category):
                 self._known_categories = list(dict.fromkeys([*known, category]))
-                self._naming, self._picking = None, None
+                self._naming, self._choosing = None, None
                 self._emit()
             else:
                 naming.message = self._message
@@ -4577,7 +4579,7 @@ class Controller(
                 )
             changed = replace(self.products[self._admin], supplier=supplier)
             if self._save(lambda: self.till.put_product(changed)):
-                self._naming, self._picking = None, None
+                self._naming, self._choosing = None, None
             else:
                 naming.message = self._message
             self._emit()

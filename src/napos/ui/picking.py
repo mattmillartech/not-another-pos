@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from PySide6.QtCore import Slot
 
 from ..domain.sale import Product, supplier_problem
+from ..services.catalog import filter_products
 from ..services.names import alphabetical, as_known
 from ..services.till import Till
 
@@ -68,23 +69,29 @@ class Choosing:
 
     if TYPE_CHECKING:  # what the controller has
         till: Till
-        products: dict[str, Product]
+
+        @property
+        def products(self) -> dict[str, Product]: ...
+
         _screen: str
         _elevated: bool
         _admin: str
         _admin_category: str
         _admin_group: str
-        _message: str
+
+        @property
+        def _message(self) -> str: ...
+
         _admin_page: int
         _known_categories: list[str]
-        _picking: Picking | None
+        _choosing: Picking | None
 
         def _emit(self, message: str = "") -> None: ...
         def _change_product(self, **changes: object) -> bool: ...
         def _supplier_names(self) -> list[str]: ...
-        def _save(self, write: Callable[[], object]) -> bool: ...
+        def _save(self, write: Callable[[], None]) -> bool: ...
         def newCategory(self) -> None: ...
-        def editSupplier(self) -> None: ...
+        def editSupplier(self, text: str | None = None) -> None: ...
         def _open_naming(
             self,
             purpose: str,
@@ -152,17 +159,17 @@ class Choosing:
         chosen = self._chosen(picking).casefold()
         at = next((i for i, c in enumerate(self._choices(picking)) if c[0].casefold() == chosen), 0)
         picking.page = at // CHOICES
-        self._picking = picking
+        self._choosing = picking
         self._emit()
 
     @Slot()
     def closePicker(self) -> None:
-        self._picking = None
+        self._choosing = None
         self._emit()
 
     @Slot(int)
     def turnPicker(self, by: int) -> None:
-        picking = self._picking
+        picking = self._choosing
         if picking is None:
             return
         last = max((len(self._choices(picking)) - 1) // CHOICES, 0)
@@ -172,7 +179,7 @@ class Choosing:
 
     @Slot(str)
     def choose(self, value: str) -> None:
-        picking = self._picking
+        picking = self._choosing
         if picking is None or not self._in_products():
             return
         if picking.purpose == "filter_category":
@@ -199,18 +206,18 @@ class Choosing:
                 return
             if not self._change_product(supplier=value):
                 return
-        self._picking = None
+        self._choosing = None
         self._emit()
 
     @Slot()
     def newChoice(self) -> None:
-        picking = self._picking
+        picking = self._choosing
         if picking is None or not self._in_products():
             return
         if picking.purpose == "category":
             self.newCategory()
         elif picking.purpose == "supplier":
-            self.editSupplier()
+            self.editSupplier("")
         elif picking.purpose in ("group", "groups"):
             self._open_naming(
                 "group_new",
@@ -229,7 +236,7 @@ class Choosing:
             return ""
         if not self._set_group([picking.key], name):
             return str(self._message)
-        self._picking = None
+        self._choosing = None
         return ""
 
     @Slot()
@@ -245,12 +252,12 @@ class Choosing:
         self._emit()
 
     def _editing(self) -> GroupEdit | None:
-        return self._picking.editing if self._picking is not None and self._in_products() else None
+        return self._choosing.editing if self._choosing is not None and self._in_products() else None
 
     def _listed(self, edit: GroupEdit) -> list[Product]:
-        query = edit.query.casefold()
-        found = (self.products.get(key) for key in edit.order)
-        return [p for p in found if p is not None and query in p.display_name.casefold()]
+        ordered = [p for key in edit.order if (p := self.products.get(key)) is not None]
+        found = {p.key for p in filter_products(ordered, edit.query, include_hidden=True)}
+        return [p for p in ordered if p.key in found]
 
     @Slot(str)
     def toggleMember(self, key: str) -> None:
@@ -284,7 +291,12 @@ class Choosing:
             edit.query, edit.page = text, 0
             return ""
 
-        self._open_naming("pick_search", title="Search products by name", done=search)
+        self._open_naming(
+            "pick_search",
+            title="Search products",
+            hint="Name, code, category, supplier or group.",
+            done=search,
+        )
 
     @Slot()
     def renameGroup(self) -> None:
@@ -318,7 +330,7 @@ class Choosing:
     @Slot()
     def removeGroup(self) -> None:
         """Take every product out of the group. None of them is deleted."""
-        edit, picking = self._editing(), self._picking
+        edit, picking = self._editing(), self._choosing
         if edit is None or picking is None or not edit.removing:
             return
         if self._set_group([p.key for p in self._members(edit.name)], ""):
@@ -329,12 +341,12 @@ class Choosing:
 
     @Slot()
     def closeGroup(self) -> None:
-        if self._picking is not None:
-            self._picking.editing = None
+        if self._choosing is not None:
+            self._choosing.editing = None
             self._emit()
 
     def _group_view(self) -> dict[str, Any]:
-        edit = self._picking.editing if self._picking is not None else None
+        edit = self._choosing.editing if self._choosing is not None else None
         if edit is None:
             return {"open": False}
         found = self._listed(edit)
@@ -346,7 +358,8 @@ class Choosing:
         for p in found[page * CHOICES : (page + 1) * CHOICES]:
             inside = p.group_name.casefold() == folded
             note = "In this group" if inside else f"Now in {p.group_name}" if p.group_name else ""
-            shown.append({"value": p.key, "label": p.display_name, "note": note, "on": inside})
+            label = p.display_name + (" (hidden)" if p.hidden else "")
+            shown.append({"value": p.key, "label": label, "note": note, "on": inside})
         return {
             "open": True,
             "name": edit.name,
@@ -361,7 +374,7 @@ class Choosing:
 
     @Slot()
     def searchPicker(self) -> None:
-        picking = self._picking
+        picking = self._choosing
         if picking is None or not self._in_products():
             return
         if picking.query:
@@ -376,7 +389,7 @@ class Choosing:
         self._open_naming("pick_search", title="Search this list", done=search)
 
     def _picker_view(self) -> dict[str, Any]:
-        picking = self._picking
+        picking = self._choosing
         if picking is None:
             return {"open": False}
         found = self._choices(picking)

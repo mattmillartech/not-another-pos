@@ -11,7 +11,7 @@ Status: early implementation, not ready for real selling yet. The screens can be
 
 ## Features
 
-- Products with sizes or other variations, each with its own price.
+- Groups: products that share one tile on Sell, such as sizes or other variations, each with its own price.
 - Custom amounts: ring up a one-off amount on the sales screen as an immutable checkout line with an optional label and tax choice, without adding or editing a catalogue product. Each one needs the admin passcode unless the owner switches that off in the settings, and is at most $1,000.00.
 - Products can be added and changed from a CSV file, and exported to one. A preview shows every change first, and a file is saved whole or not at all.
 - Optional stock counts per product or size: they fall with each sale, and are received and corrected in admin.

@@ -46,8 +46,10 @@ Rectangle {
         verticalAlignment: Text.AlignVCenter
         wrapMode: Text.WordWrap
         font.pixelSize: 16
-        color: editor.g.members ? "#4a545e" : "#a3261b"
-        text: editor.g.members ? "Tap a product to put it in or take it out." : "Tap products to add them. A group with none is not kept."
+        maximumLineCount: 3
+        font.bold: !!editor.app.view.message
+        color: editor.g.members && !editor.app.view.message ? "#4a545e" : "#a3261b"
+        text: editor.app.view.message ? editor.app.view.message : editor.g.members ? "Tap a product to put it in or take it out." : "Tap products to add them. A group with none is not kept."
     }
     Btn { x: 8; y: 640; width: 330; visible: !editor.g.removing; text: "Rename group"; onTapped: editor.app.renameGroup() }
     Btn { x: 346; y: 640; width: 330; visible: !editor.g.removing; enabled: !!editor.g.members; danger: true; text: "Remove group"; onTapped: editor.app.askRemoveGroup(true) }
