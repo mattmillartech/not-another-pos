@@ -622,7 +622,7 @@ class Store:
         """
         found = self.db.execute(
             "SELECT 1 FROM setting WHERE name = 'setup.recovery_confirmed'"
-            " AND EXISTS (SELECT 1 FROM person WHERE admin AND passcode <> '')"
+            " AND EXISTS (SELECT 1 FROM person WHERE admin AND active AND passcode <> '')"
         ).fetchone()
         return found is not None
 

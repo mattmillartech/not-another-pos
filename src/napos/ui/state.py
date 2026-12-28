@@ -52,6 +52,8 @@ class ControllerHost:
         till: Till
         sale: Sale
         now: Callable[[], float]
+        monotonic: Callable[[], float]
+        _locked_monotonic: dict[str, float]
         changed: Any
         _screen: str
         _elevated: bool

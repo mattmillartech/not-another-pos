@@ -75,8 +75,11 @@ class ManagingStaff(ControllerHost):
         def rename(name: str) -> None:
             old = one.name
             self._staff.rename(name, signed_in=self._clerk, pending_owner=self._pending_owner())
+            new = self._staff.picked
+            if new != old and old in self._locked_monotonic:
+                self._locked_monotonic[new] = self._locked_monotonic.pop(old)
             if self._owner == old:  # the basket left on screen is theirs under the new name
-                self._owner = self._staff.picked
+                self._owner = new
 
         self._staff_types("New name", one.name, rename)
 

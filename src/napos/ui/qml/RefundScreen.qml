@@ -29,29 +29,15 @@ Item {
     // ----- the list of past sales -----
     Item {
         visible: screen.mode === "list"
-        Row {
-            x: 8; y: 64; spacing: 8
-            Repeater {
-                model: [["all", "All", 64], ["today", "Today", 84], ["yesterday", "Yesterday", 116], ["week", "7 days", 84]]
-                Btn {
-                    width: modelData[2]; height: 48; size: 16
-                    selected: (screen.r.datePreset || "all") === modelData[0]
-                    text: modelData[1]
-                    onTapped: screen.app.refundDatePreset(modelData[0])
-                }
-            }
-            Btn {
-                width: 140; height: 48; size: 16
-                selected: !!(screen.r.query)
-                text: screen.r.query ? screen.r.query : "Search"
-                onTapped: screen.app.refundSearch()
-            }
-            Btn {
-                width: 72; height: 48; size: 16
-                enabled: !!(screen.r.filtered)
-                text: "Reset"
-                onTapped: screen.app.refundResetFilters()
-            }
+        DateFilterBar {
+            x: 8; y: 64
+            datePreset: screen.r.datePreset || "all"
+            actionSelected: !!(screen.r.query)
+            actionText: screen.r.query ? screen.r.query : "Search"
+            filtered: !!(screen.r.filtered)
+            onPresetSelected: function(key) { screen.app.refundDatePreset(key) }
+            onActionTapped: screen.app.refundSearch()
+            onResetTapped: screen.app.refundResetFilters()
         }
         Label {
             x: 16; y: 132
