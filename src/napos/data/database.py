@@ -723,6 +723,26 @@ MIGRATIONS = (
     """
     ALTER TABLE day_close ADD COLUMN denominations TEXT;
     """,
+    # 34: per-product low-stock alert threshold in thousandths (NULL disables alerts) and history index
+    """
+    ALTER TABLE product ADD COLUMN low_stock_threshold INTEGER CHECK (low_stock_threshold IS NULL OR low_stock_threshold >= 0);
+    CREATE INDEX stock_by_product_id ON stock_movement(product_key, id);
+    """,
+    # 35: optional unit cost in whole cents (NULL when unset). Sale, parked, and pending lines keep a
+    # snapshot of the unit cost as it was when sold; lines saved before this stay NULL (unknown).
+    """
+    ALTER TABLE product ADD COLUMN cost INTEGER DEFAULT NULL CHECK (cost IS NULL OR cost >= 0);
+    ALTER TABLE sale_line ADD COLUMN cost INTEGER DEFAULT NULL CHECK (cost IS NULL OR cost >= 0);
+    ALTER TABLE parked_line ADD COLUMN cost INTEGER DEFAULT NULL CHECK (cost IS NULL OR cost >= 0);
+    ALTER TABLE pending_line ADD COLUMN cost INTEGER DEFAULT NULL CHECK (cost IS NULL OR cost >= 0);
+    """,
+    # 36: whether each returned line went back into stock, and the cost that came back with it, in cents. Only
+    # goods put back take their cost back. A refund saved before this has neither: what was chosen is not on
+    # the row, and nothing is reversed for it.
+    """
+    ALTER TABLE refund_line ADD COLUMN restocked INTEGER CHECK (restocked IN (0, 1));
+    ALTER TABLE refund_line ADD COLUMN cost_back INTEGER CHECK (cost_back IS NULL OR cost_back >= 0);
+    """,
 )
 
 

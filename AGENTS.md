@@ -30,6 +30,13 @@ Get-ChildItem -Path packaging -Recurse -Filter '*.ps1' | ForEach-Object {
 Invoke-ScriptAnalyzer -Path packaging -Recurse -Severity Error, Warning
 ```
 
+On Windows (PowerShell), mirror the Windows CI pytest flags (`--dist loadscope` with 4 workers to reduce concurrent SQLCipher file contention):
+
+```powershell
+$env:QT_QPA_PLATFORM = "offscreen"
+uv run --locked --extra agent pytest -n 4 --dist loadscope
+```
+
 To auto-format Python files with Ruff:
 
 ```bash
