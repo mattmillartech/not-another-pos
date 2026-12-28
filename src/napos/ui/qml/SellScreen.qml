@@ -313,10 +313,10 @@ Item {
             Label { y: 84; text: w.help || "" }
             Label { y: 120; font.pixelSize: 48; text: (v.entry || "0") + " " + (w.unit || "") }
             Label { x: 340; y: 132; font.pixelSize: 36; text: w.total || "" }
-            Keypad { app: componentRoot.app; x: 0; y: 200 }
+            Keypad { app: componentRoot.app; x: 0; y: 200; allowDecimal: false }
             Btn { y: 536; width: 160; height: 72; text: "Cancel"; onTapped: componentRoot.app.cancelEntry() }
-            Btn { x: 168; y: 536; width: 160; height: 72; primary: true; text: w.action || "Add"; enabled: !!w.valid; reason: "Enter a quantity"; onTapped: componentRoot.app.acceptEntry() }
-            Label { y: 624; width: 592; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
+            Btn { x: 168; y: 536; width: 160; height: 72; primary: true; text: w.action || "Add"; enabled: !!w.valid; reason: v.entry === "" ? "Enter a quantity" : "Whole number required"; onTapped: componentRoot.app.acceptEntry() }
+            Label { y: 624; width: 592; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message || (v.entry ? w.blocked || "" : "") }
             Label { x: 340; y: 212; width: 252; wrapMode: Text.WordWrap; color: "#4a545e"; visible: !!w.discount; text: "Line discount: " + (w.discount || "") }
             Btn { x: 340; y: 536; width: 252; height: 72; visible: !!w.replacing; text: "Discount item"; onTapped: componentRoot.app.openLineDiscount() }
         }
