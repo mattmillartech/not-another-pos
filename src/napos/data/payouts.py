@@ -62,6 +62,14 @@ class PayoutStore:
             "payout_rate", rate.id, kind_id=rate.kind_id, unit=rate.unit, cents=rate.cents, active=int(rate.active)
         )
 
+    def paid(self, payee_id: int) -> bool:
+        """Whether this payee is on any payout."""
+        return self.db.execute("SELECT 1 FROM payout WHERE payee_id = ?", (payee_id,)).fetchone() is not None
+
+    def delete(self, table: str, number: int) -> None:
+        with transaction(self.db):
+            self.db.execute(f"DELETE FROM {table} WHERE id = ?", (number,))
+
     def _put(self, table: str, number: int, **values: object) -> int:
         with transaction(self.db):
             if not number:
