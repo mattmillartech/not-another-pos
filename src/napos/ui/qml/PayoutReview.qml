@@ -13,12 +13,12 @@ Item {
     onLinesChanged: linePage = 0
     Column {
         x: 24; y: 132; width: 976; spacing: 8
-        Label { width: 976; font.pixelSize: 32; font.bold: true; text: (screen.p.payee || "") + "  (" + (screen.p.kind || "") + ")" }
-        Label { font.pixelSize: 64; font.bold: true; text: screen.p.paid || "" }
-        Label { visible: text !== ""; font.pixelSize: 24; text: screen.p.sum || "" }
-        Label { visible: text !== ""; font.pixelSize: 20; color: "#4a545e"; text: screen.p.exact || "" }
-        Label { font.pixelSize: 24; text: "Paid from: " + (screen.p.source || "") }
-        Label { visible: !!screen.p.note; width: 976; font.pixelSize: 20; text: "Note: " + (screen.p.note || "") }
+        Label { width: 976; font.pixelSize: Theme.fontH1; font.bold: true; text: (screen.p.payee || "") + "  (" + (screen.p.kind || "") + ")" }
+        Label { font.pixelSize: Theme.fontHero; font.bold: true; text: screen.p.paid || "" }
+        Label { visible: text !== ""; font.pixelSize: Theme.fontHeading; text: screen.p.sum || "" }
+        Label { visible: text !== ""; font.pixelSize: Theme.fontLg; color: Theme.textMuted; text: screen.p.exact || "" }
+        Label { font.pixelSize: Theme.fontHeading; text: "Paid from: " + (screen.p.source || "") }
+        Label { visible: !!screen.p.note; width: 976; font.pixelSize: Theme.fontLg; text: "Note: " + (screen.p.note || "") }
         Column {
             width: 976
             spacing: 4
@@ -37,7 +37,7 @@ Item {
             screen.linePage = Math.max(0, Math.min(screen.linePage + delta, screen.linePages - 1))
         }
     }
-    Label { x: 24; y: 600; width: 976; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message || screen.p.warning || "" }
+    Label { x: 24; y: 600; width: 976; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: screen.v.message || screen.p.warning || "" }
     // Not where Review was, so a double tap cannot pay unread.
     Btn { x: 8; y: 688; width: 440; height: 72; primary: true; size: 24; text: "Pay out " + (screen.p.paid || ""); enabled: !!screen.p.ready; onTapped: screen.app.payoutConfirm() }
     Btn { x: 456; y: 688; width: 160; height: 72; text: "Change"; onTapped: screen.app.payoutChange() }

@@ -19,7 +19,7 @@ Item {
                 Btn { width: 80; height: 48; selected: screen.p.unit === modelData[0]; text: modelData[1]; onTapped: screen.app.payoutsBy(modelData[0]) }
             }
             Btn { width: 56; height: 48; size: 24; text: "<"; onTapped: screen.app.payoutsBack(1) }
-            Label { width: 208; height: 48; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; wrapMode: Text.WordWrap; font.pixelSize: 16; text: screen.p.period || "" }
+            Label { width: 208; height: 48; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontMd; text: screen.p.period || "" }
             Btn { width: 56; height: 48; size: 24; text: ">"; enabled: !screen.p.atLatest; onTapped: screen.app.payoutsBack(-1) }
         }
         Row {
@@ -59,9 +59,9 @@ Item {
                     selected: !!modelData.on
                     onTapped: screen.app.payoutLook(modelData.on ? 0 : modelData.id)
                     Label { x: 12; y: 6; width: 392; font.bold: true; text: modelData.payee + (modelData.state ? "  (" + modelData.state + ")" : "") }
-                    Label { x: 12; y: 31; width: 392; font.pixelSize: 16; color: "#4a545e"; text: modelData.when + "   " + modelData.what }
-                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 6; font.pixelSize: 20; font.bold: true; text: modelData.paid }
-                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 32; font.pixelSize: 16; color: "#4a545e"; text: modelData.source }
+                    Label { x: 12; y: 31; width: 392; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: modelData.when + "   " + modelData.what }
+                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 6; font.pixelSize: Theme.fontLg; font.bold: true; text: modelData.paid }
+                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 32; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: modelData.source }
                 }
             }
         }
@@ -89,17 +89,17 @@ Item {
                 Item {
                     width: 392; height: 42
                     Label { width: 392; text: modelData.payee }
-                    Label { y: 22; width: 156; height: 20; verticalAlignment: Text.AlignVCenter; font.pixelSize: 14; color: "#4a545e"; text: modelData.kind }
-                    Label { x: 160; y: 21; width: 112; horizontalAlignment: Text.AlignRight; font.pixelSize: 17; text: modelData.cash }
-                    Label { x: 280; y: 21; width: 112; horizontalAlignment: Text.AlignRight; font.pixelSize: 17; text: modelData.other }
+                    Label { y: 22; width: 156; height: 20; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: modelData.kind }
+                    Label { x: 160; y: 21; width: 112; horizontalAlignment: Text.AlignRight; font.pixelSize: Theme.fontMd; text: modelData.cash }
+                    Label { x: 280; y: 21; width: 112; horizontalAlignment: Text.AlignRight; font.pixelSize: Theme.fontMd; text: modelData.other }
                 }
             }
         }
-        Rectangle { y: 404; width: 392; height: 1; color: "#8b949e" }
+        Rectangle { y: 404; width: 392; height: 1; color: Theme.border }
         Label { y: 410; width: 160; font.bold: true; text: "All" }
         Label { x: 160; y: 410; width: 112; horizontalAlignment: Text.AlignRight; font.bold: true; text: screen.p.all ? screen.p.all.cash : "" }
         Label { x: 280; y: 410; width: 112; horizontalAlignment: Text.AlignRight; font.bold: true; text: screen.p.all ? screen.p.all.other : "" }
-        Label { y: 436; width: 392; horizontalAlignment: Text.AlignRight; font.pixelSize: 22; font.bold: true; text: "Paid in all   " + (screen.p.all ? screen.p.all.paid : "") }
+        Label { y: 436; width: 392; horizontalAlignment: Text.AlignRight; font.pixelSize: Theme.fontTitle; font.bold: true; text: "Paid in all   " + (screen.p.all ? screen.p.all.paid : "") }
         Message { app: screen.app; y: 468; width: 392; maximumLineCount: 2 }
         Pager {
             y: 508; barHeight: 52; buttonWidth: 120; labelWidth: 136
@@ -117,14 +117,14 @@ Item {
         width: screen.reversing ? 560 : 392
         spacing: 8
         visible: screen.looking
-        Label { width: parent.width; font.pixelSize: 22; font.bold: true; text: screen.one.title || "" }
-        Label { font.pixelSize: 40; font.bold: true; text: screen.one.paid || "" }
+        Label { width: parent.width; font.pixelSize: Theme.fontTitle; font.bold: true; text: screen.one.title || "" }
+        Label { font.pixelSize: Theme.fontDisplayMd; font.bold: true; text: screen.one.paid || "" }
         Repeater {
             model: screen.one.rows || []
             Item {
                 width: parent.width
                 height: said.height
-                Label { width: 132; color: "#4a545e"; text: modelData.label }
+                Label { width: 132; color: Theme.textMuted; text: modelData.label }
                 Label { id: said; x: 136; width: parent.width - 136; wrapMode: Text.WordWrap; maximumLineCount: 2; text: modelData.text }
             }
         }
@@ -136,7 +136,7 @@ Item {
     Column {
         x: 624; y: 80; spacing: 8
         visible: screen.reversing
-        Label { font.pixelSize: 22; font.bold: true; text: "Why is it reversed?" }
+        Label { font.pixelSize: Theme.fontTitle; font.bold: true; text: "Why is it reversed?" }
         Repeater {
             model: screen.p.reasons || []
             Btn { width: 392; selected: screen.p.reason === modelData; text: modelData; onTapped: screen.app.payoutReason(modelData) }
@@ -154,7 +154,7 @@ Item {
                 + (screen.one.stock ? " The stock it brought stays counted." : "")
         }
     }
-    Label { x: 24; y: 600; width: 976; visible: screen.reversing; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
+    Label { x: 24; y: 600; width: 976; visible: screen.reversing; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: screen.v.message }
     Btn { x: 8; y: 688; width: 440; height: 72; visible: screen.reversing; danger: true; size: 22; text: screen.p.reason ? "Reverse " + (screen.one.paid || "") : "Choose a reason"; enabled: !!screen.p.reason; onTapped: screen.app.payoutConfirm() }
     Btn { x: 456; y: 688; width: 160; height: 72; visible: screen.reversing; text: "Keep it"; onTapped: screen.app.payoutKeep() }
 }

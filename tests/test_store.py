@@ -224,9 +224,12 @@ def test_windows_permissions_go_by_account_number_and_keep_administrators(
     restrict_dir(folder)
     restrict_file(file)
     who = ("*S-1-5-21-1-2-3-1001", "*S-1-5-18", "*S-1-5-32-544")
+    others = ["/remove:g", "*S-1-1-0", "*S-1-5-11", "*S-1-5-32-545"]
     assert windows_tools == [
         [str(folder), "/inheritance:r", "/grant:r", *(f"{account}:(OI)(CI)(F)" for account in who)],
+        [str(folder), *others],
         [str(file), "/inheritance:r", "/grant:r", *(f"{account}:(F)" for account in who)],
+        [str(file), *others],
     ]
 
 
@@ -261,6 +264,112 @@ def test_a_file_restricted_on_windows_can_still_be_used(tmp_path: Path) -> None:
     file.write_bytes(b"two")
     assert file.read_bytes() == b"two"
     file.unlink()
+
+
+def test_windows_owner_sid_converts_sid_and_frees_both_buffers(tmp_path: Path) -> None:
+    import ctypes
+    from unittest.mock import MagicMock
+
+    sid_buffer = ctypes.create_unicode_buffer("S-1-5-21-1-2-3-1001")
+    sid_addr = ctypes.addressof(sid_buffer)
+    descriptor_addr = 0x123456
+    owner_addr = 0x123460
+    freed: list[int | None] = []
+
+    advapi32 = MagicMock()
+    kernel32 = MagicMock()
+
+    def get_info(
+        path: str,
+        obj_type: int,
+        sec_info: int,
+        owner_out: object,
+        group_out: object,
+        dacl_out: object,
+        sacl_out: object,
+        desc_out: object,
+    ) -> int:
+        assert path == str(tmp_path)
+        assert obj_type == 1 and sec_info == 1
+        ctypes.cast(owner_out, ctypes.POINTER(ctypes.c_void_p)).contents.value = owner_addr
+        ctypes.cast(desc_out, ctypes.POINTER(ctypes.c_void_p)).contents.value = descriptor_addr
+        return 0
+
+    def to_string(sid: object, out: object) -> int:
+        assert isinstance(sid, ctypes.c_void_p) and sid.value == owner_addr
+        ctypes.cast(out, ctypes.POINTER(ctypes.c_void_p)).contents.value = sid_addr
+        return 1
+
+    def local_free(ptr: ctypes.c_void_p) -> None:
+        freed.append(ptr.value)
+
+    advapi32.GetNamedSecurityInfoW.side_effect = get_info
+    advapi32.ConvertSidToStringSidW.side_effect = to_string
+    kernel32.LocalFree.side_effect = local_free
+
+    assert permissions._windows_owner_sid(advapi32, kernel32, tmp_path) == "S-1-5-21-1-2-3-1001"
+    assert freed == [sid_addr, descriptor_addr]
+
+
+@pytest.mark.parametrize("status", [1, 50])
+def test_windows_owner_sid_returns_none_on_unsupported_volume(tmp_path: Path, status: int) -> None:
+    from unittest.mock import MagicMock
+
+    advapi32 = MagicMock()
+    kernel32 = MagicMock()
+    advapi32.GetNamedSecurityInfoW.return_value = status
+    assert permissions._windows_owner_sid(advapi32, kernel32, tmp_path) is None
+    kernel32.LocalFree.assert_not_called()
+
+
+def test_windows_owner_sid_raises_on_other_errors(tmp_path: Path) -> None:
+    from unittest.mock import MagicMock
+
+    advapi32 = MagicMock()
+    kernel32 = MagicMock()
+    advapi32.GetNamedSecurityInfoW.return_value = 5  # ERROR_ACCESS_DENIED
+    with pytest.raises(OSError, match="error 5"):
+        permissions._windows_owner_sid(advapi32, kernel32, tmp_path)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="needs the real Win32 security API")
+def test_windows_owner_sid_reads_real_sid(tmp_path: Path) -> None:
+    sid = permissions.windows_owner_sid(tmp_path)
+    assert sid is not None and sid.startswith("S-1-")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="needs the real icacls")
+def test_what_was_granted_to_everybody_is_taken_away_on_windows(tmp_path: Path) -> None:
+    folder = tmp_path / "shared"
+    folder.mkdir()
+    file = folder / "secret.bin"
+    file.write_bytes(b"data")
+    permissions._run("icacls.exe", str(folder), "/grant", "*S-1-1-0:(OI)(CI)(R)", "*S-1-5-32-545:(OI)(CI)(R)")
+    permissions._run("icacls.exe", str(file), "/grant", "*S-1-1-0:(R)", "*S-1-5-32-545:(R)")
+
+    restrict_dir(folder)
+    restrict_file(file)
+
+    for path in (folder, file):
+        saved = tmp_path / f"{path.name}.acl"
+        permissions._run("icacls.exe", str(path), "/save", str(saved))
+        listed = saved.read_text(encoding="utf-16-le")  # icacls writes no byte order mark
+        assert ";WD)" not in listed and ";BU)" not in listed
+    assert file.read_bytes() == b"data"
+
+
+def test_a_grant_to_everybody_that_cannot_be_removed_does_not_stop_the_till(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def run(tool: str, *arguments: str) -> str:
+        if "/remove:g" in arguments:
+            raise OSError("icacls failed")
+        return ""
+
+    monkeypatch.setattr(permissions, "_run", run)
+    monkeypatch.setattr(permissions, "_windows_account", lambda: "S-1-5-21-1-2-3-1001")
+    permissions._apply_windows_acl(tmp_path, "(F)")
+    assert "may still have access" in caplog.text
 
 
 @pytest.mark.skipif(os.name == "nt", reason="links need extra rights on Windows")
@@ -328,7 +437,10 @@ def test_restore_key_applies_windows_acls_before_writing(tmp_path: Path, windows
     assert restored == key
     assert read_key(key_path) == key
     who = ("*S-1-5-21-1-2-3-1001", "*S-1-5-18", "*S-1-5-32-544")
-    assert windows_tools == [[str(key_path), "/inheritance:r", "/grant:r", *(f"{account}:(F)" for account in who)]]
+    assert windows_tools == [
+        [str(key_path), "/inheritance:r", "/grant:r", *(f"{account}:(F)" for account in who)],
+        [str(key_path), "/remove:g", "*S-1-1-0", "*S-1-5-11", "*S-1-5-32-545"],
+    ]
 
 
 def test_restore_key_refuses_to_overwrite_existing_file(tmp_path: Path, key: bytes) -> None:
