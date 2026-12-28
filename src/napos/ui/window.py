@@ -117,6 +117,14 @@ class TillView(QQuickView):
                 controller.nameBack()
                 event.accept()
                 return
+            if key in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+                controller.nameStep(-1 if key == Qt.Key.Key_Left else 1)
+                event.accept()
+                return
+            if key in (Qt.Key.Key_Home, Qt.Key.Key_End):
+                controller.nameCursor(0 if key == Qt.Key.Key_Home else 1 << 30)
+                event.accept()
+                return
             if is_enter:
                 if not repeated:
                     controller.nameOk()
@@ -149,6 +157,14 @@ class TillView(QQuickView):
                 return
             if key == Qt.Key.Key_Backspace:
                 controller.nameBack()
+                event.accept()
+                return
+            if key in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+                controller.nameStep(-1 if key == Qt.Key.Key_Left else 1)
+                event.accept()
+                return
+            if key in (Qt.Key.Key_Home, Qt.Key.Key_End):
+                controller.nameCursor(0 if key == Qt.Key.Key_Home else 1 << 30)
                 event.accept()
                 return
             if not ctrl and len(text) == 1 and text.isprintable():
