@@ -5,27 +5,30 @@ Item {
     required property var app
     property var v: componentRoot.app.view
     property var a: v.admin
-    Header { app: componentRoot.app; title: "ADMIN  \u00b7  Products"; admin: true; bannerRight: 444 }
+    property bool exporting: !!a.exportFiles
+    property bool exportBusy: !!(a.exportFiles && a.exportFiles.busy)
+    Header { app: componentRoot.app; title: "ADMIN  \u00b7  Products"; admin: true; navEnabled: !componentRoot.exportBusy; bannerRight: componentRoot.exporting ? 840 : 444 }
     Image {
         x: 452; y: 4; width: 48; height: 48; source: a.picture || ""
         fillMode: Image.PreserveAspectFit
-        visible: !detail.busy
+        visible: !componentRoot.exporting && !detail.busy
     }
     Btn {
-        x: 508; y: 4; width: 162; height: 48; visible: !detail.busy && !!a.key
+        x: 508; y: 4; width: 162; height: 48; visible: !componentRoot.exporting && !detail.busy && !!a.key
         text: a.picture ? "Change picture" : "Add picture"
         onTapped: componentRoot.app.openPictures()
     }
     Btn {
-        x: 678; y: 4; width: 162; height: 48; visible: !detail.busy && !!a.picture
+        x: 678; y: 4; width: 162; height: 48; visible: !componentRoot.exporting && !detail.busy && !!a.picture
         text: "Remove picture"
         onTapped: componentRoot.app.removePicture()
     }
-    Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: componentRoot.app.go("sell") }
+    Btn { x: 848; y: 4; width: 168; height: 48; enabled: !componentRoot.exportBusy; text: "Back to sales"; onTapped: componentRoot.app.go("sell") }
     Row {
         x: 8
         y: 64
         spacing: 8
+        visible: !componentRoot.exporting
         Repeater {
             model: v.hasAgent ? ["Products", "Sales", "Invoices", "Payouts", "Reports", "Settings", "Agent proposals"]
                               : ["Products", "Sales", "Invoices", "Payouts", "Reports", "Settings"]
@@ -48,6 +51,7 @@ Item {
         x: 8
         y: 128
         spacing: 8
+        visible: !componentRoot.exporting
         Btn {
             width: 224
             height: 54
@@ -78,6 +82,7 @@ Item {
         x: 8
         y: 190
         spacing: 8
+        visible: !componentRoot.exporting
         Repeater {
             model: a.list
             Btn {
@@ -96,7 +101,7 @@ Item {
         y: 280
         width: 500
         spacing: 16
-        visible: a.list.length === 0
+        visible: !componentRoot.exporting && a.list.length === 0
         Label {
             width: 500
             horizontalAlignment: Text.AlignHCenter
@@ -118,7 +123,7 @@ Item {
         y: 624
         width: 500
         height: 64
-        visible: !detail.busy && v.message !== ""
+        visible: !componentRoot.exporting && !detail.busy && v.message !== ""
         wrapMode: Text.WordWrap
         maximumLineCount: 3
         elide: Text.ElideRight
@@ -134,6 +139,7 @@ Item {
         buttonWidth: 160
         labelWidth: 164
         barHeight: 64
+        visible: !componentRoot.exporting
         page: a.page
         pages: a.pages
         onTurned: function(delta) { componentRoot.app.turnAdmin(delta) }
@@ -143,6 +149,7 @@ Item {
         y: 128
         width: 480
         height: 630
+        visible: !componentRoot.exporting
         property bool busy: a.pricing || a.receiving || a.correcting || !!a.editingTare || !!a.attaching || !!a.marking
         id: detail
         Label {
@@ -326,9 +333,69 @@ Item {
     PicturePicker { app: componentRoot.app;
         anchors.fill: parent
         z: 2
-        visible: !!a.pictures.open
+        visible: !componentRoot.exporting && !!a.pictures.open
         pictures: a.pictures
         productName: a.name
         message: v.message
+    }
+
+    // ----- where to save exported CSV -----
+    Item {
+        y: 120
+        visible: componentRoot.exporting
+        Label {
+            x: 16; y: -48; width: 992; font.pixelSize: 22; font.bold: true
+            text: a.exportKind === "template" ? "Where should the template be saved?" : "Where should the catalogue be saved?"
+        }
+        FolderList {
+            x: 8
+            f: a.exportFiles || ({})
+            empty: a.exportKind === "template"
+                ? "No folders in here. The template can still be saved here."
+                : "No folders in here. The catalogue can still be saved here."
+            onUp: componentRoot.app.adminExportUp()
+            onPicked: function(path) { componentRoot.app.adminExportBrowse(path) }
+            onRoot: function(path) { componentRoot.app.adminExportBrowse(path) }
+            onTurned: function(delta) { componentRoot.app.adminExportFolderTurn(delta) }
+        }
+        Column {
+            x: 624
+            width: 392
+            spacing: 16
+            Label { width: 392; font.bold: true; text: "File" }
+            Label { width: 392; wrapMode: Text.WrapAnywhere; text: a.exportFileName || "" }
+            Label {
+                width: 392; wrapMode: Text.WordWrap; color: "#4a545e"
+                text: a.exportKind === "template"
+                    ? "A starter CSV file with example columns and rows."
+                    : "If there is one of that name already, this one gets a number and nothing is replaced."
+            }
+            Label { width: 392; wrapMode: Text.WordWrap; color: "#4a545e"; text: "The file is not encrypted: anyone who has it can read it." }
+            Label { width: 392; wrapMode: Text.WordWrap; font.bold: true; color: "#a3261b"; text: a.exportFiles ? a.exportFiles.error : "" }
+        }
+        Btn { x: 624; y: 392; width: 392; height: 64; text: "Cancel"; enabled: !componentRoot.exportBusy; onTapped: componentRoot.app.adminExportCancel() }
+        Btn { x: 624; y: 480; width: 392; height: 64; primary: true; text: "Save here"; enabled: !componentRoot.exportBusy; onTapped: componentRoot.app.adminExportSaveHere() }
+    }
+
+    // Busy overlay while off-UI-thread work runs
+    Rectangle {
+        anchors.fill: parent
+        z: 3
+        visible: componentRoot.exportBusy
+        color: "#66000000"
+        MouseArea { anchors.fill: parent }
+        Rectangle {
+            anchors.centerIn: parent
+            width: 420; height: 120; radius: 12
+            color: "#ffffff"
+            border.color: "#1f3b57"
+            border.width: 2
+            Label {
+                anchors.centerIn: parent
+                font.pixelSize: 22
+                font.bold: true
+                text: (a.exportFiles && a.exportFiles.busyText) || "Working..."
+            }
+        }
     }
 }

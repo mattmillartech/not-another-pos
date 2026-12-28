@@ -473,5 +473,62 @@ def test_updated_screens_fit_1024x768_without_overlap() -> None:
         app.payoutExport()
         shop.clear()
         app.payoutCancelExport()
+
+        # 5. AdminScreen Export CSV + FolderPicker
+        app.go("admin")
+        shop.clear()
+        app.exportCatalog()
+        shop.clear()
+        shop.read("Save here")
+        app.adminExportCancel()
     finally:
+        shop.view.close()
+
+
+def test_payout_screen_renders_busy_overlay_during_export(monkeypatch, tmp_path: Path) -> None:
+    from napos.ui import paying_out
+
+    qt = QGuiApplication.instance() or QGuiApplication([])
+    assert qt
+    started = threading.Event()
+    release = threading.Event()
+    original_write = paying_out.write_report_file
+
+    def slow_write(folder: Path, name: str, text: str) -> Path:
+        started.set()
+        release.wait(timeout=5)
+        return original_write(folder, name, text)
+
+    monkeypatch.setattr(paying_out, "write_report_file", slow_write)
+
+    shop = Shop()
+    try:
+        app = shop.app
+        app.set_import_folder(tmp_path)
+        shop.admin("payouts")
+        app.payoutTab("history")
+        app.payoutExport()
+        app.payoutBrowse(str(tmp_path))
+        app.payoutSaveHere()
+
+        assert started.wait(timeout=2)
+        QTest.qWait(30)
+
+        p = app.view["payouts"]
+        assert p["mode"] == "export"
+        assert p["files"]["busy"] is True
+        assert p["files"]["busyText"] == "Saving the payouts..."
+        shop.read("Saving the payouts...")
+
+        # Navigation and cancel are blocked while export is running
+        app.go("admin")
+        app.payoutCancelExport()
+        assert app.view["screen"] == "payouts"
+        assert app.view["payouts"]["mode"] == "export"
+
+        release.set()
+        _wait_until(lambda: app.view["payouts"]["mode"] == "history")
+        assert "Saved " in app.view["message"]
+    finally:
+        release.set()
         shop.view.close()
