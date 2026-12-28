@@ -37,8 +37,8 @@ For each of the four packages, one job builds it and a second job installs it on
 - The packaged driver reports a cipher version, opens a fixture with the right key, and refuses a schema read with a wrong key or with plain SQLite.
 - The installed screens load, from bytecode the package already carried.
 - The installed launcher (Linux) or Startup shortcut (Windows) opens the till's window in fullscreen trial mode, and the database it makes passes the same key checks.
-- Linux: the X11 window plugin finds all its libraries, checked before any display server is installed, and installing does not enable the kiosk for every account (the `.deb` is the one that would).
-- Windows: setup and uninstall refuse while the till is running, setting up again without the kiosk box removes the Startup shortcut, and uninstalling removes the program and its shortcuts and keeps the till's data.
+- Linux: the X11 and Wayland window plugins find all their libraries, checked before any display server is installed, and installing does not enable the kiosk for every account (the `.deb` is the one that would).
+- Windows: setup and uninstall refuse while the till is running, the kiosk supervisor restarts a killed till after 3 seconds and exits cleanly on a clean close, `napos.cmd` is registered on the user `PATH` for terminal commands such as `napos --restore`, setting up again without the kiosk box removes the Startup shortcut, and uninstalling removes the program, wrappers, shortcuts, and `PATH` entry while keeping the till's data.
 
 ## Still to check on a real machine
 
@@ -67,12 +67,12 @@ Install with the distribution's package manager, for example `sudo apt-get insta
    ```
    ```ini
    [Service]
-   Environment=NAPOS_DATA_DIR=%h/path/to/your-till-folder
+   Environment="NAPOS_DATA_DIR=%h/path/to/your-till-folder"
    ```
 
 ### Windows 10/11
 
-Run the installer as the till user. It installs to a fixed folder, and it and the uninstaller ask you to close a running till first. It adds a Start menu entry, and ticking "Start the till fullscreen when this account signs in" adds a Startup shortcut. No separate Python is needed.
+Run the installer as the till user. It installs to a fixed folder, and it and the uninstaller ask you to close a running till first. It adds a Start menu entry, registers `napos.cmd` on the user's `PATH` (for terminal commands such as `napos --restore`), and ticking "Start the till fullscreen when this account signs in" adds a Startup shortcut that launches the till under `napos-kiosk-watch.pyw` (which starts it again 3 seconds after a crash, but not after it is closed, nor after it exits with code 3, as it does when it could not start; after 5 starts in a row that each ended within a minute it gives up and says so). No separate Python is needed.
 
 To run from source instead, `windows/install-kiosk.ps1` installs into a private virtual environment (it needs Python 3.12 or newer and does not use `uv.lock`), and `windows/napos-kiosk-startup.cmd` is a Startup launcher for that environment. Do not use either alongside the installer.
 

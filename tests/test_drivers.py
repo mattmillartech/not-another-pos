@@ -290,6 +290,142 @@ def test_device_file_waits_for_the_final_transfer_or_closes_it_on_timeout(
     assert events == ["wait", "submit", "wait", *(["complete"] if finishes else []), "close"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the Linux driver accepts USB writes asynchronously")
+@pytest.mark.parametrize("after_submit", [False, True])
+def test_device_file_sleeps_on_blocking_io_error_until_deadline(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, after_submit: bool
+) -> None:
+    path = tmp_path / "lp0"
+    path.touch()
+    close_device = transport.os.close
+    now = 10.0
+    sleeps: list[float] = []
+    writes = 0
+    closed = False
+
+    def fake_monotonic() -> float:
+        return now
+
+    def fake_sleep(seconds: float) -> None:
+        nonlocal now
+        sleeps.append(seconds)
+        now += seconds
+
+    def fake_select(read: list[int], write: list[int], error: list[int], timeout: float) -> tuple:
+        return [], write, []
+
+    def fake_write(number: int, data: bytes) -> int:
+        nonlocal writes
+        writes += 1
+        assert writes < 1000, "writing again and again without waiting"  # fail, not hang: the clock is made up
+        if after_submit and writes == 1:
+            return len(data)
+        raise BlockingIOError(errno.EAGAIN, "Resource temporarily unavailable")
+
+    def fake_close(number: int) -> None:
+        nonlocal closed
+        closed = True
+        close_device(number)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(transport, "monotonic", fake_monotonic)
+        patch.setattr(transport, "sleep", fake_sleep)
+        patch.setattr(transport.select, "select", fake_select)
+        patch.setattr(transport.os, "write", fake_write)
+        patch.setattr(transport.os, "close", fake_close)
+        with pytest.raises(DeviceError) as failure:
+            DeviceFile(str(path)).send(b"receipt")
+
+    assert closed
+    expected_code = "printer_status_unknown" if after_submit else "printer_busy"
+    assert failure.value.code == expected_code
+    assert len(sleeps) <= int(transport.SEND_WAIT / transport.LOOK_EVERY) + 1
+    assert all(0 < delay <= transport.LOOK_EVERY for delay in sleeps)
+    assert sum(sleeps) == pytest.approx(transport.SEND_WAIT)
+    assert now == pytest.approx(10.0 + transport.SEND_WAIT)
+    assert writes == len(sleeps) + (1 if after_submit else 0)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the Linux driver accepts USB writes asynchronously")
+def test_device_file_clamps_blocking_io_sleep_and_recovers_after_transient_errors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    path = tmp_path / "lp0"
+    path.touch()
+    close_device = transport.os.close
+
+    # Clamps final sleep to remaining time when less than LOOK_EVERY remains.
+    now = 5.0
+    sleeps: list[float] = []
+    closed = False
+
+    def fake_monotonic() -> float:
+        return now
+
+    def fake_sleep(seconds: float) -> None:
+        nonlocal now
+        sleeps.append(seconds)
+        now += seconds
+
+    def fake_select(read: list[int], write: list[int], error: list[int], timeout: float) -> tuple:
+        return [], write, []
+
+    tries = 0
+
+    def always_block(number: int, data: bytes) -> int:
+        nonlocal tries
+        tries += 1
+        assert tries < 1000, "writing again and again without waiting"
+        raise BlockingIOError(errno.EAGAIN, "Resource temporarily unavailable")
+
+    def fake_close(number: int) -> None:
+        nonlocal closed
+        closed = True
+        close_device(number)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(transport, "monotonic", fake_monotonic)
+        patch.setattr(transport, "sleep", fake_sleep)
+        patch.setattr(transport.select, "select", fake_select)
+        patch.setattr(transport.os, "write", always_block)
+        patch.setattr(transport.os, "close", fake_close)
+        with pytest.raises(DeviceError) as failure:
+            DeviceFile(str(path), wait=0.12).send(b"receipt")
+
+    assert closed
+    assert failure.value.code == "printer_busy"
+    assert sleeps == pytest.approx([0.05, 0.05, 0.02])
+    assert now == pytest.approx(5.12)
+
+    # Recovers cleanly when BlockingIOError is transient before and after submission.
+    now = 20.0
+    sleeps = []
+    closed = False
+    events: list[str] = []
+    attempts = 0
+
+    def transient_write(number: int, data: bytes) -> int:
+        nonlocal attempts
+        attempts += 1
+        if attempts in (1, 2, 4):
+            events.append("blocked")
+            raise BlockingIOError(errno.EAGAIN, "Resource temporarily unavailable")
+        events.append("submit" if data else "complete")
+        return len(data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(transport, "monotonic", fake_monotonic)
+        patch.setattr(transport, "sleep", fake_sleep)
+        patch.setattr(transport.select, "select", fake_select)
+        patch.setattr(transport.os, "write", transient_write)
+        patch.setattr(transport.os, "close", fake_close)
+        DeviceFile(str(path)).send(b"receipt")
+
+    assert closed
+    assert events == ["blocked", "blocked", "submit", "blocked", "complete"]
+    assert sleeps == [transport.LOOK_EVERY, transport.LOOK_EVERY, transport.LOOK_EVERY]
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="a device file stands for a shared printer")
 def test_the_till_drops_a_drawer_pulse_waiting_behind_a_receipt(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -417,6 +553,62 @@ def test_serial_scale_classifies_chained_permission_cause_and_read_unplug(monkey
         unplugged.close()
 
 
+def read_failed_after_an_error() -> serial.SerialException:
+    """As pyserial's Linux backend raises it: inside the handler, without `from`."""
+    try:
+        raise OSError(errno.EIO, "Input/output error")
+    except OSError as error:
+        try:
+            raise serial.SerialException(f"read failed: {error}")
+        except serial.SerialException as raised:
+            return raised
+
+
+# The words pyserial uses, on each system, once a port that was open goes away.
+UNPLUGGED = [
+    ("linux", read_failed_after_an_error()),
+    ("win32", serial.SerialException("ClearCommError failed (PermissionError(13, 'Access is denied.', None, 5))")),
+    ("win32", serial.SerialException("ClearCommError failed (OSError(22, 'Not recognized.', None, 22))")),
+    ("win32", serial.SerialException("ReadFile failed (PermissionError(13, 'Access is denied.', None, 5))")),
+    ("win32", serial.SerialException("GetOverlappedResult failed (PermissionError(13, 'Denied.', None, 5))")),
+]
+
+
+@pytest.mark.parametrize(("platform_name", "error"), UNPLUGGED)
+def test_serial_scale_says_that_a_port_which_went_away_was_unplugged(
+    platform_name: str, error: serial.SerialException, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(serial_scale, "platform", platform_name)
+
+    class Disconnecting(Port):
+        def read(self, size: int = 1) -> bytes:
+            raise error
+
+    scale = SerialScale("PORT9", 9600, opener=lambda name, baud: Disconnecting(b""))
+    try:
+        until(lambda: scale.status().message == "PORT9 was not found or the scale was unplugged.")
+        assert not scale.status().connected
+    finally:
+        scale.close()
+
+
+def test_serial_scale_names_both_causes_when_pyserial_cannot_tell_them_apart() -> None:
+    error = serial.SerialException(
+        "device reports readiness to read but returned no data (device disconnected or multiple access on port?)"
+    )
+
+    class Silent(Port):
+        def read(self, size: int = 1) -> bytes:
+            raise error
+
+    scale = SerialScale("PORT9", 9600, opener=lambda name, baud: Silent(b""))
+    try:
+        until(lambda: "unplugged" in scale.status().message and "another program" in scale.status().message)
+        assert "PORT9" in scale.status().message
+    finally:
+        scale.close()
+
+
 def test_list_serial_ports_includes_symlinks(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[bool] = []
 
@@ -431,6 +623,50 @@ def test_list_serial_ports_includes_symlinks(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(serial_scale.list_ports, "comports", fake_comports)
     assert list_serial_ports() == ["/dev/scale", "/dev/ttyUSB2", "/dev/ttyUSB10"]
     assert calls == [True]
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux /dev/serial/by-id symlinks")
+def test_list_serial_ports_includes_linux_by_id_symlinks(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    by_id = tmp_path / "serial" / "by-id"
+    by_id.mkdir(parents=True)
+
+    tty0 = tmp_path / "ttyUSB0"
+    tty2 = tmp_path / "ttyUSB2"
+    tty10 = tmp_path / "ttyUSB10"
+    for device in (tty0, tty2, tty10):
+        device.write_bytes(b"")
+
+    abs_link = by_id / "usb-Example_Scale_0001-if00-port0"
+    abs_link.symlink_to(tty0)
+    rel_link = by_id / "usb-Example_Scale_0002-if00-port0"
+    rel_link.symlink_to(Path("../../ttyUSB2"))
+
+    (by_id / "usb-Broken_Scale-if00-port0").symlink_to(tmp_path / "ttyUSB9")
+    unrelated = tmp_path / "ttyS0"
+    unrelated.write_bytes(b"")
+    (by_id / "usb-Other_Device-if00-port0").symlink_to(unrelated)
+    (by_id / "not-a-symlink").write_bytes(b"")
+    subdir = by_id / "subdir"
+    subdir.mkdir()
+    (by_id / "dir-link").symlink_to(subdir)
+
+    def fake_comports(include_links: bool = False) -> list[SimpleNamespace]:
+        return [
+            SimpleNamespace(device=str(tty10)),
+            SimpleNamespace(device=str(tty0)),
+            SimpleNamespace(device=str(tty2)),
+        ]
+
+    monkeypatch.setattr(serial_scale.list_ports, "comports", fake_comports)
+    monkeypatch.setattr(serial_scale, "_SERIAL_BY_ID_DIR", by_id)
+    assert list_serial_ports() == [str(abs_link), str(rel_link), str(tty0), str(tty2), str(tty10)]
+
+    monkeypatch.setattr(serial_scale, "_SERIAL_BY_ID_DIR", tmp_path / "missing")
+    assert list_serial_ports() == [str(tty0), str(tty2), str(tty10)]
+
+    monkeypatch.setattr(serial_scale, "_SERIAL_BY_ID_DIR", by_id)
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert list_serial_ports() == [str(tty0), str(tty2), str(tty10)]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Linux printer device files and udev symlinks")
