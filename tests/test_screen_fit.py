@@ -1086,6 +1086,7 @@ def test_groups_are_made_and_changed_by_tapping_and_everything_fits(shop: Shop) 
     shop.tap("Winter gift range for the window")
     shop.clear()
     shop.read(long)
+    QTest.qWait(QGuiApplication.styleHints().mouseDoubleClickInterval())  # the editor ignores a double tap's second
     shop.tap("Coffee")
     assert app.products["coffee"].group_name == "Winter gift range for the window"
     shop.clear()
@@ -1110,6 +1111,7 @@ def test_a_group_that_cannot_be_saved_is_said_on_the_panel(shop: Shop, monkeypat
     monkeypatch.setattr(app.till.store, "import_products", refuse)
     for panel in ("Groups", "Gifts"):
         shop.tap(panel)
+    QTest.qWait(QGuiApplication.styleHints().mouseDoubleClickInterval())  # the editor ignores a double tap's second
     shop.tap("Coffee")
     shop.read(app.view["message"])
     shop.clear()
