@@ -718,8 +718,13 @@ class Controller(
             self._setup_entry += digit
             self._setup_message = ""
             self._emit()
-            if len(self._setup_entry) == (len(self._setup_first) or DIGITS[-1]):
-                self.setupOk()
+
+    @Slot(str)
+    def setupTap(self, digit: str) -> None:
+        """A digit tapped on the screen: the one that completes a passcode sends it."""
+        self.setupKey(digit)
+        if len(self._setup_entry) == (len(self._setup_first) or DIGITS[-1]):
+            self.setupOk()
 
     @Slot()
     def setupBack(self) -> None:
@@ -834,8 +839,16 @@ class Controller(
             self._lock.entry += digit
             self._lock.message = ""
             self._emit()
-            if len(self._lock.entry) == self._full_length(self._lock):
-                self.lockOk()  # nothing longer could be right, so there is nothing to wait for
+
+    @Slot(str)
+    def lockTap(self, digit: str) -> None:
+        """A digit tapped on the screen. The last one answers the passcode.
+
+        Typed digits do not: a barcode scanner types too, and is only known for one at its Enter.
+        """
+        self.lockKey(digit)
+        if self._lock and len(self._lock.entry) == self._full_length(self._lock):
+            self.lockOk()
 
     @Slot()
     def lockBack(self) -> None:

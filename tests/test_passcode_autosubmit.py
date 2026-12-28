@@ -17,9 +17,9 @@ def test_a_wrong_passcode_of_full_length_is_refused_without_ok(qt_app: QGuiAppli
     controller.go("admin")
 
     for digit in "9" * (len(demo.ADMIN_PASSCODE) - 1):
-        controller.lockKey(digit)
+        controller.lockTap(digit)
     assert controller._lock is not None and controller._lock.entry
-    controller.lockKey("9")
+    controller.lockTap("9")
     wait_for_passcode(controller)
 
     assert controller._lock is not None and controller._lock.entry == ""
@@ -32,10 +32,21 @@ def test_the_right_passcode_is_accepted_on_its_last_digit(qt_app: QGuiApplicatio
     controller.go("admin")
 
     for digit in demo.ADMIN_PASSCODE:
-        controller.lockKey(digit)
+        controller.lockTap(digit)
     wait_for_passcode(controller)
 
     assert controller._lock is None
+
+
+def test_typed_digits_wait_for_enter_because_a_scanner_types_too(qt_app: QGuiApplication) -> None:
+    controller = Controller()
+    controller.start("Alex")
+    controller.go("admin")
+
+    for digit in demo.ADMIN_PASSCODE:
+        controller.lockKey(digit)
+
+    assert controller._lock is not None and controller._lock.entry == demo.ADMIN_PASSCODE
 
 
 def test_an_older_passcode_learns_its_length_the_first_time_it_is_right() -> None:
