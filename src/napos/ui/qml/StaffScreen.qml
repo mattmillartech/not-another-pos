@@ -24,6 +24,7 @@ Item {
 
     Column {
         x: 16; y: 124; spacing: 10
+        enabled: !screen.v.editingStaffLimit
         Repeater {
             model: screen.s.rows || []
             ListRow {
@@ -59,12 +60,13 @@ Item {
         buttonWidth: 160; labelWidth: 152; barHeight: 56
         page: screen.s.page || 0
         pages: screen.s.pages || 1
+        controlsEnabled: !screen.v.editingStaffLimit
         onTurned: function(delta) { screen.app.staffTurn(delta) }
     }
 
     Column {
         x: 528; y: 72; width: 480; spacing: 20
-        visible: screen.picked
+        visible: screen.picked && !screen.v.editingStaffLimit
 
         Row {
             spacing: 8
@@ -117,6 +119,7 @@ Item {
 
     Label {
         x: 528; y: 616; width: 480; height: 68
+        visible: !screen.v.editingStaffLimit
         verticalAlignment: Text.AlignBottom
         wrapMode: Text.WordWrap
         color: Theme.danger
@@ -125,7 +128,30 @@ Item {
     }
 
     Btn {
+        x: 528; y: 696; width: 252; height: 56
+        size: Theme.fontMd
+        visible: !screen.v.editingStaffLimit
+        text: "Staff discount limit: " + screen.v.staffLimit
+        onTapped: screen.app.editStaffDiscountLimit()
+    }
+    Item {
+        x: 528; y: 72
+        visible: !!screen.v.editingStaffLimit
+        Label { text: "Staff discount limit (0 means admin only)" }
+        Label { y: 28; font.pixelSize: Theme.fontDisplayLg; text: (screen.v.entry || "0") + "%" }
+        Keypad { app: screen.app; y: 100 }
+        Row {
+            y: 436
+            spacing: 8
+            Btn { width: 160; height: 72; text: "Cancel"; onTapped: screen.app.cancelStaffDiscountLimit() }
+            Btn { width: 160; height: 72; primary: true; text: "Save limit"; enabled: screen.v.entry !== ""; onTapped: screen.app.saveStaffDiscountLimit() }
+        }
+        Label { y: 520; width: 480; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: screen.v.message }
+    }
+
+    Btn {
         x: 788; y: 696; width: 220; height: 56
+        enabled: !screen.v.editingStaffLimit
         selected: true
         text: "Add staff member"
         onTapped: screen.app.staffAdd()

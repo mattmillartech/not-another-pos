@@ -23,6 +23,7 @@ Rectangle {
     Component { id: methodScreenComponent; MethodScreen { app: componentRoot.app } }
     Component { id: staffScreenComponent; StaffScreen { app: componentRoot.app } }
     Component { id: settingsScreenComponent; SettingsScreen { app: componentRoot.app } }
+    Component { id: taxScreenComponent; TaxScreen { app: componentRoot.app } }
     Component { id: shopScreenComponent; ShopScreen { app: componentRoot.app } }
     Component { id: devicesScreenComponent; DevicesScreen { app: componentRoot.app } }
     Component { id: sellScreenComponent; SellScreen { app: componentRoot.app } }
@@ -64,6 +65,7 @@ Rectangle {
                 case "methods": return methodScreenComponent
                 case "staff": return staffScreenComponent
                 case "settings": return settingsScreenComponent
+                case "tax": return taxScreenComponent
                 case "shop": return shopScreenComponent
                 case "devices": return devicesScreenComponent
                 case "backups": return backupScreenComponent

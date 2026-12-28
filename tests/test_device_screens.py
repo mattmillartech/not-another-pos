@@ -416,10 +416,10 @@ def test_a_new_till_is_set_up_and_a_day_closed_by_touch(app: QGuiApplication, tm
         controller.lockOk()
         wait_for_passcode(controller)
         assert controller.view["screen"] == "close"
-        tap(780, 410)  # 0
-        tap(780, 484)  # Save count
+        tap(780, 376)  # 0
+        tap(780, 452)  # Save count
         assert controller.view["close"]["canFinish"]
-        tap(780, 560)  # Finish day
+        tap(780, 528)  # Finish day
         assert controller.view["screen"] == "close_done" and till.day_totals().since
         tap(512, 720)  # Done
         assert controller.view["screen"] == "start" and till.day_totals().since

@@ -9,8 +9,8 @@ Item {
     readonly property int rowHeight: c.cashCorrections ? 21 : 24
     readonly property int rowSize: c.cashCorrections ? 17 : 18
     property bool listing: false
-    Header { app: screen.app; title: "ADMIN  \u00b7  Close day"; admin: true; adminNav: true; bannerRight: (c.corrections || (c.correctionEntries || []).length > 0) && !screen.listing ? 480 : 688 }
-    Btn { x: 488; y: 4; width: 200; height: 48; size: 15; visible: (!!c.corrections || (c.correctionEntries || []).length > 0) && !screen.listing; text: c.correctionNote ? "Payments corrected\nincl. closed days" : "Payments corrected"; onTapped: screen.listing = true }
+    Header { app: screen.app; title: "ADMIN  \u00b7  Close day"; admin: true; adminNav: true }
+    Btn { x: 620; y: 696; width: 328; height: 64; size: Theme.fontMd; visible: (!!c.corrections || (c.correctionEntries || []).length > 0) && !screen.listing; text: c.correctionNote ? "Payments corrected\nincl. closed days" : "Payments corrected"; onTapped: screen.listing = true }
     CorrectionsList { visible: screen.listing; ways: c.correctionWays || []; entries: c.correctionEntries || []; note: c.correctionNote || ""; onDone: screen.listing = false }
 
     Column {
@@ -97,12 +97,12 @@ Item {
         visible: !c.confirming && !screen.listing
         Label { x: 620; y: 68; text: "Type the counted cash" }
         Label { x: 620; y: 96; font.pixelSize: Theme.fontDisplayMd; text: "$" + (v.entry || "0") }
-        Keypad { app: screen.app; x: 620; y: 156; keyHeight: 64 }
-        Btn { x: 620; y: 452; width: 328; height: 64; primary: !c.canFinish; text: "Save count"; enabled: !!c.canSave; reason: "Type counted cash"; onTapped: screen.app.saveCount() }
-        Btn { x: 620; y: 528; width: 328; height: 64; primary: !!c.canFinish; text: "Finish day"; enabled: !!c.canFinish; reason: c.stale ? "Count drawer again" : (c.finishReason || "").indexOf("unfinished") !== -1 ? "Finish checkout first" : "Save a count first"; onTapped: screen.app.finishDay() }
+        Keypad { app: screen.app; x: 620; y: 156; keyHeight: 56 }
+        Btn { x: 620; y: 420; width: 328; height: 64; primary: !c.canFinish; text: "Save count"; enabled: !!c.canSave; reason: "Type counted cash"; onTapped: screen.app.saveCount() }
+        Btn { x: 620; y: 496; width: 328; height: 64; primary: !!c.canFinish; text: "Finish day"; enabled: !!c.canFinish; reason: c.stale ? "Count drawer again" : (c.finishReason || "").indexOf("unfinished") !== -1 ? "Finish checkout first" : "Save a count first"; onTapped: screen.app.finishDay() }
         Column {
             x: 620
-            y: 604
+            y: 572
             width: 392
             spacing: 8
             Label {
@@ -127,14 +127,14 @@ Item {
     }
 
     // Inline confirmation panel when closing with a cash variance or open parked baskets.
-    // Keep editing occupies the exact slot of Finish day (x: 620, y: 528) so a double tap cancels.
+    // Keep editing occupies the exact slot of Finish day (x: 620, y: 496) so a double tap cancels.
     Item {
         visible: !!c.confirming && !screen.listing
         Rectangle {
             x: 620
             y: 68
             width: 380
-            height: 360
+            height: 340
             radius: Theme.radiusMd
             color: Theme.surface
             border.color: Theme.borderSubtle
@@ -179,7 +179,7 @@ Item {
                 }
             }
         }
-        Btn { x: 620; y: 452; width: 328; height: 64; primary: true; text: "Confirm close"; onTapped: screen.app.confirmClose() }
-        Btn { x: 620; y: 528; width: 328; height: 64; text: "Keep editing"; onTapped: screen.app.cancelClose() }
+        Btn { x: 620; y: 420; width: 328; height: 64; primary: true; text: "Confirm close"; onTapped: screen.app.confirmClose() }
+        Btn { x: 620; y: 496; width: 328; height: 64; text: "Keep editing"; onTapped: screen.app.cancelClose() }
     }
 }

@@ -600,7 +600,7 @@ def test_admin_product_details_with_favourites_tare_and_stock_fit(shop: Shop) ->
     shop.read("New product")
 
 
-def test_settings_cash_rounding_fits_and_cycles(shop: Shop) -> None:
+def test_cash_rounding_is_set_on_shop_and_settings_fits_four_codes(shop: Shop) -> None:
     app = shop.app
     shop.admin("settings")
     for code in ("111", "222", "333"):  # fill to 4 codes total (555 is already present in demo)
@@ -610,15 +610,14 @@ def test_settings_cash_rounding_fits_and_cycles(shop: Shop) -> None:
         shop.press("5")
         app.saveCode()
     assert len(app.view["codes"]) == 4
+    shop.clear()
+    assert not any("rounding" in words.text for words in shop.words())
 
-    for label, next_step in (
-        ("Cash rounding: 5 cents", 10),
-        ("Cash rounding: 10 cents", 1),
-        ("Cash rounding: off", 5),
-    ):
-        shop.clear()
+    app.go("shop")
+    for label, step in (("5\u00a2", 5), ("10\u00a2", 10), ("Off (1\u00a2)", 1)):
         shop.tap(label)
-        assert app.till.cash_step == next_step
+        assert app.till.cash_step == step
+        shop.clear()
 
 
 def test_settings_and_shop_screen_fit(shop: Shop) -> None:
@@ -677,13 +676,13 @@ def test_calendar_picker_and_bulk_marking_fit_the_screen(shop: Shop) -> None:
 def test_settings_with_five_tax_rates_and_hardware_clears_error_label(shop: Shop) -> None:
     app = shop.app
     app.hardware = Hardware()
-    shop.admin("settings")
+    shop.admin("tax")
     app.toggleTax()
     while len(app.tax.rates) < 5:
         app.addRate()
         shop.press("8")
         app.saveRate()
-    assert len(app.view["taxSettings"]["rates"]) == 5 and app.view["hasHardware"]
+    assert len(app.view["taxSettings"]["rates"]) == 5
 
     def button_rect(label: str) -> QRectF:
         found: list[QRectF] = []
@@ -706,9 +705,9 @@ def test_settings_with_five_tax_rates_and_hardware_clears_error_label(shop: Shop
         shop.read(tax_label)
         error = shop.read("Could not save settings.")
         shop.clear()
-        devices_btn = button_rect("Printer, drawer and scale")
-        assert devices_btn.bottom() < 730, devices_btn
-        assert not devices_btn.intersects(error.at), (devices_btn, error)
+        add_button = button_rect("Add a rate")
+        assert add_button.bottom() < 700, add_button
+        assert not add_button.intersects(error.at), (add_button, error)
         app.toggleTaxIncluded()
 
 
