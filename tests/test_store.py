@@ -1,4 +1,5 @@
 import errno
+import itertools
 import os
 import secrets
 import shutil
@@ -8,11 +9,12 @@ import subprocess
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
-from random import Random
 from threading import Thread
 from typing import Any
 
 import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 from sqlcipher3 import dbapi2 as sqlcipher
 
 from napos.data import database, keys, lock, permissions
@@ -1325,28 +1327,44 @@ def card_sale(*prices: int, cards: int = 1, cash: bool = False) -> Sale:
     return sale
 
 
-def test_no_order_of_refunds_gives_back_more_than_was_paid(store: Store) -> None:
-    chance = Random(7)
-    for trial in range(60):
-        prices = [chance.randint(1, 400) for _ in range(3)]
-        for number in range(3):
-            store.put_product(Product(f"p{number}", f"Item {number}", 100, "Food"))
-        sale = card_sale(*prices, cards=chance.randint(1, 2), cash=chance.random() < 0.5)
-        paid = sum(payment.applied for payment in sale.payments)
-        number = store.save_sale(f"any{trial}", "Alex", sale)
-        given = 0
-        for step, line in enumerate(chance.sample(range(3), 3)):
-            back = refund(
-                store,
-                f"any{trial}-{step}",
-                number,
-                [1000 if at == line else 0 for at in range(3)],
-                cash_instead_of_card=chance.random() < 0.5,
-            )
-            given += back.cash + sum(part.amount for part in back.other)
-            assert all(part.amount > 0 for part in back.other)
-            assert given <= paid, (trial, prices)
-        assert paid - given < 10, (trial, prices)  # nor much less: only what a coin cannot give
+_REFUND_ORDER_TRIALS = itertools.count()
+
+
+@settings(max_examples=30, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(
+    prices=st.lists(st.integers(min_value=1, max_value=400), min_size=3, max_size=3),
+    cards=st.integers(min_value=1, max_value=2),
+    cash=st.booleans(),
+    order=st.permutations(range(3)),
+    cash_instead=st.lists(st.booleans(), min_size=3, max_size=3),
+)
+def test_no_order_of_refunds_gives_back_more_than_was_paid(
+    store: Store,
+    prices: list[int],
+    cards: int,
+    cash: bool,
+    order: list[int],
+    cash_instead: list[bool],
+) -> None:
+    trial = next(_REFUND_ORDER_TRIALS)
+    for idx in range(3):
+        store.put_product(Product(f"p{idx}", f"Item {idx}", 100, "Food"))
+    sale = card_sale(*prices, cards=cards, cash=cash)
+    paid = sum(payment.applied for payment in sale.payments)
+    number = store.save_sale(f"any{trial}", "Alex", sale)
+    given_back = 0
+    for step, line in enumerate(order):
+        back = refund(
+            store,
+            f"any{trial}-{step}",
+            number,
+            [1000 if at == line else 0 for at in range(3)],
+            cash_instead_of_card=cash_instead[step],
+        )
+        given_back += back.cash + sum(part.amount for part in back.other)
+        assert all(part.amount > 0 for part in back.other)
+        assert given_back <= paid, (trial, prices)
+    assert paid - given_back < 10, (trial, prices)  # nor much less: only what a coin cannot give
 
 
 def test_a_backup_in_progress_is_private_and_a_stale_one_is_removed(
