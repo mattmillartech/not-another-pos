@@ -377,3 +377,89 @@ def test_windows_installer_supervisor_and_cli_wrapper_packaging() -> None:
     build_ps1 = (ROOT / "packaging" / "ci" / "build-windows.ps1").read_text(encoding="utf-8")
     assert 'Copy-Item "$root\\packaging\\windows\\napos-kiosk-watch.pyw" $payload' in build_ps1
     assert 'Copy-Item "$root\\packaging\\windows\\napos.cmd" $payload' in build_ps1
+
+
+def test_windows_kiosk_supervisor_logs_crash_exits_and_not_final_exits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    supervisor = _load_windows_supervisor()
+    log_dir = tmp_path / "trial" / "logs"
+
+    # Clean exit (0) and could-not-start (3) must not write crash-exit records.
+    for final_code in (0, 3):
+        monkeypatch.setattr(
+            supervisor.subprocess,
+            "run",
+            lambda command, *, check=False, code=final_code: subprocess.CompletedProcess(command, code),
+        )
+        assert supervisor.supervise(["--trial", str(tmp_path / "trial")], log_dir=log_dir) == final_code
+    assert not (log_dir / "supervisor.log").exists()
+
+    # Non-0 and non-3 exits append crash-exit records with UTC timestamp, exit code, duration, and quick count.
+    return_codes = iter([1, 3221225477, 0])
+    sleeps: list[float] = []
+    monkeypatch.setattr(
+        supervisor.subprocess,
+        "run",
+        lambda command, *, check=False: subprocess.CompletedProcess(command, next(return_codes)),
+    )
+    monkeypatch.setattr(supervisor.time, "sleep", sleeps.append)
+
+    code = supervisor.supervise(["--trial", str(tmp_path / "trial")], log_dir=log_dir)
+    assert code == 0
+    assert sleeps == [supervisor.RESTART_DELAY_SECONDS, supervisor.RESTART_DELAY_SECONDS]
+
+    log_file = log_dir / "supervisor.log"
+    lines = log_file.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+    assert "exit_code=1 " in lines[0]
+    assert "quick_restarts=1/5 action=restart" in lines[0]
+    assert "exit_code=3221225477 " in lines[1]
+    assert "quick_restarts=2/5 action=restart" in lines[1]
+
+
+def test_windows_kiosk_supervisor_rotates_bounded_log_and_give_up_mentions_log_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    import stat
+
+    supervisor = _load_windows_supervisor()
+    log_dir = tmp_path / "trial" / "logs"
+
+    for index in range(8):
+        supervisor.record_crash_exit(
+            log_dir,
+            exit_code=1,
+            run_seconds=1.5,
+            quick_restarts=index + 1,
+            action="restart",
+            max_bytes=120,
+            backup_count=2,
+        )
+
+    assert (log_dir / "supervisor.log").is_file()
+    assert (log_dir / "supervisor.log.1").is_file()
+    assert (log_dir / "supervisor.log.2").is_file()
+    assert not (log_dir / "supervisor.log.3").exists()
+    if os.name != "nt":
+        assert stat.S_IMODE(log_dir.stat().st_mode) == 0o700
+        assert stat.S_IMODE((log_dir / "supervisor.log").stat().st_mode) == 0o600
+        assert stat.S_IMODE((log_dir / "supervisor.log.1").stat().st_mode) == 0o600
+
+    # After MAX_QUICK_RUNS crashes, give_up() message points to the log folder.
+    sleeps: list[float] = []
+    monkeypatch.setattr(
+        supervisor.subprocess,
+        "run",
+        lambda command, *, check=False: subprocess.CompletedProcess(command, 2),
+    )
+    monkeypatch.setattr(supervisor.time, "sleep", sleeps.append)
+    shown: list[str] = []
+    monkeypatch.setattr(supervisor, "give_up", lambda: shown.append(supervisor.give_up_message()))
+
+    assert supervisor.supervise(["--trial", str(tmp_path / "trial")]) == 2
+    assert len(shown) == 1
+    assert str(log_dir) in shown[0]
+    lines = (log_dir / "supervisor.log").read_text(encoding="utf-8").splitlines()
+    assert lines[-1].endswith("quick_restarts=5/5 action=give_up")
