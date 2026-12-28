@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import ast
+import gc
 import os
 import subprocess
 import sys
 import textwrap
 import threading
 import time
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +27,7 @@ from napos.ui import backing_up
 from napos.ui import controller as controller_mod
 from napos.ui.controller import BG_WORKERS, Controller, demo_till
 from napos.ui.window import make_view
+from napos.ui.workers import DaemonPool
 
 UI_DIR = Path(__file__).resolve().parents[1] / "src" / "napos" / "ui"
 
@@ -479,3 +482,74 @@ def test_subprocess_exits_in_time_with_hung_job_that_never_returns(tmp_path: Pat
         reopened = start.open_till(start.LaunchOptions(mode="trial", trial_dir=tmp_path / "till"))
         assert reopened is not None
         reopened.close()
+
+
+def test_daemon_pool_idle_worker_releases_call_and_result_references() -> None:
+    class _Marker:
+        pass
+
+    pool = DaemonPool(max_workers=1, thread_name_prefix="ref-test")
+    try:
+        captured = _Marker()
+        captured_ref = weakref.ref(captured)
+        result_ref_holder: list[weakref.ref[_Marker]] = []
+
+        def run_job() -> None:
+            nonlocal captured
+
+            def job(arg: _Marker = captured) -> _Marker:
+                assert arg is not None
+                out = _Marker()
+                result_ref_holder.append(weakref.ref(out))
+                return out
+
+            future = pool.submit(job)
+            _ = future.result(timeout=5.0)
+
+        run_job()
+        del captured
+
+        assert len(result_ref_holder) == 1
+        result_ref = result_ref_holder[0]
+
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            gc.collect()
+            if captured_ref() is None and result_ref() is None:
+                break
+            time.sleep(0.01)
+
+        assert captured_ref() is None
+        assert result_ref() is None
+    finally:
+        pool.shutdown(wait=True, timeout=2.0)
+
+
+def test_close_shares_single_deadline_across_stuck_pools(
+    qt_app: QGuiApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert qt_app
+    monkeypatch.setattr(controller_mod, "BG_CLOSE_WAIT", 0.2)
+    controller = Controller(demo_till())
+    release = threading.Event()
+    started = [threading.Event(), threading.Event(), threading.Event()]
+
+    def stuck(flag: threading.Event) -> None:
+        flag.set()
+        release.wait(10.0)
+
+    try:
+        controller._drawer_executor.submit(stuck, started[0])
+        controller._passcode_executor.submit(stuck, started[1])
+        controller._bg_executor.submit(stuck, started[2])
+        for flag in started:
+            assert flag.wait(5.0)
+
+        before = time.monotonic()
+        controller.close()
+        elapsed = time.monotonic() - before
+        # Three stuck pools share one 0.2s deadline rather than waiting 3 * 0.2s = 0.6s sequentially.
+        assert elapsed < 0.45
+    finally:
+        release.set()
+        controller.close()

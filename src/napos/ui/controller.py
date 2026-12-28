@@ -4389,12 +4389,16 @@ class Controller(
             retired.shutdown(wait=False, cancel_futures=True)
         self._retired_backup_executors.clear()
         self._drawer_executor.shutdown(wait=False, cancel_futures=False)
-        # Wait with bounded timeouts so healthy pulses/jobs drain cleanly while hung I/O is given up on.
-        self._drawer_executor.shutdown(wait=True, timeout=BG_CLOSE_WAIT)
-        self._passcode_executor.shutdown(wait=True, timeout=BG_CLOSE_WAIT)
-        self._bg_executor.shutdown(wait=True, timeout=BG_CLOSE_WAIT)
+        # Wait under a single shared deadline so healthy pulses/jobs drain cleanly while hung I/O is given up on.
+        deadline = monotonic() + BG_CLOSE_WAIT
+        pools = [self._drawer_executor, self._passcode_executor, self._bg_executor]
         if not self._backup_timed_out:
-            self._backup_executor.shutdown(wait=True, timeout=BG_CLOSE_WAIT)
+            pools.append(self._backup_executor)
+        for pool in pools:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                break
+            pool.shutdown(wait=True, timeout=remaining)
         self._copying.clear()
         self._backup_picker = None
         self._close_devices()

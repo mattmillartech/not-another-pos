@@ -112,6 +112,7 @@ class DaemonPool:
             if item is None:
                 return
             future, call = item
+            del item
             try:
                 if future.set_running_or_notify_cancel():
                     try:
@@ -121,6 +122,8 @@ class DaemonPool:
                         del exc
                     else:
                         future.set_result(result)
+                        del result
             finally:
+                del future, call
                 with self._lock:
                     self._pending -= 1
