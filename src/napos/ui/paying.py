@@ -17,9 +17,6 @@ from ..domain.sale import Payment, Sale
 from ..services.invoices import short_note
 from ..services.till import Till
 
-if TYPE_CHECKING:
-    from .controller import Naming
-
 MOST_VOUCHERS = 40  # in one payment
 CUSTOMERS = 6  # saved customers on one page
 
@@ -32,6 +29,7 @@ class Billing:
     customer: str = ""
     note: str = ""
     page: int = 0
+    query: str = ""
 
 
 class Paying:
@@ -45,10 +43,18 @@ class Paying:
         _staged_card: str
         _reversing: bool
         _unsaved: int | None
-        _naming: Naming | None
         _drawer_activity: int
 
         def _emit(self, message: str = "") -> None: ...
+        def _open_naming(
+            self,
+            purpose: str,
+            text: str = "",
+            *,
+            title: str = "",
+            hint: str = "",
+            done: Callable[[str], str] | None = None,
+        ) -> None: ...
         def _split(self) -> int: ...
         def _typed_cents(self) -> int | None: ...
         def _pay_step(self, change: Callable[[], object]) -> str: ...
@@ -187,6 +193,7 @@ class Paying:
             "name": name,
             "value": money(rules.denomination),
             "count": self._vouchers,
+            "canLess": self._vouchers > 1,
             "canMore": self._vouchers < self._most_vouchers(),
             "typed": money(typed),
             "restricted": rules.restricted,
@@ -243,20 +250,23 @@ class Paying:
         self._staged_card, self._reversing, self._entry = "", False, ""
         self._emit()
 
-    def _customers(self) -> list[str]:
-        return InvoiceStore(self.till.store).customers()
+    def _customers(self, query: str = "") -> list[str]:
+        return InvoiceStore(self.till.store).customers(query)
 
     def _invoice_view(self) -> dict[str, Any]:
         bill = self._billing
         if bill is None or self._pay != "invoice":
             return {}
-        saved = self._customers()
+        all_saved = self._customers()
+        saved = self._customers(bill.query) if bill.query else all_saved
         pages = max((len(saved) - 1) // CUSTOMERS + 1, 1)
         page = min(bill.page, pages - 1)
         return {
             "amount": money(bill.amount),
             "customer": bill.customer,
             "note": bill.note,
+            "filter": bill.query,
+            "hasSaved": bool(all_saved),
             "saved": [
                 {"name": name, "on": name == bill.customer} for name in saved[page * CUSTOMERS : (page + 1) * CUSTOMERS]
             ],
@@ -274,8 +284,29 @@ class Paying:
     @Slot(int)
     def invoiceCustomersTurn(self, by: int) -> None:
         if self._billing:
-            last = max(len(self._customers()) - 1, 0) // CUSTOMERS
+            last = max(len(self._customers(self._billing.query)) - 1, 0) // CUSTOMERS
             self._billing.page = max(0, min(self._billing.page + by, last))
+            self._emit()
+
+    @Slot()
+    def invoiceFilterCustomers(self) -> None:
+        def take(query: str) -> str:
+            if self._billing:
+                self._billing.query = query.strip()
+                self._billing.page = 0
+            return ""
+
+        self._invoice_types(
+            "Filter saved customers",
+            take,
+            self._billing.query if self._billing else "",
+        )
+
+    @Slot()
+    def invoiceClearFilter(self) -> None:
+        if self._billing and self._pay == "invoice":
+            self._billing.query = ""
+            self._billing.page = 0
             self._emit()
 
     @Slot()
@@ -303,11 +334,8 @@ class Paying:
         self._invoice_types("Note on the invoice", take, self._billing.note if self._billing else "")
 
     def _invoice_types(self, title: str, take: Callable[[str], str], text: str = "") -> None:
-        from .controller import Naming
-
         if self._billing and self._pay == "invoice":
-            self._naming = Naming("invoice", text, title=title, done=take)
-            self._emit()
+            self._open_naming("invoice", text, title=title, done=take)
 
     @Slot()
     def acceptInvoice(self) -> None:

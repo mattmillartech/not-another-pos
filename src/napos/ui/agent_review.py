@@ -85,7 +85,7 @@ class AgentReview:
         view["item"] = {
             "id": item.id,
             "ticket": self._ticket,
-            "name": current.name if current else str(item.fields.get("name", "Product unavailable")),
+            "name": current.display_name if current else str(item.fields.get("name", "Product unavailable")),
             "kind": {"picture": "Picture proposal", "change": "Product change", "product": "New product"}[item.kind],
             "picture": item.kind == "picture",
             "current": picture_source(current.picture) if current and item.kind == "picture" else "",

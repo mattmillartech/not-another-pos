@@ -611,7 +611,9 @@ def _read_row(
             if "decimal" in str(error)
             else "Enter 0 or a positive price, such as 6.50.",
         )
-    if cell("category"):
+    if cell("category").casefold() == "favourites" and not (base and base.category.casefold() == "favourites"):
+        row.fail("category", "Favourites is the till's own tab.", "Give the product another category.")
+    elif cell("category"):
         values["category"] = cell("category")
     if mapping.get("group_name"):
         values["group_name"] = " ".join(cell("group_name").split())

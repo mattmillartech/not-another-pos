@@ -567,10 +567,65 @@ MIGRATIONS = (
     );
     CREATE INDEX catalog_audit_epoch ON catalog_audit(epoch, id);
     """,
-    # 21: optional parent group name and size label on each product row so multi-size items share one sell tile.
+    # 21: speed up standing invoice payment lookups by invoice_id and reverses.
+    """
+    CREATE INDEX invoice_payment_by_invoice_reverses ON invoice_payment(invoice_id, reverses);
+    """,
+    # 22: epoch-second expression indexes for offset-agnostic report and payout periods, and a stock receipt index
+    # for finding unpaid deliveries in newest-first order without scanning all movements.
+    """
+    CREATE INDEX sale_by_epoch ON sale(CAST(strftime('%s', at) AS INTEGER));
+    CREATE INDEX refund_by_epoch ON refund(CAST(strftime('%s', at) AS INTEGER));
+    CREATE INDEX payout_by_epoch ON payout(CAST(strftime('%s', at) AS INTEGER));
+    CREATE INDEX invoice_payment_by_epoch ON invoice_payment(CAST(strftime('%s', at) AS INTEGER));
+    CREATE INDEX payment_reversal_by_epoch ON payment_reversal(CAST(strftime('%s', at) AS INTEGER));
+    CREATE INDEX stock_by_kind_id ON stock_movement(kind, id);
+    """,
+    # 23: pinned favourites and their tile order on the Favourites tab.
+    """
+    ALTER TABLE product ADD COLUMN favourite INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE product ADD COLUMN favourite_order INTEGER NOT NULL DEFAULT 0;
+    """,
+    # 24: soft deactivation of cashiers; existing people stay active
+    """
+    ALTER TABLE person ADD COLUMN active INTEGER NOT NULL DEFAULT 1;
+    """,
+    # 25: optional parent group name and size label on each product row so multi-size items share one sell tile.
     """
     ALTER TABLE product ADD COLUMN group_name TEXT NOT NULL DEFAULT '';
     ALTER TABLE product ADD COLUMN size_label TEXT NOT NULL DEFAULT '';
+    """,
+    # 26: the index that 21 made redundant. Some databases may have lost it already.
+    "DROP INDEX IF EXISTS invoice_payment_by_invoice;",
+    # 27: a till set up before cash rounding was a setting rounded to 5 cents, and goes on doing so. Each sale
+    # keeps the step it was rounded to, for its refunds; one saved before this gets the till's.
+    """
+    INSERT OR IGNORE INTO setting SELECT 'cash.step', '5'
+        WHERE (EXISTS (SELECT 1 FROM setting WHERE name = 'setup.recovery_confirmed')
+            OR EXISTS (SELECT 1 FROM sale))
+        AND NOT EXISTS (SELECT 1 FROM payment WHERE
+            (method = 'Cash' AND (applied % 5 <> 0 OR received % 5 <> 0))
+            OR (gives_change AND (received - applied) % 5 <> 0));
+    ALTER TABLE sale ADD COLUMN cash_step INTEGER NOT NULL DEFAULT 1 CHECK (cash_step > 0);
+    UPDATE sale SET cash_step = (SELECT CASE
+        WHEN EXISTS (SELECT 1 FROM payment p WHERE p.sale_id = sale.id AND (
+            (p.method = 'Cash' AND (p.applied % 5 <> 0 OR p.received % 5 <> 0))
+            OR (p.gives_change AND (p.received - p.applied) % 5 <> 0))) THEN 1
+        WHEN abs(sale.rounding) > 2 THEN 10
+        WHEN sale.rounding <> 0 AND till.step = 1 THEN 5
+        WHEN till.step = 10 AND EXISTS (SELECT 1 FROM payment p WHERE p.sale_id = sale.id AND (
+            (p.method = 'Cash' AND (p.applied % 10 <> 0 OR p.received % 10 <> 0))
+            OR (p.gives_change AND (p.received - p.applied) % 10 <> 0))) THEN 5
+        ELSE till.step END
+        FROM (SELECT coalesce((SELECT CAST(value AS INTEGER) FROM setting WHERE name = 'cash.step'), 1)
+            AS step) AS till);
+    """,
+    # 28: a held or unfinished basket keeps each product's group and size apart from its name
+    """
+    ALTER TABLE parked_line ADD COLUMN group_name TEXT NOT NULL DEFAULT '';
+    ALTER TABLE parked_line ADD COLUMN size_label TEXT NOT NULL DEFAULT '';
+    ALTER TABLE pending_line ADD COLUMN group_name TEXT NOT NULL DEFAULT '';
+    ALTER TABLE pending_line ADD COLUMN size_label TEXT NOT NULL DEFAULT '';
     """,
 )
 
@@ -663,15 +718,21 @@ def _clear_partials(folder: Path, name: str) -> None:
         logging.getLogger(__name__).warning("a half copy could not be removed: %s", error)
 
 
-def backup(connection: Connection, destination: Path, key: bytes, replace: bool = False) -> None:
+def backup(connection: Connection | Path, destination: Path, key: bytes, replace: bool = False) -> None:
     """Write a consistent, encrypted copy and check that it reads back.
 
     The copy is made on a connection of its own, so a failure cannot leave the
-    till's connection with a half-written database attached to it.
+    till's connection with a half-written database attached to it. A path can
+    be used for a closed till without creating or migrating the source.
     """
     if destination.exists() and not replace:
         raise FileExistsError(destination)
-    source = next(row[2] for row in connection.execute("PRAGMA database_list").fetchall() if row[1] == "main")
+    if isinstance(connection, Path):
+        if connection.exists() and connection.stat().st_size == 0:
+            raise FileNotFoundError(f"{connection} is empty. Restore the database from a backup.")
+        source = str(connection)
+    else:
+        source = next(row[2] for row in connection.execute("PRAGMA database_list").fetchall() if row[1] == "main")
     # Written beside the destination and renamed, so a half copy never takes its name.
     _clear_partials(destination.parent, re.escape(destination.name))
     partial = destination.with_name(f"{destination.name}.partial-{secrets.token_hex(4)}")

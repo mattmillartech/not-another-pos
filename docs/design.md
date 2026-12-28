@@ -89,9 +89,10 @@ The documentation will say plainly what each choice protects against.
 
 ## Backups
 
-- Encrypted snapshots during trading, to removable storage, and one each night.
+- Verified encrypted database export (`backup()` in `src/napos/data/database.py`) is built and used automatically before schema migrations and for manual backups while the till is closed.
+- Planned (Gate 3): scheduled encrypted snapshots during trading, to removable storage, and one each night.
+- Planned (Gate 3): a warning on screen when a backup has not happened.
 - A copy kept away from the shop.
-- A warning on screen when a backup has not happened.
 - Restoring onto another machine is tested before each release.
 
 ## Hardware

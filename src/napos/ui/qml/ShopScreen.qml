@@ -1,0 +1,179 @@
+import QtQuick
+
+// Shop identity, receipt header/footer text, cash rounding, and live receipt preview.
+Item {
+    required property var app
+    id: screen
+    property var v: screen.app.view
+    property var s: v.shopSettings || ({})
+
+    Header { app: screen.app; title: "ADMIN  \u00b7  Shop & receipts"; admin: true; bannerRight: 632 }
+    Btn { x: 640; y: 4; width: 88; height: 48; text: "Admin"; onTapped: screen.app.go("admin") }
+    Btn { x: 736; y: 4; width: 104; height: 48; text: "Settings"; onTapped: screen.app.go("settings") }
+    Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: screen.app.go("sell") }
+
+    // Left pane: shop identity, receipt text, and cash rounding.
+    Column {
+        x: 20
+        y: 74
+        width: 556
+        spacing: 10
+
+        Label { font.pixelSize: 16; color: "#4a545e"; text: "Shop identity & receipt text" }
+
+        Rectangle {
+            width: 556
+            height: 60
+            radius: 10
+            color: shopNameArea.pressed ? "#d5dbe1" : "#ffffff"
+            border.color: "#8b949e"
+            Label { x: 18; width: 170; anchors.verticalCenter: parent.verticalCenter; color: "#4a545e"; text: "Shop name" }
+            Label {
+                x: 196
+                width: 342
+                anchors.verticalCenter: parent.verticalCenter
+                horizontalAlignment: Text.AlignRight
+                elide: Text.ElideRight
+                font.bold: !!screen.s.name
+                color: screen.s.name ? "#16202a" : "#606060"
+                text: screen.s.name || "Not set"
+            }
+            MouseArea { id: shopNameArea; anchors.fill: parent; onClicked: screen.app.editShopName() }
+        }
+
+        Rectangle {
+            width: 556
+            height: 60
+            radius: 10
+            color: header1Area.pressed ? "#d5dbe1" : "#ffffff"
+            border.color: "#8b949e"
+            Label { x: 18; width: 170; anchors.verticalCenter: parent.verticalCenter; color: "#4a545e"; text: "Receipt header" }
+            Label {
+                x: 196
+                width: 342
+                anchors.verticalCenter: parent.verticalCenter
+                horizontalAlignment: Text.AlignRight
+                elide: Text.ElideRight
+                color: screen.s.headerLine1 ? "#16202a" : "#606060"
+                text: screen.s.headerLine1 || "Not set"
+            }
+            MouseArea { id: header1Area; anchors.fill: parent; onClicked: screen.app.editReceiptHeader(0) }
+        }
+
+        Rectangle {
+            width: 556
+            height: 56
+            radius: 10
+            color: header2Area.pressed ? "#d5dbe1" : "#ffffff"
+            border.color: "#8b949e"
+            Label { x: 18; width: 210; anchors.verticalCenter: parent.verticalCenter; color: "#4a545e"; text: "Receipt header (line 2)" }
+            Label {
+                x: 236
+                width: 302
+                anchors.verticalCenter: parent.verticalCenter
+                horizontalAlignment: Text.AlignRight
+                elide: Text.ElideRight
+                color: screen.s.headerLine2 ? "#16202a" : "#606060"
+                text: screen.s.headerLine2 || "Optional"
+            }
+            MouseArea { id: header2Area; anchors.fill: parent; onClicked: screen.app.editReceiptHeader(1) }
+        }
+
+        Rectangle {
+            width: 556
+            height: 60
+            radius: 10
+            color: footerArea.pressed ? "#d5dbe1" : "#ffffff"
+            border.color: "#8b949e"
+            Label { x: 18; width: 170; anchors.verticalCenter: parent.verticalCenter; color: "#4a545e"; text: "Receipt footer" }
+            Label {
+                x: 196
+                width: 342
+                anchors.verticalCenter: parent.verticalCenter
+                horizontalAlignment: Text.AlignRight
+                elide: Text.ElideRight
+                color: screen.s.footer ? "#16202a" : "#606060"
+                text: screen.s.footer || "Not set"
+            }
+            MouseArea { id: footerArea; anchors.fill: parent; onClicked: screen.app.editReceiptFooter() }
+        }
+
+        Item { width: 1; height: 14 }
+
+        Label { font.pixelSize: 16; color: "#4a545e"; text: "Cash rounding (smallest coin)" }
+
+        Row {
+            spacing: 11
+            Btn { width: 178; height: 60; selected: screen.s.cashStep === 1; text: "Off (1\u00a2)"; onTapped: screen.app.setCashStep(1) }
+            Btn { width: 178; height: 60; selected: screen.s.cashStep === 5; text: "5\u00a2"; onTapped: screen.app.setCashStep(5) }
+            Btn { width: 178; height: 60; selected: screen.s.cashStep === 10; text: "10\u00a2"; onTapped: screen.app.setCashStep(10) }
+        }
+
+        Label {
+            width: 556
+            wrapMode: Text.WordWrap
+            font.pixelSize: 14
+            color: "#4a545e"
+            text: "Applies to new sales, refunds, invoices, and payouts. Active checkouts keep their original rule."
+        }
+    }
+
+    // Right pane: live plain-text receipt preview and test print action.
+    Column {
+        x: 604
+        y: 74
+        width: 400
+        spacing: 12
+
+        Label { font.pixelSize: 16; color: "#4a545e"; text: "Live receipt preview" }
+
+        Rectangle {
+            width: 400
+            height: 348
+            radius: 10
+            color: "white"
+            border.color: "#8b949e"
+            Text {
+                anchors.fill: parent
+                anchors.margins: 20
+                font.family: "monospace"
+                font.pixelSize: 15
+                lineHeight: 1.4
+                color: "#16202a"
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                clip: true
+                text: screen.s.preview || ""
+            }
+        }
+
+        Btn {
+            width: 400
+            height: 60
+            primary: true
+            size: 18
+            enabled: !!screen.s.hasPrinter && !screen.s.printing
+            text: screen.s.printing ? "Printing..." : "Print test receipt"
+            onTapped: screen.app.printTestReceipt()
+        }
+
+        Label {
+            visible: !screen.s.hasPrinter
+            width: 400
+            wrapMode: Text.WordWrap
+            font.pixelSize: 14
+            color: "#4a545e"
+            text: "Connect a receipt printer in Devices to print a test receipt."
+        }
+    }
+
+    Label {
+        x: 20
+        y: 720
+        width: 984
+        wrapMode: Text.WordWrap
+        color: v.messageGood ? "#14633f" : "#a3261b"
+        font.bold: true
+        text: v.message
+    }
+}

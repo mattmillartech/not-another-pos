@@ -1,8 +1,7 @@
-"""Cash drawer protocol, callable compatibility helper, and in-memory simulator."""
+"""Cash drawer protocol, in-memory simulator, and printer-attached drawer."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from typing import Protocol, runtime_checkable
 
 from .base import DeviceError, DeviceStatus, _SimulatedDevice
@@ -21,33 +20,6 @@ class CashDrawer(Protocol):
 
     def open(self) -> None:
         """Send one pulse to open the cash drawer."""
-
-
-DrawerDevice = CashDrawer | Callable[[], None]
-
-
-def open_cash_drawer(drawer: DrawerDevice, *, deadline: float | None = None) -> None:
-    """Open a cash drawer via either a `CashDrawer` protocol object or a plain callable."""
-    if isinstance(drawer, PrinterDrawer):
-        drawer.open(deadline=deadline)
-    elif callable(drawer):
-        drawer()
-    else:
-        drawer.open()
-
-
-def drawer_simulated(drawer: DrawerDevice | None) -> bool:
-    """Whether opening this drawer only counts it, with no real drawer behind it."""
-    return drawer is not None and not callable(drawer) and drawer.status().simulated
-
-
-def drawer_connected(drawer: DrawerDevice | None) -> bool:
-    """Return whether a configured drawer protocol or callable is available."""
-    if drawer is None:
-        return False
-    if callable(drawer):
-        return True
-    return drawer.connected
 
 
 class CashDrawerSimulator(_SimulatedDevice):

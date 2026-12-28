@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import threading
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from time import monotonic
@@ -17,7 +18,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt, qInstallMessage
 from PySide6.QtGui import QGuiApplication, QKeyEvent
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
-from trial import open_past_setup
+from trial import open_past_setup, wait_for_passcode
 
 from napos import demo
 from napos.__main__ import controller_for
@@ -60,6 +61,15 @@ def printed(controller: Controller) -> None:
         if not controller.view["saved"].get("printing"):
             return
     raise AssertionError("the printer never reported back")
+
+
+def settled(controller: Controller) -> None:
+    """Let off-thread hardware tasks (drawer pulses, printing) report back."""
+    for _ in range(300):
+        QTest.qWait(10)
+        if not controller._bg_callbacks:
+            return
+    raise AssertionError("background work never reported back")
 
 
 def _unmount(view) -> None:
@@ -207,12 +217,13 @@ def test_a_scan_sells_and_typing_does_not(app: QGuiApplication) -> None:
 
 
 def test_a_scan_reaches_no_field_panel_or_locked_screen(app: QGuiApplication) -> None:
-    controller = Controller(scanner=KeyboardScanner())
+    scanner = BarcodeScannerSimulator()
+    controller = Controller(scanner=scanner)
     view = _mount(controller)
 
     def nothing_from_a_scan() -> None:
         before = basket(controller), controller._entry, controller.view["lock"], controller.view["naming"]
-        keys(view, "0001005\r")
+        scanner.scan("0001005")
         assert (basket(controller), controller._entry, controller.view["lock"], controller.view["naming"]) == before
 
     try:
@@ -235,6 +246,7 @@ def test_a_scan_reaches_no_field_panel_or_locked_screen(app: QGuiApplication) ->
         for digit in demo.ADMIN_PASSCODE:
             controller.lockKey(digit)
         controller.lockOk()
+        wait_for_passcode(controller)
         assert controller.view["custom"]["open"]
         nothing_from_a_scan()
         controller.editCustomLabel()
@@ -340,6 +352,28 @@ def test_only_the_demo_simulates_devices_and_it_says_so(app: QGuiApplication, tm
         till.close()
 
 
+def test_demo_simulates_a_connected_scale_and_trial_does_not(app: QGuiApplication, tmp_path: Path) -> None:
+    demo_controller = controller_for(None)
+    assert isinstance(demo_controller.scale, ScaleSimulator)
+    assert demo_controller.scale.connected
+    demo_controller.start("Alex")
+    demo_controller.tap("cheese")
+    weigh = demo_controller.view["weigh"]
+    assert weigh["mode"] == "scale"
+    assert weigh["scaleConnected"]
+    assert weigh["valid"]
+    assert not weigh["blocked"]
+    demo_controller.acceptEntry()
+    assert basket(demo_controller) == [("cheese", 350)]
+
+    till, _ = open_past_setup(tmp_path)
+    try:
+        trial = controller_for(till)
+        assert trial.scale is None
+    finally:
+        till.close()
+
+
 def test_a_new_till_is_set_up_and_a_day_closed_by_touch(app: QGuiApplication, tmp_path: Path) -> None:
     till = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.people())
     scanner = BarcodeScannerSimulator()
@@ -357,6 +391,7 @@ def test_a_new_till_is_set_up_and_a_day_closed_by_touch(app: QGuiApplication, tm
             for _ in range(4):
                 tap(690, 405)  # 1
             tap(920, 485)  # OK
+        wait_for_passcode(controller)
         assert controller.view["screen"] == "start" and not till.needs_setup
         tap(512, 270)  # first clerk
         scanner.scan("777888999")
@@ -367,11 +402,14 @@ def test_a_new_till_is_set_up_and_a_day_closed_by_touch(app: QGuiApplication, tm
         for _ in range(4):
             controller.lockKey("1")
         controller.lockOk()
+        wait_for_passcode(controller)
         assert controller.view["screen"] == "close"
         tap(780, 410)  # 0
         tap(780, 484)  # Save count
         assert controller.view["close"]["canFinish"]
         tap(780, 560)  # Finish day
+        assert controller.view["screen"] == "close_done" and till.day_totals().since
+        tap(512, 720)  # Done
         assert controller.view["screen"] == "start" and till.day_totals().since
     finally:
         _unmount(view)
@@ -392,12 +430,14 @@ def test_a_drawer_that_stays_shut_is_said_on_the_saved_refund(app: QGuiApplicati
         for digit in demo.ADMIN_PASSCODE:
             controller.lockKey(digit)
         controller.lockOk()
+        wait_for_passcode(controller)
         controller.refundOpen(1)
         controller.refundAll(True)
         controller.refundReason("Damaged or spoiled")
         controller.refundReview()
         drawer.connected = False
         controller.refundConfirm()
+        settled(controller)
         QTest.qWait(30)
 
         def shown(item: QQuickItem) -> list[str]:
@@ -426,6 +466,7 @@ def unlock(controller: Controller) -> None:
     for digit in demo.ADMIN_PASSCODE:
         controller.lockKey(digit)
     controller.lockOk()
+    wait_for_passcode(controller)
 
 
 def test_a_scan_that_adds_nothing_is_said_on_every_selling_screen(app: QGuiApplication) -> None:
@@ -485,7 +526,7 @@ def test_a_barcode_is_scanned_into_its_field(app: QGuiApplication) -> None:
         controller.nameOk()
         assert controller.products["coffee"].barcode == "5901234"
         controller.renameProduct()  # no other field takes a scan
-        keys(view, "0001001\r")
+        controller._on_scan("0001001")
         assert controller.view["naming"]["text"] == "Coffee"
     finally:
         _unmount(view)
@@ -569,3 +610,283 @@ def test_a_cash_refund_without_a_drawer_says_to_open_it_with_the_key(app: QGuiAp
     finally:
         _unmount(view)
         till.close()
+
+
+class BlockingDrawer(CashDrawerSimulator):
+    def __init__(self, pulse: Callable[[], object]) -> None:
+        super().__init__()
+        self._pulse = pulse
+
+    def open(self) -> None:
+        self._pulse()
+
+
+def test_drawer_pulses_run_off_the_qt_thread_across_all_cash_workflows(
+    app: QGuiApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("napos.services.till.DRAWER_WAIT", 0.5)
+    gate = threading.Event()
+    pulse_threads: list[threading.Thread] = []
+
+    def slow_drawer() -> None:
+        pulse_threads.append(threading.current_thread())
+        gate.wait(5)
+
+    controller = Controller(demo_till(BlockingDrawer(slow_drawer)))
+    controller.start("Alex")
+
+    def run_and_release(label: str, action) -> None:
+        gate.clear()
+        before = len(pulse_threads)
+        began = monotonic()
+        action()
+        elapsed = monotonic() - began
+        assert elapsed < 0.2, f"{label} blocked the Qt thread for {elapsed:.3f}s"
+        gate.set()
+        settled(controller)
+        assert len(pulse_threads) == before + 1, f"{label} did not pulse the drawer"
+        assert pulse_threads[-1] is not threading.main_thread(), f"{label} pulsed on the Qt main thread"
+
+    # 1. Cash sale completion
+    controller.tap("bread")
+    controller.go("pay")
+    controller.quickCash(1000)
+    run_and_release("cash sale", controller.acceptCash)
+    controller.newSale()
+
+    # 2. Drawer event (No-Sale)
+    controller.openDrawer("no_sale")
+    controller.drawerReason("Make change")
+    controller.drawerConfirm()
+    for digit in demo.ADMIN_PASSCODE:
+        controller.lockKey(digit)
+    run_and_release("drawer event", controller.lockOk)
+    controller.drawerCancel()
+
+    # 3. Cash refund
+    controller.go("refund")
+    unlock(controller)
+    controller.refundOpen(1)
+    controller.refundAll(True)
+    controller.refundReason("Damaged or spoiled")
+    controller.refundReview()
+    run_and_release("cash refund", controller.refundConfirm)
+    controller.refundBack()
+
+    # 4. Cash payment reversal
+    controller.go("sell")
+    controller.tap("bread")
+    controller.go("pay")
+    controller.quickCash(500)
+    controller.acceptCash()
+    controller.startReverse()
+    controller.confirmReverse()
+    for digit in demo.ADMIN_PASSCODE:
+        controller.lockKey(digit)
+    run_and_release("payment reversal", controller.lockOk)
+    controller.clear()
+    controller.clear()
+
+    # 5. Cash payout & 6. Cash payout reversal
+    controller.go("payouts")
+    if controller.view["lock"]:
+        unlock(controller)
+    sam_id = next(p.id for p in controller._payout_service.payees.values() if p.name == "Sam")
+    controller.payoutPayee(sam_id)
+    controller.payoutRate(0)
+    for digit in "10":
+        controller.key(digit)
+    controller.payoutFrom("cash")
+    controller.payoutReview()
+    controller.payoutConfirm()
+    for digit in demo.ADMIN_PASSCODE:
+        controller.lockKey(digit)
+    run_and_release("cash payout", controller.lockOk)
+    payout_id = controller._payouts.done.id  # type: ignore[union-attr]
+    controller.payoutDone()
+    controller.payoutTab("history")
+    controller.payoutLook(payout_id)
+    controller.payoutReverse()
+    controller.payoutReason("Wrong amount")
+    controller.payoutConfirm()
+    for digit in demo.ADMIN_PASSCODE:
+        controller.lockKey(digit)
+    run_and_release("payout reversal", controller.lockOk)
+    controller.payoutDone()
+
+    # 7. Cash invoice payment & 8. Cash invoice undo
+    controller.go("sell")
+    controller.tap("bread")
+    controller.go("pay")
+    controller.payInvoice()
+    controller.invoiceTypeCustomer()
+    for ch in "alice":
+        controller.nameKey(ch)
+    controller.nameOk()
+    controller.acceptInvoice()
+    invoice_number = int(controller.view["saved"]["receipt"])
+    controller.newSale()
+    controller.go("invoices")
+    if controller.view["lock"]:
+        unlock(controller)
+    controller.invoiceLook(invoice_number)
+    controller.invoicePay()
+    controller.invoiceWay("Cash")
+    controller.invoiceConfirm()
+    for digit in demo.ADMIN_PASSCODE:
+        controller.lockKey(digit)
+    run_and_release("invoice cash payment", controller.lockOk)
+    controller.invoiceDone()
+    controller.invoiceUndo()
+    controller.invoiceReason("Wrong invoice")
+    controller.invoiceConfirm()
+    for digit in demo.ADMIN_PASSCODE:
+        controller.lockKey(digit)
+    run_and_release("invoice cash undo", controller.lockOk)
+
+
+def test_stalled_drawer_new_sale_preserves_state_and_surfaces_fallback_alert(
+    app: QGuiApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("napos.services.till.DRAWER_WAIT", 0.15)
+    stuck = threading.Event()
+    controller = Controller(demo_till(BlockingDrawer(lambda: stuck.wait(10))))
+    view = _mount(controller)
+    try:
+        controller.start("Alex")
+        controller.tap("bread")
+        controller.go("pay")
+        controller.quickCash(1000)
+        began = monotonic()
+        controller.acceptCash()
+        assert monotonic() - began < 0.1
+        assert controller.view["screen"] == "saved"
+        assert controller.till.sale_count() == 1
+
+        controller.newSale()
+        controller.tap("coffee")
+        settled(controller)
+
+        assert controller.view["screen"] == "sell"
+        assert basket(controller) == [("coffee", 1000)]
+        assert "did not open" in controller.view["message"]
+    finally:
+        stuck.set()
+        _unmount(view)
+
+
+def test_disconnected_drawer_commits_and_surfaces_alerts_across_all_cash_workflows(app: QGuiApplication) -> None:
+    drawer = CashDrawerSimulator(connected=False)
+    controller = Controller(demo_till(drawer))
+    controller.start("Alex")
+
+    # 1. Cash sale -> saved.drawerAlert
+    controller.tap("bread")
+    controller.go("pay")
+    controller.quickCash(1000)
+    controller.acceptCash()
+    settled(controller)
+    assert controller.till.sale_count() == 1
+    assert "Cash drawer is unplugged" in controller.view["saved"]["drawerAlert"]
+    controller.newSale()
+
+    # 2. Drawer event -> drawer.message
+    controller.openDrawer("no_sale")
+    controller.drawerReason("Make change")
+    controller.drawerConfirm()
+    unlock(controller)
+    settled(controller)
+    assert controller.till.day_totals().events == 1
+    assert "Cash drawer is unplugged" in controller.view["drawer"]["message"]
+    controller.drawerCancel()
+
+    # 3. Cash refund -> fallback message on refund done screen
+    controller.go("refund")
+    unlock(controller)
+    controller.refundOpen(1)
+    controller.refundAll(True)
+    controller.refundReason("Damaged or spoiled")
+    controller.refundReview()
+    controller.refundConfirm()
+    settled(controller)
+    assert controller.view["refund"]["mode"] == "done"
+    assert "Cash drawer is unplugged" in controller.view["message"]
+    controller.refundBack()
+
+    # 4. Cash payment reversal -> reversal message with drawer error
+    controller.go("sell")
+    controller.tap("bread")
+    controller.go("pay")
+    controller.quickCash(500)
+    controller.acceptCash()
+    controller.startReverse()
+    controller.confirmReverse()
+    unlock(controller)
+    settled(controller)
+    assert "Payments reversed" in controller.view["message"]
+    assert "Cash drawer is unplugged" in controller.view["message"]
+    controller.clear()
+
+    # 5. Cash payout -> payouts.done.drawer & failed
+    controller.go("payouts")
+    if controller.view["lock"]:
+        unlock(controller)
+    sam_id = next(p.id for p in controller._payout_service.payees.values() if p.name == "Sam")
+    controller.payoutPayee(sam_id)
+    controller.payoutRate(0)
+    for digit in "10":
+        controller.key(digit)
+    controller.payoutFrom("cash")
+    controller.payoutReview()
+    controller.payoutConfirm()
+    unlock(controller)
+    settled(controller)
+    done = controller.view["payouts"]["done"]
+    assert done["failed"] and "Cash drawer is unplugged" in done["drawer"]
+    payout_id = controller._payouts.done.id  # type: ignore[union-attr]
+    controller.payoutDone()
+
+    # 6. Cash payout reversal -> payouts.done.drawer & failed
+    controller.payoutTab("history")
+    controller.payoutLook(payout_id)
+    controller.payoutReverse()
+    controller.payoutReason("Wrong amount")
+    controller.payoutConfirm()
+    unlock(controller)
+    settled(controller)
+    rev_done = controller.view["payouts"]["done"]
+    assert rev_done["failed"] and "Cash drawer is unplugged" in rev_done["drawer"]
+    controller.payoutDone()
+
+    # 7. Cash invoice payment -> invoices.done.drawer
+    controller.go("sell")
+    controller.tap("bread")
+    controller.go("pay")
+    controller.payInvoice()
+    controller.invoiceTypeCustomer()
+    for ch in "bob":
+        controller.nameKey(ch)
+    controller.nameOk()
+    controller.acceptInvoice()
+    invoice_number = int(controller.view["saved"]["receipt"])
+    controller.newSale()
+    controller.go("invoices")
+    if controller.view["lock"]:
+        unlock(controller)
+    controller.invoiceLook(invoice_number)
+    controller.invoicePay()
+    controller.invoiceWay("Cash")
+    controller.invoiceConfirm()
+    unlock(controller)
+    settled(controller)
+    assert "Cash drawer is unplugged" in controller.view["invoices"]["done"]["drawer"]
+    controller.invoiceDone()
+
+    # 8. Cash invoice undo -> invoices.done.drawer
+    controller.invoiceUndo()
+    controller.invoiceReason("Wrong invoice")
+    controller.invoiceConfirm()
+    unlock(controller)
+    settled(controller)
+    assert "Cash drawer is unplugged" in controller.view["invoices"]["done"]["drawer"]
+    assert drawer.pulses == 0
