@@ -719,6 +719,14 @@ MIGRATIONS = (
         WHERE first.group_name = product.group_name COLLATE NOCASE ORDER BY first.rowid LIMIT 1
     ) WHERE group_name <> '';
     """,
+    # 33: free-text notes on a sale and on individual lines, kept across hold, restart recovery, and saved sales.
+    """
+    ALTER TABLE sale ADD COLUMN note TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sale_line ADD COLUMN note TEXT NOT NULL DEFAULT '';
+    ALTER TABLE parked_line ADD COLUMN note TEXT NOT NULL DEFAULT '';
+    ALTER TABLE pending_checkout ADD COLUMN note TEXT NOT NULL DEFAULT '';
+    ALTER TABLE pending_line ADD COLUMN note TEXT NOT NULL DEFAULT '';
+    """,
 )
 
 

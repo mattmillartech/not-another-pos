@@ -34,6 +34,7 @@ class Naming:
     title: str = ""
     hint: str = ""  # an example, or what else helps, under what is typed
     done: Callable[[str], str] | None = None  # takes the text on OK, and says what is wrong with it, if anything
+    max_length: int = 0  # 0 falls back to NAME_LENGTH
 
 
 class ControllerHost:

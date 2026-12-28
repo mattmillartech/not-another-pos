@@ -20,6 +20,7 @@ class ReceiptLine:
     tare_source: str
     typed_weight: bool
     total_cents: int
+    note: str = ""
 
 
 def format_weight_breakdown(
@@ -61,6 +62,16 @@ def format_receipt_line(line: ReceiptLine) -> str:
     return f"{label}  {price}"
 
 
+def format_receipt_lines(lines: Sequence[ReceiptLine]) -> list[str]:
+    """Format sale lines for printed receipts, placing any per-line note directly underneath its line."""
+    formatted: list[str] = []
+    for line in lines:
+        formatted.append(format_receipt_line(line))
+        if line.note:
+            formatted.append(f" Note: {line.note}")
+    return formatted
+
+
 def format_receipt(
     shop: ShopProfile,
     *,
@@ -74,6 +85,7 @@ def format_receipt(
     tax_total: int = 0,
     rounding: int = 0,
     change: int = 0,
+    sale_note: str = "",
     prefix: Sequence[str] = (),
 ) -> tuple[str, ...]:
     """Format a complete plain-text receipt from shop identity, sale lines, totals, and payments."""
@@ -83,6 +95,8 @@ def format_receipt(
         receipt.append(clean.name)
     receipt.extend(clean.header_lines)
     receipt.extend((f"Receipt #{number}  \u00b7  {clerk}", when, *lines))
+    if sale_note:
+        receipt.append(f"Note: {sale_note}")
     if discounts > 0:
         receipt.append(f"Discounts, taken off above  {money(discounts)}")
     receipt.append(f"Total  {money(total)}")

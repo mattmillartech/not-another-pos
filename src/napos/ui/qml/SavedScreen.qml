@@ -92,35 +92,57 @@ Item {
                 x: 16; y: 10; width: 688; spacing: 6
                 Repeater {
                     model: v.saved.items || []
-                    Item {
+                    Column {
                         width: 688
-                        height: Math.max(itemLabel.implicitHeight, itemPrice.implicitHeight)
-                        Label {
-                            id: itemLabel
-                            objectName: "receiptItemLabel"
-                            anchors.left: parent.left
-                            anchors.right: itemPrice.left
-                            anchors.rightMargin: 16
-                            anchors.verticalCenter: parent.verticalCenter
-                            elide: Text.ElideRight
-                            font.pixelSize: Theme.fontMd
-                            color: Theme.textPrimary
-                            text: modelData.label || ""
+                        spacing: 2
+                        Item {
+                            width: 688
+                            height: Math.max(itemLabel.implicitHeight, itemPrice.implicitHeight)
+                            Label {
+                                id: itemLabel
+                                objectName: "receiptItemLabel"
+                                anchors.left: parent.left
+                                anchors.right: itemPrice.left
+                                anchors.rightMargin: 16
+                                anchors.verticalCenter: parent.verticalCenter
+                                elide: Text.ElideRight
+                                font.pixelSize: Theme.fontMd
+                                color: Theme.textPrimary
+                                text: modelData.label || ""
+                            }
+                            Label {
+                                id: itemPrice
+                                objectName: "receiptItemPrice"
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                horizontalAlignment: Text.AlignRight
+                                font.pixelSize: Theme.fontMd
+                                font.features: ({ "tnum": 1 })
+                                color: Theme.textPrimary
+                                text: modelData.price || ""
+                            }
                         }
                         Label {
-                            id: itemPrice
-                            objectName: "receiptItemPrice"
-                            anchors.right: parent.right
-                            anchors.verticalCenter: parent.verticalCenter
-                            horizontalAlignment: Text.AlignRight
-                            font.pixelSize: Theme.fontMd
-                            font.features: ({ "tnum": 1 })
-                            color: Theme.textPrimary
-                            text: modelData.price || ""
+                            visible: !!modelData.note
+                            x: 16
+                            width: 672
+                            elide: Text.ElideRight
+                            font.pixelSize: Theme.fontBodySm
+                            color: Theme.textMuted
+                            text: modelData.note ? "Note: " + modelData.note : ""
                         }
                     }
                 }
                 Label { visible: !!v.saved.more; width: 688; font.pixelSize: Theme.fontMd; font.bold: true; text: v.saved.more || "" }
+                Label {
+                    objectName: "savedSaleNote"
+                    visible: !!v.saved.saleNote
+                    width: 688
+                    elide: Text.ElideRight
+                    font.pixelSize: Theme.fontBodySm
+                    color: Theme.textMuted
+                    text: v.saved.saleNote ? "Note: " + v.saved.saleNote : ""
+                }
             }
         }
         Row {

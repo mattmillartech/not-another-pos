@@ -39,12 +39,24 @@ from ..domain.receipt import (
     format_receipt,
     format_receipt_line,
     format_receipt_line_parts,
+    format_receipt_lines,
     format_refund_receipt,
     sample_receipt,
 )
 from ..domain.refunds import CARDS, INVOICE
 from ..domain.reports import Corrected
-from ..domain.sale import CUSTOM_LABEL, MAX_CUSTOM, Line, Payment, Product, Sale, item_count, scanned, supplier_problem
+from ..domain.sale import (
+    CUSTOM_LABEL,
+    MAX_CUSTOM,
+    MAX_NOTE,
+    Line,
+    Payment,
+    Product,
+    Sale,
+    item_count,
+    scanned,
+    supplier_problem,
+)
 from ..domain.scale import (
     TARE_MANUAL,
     TARE_NONE,
@@ -375,7 +387,7 @@ class Controller(
         self._last_z_report: tuple[str, ...] = ()
         self._close_done_method_page = 0
         self._close_done_from_history = False
-        self._undo: tuple[list[Line], Discount | None] | None = None  # the lines and discount before the last removal
+        self._undo: tuple[list[Line], Discount | None, str] | None = None
         self._parked_open = False
         self._parked_page = 0
         self._active: int | None = None  # the parked cart that the sale on screen was resumed from
@@ -386,6 +398,7 @@ class Controller(
         self._confirm_discard: int | None = None
         self._confirm_clear = False
         self._note_for: int | None = None
+        self._note_line: int | None = None
 
         self._agent = AgentReview(AgentDesk(self.till, self.till.agent_dir)) if self.till.agent_dir else None
         self._agent_error = ""
@@ -1119,7 +1132,8 @@ class Controller(
             if naming.purpose == "barcode" and self.scanner is not None
             else naming.hint,
             "message": naming.message,
-            "admin": naming.purpose not in ("custom", "note", "search", "invoice", "setup_shop_name")
+            "admin": naming.purpose
+            not in ("custom", "note", "line_note", "sale_note", "search", "invoice", "setup_shop_name")
             and (naming.purpose != "drawer_reason" or self._elevated),
         }
 
@@ -1439,6 +1453,7 @@ class Controller(
             "parkedPages": self._parked_pages(),
             "subtotal": money(sale.subtotal),
             "total": money(sale.total),
+            "saleNote": sale.note,
             "taxAdded": money(sale.tax_added),
             "taxIncluded": money(sale.tax_included),
             "taxText": self._tax_text(),
@@ -1717,10 +1732,13 @@ class Controller(
             parts.append(line_off)
         if not line.custom and self._product_removed(line.product.key):
             parts.append("Removed from catalogue")
+        if line.note:
+            parts.append(f"Note: {line.note}")
         return {
             "index": index,
             "name": line.product.display_name,
             "detail": " \u00b7 ".join(parts),
+            "note": line.note,
             "quantity": quantity_text(line.quantity) + unit,
             "weights": weights,
             "weighed": line.product.weighed,
@@ -3301,23 +3319,26 @@ class Controller(
         if self._line is not None:
             self._reset_weighing()
         self.sale.lines.clear()
+        self.sale.note = ""
+        self._note_line = None
         self._checkout = uuid4().hex  # a reversal recorded so far belongs to this customer, not the next
         self.sale.discount, self._discounting, self._discount_line = None, "", None
         self._allowed = set()
         self._emit()
 
-    def _basket_before_discount(self, index: int) -> tuple[list[Line], Discount | None] | None:
+    def _basket_before_discount(self, index: int) -> tuple[list[Line], Discount | None, str] | None:
         """What Undo may bring back. Never an admin's price or discount that has been taken off since."""
         return None if self._admins_line_discount(self.sale.lines[index]) else self._basket()
 
-    def _basket(self) -> tuple[list[Line], Discount | None]:
-        return [replace(line) for line in self.sale.lines], self.sale.discount
+    def _basket(self) -> tuple[list[Line], Discount | None, str]:
+        return [replace(line) for line in self.sale.lines], self.sale.discount, self.sale.note
 
     @Slot()
     def undo(self) -> None:
         if self._undo is not None and self._can_edit():
             self._confirm_clear = False
-            (self.sale.lines, self.sale.discount), self._undo = self._undo, None
+            (self.sale.lines, self.sale.discount, self.sale.note), self._undo = self._undo, None
+            self._note_line = None
             if self._line is not None:  # its position in the old list means nothing now
                 self._reset_weighing()
             if self._discount_line is not None:
@@ -3349,6 +3370,7 @@ class Controller(
         self._custom, self._custom_label, self._custom_tax = False, "", ""
         self._parked_open, self._confirm_discard = False, None
         self._confirm_clear = False
+        self._note_line = None
         self._notice, self._short = [], set()
         self._unsaved, self._kept, self._restored, self._settling = None, True, False, ""
 
@@ -3360,8 +3382,11 @@ class Controller(
 
     def _park(self, clerk: str) -> str:
         """Hold the basket on screen for this clerk and put an empty one there. Returns what to say."""
+        note = self.sale.note
         try:
             held = self.till.park(clerk, self.sale, self._checkout, self._active)
+            if not note and held.note:
+                self.till.set_parked_note(held.id, "")
         except SaveFailed as error:
             return f"Not held: {error}"
         self._show_sale(self._new_sale(), uuid4().hex, None, clerk)
@@ -3428,6 +3453,7 @@ class Controller(
                 line = replace(line, product=replace(line.product, stock=product.stock, hidden=product.hidden))
             sale.lines.append(line)
         sale.discount = cart.discount
+        sale.note = cart.note
         self._show_sale(sale, cart.checkout, cart.id, self._clerk)
         (self._notice, self._short), self._notice_page = self._resume_notes(resumed), 0
         if resumed.held:
@@ -3548,7 +3574,43 @@ class Controller(
             return
         self._note_for = parked_id
         self._confirm_discard = None
-        self._naming = Naming("note", cart.note)
+        self._naming = Naming(
+            "note",
+            cart.note,
+            hint=f"Leave blank to clear. Up to {MAX_NOTE} characters.",
+            max_length=MAX_NOTE,
+        )
+        self._emit()
+
+    @Slot(int)
+    def editLineNote(self, index: int) -> None:
+        if not self._can_edit() or not (0 <= index < len(self.sale.lines)):
+            return
+        self._confirm_clear = False
+        self._note_line = index
+        line = self.sale.lines[index]
+        self._naming = Naming(
+            "line_note",
+            line.note,
+            title=f"Note for {line.product.display_name}",
+            hint=f"Leave blank to clear. Up to {MAX_NOTE} characters.",
+            max_length=MAX_NOTE,
+        )
+        self._emit()
+
+    @Slot()
+    def editSaleNote(self) -> None:
+        if not self._can_edit() or not self.sale.lines:
+            return
+        self._confirm_clear = False
+        self._note_line = None
+        self._naming = Naming(
+            "sale_note",
+            self.sale.note,
+            title="Note for this sale",
+            hint=f"Leave blank to clear. Up to {MAX_NOTE} characters.",
+            max_length=MAX_NOTE,
+        )
         self._emit()
 
     # ----- paying -----
@@ -4158,13 +4220,14 @@ class Controller(
                 tare_source=line.tare_source,
                 typed_weight=line.typed_weight,
                 total_cents=line.gross,
+                note=line.note,
             )
             for line in self.sale.priced()
         ]
 
     def _receipt_lines(self) -> list[str]:
         """Each line of the sale on screen as the customer pays it."""
-        return [format_receipt_line(line) for line in self._sale_receipt_lines()]
+        return format_receipt_lines(self._sale_receipt_lines())
 
     def _receipt(self, number: int, lines: list[str], change: int) -> tuple[str, ...]:
         """The whole receipt for the sale on screen, for the printer."""
@@ -4189,6 +4252,7 @@ class Controller(
             tax_total=sale.tax_total,
             rounding=sale.rounding,
             change=change,
+            sale_note=sale.note,
             prefix=prefix,
         )
 
@@ -4206,13 +4270,14 @@ class Controller(
             number=saved.number,
             clerk=saved.clerk,
             when=when,
-            lines=[format_receipt_line(line) for line in saved.lines],
+            lines=format_receipt_lines(saved.lines),
             total=saved.total,
             payments=payments,
             discounts=saved.discount,
             tax_total=saved.tax_total,
             rounding=saved.rounding,
             change=saved.change,
+            sale_note=saved.note,
             prefix=(
                 *(("TRIAL: not a real sale",) if self.hardware is not None else ()),
                 *(("Way of paying corrected after the sale",) if saved.corrected else ()),
@@ -4495,13 +4560,14 @@ class Controller(
             return
         self._unsaved, self._recorded, self._active, self._restored = None, True, None, False
         receipt_lines = self._sale_receipt_lines()
-        lines = [format_receipt_line(line) for line in receipt_lines]
+        lines = format_receipt_lines(receipt_lines)
         items = [
-            {"label": label, "price": price}
-            for label, price in (format_receipt_line_parts(line) for line in receipt_lines[:RECEIPT_ROWS])
+            {"label": label, "price": price, "note": line.note}
+            for line in receipt_lines[:RECEIPT_ROWS]
+            for label, price in (format_receipt_line_parts(line),)
         ]
         self._last_receipt = self._receipt(number, lines, change)
-        more = len(lines) - RECEIPT_ROWS
+        more = len(receipt_lines) - RECEIPT_ROWS
         bill = self.sale.invoice
         pulses: list[Callable[[], str]] = []
         with self.till.defer_drawer(pulses.append):
@@ -4514,8 +4580,9 @@ class Controller(
             "change": money(change),
             "hasChange": change > 0,
             "invoice": f"{money(bill.applied)} on an invoice to {bill.customer}, not paid yet" if bill else "",
-            "lines": lines[:RECEIPT_ROWS],
+            "lines": [format_receipt_line(line) for line in receipt_lines[:RECEIPT_ROWS]],
             "items": items,
+            "saleNote": self.sale.note,
             "more": f"and {more} more {'line' if more == 1 else 'lines'}" if more > 0 else "",
             "drawerAlert": drawer_alert,
             "printerAlert": "",
@@ -4833,7 +4900,8 @@ class Controller(
     @Slot(str)
     def nameKey(self, key: str) -> None:
         naming = self._naming
-        if naming and len(key) == 1 and key.lower() in NAME_KEYS and len(naming.text) < NAME_LENGTH:
+        limit = (naming.max_length or NAME_LENGTH) if naming else NAME_LENGTH
+        if naming and len(key) == 1 and key.lower() in NAME_KEYS and len(naming.text) < limit:
             char = key if key.isupper() else (key.upper() if self._naming_view()["upper"] else key)
             naming.text += char
             naming.shift, naming.message = False, ""
@@ -4859,7 +4927,7 @@ class Controller(
 
     @Slot()
     def nameCancel(self) -> None:
-        self._naming, self._note_for, self._new_barcode = None, None, ""
+        self._naming, self._note_for, self._note_line, self._new_barcode = None, None, None, ""
         self._emit()
 
     @Slot()
@@ -4896,6 +4964,10 @@ class Controller(
             self._emit()
             return
         if naming.purpose == "note":
+            if len(name) > MAX_NOTE:
+                naming.message = f"Use {MAX_NOTE} characters or fewer."
+                self._emit()
+                return
             parked_id = self._note_for
             if parked_id is None:
                 self._naming = None
@@ -4905,6 +4977,37 @@ class Controller(
                 self._naming, self._note_for = None, None
             else:
                 naming.message = self._message
+            self._emit()
+            return
+        if naming.purpose == "line_note":
+            if len(name) > MAX_NOTE:
+                naming.message = f"Use {MAX_NOTE} characters or fewer."
+                self._emit()
+                return
+            index = self._note_line
+            if index is None or not self._can_edit() or not (0 <= index < len(self.sale.lines)):
+                self._naming, self._note_line = None, None
+                self._emit()
+                return
+            if self.sale.lines[index].note != name:
+                self._undo = self._basket()
+                self.sale.set_line_note(index, name)
+            self._naming, self._note_line = None, None
+            self._emit()
+            return
+        if naming.purpose == "sale_note":
+            if len(name) > MAX_NOTE:
+                naming.message = f"Use {MAX_NOTE} characters or fewer."
+                self._emit()
+                return
+            if not self._can_edit():
+                self._naming = None
+                self._emit()
+                return
+            if self.sale.note != name:
+                self._undo = self._basket()
+                self.sale.set_note(name)
+            self._naming = None
             self._emit()
             return
         if not self._elevated:
