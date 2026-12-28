@@ -8,8 +8,14 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
+env:
+  UV_VERSION: "0.14.0"
+# Job time limits only end a job that has hung. The longest of each kind over the runs of
+# ecbedaa, 8827e91 and d8c6277: Windows tests 16.5 minutes, Linux tests 8.2, packaging 5.4,
+# install checks 2.4.
 jobs:
   test:
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -19,6 +25,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: astral-sh/setup-uv@v10.4.2
         with:
+          version: ${{ env.UV_VERSION }}
           python-version: "3.15"
           enable-cache: true
           cache-dependency-glob: "uv.lock"
@@ -48,7 +55,9 @@ jobs:
 
   arch:
     name: test (arch)
+    timeout-minutes: 30
     runs-on: ubuntu-24.04
+    # Arch Linux is a rolling release, so it is tested as it is today.
     container: archlinux:latest
     steps:
       - name: Display libraries
@@ -56,6 +65,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: astral-sh/setup-uv@v10.4.2
         with:
+          version: ${{ env.UV_VERSION }}
           python-version: "3.15"
           enable-cache: true
           cache-dependency-glob: "uv.lock"
@@ -79,15 +89,20 @@ jobs:
 
   fedora:
     name: test (fedora)
+    timeout-minutes: 30
     runs-on: ubuntu-24.04
-    container: fedora:latest
+    container: fedora:45
     steps:
       - name: Display libraries
         run: dnf install -y git libglvnd-egl libglvnd-glx libxkbcommon libxkbcommon-x11 fontconfig dbus-libs glib2 libxcb xcb-util xcb-util-cursor xcb-util-image xcb-util-keysyms xcb-util-renderutil xcb-util-wm
       - uses: actions/checkout@v7.0.1
       - uses: astral-sh/setup-uv@v10.4.2
         with:
+          version: ${{ env.UV_VERSION }}
           python-version: "3.15"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+          cache-suffix: "fedora"
       - run: uv sync --locked --extra agent
       - name: Check XCB plugin dependencies
         run: |
@@ -109,6 +124,7 @@ jobs:
   # dependency the package forgot to name is not already there from the build.
   package-deb:
     name: package (deb)
+    timeout-minutes: 30
     runs-on: ubuntu-24.04
     container: ubuntu:24.04
     steps:
@@ -117,6 +133,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: astral-sh/setup-uv@v10.4.2
         with:
+          version: ${{ env.UV_VERSION }}
           python-version: "3.15"
           enable-cache: false
       - name: Build the .deb
@@ -133,7 +150,6 @@ jobs:
     name: install (deb)
     needs: package-deb
     runs-on: ubuntu-24.04
-    # These jobs took 48 to 75 seconds at 568a7ea. This only ends one that has hung.
     timeout-minutes: 10
     container: ubuntu:24.04
     steps:
@@ -149,6 +165,7 @@ jobs:
 
   package-arch:
     name: package (arch)
+    timeout-minutes: 30
     runs-on: ubuntu-24.04
     container: archlinux:latest
     steps:
@@ -157,6 +174,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: astral-sh/setup-uv@v10.4.2
         with:
+          version: ${{ env.UV_VERSION }}
           python-version: "3.15"
           enable-cache: false
       - name: Build the package from the PKGBUILD
@@ -173,7 +191,6 @@ jobs:
     name: install (arch)
     needs: package-arch
     runs-on: ubuntu-24.04
-    # These jobs took 48 to 75 seconds at 568a7ea. This only ends one that has hung.
     timeout-minutes: 10
     container: archlinux:latest
     steps:
@@ -189,14 +206,16 @@ jobs:
 
   package-rpm:
     name: package (rpm)
+    timeout-minutes: 30
     runs-on: ubuntu-24.04
-    container: fedora:latest
+    container: fedora:45
     steps:
       - name: Build tools
         run: dnf install -y git rpm-build python3-devel python3-hatchling python3-pip systemd-rpm-macros
       - uses: actions/checkout@v7.0.1
       - uses: astral-sh/setup-uv@v10.4.2
         with:
+          version: ${{ env.UV_VERSION }}
           python-version: "3.15"
           enable-cache: false
       - name: Build the .rpm
@@ -213,9 +232,8 @@ jobs:
     name: install (rpm)
     needs: package-rpm
     runs-on: ubuntu-24.04
-    # These jobs took 48 to 75 seconds at 568a7ea. This only ends one that has hung.
     timeout-minutes: 10
-    container: fedora:latest
+    container: fedora:45
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/download-artifact@v8.0.2
@@ -229,11 +247,13 @@ jobs:
 
   package-windows:
     name: package (windows)
+    timeout-minutes: 30
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: astral-sh/setup-uv@v10.4.2
         with:
+          version: ${{ env.UV_VERSION }}
           python-version: "3.15"
           enable-cache: false
       # A file an earlier build left behind must not reach the installer; the install job looks.
@@ -251,7 +271,6 @@ jobs:
     name: install (windows)
     needs: package-windows
     runs-on: windows-2025
-    # These jobs took 48 to 75 seconds at 568a7ea. This only ends one that has hung.
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
