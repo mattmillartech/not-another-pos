@@ -20,6 +20,8 @@ from PySide6.QtCore import Property, QCoreApplication, QObject, QTimer, Signal, 
 from .. import demo
 from ..agent.exchange import ExchangeBusy
 from ..agent.protocol import Proposal
+from ..data.invoices import InvoiceStore
+from ..data.reports import ReportStore
 from ..data.reports import local as local_time
 from ..data.store import MAX_DRAWER_CASH, SavedReceipt, SavedRefundReceipt
 from ..devices import BarcodeScanner, CashDrawer, DeviceError, Patience, ReceiptPrinter
@@ -97,6 +99,7 @@ TABS = 5  # category buttons on the sale screen, Favourites and More included
 ADMIN_ROWS = 7  # products on one page of the admin list
 # Those that need the admin passcode.
 ADMIN_SCREENS = (
+    "admin_home",
     "admin",
     "agent",
     "settings",
@@ -1460,6 +1463,7 @@ class Controller(
             "saved": self._saved,
             "scannerProblem": self._scanner_problem(),
             "admin": self._admin_view(),
+            "adminHome": self._admin_home_view() if self._screen == "admin_home" and self._elevated else {},
             "hasAgent": self._agent is not None,
             "agentPending": len(self._agent.desk.proposals) if self._agent else 0,
             "agentError": self._agent_error,
@@ -2060,6 +2064,22 @@ class Controller(
         if self._admin_export_kind == "catalogue":
             return "napos-catalogue-export.csv"
         return ""
+
+    def _admin_home_view(self) -> dict[str, str]:
+        """The line under each tile: what is waiting there."""
+        unpaid = InvoiceStore(self.till.store).counts()[0]
+        closes = ReportStore(self.till.store).close_history()
+        last = datetime.fromisoformat(closes[0].at).astimezone() if closes else None
+        waiting = len(self._agent.desk.proposals) if self._agent else 0
+        return {
+            "admin": f"{len(self.products)} products",
+            "refund": "Refund or correct a past sale",
+            "invoices": f"{unpaid} unpaid" if unpaid else "Nothing unpaid",
+            "payouts": "Pay out, and what was paid",
+            "reports": f"Last close {last:%b} {last.day}" if last else "Not closed yet",
+            "settings": "No backup set up" if self._backup_warning() else "Staff, shop, devices, backups",
+            "agent": f"{waiting} to review" if waiting else "Nothing waiting",
+        }
 
     def _admin_view(self) -> dict[str, Any]:
         p = self.products.get(self._admin)

@@ -10,7 +10,7 @@ Item {
     property bool picked: !!one.name
 
     Header { app: screen.app; title: "ADMIN  \u00b7  Staff"; admin: true; bannerRight: 632 }
-    Btn { x: 640; y: 4; width: 88; height: 48; text: "Admin"; onTapped: screen.app.go("admin") }
+    Btn { x: 640; y: 4; width: 88; height: 48; text: "Admin"; onTapped: screen.app.go("admin_home") }
     Btn { x: 736; y: 4; width: 104; height: 48; text: "Settings"; onTapped: screen.app.go("settings") }
     Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: screen.app.go("sell") }
 
@@ -26,25 +26,24 @@ Item {
         x: 16; y: 124; spacing: 10
         Repeater {
             model: screen.s.rows || []
-            Rectangle {
-                width: 488; height: 68; radius: Theme.radiusMd
-                color: modelData.on ? Theme.selected : Theme.surface
-                border.color: modelData.on ? color : Theme.border
+            ListRow {
+                width: 488; height: 68
+                selected: !!modelData.on
+                onTapped: screen.app.staffPick(modelData.name)
                 Label {
                     x: 14; y: 10; width: 460
                     font.pixelSize: Theme.fontBody; font.bold: true
                     elide: Text.ElideRight
-                    color: modelData.on ? Theme.textOnDark : Theme.textPrimary
+                    color: Theme.textPrimary
                     text: modelData.name
                 }
                 Label {
                     x: 14; y: 38; width: 460
                     font.pixelSize: Theme.fontBodySm
                     elide: Text.ElideRight
-                    color: modelData.on ? Theme.textOnSelectedMuted : Theme.textMuted
+                    color: Theme.textMuted
                     text: modelData.detail
                 }
-                MouseArea { anchors.fill: parent; onClicked: screen.app.staffPick(modelData.name) }
             }
         }
     }

@@ -102,7 +102,7 @@ def test_each_admin_section_leads_back_to_admin_without_locking(shop: Shop, scre
             assert not any(one.at.intersects(other.at) for other in header[number + 1 :]), one
     (back,) = [words for words in header if words.text == "Admin"]
     shop.tap_at(round(back.at.center().x()), round(back.at.center().y()))
-    assert shop.app.view["screen"] == "admin" and not shop.app.view["lock"]
+    assert shop.app.view["screen"] == "admin_home" and not shop.app.view["lock"]
 
 
 def test_refund_header_geometry_in_list_and_detail_modes(shop: Shop) -> None:
@@ -526,7 +526,7 @@ def test_setup_screen_keypad_disables_ok_until_ready_and_completes_setup(
         setup_shop.read("\u232b")
         ok = setup_shop.button("OK")
         assert ok.property("primary") is True
-        assert not ok.isEnabled() and ok.property("color").name() == "#e4e4e4"
+        assert not ok.isEnabled() and ok.property("color").name() == "#dde1e5"
 
         # Clicking disabled OK does not invoke setupOk
         setup_shop.tap("OK")

@@ -4,6 +4,19 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from concurrent.futures import ThreadPoolExecutor
+    from typing import Any
+
+    from ..domain.sale import Product, Sale
+    from ..services.access import Attempt
+    from ..services.day_close import DaySummary
+    from ..services.refunds import RefundDesk
+    from ..services.till import Till
+    from .importing import CatalogImportDesk
+    from .picking import Picking
 
 
 class Good(str):
@@ -21,3 +34,100 @@ class Naming:
     title: str = ""
     hint: str = ""  # an example, or what else helps, under what is typed
     done: Callable[[str], str] | None = None  # takes the text on OK, and says what is wrong with it, if anything
+
+
+class ControllerHost:
+    """Type-checking base for UI screen mixins; empty at runtime so QObject's metaclass is unaffected."""
+
+    if TYPE_CHECKING:
+        till: Till
+        sale: Sale
+        now: Callable[[], float]
+        changed: Any
+        _screen: str
+        _elevated: bool
+        _clerk: str
+        _drawer_activity: int
+        _message: str
+        _entry: str
+        _pay: str
+        _staged_card: str
+        _reversing: bool
+        _unsaved: int | None
+        _importer: CatalogImportDesk
+        _owner: str
+        _restored: bool
+        _naming: Naming | None
+        _desk: RefundDesk
+        _admin: str
+        _admin_category: str
+        _admin_group: str
+        _admin_page: int
+        _known_categories: list[str]
+        _choosing: Picking | None
+        _confirm_remove_picture: bool
+
+        @property
+        def products(self) -> dict[str, Product]: ...
+
+        def _emit(self, message: str = "") -> None: ...
+        def _open_naming(
+            self,
+            purpose: str,
+            text: str = "",
+            *,
+            title: str = "",
+            hint: str = "",
+            done: Callable[[str], str] | None = None,
+        ) -> None: ...
+        def _run_action(
+            self,
+            screen: str,
+            act: Callable[[], str | None],
+            *,
+            allow: bool = True,
+            save_prefix: str = "Not saved: ",
+            before: Callable[[], None] | None = None,
+            after: Callable[[], None] | None = None,
+        ) -> None: ...
+        def _emit_drawer_fallback(self, problem: str) -> None: ...
+        def _dispatch_drawer(
+            self,
+            pulses: list[Callable[[], str]],
+            on_problem: Callable[[str], None],
+            *,
+            then: Callable[[], None] | None = None,
+        ) -> None: ...
+        def _ask_admin(
+            self,
+            then: str,
+            message: str = "",
+            act: Callable[[str], None] | None = None,
+            record: Callable[[tuple[Attempt, str]], tuple[Attempt, str]] | None = None,
+        ) -> None: ...
+        def _run_off_thread(
+            self,
+            work: Callable[[], Any],
+            on_done: Callable[[Any, Exception | None], None],
+            *,
+            executor: ThreadPoolExecutor | None = None,
+        ) -> None: ...
+        def _clear_past_reprint(self) -> None: ...
+        def _clear_receipt_preview(self) -> None: ...
+        def _open_receipt_preview(self, number: int, screen: str) -> None: ...
+        def _past_reprint_view(self, screen: str, number: int | None) -> dict[str, Any]: ...
+        def _reprint_past(self, number: int, screen: str) -> None: ...
+        def _take_marks(self) -> list[str]: ...
+        def _split(self) -> int: ...
+        def _typed_cents(self) -> int | None: ...
+        def _pay_step(self, change: Callable[[], object]) -> str: ...
+        def _finish_or_stay(self, change: int) -> None: ...
+        def _day(self) -> DaySummary: ...
+        def _unfinished(self) -> bool: ...
+        def _method_name(self, method: str) -> str: ...
+        def _open_close_history(self, close_id: int) -> str: ...
+        def _change_product(self, **changes: object) -> bool: ...
+        def _supplier_names(self) -> list[str]: ...
+        def _save(self, write: Callable[[], None]) -> bool: ...
+        def newCategory(self) -> None: ...
+        def editSupplier(self, new: bool = False) -> None: ...

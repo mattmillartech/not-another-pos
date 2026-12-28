@@ -10,7 +10,7 @@ Item {
     Btn { x: 488; y: 4; width: 200; height: 48; size: 15; visible: (!!d.corrections || (d.correctionEntries || []).length > 0) && !screen.listing; text: d.correctionNote ? "Payments corrected\nincl. closed days" : "Payments corrected"; onTapped: screen.listing = true }
     CorrectionsList { visible: screen.listing; ways: d.correctionWays || []; entries: d.correctionEntries || []; note: d.correctionNote || ""; onDone: screen.listing = false }
     // After a close, Done is the only way out: it signs the clerk out.
-    Btn { visible: !!d.fromHistory; x: 696; y: 4; width: 144; height: 48; text: "Admin"; onTapped: screen.app.go("admin") }
+    Btn { visible: !!d.fromHistory; x: 696; y: 4; width: 144; height: 48; text: "Admin"; onTapped: screen.app.go("admin_home") }
     Btn { visible: !!d.fromHistory; x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: screen.app.go("sell") }
 
     // Centered headline block

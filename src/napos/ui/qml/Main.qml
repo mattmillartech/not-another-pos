@@ -9,6 +9,7 @@ Rectangle {
     Component { id: startScreenComponent; StartScreen { app: componentRoot.app } }
     Component { id: payScreenComponent; PayScreen { app: componentRoot.app } }
     Component { id: savedScreenComponent; SavedScreen { app: componentRoot.app } }
+    Component { id: adminHomeScreenComponent; AdminHomeScreen { app: componentRoot.app } }
     Component { id: adminScreenComponent; AdminScreen { app: componentRoot.app } }
     Component { id: agentScreenComponent; AgentScreen { app: componentRoot.app } }
     Component { id: importScreenComponent; ImportScreen { app: componentRoot.app } }
@@ -49,6 +50,7 @@ Rectangle {
                 case "start": return startScreenComponent
                 case "pay": return payScreenComponent
                 case "saved": return savedScreenComponent
+                case "admin_home": return adminHomeScreenComponent
                 case "admin": return adminScreenComponent
                 case "agent": return agentScreenComponent
                 case "import": return importScreenComponent
