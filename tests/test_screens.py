@@ -7,7 +7,7 @@ from pathlib import Path
 from threading import Event, Thread
 
 import pytest
-from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer, QUrl
+from PySide6.QtCore import QEventLoop, QObject, QPoint, QPointF, Qt, QTimer, QUrl
 from PySide6.QtGui import QFont, QFontDatabase, QFontMetrics, QGuiApplication, QImage
 from PySide6.QtTest import QTest
 from ui_helpers import admin, enter, labels, sell, type_keys
@@ -1685,8 +1685,12 @@ def test_a_long_label_stays_inside_its_field(screen) -> None:
         controller.nameShift()
         controller.nameKey("w")
     QTest.qWait(50)
-    _, left, _, right, _ = next(entry for entry in labels(view.rootObject()) if entry[0].endswith("W|"))
-    assert left >= 16 and right <= 1008
+    typed = view.rootObject().findChild(QObject, "typedText")
+    assert typed.property("text").endswith("W") and typed.property("clip")
+    cursor = typed.property("cursorRectangle")
+    left = typed.mapToScene(QPointF(0, 0)).x()
+    assert left >= 16 and left + typed.width() <= 1008
+    assert 0 <= cursor.x() <= typed.width()  # the end being typed has scrolled into view
 
 
 def test_refunding_custom_amount_never_prompts_restock(screen) -> None:
