@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import itertools
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
+from random import Random
 
 import pytest
-from hypothesis import HealthCheck, given, settings
-from hypothesis import strategies as st
 from sqlcipher3 import dbapi2 as sqlcipher
 from trial import add_demo_voucher
 
@@ -23,7 +21,7 @@ from napos.devices import CashDrawerSimulator
 from napos.domain.catalog_csv import auto_map_headers, export_catalog_csv, parse_csv_bytes, validate_import
 from napos.domain.invoices import WAYS
 from napos.domain.methods import FREE_CHANGE, MAX_ACTIVE, MAX_CHANGE, OtherMethod
-from napos.domain.refunds import CASH, INVOICE, Method, clash
+from napos.domain.refunds import CASH, INVOICE, Method, RefundBlocked, clash
 from napos.domain.reports import voucher_table
 from napos.domain.sale import Product, Sale
 from napos.services.access import hash_passcode
@@ -713,96 +711,95 @@ def test_a_checkout_with_an_invoice_from_before_the_upgrade_can_be_saved(
 # ----- sales nobody would think of, returned bit by bit -----
 
 
-_PAYMENT_METHOD_TURNS = itertools.count()
-
-
-def pay_with_hypothesis(sale: Sale, data: st.DataObject) -> None:
-    chosen_methods = data.draw(st.permutations(sorted(sale.methods)))[:3]
-    for method in chosen_methods:
+def pay_at_random(sale: Sale, chance: Random) -> None:
+    for method in chance.sample(sorted(sale.methods), k=3):
         most = sale.due_for(method)
         if not most or sale.refuses(method):
             continue
         rules = sale.rules_for(method)
         if rules.denomination:
-            count = data.draw(st.integers(min_value=1, max_value=-(-most // rules.denomination)))
-            sale.pay_other(method, rules.denomination * count)
+            sale.pay_other(method, rules.denomination * chance.randint(1, -(-most // rules.denomination)))
         else:
-            if data.draw(st.booleans()):
-                sale.pay_other(method, data.draw(st.integers(min_value=1, max_value=most)))
-            else:
-                sale.pay_other(method, most + 777 * rules.change)
+            sale.pay_other(method, chance.randint(1, most) if chance.random() < 0.6 else most + 777 * rules.change)
     for method in ("Debit", "Credit", "Debit"):
-        if sale.due > 0 and data.draw(st.booleans()):
-            sale.pay_exact(method, data.draw(st.integers(min_value=1, max_value=sale.due)))
-    if sale.due > 0 and data.draw(st.booleans()):
-        invoice_amt = sale.due if data.draw(st.booleans()) else data.draw(st.integers(min_value=1, max_value=sale.due))
-        sale.pay_invoice(invoice_amt, "Ash")
+        if sale.due > 0 and chance.random() < 0.3:
+            sale.pay_exact(method, chance.randint(1, sale.due))
+    if sale.due > 0 and chance.random() < 0.4:
+        sale.pay_invoice(chance.choice((sale.due, chance.randint(1, sale.due))), "Ash")
     if sale.due > 0:
         sale.pay_cash(sale.cash_due)
 
 
-@settings(max_examples=25, suppress_health_check=[HealthCheck.function_scoped_fixture])
-@given(data=st.data())
-def test_any_run_of_returns_keeps_every_method_to_its_rules(till: Till, data: st.DataObject) -> None:
-    turn = next(_PAYMENT_METHOD_TURNS)
+@pytest.mark.parametrize("seed", range(8))
+def test_any_run_of_returns_keeps_every_method_to_its_rules(till: Till, seed: int) -> None:
+    chance = Random(seed)
     for product in list(till.products.values()):
-        marks = frozenset(key for key in ("Voucher", "tokens", "meal") if data.draw(st.booleans()))
+        marks = frozenset(key for key in ("Voucher", "tokens", "meal") if chance.random() < 0.6)
         till.put_product(replace(product, eligible=marks))
     service = InvoiceService(till, 5)
-    unweighed = [p.key for p in till.products.values() if not p.weighed]
-    keys = data.draw(st.lists(st.sampled_from(unweighed), min_size=1, max_size=5))
-    sale = basket(till, *keys)
-    pay_with_hypothesis(sale, data)
-    number = till.complete(f"h-{turn}", "Alex", sale)
-    rules = {p.method: p.rules for p in sale.payments if p.rules}
-    vouchers = {p.method: p.received // p.rules.denomination for p in sale.payments if p.rules and p.rules.denomination}
-    applied = {method: sum(p.applied for p in sale.payments if p.method == method) for method in rules}
-    gave_cash = came_in = 0
-    for step in range(100):
-        past = till.past_sale(number)
-        left = [line.quantity - line.returned for line in past.lines]
-        if not any(left):
-            break
-        invoice = service.book.invoice(number) if sale.invoice else None
-        if invoice and invoice.owed and data.draw(st.booleans()):
-            way = data.draw(st.sampled_from(WAYS))
-            came_in += service.to_take(invoice, way)
-            assert service.mark_paid(f"hi-{turn}-{step}", invoice, way, "", "Alex", "1234", 0.0)[0]
-        back = [data.draw(st.sampled_from((0, some, some // 2 // 1000 * 1000))) for some in left]
-        if not any(back):
-            first_open = next(i for i, some in enumerate(left) if some > 0)
-            back[first_open] = left[first_open]
-        instead = data.draw(st.booleans())
-        quotes = till.quotes(number, back, instead)
-        quote = data.draw(st.sampled_from(quotes))
-        till.refund(f"hr-{turn}.{step}", number, "Alex", "Damaged", quote, frozenset(), instead)
-        gave_cash += quote.handover.cash
-        past = till.past_sale(number)
-        held = [part for refund in past.refunds for part in refund.methods]
+    blocked = 0
+    for turn in range(40):
+        sale = basket(
+            till, *chance.choices([p.key for p in till.products.values() if not p.weighed], k=chance.randint(1, 5))
+        )
+        pay_at_random(sale, chance)
+        number = till.complete(f"{turn}", "Alex", sale)
+        rules = {p.method: p.rules for p in sale.payments if p.rules}
+        vouchers = {
+            p.method: p.received // p.rules.denomination for p in sale.payments if p.rules and p.rules.denomination
+        }
+        applied = {method: sum(p.applied for p in sale.payments if p.method == method) for method in rules}
+        gave_cash = came_in = 0
+        for step in range(100):
+            past = till.past_sale(number)
+            left = [line.quantity - line.returned for line in past.lines]
+            if not any(left):
+                break
+            invoice = service.book.invoice(number) if sale.invoice else None
+            if invoice and invoice.owed and chance.random() < 0.3:
+                way = chance.choice(WAYS)
+                came_in += service.to_take(invoice, way)
+                assert service.mark_paid(f"i{turn}", invoice, way, "", "Alex", "1234", 0.0)[0]
+            back = [chance.choice((0, some, some // 2 // 1000 * 1000)) for some in left]
+            if not any(back):
+                continue
+            instead = chance.random() < 0.5
+            try:
+                quote = chance.choice(till.quotes(number, back, instead))
+            except RefundBlocked:
+                blocked += 1
+                break
+            till.refund(f"{turn}.{step}", number, "Alex", "Damaged", quote, frozenset(), instead)
+            gave_cash += quote.handover.cash
+            past = till.past_sale(number)
+            held = [part for refund in past.refunds for part in refund.methods]
+            for method, rule in rules.items():
+                gone = sum(p.amount + p.forfeited for p in held if p.key == method)
+                if rule.restricted:  # it never pays for more than the goods marked for it that were kept
+                    kept = sum(s.net - s.returned_amount for s in past.lines if method in s.eligible)
+                    assert applied[method] - gone <= kept, (seed, turn, method)
+                if not rule.same_form:
+                    assert not gone  # its worth goes back as money
+                if rule.denomination:
+                    assert sum(p.vouchers for p in held if p.key == method) <= vouchers[method]
+        else:
+            raise AssertionError("it never ended")
+        if any(line.returned < line.quantity for line in till.past_sale(number).lines):
+            continue
+        # Everything is back: every held method in full and in its own form, and no more cash than came in.
+        given = dict(
+            till.store.db.execute(
+                "SELECT given_by, sum(amount + forfeited) FROM refund_method m JOIN refund r ON r.id = m.refund_id"
+                " WHERE r.sale_id = ? AND held GROUP BY given_by",
+                (number,),
+            ).fetchall()
+        )
         for method, rule in rules.items():
-            gone = sum(p.amount + p.forfeited for p in held if p.key == method)
-            if rule.restricted:  # it never pays for more than the goods marked for it that were kept
-                kept = sum(s.net - s.returned_amount for s in past.lines if method in s.eligible)
-                assert applied[method] - gone <= kept, (turn, method)
-            if not rule.same_form:
-                assert not gone  # its worth goes back as money
-            if rule.denomination:
-                assert sum(p.vouchers for p in held if p.key == method) <= vouchers[method]
-    else:
-        raise AssertionError("it never ended")
-    # Everything is back: every held method in full and in its own form, and no more cash than came in.
-    given_rows = dict(
-        till.store.db.execute(
-            "SELECT given_by, sum(amount + forfeited) FROM refund_method m JOIN refund r ON r.id = m.refund_id"
-            " WHERE r.sale_id = ? AND held GROUP BY given_by",
-            (number,),
-        ).fetchall()
-    )
-    for method, rule in rules.items():
-        if rule.same_form:  # what it really paid, also when it gave change that was rounded
-            assert given_rows.get(method, 0) == applied[method], (turn, method)
-    money_taken = sum(p.applied for p in sale.payments if p.method != INVOICE and p.rules and not p.rules.held)
-    assert gave_cash <= money_taken + came_in, turn
+            if rule.same_form:  # what it really paid, also when it gave change that was rounded
+                assert given.get(method, 0) == applied[method], (seed, turn, method)
+        money_taken = sum(p.applied for p in sale.payments if p.method != INVOICE and p.rules and not p.rules.held)
+        assert gave_cash <= money_taken + came_in, (seed, turn)
+    assert blocked == 0
 
 
 def test_an_older_demo_voucher_can_be_added_by_the_owner(tmp_path: Path) -> None:

@@ -1,8 +1,7 @@
+import random
 from dataclasses import replace
 
 import pytest
-from hypothesis import given, settings
-from hypothesis import strategies as st
 
 from napos.domain.money import ONE
 from napos.domain.refunds import Method, Refunded, SoldLine, Tender, line_refund, plan_refund
@@ -45,26 +44,23 @@ def test_cannot_return_more_than_was_sold() -> None:
         plan_refund([SoldLine(500, 1000)], [Tender(CASH, 500)], [2000])
 
 
-def _draw_sale(data: st.DataObject) -> tuple[list[SoldLine], list[Tender]]:
-    line_count = data.draw(st.integers(min_value=1, max_value=4))
+def _random_sale(rng: random.Random) -> tuple[list[SoldLine], list[Tender]]:
     lines = [
         SoldLine(
-            data.draw(st.integers(min_value=50, max_value=2499)),
-            data.draw(st.sampled_from((1000, 2000, 3000))),
-            ELIGIBLE if data.draw(st.booleans()) else frozenset(),
+            rng.randrange(50, 2500), rng.choice((1000, 2000, 3000)), ELIGIBLE if rng.random() < 0.6 else frozenset()
         )
-        for _ in range(line_count)
+        for _ in range(rng.randrange(1, 5))
     ]
     total = sum(line.net for line in lines)
     eligible = sum(line.net for line in lines if line.eligible)
     tenders: list[Tender] = []
-    count = data.draw(st.integers(min_value=0, max_value=eligible // 500 + 1)) if eligible else 0
+    count = rng.randrange(0, eligible // 500 + 2) if eligible else 0
     applied = min(count * 500, eligible)
     if applied:
         tenders.append(Tender(VOUCHER, applied, count))
     due = total - applied
-    if due and data.draw(st.booleans()):
-        gift = data.draw(st.integers(min_value=1, max_value=due))
+    if due and rng.random() < 0.25:
+        gift = rng.randrange(1, due + 1)
         tenders.append(Tender(GIFT, gift))
         due -= gift
     if due:
@@ -72,47 +68,41 @@ def _draw_sale(data: st.DataObject) -> tuple[list[SoldLine], list[Tender]]:
     return lines, tenders
 
 
-@settings(max_examples=100)
-@given(data=st.data())
-def test_any_run_of_returns_keeps_the_rules(data: st.DataObject) -> None:
-    lines, tenders = _draw_sale(data)
-    cash = sum(t.applied for t in tenders if t.method == CASH)
-    vouchers = sum(t.vouchers for t in tenders)
-    applied = {m.key: sum(t.applied for t in tenders if t.method == m) for m in (VOUCHER, GIFT)}
-    past: list[Refunded] = []
-    money_kept = cash
-    left = dict(applied)
-    while any(line.returned < line.quantity for line in lines):
-        quantities = [
-            data.draw(st.integers(min_value=0, max_value=(line.quantity - line.returned) // 1000)) * 1000
-            for line in lines
-        ]
-        if not any(quantities):
-            # Guarantee progress so Hypothesis shrinks cleanly without infinite loops.
-            first_open = next(i for i, line in enumerate(lines) if line.returned < line.quantity)
-            quantities[first_open] = 1000
-        plan = plan_refund(lines, tenders, quantities, past)
-        choice = data.draw(st.sampled_from(plan.choices))
-        past.append(Refunded(choice.money_parts, choice.methods))
-        assert sum(p.amount for p in choice.money_parts) == choice.money
-        lines = [
-            SoldLine(s.net, s.quantity, s.eligible, s.returned + q, s.returned_amount + back)
-            for s, q, back in zip(lines, quantities, plan.line_amounts, strict=True)
-        ]
-        # Everything coming back is accounted for.
-        assert choice.money + sum(p.amount + p.forfeited for p in choice.methods) == plan.amount
-        assert all(p.amount >= 0 and p.vouchers >= 0 and p.forfeited >= 0 for p in choice.methods)
-        money_kept = cash - sum(r.money for r in past)
-        assert money_kept >= 0
-        back = [p for r in past for p in r.methods]
-        left = {k: v - sum(p.amount + p.forfeited for p in back if p.key == k) for k, v in applied.items()}
-        vouchers_left = vouchers - sum(p.vouchers for p in back)
-        assert vouchers_left >= 0 and min(left.values()) >= 0
-        kept = sum(s.net - s.returned_amount for s in lines)
-        kept_eligible = sum(s.net - s.returned_amount for s in lines if s.eligible)
-        assert left["voucher"] <= kept_eligible, f"{tenders=}\n{lines=}\n{past=}"
-        assert vouchers_left * 500 + money_kept + left["gift"] >= kept, "goods kept are underpaid"
-    assert money_kept == 0 and left["voucher"] == 0 and left["gift"] == 0
+@pytest.mark.parametrize("seed", range(20))
+def test_any_run_of_returns_keeps_the_rules(seed: int) -> None:
+    rng = random.Random(seed)
+    for _ in range(200):
+        lines, tenders = _random_sale(rng)
+        cash = sum(t.applied for t in tenders if t.method == CASH)
+        vouchers = sum(t.vouchers for t in tenders)
+        applied = {m.key: sum(t.applied for t in tenders if t.method == m) for m in (VOUCHER, GIFT)}
+        past: list[Refunded] = []
+        while any(line.returned < line.quantity for line in lines):
+            quantities = [rng.randrange(0, (line.quantity - line.returned) // 1000 + 1) * 1000 for line in lines]
+            if not any(quantities):
+                continue
+            plan = plan_refund(lines, tenders, quantities, past)
+            choice = rng.choice(plan.choices)
+            past.append(Refunded(choice.money_parts, choice.methods))
+            assert sum(p.amount for p in choice.money_parts) == choice.money
+            lines = [
+                SoldLine(s.net, s.quantity, s.eligible, s.returned + q, s.returned_amount + back)
+                for s, q, back in zip(lines, quantities, plan.line_amounts, strict=True)
+            ]
+            # Everything coming back is accounted for.
+            assert choice.money + sum(p.amount + p.forfeited for p in choice.methods) == plan.amount
+            assert all(p.amount >= 0 and p.vouchers >= 0 and p.forfeited >= 0 for p in choice.methods)
+            money_kept = cash - sum(r.money for r in past)
+            assert money_kept >= 0
+            back = [p for r in past for p in r.methods]
+            left = {k: v - sum(p.amount + p.forfeited for p in back if p.key == k) for k, v in applied.items()}
+            vouchers_left = vouchers - sum(p.vouchers for p in back)
+            assert vouchers_left >= 0 and min(left.values()) >= 0
+            kept = sum(s.net - s.returned_amount for s in lines)
+            kept_eligible = sum(s.net - s.returned_amount for s in lines if s.eligible)
+            assert left["voucher"] <= kept_eligible, f"{tenders=}\n{lines=}\n{past=}"
+            assert vouchers_left * 500 + money_kept + left["gift"] >= kept, "goods kept are underpaid"
+        assert money_kept == 0 and left["voucher"] == 0 and left["gift"] == 0
 
 
 def test_an_invoice_is_reduced_before_any_cash_leaves() -> None:
@@ -151,48 +141,39 @@ def test_partial_and_full_returns_of_discounted_voucher_line() -> None:
     assert (second.choices[0].money, second.choices[0].vouchers) == (0, 1)
 
 
-@settings(max_examples=100)
-@given(data=st.data())
-def test_a_held_method_that_gave_change_gets_back_what_it_paid(data: st.DataObject) -> None:
+@pytest.mark.parametrize("seed", range(20))
+def test_a_held_method_that_gave_change_gets_back_what_it_paid(seed: int) -> None:
+    rng = random.Random(seed)
     card = Method("gift", same_form=True, change=True)
-    lines = [
-        SoldLine(
-            data.draw(st.one_of(st.sampled_from((1, 2)), st.integers(min_value=1, max_value=700))),
-            ONE * data.draw(st.integers(min_value=1, max_value=3)),
-        )
-        for _ in range(3)
-    ]
-    total = sum(line.net for line in lines)
-    step = data.draw(st.sampled_from((5, 10)))
-    rounding = data.draw(st.integers(min_value=-(step // 2), max_value=step // 2))
-    max_first = total + rounding - 1
-    if max_first < 0:
-        return
-    first = data.draw(st.one_of(st.just(0), st.integers(min_value=0, max_value=min(total - 1, max_first))))
-    paid = total - first + rounding
-    if paid <= 0:
-        return
-    tenders = [Tender(Method("Debit"), first)] * bool(first) + [Tender(card, paid, payment=1)]
-    past: list[Refunded] = []
-    gift = cash = 0
-    while any(line.returned < line.quantity for line in lines):
-        left = [(line.quantity - line.returned) // ONE for line in lines]
-        back = [ONE * data.draw(st.integers(min_value=0, max_value=pieces)) for pieces in left]
-        if not any(back):
-            first_open = next(i for i, pieces in enumerate(left) if pieces > 0)
-            back[first_open] = ONE
-        plan = plan_refund(lines, tenders, back, past, rounding)
-        choice = plan.choices[0]
-        held = sum(part.amount for part in choice.methods)
-        assert choice.money - choice.rounding + held == plan.amount  # what the reports add up
-        gift, cash = gift + held, cash + choice.money
-        assert 0 <= gift <= paid and cash <= first
-        past.append(Refunded(choice.money_parts, choice.methods))
-        lines = [
-            replace(line, returned=line.returned + q, returned_amount=line.returned_amount + amount)
-            for line, q, amount in zip(lines, back, plan.line_amounts, strict=True)
-        ]
-    assert (gift, cash) == (paid, first)
+    for _ in range(300):
+        lines = [SoldLine(rng.choice((1, 2, rng.randint(1, 700))), ONE * rng.randint(1, 3)) for _ in range(3)]
+        total = sum(line.net for line in lines)
+        step = rng.choice((5, 10))
+        rounding = rng.randint(-(step // 2), step // 2)
+        first = rng.choice((0, rng.randint(0, total - 1)))
+        paid = total - first + rounding
+        if paid <= 0:
+            continue
+        tenders = [Tender(Method("Debit"), first)] * bool(first) + [Tender(card, paid, payment=1)]
+        past: list[Refunded] = []
+        gift = cash = 0
+        while any(line.returned < line.quantity for line in lines):
+            left = [(line.quantity - line.returned) // ONE for line in lines]
+            back = [ONE * rng.randint(0, pieces) for pieces in left]
+            if not any(back):
+                continue
+            plan = plan_refund(lines, tenders, back, past, rounding)
+            choice = plan.choices[0]
+            held = sum(part.amount for part in choice.methods)
+            assert choice.money - choice.rounding + held == plan.amount  # what the reports add up
+            gift, cash = gift + held, cash + choice.money
+            assert 0 <= gift <= paid and cash <= first
+            past.append(Refunded(choice.money_parts, choice.methods))
+            lines = [
+                replace(line, returned=line.returned + q, returned_amount=line.returned_amount + amount)
+                for line, q, amount in zip(lines, back, plan.line_amounts, strict=True)
+            ]
+        assert (gift, cash) == (paid, first)
 
 
 def test_format_refund_receipt_includes_all_fields() -> None:
