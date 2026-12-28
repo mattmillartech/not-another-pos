@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from typing import Any
 from uuid import uuid4
 
-from ..agent.protocol import Proposal
+from ..agent.protocol import Proposal, decode_image
 from ..domain.money import money
 from ..domain.sale import Product
 from ..services.agent import AgentDesk
@@ -21,6 +22,9 @@ class AgentReview:
     _ticket: str = ""
     _after: Product | None = None
     _problem: str = ""
+    decoding: bool = False
+    decode_async: Callable[[Callable[[], bytes], Callable[[Any, Exception | None], None]], None] | None = None
+    on_ready: Callable[[], None] | None = None
 
     def current(self) -> Proposal | None:
         proposals = self.desk.proposals
@@ -60,6 +64,8 @@ class AgentReview:
             self._preview = None
             self._ticket = ""
             self._after = None
+            self._problem = ""
+            self.decoding = False
             return view
         current = self.desk.till.products.get(item.product_key)
         preview = self._identity(item)
@@ -67,12 +73,55 @@ class AgentReview:
         if changed:
             self._ticket = uuid4().hex
             self._preview = preview
-        if changed or item.kind != "picture":
-            self._after, self._problem = None, ""
-            try:
-                self._after = self.desk.prepare(item, decode_picture)
-            except ValueError as error:
-                self._problem = str(error)
+            self._after, self._problem, self.decoding = None, "", False
+            if item.kind != "picture":
+                try:
+                    self._after = self.desk.prepare(item, decode_picture)
+                except ValueError as error:
+                    self._problem = str(error)
+            else:
+                try:
+                    current_product = self.desk.validate_picture(item)
+                except ValueError as error:
+                    self._problem = str(error)
+                else:
+                    raw = item.fields["image_base64"]
+                    if self.decode_async is not None:
+                        self.decoding = True
+                        ticket = self._ticket
+                        sync = True
+
+                        def work(encoded: str | int | bool = raw) -> bytes:
+                            return decode_picture(decode_image(encoded))
+
+                        def done(
+                            result: Any,
+                            error: Exception | None,
+                            *,
+                            expected_ticket: str = ticket,
+                            expected_preview: tuple[Proposal, str, str] = preview,
+                            product_snapshot: Product = current_product,
+                        ) -> None:
+                            if self._ticket != expected_ticket or self._preview != expected_preview:
+                                return
+                            self.decoding = False
+                            if error is not None:
+                                if isinstance(error, ValueError):
+                                    self._problem = str(error)
+                                else:
+                                    raise error
+                            else:
+                                self._after = replace(product_snapshot, picture=result)
+                            if not sync and self.on_ready is not None:
+                                self.on_ready()
+
+                        self.decode_async(work, done)
+                        sync = False
+                    else:
+                        try:
+                            self._after = replace(current_product, picture=decode_picture(decode_image(raw)))
+                        except ValueError as error:
+                            self._problem = str(error)
         after = self._after
         details: list[str] = []
         if current is not None and after is not None and item.kind == "change":

@@ -18,7 +18,7 @@ from PySide6.QtGui import QGuiApplication, QImage
 from PySide6.QtQml import QQmlExpression, qmlContext
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
-from trial import open_past_setup, wait_for_passcode
+from trial import open_past_setup, wait_for_agent, wait_for_passcode
 from ui_helpers import admin
 
 from napos.__main__ import till_for
@@ -775,7 +775,9 @@ def test_agent_reviews_fit_and_require_a_fresh_passcode(shop: Shop, tmp_path: Pa
         shop.admin("admin")
         shop.tap("Agent proposals")
         shop.tap("Agent access: off")
+        wait_for_agent(app)
         app.askAgentPictures()
+        wait_for_agent(app)
 
         image = QImage(512, 384, QImage.Format.Format_RGB32)
         image.fill(0xFFB77543)
@@ -792,8 +794,10 @@ def test_agent_reviews_fit_and_require_a_fresh_passcode(shop: Shop, tmp_path: Pa
         )
         connector.propose("change", "pie", "A sample price change.", {"price_cents": 878})
         app.pollAgent()
+        wait_for_agent(app)
         shop.read("Current picture")
         shop.read("Proposed picture")
+        wait_for_agent(app)
         shop.clear()
         old_ticket = app.view["agent"]["item"]["ticket"]
         app.turnAgent(1)
@@ -809,6 +813,7 @@ def test_agent_reviews_fit_and_require_a_fresh_passcode(shop: Shop, tmp_path: Pa
             app.lockKey(digit)
         app.lockOk()
         wait_for_passcode(app)
+        wait_for_agent(app)
         assert till.products["pie"].picture
         stored = QImage.fromData(till.products["pie"].picture, "JPEG")
         assert max(stored.width(), stored.height()) == 320

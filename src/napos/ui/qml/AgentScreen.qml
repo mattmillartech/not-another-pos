@@ -29,17 +29,17 @@ Item {
     Row {
         x: 16; y: 72; spacing: 12
         Btn {
-            width: 208; selected: !!a.enabled
+            width: 208; selected: !!a.enabled; enabled: !a.busy
             text: a.enabled ? "Agent access: on" : "Agent access: off"
             onTapped: screen.app.toggleAgent()
         }
         Btn {
-            width: 250; enabled: !!a.enabled && a.missing > 0
+            width: 250; enabled: !!a.enabled && a.missing > 0 && !a.busy
             text: "Ask for pictures (" + (a.missing || 0) + ")"
             onTapped: screen.app.askAgentPictures()
         }
         Btn {
-            width: 240; enabled: !!a.enabled && a.pictures > 0
+            width: 240; enabled: !!a.enabled && a.pictures > 0 && !a.busy
             text: "Approve all pictures"
             onTapped: screen.app.approveAgentPictures()
         }
@@ -114,13 +114,13 @@ Item {
         x: 632; y: 696; spacing: 12; visible: !!proposal.id
         Btn {
             property string pressedTicket
-            width: 182; text: "Reject"; danger: true
+            width: 182; text: "Reject"; danger: true; enabled: !a.busy
             onPressed: pressedTicket = proposal.ticket || ""
             onTapped: screen.app.reviewAgentProposal(pressedTicket, false)
         }
         Btn {
             property string pressedTicket
-            width: 182; text: "Approve"; primary: true; enabled: !proposal.problem
+            width: 182; text: "Approve"; primary: true; enabled: !proposal.problem && !a.busy
             onPressed: pressedTicket = proposal.ticket || ""
             onTapped: screen.app.reviewAgentProposal(pressedTicket, true)
         }

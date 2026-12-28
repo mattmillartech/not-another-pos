@@ -44,7 +44,7 @@ from ..domain.scale import (
 from ..domain.shop import ShopProfile
 from ..domain.tax import NO_TAX, TaxRate, TaxSettings, tax_on
 from ..services.access import Attempt, check, hash_passcode
-from ..services.agent import AgentDesk
+from ..services.agent import AgentDesk, DecidePrepared, DecidePublished, RefreshResult
 from ..services.catalog import filter_products
 from ..services.day_close import DayCloseService, DaySummary, format_z_report
 from ..services.refunds import RefundDesk
@@ -102,6 +102,7 @@ ADMIN_SCREENS = (
 CLOSE_METHOD_ROWS = 4  # payment methods on one page of CloseScreen
 CLOSE_DONE_METHOD_ROWS = 5  # payment methods on one page of CloseDoneScreen
 AGENT_POLL = 2000  # milliseconds between checks for newly submitted proposals
+CLOSE_AGENT_WAIT = 0.2  # seconds to wait for bounded exchange cleanup during shutdown
 SCALE_POLL = 250  # milliseconds between looks at the scale while something is weighed
 PRINTER_FAILED = "The receipt did not print. The sale is saved."
 PRINTER_WAIT = 5.0  # seconds before the clerk is told that the printer does not answer
@@ -210,6 +211,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     ) -> None:
         super().__init__()
         self._drawer_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="drawer")
+        self._agent_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="agent")
         self.till = till or demo_till()
         self.scale = scale
         self.printer = printer
@@ -356,9 +358,21 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._confirm_clear = False
         self._note_for: int | None = None
 
-        self._agent = AgentReview(AgentDesk(self.till, self.till.agent_dir)) if self.till.agent_dir else None
+        self._agent = (
+            AgentReview(
+                AgentDesk(self.till, self.till.agent_dir),
+                decode_async=self._decode_agent_picture,
+                on_ready=self._on_agent_preview_ready,
+            )
+            if self.till.agent_dir
+            else None
+        )
         self._agent_error = ""
         self._agent_reset_needed = self._agent is not None
+        self._agent_poll_in_flight = False
+        self._agent_busy = False
+        self._agent_gen = 0
+        self._agent_closing = False
         self._agent_poll = QTimer(self)
         self._agent_poll.setInterval(AGENT_POLL)
         self._agent_poll.timeout.connect(self.pollAgent)
@@ -1375,7 +1389,11 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             "hasAgent": self._agent is not None,
             "agentPending": len(self._agent.desk.proposals) if self._agent else 0,
             "agentError": self._agent_error,
-            "agent": self._agent.view() if self._screen == "agent" and self._elevated and self._agent else {},
+            "agent": (
+                {**self._agent.view(), "busy": self._agent_busy}
+                if self._screen == "agent" and self._elevated and self._agent
+                else {}
+            ),
             "importing": self._importer.view() if self._screen == "import" else {},
             "refund": self._refund_view() if self._screen == "refund" else {},
             "close": self._close_view() if self._screen == "close" else {},
@@ -3482,13 +3500,26 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     def close(self) -> None:
         """Revoke agent access, finish submitted drawer work and give the ports back, for good."""
         self._agent_poll.stop()
+        self._agent_closing = True
+        self._agent_gen += 1
         self._backup_timer.stop()
         self._take_last_copy()
         if self._agent is not None:
+            desk = self._agent.desk
+            initialised = False
             try:
-                self._agent.desk.reset(wait=True)  # gives up after a while, so the till can still close
+                initialised = desk.revoke_access()
             except (OSError, ValueError) as error:
-                logging.getLogger(__name__).warning("Could not clear the agent exchange: %s", error)
+                logging.getLogger(__name__).warning("Could not revoke agent access: %s", error)
+            desk.clear_state(cleanup_pending=initialised)
+            if initialised:
+                try:
+                    future = self._agent_executor.submit(desk.run_cleanup, wait=CLOSE_AGENT_WAIT)
+                    future.result(timeout=CLOSE_AGENT_WAIT + 0.1)
+                    desk.cleanup_pending = False
+                except (TimeoutError, OSError, ValueError, RuntimeError) as error:
+                    logging.getLogger(__name__).warning("Could not clear the agent exchange: %s", error)
+        self._agent_executor.shutdown(wait=False, cancel_futures=True)
         self._drawer_executor.shutdown()
         self._close_devices()
 
@@ -4137,25 +4168,112 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     # ----- agent connector -----
 
+    def _decode_agent_picture(
+        self, work: Callable[[], bytes], on_done: Callable[[Any, Exception | None], None]
+    ) -> None:
+        if self._agent_closing:
+            return
+        self._run_off_thread(work, on_done, executor=self._agent_executor)
+
+    def _on_agent_preview_ready(self) -> None:
+        if not self._agent_closing:
+            self.changed.emit()
+
+    def _unlink_agent_paths(self, desk: AgentDesk, paths: list[Path]) -> None:
+        if not paths or self._agent_closing:
+            return
+        self._run_off_thread(
+            lambda: desk.unlink_paths(paths),
+            lambda _result, _error: None,
+            executor=self._agent_executor,
+        )
+
     @Slot()
     def pollAgent(self) -> None:
-        if self._agent is None:
+        if self._agent is None or self._agent_closing or self._agent_poll_in_flight or self._agent_busy:
             return
-        old_error, changed = self._agent_error, False
+        desk = self._agent.desk
+        gen = self._agent_gen
+        reset_needed = self._agent_reset_needed
+        if reset_needed:
+            self._agent_poll_in_flight = True
+
+            def reset_work() -> tuple[bool, bool]:
+                initialised = desk.revoke_access()
+                cleaned = False
+                if initialised:
+                    with suppress(ExchangeBusy):  # access is revoked; refresh() clears the files later
+                        desk.run_cleanup(wait=0)
+                        cleaned = True
+                return initialised, cleaned
+
+            def reset_done(result: Any, error: Exception | None) -> None:
+                self._agent_poll_in_flight = False
+                if self._agent_closing or self._agent is None or gen != self._agent_gen:
+                    return
+                old_error = self._agent_error
+                if error is not None:
+                    if isinstance(error, (ValueError, OSError, SaveFailed)):
+                        self._agent_error = str(error)
+                    else:
+                        raise error
+                else:
+                    initialised, cleaned = result
+                    desk.clear_state(cleanup_pending=initialised and not cleaned)
+                    self._agent_reset_needed = False
+                    self._agent_error = desk.problem
+                if old_error != self._agent_error or not self._agent_reset_needed:
+                    self.changed.emit()  # an agent cannot extend the administrator's idle timer
+
+            self._run_off_thread(reset_work, reset_done, executor=self._agent_executor)
+            return
+
         try:
-            if self._agent_reset_needed:
-                with suppress(ExchangeBusy):  # access is revoked; refresh() clears the files later
-                    self._agent.desk.reset()
-                self._agent_reset_needed = False
-            changed = self._agent.desk.refresh()
-            self._agent_error = self._agent.desk.problem
+            snapshot = desk.begin_refresh()
         except (ValueError, OSError, SaveFailed) as error:
-            self._agent_error = str(error)
-        if changed or old_error != self._agent_error:
-            self.changed.emit()  # an agent cannot extend the administrator's idle timer
+            if self._agent_error != str(error):
+                self._agent_error = str(error)
+                self.changed.emit()
+            return
+
+        self._agent_poll_in_flight = True
+
+        def work() -> RefreshResult:
+            return desk.run_refresh(snapshot)
+
+        def done(result: Any, error: Exception | None) -> None:
+            self._agent_poll_in_flight = False
+            if self._agent_closing or self._agent is None or gen != self._agent_gen:
+                return
+            old_error, changed = self._agent_error, False
+            if error is not None:
+                if isinstance(error, (ValueError, OSError, SaveFailed)):
+                    self._agent_error = str(error)
+                else:
+                    raise error
+            else:
+                try:
+                    changed, stale_paths = desk.finish_refresh(result)
+                    self._agent_error = desk.problem
+                except (ValueError, OSError, SaveFailed) as exc:
+                    self._agent_error = str(exc)
+                    stale_paths = []
+                if stale_paths:
+                    self._unlink_agent_paths(desk, stale_paths)
+            if changed or old_error != self._agent_error:
+                self.changed.emit()  # an agent cannot extend the administrator's idle timer
+
+        self._run_off_thread(work, done, executor=self._agent_executor)
 
     def _agent_admin(self) -> AgentReview | None:
-        if self._screen == "agent" and self._elevated and not self._lock and not self._agent_reset_needed:
+        if (
+            self._screen == "agent"
+            and self._elevated
+            and not self._lock
+            and not self._agent_reset_needed
+            and not self._agent_busy
+            and not self._agent_closing
+        ):
             return self._agent
         return None
 
@@ -4164,29 +4282,102 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         panel = self._agent_admin()
         if panel is None:
             return
+        desk = panel.desk
+        if desk.epoch:
+            self._agent_gen += 1
+            gen = self._agent_gen
+            self._agent_busy = True
+            self.changed.emit()
+
+            def off_work() -> tuple[bool, bool]:
+                initialised = desk.revoke_access()
+                cleaned = False
+                if initialised:
+                    with suppress(ExchangeBusy):
+                        desk.run_cleanup(wait=0)
+                        cleaned = True
+                return initialised, cleaned
+
+            def off_done(result: Any, error: Exception | None) -> None:
+                self._agent_busy = False
+                if self._agent_closing or self._agent is None or gen != self._agent_gen:
+                    return
+                if error is not None:
+                    if isinstance(error, (ValueError, OSError, SaveFailed)):
+                        self._emit(f"Could not change agent access: {error}")
+                        return
+                    raise error
+                initialised, cleaned = result
+                desk.clear_state(cleanup_pending=initialised and not cleaned)
+                self._agent_reset_needed = False
+                self._agent_error = ""
+                later = " Cleanup is pending." if desk.cleanup_pending else ""
+                self._emit(Good(f"Agent access is off.{later}"))
+
+            self._run_off_thread(off_work, off_done, executor=self._agent_executor)
+            return
+
         try:
-            if panel.desk.epoch:
-                self._agent_reset_needed = True
-                self.pollAgent()
-                if not panel.desk.epoch:
-                    later = " Cleanup is pending." if panel.desk.cleanup_pending else ""
-                    self._emit(Good(f"Agent access is off.{later}"))
-            else:
-                panel.desk.enable()
-                self._emit(Good("Agent access is on."))
+            snapshot = desk.begin_enable()
         except (ValueError, OSError, SaveFailed) as error:
             self._emit(f"Could not change agent access: {error}")
+            return
+        if snapshot is None:
+            return
+        self._agent_gen += 1
+        gen = self._agent_gen
+        self._agent_busy = True
+        self.changed.emit()
+
+        def on_work() -> None:
+            desk.run_enable(snapshot)
+
+        def on_done(_result: Any, error: Exception | None) -> None:
+            self._agent_busy = False
+            if self._agent_closing or self._agent is None or gen != self._agent_gen:
+                return
+            if error is not None:
+                if isinstance(error, (ValueError, OSError, SaveFailed)):
+                    self._emit(f"Could not change agent access: {error}")
+                    return
+                raise error
+            desk.finish_enable(snapshot)
+            self._agent_error = ""
+            self._emit(Good("Agent access is on."))
+
+        self._run_off_thread(on_work, on_done, executor=self._agent_executor)
 
     @Slot()
     def askAgentPictures(self) -> None:
         panel = self._agent_admin()
         if panel is None or not panel.desk.epoch:
             return
+        desk = panel.desk
         try:
-            panel.desk.ask()
-            self._emit(Good(f"Asked for pictures for {len(panel.desk.requested)} products."))
+            snapshot = desk.begin_ask()
         except (ValueError, OSError, SaveFailed) as error:
             self._emit(f"Could not request pictures: {error}")
+            return
+        gen = self._agent_gen
+        self._agent_busy = True
+        self.changed.emit()
+
+        def work() -> None:
+            desk.run_ask(snapshot)
+
+        def done(_result: Any, error: Exception | None) -> None:
+            self._agent_busy = False
+            if self._agent_closing or self._agent is None or gen != self._agent_gen:
+                return
+            if error is not None:
+                if isinstance(error, (ValueError, OSError, SaveFailed)):
+                    self._emit(f"Could not request pictures: {error}")
+                    return
+                raise error
+            if desk.finish_ask(snapshot):
+                self._emit(Good(f"Asked for pictures for {len(desk.requested)} products."))
+
+        self._run_off_thread(work, done, executor=self._agent_executor)
 
     @Slot(int)
     def turnAgent(self, step: int) -> None:
@@ -4225,18 +4416,56 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         panel = self._agent_admin()
         if panel is None:
             return
+        desk = panel.desk
         try:
-            count, problems = panel.desk.decide(items, approve, actor, decode_picture)
+            epoch = desk.begin_decide(actor)
         except (ValueError, OSError, SaveFailed) as error:
             self.pollAgent()
             self._emit(f"Could not finish the review: {error}")
             return
-        self.pollAgent()
-        action = "Approved" if approve else "Rejected"
-        if problems:
-            self._emit(f"{action} {count}. {problems[0]}")
-        else:
-            self._emit(Good(f"{action} {count} proposal(s)."))
+        gen = self._agent_gen
+        self._agent_busy = True
+        self.changed.emit()
+        captured = list(items)
+
+        def phase1() -> DecidePrepared:
+            return desk.prepare_decide(epoch, captured, approve, decode_picture)
+
+        def after_phase1(prepared: Any, error: Exception | None) -> None:
+            if self._agent_closing or self._agent is None or gen != self._agent_gen or desk.epoch != epoch:
+                self._agent_busy = False
+                if not self._agent_closing:
+                    self.changed.emit()
+                return
+            if error is not None:
+                self._agent_busy = False
+                if isinstance(error, (ValueError, OSError, SaveFailed)):
+                    self.pollAgent()
+                    self._emit(f"Could not finish the review: {error}")
+                    return
+                raise error
+            committed = desk.commit_decide(prepared, captured, approve, actor, decode_picture)
+
+            def phase3() -> DecidePublished:
+                return desk.finish_decide_io(committed)
+
+            def after_phase3(published: Any, io_error: Exception | None) -> None:
+                self._agent_busy = False
+                if self._agent_closing or self._agent is None or gen != self._agent_gen:
+                    return
+                if io_error is not None:
+                    raise io_error
+                count, problems = desk.finalize_decide(committed, published)
+                self.pollAgent()
+                action = "Approved" if approve else "Rejected"
+                if problems:
+                    self._emit(f"{action} {count}. {problems[0]}")
+                else:
+                    self._emit(Good(f"{action} {count} proposal(s)."))
+
+            self._run_off_thread(phase3, after_phase3, executor=self._agent_executor)
+
+        self._run_off_thread(phase1, after_phase1, executor=self._agent_executor)
 
     # ----- admin, refund, close -----
 

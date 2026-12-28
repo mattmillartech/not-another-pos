@@ -21,6 +21,19 @@ def wait_for_passcode(controller: Controller, timeout: float = 5.0) -> None:
         time.sleep(0.005)
 
 
+def wait_for_agent(controller: Controller, timeout: float = 5.0) -> None:
+    """Process Qt events until any pending off-thread agent poll, action, or preview decode finishes."""
+    deadline = time.monotonic() + timeout
+    while (
+        controller._agent_busy
+        or controller._agent_poll_in_flight
+        or (controller._agent is not None and controller._agent.decoding)
+    ):
+        assert time.monotonic() < deadline, "off-thread agent job did not finish in time"
+        QCoreApplication.processEvents()
+        time.sleep(0.005)
+
+
 def add_demo_voucher(till: Till) -> None:
     """Set up the demo's voucher and mark its products, as an owner would in Settings and Products."""
     till.put_method(demo.VOUCHER)
