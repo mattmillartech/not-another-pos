@@ -51,7 +51,7 @@ from ..services.refunds import RefundDesk
 from ..services.till import Resumed, SaveFailed, Till, open_demo
 from .agent_review import AgentReview
 from .backing_up import BackingUp
-from .devices import TEST_SLIP, after, devices_view, scale_line
+from .devices import TEST_SLIP, after, devices_view, scale_line, scan_summary
 from .importing import CatalogImportDesk, write_catalog_file, write_errors_file, write_template_file
 from .invoicing import Invoicing
 from .methods import SettingUpMethods
@@ -221,6 +221,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             self._open_devices()
         self._simulated = self.till.drawer_simulated or (self.printer is not None and self.printer.status().simulated)
         self._test_print: object | None = None
+        self._device_scan: object | None = None
         self._printer_call = Patience("printer", PRINTER_WAIT)
         self.scanner = scanner
         self._last_receipt: tuple[str, ...] = ()
@@ -471,6 +472,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             message = f"{message} {STAFF_DISCOUNTS_CLEARED}".strip()
         if self._screen not in ("devices", "shop") or not self._elevated:
             self._test_print = None
+        if self._screen != "devices" or not self._elevated:
+            self._device_scan = None
         if self.till.switched_off:
             names, self.till.switched_off = ", ".join(self.till.switched_off), []
             self._sync_methods()
@@ -1387,7 +1390,16 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             "staff": self._staff_view() if self._screen == "staff" else {},
             "shopSettings": self._shop_view() if self._screen == "shop" else {},
             "hasHardware": self.hardware is not None,
-            "devices": devices_view(self.till.devices, self.till.weigh.unit) if self._screen == "devices" else {},
+            "devices": (
+                devices_view(
+                    self.till.devices,
+                    self.till.weigh.unit,
+                    printing=self._test_print is not None and self._screen == "devices",
+                    scanning=self._device_scan is not None and self._screen == "devices",
+                )
+                if self._screen == "devices"
+                else {}
+            ),
         }
 
     def _unfinished_view(self) -> dict[str, Any]:
@@ -3554,9 +3566,36 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             self._emit()
 
     @Slot()
+    def rescanDevices(self) -> None:
+        hardware = self.hardware
+        if not (self._elevated and self._screen == "devices") or hardware is None or self._device_scan is not None:
+            return
+        request = self._device_scan = object()
+
+        def scan() -> tuple[list[str], list[str]]:
+            return list(hardware.printers()), list(hardware.ports())
+
+        def done(result: Any, error: Exception | None) -> None:
+            if self._device_scan is not request:
+                return
+            self._device_scan = None
+            if not (self._elevated and self._screen == "devices"):
+                return
+            if error is not None:
+                self._emit("Could not scan for devices.")
+                return
+            printers, ports = result
+            self._found_printers = list(printers)
+            self._found_ports = list(ports)
+            self._emit(Good(scan_summary(len(self._found_printers), len(self._found_ports))))
+
+        self._emit()
+        self._run_off_thread(scan, done)
+
+    @Slot()
     def testPrinter(self) -> None:
         printer = self.printer
-        if not (self._elevated and self._screen == "devices") or printer is None:
+        if not (self._elevated and self._screen == "devices") or printer is None or self._test_print is not None:
             return
 
         request = self._test_print = object()
