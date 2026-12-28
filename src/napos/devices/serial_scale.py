@@ -9,11 +9,15 @@ from __future__ import annotations
 
 import errno
 import logging
+import os
+import sys
 import threading
 from collections.abc import Callable
+from contextlib import suppress
 from decimal import Decimal, InvalidOperation
 from functools import reduce
 from operator import xor
+from pathlib import Path
 from sys import platform
 from time import time
 from typing import Protocol
@@ -164,9 +168,27 @@ class SerialScale:
         return DeviceStatus("Scale", connected=False, message=self._fault or f"Nothing heard on {self.port}.")
 
 
+_SERIAL_BY_ID_DIR = Path("/dev/serial/by-id")
+
+
 def list_serial_ports() -> list[str]:
     def number(name: str) -> tuple[str, int, str]:
         head = name.rstrip("0123456789")
         return head, int(name[len(head) :] or 0), name
 
-    return sorted({port.device for port in list_ports.comports(include_links=True)}, key=number)
+    found = {port.device for port in list_ports.comports(include_links=True)}
+    if sys.platform.startswith("linux"):
+        targets = {os.path.realpath(port) for port in found}
+        if targets:
+            with suppress(OSError), os.scandir(_SERIAL_BY_ID_DIR) as entries:
+                for entry in entries:
+                    try:
+                        if not entry.is_symlink() or entry.is_dir(follow_symlinks=True):
+                            continue
+                        os.stat(entry.path)
+                        target = os.path.realpath(entry.path)
+                    except OSError:
+                        continue
+                    if target in targets:
+                        found.add(entry.path)
+    return sorted(found, key=number)
