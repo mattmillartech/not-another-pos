@@ -136,9 +136,19 @@ Item {
             }
 
             Column {
-                y: 348
+                y: d.corrections ? 343 : 348
                 width: 400
-                spacing: 4
+                spacing: d.corrections ? 0 : 4
+                Label {
+                    visible: !!d.corrections
+                    width: 400
+                    wrapMode: Text.WordWrap
+                    maximumLineCount: 2
+                    elide: Text.ElideRight
+                    font.pixelSize: 13
+                    color: "#4a545e"
+                    text: d.corrections || ""
+                }
                 Label {
                     visible: !!d.invoicesPaid
                     width: 400
@@ -168,6 +178,10 @@ Item {
 
             Label { font.pixelSize: 18; font.bold: true; text: "Cash drawer" }
 
+            // Closer together when there are rows that most days lack, so that all stay in the card.
+            property int rowHeight: (d.invoiceCash ? 1 : 0) + (d.cashCorrections ? 1 : 0) > 0 ? 36 : 44
+
+            id: drawer
             Column {
                 y: 38
                 width: 400
@@ -175,14 +189,15 @@ Item {
                 Repeater {
                     model: [["Opening float", d.float], ["Cash sales", d.sales]].concat(
                         d.invoiceCash ? [["Invoices paid in cash", d.invoiceCash]] : [],
+                        d.cashCorrections ? [["Cash corrections", d.cashCorrections]] : [],
                         [["Float top-ups", d.topUps], ["Cash refunds", d.refunds], ["Cash payouts", d.payouts], ["Cash drops", d.drops]]
                     )
                     Item {
                         width: 400
-                        height: 44
-                        Label { width: 250; height: 44; verticalAlignment: Text.AlignVCenter; font.pixelSize: 18; text: modelData[0] }
-                        Label { x: 250; width: 150; height: 44; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: 18; text: modelData[1] || "" }
-                        Rectangle { y: 43; width: 400; height: 1; color: "#e6eaee" }
+                        height: drawer.rowHeight
+                        Label { width: 250; height: drawer.rowHeight; verticalAlignment: Text.AlignVCenter; font.pixelSize: 18; text: modelData[0] }
+                        Label { x: 250; width: 150; height: drawer.rowHeight; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: 18; text: modelData[1] || "" }
+                        Rectangle { y: drawer.rowHeight - 1; width: 400; height: 1; color: "#e6eaee" }
                     }
                 }
                 Rectangle { width: 400; height: 1; color: "#c3cad1" }

@@ -5,8 +5,9 @@ Item {
     id: screen
     property var v: screen.app.view
     property var c: v.close
-    readonly property int rowHeight: 24
-    readonly property int rowSize: 18
+    // A day with cash put right has a row more, so all of them stand a little closer.
+    readonly property int rowHeight: c.cashCorrections ? 21 : 24
+    readonly property int rowSize: c.cashCorrections ? 17 : 18
     Header { app: screen.app; title: "ADMIN  \u00b7  Close day"; admin: true; adminNav: true }
 
     Column {
@@ -47,7 +48,7 @@ Item {
         Column {
             spacing: 0
             Repeater {
-                model: [["Opening float", c.float], ["Cash sales", c.sales]].concat(c.invoiceCash ? [["Invoices paid in cash", c.invoiceCash]] : [], [["Float top-ups", c.topUps], ["Cash refunds", c.refunds], ["Cash payouts", c.payouts], ["Cash drops", c.drops]])
+                model: [["Opening float", c.float], ["Cash sales", c.sales]].concat(c.invoiceCash ? [["Invoices paid in cash", c.invoiceCash]] : [], c.cashCorrections ? [["Cash corrections", c.cashCorrections]] : [], [["Float top-ups", c.topUps], ["Cash refunds", c.refunds], ["Cash payouts", c.payouts], ["Cash drops", c.drops]])
                 Item {
                     width: 560
                     height: screen.rowHeight
@@ -85,6 +86,9 @@ Item {
         // Finishing a stale count answers with the warning that already stands above.
         Label { width: 560; wrapMode: Text.WordWrap; font.pixelSize: 16; color: "#1f3b57"; font.bold: true; visible: !(c.stale && v.message.endsWith(staleWarning.text)); text: v.message }
     }
+
+    // Under the drawer actions, where the column above has no room for it on a full day.
+    Label { x: 24; y: 716; width: 580; visible: !!c.corrections && !v.message; wrapMode: Text.WordWrap; maximumLineCount: 3; elide: Text.ElideRight; lineHeight: 0.9; font.pixelSize: 14; color: "#4a545e"; text: c.corrections || "" }
 
     // Keypad column (default when not confirming)
     Item {
