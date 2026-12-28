@@ -4,20 +4,16 @@ from __future__ import annotations
 
 import csv
 import io
-import os
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ.setdefault("QT_QUICK_BACKEND", "software")
-
-from PySide6.QtCore import QCoreApplication, QPoint, QRectF, QThread, qInstallMessageHandler
+from PySide6.QtCore import QCoreApplication, QPoint, QRectF, QThread
 from PySide6.QtGui import QGuiApplication
-from test_screen_fit import Shop, pay_every_way
+from test_screen_fit import pay_every_way
 from trial import wait_for_passcode
+from ui_helpers import ScreenHarness
 
 from napos.__main__ import till_for
 from napos.data.reports import ReportStore
@@ -72,20 +68,14 @@ def _type_and_save_count(app: Controller, amount: str) -> None:
 
 
 @pytest.fixture
-def qshop() -> Iterator[Shop]:
-    qt_app = QGuiApplication.instance() or QGuiApplication([])
+def qshop(qt_app: QGuiApplication, qt_messages: list[str]) -> Iterator[ScreenHarness]:
     assert qt_app
-    messages: list[str] = []
-    before = qInstallMessageHandler(lambda kind, context, text: messages.append(text))
-    shop = Shop()
+    shop = ScreenHarness(messages=qt_messages, start_clerk="Alex")
     yield shop
-    shop.view.close()
-    qInstallMessageHandler(before)
-    errors = [m for m in messages if ".qml" in m]
-    assert not errors, errors
+    shop.close()
 
 
-def test_close_screen_10_plus_methods_stays_18px_with_paging_and_no_collision(qshop: Shop) -> None:
+def test_close_screen_10_plus_methods_stays_18px_with_paging_and_no_collision(qshop: ScreenHarness) -> None:
     ways = pay_every_way(qshop)
     assert len(ways) >= 10
     close = qshop.admin("close")
@@ -123,7 +113,7 @@ def test_close_screen_10_plus_methods_stays_18px_with_paging_and_no_collision(qs
     qshop.clear()
 
 
-def test_inline_confirmation_and_double_tap_safety_on_variance_and_parked(qshop: Shop) -> None:
+def test_inline_confirmation_and_double_tap_safety_on_variance_and_parked(qshop: ScreenHarness) -> None:
     app = qshop.app
     app._simulated = True
     app.printer = ReceiptPrinterSimulator(connected=True)
@@ -222,8 +212,7 @@ def test_balanced_close_skips_confirmation_and_prints_z_report_with_reprint_mark
         app.till.close()
 
 
-def test_day_closes_history_tab_csv_export_and_past_z_report_reprint(tmp_path: Path) -> None:
-    qt_app = QGuiApplication.instance() or QGuiApplication([])
+def test_day_closes_history_tab_csv_export_and_past_z_report_reprint(qt_app: QGuiApplication, tmp_path: Path) -> None:
     assert qt_app
     printer = ReceiptPrinterSimulator(connected=True)
     app, now = _trial_controller(tmp_path, printer=printer)

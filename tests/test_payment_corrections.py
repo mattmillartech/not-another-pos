@@ -28,6 +28,7 @@ from napos.services.access import hash_passcode
 from napos.services.corrections import CorrectionDesk
 from napos.services.day_close import DayCloseService, corrections_text
 from napos.services.payouts import PayoutService
+from napos.services.refunds import SALES, RefundDesk
 from napos.services.till import SaveFailed, Till, open_demo, open_trial
 
 LINK = OtherMethod("link", "Pay link")
@@ -609,3 +610,27 @@ def test_recent_sales_marks_corrected_sales(till: Till) -> None:
     by_number = {row[0]: row[5] for row in till.recent_sales(10, 0)}
     assert by_number[changed] is True
     assert by_number[plain] is False
+
+
+def test_turning_a_search_of_corrected_sales_counts_them_once(till: Till) -> None:
+    numbers = [sell(till, ("Debit", None)) for _ in range(SALES + 1)]
+    for number in numbers:
+        correct(till, number, "Credit")
+    desk = RefundDesk(till)
+    desk.set_query("Credit")
+
+    asked: list[str] = []
+    till.store.db.set_trace_callback(asked.append)
+    try:
+        desk.turn(5)  # past the last page
+        view = desk.view()
+    finally:
+        till.store.db.set_trace_callback(None)
+
+    assert (view["page"], view["pages"]) == (1, 2)
+    assert [sale["number"] for sale in view["sales"]] == numbers[:1]
+    assert sum(statement.startswith("SELECT count(*) FROM sale s") for statement in asked) == 1
+    desk.turn(-1)
+    assert [sale["number"] for sale in desk.view()["sales"]] == numbers[:0:-1]
+    desk.set_query("Debit")
+    assert desk.view()["sales"] == []

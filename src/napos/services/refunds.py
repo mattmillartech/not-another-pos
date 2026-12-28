@@ -89,9 +89,7 @@ class RefundDesk:
 
     def turn(self, by: int) -> None:
         if self.number is None:
-            count = self.till.sale_count(bounds=self._bounds(), query=self.query, method_keys=self._matched_methods())
-            last = max((count - 1) // SALES, 0)
-            self.page = max(0, min(self.page + by, last))
+            self.page = max(0, self.page + by)  # view() holds it to the pages there are
         elif self.reviewing:
             last = max((sum(map(bool, self.back)) - 1) // READ_BACK, 0)
             self.review_page = max(0, min(self.review_page + by, last))

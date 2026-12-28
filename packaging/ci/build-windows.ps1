@@ -33,11 +33,14 @@ uv build --wheel --out-dir "$build\wheel"
 $wheel = (Get-Item "$build\wheel\*.whl").FullName
 & $python -I -m pip install --disable-pip-version-check --no-compile --no-deps $wheel
 
-# pip's .exe launchers name this build folder. The shortcuts call pythonw.exe instead.
+# pip's .exe launchers name this build folder. The shortcuts call pythonw.exe and napos.cmd calls python.exe.
 Remove-Item -Recurse -Force "$runtime\Scripts"
 # PySide6 ships *.tmpl.py templates that are not Python until it fills them in.
 # The bytecode is tied to no file time, which installing can shift, so none is compiled again.
 & $python -I -m compileall -q -f --invalidation-mode unchecked-hash -x '\.tmpl\.py$|[\\/]tests?[\\/]' -s $payload "$runtime\Lib"
+
+Copy-Item "$root\packaging\windows\napos-kiosk-watch.pyw" $payload
+Copy-Item "$root\packaging\windows\napos.cmd" $payload
 
 $compiler = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
 & $compiler /Qp "/DAppVersion=$version" "/DPayload=$payload" "/O$packages" "$root\packaging\windows\napos.iss"
