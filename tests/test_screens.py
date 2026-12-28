@@ -7,49 +7,39 @@ from pathlib import Path
 from threading import Event, Thread
 
 import pytest
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ.setdefault("QT_QUICK_BACKEND", "software")
-
-from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer, QUrl, qInstallMessageHandler
+from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer, QUrl
 from PySide6.QtGui import QFont, QFontDatabase, QFontMetrics, QGuiApplication, QImage
 from PySide6.QtTest import QTest
-from ui_helpers import admin, enter, sell, type_keys
+from ui_helpers import admin, enter, labels, sell, type_keys
+from ui_helpers import tap as click_view
 
 from napos import demo
 from napos.agent.exchange import CATALOG, Exchange
+from napos.data.reports import Reach, ReportStore
+from napos.domain.access import Person
 from napos.domain.discount import Discount
 from napos.services import agent as agent_service
+from napos.services.access import hash_passcode
+from napos.services.till import open_demo
 from napos.ui.controller import ADMIN_ROWS, Controller, demo_till
-from napos.ui.window import make_view, use_bundled_font
-
-MESSAGES: list[str] = []
-
-
-@pytest.fixture(scope="module")
-def app() -> QGuiApplication:
-    qInstallMessageHandler(lambda kind, context, text: MESSAGES.append(text))
-    instance = QGuiApplication.instance() or QGuiApplication([])
-    use_bundled_font()
-    return instance
+from napos.ui.window import make_view
 
 
 @pytest.fixture
-def screen(app):
-    MESSAGES.clear()
+def screen(app: QGuiApplication, qt_messages: list[str]):
+    qt_messages.clear()
     controller = Controller()
     view = make_view(controller)
     view.show()
     QTest.qWait(50)
 
     def tap(x: int, y: int) -> None:
-        QTest.mouseClick(view, Qt.MouseButton.LeftButton, pos=QPoint(x, y))
-        QTest.qWait(30)
+        click_view(view, x, y)
 
     yield controller, view, tap
     view.setSource(QUrl())
     view.close()
-    errors = [m for m in MESSAGES if ".qml" in m]
+    errors = [m for m in qt_messages if ".qml" in m]
     assert not errors, errors
 
 
@@ -479,6 +469,54 @@ def test_a_clerk_with_a_passcode_needs_it(screen) -> None:
     }
 
 
+@pytest.mark.parametrize("taken", ["1234", "7788"])  # the admin's, and another clerk's
+def test_no_two_people_share_a_passcode(screen, taken: str) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "settings")
+    controller.choosePasscode("Sam")
+    enter(controller, "7788")
+    enter(controller, "7788")
+    controller.choosePasscode("Riley")
+    enter(controller, taken)
+    enter(controller, taken)
+    assert controller.view["lock"]["message"] == "That passcode is already used. Choose another."
+    assert not controller.till.people["Riley"].passcode
+    enter(controller, "4455")
+    enter(controller, "4455")
+    assert not controller.view["lock"] and controller.till.people["Riley"].passcode
+    controller.choosePasscode("Sam")  # keeping one's own is not a clash
+    enter(controller, "7788")
+    enter(controller, "7788")
+    assert not controller.view["lock"]
+
+
+def test_guessing_at_taken_passcodes_makes_one_wait(screen) -> None:
+    controller, _, _ = screen
+    now = [1000.0]
+    controller.now = lambda: now[0]
+    controller.start("Alex")
+    admin(controller, "settings")
+    controller.choosePasscode("Riley")
+    for _attempt in range(5):
+        enter(controller, "1234")
+        enter(controller, "1234")
+    enter(controller, "4455")
+    assert controller.view["lock"]["message"] == "Wait 30 seconds."
+    now[0] += 31
+    enter(controller, "4455")
+    enter(controller, "4455")
+    assert not controller.view["lock"]
+    controller.go("sell")  # an admin unlocking again starts the count afresh
+    admin(controller, "settings")
+    controller.choosePasscode("Riley")
+    enter(controller, "1234")
+    enter(controller, "1234")
+    enter(controller, "6677")
+    enter(controller, "6677")
+    assert not controller.view["lock"]
+
+
 def test_setting_a_passcode_signs_nobody_in(screen) -> None:
     controller, _, _ = screen
     controller.start("Alex")
@@ -535,6 +573,9 @@ def test_a_receipt_that_does_not_exist_is_said(screen) -> None:
     assert controller.view["message"] == "There is no sale 9."
     controller.key("1")
     controller.key(".")
+    assert controller.view["entry"] == "1"
+    # Defensive guardrail if a non-digit receipt entry is ever submitted directly.
+    controller._entry = "1."
     controller.refundOpenTyped()
     assert controller.view["message"] == "Type a whole receipt number."
 
@@ -1512,20 +1553,6 @@ def test_the_passcode_setting_is_on_screen_with_four_discount_codes(screen) -> N
     assert not controller.view["customPasscode"]
     tap(697, 640)  # the fourth code's row is above it, not under it
     assert not controller.view["customPasscode"]
-
-
-def labels(item, found=None) -> list:
-    """Every visible text on screen, as (text, left, top, right, bottom) of its painted part."""
-    found = [] if found is None else found
-    if not item.isVisible():
-        return found
-    text = item.property("text")
-    if item.property("contentWidth") is not None and text and item.property("truncated") is not None:
-        painted = item.mapRectToScene(item.boundingRect())  # for a Text, the letters rather than the box
-        found.append((text, painted.left(), painted.top(), painted.right(), painted.bottom()))
-    for child in item.childItems():
-        labels(child, found)
-    return found
 
 
 def test_large_totals_overlap_nothing(screen) -> None:
@@ -2759,7 +2786,7 @@ def test_screens_say_catalogue() -> None:
             assert text.endswith(".csv") or not re.search(r"\bcatalogs?\b", text, re.IGNORECASE), f"{path.name}: {text}"
 
 
-def test_screens_use_the_font_that_ships_with_the_app() -> None:
+def test_screens_use_the_font_that_ships_with_the_app(app: QGuiApplication) -> None:
     controller = Controller()
     view = make_view(controller)
     assert QGuiApplication.font().family().startswith("Inter")
@@ -4122,6 +4149,9 @@ def test_a_piece_is_sold_and_refunded_in_whole_numbers(screen) -> None:
     controller.tap("bread")
     controller.typeQuantity(0)
     type_keys(controller, "1.5")
+    assert controller.view["entry"] == "15"
+    # Defensive guardrail if a fractional entry is ever evaluated directly.
+    controller._entry = "1.5"
     assert not controller.view["weigh"]["valid"] and "whole" in controller.view["weigh"]["blocked"]
     controller.acceptEntry()
     assert controller.sale.lines[0].quantity == 1000
@@ -4136,6 +4166,9 @@ def test_a_piece_is_sold_and_refunded_in_whole_numbers(screen) -> None:
     controller.refundOpen(1)
     controller.refundType(0)
     type_keys(controller, "0.5")
+    assert controller.view["entry"] == "05"
+    # Defensive guardrail in RefundDesk.typed() if fractional entry is ever submitted directly.
+    controller._entry = "0.5"
     controller.refundTyped()
     assert "whole number" in controller.view["message"]
     assert controller.view["refund"]["rows"][0]["back"] == "0"
@@ -4225,3 +4258,54 @@ def test_a_sale_that_changed_is_read_again_when_the_review_is_drawn(screen, by) 
     assert controller.view["refund"]["mode"] == "sale"
     assert "1 already back" in controller.view["refund"]["rows"][0]["sold"]
     assert controller.view["refund"]["rows"][0]["back"] == "0.5"
+
+
+def test_refund_from_start_screen_records_approver_as_clerk(app) -> None:
+    till = open_demo(
+        demo.PRODUCTS,
+        demo.TAX,
+        demo.METHODS,
+        [Person("Morgan"), Person("Jordan", admin=True, passcode=hash_passcode("1234"))],
+    )
+    try:
+        controller = Controller(till)
+        controller.start("Morgan")
+        sell(controller, "bread", new_sale=True)
+        controller.go("start")
+        admin(controller, "refund")
+        controller.refundOpen(1)
+        controller.refundAll(True)
+        controller.refundReason("Changed their mind")
+        controller.refundReview()
+        controller.refundConfirm()
+        assert controller.view["refund"]["mode"] == "done"
+        assert till.store.db.execute("SELECT clerk, money_paid FROM refund").fetchall() == [("Jordan", 650)]
+        returned_entries = [entry for entry in ReportStore(till.store).entries(Reach()) if entry.quantity < 0]
+        assert [(entry.clerk, -entry.total) for entry in returned_entries] == [("Jordan", 650)]
+    finally:
+        till.store.db.close()
+
+
+def test_refund_from_sell_screen_records_signed_in_clerk(app) -> None:
+    till = open_demo(
+        demo.PRODUCTS,
+        demo.TAX,
+        demo.METHODS,
+        [Person("Morgan"), Person("Jordan", admin=True, passcode=hash_passcode("1234"))],
+    )
+    try:
+        controller = Controller(till)
+        controller.start("Morgan")
+        sell(controller, "bread", new_sale=True)
+        admin(controller, "refund")
+        controller.refundOpen(1)
+        controller.refundAll(True)
+        controller.refundReason("Changed their mind")
+        controller.refundReview()
+        controller.refundConfirm()
+        assert controller.view["refund"]["mode"] == "done"
+        assert till.store.db.execute("SELECT clerk, money_paid FROM refund").fetchall() == [("Morgan", 650)]
+        returned_entries = [entry for entry in ReportStore(till.store).entries(Reach()) if entry.quantity < 0]
+        assert [(entry.clerk, -entry.total) for entry in returned_entries] == [("Morgan", 650)]
+    finally:
+        till.store.db.close()

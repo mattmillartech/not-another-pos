@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Iterator
 from pathlib import Path
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt, QUrl
@@ -20,11 +17,6 @@ from napos.devices import KeyboardScanner
 from napos.services.till import open_trial
 from napos.ui.controller import NAME_KEYS, Controller
 from napos.ui.window import make_view
-
-
-@pytest.fixture(scope="module")
-def app() -> QGuiApplication:
-    return QGuiApplication.instance() or QGuiApplication([])  # type: ignore[return-value]
 
 
 def _mount(controller: Controller) -> QQuickView:
