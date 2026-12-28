@@ -535,7 +535,7 @@ def test_admin_can_be_reached_before_anyone_signs_in(screen) -> None:
     tap(956, 28)  # Admin on the start screen
     assert controller.view["lock"]["title"] == "Admin passcode"
     enter(controller)
-    assert controller.view["screen"] == "admin"
+    assert controller.view["screen"] == "admin_home"
     controller.go("sell")  # "Back to sales" with nobody signed in
     assert controller.view["screen"] == "start"
 

@@ -6,7 +6,7 @@ Item {
     property var v: componentRoot.app.view
     property var p: v.pay
     Header { app: componentRoot.app; title: "Pay  \u00b7  " + v.clerk }
-    Btn { x: 896; y: 4; width: 120; height: 48; visible: p.canAdmin; text: "Admin"; onTapped: componentRoot.app.go("admin") }
+    Btn { x: 896; y: 4; width: 120; height: 48; visible: p.canAdmin; text: "Admin"; onTapped: componentRoot.app.go("admin_home") }
 
     Item {
         x: 8
