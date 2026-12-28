@@ -135,11 +135,10 @@ def _seed_all_append_only_tables(store: Store) -> None:
         )
 
 
-def test_fresh_database_reaches_version_42_with_all_triggers(tmp_path: Path) -> None:
+def test_fresh_database_reaches_latest_version_with_all_triggers(tmp_path: Path) -> None:
     db = connect(tmp_path / "till.db", KEY)
     try:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 42
-        assert len(MIGRATIONS) == 42
+        assert db.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS)
 
         triggers = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'").fetchall()}
         expected = {
@@ -217,7 +216,7 @@ def test_insert_or_replace_blocked_on_keyed_append_only_tables(tmp_path: Path) -
         store = Store(db)
         _seed_all_append_only_tables(store)
 
-        # Keyed tables newly protected in migration 42:
+        # Keyed tables newly protected in migration 43:
         # 1. sale (duplicate id and duplicate checkout)
         with pytest.raises(sqlcipher.IntegrityError):
             db.execute("INSERT OR REPLACE INTO sale SELECT * FROM sale LIMIT 1")
@@ -272,10 +271,11 @@ def test_insert_or_replace_blocked_on_keyed_append_only_tables(tmp_path: Path) -
         db.close()
 
 
-def test_upgrade_from_version_41_to_42_preserves_rows_and_installs_triggers(
+def test_upgrade_installing_immutability_triggers_preserves_rows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = tmp_path / "till.db"
+    prior_version = next(i for i, sql in enumerate(MIGRATIONS) if "sale_no_update" in sql)
     target_tables = (
         "sale",
         "sale_line",
@@ -287,19 +287,19 @@ def test_upgrade_from_version_41_to_42_preserves_rows_and_installs_triggers(
     )
 
     with monkeypatch.context() as old:
-        old.setattr(database, "MIGRATIONS", MIGRATIONS[:41])
-        v41 = connect(path, KEY)
+        old.setattr(database, "MIGRATIONS", MIGRATIONS[:prior_version])
+        prior_db = connect(path, KEY)
         try:
-            assert v41.execute("PRAGMA user_version").fetchone()[0] == 41
-            _seed_all_append_only_tables(Store(v41))
-            before = {table: v41.execute(f"SELECT * FROM {table}").fetchall() for table in target_tables}
+            assert prior_db.execute("PRAGMA user_version").fetchone()[0] == prior_version
+            _seed_all_append_only_tables(Store(prior_db))
+            before = {table: prior_db.execute(f"SELECT * FROM {table}").fetchall() for table in target_tables}
         finally:
-            v41.close()
+            prior_db.close()
 
     upgraded = connect(path, KEY)
     try:
-        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == 42
-        assert (tmp_path / "till.db.before-42-from-41").exists()
+        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS)
+        assert (tmp_path / f"till.db.before-{len(MIGRATIONS)}-from-{prior_version}").exists()
 
         # Historical rows are completely untouched.
         for table in target_tables:

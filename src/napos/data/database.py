@@ -922,7 +922,9 @@ MIGRATIONS = (
         FROM payment p LEFT JOIN payment_correction c ON c.sale_id = p.sale_id AND c.position = p.position
             AND NOT EXISTS (SELECT 1 FROM payment_correction n WHERE n.previous = c.id);
     """,
-    # 42: retrofit immutability triggers onto the remaining append-only ledger and audit tables.
+    # 43: retrofit immutability triggers onto the remaining append-only ledger and audit tables.
+    # Any later migration that updates or deletes rows in these tables must drop and recreate
+    # these triggers first (several earlier migrations updated `sale` and `sale_line`).
     """
     CREATE TRIGGER sale_no_update BEFORE UPDATE ON sale
     BEGIN SELECT RAISE(ABORT, 'sales are never changed'); END;
