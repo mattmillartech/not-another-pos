@@ -257,8 +257,11 @@ def agent_proposals(folder: Path) -> None:
             app = shop.app
             app.start("Alex")
             shop.admin("agent")
+            shop.wait(lambda: not app._agent_reset_needed and not app._agent_busy)
             app.toggleAgent()
+            shop.wait(lambda: not app._agent_busy)
             app.askAgentPictures()
+            shop.wait(lambda: not app._agent_busy)
             image = QImage(480, 360, QImage.Format.Format_RGB32)
             image.fill(QColor("#f4f1ea"))
             painter = QPainter(image)
@@ -277,6 +280,7 @@ def agent_proposals(folder: Path) -> None:
                 {"image_base64": base64.b64encode(path.read_bytes()).decode("ascii")},
                 request_id=str(connector.get_request()["id"]),
             )
+            shop.wait(lambda: not app._agent_poll_in_flight)
             app.pollAgent()
 
             def preview_ready() -> bool:
