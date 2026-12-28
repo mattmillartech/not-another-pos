@@ -90,7 +90,7 @@ Rectangle {
         Rectangle {
             visible: banner.warning !== ""
             width: banner.width
-            height: warningText.implicitHeight
+            height: warningText.implicitHeight + 6
             radius: Theme.radiusSm
             color: warningArea.pressed ? Theme.dangerPressed : Theme.danger
             border.width: header.warningTappable ? 1 : 0
