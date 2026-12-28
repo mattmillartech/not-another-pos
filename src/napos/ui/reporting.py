@@ -91,10 +91,6 @@ class Reporting:
     def reportPeriod(self, name: str) -> None:
         self._report_does(lambda: self._reports.choose_period(name))
 
-    @Slot(str, str, int)
-    def reportStep(self, which: str, unit: str, by: int) -> None:
-        self._report_does(lambda: self._reports.step(which, unit, by))
-
     @Slot(str)
     def reportOpenCalendar(self, which: str) -> None:
         self._report_does(lambda: self._reports.open_calendar(which))

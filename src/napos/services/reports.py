@@ -36,7 +36,7 @@ from ..domain.reports import (
     payout_table,
     sales_table,
     shown,
-    step_date,
+    step_month,
     voucher_table,
 )
 from .day_close import DEMO_PAYOUTS, DEMO_SALES
@@ -121,19 +121,6 @@ class ReportDesk:
         if name in PERIODS and self.table is None:
             self.period, self.back, self.removing, self.calendar_which = name, 0, False, ""
 
-    def step(self, which: str, unit: str, by: int) -> None:
-        """Move the first or the last picked day. The other one follows where it has to."""
-        if self.period != DATES or self.table is not None:
-            return
-        today = self.now().date()
-        moved = step_date(self.first if which == "first" else self.last, unit, by)
-        moved = max(EARLIEST, min(moved, today))
-        if which == "first":
-            self.first, self.last = moved, max(moved, self.last)
-        else:
-            self.first, self.last = min(self.first, moved), moved
-        self.removing = False
-
     def open_calendar(self, which: str) -> None:
         """Open the inline month grid for picking either the first or last custom date."""
         if self.period != DATES or self.table is not None or which not in ("first", "last"):
@@ -153,7 +140,7 @@ class ReportDesk:
         today = self.now().date()
         earliest_month = date(EARLIEST.year, EARLIEST.month, 1)
         latest_month = date(today.year, today.month, 1)
-        moved = step_date(self.calendar_month, "month", by)
+        moved = step_month(self.calendar_month, by)
         self.calendar_month = max(earliest_month, min(date(moved.year, moved.month, 1), latest_month))
 
     def pick_date(self, chosen: date | str) -> None:
