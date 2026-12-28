@@ -163,6 +163,7 @@ class Paying(ControllerHost):
         face = self._vouchers * rules.denomination if rules.denomination else typed
         if offer and offer.change > FREE_CHANGE:
             problem = f"Change above {money(FREE_CHANGE)} needs the admin passcode."
+        remaining = 0 if offer and rules.change and offer.received > sale.due else max(sale.due - applied, 0)
         return {
             "name": name,
             "value": money(rules.denomination),
@@ -176,7 +177,7 @@ class Paying(ControllerHost):
             "givesChange": rules.change,
             "change": money(offer.change if offer else 0),
             "unused": money(face - applied),
-            "remaining": money(sale.due - applied) if applied < sale.due else money(0),
+            "remaining": money(remaining),
             "action": f"Accept {money(applied)} in vouchers" if rules.denomination else f"Accept {money(applied)}",
             "ready": offer is not None,
             "problem": problem,

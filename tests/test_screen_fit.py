@@ -1460,16 +1460,20 @@ def test_backup_header_shortcuts_chooser_busy_and_error_message(
     try:
         # 1. Tapping NO BACKUP SET UP while locked prompts for admin passcode and opens backups.
         app.start("Alex")
-        shop.tap("NO BACKUP SET UP")
-        assert app.view["lock"]["title"]
-        while app.view["lock"]:
-            for digit in "1234":
-                app.lockKey(digit)
-            app.lockOk()
-            wait_for_passcode(app)
-        assert app.view["screen"] == "backups"
 
-        # 2. BackupScreen header shows Back to Settings and Exit admin without overlap, and Settings goes to settings.
+        def open_from_the_warning() -> None:
+            shop.tap("NO BACKUP SET UP")
+            assert app.view["lock"]["title"]
+            while app.view["lock"]:
+                for digit in "1234":
+                    app.lockKey(digit)
+                app.lockOk()
+                wait_for_passcode(app)
+            assert app.view["screen"] == "backups"
+
+        open_from_the_warning()
+
+        # 2. BackupScreen header shows its way back and Exit admin without overlap, and Back goes to Settings.
         header = [words for words in shop.words() if words.at.bottom() <= 56]
         for number, one in enumerate(header):
             assert not one.cut and one.size >= 15, one
@@ -1504,8 +1508,21 @@ def test_backup_header_shortcuts_chooser_busy_and_error_message(
             shop.tap("Cancel")
             assert app.view["screen"] == "backups"
             assert not app.view["backups"]["choosing"]
+
+            # A folder that never answers must not hold anyone on this screen.
+            for way_out, screens in (("\u2039 Backups", ("backups",)), ("Exit admin", ("start", "sell"))):
+                shop.clear()
+                shop.tap("Choose folder")
+                shop.tap("Use this folder")
+                shop.read("Checking folder...")
+                assert shop.button(way_out).isEnabled()
+                shop.tap(way_out)
+                assert app.view["screen"] in screens
+                if screens == ("backups",):
+                    assert not app.view["backups"]["choosing"]
         finally:
             released.set()
+        open_from_the_warning()
 
         # 5. Positive v.message is hidden when screen.b.error is non-empty.
         app._backup_timer.stop()
@@ -1514,15 +1531,32 @@ def test_backup_header_shortcuts_chooser_busy_and_error_message(
         shop.read("Last error: The backup drive is not connected.")
         assert not any(w.text == "Backup folder chosen." for w in shop.words())
 
-        # 6. Pending-sale guard blocks header warning tap during card payment.
-        app.go("sell")
+        # 6. A fresh day close ends with Done: the warning is not a way out of it.
+        app.go("close")
+        shop.press(app.view["close"]["expected"].lstrip("$").replace(",", "").replace(".", ""))
+        app.saveCount()
+        app.finishDay()
+        if app.view["close"].get("confirming"):
+            app.confirmClose()
+        assert app.view["screen"] == "close_done"
+        shop.clear()
+        shop.tap("NO BACKUP SET UP")
+        assert app.view["screen"] == "close_done"
+        app.closeDone()
+
+        # 7. Nor is it one during a card payment, and Backups stays refused.
+        app.start("Alex")
+        assert app.view["screen"] == "sell"
         app.tap("coffee")
         app.go("pay")
         app.payMode("others")
         app.stageCard("Debit")
         app.startCard()
         assert app.sale.pending
+        shop.clear()
         shop.tap("NO BACKUP SET UP")
+        assert app.view["screen"] == "pay" and not app.view["message"] and not app.view["lock"]
+        app.go("backups")
         assert app.view["screen"] == "pay"
         assert app.view["message"] == "Settle the card payment first."
     finally:

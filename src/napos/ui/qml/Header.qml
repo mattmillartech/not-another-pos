@@ -17,11 +17,13 @@ Rectangle {
     property real bannerCenter: section ? (bannerLeft + bannerRight) / 2 : width / 2
     // A passcode, keyboard or cash drawer panel has its own Cancel.
     readonly property bool covered: !!(app.view.lock.title || app.view.naming.title || app.view.drawer.kind)
+    // Only where leaving is free: Pay has its own way back, and a fresh day close ends with Done.
     readonly property bool warningTappable: (header.app.view.backupWarning || "") !== ""
         && header.navEnabled
+        && !header.covered
         && !!header.app.view.canBackUp
         && header.app.view.screen !== "backups"
-        && !header.covered
+        && (header.section ? header.exitShown : ["start", "sell"].indexOf(header.app.view.screen) >= 0)
         && !(header.app.view.receiptPreview && header.app.view.receiptPreview.open)
     width: 1024
     height: 56
@@ -102,6 +104,9 @@ Rectangle {
                     font.pixelSize: Theme.fontMd
                     font.bold: true
                     color: Theme.textOnDark
+                    width: Math.min(implicitWidth, banner.width - 24)
+                    fontSizeMode: Text.HorizontalFit
+                    minimumPixelSize: Theme.fontSm
                     text: banner.warning
                 }
                 Label {

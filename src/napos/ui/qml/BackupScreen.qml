@@ -16,7 +16,6 @@ Item {
         title: "Backups"
         backText: screen.b.choosing ? "Backups" : "Settings"
         onBack: screen.b.choosing ? screen.app.backupCancelChoose() : screen.app.go("settings")
-        navEnabled: !(screen.b.files && screen.b.files.busy)
     }
 
     Column {
