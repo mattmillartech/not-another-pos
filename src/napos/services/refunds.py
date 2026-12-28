@@ -46,6 +46,7 @@ class RefundDesk:
         self.number: int | None = None
         self.past: PastSale | None = None
         self.done: Handover | None = None
+        self.done_refund_id: int | None = None
         self._made: Quote | None = None  # the quote the saved refund was made from
         self._reset()
 
@@ -103,7 +104,7 @@ class RefundDesk:
         except KeyError:
             return f"There is no sale {number}."
         self._reset()
-        self.number, self.past, self.done = number, past, None
+        self.number, self.past, self.done, self.done_refund_id = number, past, None, None
         self.back = [0] * len(past.lines)
         return ""
 
@@ -112,7 +113,7 @@ class RefundDesk:
         if self.reviewing and self.done is None:
             self.reviewing = False
             return
-        self.number, self.past, self.done = None, None, None
+        self.number, self.past, self.done, self.done_refund_id = None, None, None, None
         self._reset()
 
     def _left(self, row: int) -> int:
@@ -157,6 +158,12 @@ class RefundDesk:
 
     def type_for(self, row: int) -> None:
         self.typing = row if self._editable(row) else None
+
+    def typing_allows_decimal(self) -> bool:
+        """Whether the refund line currently being typed accepts fractional input."""
+        if self.typing is None or self.past is None:
+            return False
+        return self.past.weighed(self.typing) or self._left(self.typing) % ONE != 0
 
     def typed(self, entry: str) -> str:
         """Take the keypad's quantity for the line being typed."""
@@ -235,6 +242,7 @@ class RefundDesk:
                 self.cash_instead,
             )
             self._made = quote
+            self.done_refund_id = self.till.refund_id_for_request(self.request)
         except SaveFailed as error:
             if isinstance(error.__cause__, RefundChanged):
                 self._read_again()
@@ -347,8 +355,9 @@ class RefundDesk:
                     "clerk": clerk,
                     "total": money(total),
                     "refunded": bool(refunds),
+                    "corrected": bool(corrected),
                 }
-                for number, at, clerk, total, refunds in self.till.recent_sales(
+                for number, at, clerk, total, refunds, corrected in self.till.recent_sales(
                     SALES, self.page * SALES, bounds=bounds, query=self.query, method_keys=method_keys
                 )
             ]
@@ -364,12 +373,43 @@ class RefundDesk:
             }
         title = f"Refund  \u00b7  sale {self.number}"
         if self.done is not None:
+            done_lines: list[str] = []
+            done_more = ""
+            done_summary = ""
+            if self.done_refund_id is not None:
+                saved_refund = self.till.refund_receipt(self.done_refund_id)
+                returned_rows = [row for row, qty in enumerate(self.back) if qty]
+                formatted_lines: list[str] = []
+                for idx, line in enumerate(saved_refund.lines):
+                    qty_text = (
+                        f"{quantity_text(line.quantity)} {line.unit}"
+                        if line.unit
+                        else f"\u00d7 {quantity_text(line.quantity)}"
+                    )
+                    restocked = idx < len(returned_rows) and returned_rows[idx] in self.restock
+                    stock_note = " (back into stock)" if restocked else ""
+                    formatted_lines.append(f"{line.name} {qty_text} \u2014 {money(line.total_cents)}{stock_note}")
+                done_lines = formatted_lines[:3]
+                extra = len(formatted_lines) - len(done_lines)
+                if extra > 0:
+                    done_more = f"and {extra} more {'item' if extra == 1 else 'items'}"
+                parts: list[str] = []
+                if saved_refund.reason:
+                    parts.append(f"Reason: {saved_refund.reason}")
+                if saved_refund.tax_total:
+                    parts.append(f"Tax returned: {money(saved_refund.tax_total)}")
+                done_summary = "  \u00b7  ".join(parts)
             return {
                 "mode": "done",
                 "title": title,
+                "refundId": self.done_refund_id,
+                "saleNumber": self.number,
                 "gives": self._gives(self.done, self._made),
                 "forfeited": money(self.done.forfeited) if self.done.forfeited else "",
                 "openByKey": bool(self.done.cash) and not self.till.has_drawer,
+                "doneLines": done_lines,
+                "doneMore": done_more,
+                "doneSummary": done_summary,
             }
         quotes, problem = self._quotes()
         quote: Quote | None
@@ -387,7 +427,11 @@ class RefundDesk:
         if self.typing is not None:
             left = self._amount(self.typing, self._left(self.typing))
             asks = "What weight came back, without the container?" if self._unit(self.typing) else "How many came back?"
-            typing = {"name": self.past.names[self.typing], "ask": f"{asks} Up to {left}."}
+            typing = {
+                "name": self.past.names[self.typing],
+                "ask": f"{asks} Up to {left}.",
+                "allowDecimal": self.typing_allows_decimal(),
+            }
         returned = [
             {"name": self.past.names[row], "quantity": self._amount(row, q), "restock": row in self.restock}
             for row, q in enumerate(self.back)
@@ -396,6 +440,7 @@ class RefundDesk:
         return {
             "mode": "review" if self.reviewing else "sale",
             "title": title,
+            "pastRefunds": [{"id": rid} for rid in self.till.sale_refund_ids(self.number)],
             "paid": "Paid with " + paid if paid else "Nothing was paid",
             "rows": self._rows(amounts),
             "returned": returned[self.review_page * READ_BACK : (self.review_page + 1) * READ_BACK],

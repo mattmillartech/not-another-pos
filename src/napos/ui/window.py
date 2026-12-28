@@ -42,6 +42,7 @@ class TillView(QQuickView):
         super().__init__()
         self.controller = controller  # must outlive the screens
         self._before_burst = controller.field_snapshot()
+        self._before_lone: tuple[object, ...] | None = None
         self._scan_ended: int | None = None  # when the Enter or Tab that ended the last scan came
 
     def _teardown(self) -> None:
@@ -85,11 +86,11 @@ class TillView(QQuickView):
                     return
                 burst = kb_scanner.ends_burst(at)
                 if burst:
-                    controller.field_restore(self._before_burst)
+                    controller.field_restore(self._before_lone or self._before_burst)
                 if burst and controller.field_takes_scan:
                     controller.scan_field(kb_scanner.take())
-                else:
-                    kb_scanner.key(text or "\r", at, repeated)
+                elif not kb_scanner.key(text or "\r", at, repeated) and burst:
+                    controller.scan_not_read()
                 if burst:
                     self._scan_ended = at
                     event.accept()
@@ -98,6 +99,7 @@ class TillView(QQuickView):
                 kb_scanner.reset()
             elif text:
                 if kb_scanner.starts_burst(at):
+                    self._before_lone = self._before_burst if kb_scanner.follows_lone_key(at) else None
                     self._before_burst = controller.field_snapshot()
                 kb_scanner.key(text, at, repeated)
 
