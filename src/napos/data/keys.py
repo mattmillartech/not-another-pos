@@ -31,7 +31,8 @@ def sync_folder(folder: Path) -> None:
         os.close(handle)
 
 
-def _write_key(path: Path, key: bytes) -> bytes:
+def write_key(path: Path, key: bytes) -> bytes:
+    """Write a new private file, whole and on the disk, or none at all."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)  # Windows must not translate bytes
     handle = os.open(path, flags, 0o600)
     try:
@@ -49,12 +50,12 @@ def _write_key(path: Path, key: bytes) -> bytes:
 
 def create_key(path: Path) -> bytes:
     """Make a new key file. Fails if one is already there."""
-    return _write_key(path, secrets.token_bytes(LENGTH))
+    return write_key(path, secrets.token_bytes(LENGTH))
 
 
 def restore_key(path: Path, text: str) -> bytes:
     """Recreate a missing key file from recovery text. Fails if one is already there."""
-    return _write_key(path, key_from_recovery(text))
+    return write_key(path, key_from_recovery(text))
 
 
 def read_key(path: Path) -> bytes:

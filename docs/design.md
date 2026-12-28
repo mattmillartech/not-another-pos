@@ -89,10 +89,11 @@ The documentation will say plainly what each choice protects against.
 
 ## Backups
 
-- Verified encrypted database export (`backup()` in `src/napos/data/database.py`) is built and used automatically before schema migrations and for manual backups while the till is closed.
-- Planned (Gate 3): scheduled encrypted snapshots during trading, to removable storage, and one each night.
-- Planned (Gate 3): a warning on screen when a backup has not happened.
-- A copy kept away from the shop.
+- Verified encrypted database export (`backup()` in `src/napos/data/database.py`) is built and used before schema migrations, for the automatic backups below and for manual ones while the till is closed.
+- Automatic encrypted snapshots to a folder the admin chooses, normally on removable storage: every 30 minutes while the till is on, through the night if it is left on. Old ones are rotated away, keeping the last of each day for a month.
+- A warning on screen when no backup is set up or the last good one is too old.
+- `napos --restore` puts one back, checking the very bytes it puts in place and keeping what was there.
+- A copy kept away from the shop, by swapping sticks.
 - Restoring onto another machine is tested before each release.
 
 ## Hardware
@@ -107,4 +108,4 @@ Selling by weight may require an approved and inspected scale where you trade.
 
 ## Not decided
 
-- How it is packaged and updated.
+- How it is updated and releases are signed. The package formats are in [packaging](../packaging/README.md).

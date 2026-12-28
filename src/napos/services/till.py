@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import logging
 import os
+import re
 import secrets
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -16,7 +17,7 @@ from uuid import uuid4
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
 from .. import demo
-from ..data.database import connect, restore
+from ..data.database import clear_partials, connect, restore
 from ..data.keys import create_key, read_key, recovery_text, sync_folder
 from ..data.lock import CHECKING, OPEN, FolderLock, TillInUse, marked
 from ..data.permissions import try_to_restrict
@@ -45,9 +46,11 @@ from ..domain.scale import WeighSettings
 from ..domain.shop import ShopProfile
 from ..domain.tax import TaxSettings
 from .access import Attempt, check, hash_passcode
+from .backups import Backups
 
 DATABASE = "till.db"
 KEY = "till.key"
+RESTORING = "till.restoring"  # a folder, there while a restore is not finished
 DRAWER_WAIT = 1.0  # seconds the screen may stand still for a drawer that does not answer
 CODE_QUIET = 8 * 3600  # seconds with no wrong discount code before the count starts again
 
@@ -113,8 +116,10 @@ class Till:
         recovery_key: str = "",
         lock: FolderLock | None = None,
         agent_dir: Path | None = None,
+        backups: Backups | None = None,
     ) -> None:
         self.store = store
+        self.backups = backups  # None where nothing is saved
         self.agent_dir = agent_dir
         self._lock = lock  # held for as long as the till is open
         self.others = {method.key: method for method in store.methods()}  # those switched off too
@@ -950,7 +955,11 @@ def open_trial(
     try:
         lock = FolderLock(folder)
     except TillInUse as error:
-        if not marked(folder, CHECKING):
+        try:
+            checking = marked(folder, CHECKING)
+        except OSError:
+            raise error from None  # that it is in use is what there is to say
+        if not checking:
             raise
         raise TillInUse(f"A backup is checking the till in {folder}. Try again shortly.") from error
     try:
@@ -987,6 +996,10 @@ def _open_locked(
     key_file, database = folder / KEY, folder / DATABASE
     log = database.with_name(f"{DATABASE}-wal")
     shm = database.with_name(f"{DATABASE}-shm")
+    if (folder / RESTORING).exists():
+        raise FileNotFoundError(
+            f"A restore into {folder} did not finish. Run the restore again, and do not move or delete any files there."
+        )
     # What to do with the log and its index before a database is put back beside them.
     aside = f"first move {log.name} and {shm.name} to another folder, and keep them: they may hold sales."
     if database.exists() and not database.stat().st_size and log.exists():
@@ -1025,6 +1038,8 @@ def _open_locked(
         sync_folder(folder)
         key = create_key(key_file)
         try_to_restrict(database)
+    # An export that a power cut left is as large as the database. Cleared before an upgrade needs the room.
+    clear_partials(folder, re.escape(f"{DATABASE}.export"))
     store = Store(connect(database, key))
     try:
         try:
@@ -1036,7 +1051,8 @@ def _open_locked(
         if not store.people():  # also a database from before there were passcodes
             store.put_people(people)
         recovery = "" if store.recovery_confirmed() else recovery_text(key)
-        return Till(store, drawer=drawer, recovery_key=recovery, lock=lock, agent_dir=agent_dir)
+        backups = Backups(store, database, key)
+        return Till(store, drawer=drawer, recovery_key=recovery, lock=lock, agent_dir=agent_dir, backups=backups)
     except BaseException:
         store.db.close()
         raise

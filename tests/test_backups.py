@@ -1,0 +1,1001 @@
+"""Automatic backups: when one is taken, what is kept, and what the till says when it cannot."""
+
+from __future__ import annotations
+
+import errno
+import os
+import shutil
+import threading
+import time
+from collections.abc import Iterator
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QCoreApplication
+from PySide6.QtGui import QGuiApplication
+from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
+from trial import open_past_setup
+from ui_helpers import admin
+
+from napos.data import database
+from napos.data.database import check_copy
+from napos.data.keys import read_key
+from napos.domain.sale import Sale
+from napos.services import backups
+from napos.services.till import Till
+from napos.ui import backing_up, importing
+from napos.ui.controller import Controller, demo_till
+
+START = datetime(2026, 3, 14, 10, 0).timestamp()
+# rule20-cite: the pause trial.wait_for_passcode already takes between two rounds of Qt events
+PUMP = 0.005
+
+
+def sell(till: Till, number: int, product: str = "bread") -> None:
+    sale = Sale(cash_step=till.cash_step, tax=till.tax, methods=till.methods)
+    sale.add(till.products[product])
+    sale.pay_exact("Cash", sale.due)
+    till.complete(f"checkout-{number}", "Alex", sale)
+
+
+def copies(folder: Path) -> list[Path]:
+    return sorted(folder.glob("napos-*.db"))
+
+
+def working() -> bool:
+    """Whether a backup thread is alive: named "backup", or started and not yet renamed."""
+    return any(thread.name == "backup" or "(runner)" in thread.name for thread in threading.enumerate())
+
+
+@pytest.fixture
+def till(tmp_path: Path) -> Iterator[Till]:
+    opened, _ = open_past_setup(tmp_path / "till")
+    yield opened
+    opened.close()
+
+
+# ----- the rules -----
+
+
+def test_a_snapshot_is_due_after_the_interval_and_retried_sooner_after_a_failure() -> None:
+    assert backups.due(None, None, START)
+    assert not backups.due(START, None, START + backups.SNAPSHOT_EVERY - 1)
+    assert backups.due(START, None, START + backups.SNAPSHOT_EVERY)
+    assert not backups.due(None, START, START + backups.RETRY_EVERY - 1)
+    assert backups.due(START, START, START + backups.RETRY_EVERY)
+    assert backups.due(START, None, START - 60)  # the clock was put back
+
+
+def test_overdue_without_a_folder_or_a_recent_good_backup() -> None:
+    assert backups.overdue(None, START)
+    assert not backups.overdue(START, START + backups.OVERDUE_AFTER - 1)
+    assert backups.overdue(START, START + backups.OVERDUE_AFTER)
+    assert backups.overdue(START, START - 3600)
+
+
+def test_rotation_keeps_the_newest_and_the_last_of_each_day() -> None:
+    first = datetime(2026, 1, 1, 9, 0)
+    per_day = backups.KEEP_SNAPSHOTS // 2 + 1
+    names = [
+        backups.name_for((first + timedelta(days=day, minutes=10 * copy)).timestamp())
+        for day in range(backups.KEEP_DAYS + 5)
+        for copy in range(per_day)
+    ]
+    doomed = set(backups.doomed([*names, "napos-notes.db", "till.db", "sales.csv"], names[-1]))
+    kept = [name for name in names if name not in doomed]
+    assert not doomed - set(names)  # nothing the till did not name
+    assert kept[-backups.KEEP_SNAPSHOTS :] == names[-backups.KEEP_SNAPSHOTS :]
+    closing = names[per_day - 1 :: per_day]
+    assert [name for name in closing if name in doomed] == closing[: -backups.KEEP_DAYS]
+    older = [name for name in kept if name < names[-backups.KEEP_SNAPSHOTS]]
+    assert set(older) <= set(closing)
+
+
+def test_rotation_never_removes_the_copy_just_made_when_the_clock_is_behind() -> None:
+    newer = [backups.name_for(START + 86400 * 40 + 60 * copy) for copy in range(backups.KEEP_SNAPSHOTS)]
+    made = backups.name_for(START)
+    days = [backups.name_for(START + 86400 * day) for day in range(1, backups.KEEP_DAYS + 1)]
+    assert made not in backups.doomed([*newer, *days, made], made)
+
+
+# ----- the copies -----
+
+
+def test_a_copy_reads_back_with_the_key_and_the_key_is_never_copied(till: Till, tmp_path: Path) -> None:
+    assert till.backups is not None
+    sell(till, 1)
+    folder = backups.prepare(tmp_path, till.backups.till_folder, "abc123")
+    assert folder == tmp_path / "napos-backups-abc123"
+    till.backups.chosen(folder, START)
+    till.backups.job(START)()
+    (copy,) = folder.iterdir()
+    assert copy.name == backups.name_for(START)
+    assert check_copy(copy, read_key(tmp_path / "till" / "till.key"))[0] > 0
+    assert (tmp_path / "till" / "till.key").read_bytes() not in copy.read_bytes()
+
+
+def test_a_copy_taken_while_selling_is_one_moment_of_the_ledger(till: Till, tmp_path: Path) -> None:
+    assert till.backups is not None
+    for number in range(150):
+        sell(till, number)
+    till.backups.chosen(backups.prepare(tmp_path, till.backups.till_folder, "abc123"), START)
+    jobs = [till.backups.job(START + turn) for turn in range(5)]
+    failures: list[BaseException] = []
+
+    def copy_often() -> None:
+        try:
+            for job in jobs:
+                job()
+        except BaseException as error:  # noqa: BLE001
+            failures.append(error)
+
+    worker = threading.Thread(target=copy_often, daemon=True)
+    worker.start()
+    number = 1000
+    while worker.is_alive() and number < 3000:  # the till goes on selling for as long as the copies take
+        sell(till, number)
+        number += 1
+    worker.join()  # rule20-signal: the thread exits when its five copies are done; its errors are collected
+    assert not failures and number > 1000
+    key = read_key(tmp_path / "till" / "till.key")
+    assert till.backups.folder is not None
+    for copy in copies(till.backups.folder):
+        db = sqlcipher.connect(str(copy))
+        db.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
+        unmatched = db.execute(
+            "SELECT count(*) FROM sale WHERE total <>"
+            " (SELECT coalesce(sum(applied), 0) FROM payment WHERE sale_id = sale.id)"
+            " OR id NOT IN (SELECT sale_id FROM sale_line)"
+        ).fetchone()[0]
+        db.close()
+        assert unmatched == 0
+
+
+def test_a_drive_that_is_not_there_is_an_error_and_is_not_made_again(till: Till, tmp_path: Path) -> None:
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    till.backups.chosen(folder, START)
+    shutil.rmtree(folder)
+    with pytest.raises(backups.NotConnected, match="not connected"):
+        till.backups.job(START)()
+    assert not folder.exists()
+
+
+def test_the_tills_own_folder_is_refused(till: Till, tmp_path: Path) -> None:
+    assert till.backups is not None
+    for folder in (tmp_path / "till", tmp_path / "till" / "agent"):
+        folder.mkdir(exist_ok=True)
+        with pytest.raises(ValueError, match="other than the till's own"):
+            backups.prepare(folder, till.backups.till_folder, "abc123")
+
+
+def test_a_half_copy_left_by_a_power_cut_is_removed(till: Till, tmp_path: Path) -> None:
+    assert till.backups is not None
+    folder = backups.prepare(tmp_path, till.backups.till_folder, "abc123")
+    till.backups.chosen(folder, START)
+    left = folder / f"{backups.name_for(START - 7200)}.partial-0123abcd"
+    left.write_bytes(b"half")
+    till.backups.job(START)()
+    assert not left.exists() and len(copies(folder)) == 1
+
+
+# ----- the screens -----
+
+
+class Screens:
+    def __init__(self, till: Till) -> None:
+        self.clock = START
+        self.app = Controller(till)
+        self.app.now = lambda: self.clock
+
+    @property
+    def view(self) -> dict[str, Any]:
+        return cast(dict[str, Any], self.app.view)
+
+    def settle(self) -> None:
+        # rule20-signal: ends when the result is in; fails if the worker thread has exited without delivering one
+        while self.app.backup_running:
+            jobs, alive = self.app._bg_seq, working()
+            QCoreApplication.processEvents()
+            # With no worker alive, its result was already queued and has just been delivered. That ends
+            # the backup, or its callback started the next job, as choosing a folder does for the first copy.
+            delivered = not self.app.backup_running or self.app._bg_seq != jobs
+            assert alive or delivered, "the backup thread ended with no result"
+            time.sleep(PUMP)
+
+    def tick(self, after: float = 0) -> None:
+        self.clock += after
+        self.app.tickBackups()
+        self.settle()
+
+    def choose(self, folder: Path) -> None:
+        admin(self.app, "backups")
+        self.app.backupChoose()
+        self.app.backupBrowse(str(folder))
+        self.app.backupUseHere()
+        self.settle()
+
+
+@pytest.fixture
+def screens(till: Till) -> Iterator[Screens]:
+    assert QGuiApplication.instance() or QGuiApplication([])
+    made = Screens(till)
+    made.settle()
+    yield made
+    made.settle()
+    made.app.close()
+
+
+def test_the_demo_has_nothing_to_back_up_and_says_nothing() -> None:
+    till = demo_till()
+    app = Controller(till)
+    assert till.backups is None and cast(dict[str, Any], app.view)["backupWarning"] == ""
+    app.close()
+
+
+def test_a_trial_warns_until_a_folder_is_chosen_and_a_copy_is_good(screens: Screens, tmp_path: Path) -> None:
+    assert screens.view["backupWarning"] == "NO BACKUP SET UP"
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    screens.choose(usb)
+    assert screens.view["backupWarning"] == ""
+    shown = screens.view["backups"]
+    assert shown["lastGood"] == "14 Mar 2026, 10:00" and not shown["error"]
+    assert len(copies(Path(shown["folder"]))) == 1
+
+
+def test_copies_follow_the_interval(screens: Screens, tmp_path: Path) -> None:
+    screens.choose(tmp_path)
+    folder = Path(screens.view["backups"]["folder"])
+    screens.tick(after=backups.SNAPSHOT_EVERY - 1)
+    assert len(copies(folder)) == 1
+    screens.tick(after=1)
+    assert len(copies(folder)) == 2
+
+
+def test_the_copy_is_made_off_the_screen_thread_and_selling_goes_on(
+    screens: Screens, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    screens.choose(tmp_path)
+    real, released = backups.backup, threading.Event()
+    threads: list[threading.Thread] = []
+
+    def slow(*arguments: Any, **options: Any) -> None:
+        threads.append(threading.current_thread())
+        released.wait()  # rule20-signal: an event the test sets in its finally block; the thread is a daemon
+        real(*arguments, **options)
+
+    monkeypatch.setattr(backups, "backup", slow)
+    screens.clock += backups.SNAPSHOT_EVERY
+    try:
+        screens.app.tickBackups()
+        screens.app.tickBackups()  # one at a time
+        sell(screens.app.till, 1)
+        assert screens.app.backup_running
+    finally:
+        released.set()
+    screens.settle()
+    assert len(threads) == 1 and threads[0] is not threading.main_thread()
+
+
+def test_a_disconnected_drive_shows_the_error_and_is_retried_when_it_is_back(screens: Screens, tmp_path: Path) -> None:
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    screens.choose(usb)
+    folder = Path(screens.view["backups"]["folder"])
+    away = tmp_path / "pulled-out"
+    usb.rename(away)
+    screens.tick(after=backups.SNAPSHOT_EVERY)
+    assert "not connected" in screens.view["backups"]["error"]
+    assert screens.view["backups"]["lastGood"] == "14 Mar 2026, 10:00"
+    assert screens.view["backupWarning"] == ""  # the last good one is still recent
+    screens.tick(after=backups.OVERDUE_AFTER)
+    assert screens.view["backupWarning"] == "BACKUP OVERDUE"
+    away.rename(usb)
+    screens.tick(after=backups.RETRY_EVERY)
+    assert screens.view["backupWarning"] == "" and not screens.view["backups"]["error"]
+    assert len(copies(folder)) == 2
+
+
+def test_the_folder_and_last_good_time_survive_a_restart(screens: Screens, tmp_path: Path) -> None:
+    screens.choose(tmp_path)
+    folder = screens.view["backups"]["folder"]
+    screens.app.till.close()
+    reopened, _ = open_past_setup(tmp_path / "till")
+    assert reopened.backups is not None
+    assert str(reopened.backups.folder) == folder and reopened.backups.last_good == START
+    reopened.close()
+
+
+def test_a_tick_leaves_the_message_alone(screens: Screens, tmp_path: Path) -> None:
+    screens.choose(tmp_path)
+    screens.app._emit("Something to read.")
+    screens.tick(after=backups.SNAPSHOT_EVERY)
+    assert screens.view["message"] == "Something to read."
+
+
+def test_the_backup_screen_needs_the_admin_passcode(screens: Screens) -> None:
+    screens.app.backupChoose()
+    assert not screens.view["backups"]
+    screens.app.go("backups")
+    assert screens.view["lock"] and screens.view["screen"] != "backups"
+
+
+# ----- a full drive -----
+
+
+def full(kind: str) -> Exception:
+    if kind == "system":
+        return OSError(errno.ENOSPC, "No space left on device")
+    return cast(Exception, sqlcipher.OperationalError("database or disk is full"))
+
+
+def room_for(monkeypatch: pytest.MonkeyPatch, held: int, kind: str) -> None:
+    """A stick that can take a new copy only while it holds fewer than `held`."""
+    real = database._deliver
+
+    def limited(local: Path, destination: Path, key: bytes, expected: tuple[int, int]) -> None:
+        if len(copies(destination.parent)) >= held:
+            raise full(kind)
+        real(local, destination, key, expected)
+
+    monkeypatch.setattr(database, "_deliver", limited)
+
+
+def older(folder: Path, *ages: int) -> list[str]:
+    """Copies from that many seconds before START, or after it where negative."""
+    names = [backups.name_for(START - age) for age in ages]
+    for name in names:
+        (folder / name).write_bytes(b"an earlier copy")
+    return names
+
+
+def take(till: Till, folder: Path) -> None:
+    assert till.backups is not None
+    till.backups.chosen(folder, START)
+    till.backups.job(START)()
+
+
+@pytest.mark.parametrize("kind", ["system", "database"])
+def test_a_full_drive_drops_the_oldest_copies_and_tries_again(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    sell(till, 1)
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    names = older(usb, 4000, 3000, 2000, 1000)
+    room_for(monkeypatch, 3, kind)
+    take(till, usb)
+    assert [path.name for path in copies(usb)] == [*names[2:], backups.name_for(START)]
+
+
+def test_a_drive_that_stays_full_keeps_the_newest_good_copy(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    names = older(usb, 3000, 2000, 1000, -500)  # the last one made while the clock was ahead
+    (usb / "photo.jpg").write_bytes(b"not ours")
+    room_for(monkeypatch, 0, "database")
+    with pytest.raises(sqlcipher.OperationalError, match="full"):
+        take(till, usb)
+    assert [path.name for path in copies(usb)] == names[2:]
+    assert (usb / "photo.jpg").exists()
+
+
+def test_nothing_is_removed_when_removing_could_not_make_room(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Other files have filled the drive, so dropping the history would gain nothing."""
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    names = older(usb, 3000, 2000, 1000)
+    room_for(monkeypatch, 0, "system")
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(10, 10, 0))  # type: ignore
+    with pytest.raises(OSError, match="No space"):
+        take(till, usb)
+    assert [path.name for path in copies(usb)] == names
+
+
+@pytest.mark.parametrize("kind", ["system", "database"])
+def test_a_full_drive_is_said_in_plain_words(kind: str) -> None:
+    assert backups.problem(full(kind)) == "The backup drive is full."
+
+
+def test_copies_dated_ahead_do_not_take_the_recent_places() -> None:
+    """A clock that was once set ahead, and has been put right."""
+    ahead = [backups.name_for(START + 86400 * 400 + 60 * copy) for copy in range(backups.KEEP_SNAPSHOTS)]
+    days = [backups.name_for(START - 86400 * day) for day in range(backups.KEEP_DAYS + 3, 0, -1)]
+    today = [backups.name_for(START - 60 * copy) for copy in range(backups.KEEP_SNAPSHOTS + 3, -1, -1)]
+    doomed = set(backups.doomed([*ahead, *days, *today], today[-1]))
+    assert not doomed & set(today[-backups.KEEP_SNAPSHOTS :])
+    assert set(days[: -backups.KEEP_DAYS]) <= doomed
+    assert not doomed & set(days[-(backups.KEEP_DAYS - 1) :])
+    assert not doomed & set(ahead)  # they may be the good ones, if it is this clock that is wrong
+
+
+# ----- closing the till -----
+
+
+def held_back(monkeypatch: pytest.MonkeyPatch) -> tuple[threading.Event, list[str]]:
+    """The first copy from now waits until the event is set."""
+    real, released = backups.backup, threading.Event()
+    started: list[str] = []
+
+    def slow(source: Any, destination: Path, key: bytes, **options: Any) -> None:
+        started.append(destination.name)
+        if len(started) == 1:
+            released.wait()  # rule20-signal: an event the test sets in its finally block; the thread is a daemon
+        real(source, destination, key, **options)
+
+    monkeypatch.setattr(backups, "backup", slow)
+    return released, started
+
+
+def sales_in(copy: Path, till: Till) -> int:
+    assert till.backups is not None
+    return check_copy(copy, read_key(till.backups.till_folder / "till.key"))[1]
+
+
+def test_closing_the_till_takes_a_last_copy_once(screens: Screens, tmp_path: Path) -> None:
+    screens.choose(tmp_path)
+    folder = Path(screens.view["backups"]["folder"])
+    till = screens.app.till
+    sell(till, 1)
+    screens.clock += 60
+    screens.app.close()
+    screens.clock += 60
+    screens.app.close()
+    assert len(copies(folder)) == 2
+    assert sales_in(copies(folder)[-1], till) == 1
+    assert till.store.setting("backup.last_good") == str(START + 60)
+
+
+def test_closing_waits_for_a_copy_in_progress_and_takes_another(
+    screens: Screens, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    screens.choose(tmp_path)
+    folder = Path(screens.view["backups"]["folder"])
+    released, started = held_back(monkeypatch)
+    screens.clock += backups.SNAPSHOT_EVERY
+    later = threading.Timer(PUMP, released.set)  # rule20-signal: the event is also set in the finally block
+    try:
+        screens.app.tickBackups()
+        sell(screens.app.till, 1)
+        screens.clock += 60
+        later.start()
+        screens.app.close()
+        assert len(started) == 2
+        assert sales_in(copies(folder)[-1], screens.app.till) == 1
+    finally:
+        released.set()
+
+
+def test_a_stuck_drive_does_not_keep_the_till_from_closing(
+    screens: Screens, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    screens.choose(tmp_path)
+    released, started = held_back(monkeypatch)
+    monkeypatch.setattr(backing_up, "CLOSE_WAIT", PUMP)
+    screens.clock += 60
+    try:
+        screens.app.close()
+        assert len(started) <= 1 and not released.is_set()
+        assert screens.app.till.store.setting("backup.last_good") == str(START)
+    finally:
+        released.set()
+
+
+# ----- what the screens are told -----
+
+
+@pytest.mark.parametrize("problem", ["", "That drive cannot be written."])
+def test_a_folder_choice_is_given_up_on_leaving_the_screen(
+    screens: Screens, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, problem: str
+) -> None:
+    real, released = backups.prepare, threading.Event()
+
+    def slow(*arguments: Any) -> Path:
+        released.wait()  # rule20-signal: an event the test sets in its finally block; the thread is a daemon
+        if problem:
+            raise OSError(problem)
+        return real(*arguments)
+
+    monkeypatch.setattr(backups, "prepare", slow)
+    admin(screens.app, "backups")
+    screens.app.backupChoose()
+    screens.app.backupBrowse(str(tmp_path))
+    try:
+        screens.app.backupUseHere()
+        screens.app.go("admin")
+        screens.app._emit("Something else.")
+    finally:
+        released.set()
+    pump(screens, 0)
+    assert screens.view["screen"] == "admin" and screens.view["message"] == "Something else."
+    assert screens.app.till.backups is not None and screens.app.till.backups.folder is None
+    screens.app.go("backups")
+    shown = screens.view["backups"]
+    assert not shown["error"] and not shown["choosing"] and not shown["busy"]
+
+
+def test_retries_redraw_nothing_until_the_warning_changes(screens: Screens, tmp_path: Path) -> None:
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    screens.choose(usb)
+    screens.app.go("admin")
+    usb.rename(tmp_path / "pulled-out")
+    assert screens.view["backupWarning"] == ""
+    redraws: list[str] = []
+    screens.app.changed.connect(lambda: redraws.append(screens.view["backupWarning"]))
+    screens.tick(after=backups.SNAPSHOT_EVERY)
+    screens.tick(after=backups.RETRY_EVERY)
+    assert redraws == []
+    screens.tick(after=backups.OVERDUE_AFTER)
+    screens.tick(after=backups.RETRY_EVERY)
+    screens.tick(after=backups.RETRY_EVERY)
+    assert redraws == ["BACKUP OVERDUE"]
+
+
+def test_a_redraw_for_something_else_does_not_swallow_the_overdue_warning(screens: Screens, tmp_path: Path) -> None:
+    """Any binding may read the view again by itself, which tells the header nothing."""
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    screens.choose(usb)
+    screens.app.go("admin")
+    screens.clock += backups.OVERDUE_AFTER
+    assert screens.view["backupWarning"] == "BACKUP OVERDUE"
+    redraws: list[str] = []
+    screens.app.changed.connect(lambda: redraws.append(screens.view["backupWarning"]))
+    usb.rename(tmp_path / "pulled-out")
+    screens.tick()
+    assert redraws == ["BACKUP OVERDUE"]
+
+
+def test_a_running_till_is_copied_without_its_log_being_checked(till: Till, tmp_path: Path) -> None:
+    sell(till, 1)
+    assert (tmp_path / "till" / "till.db-wal").stat().st_size
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    take(till, usb)
+    (copy,) = copies(usb)
+    assert sales_in(copy, till) == 1
+    assert not [path for path in (tmp_path / "till").iterdir() if ".check-" in path.name]
+
+
+# ----- a drive that hangs -----
+
+
+def workers() -> int:
+    return sum(thread.name == "backup" or "(runner)" in thread.name for thread in threading.enumerate())
+
+
+def pump(screens: Screens, hung: int) -> None:
+    """Deliver results until nothing is running but the `hung` workers that the test holds back."""
+    while True:
+        # rule20-signal: ends when the other workers have exited; they do not wait on anything
+        while workers() > hung:
+            QCoreApplication.processEvents()
+            time.sleep(PUMP)
+        jobs = screens.app._bg_seq
+        QCoreApplication.processEvents()
+        if screens.app._bg_seq == jobs and workers() <= hung:
+            return
+
+
+def choose_past_a_hung_one(screens: Screens, folder: Path) -> None:
+    admin(screens.app, "admin")
+    screens.app.go("backups")
+    screens.app.backupChoose()
+    screens.app.backupBrowse(str(folder))
+    screens.app.backupUseHere()
+    pump(screens, 1)
+
+
+def test_a_copy_that_hangs_does_not_stop_copies_to_another_folder(
+    screens: Screens, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    screens.choose(first)
+    released, _ = held_back(monkeypatch)
+    screens.clock += backups.SNAPSHOT_EVERY
+    try:
+        screens.app.tickBackups()
+        screens.clock += 60
+        choose_past_a_hung_one(screens, second)
+        assert screens.app.till.backups is not None and screens.app.till.backups.folder is not None
+        folder = screens.app.till.backups.folder
+        assert folder.parent == second and len(copies(folder)) == 1
+        assert not screens.view["backups"]["busy"]
+        screens.clock += backups.SNAPSHOT_EVERY
+        screens.app.tickBackups()
+        pump(screens, 1)
+        assert len(copies(folder)) == 2
+    finally:
+        released.set()
+    pump(screens, 0)
+
+
+def test_a_folder_that_never_answers_can_be_replaced_by_another(
+    screens: Screens, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    real, released = backups.prepare, threading.Event()
+
+    def slow(chosen: Path, till_folder: Path, till_id: str) -> Path:
+        if chosen == first:
+            released.wait()  # rule20-signal: an event the test sets in its finally block; the thread is a daemon
+        return real(chosen, till_folder, till_id)
+
+    monkeypatch.setattr(backups, "prepare", slow)
+    admin(screens.app, "backups")
+    screens.app.backupChoose()
+    screens.app.backupBrowse(str(first))
+    try:
+        screens.app.backupUseHere()
+        screens.app.go("admin")
+        choose_past_a_hung_one(screens, second)
+        kept = screens.app.till.backups
+        assert kept is not None and kept.folder is not None and kept.folder.parent == second
+        assert len(copies(kept.folder)) == 1
+    finally:
+        released.set()
+    pump(screens, 0)
+    assert kept.folder.parent == second  # the old answer came too late to count
+
+
+def test_a_folder_choice_is_given_up_when_the_screen_locks(
+    screens: Screens, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real, released = backups.prepare, threading.Event()
+
+    def slow(*arguments: Any) -> Path:
+        released.wait()  # rule20-signal: an event the test sets in its finally block; the thread is a daemon
+        return real(*arguments)
+
+    monkeypatch.setattr(backups, "prepare", slow)
+    admin(screens.app, "backups")
+    screens.app.backupChoose()
+    screens.app.backupBrowse(str(tmp_path))
+    try:
+        screens.app.backupUseHere()
+        screens.app.idle()
+    finally:
+        released.set()
+    pump(screens, 0)
+    assert screens.view["lock"] and screens.view["message"] != "Backup folder chosen."
+    assert screens.app.till.backups is not None and screens.app.till.backups.folder is None
+
+
+def test_a_folder_that_does_not_answer_leaves_the_copies_to_the_old_one(
+    screens: Screens, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    screens.choose(first)
+    assert screens.app.till.backups is not None and screens.app.till.backups.folder is not None
+    folder = screens.app.till.backups.folder
+    real, released = backups.prepare, threading.Event()
+
+    def slow(*arguments: Any) -> Path:
+        released.wait()  # rule20-signal: an event the test sets in its finally block; the thread is a daemon
+        return real(*arguments)
+
+    monkeypatch.setattr(backups, "prepare", slow)
+    screens.app.backupChoose()
+    screens.app.backupBrowse(str(second))
+    try:
+        screens.app.backupUseHere()
+        screens.clock += backups.SNAPSHOT_EVERY
+        screens.app.tickBackups()
+        pump(screens, 1)
+        assert len(copies(folder)) == 2
+    finally:
+        released.set()
+    pump(screens, 0)
+
+
+def test_a_slow_failure_is_not_retried_at_once(
+    screens: Screens, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    screens.choose(tmp_path)
+    tries: list[float] = []
+
+    def slow_to_fail(*arguments: Any, **options: Any) -> None:
+        tries.append(screens.clock)
+        screens.clock += 5 * backups.RETRY_EVERY
+        raise OSError("the drive stopped answering")
+
+    monkeypatch.setattr(backups, "backup", slow_to_fail)
+    screens.tick(after=backups.SNAPSHOT_EVERY)
+    screens.tick(after=backups.RETRY_EVERY - 1)
+    assert len(tries) == 1
+    screens.tick(after=1)
+    assert len(tries) == 2
+
+
+# ----- what is saved -----
+
+
+def test_a_new_folder_and_its_empty_record_are_saved_together(till: Till, tmp_path: Path) -> None:
+    kept = till.backups
+    assert kept is not None
+    first, second = tmp_path / "first", tmp_path / "second"
+    kept.chosen(first, START)
+    till.store.put_setting("backup.last_good", repr(START))
+    kept.last_good = START
+    till.store.db.execute(
+        "CREATE TEMP TRIGGER stopped BEFORE INSERT ON setting WHEN NEW.name = 'backup.last_good'"
+        " BEGIN SELECT RAISE(ABORT, 'stopped here'); END"
+    )
+    with pytest.raises(sqlcipher.Error, match="stopped here"):
+        kept.chosen(second, START)
+    assert till.store.setting("backup.folder") == str(first)
+    assert kept.folder == first and kept.last_good == START
+
+
+@pytest.mark.parametrize("short", [1, 0])
+def test_the_room_a_copy_needs_is_the_size_of_the_copy(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, short: int
+) -> None:
+    for number in range(100):  # one row written over and over: a long log, and a database no bigger
+        till.store.put_setting("backup.test", str(number))
+    sell(till, 1)
+    trial, usb = tmp_path / "trial", tmp_path / "usb"
+    trial.mkdir()
+    usb.mkdir()
+    take(till, trial)
+    size = copies(trial)[0].stat().st_size
+    names = older(usb, 3000, 2000, 1000)
+    freed = sum((usb / name).stat().st_size for name in names[:2])
+    free = size - freed - short
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(free, 0, free))  # type: ignore
+    room_for(monkeypatch, 3, "system")
+    if short:
+        with pytest.raises(OSError, match="No space"):
+            take(till, usb)
+        assert [path.name for path in copies(usb)] == names
+    else:
+        take(till, usb)
+        assert [path.name for path in copies(usb)] == [*names[1:], backups.name_for(START)]
+
+
+# ----- the export is made beside the database, and then copied -----
+
+
+def test_the_database_is_not_being_read_while_the_drive_is_written(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sell(till, 1)
+    real, blocked = shutil.copyfileobj, []
+
+    def copying(incoming: Any, outgoing: Any, *arguments: Any) -> None:
+        blocked.append(till.store.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0])
+        real(incoming, outgoing, *arguments)
+
+    monkeypatch.setattr(shutil, "copyfileobj", copying)
+    take(till, tmp_path)
+    assert blocked == [0]  # the log could be emptied, so a drive that hangs here holds nothing up
+    assert not list((tmp_path / "till").glob("*.partial-*"))
+
+
+def test_no_room_beside_the_database_costs_the_drive_nothing(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    names = older(usb, 3000, 2000, 1000)
+
+    def no_room(*arguments: Any) -> None:
+        raise full("database")
+
+    monkeypatch.setattr(database, "_export", no_room)
+    with pytest.raises(RuntimeError, match="no room") as failed:
+        take(till, usb)
+    assert backups.problem(failed.value) != "The backup drive is full."
+    assert [path.name for path in copies(usb)] == names
+
+
+def test_an_export_left_by_a_power_cut_is_removed_when_the_till_starts(tmp_path: Path) -> None:
+    folder = tmp_path / "till"
+    open_past_setup(folder)[0].close()
+    left = folder / "till.db.export.partial-0123abcd"
+    left.write_bytes(b"half a copy")
+    open_past_setup(folder)[0].close()
+    assert not left.exists()
+
+
+# ----- a copy that cannot be removed -----
+
+
+def stuck(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
+    real = Path.unlink
+
+    def unlink(path: Path, missing_ok: bool = False) -> None:
+        if path.name in names:
+            raise OSError(errno.EPERM, "Operation not permitted")
+        real(path, missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+
+
+def test_one_copy_that_cannot_be_removed_does_not_stop_the_rotation(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    monkeypatch.setattr(backups, "KEEP_SNAPSHOTS", 1)
+    monkeypatch.setattr(backups, "KEEP_DAYS", 1)
+    names = older(usb, 3000, 2000, 1000)
+    stuck(monkeypatch, names[0])
+    take(till, usb)
+    assert [path.name for path in copies(usb)] == [names[0], backups.name_for(START)]
+
+
+def test_a_full_drive_gives_up_the_next_copy_when_the_oldest_will_not_go(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    names = older(usb, 4000, 3000, 2000, 1000)
+    stuck(monkeypatch, names[0])
+    room_for(monkeypatch, 4, "system")
+    take(till, usb)
+    assert [path.name for path in copies(usb)] == [names[0], *names[2:], backups.name_for(START)]
+
+
+def test_one_half_copy_that_cannot_be_removed_does_not_keep_the_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    left = [tmp_path / f"copy.db.partial-{n}" for n in ("aaaaaaaa", "bbbbbbbb", "cccccccc")]
+    for path in left:
+        path.write_bytes(b"x")
+    first = next(path for path in tmp_path.iterdir())
+    stuck(monkeypatch, first.name)
+    database.clear_partials(tmp_path, r"copy\.db")
+    assert list(tmp_path.iterdir()) == [first]
+
+
+# ----- the chooser -----
+
+
+def test_redraws_do_not_look_at_the_drives_again_while_choosing(
+    screens: Screens, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    looked: list[int] = []
+    real = importing._usb_roots
+
+    def look() -> Any:
+        looked.append(1)
+        return real()
+
+    monkeypatch.setattr(importing, "_usb_roots", look)
+    admin(screens.app, "backups")
+    screens.app.backupChoose()
+    assert screens.view["backups"]["files"]["roots"]
+    before = len(looked)
+    for _ in range(3):
+        screens.tick(after=backups.RETRY_EVERY)
+        screens.app._emit()
+        assert screens.view["backups"]["files"]["roots"]
+    assert len(looked) == before
+    screens.app.backupBrowse(str(tmp_path))
+    assert screens.view["backups"]["files"]["folder"] == str(tmp_path)
+    assert len(looked) > before
+
+
+def test_a_till_id_that_cannot_be_saved_is_said_on_the_chooser(screens: Screens, tmp_path: Path) -> None:
+    screens.app.till.store.db.execute(
+        "CREATE TEMP TRIGGER stopped BEFORE INSERT ON setting WHEN NEW.name = 'backup.till'"
+        " BEGIN SELECT RAISE(ABORT, 'stopped here'); END"
+    )
+    admin(screens.app, "backups")
+    screens.app.backupChoose()
+    screens.app.backupBrowse(str(tmp_path))
+    screens.app.backupUseHere()
+    screens.settle()
+    assert screens.view["backups"]["files"]["error"].startswith("Not saved")
+
+
+# ----- the first copy to a folder -----
+
+
+def test_the_first_copy_is_not_called_overdue_while_it_is_being_made(
+    screens: Screens, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    released, started = held_back(monkeypatch)
+    admin(screens.app, "backups")
+    screens.app.backupChoose()
+    screens.app.backupBrowse(str(tmp_path))
+    try:
+        screens.app.backupUseHere()
+        # rule20-signal: ends when the first copy starts; fails if nothing is left running to start it
+        while not started:
+            assert screens.app.backup_running, "the folder was never chosen"
+            QCoreApplication.processEvents()
+            time.sleep(PUMP)
+        assert screens.view["backups"]["lastGood"] == "Never"
+        assert screens.view["backupWarning"] == ""
+        screens.clock += backups.OVERDUE_AFTER - 1
+        screens.app.tickBackups()
+        assert screens.view["backupWarning"] == ""
+        screens.clock += 1
+        screens.app.tickBackups()
+        assert screens.view["backupWarning"] == "BACKUP OVERDUE"
+    finally:
+        released.set()
+    pump(screens, 0)
+    screens.tick()  # the first copy holds what there was two hours ago; the next one is taken at once
+    assert screens.view["backupWarning"] == ""
+
+
+def test_stopping_the_timers_stops_the_backup_timer(screens: Screens) -> None:
+    assert screens.app._backup_timer.isActive()
+    screens.app.stop_timers()
+    assert not screens.app._backup_timer.isActive()
+
+
+def test_a_copy_beside_the_database_takes_room_for_only_one(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As before an upgrade: the export itself takes the name."""
+    sell(till, 1)
+    assert till.backups is not None
+    folder = till.backups.till_folder
+
+    def second(*arguments: Any) -> None:
+        raise AssertionError("a second copy was made")
+
+    monkeypatch.setattr(shutil, "copyfileobj", second)
+    database.backup(till.store.db, folder / "till.db.before-99-from-1", read_key(folder / "till.key"))
+    assert sales_in(folder / "till.db.before-99-from-1", till) == 1
+    assert not list(folder.glob("*.partial-*"))
+
+
+def test_a_folder_with_no_copy_yet_is_overdue_two_hours_after_it_was_chosen(till: Till, tmp_path: Path) -> None:
+    assert till.backups is not None
+    till.backups.chosen(tmp_path / "gone", START)
+    for kept in (till.backups, backups.Backups(till.store, till.backups.database, b"")):  # and after a restart
+        assert not kept.overdue(START + backups.OVERDUE_AFTER - 1)
+        assert kept.overdue(START + backups.OVERDUE_AFTER)
+
+
+def test_a_copy_that_will_not_go_is_not_counted_as_room(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    names = older(usb, 3000, 2000, 1000)
+    (usb / names[0]).write_bytes(bytes(20_000_000))  # far more than a copy needs, and it will not go
+    stuck(monkeypatch, names[0])
+    room_for(monkeypatch, 0, "system")
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(0, 0, 0))  # type: ignore
+    with pytest.raises(OSError, match="No space"):
+        take(till, usb)
+    assert [path.name for path in copies(usb)] == names
+
+
+def test_the_newest_good_copy_is_not_given_up_even_where_that_would_make_room(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    names = older(usb, 2000, 1000)
+    (usb / names[-1]).write_bytes(bytes(20_000_000))  # removing it, and only it, would be enough
+    room_for(monkeypatch, 0, "system")
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(0, 0, 0))  # type: ignore
+    with pytest.raises(OSError, match="No space"):
+        take(till, usb)
+    assert [path.name for path in copies(usb)] == names

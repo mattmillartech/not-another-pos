@@ -3,6 +3,7 @@
 `napos --demo`                    made-up products, nothing saved.
 `napos --trial DIR`               made-up products, sales saved in an encrypted database in DIR.
 `napos --trial DIR --fullscreen`  open fullscreen for kiosk displays.
+`napos --restore BACKUP --trial DIR`  put a backup back into DIR, which no till may have open.
 
 Neither is for real selling yet.
 """
@@ -10,6 +11,7 @@ Neither is for real selling yet.
 from __future__ import annotations
 
 import argparse
+import getpass
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,7 +25,9 @@ from . import demo
 from .data.lock import TillInUse
 from .devices import CashDrawerSimulator, KeyboardScanner, ReceiptPrinterSimulator
 from .devices.hardware import Hardware
+from .domain.money import money
 from .domain.scale import ScaleSimulator
+from .services.restore import Finished, RestoreError, Unfinished, restore
 from .services.till import Till, open_trial
 from .ui.controller import Controller, demo_till
 from .ui.window import make_view
@@ -39,6 +43,7 @@ class LaunchOptions:
     trial_dir: Path | None = None
     fullscreen: bool = False
     agent_dir: Path | None = None
+    restore: Path | None = None  # a backup to put back into trial_dir, instead of starting the till
 
 
 def parse_args(arguments: list[str]) -> LaunchOptions:
@@ -52,7 +57,14 @@ def parse_args(arguments: list[str]) -> LaunchOptions:
         help="open the till window fullscreen for kiosk displays",
     )
     parser.add_argument("--agent-dir", type=Path, metavar="DIR", help="use this exchange folder for agent access")
+    parser.add_argument(
+        "--restore", type=Path, metavar="BACKUP", help="put this backup into the --trial folder, then stop"
+    )
     chosen = parser.parse_args(arguments)
+    if chosen.restore is not None:
+        if chosen.trial is None or chosen.fullscreen or chosen.agent_dir is not None:
+            parser.error("--restore takes --trial DIR and nothing else")
+        return LaunchOptions(mode="trial", trial_dir=chosen.trial, restore=chosen.restore)
     if chosen.demo:
         if chosen.agent_dir is not None:
             parser.error("--agent-dir requires --trial")
@@ -114,8 +126,55 @@ def controller_for(till: Till | None, hardware: Hardware | None = None) -> Contr
     return Controller(till, scanner=KeyboardScanner(), hardware=hardware or Hardware())
 
 
+def ask_recovery_key() -> str:
+    """Read the recovery key from the keyboard without showing it, or from a pipe. Never from the arguments."""
+    prompt = "Recovery key of the till that made the backup: "
+    if in_terminal(sys.stdin):
+        try:
+            return getpass.getpass(prompt)
+        except (EOFError, KeyboardInterrupt):  # nothing has been changed by now
+            raise RestoreError("No recovery key was given.") from None
+    return sys.stdin.readline()
+
+
+def put_back(source: Path, folder: Path) -> int:
+    """Restore a backup, and say what is in it so that it can be set beside what was taken."""
+    try:
+        done = restore(source, folder, ask_recovery_key)
+    except (Unfinished, Finished) as error:  # something was changed, and it says what
+        print(error, file=sys.stderr)
+        return 1
+    except (TillInUse, RestoreError, OSError) as error:
+        print(f"Nothing was restored. {error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:  # before anything was committed to
+        print("Nothing was restored. It was stopped.", file=sys.stderr)
+        return 1
+    if done.resumed:
+        print(
+            "An earlier restore had not finished, and is finished now. The backup named this time was not read:"
+            " if it is a different one, run the restore again."
+        )
+    print(f"Restored {done.sales} sales, {money(done.total)} in all, into {folder}.")
+    if done.last_sale:
+        print(f"The last of them was saved at {done.last_sale} (UTC).")
+    for method, amount in done.tenders:
+        print(f"  {method}: {money(amount)}")
+    for way, amount in done.refunds:
+        print(f"  Refunded by {way}: {money(amount)}")
+    for way, amount in done.invoices:
+        print(f"  Invoices paid by {way}: {money(amount)}")
+    if done.kept is not None:
+        print(f"What was there is in {done.kept}. Keep it: it may hold later sales.")
+    elif done.resumed:  # the earlier try got past saying which
+        print(f"Any files that were there are in a replaced- folder in {folder}. Keep them: they may hold later sales.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     options = parse_args(sys.argv[1:] if argv is None else argv)
+    if options.restore is not None and options.trial_dir is not None:
+        return put_back(options.restore, options.trial_dir)
     try:
         till = open_till(options)
     except TillInUse as error:  # nothing is wrong, so no trace of the program either
