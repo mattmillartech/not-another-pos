@@ -17,6 +17,7 @@ Rectangle {
             anchors.fill: parent
             source: {
                 switch (app.view.screen) {
+                case "opening": return "OpeningScreen.qml"
                 case "setup": return "SetupScreen.qml"
                 case "start": return "StartScreen.qml"
                 case "pay": return "PayScreen.qml"

@@ -1,19 +1,22 @@
-"""Dedicated Qt worker thread that owns Till and its SQLCipher connection."""
+"""Dedicated Qt worker thread that owns Till, its SQLCipher connection, and worker-side desks."""
 
 from __future__ import annotations
 
-import threading
-from collections.abc import Callable, Iterable, Mapping
+import logging
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
-from typing import Any, TypeVar
+from time import time
+from typing import Any
 
 from PySide6.QtCore import QObject, Signal, Slot
 
+from .. import demo
+from ..agent.protocol import Proposal
 from ..data.invoices import InvoiceStore
-from ..data.payouts import PayoutStore
-from ..data.reports import ReportStore
-from ..data.store import CatalogDecision, DayClose, DayTotals, Handover, PastSale, Quote
+from ..data.store import DayTotals, Quote
+from ..devices import DrawerDevice
 from ..domain.access import Person
 from ..domain.devices import DeviceSettings
 from ..domain.discount import Discount
@@ -22,10 +25,14 @@ from ..domain.refunds import Method
 from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale
 from ..domain.scale import WeighSettings
 from ..domain.tax import TaxSettings
-from ..services.access import Attempt
+from ..services.agent import AgentDesk
+from ..services.invoices import InvoiceDesk, InvoiceService
+from ..services.methods import MethodDesk
+from ..services.payouts import PayoutDesk, PayoutService
+from ..services.refunds import RefundDesk
+from ..services.reports import ReportDesk
 from ..services.till import SaveFailed, Till
-
-T = TypeVar("T")
+from .agent_review import AgentReview
 
 
 @dataclass(frozen=True)
@@ -52,6 +59,7 @@ class TillSnapshot:
     pending: PendingCheckout | None
     day_totals: DayTotals
     recovery_key: str
+    invoice_customers: tuple[str, ...] = ()
     agent_dir: Path | None = None
     result: Any = None
 
@@ -60,9 +68,66 @@ class TillSnapshot:
         return bool(self.recovery_key)
 
 
+@dataclass(frozen=True)
+class InvoiceDeskState:
+    """Immutable UI-thread snapshot of InvoiceDesk."""
+
+    view: dict[str, Any]
+    note: str
+    question: str
+
+
+@dataclass(frozen=True)
+class PayoutDeskState:
+    """Immutable UI-thread snapshot of PayoutDesk."""
+
+    view: dict[str, Any]
+    wants_quantity: bool
+    stock_mode: str
+    note: str
+    question: str
+    tab: str
+    name_now: str
+    typed: str
+
+
+@dataclass(frozen=True)
+class ReportDeskState:
+    """Immutable UI-thread snapshot of ReportDesk."""
+
+    view: dict[str, Any]
+    has_table: bool
+    file_name: str
+
+
+@dataclass(frozen=True)
+class MethodDeskState:
+    """Immutable UI-thread snapshot of MethodDesk."""
+
+    view: dict[str, Any]
+    one_name: str
+    pricing: bool
+
+
+@dataclass(frozen=True)
+class AgentDeskState:
+    """Immutable UI-thread snapshot of AgentReview / AgentDesk."""
+
+    view: dict[str, Any]
+    pending: int
+    epoch: str
+    cleanup_pending: bool
+    requested: int
+    problem: str
+    proposals: tuple[Proposal, ...]
+    reviewed_ticket: str
+    reviewed_item: Proposal | None
+
+
 def snapshot_till(till: Till, result: Any = None) -> TillSnapshot:
     """Copy the till's state so the UI thread never shares mutable objects with the worker."""
     pending = replace(till.pending, sale=snapshot_sale(till.pending.sale)) if till.pending is not None else None
+    customers = tuple(InvoiceStore(till.store).customers())
     return TillSnapshot(
         products=dict(till.products),
         catalog_revisions=dict(till.catalog_revisions),
@@ -84,6 +149,7 @@ def snapshot_till(till: Till, result: Any = None) -> TillSnapshot:
         pending=pending,
         day_totals=till.day_totals(),
         recovery_key=till.recovery_key,
+        invoice_customers=customers,
         agent_dir=till.agent_dir,
         result=result,
     )
@@ -104,32 +170,139 @@ def snapshot_sale(sale: Sale) -> Sale:
     )
 
 
-class TillWorker(QObject):
-    """Runs all Till and SQLCipher operations on a single dedicated QThread."""
+def capture_invoice_state(desk: InvoiceDesk) -> InvoiceDeskState:
+    return InvoiceDeskState(view=desk.view(), note=desk.note, question=desk.question())
 
+
+def capture_payout_state(desk: PayoutDesk) -> PayoutDeskState:
+    return PayoutDeskState(
+        view=desk.view(),
+        wants_quantity=desk.wants_quantity,
+        stock_mode=desk.stock_mode,
+        note=desk.note,
+        question=desk.question(),
+        tab=desk.tab,
+        name_now=desk.name_now(),
+        typed=desk.typed,
+    )
+
+
+def capture_report_state(desk: ReportDesk) -> ReportDeskState:
+    return ReportDeskState(view=desk.view(), has_table=desk.table is not None, file_name=desk.file_name)
+
+
+def capture_method_state(desk: MethodDesk) -> MethodDeskState:
+    return MethodDeskState(view=desk.view(), one_name=desk.one.name if desk.one else "", pricing=desk.pricing)
+
+
+def capture_agent_state(review: AgentReview, *, include_view: bool = True) -> AgentDeskState:
+    view = review.view() if include_view else {}
+    ticket = str(view.get("item", {}).get("ticket", "")) if include_view else review._ticket
+    return AgentDeskState(
+        view=view,
+        pending=len(review.desk.proposals),
+        epoch=review.desk.epoch,
+        cleanup_pending=review.desk.cleanup_pending,
+        requested=len(review.desk.requested),
+        problem=review.desk.problem,
+        proposals=tuple(review.desk.proposals.values()),
+        reviewed_ticket=ticket,
+        reviewed_item=review.current(),
+    )
+
+
+class TillWorker(QObject):
+    """Runs all Till, SQLCipher, and service-desk operations on a single dedicated QThread."""
+
+    opened = Signal(object)
+    openFailed = Signal(object)
     saleSaved = Signal(int, object)
     saleFailed = Signal(str, bool)
     writeSucceeded = Signal(object)
     writeFailed = Signal(str)
+    snapshotUpdated = Signal(object)
+    taskDone = Signal(int, object, object, object)
 
-    def __init__(self, open_till: Callable[[], Till]) -> None:
+    def __init__(self, open_till: Callable[[], Till], now: Callable[[], float] = time) -> None:
         super().__init__()
         self._open_till = open_till
+        self._now = now
         self._till: Till | None = None
-        self._opened = threading.Event()
-        self._open_snapshot: TillSnapshot | None = None
-        self._open_error: BaseException | None = None
+        self.refund_desk: RefundDesk | None = None
+        self.invoice_service: InvoiceService | None = None
+        self.invoice_desk: InvoiceDesk | None = None
+        self.payout_service: PayoutService | None = None
+        self.payout_desk: PayoutDesk | None = None
+        self.report_desk: ReportDesk | None = None
+        self.method_desk: MethodDesk | None = None
+        self.agent_review: AgentReview | None = None
+
+    def _init_desks(self) -> None:
+        assert self._till is not None
+        self.refund_desk = RefundDesk(self._till, demo.CASH_STEP)
+        self.invoice_service = InvoiceService(self._till, demo.CASH_STEP)
+        self.invoice_desk = InvoiceDesk(self.invoice_service)
+        self.payout_service = PayoutService(self._till, demo.CASH_STEP)
+        self.payout_desk = PayoutDesk(self.payout_service, lambda: datetime.fromtimestamp(self._now()).date())
+        self.report_desk = ReportDesk(self._till, lambda: datetime.fromtimestamp(self._now()), self._till.method_name)
+        self.method_desk = MethodDesk(self._till)
+        self.agent_review = (
+            AgentReview(AgentDesk(self._till, self._till.agent_dir)) if self._till.agent_dir is not None else None
+        )
+
+    def reset_refund_desk(self) -> dict[str, Any]:
+        assert self._till is not None
+        self.refund_desk = RefundDesk(self._till, demo.CASH_STEP)
+        return self.refund_desk.view()
+
+    def reset_invoice_desk(self) -> InvoiceDeskState:
+        assert self.invoice_service is not None
+        self.invoice_desk = InvoiceDesk(self.invoice_service)
+        return capture_invoice_state(self.invoice_desk)
+
+    def reset_payout_desk(self) -> PayoutDeskState:
+        assert self.payout_service is not None
+        self.payout_desk = PayoutDesk(self.payout_service, lambda: datetime.fromtimestamp(self._now()).date())
+        return capture_payout_state(self.payout_desk)
+
+    def reset_report_desk(self) -> ReportDeskState:
+        assert self._till is not None
+        self.report_desk = ReportDesk(self._till, lambda: datetime.fromtimestamp(self._now()), self._till.method_name)
+        return capture_report_state(self.report_desk)
+
+    def reset_method_desk(self) -> MethodDeskState:
+        assert self._till is not None
+        self.method_desk = MethodDesk(self._till)
+        return capture_method_state(self.method_desk)
 
     @Slot()
     def open(self) -> None:
         """Open the Till and SQLCipher connection on the writer QThread."""
         try:
             self._till = self._open_till()
-            self._open_snapshot = snapshot_till(self._till)
-        except BaseException as error:  # noqa: BLE001  # forward startup error to the UI thread
-            self._open_error = error
-        finally:
-            self._opened.set()
+            self._init_desks()
+            snapshot = snapshot_till(self._till)
+        except BaseException as error:  # noqa: BLE001  # forward startup error asynchronously to the UI thread
+            self.openFailed.emit(error)
+            return
+        self.opened.emit(snapshot)
+
+    @Slot(object)
+    def use_drawer(self, drawer: DrawerDevice | None) -> None:
+        if self._till is None:
+            return
+        self._till.use_drawer(drawer)
+        self.snapshotUpdated.emit(snapshot_till(self._till))
+
+    @Slot()
+    def restore_pending(self) -> None:
+        assert self._till is not None
+        try:
+            pending = self._till.restore_pending()
+        except (SaveFailed, ValueError) as error:
+            self.writeFailed.emit(str(error))
+            return
+        self.writeSucceeded.emit(snapshot_till(self._till, result=pending))
 
     @Slot(str, str, object, object)
     def complete(self, checkout: str, clerk: str, sale: Sale, active: int | None) -> None:
@@ -419,21 +592,30 @@ class TillWorker(QObject):
             return
         self.writeSucceeded.emit(snapshot_till(self._till, result=result))
 
-    @Slot(object, object, object)
-    def run_read(self, call: Callable[[Till], Any], box: list[Any], done: threading.Event) -> None:
-        """Execute a read-only call on the writer QThread and signal completion."""
-        assert self._till is not None
+    @Slot(int, object, bool)
+    def run_task(self, seq: int, work: Callable[[TillWorker], Any], with_snapshot: bool) -> None:
+        """Execute an asynchronous desk read/write on the writer QThread."""
+        if self._till is None:
+            self.taskDone.emit(seq, None, None, RuntimeError("till is not open"))
+            return
         try:
-            box.append((True, call(self._till)))
-        except BaseException as error:  # noqa: BLE001  # forward read error to the calling thread
-            box.append((False, error))
-        finally:
-            done.set()
+            result = work(self)
+            snapshot = snapshot_till(self._till) if with_snapshot else None
+        except BaseException as error:  # noqa: BLE001  # forward task error asynchronously to the UI thread
+            self.taskDone.emit(seq, None, None, error)
+            return
+        self.taskDone.emit(seq, result, snapshot, None)
 
     @Slot()
     def shutdown(self) -> None:
-        """Close the SQLCipher connection on this thread and stop the event loop."""
+        """Revoke agent exchange, close the SQLCipher connection on this thread, and stop the event loop."""
         try:
+            if self.agent_review is not None:
+                try:
+                    self.agent_review.desk.reset(wait=True)
+                except (OSError, ValueError) as error:
+                    logging.getLogger(__name__).warning("Could not clear the agent exchange: %s", error)
+                self.agent_review = None
             if self._till is not None:
                 self._till.close()
                 self._till = None
@@ -441,189 +623,3 @@ class TillWorker(QObject):
             thread = self.thread()
             if thread is not None:
                 thread.quit()
-
-
-class _WorkerBookProxy:
-    """Proxies PayoutStore or ReportStore calls onto the writer QThread."""
-
-    def __init__(self, book_cls: type[Any], call: Callable[[Callable[[Till], Any]], Any]) -> None:
-        self._book_cls = book_cls
-        self._call = call
-
-    def __getattr__(self, name: str) -> Callable[..., Any]:
-        def method(*args: Any, **kwargs: Any) -> Any:
-            return self._call(lambda till: getattr(self._book_cls(till.store), name)(*args, **kwargs))
-
-        return method
-
-
-class _WorkerStoreProxy:
-    """Proxies Store calls used by AgentDesk onto the writer QThread."""
-
-    def __init__(
-        self,
-        read: Callable[[Callable[[Till], Any]], Any],
-        mutate: Callable[[Callable[[Till], Any]], Any],
-    ) -> None:
-        self._read = read
-        self._mutate = mutate
-
-    def proposal_results(self, epoch: str, limit: int) -> list[dict[str, str]]:
-        return list(self._read(lambda till: till.store.proposal_results(epoch, limit)))
-
-    def proposal_decided(self, proposal_id: str) -> bool:
-        return bool(self._read(lambda till: till.store.proposal_decided(proposal_id)))
-
-    def reject_product_proposal(self, actor: str, decision: CatalogDecision) -> None:
-        self._mutate(lambda till: till.store.reject_product_proposal(actor, decision))
-
-
-class WorkerTillProxy:
-    """Proxy for RefundDesk, DayCloseService, PayoutService, InvoiceService, MethodDesk, ReportDesk and AgentDesk."""
-
-    def __init__(
-        self,
-        get_products: Callable[[], dict[str, Product]],
-        get_catalog_revisions: Callable[[], dict[str, str]],
-        get_weigh: Callable[[], WeighSettings],
-        get_people: Callable[[], dict[str, Person]],
-        get_others: Callable[[], dict[str, OtherMethod]],
-        get_methods: Callable[[], dict[str, Method]],
-        get_saves: Callable[[], bool],
-        get_has_drawer: Callable[[], bool],
-        get_opens_drawer: Callable[[], bool],
-        get_drawer_simulated: Callable[[], bool],
-        get_day_totals: Callable[[], DayTotals],
-        read: Callable[[Callable[[Till], Any]], Any],
-        mutate: Callable[[Callable[[Till], Any]], Any],
-    ) -> None:
-        self._get_products = get_products
-        self._get_catalog_revisions = get_catalog_revisions
-        self._get_weigh = get_weigh
-        self._get_people = get_people
-        self._get_others = get_others
-        self._get_methods = get_methods
-        self._get_saves = get_saves
-        self._get_has_drawer = get_has_drawer
-        self._get_opens_drawer = get_opens_drawer
-        self._get_drawer_simulated = get_drawer_simulated
-        self._get_day_totals = get_day_totals
-        self._read = read
-        self._mutate = mutate
-        self._store = _WorkerStoreProxy(read, mutate)
-
-    @property
-    def store(self) -> _WorkerStoreProxy:
-        return self._store
-
-    @property
-    def products(self) -> dict[str, Product]:
-        return self._get_products()
-
-    @property
-    def catalog_revisions(self) -> dict[str, str]:
-        return self._get_catalog_revisions()
-
-    @property
-    def weigh(self) -> WeighSettings:
-        return self._get_weigh()
-
-    def put_product(self, product: Product, *, actor: str = "", proposal: CatalogDecision | None = None) -> None:
-        self._mutate(lambda till: till.put_product(product, actor=actor, proposal=proposal))
-
-    @property
-    def people(self) -> dict[str, Person]:
-        return self._get_people()
-
-    @property
-    def others(self) -> dict[str, OtherMethod]:
-        return self._get_others()
-
-    @property
-    def methods(self) -> dict[str, Method]:
-        return self._get_methods()
-
-    @property
-    def for_marked(self) -> dict[str, str]:
-        return {key: method.name for key, method in self._get_others().items() if method.restricted and method.active}
-
-    def method_name(self, method: str) -> str:
-        other = self._get_others().get(method)
-        return other.name if other else method
-
-    def put_method(self, method: OtherMethod) -> None:
-        self._mutate(lambda till: till.put_method(method))
-
-    @property
-    def saves(self) -> bool:
-        return self._get_saves()
-
-    @property
-    def has_drawer(self) -> bool:
-        return self._get_has_drawer()
-
-    @property
-    def opens_drawer(self) -> bool:
-        return self._get_opens_drawer()
-
-    @property
-    def drawer_simulated(self) -> bool:
-        return self._get_drawer_simulated()
-
-    def admins(self) -> list[Person]:
-        return [person for person in self._get_people().values() if person.admin]
-
-    def try_passcode(self, people: Iterable[Person], code: str, now: float) -> tuple[Attempt, str]:
-        names = [person.name for person in people]
-        result: tuple[Attempt, str] = self._mutate(
-            lambda till: till.try_passcode([till.people[name] for name in names], code, now)
-        )
-        return result
-
-    def saved(self, keys: Iterable[str] = (), cash: bool = False) -> str:
-        key_tuple = tuple(keys)
-        return str(self._mutate(lambda till: till.saved(key_tuple, cash=cash)))
-
-    def payout_book(self) -> _WorkerBookProxy:
-        return _WorkerBookProxy(PayoutStore, self._read)
-
-    def invoice_book(self) -> _WorkerBookProxy:
-        return _WorkerBookProxy(InvoiceStore, self._read)
-
-    def report_book(self) -> _WorkerBookProxy:
-        return _WorkerBookProxy(ReportStore, self._read)
-
-    def day_totals(self) -> DayTotals:
-        return self._get_day_totals()
-
-    def close_day(self, admin: str, confirmed: DayTotals, expected: int, counted: int) -> DayClose:
-        raise RuntimeError("day close writes must be dispatched asynchronously through Controller")
-
-    def sale_count(self) -> int:
-        return int(self._read(lambda till: till.sale_count()))
-
-    def recent_sales(self, limit: int, offset: int) -> list[tuple[int, str, str, int, int]]:
-        return list(self._read(lambda till: till.recent_sales(limit, offset)))
-
-    def past_sale(self, number: int) -> PastSale:
-        result: PastSale = self._read(lambda till: till.past_sale(number))
-        return result
-
-    def quotes(self, number: int, quantities: list[int], cash_step: int, cash_instead: bool) -> list[Quote]:
-        return list(self._read(lambda till: till.quotes(number, quantities, cash_step, cash_instead)))
-
-    def line_amounts(self, number: int, quantities: list[int]) -> tuple[int, ...]:
-        return tuple(self._read(lambda till: till.line_amounts(number, quantities)))
-
-    def refund(
-        self,
-        request: str,
-        number: int,
-        clerk: str,
-        reason: str,
-        confirmed: Quote,
-        restock: frozenset[int],
-        cash_step: int,
-        cash_instead: bool,
-    ) -> Handover:
-        raise RuntimeError("refund writes must be dispatched asynchronously through Controller")

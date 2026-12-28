@@ -90,28 +90,31 @@ def main(argv: list[str] | None = None) -> int:
     existing = QCoreApplication.instance()
     owned_app = existing is None
     app: QCoreApplication = QGuiApplication(sys.argv[:1]) if existing is None else existing
-    try:
-        controller = controller_for(open_till)
-    except TillInUse as error:  # nothing is wrong, so no trace of the program either
-        if owned_app:
-            app.shutdown()
-        if in_terminal(sys.stderr):
-            print(error, file=sys.stderr)
-        else:
-            show_problem(str(error))
-        return 1
-    except Exception as error:
-        if owned_app:
-            app.shutdown()
-        if not in_terminal(sys.stderr):
-            show_problem(str(error))
-        raise
+    controller = controller_for(open_till)
     app.aboutToQuit.connect(controller.close)
-    view = make_view(controller)
-    view.showMaximized()  # a till's own screen is no bigger than 1024x768, and the pictures scale to fit
-    code = app.exec()
-    view.setSource(QUrl())  # take the screens down while what they read still exists
-    controller.close()
+    controller.openFailed.connect(app.quit)
+    view = None
+    try:
+        view = make_view(controller)
+        view.showMaximized()  # a till's own screen is no bigger than 1024x768, and the pictures scale to fit
+        code = app.exec() if controller._open_error is None else 1
+    finally:
+        if view is not None:
+            view.setSource(QUrl())  # take the screens down while what they read still exists
+        open_error = controller._open_error
+        controller.close()
+    if open_error is not None:
+        if owned_app:
+            app.shutdown()
+        if isinstance(open_error, TillInUse):  # nothing is wrong, so no trace of the program either
+            if in_terminal(sys.stderr):
+                print(open_error, file=sys.stderr)
+            else:
+                show_problem(str(open_error))
+            return 1
+        if not in_terminal(sys.stderr):
+            show_problem(str(open_error))
+        raise open_error
     return code
 
 

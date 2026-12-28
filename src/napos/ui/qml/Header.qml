@@ -28,6 +28,6 @@ Rectangle {
         fontSizeMode: Text.HorizontalFit
         minimumPixelSize: 12
         color: "#ffd76a"
-        text: app.view.saving ? "Saving..." : app.view.banner
+        text: app.view.opening ? "Opening..." : app.view.saving ? "Saving..." : app.view.banner
     }
 }

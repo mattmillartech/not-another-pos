@@ -68,7 +68,13 @@ from .paying import Paying
 from .paying_out import PayingOut, demo_payees
 from .pictures import PICTURES_PER_PAGE, decode_picture, find_pictures, picture_roots, picture_source, read_csv_picture
 from .reporting import Reporting
-from .worker import TillSnapshot, TillWorker, WorkerTillProxy, snapshot_sale, snapshot_till
+from .worker import (
+    AgentDeskState,
+    TillSnapshot,
+    TillWorker,
+    capture_agent_state,
+    snapshot_sale,
+)
 
 PAGE = 16  # product tiles on one page
 ROWS = 4  # cart rows on one page
@@ -125,6 +131,24 @@ def _percent(points: int) -> str:
     return f"{whole}.{part:02d}".rstrip("0").rstrip(".") + "%"
 
 
+class _SnapshotDaySource:
+    """In-memory DayCloseService source backed by Controller's cached TillSnapshot (zero DB calls)."""
+
+    def __init__(self, get_totals: Callable[[], DayTotals], get_saves: Callable[[], bool]) -> None:
+        self._get_totals = get_totals
+        self._get_saves = get_saves
+
+    @property
+    def saves(self) -> bool:
+        return self._get_saves()
+
+    def day_totals(self) -> DayTotals:
+        return self._get_totals()
+
+    def close_day(self, admin: str, confirmed: DayTotals, expected: int, counted: int) -> DayClose:
+        raise RuntimeError("day close writes must be dispatched asynchronously through Controller")
+
+
 @dataclass
 class Lock:
     """A passcode being asked for or set."""
@@ -139,6 +163,7 @@ class Lock:
     instead: Callable[[], None] | None = None  # done when it is cancelled
     cancel: str = ""  # what the Cancel button says when it does that
     record: Callable[[str], tuple[Attempt, str]] | None = None  # the till checks the passcode as it does this
+    record_async: Callable[[str, Callable[[tuple[Attempt, str]], None], Callable[[str], None]], None] | None = None
 
 
 @dataclass
@@ -152,6 +177,7 @@ class Naming:
     title: str = ""
     hint: str = ""  # an example, or what else helps, under what is typed
     done: Callable[[str], str] | None = None  # takes the text on OK, and says what is wrong with it, if anything
+    done_async: Callable[[str, Callable[[str], None]], None] | None = None
 
 
 DRAWER_TITLES = {
@@ -197,7 +223,11 @@ def demo_till(drawer: DrawerDevice | None = None) -> Till:
 class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObject):
     changed = Signal()
     weighingChanged = Signal()  # apart from `changed`, so a moving scale does not redraw the cart
+    ready = Signal()
+    openFailed = Signal(object)
     _request_open = Signal()
+    _request_use_drawer = Signal(object)
+    _request_restore_pending = Signal()
     _request_complete = Signal(str, str, object, object)
     _request_save_pending = Signal(str, str, object, object)
     _request_import_products = Signal(object, object, bool)
@@ -223,7 +253,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
     _request_reverse_payments = Signal(str, str, str, object, object, str, float)
     _request_set_drawer_passcode = Signal(bool, str, float)
     _request_record_drawer_event = Signal(str, str, int, str, str, str, float)
-    _request_read = Signal(object, object, object)
+    _request_task = Signal(int, object, bool)
     _request_shutdown = Signal()
 
     def __init__(
@@ -238,35 +268,29 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._thread: QThread | None = None
         self._worker: TillWorker | None = None
         self._snapshot: TillSnapshot | None = None
-        self._proxy: WorkerTillProxy | None = None
         self._devices: Devices | None = None
+        self._opening = False
+        self._open_error: BaseException | None = None
         self._saving = False
         self._on_success: Callable[[TillSnapshot], None] | None = None
         self._on_error: Callable[[str], None] | None = None
+        self._task_seq = 0
+        self._task_callbacks: dict[int, tuple[Callable[[Any, BaseException | None], None], bool]] = {}
         self._pending_change = 0
-        if callable(till):
-            self.till: Till | None = None
-            self._start_worker(till)
-        else:
-            self.till = till or demo_till()
+        self.now: Callable[[], float] = time
         self.scale = scale
         self.printer = printer
         self.hardware = hardware  # this computer's ports and printers; None where stand-ins are used
         self._found_printers: list[str] = []
         self._found_ports: list[str] = []
-        if hardware is not None:
-            self._open_devices()
-        self._simulated = self._drawer_simulated or (self.printer is not None and self.printer.status().simulated)
         self._test_print: object | None = None
         self._printer_call = Patience("printer", PRINTER_WAIT)
         self.scanner = scanner
         self._last_receipt: tuple[str, ...] = ()
         if self.scanner is not None:
             self.scanner.subscribe(self._on_scan)
-        self.now: Callable[[], float] = time
         self._lock: Lock | None = None
         self._elevated = False  # the admin passcode has been given
-        self._demo_hint = not self._saves  # until the demo's admin passcode is changed
         self._idle = QTimer(self)
         self._idle.setSingleShot(True)
         self._idle.setInterval(IDLE_SECONDS * 1000)
@@ -276,13 +300,11 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._poll.timeout.connect(self.refreshScale)
         self._live: tuple[bool, int | None, str] = (False, None, "")  # the scale as the screen shows it
         self._line_shown = ""  # and as Admin > Devices shows it
-        self.sale = self._new_sale()
         self._checkout = uuid4().hex
         self._unsaved: int | None = None  # change owed on a paid sale that did not save
         self._kept = True  # and whether at least its payments are saved, for a restart
         self._restored = False  # the sale on screen was being paid when the till last stopped
         self._settling = ""  # the admin finishing it in place of its clerk
-        self._screen = "setup" if self._needs_setup else "start"
         self._setup_confirmed = False
         self._setup_first = ""
         self._setup_entry = ""
@@ -323,19 +345,14 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._reset_paying()
         self._saved: dict[str, Any] = {}
         self._message = ""
-        self._admin = "jam" if "jam" in self.products else next(iter(self.products))
         self._admin_page = 0
         self._picture_for = ""
         self._picture_busy = False
         self._picture_choices: list[tuple[str, bytes]] = []
         self._picture_page = 0
         self._picture_error = ""
-        self._desk = self._new_desk()
+        self._refund_view_cache: dict[str, Any] = {}
         self._importer = CatalogImportDesk()
-        self._start_paying_out(demo.CASH_STEP)
-        self._start_invoicing(demo.CASH_STEP)
-        self._new_methods()
-        self._new_reports()
         self._bg = _BgBridge(self)
         self._bg.done.connect(self._on_bg_done)
         self._bg_seq = 0
@@ -361,8 +378,6 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._recorded = False  # the sale on screen is saved, so its cash is already in the day's total
         self._drawer_activity = 0  # goes up with every change to the drawer, so a count can go stale
         self._drawer_action: DrawerAction | None = None
-        day_source: Any = self._proxy if self._proxy is not None else self.till
-        self._day_close = DayCloseService(day_source)
         self._undo: tuple[list[Line], Discount | None] | None = None  # the lines and discount before the last removal
         self._parked_open = False
         self._parked_page = 0
@@ -373,24 +388,61 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._short: set[str] = set()  # its items that go past their count
         self._confirm_discard: int | None = None
         self._note_for: int | None = None
-
-        agent_source: Any = self._proxy if self._proxy is not None else self.till
-        self._agent = AgentReview(AgentDesk(agent_source, self._agent_dir)) if self._agent_dir else None
+        self._agent: AgentReview | None = None
+        self._agent_state: AgentDeskState | None = None
+        self._agent_polling = False
         self._agent_error = ""
-        self._agent_reset_needed = self._agent is not None
+        self._agent_reset_needed = False
         self._agent_poll = QTimer(self)
         self._agent_poll.setInterval(AGENT_POLL)
         self._agent_poll.timeout.connect(self.pollAgent)
-        self.pollAgent()
-        if self._agent is not None and QCoreApplication.instance() is not None:
-            self._agent_poll.start()
+
+        if callable(till):
+            self.till: Till | None = None
+            self._opening = True
+            self._saving = True
+            self._screen = "opening"
+            self._demo_hint = False
+            self._simulated = self.printer is not None and self.printer.status().simulated
+            self.sale = Sale(cash_step=demo.CASH_STEP, tax=demo.TAX)
+            self._admin = ""
+            self._desk: RefundDesk | None = None
+            day_source: Any = _SnapshotDaySource(self._day_totals, lambda: self._saves)
+            self._day_close = DayCloseService(day_source)
+            self._start_worker(till)
+            self._start_paying_out(demo.CASH_STEP)
+            self._start_invoicing(demo.CASH_STEP)
+            self._new_methods(fetch=False)
+            self._new_reports(fetch=False)
+        else:
+            self.till = till or demo_till()
+            if hardware is not None:
+                self._open_devices()
+            self._simulated = self._drawer_simulated or (self.printer is not None and self.printer.status().simulated)
+            self._demo_hint = not self._saves  # until the demo's admin passcode is changed
+            self.sale = self._new_sale()
+            self._screen = "setup" if self._needs_setup else "start"
+            self._admin = "jam" if "jam" in self.products else next(iter(self.products))
+            self._desk = self._new_desk()
+            self._start_paying_out(demo.CASH_STEP)
+            self._start_invoicing(demo.CASH_STEP)
+            self._new_methods()
+            self._new_reports()
+            self._day_close = DayCloseService(self.till)
+            self._agent = AgentReview(AgentDesk(self.till, self._agent_dir)) if self._agent_dir else None
+            self._agent_reset_needed = self._agent is not None
+            self.pollAgent()
+            if self._agent is not None and QCoreApplication.instance() is not None:
+                self._agent_poll.start()
 
     def _start_worker(self, open_till: Callable[[], Till]) -> None:
         thread = QThread()
-        worker = TillWorker(open_till)
+        worker = TillWorker(open_till, now=lambda: self.now())
         worker.moveToThread(thread)
         queued = Qt.ConnectionType.QueuedConnection
         self._request_open.connect(worker.open, queued)
+        self._request_use_drawer.connect(worker.use_drawer, queued)
+        self._request_restore_pending.connect(worker.restore_pending, queued)
         self._request_complete.connect(worker.complete, queued)
         self._request_save_pending.connect(worker.save_pending, queued)
         self._request_import_products.connect(worker.import_products, queued)
@@ -416,54 +468,82 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._request_reverse_payments.connect(worker.reverse_payments, queued)
         self._request_set_drawer_passcode.connect(worker.set_drawer_passcode, queued)
         self._request_record_drawer_event.connect(worker.record_drawer_event, queued)
-        self._request_read.connect(worker.run_read, queued)
+        self._request_task.connect(worker.run_task, queued)
         self._request_shutdown.connect(worker.shutdown, queued)
+        worker.opened.connect(self._on_opened, queued)
+        worker.openFailed.connect(self._on_open_failed, queued)
         worker.saleSaved.connect(self._on_sale_saved, queued)
         worker.saleFailed.connect(self._on_sale_failed, queued)
         worker.writeSucceeded.connect(self._on_write_succeeded, queued)
         worker.writeFailed.connect(self._on_write_failed, queued)
+        worker.snapshotUpdated.connect(self._on_snapshot_updated, queued)
+        worker.taskDone.connect(self._on_task_done, queued)
         self._thread = thread
         self._worker = worker
         thread.start()
         self._request_open.emit()
-        worker._opened.wait()
-        if worker._open_error is not None:
-            error = worker._open_error
-            self.close()
-            raise error
-        assert worker._open_snapshot is not None
-        self._snapshot = worker._open_snapshot
-        self._proxy = WorkerTillProxy(
-            lambda: self.products,
-            lambda: self._catalog_revisions,
-            lambda: self._weigh_settings,
-            lambda: self._people,
-            lambda: self._others,
-            lambda: self._payment_methods,
-            lambda: self._saves,
-            lambda: self._has_drawer,
-            lambda: self._opens_drawer,
-            lambda: self._drawer_simulated,
-            lambda: self._day_totals(),
-            self._worker_read,
-            self._worker_mutate_sync,
-        )
 
-    def _worker_read(self, call: Callable[[Till], Any]) -> Any:
-        assert self._worker is not None
-        box: list[Any] = []
-        done = threading.Event()
-        self._request_read.emit(call, box, done)
-        done.wait()
-        ok, value = box[0]
-        if not ok:
-            raise value
-        return value
-
-    def _worker_mutate_sync(self, call: Callable[[Till], Any]) -> Any:
-        result, snapshot = self._worker_read(lambda till: (call(till), snapshot_till(till)))
+    def _on_opened(self, snapshot: TillSnapshot) -> None:
+        if self._thread is None:
+            return
         self._snapshot = snapshot
-        return result
+        self._opening = False
+        self._saving = False
+        self._demo_hint = not self._saves
+        self.sale = self._new_sale()
+        self._admin = "jam" if "jam" in self.products else next(iter(self.products))
+        self._screen = "setup" if self._needs_setup else "start"
+        if self.hardware is not None:
+            self._open_devices()
+        self._simulated = self._drawer_simulated or (self.printer is not None and self.printer.status().simulated)
+        self._agent_reset_needed = self._agent_dir is not None
+        if self._agent_dir is not None:
+            self.pollAgent()
+            if QCoreApplication.instance() is not None:
+                self._agent_poll.start()
+        self.changed.emit()
+        self.ready.emit()
+
+    def _on_open_failed(self, error: BaseException) -> None:
+        self._open_error = error
+        self._opening = False
+        self._saving = False
+        self.changed.emit()
+        self.openFailed.emit(error)
+
+    def _on_snapshot_updated(self, snapshot: TillSnapshot) -> None:
+        self._snapshot = snapshot
+        self._simulated = self._drawer_simulated or (self.printer is not None and self.printer.status().simulated)
+        self.changed.emit()
+
+    def _run_worker_task(
+        self,
+        work: Callable[[TillWorker], Any],
+        on_done: Callable[[Any, BaseException | None], None],
+        *,
+        busy: bool = True,
+        with_snapshot: bool = True,
+    ) -> None:
+        """Dispatch a non-blocking read or write task onto TillWorker."""
+        assert self._worker is not None
+        self._task_seq += 1
+        seq = self._task_seq
+        self._task_callbacks[seq] = (on_done, busy)
+        if busy:
+            self._saving = True
+            self._emit()
+        self._request_task.emit(seq, work, with_snapshot)
+
+    def _on_task_done(self, seq: int, result: Any, snapshot: TillSnapshot | None, error: BaseException | None) -> None:
+        entry = self._task_callbacks.pop(seq, None)
+        if snapshot is not None:
+            self._snapshot = snapshot
+        if entry is None:
+            return
+        on_done, busy = entry
+        if busy:
+            self._saving = False
+        on_done(result, error)
 
     def _close_devices(self) -> None:
         """Give the hardware ports back."""
@@ -491,7 +571,6 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             self._request_shutdown.emit()
             thread.wait()
         self._worker = None
-        self._proxy = None
 
     @property
     def _agent_dir(self) -> Path | None:
@@ -525,6 +604,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
     def _saves(self) -> bool:
         if self._snapshot is not None:
             return self._snapshot.saves
+        if self._worker is not None:
+            return True
         assert self.till is not None
         return self.till.saves
 
@@ -576,7 +657,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
 
     def _use_drawer(self, drawer: DrawerDevice | None) -> None:
         if self._worker is not None:
-            self._worker_mutate_sync(lambda till: till.use_drawer(drawer))
+            self._request_use_drawer.emit(drawer)
             return
         assert self.till is not None
         self.till.use_drawer(drawer)
@@ -684,8 +765,23 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         return Sale(cash_step=demo.CASH_STEP, tax=self.tax, methods=self._payment_methods)
 
     def _new_desk(self) -> RefundDesk:
-        source: Any = self._proxy if self._proxy is not None else self.till
-        return RefundDesk(source, demo.CASH_STEP)
+        assert self.till is not None
+        return RefundDesk(self.till, demo.CASH_STEP)
+
+    def _reset_refund_desk(self) -> None:
+        if self._worker is not None:
+            self._refund_view_cache = {}
+
+            def done(view: dict[str, Any], error: BaseException | None) -> None:
+                if error is not None:
+                    self._emit(str(error))
+                    return
+                self._refund_view_cache = view
+                self._emit()
+
+            self._run_worker_task(lambda worker: worker.reset_refund_desk(), done, with_snapshot=False)
+            return
+        self._desk = self._new_desk()
 
     def _on_sale_saved(self, number: int, snapshot: TillSnapshot) -> None:
         self._snapshot = snapshot
@@ -962,7 +1058,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             if person.admin:
                 self._demo_hint = False
             # The till checks these itself.
-            if lock.record or lock.then in ("reverse", "drawer", "drawer_passcode", "resume"):
+            if lock.record or lock.record_async or lock.then in ("reverse", "drawer", "drawer_passcode", "resume"):
                 self._try_passcode(lock, code)
             else:
                 self._unlocked(lock, lock.name)
@@ -1045,6 +1141,22 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
                 fail_drawer_passcode,
             )
             return
+        if lock.record_async:
+
+            def done_record(outcome: tuple[Attempt, str]) -> None:
+                result, unsaved = outcome
+                if result.person:
+                    self._lock = None
+                    self._emit(unsaved)
+                    return
+                self._passcode_failed(lock, result, unsaved)
+
+            def fail_record(error: str) -> None:
+                self._lock = None
+                self._emit(f"Not saved: {error}")
+
+            lock.record_async(code, done_record, fail_record)
+            return
         if lock.record:
             try:
                 result, unsaved = lock.record(code)
@@ -1107,6 +1219,17 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             self._weight_admin_ok = True
             self._weigh_by("manual")
         elif screen:
+            if screen != self._screen:
+                if screen == "refund":
+                    self._reset_refund_desk()
+                elif screen == "payouts":
+                    self._new_payouts()
+                elif screen == "invoices":
+                    self._new_invoices()
+                elif screen == "methods":
+                    self._new_methods()
+                elif screen == "agent" and self._worker is not None:
+                    self.pollAgent()
             self._screen = screen
         self._emit(message)
 
@@ -1414,6 +1537,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
     @Property("QVariantMap", notify=weighingChanged)  # type: ignore[arg-type]  # PySide6 stubs omit str type names
     def weighing(self) -> dict[str, Any]:
         """The weighing panel, which also follows the scale between other changes."""
+        if self._opening or (self._worker is not None and self._snapshot is None):
+            return {}
         return self._entry_view()
 
     def _new_code_view(self) -> dict[str, Any]:
@@ -1423,8 +1548,109 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             return {"code": "", "title": "New code, 3 to 8 digits"}
         return {"code": self._new_code, "title": f"Code {self._new_code} takes off", "byAmount": self._by_amount}
 
+    @property
+    def _has_agent(self) -> bool:
+        if self._worker is not None:
+            return self._agent_dir is not None
+        return self._agent is not None
+
+    def _agent_pending_count(self) -> int:
+        if self._worker is not None:
+            return self._agent_state.pending if self._agent_state is not None else 0
+        return len(self._agent.desk.proposals) if self._agent else 0
+
+    def _agent_view(self) -> dict[str, Any]:
+        if self._worker is not None:
+            return dict(self._agent_state.view) if self._agent_state is not None else {}
+        return self._agent.view() if self._agent else {}
+
+    def _refund_view(self) -> dict[str, Any]:
+        if self._worker is not None:
+            return dict(self._refund_view_cache)
+        assert self._desk is not None
+        return self._desk.view()
+
+    def _opening_view(self) -> dict[str, Any]:
+        return {
+            "screen": "opening",
+            "opening": self._opening,
+            "saving": self._saving,
+            "setup": {},
+            "shop": demo.SHOP,
+            "saves": True,
+            "banner": "Opening...",
+            "clerk": "",
+            "unfinished": {},
+            "clerks": [],
+            "lock": {"title": ""},
+            "naming": {"title": ""},
+            "drawer": {"kind": ""},
+            "drawerPasscode": False,
+            "people": [],
+            "message": str(self._message),
+            "messageGood": isinstance(self._message, Good),
+            "adminNotice": "",
+            "categories": [],
+            "moreCategories": "",
+            "category": FAVOURITES,
+            "search": "",
+            "unknownCode": "",
+            "page": 0,
+            "pages": 1,
+            "tiles": [],
+            "cart": [],
+            "cartBefore": False,
+            "cartAfter": False,
+            "canUndo": False,
+            "count": 0,
+            "lines": "",
+            "entering": False,
+            "custom": {},
+            "customPasscode": False,
+            "staffLimit": "0%",
+            "editingStaffLimit": False,
+            "canHold": False,
+            "parkedOpen": False,
+            "parkedCount": 0,
+            "parked": [],
+            "notice": {},
+            "parkedPage": 0,
+            "parkedPages": 1,
+            "total": money(0),
+            "taxText": "",
+            "taxSettings": {},
+            "weighSettings": {"manualWeightAdmin": False, "manualTareAdmin": False},
+            "frozen": True,
+            "discount": {},
+            "discountText": "",
+            "codes": [],
+            "newCode": {},
+            "entry": "",
+            "weigh": {},
+            "ask": "",
+            "pay": {},
+            "saved": {},
+            "scannerProblem": "",
+            "admin": {},
+            "hasAgent": False,
+            "agentPending": 0,
+            "agentError": "",
+            "agent": {},
+            "importing": {},
+            "refund": {},
+            "close": {},
+            "payouts": {},
+            "reports": {},
+            "invoices": {},
+            "methods": {},
+            "hasHardware": self.hardware is not None,
+            "devices": {},
+        }
+
     @Property("QVariantMap", notify=changed)  # type: ignore[arg-type]  # PySide6 stubs omit str type names
     def view(self) -> dict[str, Any]:
+        if self._opening or (self._worker is not None and self._snapshot is None):
+            return self._opening_view()
         sale = self.sale
         shown, pages = self._shown(), self._pages()
         page = min(self._page, pages - 1)  # products can be hidden or moved away
@@ -1433,6 +1659,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         first = max(end - ROWS, 0)
         return {
             "screen": self._screen,
+            "opening": False,
             "saving": self._saving,
             "setup": self._setup_view(),
             "shop": demo.SHOP,
@@ -1497,12 +1724,12 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             "saved": self._saved,
             "scannerProblem": self._scanner_problem(),
             "admin": self._admin_view(),
-            "hasAgent": self._agent is not None,
-            "agentPending": len(self._agent.desk.proposals) if self._agent else 0,
+            "hasAgent": self._has_agent,
+            "agentPending": self._agent_pending_count(),
             "agentError": self._agent_error,
-            "agent": self._agent.view() if self._screen == "agent" and self._elevated and self._agent else {},
+            "agent": self._agent_view() if self._screen == "agent" and self._elevated and self._has_agent else {},
             "importing": self._importer.view() if self._screen == "import" else {},
-            "refund": self._desk.view() if self._screen == "refund" else {},
+            "refund": self._refund_view() if self._screen == "refund" else {},
             "close": self._close_view() if self._screen == "close" else {},
             "payouts": self._payouts_view() if self._screen == "payouts" else {},
             "reports": self._reports_view() if self._screen == "reports" else {},
@@ -2235,23 +2462,30 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         """Put the unfinished checkout back on the pay screen for its clerk, or for the admin."""
         if self._pending is None:
             return
+
+        def finish(pending: PendingCheckout) -> None:
+            sale = pending.sale
+            self._show_sale(sale, pending.checkout, pending.parked_id, pending.clerk)
+            if self._people[by].admin:
+                self._clerk, self._settling = "", by
+            else:
+                self._clerk, self._settling = by, ""
+            self._restored = True
+            if sale.complete:  # paid in full, and only the save is missing
+                self._unsaved, self._kept = sale.payments[-1].change if sale.payments else 0, True
+            self._screen, self._pay = "pay", "card" if sale.pending else "cash"
+            self._staged_card, self._reversing = "", False
+            self._emit()
+
         if self._worker is not None:
-            pending, snapshot = self._worker_read(lambda till: (till.restore_pending(), snapshot_till(till)))
-            self._snapshot = snapshot
-        else:
-            assert self.till is not None
-            pending = self.till.restore_pending()
-        sale = pending.sale
-        self._show_sale(sale, pending.checkout, pending.parked_id, pending.clerk)
-        if self._people[by].admin:
-            self._clerk, self._settling = "", by
-        else:
-            self._clerk, self._settling = by, ""
-        self._restored = True
-        if sale.complete:  # paid in full, and only the save is missing
-            self._unsaved, self._kept = sale.payments[-1].change if sale.payments else 0, True
-        self._screen, self._pay = "pay", "card" if sale.pending else "cash"
-        self._staged_card, self._reversing = "", False
+            self._run_write(
+                lambda: None,
+                self._request_restore_pending.emit,
+                finish,
+            )
+            return
+        assert self.till is not None
+        finish(self.till.restore_pending())
 
     @property
     def _seller(self) -> str:
@@ -2260,7 +2494,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
 
     @Slot(str)
     def go(self, screen: str) -> None:
-        if self._saving or self._needs_setup or (screen == "agent" and self._agent is None):
+        if self._saving or self._needs_setup or (screen == "agent" and not self._has_agent):
             return
         if (self._screen == "import" and self._importer.busy) or (self._screen == "reports" and self._report_busy):
             return  # a file is being read or written; it takes a moment
@@ -2310,13 +2544,15 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             self._ask_admin(screen)
             return
         if screen == "refund" and self._screen != "refund":
-            self._desk = self._new_desk()
+            self._reset_refund_desk()
         if screen == "payouts" and self._screen != "payouts":
             self._new_payouts()
         if screen == "invoices" and self._screen != "invoices":
             self._new_invoices()
         if screen == "methods" and self._screen != "methods":
             self._new_methods()
+        if screen == "agent" and self._screen != "agent" and self._worker is not None:
+            self.pollAgent()
         if screen == "import" and self._screen != "import" and not self._importer.busy:
             self._importer.reset()
         self._admin_notice = ""
@@ -2578,13 +2814,16 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         message: str = "",
         act: Callable[[str], None] | None = None,
         record: Callable[[str], tuple[Attempt, str]] | None = None,
+        record_async: Callable[[str, Callable[[tuple[Attempt, str]], None], Callable[[str], None]], None] | None = None,
     ) -> None:
         """Ask for the admin passcode, or on first set-up have one chosen."""
         admins = self._admins()
         if any(person.passcode for person in admins):
-            self._lock = Lock("admin", then=then, message=message, act=act, record=record)
+            self._lock = Lock("admin", then=then, message=message, act=act, record=record, record_async=record_async)
         else:
-            self._lock = Lock("set", admins[0].name, then=then, message=message, act=act, record=record)
+            self._lock = Lock(
+                "set", admins[0].name, then=then, message=message, act=act, record=record, record_async=record_async
+            )
         self._emit()
 
     def _can_edit(self) -> bool:
@@ -2739,7 +2978,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
                 self._weigh
                 or self._line is not None
                 or self._screen == "refund"
-                or (self._screen == "payouts" and self._payouts.wants_quantity)
+                or (self._screen == "payouts" and self._payout_wants_quantity)
                 or self._correcting
                 or self._receiving
                 or self._editing_tare
@@ -2752,6 +2991,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             if len(candidate) <= 8:
                 self._entry = candidate
         self._emit()
+        if self._screen == "payouts" and self._worker is not None:
+            self._payout_sync_typed()
 
     @Slot()
     def captureTare(self) -> None:
@@ -3745,8 +3986,46 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
 
     @Slot()
     def pollAgent(self) -> None:
-        if self._agent is None or self._saving:
+        if not self._has_agent or self._saving or self._opening:
             return
+        if self._worker is not None:
+            if self._agent_polling:
+                return
+            self._agent_polling = True
+            reset_needed = self._agent_reset_needed
+
+            def work(worker: TillWorker) -> tuple[bool, AgentDeskState | None, str]:
+                review = worker.agent_review
+                if review is None:
+                    return False, None, ""
+                changed = False
+                if reset_needed:
+                    with suppress(ExchangeBusy):  # access is revoked; refresh() clears the files later
+                        review.desk.reset()
+                changed = review.desk.refresh()
+                return changed, capture_agent_state(review), review.desk.problem
+
+            def done(result: tuple[bool, AgentDeskState | None, str], error: BaseException | None) -> None:
+                self._agent_polling = False
+                old_error = self._agent_error
+                old_state = self._agent_state
+                if error is not None:
+                    if isinstance(error, (ValueError, OSError, SaveFailed)):
+                        self._agent_error = str(error)
+                        if old_error != self._agent_error:
+                            self.changed.emit()
+                    return
+                if reset_needed:
+                    self._agent_reset_needed = False
+                changed, state, problem = result
+                self._agent_state = state
+                self._agent_error = problem
+                if changed or old_error != self._agent_error or old_state is None:
+                    self.changed.emit()  # an agent cannot extend the administrator's idle timer
+
+            self._run_worker_task(work, done, busy=False, with_snapshot=False)
+            return
+        assert self._agent is not None
         old_error, changed = self._agent_error, False
         try:
             if self._agent_reset_needed:
@@ -3760,19 +4039,52 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         if changed or old_error != self._agent_error:
             self.changed.emit()  # an agent cannot extend the administrator's idle timer
 
-    def _agent_admin(self) -> AgentReview | None:
-        if (
+    def _agent_admin_ok(self) -> bool:
+        return (
             not self._saving
             and self._screen == "agent"
             and self._elevated
             and not self._lock
             and not self._agent_reset_needed
-        ):
+            and self._has_agent
+        )
+
+    def _agent_admin(self) -> AgentReview | None:
+        if self._agent_admin_ok():
             return self._agent
         return None
 
     @Slot()
     def toggleAgent(self) -> None:
+        if not self._agent_admin_ok():
+            return
+        if self._worker is not None:
+
+            def work(worker: TillWorker) -> tuple[AgentDeskState, str]:
+                assert worker.agent_review is not None
+                desk = worker.agent_review.desk
+                if desk.epoch:
+                    with suppress(ExchangeBusy):
+                        desk.reset()
+                    desk.refresh()
+                    later = " Cleanup is pending." if desk.cleanup_pending else ""
+                    msg = f"Agent access is off.{later}" if not desk.epoch else ""
+                else:
+                    desk.enable()
+                    msg = "Agent access is on."
+                return capture_agent_state(worker.agent_review), msg
+
+            def done(result: tuple[AgentDeskState, str], error: BaseException | None) -> None:
+                if error is not None:
+                    self._emit(f"Could not change agent access: {error}")
+                    return
+                state, msg = result
+                self._agent_state = state
+                self._agent_error = state.problem
+                self._emit(Good(msg) if msg else "")
+
+            self._run_worker_task(work, done, with_snapshot=False)
+            return
         panel = self._agent_admin()
         if panel is None:
             return
@@ -3791,6 +4103,26 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
 
     @Slot()
     def askAgentPictures(self) -> None:
+        if not self._agent_admin_ok():
+            return
+        if self._worker is not None:
+            if self._agent_state is None or not self._agent_state.epoch:
+                return
+
+            def work(worker: TillWorker) -> AgentDeskState:
+                assert worker.agent_review is not None
+                worker.agent_review.desk.ask()
+                return capture_agent_state(worker.agent_review)
+
+            def done(state: AgentDeskState, error: BaseException | None) -> None:
+                if error is not None:
+                    self._emit(f"Could not request pictures: {error}")
+                    return
+                self._agent_state = state
+                self._emit(Good(f"Asked for pictures for {state.requested} products."))
+
+            self._run_worker_task(work, done, with_snapshot=False)
+            return
         panel = self._agent_admin()
         if panel is None or not panel.desk.epoch:
             return
@@ -3802,6 +4134,24 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
 
     @Slot(int)
     def turnAgent(self, step: int) -> None:
+        if not self._agent_admin_ok():
+            return
+        if self._worker is not None:
+
+            def work(worker: TillWorker) -> AgentDeskState:
+                assert worker.agent_review is not None
+                worker.agent_review.turn(step)
+                return capture_agent_state(worker.agent_review)
+
+            def done(state: AgentDeskState, error: BaseException | None) -> None:
+                if error is not None:
+                    self._emit(str(error))
+                    return
+                self._agent_state = state
+                self._emit()
+
+            self._run_worker_task(work, done, with_snapshot=False)
+            return
         panel = self._agent_admin()
         if panel is not None:
             panel.turn(step)
@@ -3809,12 +4159,28 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
 
     @Slot(str, bool)
     def reviewAgentProposal(self, ticket: str, approve: bool) -> None:
+        if not self._agent_admin_ok():
+            return
+        if self._worker is not None:
+            state = self._agent_state
+            if state is not None and ticket == state.reviewed_ticket and state.reviewed_item is not None:
+                self._authorize_agent_decision([state.reviewed_item], approve)
+            return
         panel = self._agent_admin()
         if panel is not None and (item := panel.reviewed(ticket)) is not None:
             self._authorize_agent_decision([item], approve)
 
     @Slot()
     def approveAgentPictures(self) -> None:
+        if not self._agent_admin_ok():
+            return
+        if self._worker is not None:
+            state = self._agent_state
+            if state is not None:
+                pictures = [item for item in state.proposals if item.kind == "picture"]
+                if pictures:
+                    self._authorize_agent_decision(pictures, True)
+            return
         panel = self._agent_admin()
         if panel is not None:
             pictures = [item for item in panel.desk.proposals.values() if item.kind == "picture"]
@@ -3834,6 +4200,40 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._ask_admin("agent", f"{action} {target}.", act=lambda actor: self._decide_agent(items, approve, actor))
 
     def _decide_agent(self, items: list[Proposal], approve: bool, actor: str) -> None:
+        if not self._agent_admin_ok():
+            return
+        if self._worker is not None:
+
+            def work(worker: TillWorker) -> tuple[int, list[str], AgentDeskState, str]:
+                assert worker.agent_review is not None
+                desk = worker.agent_review.desk
+                try:
+                    count, problems = desk.decide(items, approve, actor, decode_picture)
+                    error_msg = ""
+                except (ValueError, OSError, SaveFailed) as error:
+                    count, problems, error_msg = 0, [], str(error)
+                with suppress(ValueError, OSError, SaveFailed):
+                    desk.refresh()
+                return count, problems, capture_agent_state(worker.agent_review), error_msg
+
+            def done(result: tuple[int, list[str], AgentDeskState, str], error: BaseException | None) -> None:
+                if error is not None:
+                    self._emit(f"Could not finish the review: {error}")
+                    return
+                count, problems, state, error_msg = result
+                self._agent_state = state
+                self._agent_error = state.problem
+                if error_msg:
+                    self._emit(f"Could not finish the review: {error_msg}")
+                    return
+                action = "Approved" if approve else "Rejected"
+                if problems:
+                    self._emit(f"{action} {count}. {problems[0]}")
+                else:
+                    self._emit(Good(f"{action} {count} proposal(s)."))
+
+            self._run_worker_task(work, done, with_snapshot=True)
+            return
         panel = self._agent_admin()
         if panel is None:
             return
@@ -4002,6 +4402,16 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         if self._saving or naming is None:
             return
         name = " ".join(naming.text.split())
+        if naming.done_async:
+
+            def finish_naming(message: str) -> None:
+                naming.message = message
+                if not naming.message:
+                    self._naming = None
+                self._emit()
+
+            naming.done_async(name, finish_naming)
+            return
         if naming.done:
             naming.message = naming.done(name)
             if not naming.message:
@@ -4455,128 +4865,149 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
 
     # ----- past sales and refunds -----
 
-    def _desk_does(self, act: Callable[[], str | None]) -> None:
+    def _desk_does(
+        self,
+        act: Callable[[RefundDesk], str | None],
+        *,
+        clear_entry_if_ok: bool = False,
+        mutates: bool = False,
+    ) -> None:
         """Run one action on the Sales screen, which needs the admin passcode."""
-        if not self._saving and self._elevated and self._screen == "refund":
-            self._emit(act() or "")
+        if self._saving or not self._elevated or self._screen != "refund":
+            return
+        if self._worker is not None:
+
+            def work(worker: TillWorker) -> tuple[str, dict[str, Any]]:
+                assert worker.refund_desk is not None
+                problem = act(worker.refund_desk) or ""
+                return problem, worker.refund_desk.view()
+
+            def done(result: tuple[str, dict[str, Any]], error: BaseException | None) -> None:
+                if error is not None:
+                    self._emit(str(error))
+                    return
+                problem, view = result
+                self._refund_view_cache = view
+                if clear_entry_if_ok and not problem:
+                    self._entry = ""
+                self._emit(problem)
+
+            self._run_worker_task(work, done, with_snapshot=mutates)
+            return
+        assert self._desk is not None
+        problem = act(self._desk) or ""
+        if clear_entry_if_ok and not problem:
+            self._entry = ""
+        self._emit(problem)
 
     @Slot(int)
     def refundTurn(self, by: int) -> None:
-        self._desk_does(lambda: self._desk.turn(by))
+        self._desk_does(lambda desk: desk.turn(by))
 
     @Slot(int)
     def refundOpen(self, number: int) -> None:
         self._entry = ""
-        self._desk_does(lambda: self._desk.open(number))
+        self._desk_does(lambda desk: desk.open(number))
 
     @Slot()
     def refundOpenTyped(self) -> None:
         if self._entry.isdigit():
             self.refundOpen(int(self._entry))
         else:
-            self._desk_does(lambda: "Type a whole receipt number.")
+            self._desk_does(lambda _: "Type a whole receipt number.")
 
     @Slot()
     def refundBack(self) -> None:
         self._entry = ""
-        self._desk_does(self._desk.leave_sale)
+        self._desk_does(lambda desk: desk.leave_sale())
 
     @Slot(int, int)
     def refundStep(self, row: int, by: int) -> None:
-        self._desk_does(lambda: self._desk.step(row, by))
+        self._desk_does(lambda desk: desk.step(row, by))
 
     @Slot(int)
     def refundLineAll(self, row: int) -> None:
-        self._desk_does(lambda: self._desk.all(row))
+        self._desk_does(lambda desk: desk.all(row))
 
     @Slot(bool)
     def refundAll(self, everything: bool) -> None:
-        self._desk_does(lambda: self._desk.everything(everything))
+        self._desk_does(lambda desk: desk.everything(everything))
 
     @Slot(int)
     def refundType(self, row: int) -> None:
         self._entry = ""
-        self._desk_does(lambda: self._desk.type_for(row))
+        self._desk_does(lambda desk: desk.type_for(row))
 
     @Slot()
     def refundTyped(self) -> None:
-        def act() -> str:
-            problem = self._desk.typed(self._entry)
-            if not problem:
-                self._entry = ""
-            return problem
-
-        self._desk_does(act)
+        entry = self._entry
+        self._desk_does(lambda desk: desk.typed(entry), clear_entry_if_ok=True)
 
     @Slot()
     def refundTypeCancel(self) -> None:
         self._entry = ""
-        self._desk_does(lambda: self._desk.type_for(-1))
+        self._desk_does(lambda desk: desk.type_for(-1))
 
     @Slot(int)
     def refundRestock(self, row: int) -> None:
-        self._desk_does(lambda: self._desk.toggle_restock(row))
+        self._desk_does(lambda desk: desk.toggle_restock(row))
 
     @Slot()
     def refundCashInstead(self) -> None:
-        self._desk_does(self._desk.toggle_cash)
+        self._desk_does(lambda desk: desk.toggle_cash())
 
     @Slot(int)
     def refundChoose(self, index: int) -> None:
-        self._desk_does(lambda: self._desk.choose(index))
+        self._desk_does(lambda desk: desk.choose(index))
 
     @Slot(str)
     def refundReason(self, reason: str) -> None:
-        def act() -> None:
-            self._desk.reason = reason
+        def act(desk: RefundDesk) -> None:
+            desk.reason = reason
 
         self._desk_does(act)
 
     @Slot()
     def refundReview(self) -> None:
-        self._desk_does(self._desk.review)
+        self._desk_does(lambda desk: desk.review())
 
     @Slot()
     def refundConfirm(self) -> None:
         if self._saving or not self._elevated or self._screen != "refund":
             return
-        if self._worker is None:
-
-            def act() -> str:
-                saved = self._desk.done
-                problem = self._desk.confirm(self._clerk or demo.ADMIN)
-                if saved is None and self._desk.done is not None and self._desk.done.cash:
-                    self._drawer_activity += 1
-                return problem
-
-            self._desk_does(act)
-            return
-        desk = self._desk
-        quote, problem = desk._quote()
-        if not desk.reviewing or quote is None or desk.number is None or desk.done is not None:
-            self._emit(problem)
-            return
         clerk = self._clerk or demo.ADMIN
-        number = desk.number
-        request = desk.request
-        reason = desk.reason
-        restock = frozenset(desk.restock)
-        cash_step = desk.cash_step
-        cash_instead = desk.cash_instead
+        if self._worker is not None:
 
-        def done(outcome: Any) -> None:
-            handover, drawer_alert = outcome
-            desk.done = handover
-            desk._made = quote
-            if handover.cash:
+            def work(worker: TillWorker) -> tuple[str, bool, dict[str, Any]]:
+                assert worker.refund_desk is not None
+                saved = worker.refund_desk.done
+                problem = worker.refund_desk.confirm(clerk)
+                cash_moved = (
+                    saved is None and worker.refund_desk.done is not None and bool(worker.refund_desk.done.cash)
+                )
+                return problem, cash_moved, worker.refund_desk.view()
+
+            def done(result: tuple[str, bool, dict[str, Any]], error: BaseException | None) -> None:
+                if error is not None:
+                    self._emit(f"Not saved: {error}")
+                    return
+                problem, cash_moved, view = result
+                self._refund_view_cache = view
+                if cash_moved:
+                    self._drawer_activity += 1
+                self._emit(problem)
+
+            self._run_worker_task(work, done, with_snapshot=True)
+            return
+
+        def act(desk: RefundDesk) -> str:
+            saved = desk.done
+            problem = desk.confirm(clerk)
+            if saved is None and desk.done is not None and desk.done.cash:
                 self._drawer_activity += 1
-            self._emit(drawer_alert)
+            return problem
 
-        self._run_write(
-            lambda: None,
-            lambda: self._request_refund.emit(request, number, clerk, reason, quote, restock, cash_step, cash_instead),
-            done,
-        )
+        self._desk_does(act)
 
     # ----- cash drawer actions -----
 

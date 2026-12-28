@@ -57,10 +57,10 @@ def clean_name(name: str) -> str:
 class PayoutService:
     """What the till allows. Every payout and every reversal needs the admin passcode, checked here."""
 
-    def __init__(self, till: Till, cash_step: int, book: PayoutStore | None = None) -> None:
+    def __init__(self, till: Till, cash_step: int) -> None:
         self.till = till
         self.cash_step = cash_step
-        self.book = book if book is not None else PayoutStore(till.store)
+        self.book = PayoutStore(till.store)
         self.kinds: dict[int, PayeeKind] = {}
         self.payees: dict[int, Payee] = {}
         self.rates: dict[int, Rate] = {}

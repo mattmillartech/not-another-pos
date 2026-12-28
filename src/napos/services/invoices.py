@@ -29,10 +29,10 @@ def short_note(note: str) -> str:
 class InvoiceService:
     """What the till allows. Marking an invoice as paid, and undoing that, need the admin passcode, checked here."""
 
-    def __init__(self, till: Till, cash_step: int, book: InvoiceStore | None = None) -> None:
+    def __init__(self, till: Till, cash_step: int) -> None:
         self.till = till
         self.cash_step = cash_step
-        self.book = book if book is not None else InvoiceStore(till.store)
+        self.book = InvoiceStore(till.store)
 
     def to_take(self, invoice: Invoice, way: str) -> int:
         return to_take(invoice.owed, way, self.cash_step)

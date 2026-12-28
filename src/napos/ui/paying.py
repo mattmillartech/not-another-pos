@@ -19,7 +19,7 @@ from ..services.till import Till
 
 if TYPE_CHECKING:
     from .controller import Naming
-    from .worker import WorkerTillProxy
+    from .worker import TillSnapshot
 
 MOST_VOUCHERS = 40  # in one payment
 CUSTOMERS = 6  # saved customers on one page
@@ -40,7 +40,7 @@ class Paying:
 
     if TYPE_CHECKING:  # what the controller has
         till: Till | None
-        _proxy: WorkerTillProxy | None
+        _snapshot: TillSnapshot | None
         _saving: bool
         sale: Sale
         _entry: str
@@ -274,8 +274,8 @@ class Paying:
         self._emit()
 
     def _customers(self) -> list[str]:
-        if self._proxy is not None:
-            return list(self._proxy.invoice_book().customers())
+        if self._snapshot is not None:
+            return list(self._snapshot.invoice_customers)
         assert self.till is not None
         return InvoiceStore(self.till.store).customers()
 

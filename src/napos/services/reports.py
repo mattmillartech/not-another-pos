@@ -48,17 +48,11 @@ EARLIEST = date(2000, 1, 1)
 class ReportDesk:
     """What is chosen on the screen, and the report made from it. Nothing here changes a sale."""
 
-    def __init__(
-        self,
-        till: Till,
-        now: Callable[[], datetime],
-        method_name: Callable[[str], str] = str,
-        book: ReportStore | None = None,
-    ) -> None:
+    def __init__(self, till: Till, now: Callable[[], datetime], method_name: Callable[[str], str] = str) -> None:
         self.till = till
         self.now = now
         self.method_name = method_name
-        self.book = book if book is not None else ReportStore(till.store)
+        self.book = ReportStore(till.store)
         self.layouts = self.book.layouts()
         self.report = SALES
         self._new(SALES)

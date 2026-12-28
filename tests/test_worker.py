@@ -53,6 +53,36 @@ def wait_saved(controller: Controller) -> None:
     wait_until(lambda: not controller.view["saving"])
 
 
+def wait_ready(controller: Controller) -> None:
+    wait_until(lambda: not controller.view["opening"] and not controller.view["saving"])
+
+
+def wait_agent_poll(controller: Controller) -> None:
+    wait_until(lambda: not controller._agent_polling and not controller.view["saving"])
+
+
+def run_on_worker(controller: Controller, fn: Any) -> Any:
+    """Test helper: run fn(till) asynchronously on TillWorker while pumping the Qt event loop."""
+    done = False
+    outcome: list[Any] = []
+
+    def on_done(result: Any, error: BaseException | None) -> None:
+        nonlocal done
+        outcome.append((result, error))
+        done = True
+
+    def work(worker: Any) -> Any:
+        assert worker._till is not None
+        return fn(worker._till)
+
+    controller._run_worker_task(work, on_done, busy=False, with_snapshot=False)
+    wait_until(lambda: done)
+    result, error = outcome[0]
+    if error is not None:
+        raise error
+    return result
+
+
 def enter_passcode(controller: Controller, code: str = "1234") -> None:
     for digit in code:
         controller.lockKey(digit)
@@ -64,6 +94,7 @@ def open_admin(controller: Controller, screen: str = "admin") -> None:
     controller.go(screen)
     while controller.view["lock"]:
         enter_passcode(controller)
+    wait_saved(controller)
 
 
 def complete_setup(controller: Controller, code: str = "1234") -> None:
@@ -85,6 +116,7 @@ def make_trial_controller(folder: Path, on_open: Any = None, *, setup: bool = Tr
         return till
 
     controller = Controller(factory)
+    wait_ready(controller)
     if setup and controller.view["screen"] == "setup":
         complete_setup(controller)
     return controller
@@ -191,12 +223,17 @@ def test_writes_execute_off_gui_thread_and_preserve_pragmas(qt_app: QCoreApplica
         wait_saved(controller)
         assert "999" in controller._codes
 
-        # 4. Refund on Sales screen (reads + async refund write)
+        # 4. Refund on Sales screen (async reads + async refund write)
         controller.go("refund")
+        wait_saved(controller)
         controller.refundOpen(1)
+        wait_saved(controller)
         controller.refundAll(True)
+        wait_saved(controller)
         controller.refundReason("Changed their mind")
+        wait_saved(controller)
         controller.refundReview()
+        wait_saved(controller)
         controller.refundConfirm()
         wait_saved(controller)
         assert controller.view["refund"]["mode"] == "done"
@@ -332,10 +369,11 @@ def test_busy_guard_blocks_double_taps_and_screen_transitions_while_saving(
 def test_failed_sale_preserves_unsaved_state_and_retries_idempotently(qt_app: QCoreApplication, tmp_path: Path) -> None:
     controller = make_trial_controller(tmp_path)
     try:
-        controller._worker_read(
+        run_on_worker(
+            controller,
             lambda till: till.store.db.execute(
                 "CREATE TRIGGER fail BEFORE INSERT ON sale BEGIN SELECT RAISE(ABORT, 'disk full'); END"
-            )
+            ),
         )
         controller.start("Alex")
         controller.tap("coffee")
@@ -358,14 +396,14 @@ def test_failed_sale_preserves_unsaved_state_and_retries_idempotently(qt_app: QC
         assert controller.view["screen"] == "pay"
 
         # Drop trigger and retry under the same checkout UUID
-        controller._worker_read(lambda till: till.store.db.execute("DROP TRIGGER fail"))
+        run_on_worker(controller, lambda till: till.store.db.execute("DROP TRIGGER fail"))
         controller.saveAgain()
         wait_saved(controller)
 
         assert controller.view["screen"] == "saved"
         assert controller.view["saved"]["receipt"] == "1"
         assert controller.view["saved"]["change"] == "$17.25"
-        count = controller._worker_read(lambda till: till.store.db.execute("SELECT count(*) FROM sale").fetchone()[0])
+        count = run_on_worker(controller, lambda till: till.store.db.execute("SELECT count(*) FROM sale").fetchone()[0])
         assert count == 1
     finally:
         controller.close()
@@ -376,10 +414,11 @@ def test_failed_admin_write_keeps_in_memory_catalogue_clean(qt_app: QCoreApplica
     try:
         controller.start("Alex")
         open_admin(controller, "admin")
-        controller._worker_read(
+        run_on_worker(
+            controller,
             lambda till: till.store.db.execute(
                 "CREATE TRIGGER fail BEFORE UPDATE ON product BEGIN SELECT RAISE(ABORT, 'disk full'); END"
-            )
+            ),
         )
         controller.pick("coffee")
         controller.toggleCounted()
@@ -404,14 +443,14 @@ def test_reload_failure_is_not_reported_as_save_failure(qt_app: QCoreApplication
 
             till.store.products = fail  # type: ignore[assignment,method-assign]
 
-        controller._worker_read(break_reload)
+        run_on_worker(controller, break_reload)
         controller.startReceive()
         controller.key("4")
         controller.saveReceive()
         wait_saved(controller)
 
         assert controller.view["message"] == ""
-        stock = controller._worker_read(lambda till: till.store.stock("bread"))
+        stock = run_on_worker(controller, lambda till: till.store.stock("bread"))
         assert stock == 12000
     finally:
         controller.close()
@@ -627,6 +666,7 @@ def test_pending_restore_and_csv_import_execute_off_gui_thread(qt_app: QCoreAppl
     try:
         assert second.view["unfinished"]["clerk"] == "Alex"
         second.start("Alex")
+        wait_saved(second)
         assert second.view["screen"] == "pay"
         assert second.sale.paid == 100
         second.quickCash(0)
@@ -678,42 +718,57 @@ def test_payouts_and_reports_execute_off_gui_thread(qt_app: QCoreApplication, tm
         # 1. Payouts: add kind, add payee, record a cash payout
         open_admin(controller, "payouts")
         controller.payoutTab("kinds")
+        wait_saved(controller)
         controller.payoutAdd()
         for ch in "helper":
             controller.nameKey(ch)
         controller.nameOk()
+        wait_saved(controller)
 
         controller.payoutTab("payees")
+        wait_saved(controller)
         controller.payoutAdd()
         for ch in "sam":
             controller.nameKey(ch)
         controller.nameOk()
+        wait_saved(controller)
 
         controller.payoutTab("pay")
+        wait_saved(controller)
         kind_id = controller.view["payouts"]["kinds"][0]["id"]
         controller.payoutKind(kind_id)
+        wait_saved(controller)
         payee_id = controller.view["payouts"]["payees"][0]["id"]
         controller.payoutPayee(payee_id)
+        wait_saved(controller)
         controller.key("5")
+        wait_until(lambda: controller.view["payouts"].get("paidCents") == 500)
         controller.payoutReview()
+        wait_saved(controller)
         controller.payoutConfirm()
         while controller.view["lock"]:
             enter_passcode(controller)
         assert controller.view["payouts"]["mode"] == "done"
         assert controller._day_totals().payouts == 500
         controller.payoutDone()
+        wait_saved(controller)
 
         # 2. Reports: show payouts report and save a report layout
         controller.go("reports")
+        wait_saved(controller)
         controller.reportTab("payouts")
+        wait_saved(controller)
         controller.reportShow()
+        wait_saved(controller)
         assert controller.view["reports"]["mode"] == "table"
         assert controller.view["reports"]["rows"]
         controller.reportChange()
+        wait_saved(controller)
         controller.reportSaveAs()
         for ch in "daily":
             controller.nameKey(ch)
         controller.nameOk()
+        wait_saved(controller)
         assert any(layout["name"] == "Daily" for layout in controller.view["reports"]["layouts"])
 
         for method_name in ("open", "saved", "try_passcode"):
@@ -750,8 +805,11 @@ def test_custom_methods_and_invoices_execute_off_gui_thread(qt_app: QCoreApplica
         for ch in "coupon":
             controller.nameKey(ch)
         controller.nameOk()
+        wait_saved(controller)
         controller.methodToggle("restricted")
+        wait_saved(controller)
         controller.methodToggle("active")
+        wait_saved(controller)
         assert any(row["name"] == "Coupon" for row in controller.view["methods"]["rows"])
 
         # 2. Mark a product for the new method
@@ -779,13 +837,17 @@ def test_custom_methods_and_invoices_execute_off_gui_thread(qt_app: QCoreApplica
         rows = controller.view["invoices"]["rows"]
         assert len(rows) == 1
         controller.invoiceLook(rows[0]["id"])
+        wait_saved(controller)
         controller.invoicePay()
+        wait_saved(controller)
         controller.invoiceWay("Cash")
+        wait_saved(controller)
         controller.invoiceConfirm()
         while controller.view["lock"]:
             enter_passcode(controller)
         assert controller.view["invoices"]["mode"] == "done"
         controller.invoiceDone()
+        wait_saved(controller)
 
         for method_name in ("open", "put_method", "put_product", "complete", "saved", "try_passcode"):
             assert method_name in seen_threads, f"{method_name} was not invoked"
@@ -823,14 +885,18 @@ def test_agent_proposals_execute_off_gui_thread(qt_app: QCoreApplication, tmp_pa
     try:
         assert controller.view["hasAgent"] is True
         assert controller._agent_dir is not None
+        wait_agent_poll(controller)
         open_admin(controller, "agent")
+        wait_agent_poll(controller)
         controller.toggleAgent()
+        wait_saved(controller)
         assert controller.view["agent"]["enabled"] is True
 
         connector = Connector(controller._agent_dir)
         connector.propose("change", "jam", "Update price", {"price_cents": 625})
         connector.propose("change", "bread", "Hide bread", {"hidden": True})
         controller.pollAgent()
+        wait_agent_poll(controller)
         assert controller.view["agent"]["count"] == 2
 
         # Approve first proposal
@@ -838,6 +904,7 @@ def test_agent_proposals_execute_off_gui_thread(qt_app: QCoreApplication, tmp_pa
         controller.reviewAgentProposal(first_ticket, True)
         while controller.view["lock"]:
             enter_passcode(controller)
+        wait_saved(controller)
         assert controller.view["agent"]["count"] == 1
 
         # Reject second proposal
@@ -845,6 +912,7 @@ def test_agent_proposals_execute_off_gui_thread(qt_app: QCoreApplication, tmp_pa
         controller.reviewAgentProposal(second_ticket, False)
         while controller.view["lock"]:
             enter_passcode(controller)
+        wait_saved(controller)
         assert controller.view["agent"]["count"] == 0
 
         for method_name in (
@@ -858,4 +926,167 @@ def test_agent_proposals_execute_off_gui_thread(qt_app: QCoreApplication, tmp_pa
             assert seen_threads[method_name] != gui_tid, f"{method_name} ran on the Qt GUI thread"
         assert len(set(seen_threads.values())) == 1, "all SQLite work must share one dedicated writer QThread"
     finally:
+        controller.close()
+
+
+def test_startup_is_non_blocking_while_opening_database(qt_app: QCoreApplication, tmp_path: Path) -> None:
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_open() -> Till:
+        started.set()
+        release.wait(timeout=5)
+        return open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.people())
+
+    controller = Controller(slow_open)
+    try:
+        # Controller.__init__ must return immediately before open_trial finishes
+        assert controller.view["opening"] is True
+        assert controller.view["screen"] == "opening"
+        assert controller.view["saving"] is True
+        assert started.wait(timeout=2)
+
+        # Qt event loop stays responsive while open_trial is blocked
+        ticks = 0
+
+        def tick() -> None:
+            nonlocal ticks
+            ticks += 1
+
+        timer = QTimer()
+        timer.setInterval(5)
+        timer.timeout.connect(tick)
+        timer.start()
+        wait_until(lambda: ticks >= 3)
+        timer.stop()
+        assert controller.view["opening"] is True
+
+        # Releasing open_trial transitions asynchronously to setup
+        release.set()
+        wait_ready(controller)
+        assert controller.view["opening"] is False
+        assert controller.view["screen"] == "setup"
+    finally:
+        release.set()
+        controller.close()
+
+
+def test_startup_failure_is_reported_asynchronously(qt_app: QCoreApplication, tmp_path: Path) -> None:
+    started = threading.Event()
+    release = threading.Event()
+    failures: list[BaseException] = []
+
+    def failing_open() -> Till:
+        started.set()
+        release.wait(timeout=5)
+        raise FileNotFoundError("Restore till.key")
+
+    controller = Controller(failing_open)
+    controller.openFailed.connect(failures.append)
+    try:
+        assert controller.view["opening"] is True
+        assert started.wait(timeout=2)
+        assert failures == []
+
+        release.set()
+        wait_until(lambda: len(failures) == 1)
+        assert isinstance(failures[0], FileNotFoundError)
+        assert controller._open_error is failures[0]
+        assert controller.view["opening"] is False
+    finally:
+        release.set()
+        controller.close()
+
+
+def test_reads_are_non_blocking_across_desks(qt_app: QCoreApplication, tmp_path: Path) -> None:
+    started = threading.Event()
+    release = threading.Event()
+    gate_enabled = {"recent_sales": False, "proposal_results": False}
+
+    def instrument(till: Till) -> None:
+        real_recent = till.recent_sales
+        real_results = till.store.proposal_results
+
+        def gated_recent(*args: Any, **kwargs: Any) -> Any:
+            if gate_enabled["recent_sales"]:
+                started.set()
+                release.wait(timeout=5)
+            return real_recent(*args, **kwargs)
+
+        def gated_results(*args: Any, **kwargs: Any) -> Any:
+            if gate_enabled["proposal_results"]:
+                started.set()
+                release.wait(timeout=5)
+            return real_results(*args, **kwargs)
+
+        till.recent_sales = gated_recent  # type: ignore[method-assign]
+        till.store.proposal_results = gated_results  # type: ignore[method-assign]
+
+    controller = make_trial_controller(tmp_path, on_open=instrument)
+    try:
+        # Verify no synchronous worker wait helpers remain
+        assert not hasattr(controller, "_worker_read")
+        assert not hasattr(controller, "_worker_mutate_sync")
+        assert controller._worker is not None
+        assert not hasattr(controller._worker, "run_read")
+
+        # Complete a sale so Refunds has a row to read
+        controller.start("Alex")
+        controller.tap("bread")
+        controller.go("pay")
+        controller.quickCash(0)
+        controller.acceptCash()
+        wait_saved(controller)
+        controller.newSale()
+        open_admin(controller, "admin")
+
+        # 1. Refund read must not block the UI thread
+        gate_enabled["recent_sales"] = True
+        controller.go("refund")
+        assert controller.view["saving"] is True
+        assert started.wait(timeout=2)
+
+        ticks = 0
+
+        def tick() -> None:
+            nonlocal ticks
+            ticks += 1
+
+        timer = QTimer()
+        timer.setInterval(5)
+        timer.timeout.connect(tick)
+        timer.start()
+        wait_until(lambda: ticks >= 3)
+        timer.stop()
+
+        release.set()
+        wait_saved(controller)
+        assert len(controller.view["refund"]["sales"]) == 1
+        gate_enabled["recent_sales"] = False
+
+        # 2. Background Agent poll read must not block the UI thread or set saving=True
+        wait_agent_poll(controller)
+        controller.go("agent")
+        wait_agent_poll(controller)
+        controller.toggleAgent()
+        wait_saved(controller)
+
+        started.clear()
+        release.clear()
+        gate_enabled["proposal_results"] = True
+        controller.pollAgent()
+        assert controller._agent_polling is True
+        assert controller.view["saving"] is False
+        assert started.wait(timeout=2)
+
+        ticks = 0
+        timer.start()
+        wait_until(lambda: ticks >= 3)
+        timer.stop()
+
+        release.set()
+        wait_agent_poll(controller)
+        assert controller.view["agent"]["enabled"] is True
+    finally:
+        release.set()
         controller.close()
