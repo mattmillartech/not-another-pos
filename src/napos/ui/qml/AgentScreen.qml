@@ -1,23 +1,37 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 Item {
     id: screen
     required property var app
     property var v: screen.app.view
-    property var a: v.agent
+    property var a: v.agent || ({})
     property var proposal: a.item || ({})
+    property bool batchPreview: false
+    readonly property bool showingBatch: batchPreview && !!a.enabled && (a.validPictures || 0) > 0
+
+    Connections {
+        target: screen.app
+        function onChanged() {
+            if (!screen.a.enabled || (screen.a.validPictures || 0) === 0) {
+                screen.batchPreview = false
+            }
+        }
+    }
+
     component PicturePreview: Column {
+        id: previewBox
         property string caption
         property url picture
         spacing: 4
-        Label { text: parent.caption }
+        Label { text: previewBox.caption }
         Rectangle {
-            width: 224; height: 186; color: "#eef1f4"; radius: 4
+            width: 224; height: 176; color: "#eef1f4"; radius: 4
             Image {
                 id: preview
                 anchors.fill: parent
                 fillMode: Image.PreserveAspectFit
-                source: parent.parent.picture
+                source: previewBox.picture
             }
             Label { anchors.centerIn: parent; text: "No picture"; visible: preview.source.toString() === "" }
         }
@@ -27,46 +41,116 @@ Item {
     Btn { x: 836; y: 4; width: 180; height: 48; text: "Back to products"; onTapped: screen.app.go("admin") }
 
     Row {
-        x: 16; y: 72; spacing: 12
+        x: 16; y: 68; spacing: 12
         Btn {
-            width: 208; selected: !!a.enabled
-            text: a.enabled ? "Agent access: on" : "Agent access: off"
+            width: 196; selected: !!screen.a.enabled
+            text: screen.a.enabled ? "Agent access: on" : "Agent access: off"
             onTapped: screen.app.toggleAgent()
         }
         Btn {
-            width: 250; enabled: !!a.enabled && a.missing > 0
-            text: "Ask for pictures (" + (a.missing || 0) + ")"
+            width: 236; enabled: !!screen.a.enabled && (screen.a.missing || 0) > 0
+            text: "Ask for pictures (" + (screen.a.missing || 0) + ")"
             onTapped: screen.app.askAgentPictures()
         }
         Btn {
-            width: 240; enabled: !!a.enabled && a.pictures > 0
-            text: "Approve all pictures"
-            onTapped: screen.app.approveAgentPictures()
+            width: 176; enabled: !!screen.a.enabled && !!screen.a.request
+            text: "Cancel request"
+            onTapped: screen.app.cancelAgentRequest()
+        }
+        Btn {
+            width: 264; enabled: !!screen.a.enabled && (screen.a.validPictures || 0) > 0
+            selected: screen.showingBatch
+            text: "Review picture batch (" + (screen.a.validPictures || 0) + ")"
+            onTapped: screen.batchPreview = !screen.showingBatch
         }
     }
 
-    Label {
-        x: 16; y: 144; width: 992
-        text: a.enabled ? (a.count || 0) + " pending" + (a.request ? "  ·  Picture request open" : "")
-                        : "Turn on agent access to share the catalogue and receive proposals."
+    Column {
+        x: 16; y: 132; width: 992; spacing: 2
+        Label {
+            width: 992; font.pixelSize: 16
+            text: screen.a.enabled
+                ? (screen.a.count || 0) + " pending"
+                  + (screen.a.request
+                     ? "  ·  Picture request open (" + (screen.a.requestedCount || 0)
+                       + ((screen.a.requestedCount || 0) === 1 ? " product)" : " products)")
+                     : "")
+                : "Turn on agent access to share the catalogue and receive proposals."
+        }
+        Label {
+            width: 992; font.pixelSize: 13; color: "#4b5563"
+            visible: !!screen.a.enabled && !!screen.proposal.id
+            text: "Exchange folder: " + (screen.a.exchangeFolder || "")
+                + "  ·  Connect via napos-mcp --dir " + (screen.a.exchangeFolder || "")
+                + "  ·  Till does not call AI services."
+        }
     }
 
     Rectangle {
-        x: 16; y: 180; width: 992; height: 444; radius: 8
+        x: 16; y: 180; width: 992; height: 422; radius: 8
         color: "white"; border.color: "#d5dbe1"
-        visible: !!proposal.id
-        Label { x: 16; y: 12; width: 960; font.bold: true; text: proposal.kind || "" }
-        Label { x: 16; y: 40; width: 960; font.pixelSize: 26; font.bold: true; text: proposal.name || "" }
+        visible: !screen.a.enabled || !screen.proposal.id
+        Column {
+            x: 24; y: 20; width: 944; spacing: 14
+            Label {
+                width: 944; font.pixelSize: 22; font.bold: true
+                text: screen.a.enabled ? "No proposals to review." : "Connect an MCP client"
+            }
+            Label {
+                width: 944; font.pixelSize: 16; color: "#4b5563"; wrapMode: Text.WordWrap
+                text: screen.a.enabled
+                    ? "Waiting for proposals from your MCP client. Point it at the exchange folder below."
+                    : "Turn on agent access above to export the catalogue, then connect your MCP client to this exchange folder."
+            }
+            Rectangle {
+                width: 944; height: folderCol.implicitHeight + 24; radius: 6
+                color: "#f7f9fb"; border.color: "#d5dbe1"
+                Column {
+                    id: folderCol
+                    x: 16; y: 12; width: 912; spacing: 4
+                    Label { font.pixelSize: 14; font.bold: true; color: "#4b5563"; text: "Exchange folder" }
+                    Label {
+                        width: 912; font.pixelSize: 16; wrapMode: Text.WrapAnywhere; maximumLineCount: 2
+                        text: screen.a.exchangeFolder || ""
+                    }
+                }
+            }
+            Rectangle {
+                width: 944; height: cmdCol.implicitHeight + 24; radius: 6
+                color: "#f7f9fb"; border.color: "#d5dbe1"
+                Column {
+                    id: cmdCol
+                    x: 16; y: 12; width: 912; spacing: 4
+                    Label { font.pixelSize: 14; font.bold: true; color: "#4b5563"; text: "MCP server command" }
+                    Label {
+                        width: 912; font.pixelSize: 16; wrapMode: Text.WrapAnywhere; maximumLineCount: 2
+                        text: "napos-mcp --dir " + (screen.a.exchangeFolder || "")
+                    }
+                }
+            }
+            Label {
+                width: 944; font.pixelSize: 16; color: "#4b5563"; wrapMode: Text.WordWrap
+                text: "The till does not call AI services. Every proposal stays local until an administrator approves it with a passcode."
+            }
+        }
+    }
+
+    Rectangle {
+        x: 16; y: 180; width: 992; height: 422; radius: 8
+        color: "white"; border.color: "#d5dbe1"
+        visible: !!screen.a.enabled && !!screen.proposal.id && !screen.showingBatch
+        Label { x: 16; y: 12; width: 960; font.bold: true; text: screen.proposal.kind || "" }
+        Label { x: 16; y: 38; width: 960; font.pixelSize: 26; font.bold: true; text: screen.proposal.name || "" }
         Row {
-            x: 16; y: 82; spacing: 24; visible: !!proposal.picture
-            PicturePreview { caption: "Current picture"; picture: proposal.current || "" }
-            PicturePreview { caption: "Proposed picture"; picture: proposal.proposed || "" }
+            x: 16; y: 78; spacing: 24; visible: !!screen.proposal.picture
+            PicturePreview { caption: "Current picture"; picture: screen.proposal.current || "" }
+            PicturePreview { caption: "Proposed picture"; picture: screen.proposal.proposed || "" }
         }
         Flickable {
             id: differences
-            x: 16; y: 86; width: 960; height: 188
+            x: 16; y: 80; width: 960; height: 182
             clip: true
-            visible: !proposal.picture
+            visible: !screen.proposal.picture
             contentWidth: width
             contentHeight: details.height
             boundsBehavior: Flickable.StopAtBounds
@@ -75,54 +159,166 @@ Item {
                 id: details
                 spacing: 8
                 Repeater {
-                    model: proposal.details || []
+                    model: screen.proposal.details || []
                     onModelChanged: differences.contentY = 0
-                    Label { width: differences.width; wrapMode: Text.Wrap; text: modelData }
+                    Label {
+                        required property string modelData
+                        width: differences.width; wrapMode: Text.Wrap; text: modelData
+                    }
                 }
             }
         }
         Label {
-            x: 16; y: 282; width: 960
+            x: 16; y: 268; width: 960
             text: "Swipe to read the full change"
             visible: differences.visible && differences.contentHeight > differences.height
         }
         Label {
-            x: 16; y: 304; width: 960; maximumLineCount: 2; wrapMode: Text.Wrap
-            text: proposal.note ? "Agent note: " + proposal.note : ""
+            x: 16; y: 296; width: 960; maximumLineCount: 2; wrapMode: Text.Wrap
+            text: screen.proposal.note ? "Agent note: " + screen.proposal.note : ""
         }
         Label {
-            x: 16; y: 358; width: 960; maximumLineCount: 2; wrapMode: Text.Wrap
-            color: "#a3261b"; text: proposal.problem || ""
+            x: 16; y: 350; width: 960; maximumLineCount: 2; wrapMode: Text.Wrap
+            color: "#a3261b"; text: screen.proposal.problem || ""
         }
     }
 
-    Label {
-        x: 16; y: 204; visible: !!a.enabled && !proposal.id
-        text: "No proposals to review."
+    Rectangle {
+        x: 16; y: 180; width: 992; height: 422; radius: 8
+        color: "white"; border.color: "#d5dbe1"
+        visible: screen.showingBatch
+        Item {
+            x: 20; y: 12; width: 952; height: 44
+            Label {
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                font.pixelSize: 20; font.bold: true
+                text: "Picture batch preview (" + (screen.a.validPictures || 0) + " ready)"
+            }
+            Btn {
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                width: 196; height: 44; size: 16
+                text: "Back to single view"
+                onTapped: screen.batchPreview = false
+            }
+        }
+        Rectangle { x: 20; y: 64; width: 952; height: 1; color: "#e5e9ef" }
+        Flickable {
+            id: batchList
+            x: 20; y: 74; width: 952; height: 334
+            clip: true
+            contentWidth: width
+            contentHeight: batchGrid.height
+            boundsBehavior: Flickable.StopAtBounds
+            onVisibleChanged: contentY = 0
+            Grid {
+                id: batchGrid
+                width: batchList.width
+                columns: 2
+                columnSpacing: 16
+                rowSpacing: 14
+                Repeater {
+                    model: screen.a.pictureBatch || []
+                    Rectangle {
+                        id: card
+                        required property var modelData
+                        width: Math.floor((batchGrid.width - batchGrid.columnSpacing) / 2)
+                        height: 112
+                        radius: 8
+                        color: "#f7f9fb"
+                        border.color: "#d5dbe1"
+                        Rectangle {
+                            x: 12; y: 12; width: 88; height: 88; radius: 6
+                            color: "#eef1f4"; border.color: "#d5dbe1"
+                            Image {
+                                anchors.fill: parent; anchors.margins: 4
+                                fillMode: Image.PreserveAspectFit
+                                source: card.modelData.proposed || ""
+                            }
+                        }
+                        Column {
+                            x: 112; y: 14; width: card.width - 124; spacing: 4
+                            Label {
+                                width: parent.width; font.pixelSize: 16; font.bold: true
+                                maximumLineCount: 2; wrapMode: Text.WordWrap
+                                text: card.modelData.name || ""
+                            }
+                            Label {
+                                width: parent.width; font.pixelSize: 14; color: "#4b5563"
+                                maximumLineCount: 2; wrapMode: Text.WordWrap
+                                visible: !!(card.modelData.note)
+                                text: card.modelData.note ? "Agent note: " + card.modelData.note : ""
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
-    Label {
-        x: 16; y: 634; width: 992; maximumLineCount: 2; wrapMode: Text.Wrap
-        color: v.messageGood && !v.agentError ? "#14633f" : "#a3261b"
-        text: v.message || v.agentError
+
+    Column {
+        x: 16; y: 610; width: 992; spacing: 4
+        Label {
+            width: 992; font.pixelSize: 16; maximumLineCount: 2; wrapMode: Text.Wrap
+            visible: !!(screen.v.message)
+            color: screen.v.messageGood ? "#14633f" : "#a3261b"
+            text: screen.v.message || ""
+        }
+        Label {
+            width: 992; font.pixelSize: 16; maximumLineCount: 2; wrapMode: Text.Wrap
+            visible: !!(screen.v.agentError)
+            color: "#a3261b"
+            text: screen.v.agentError || ""
+        }
     }
+
     Pager {
-        x: 16; y: 696; buttonWidth: 128; labelWidth: 120; barHeight: 56
-        page: a.page || 0; pages: a.count || 1; visible: !!proposal.id
+        x: 16; y: 700; buttonWidth: 128; labelWidth: 120; barHeight: 56
+        page: screen.a.page || 0; pages: screen.a.count || 1
+        visible: !!screen.a.enabled && !!screen.proposal.id && !screen.showingBatch
         onTurned: function(delta) { screen.app.turnAgent(delta) }
     }
     Row {
-        x: 632; y: 696; spacing: 12; visible: !!proposal.id
+        x: 632; y: 700; spacing: 12
+        visible: !!screen.a.enabled && !!screen.proposal.id && !screen.showingBatch
         Btn {
             property string pressedTicket
             width: 182; text: "Reject"; danger: true
-            onPressed: pressedTicket = proposal.ticket || ""
+            onPressed: pressedTicket = screen.proposal.ticket || ""
             onTapped: screen.app.reviewAgentProposal(pressedTicket, false)
         }
         Btn {
             property string pressedTicket
-            width: 182; text: "Approve"; primary: true; enabled: !proposal.problem
-            onPressed: pressedTicket = proposal.ticket || ""
+            width: 182; text: "Approve"; primary: true; enabled: !screen.proposal.problem
+            onPressed: pressedTicket = screen.proposal.ticket || ""
             onTapped: screen.app.reviewAgentProposal(pressedTicket, true)
+        }
+    }
+
+    Label {
+        x: 16; y: 700; width: 600; height: 56
+        verticalAlignment: Text.AlignVCenter
+        font.pixelSize: 16; color: "#4b5563"
+        visible: screen.showingBatch
+        text: (screen.a.validPictures || 0)
+            + ((screen.a.validPictures || 0) === 1
+               ? " valid picture ready for passcode approval"
+               : " valid pictures ready for passcode approval")
+    }
+    Row {
+        x: 632; y: 700; spacing: 12
+        visible: screen.showingBatch
+        Btn {
+            width: 140; text: "Cancel"
+            onTapped: screen.batchPreview = false
+        }
+        Btn {
+            width: 224; primary: true
+            text: (screen.a.validPictures || 0) === 1
+                ? "Approve 1 picture"
+                : "Approve " + (screen.a.validPictures || 0) + " pictures"
+            onTapped: screen.app.approveAgentPictures()
         }
     }
 }

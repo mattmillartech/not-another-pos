@@ -4188,6 +4188,17 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         except (ValueError, OSError, SaveFailed) as error:
             self._emit(f"Could not request pictures: {error}")
 
+    @Slot()
+    def cancelAgentRequest(self) -> None:
+        panel = self._agent_admin()
+        if panel is None or not panel.desk.epoch or not panel.desk.request:
+            return
+        try:
+            panel.desk.cancel_request()
+            self._emit(Good("Cancelled the open picture request."))
+        except (ValueError, OSError, SaveFailed) as error:
+            self._emit(f"Could not cancel the picture request: {error}")
+
     @Slot(int)
     def turnAgent(self, step: int) -> None:
         panel = self._agent_admin()
@@ -4205,7 +4216,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     def approveAgentPictures(self) -> None:
         panel = self._agent_admin()
         if panel is not None:
-            pictures = [item for item in panel.desk.proposals.values() if item.kind == "picture"]
+            pictures = panel.valid_pictures()
             if pictures:
                 self._authorize_agent_decision(pictures, True)
 
@@ -4234,7 +4245,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self.pollAgent()
         action = "Approved" if approve else "Rejected"
         if problems:
-            self._emit(f"{action} {count}. {problems[0]}")
+            failed = len(items) - count or len(problems)
+            self._emit(f"{action} {count}, {failed} failed. {problems[0]}")
         else:
             self._emit(Good(f"{action} {count} proposal(s)."))
 
