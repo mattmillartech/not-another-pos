@@ -76,7 +76,7 @@ Item {
                 height: 80
                 radius: 8
                 color: "white"
-                border.color: "#c3cad1"
+                border.color: "#76808a"
                 Label {
                     x: 12
                     y: 10
@@ -216,7 +216,7 @@ Item {
                     height: 72
                     radius: 8
                     color: "white"
-                    border.color: "#c3cad1"
+                    border.color: "#76808a"
                     Label { x: 12; y: 10; width: 340; font.bold: true; text: modelData.todo }
                     Label { x: 12; y: 38; width: 340; font.pixelSize: 16; color: "#4a545e"; text: modelData.method }
                     Btn {

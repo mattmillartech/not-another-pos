@@ -96,7 +96,7 @@ Item {
             Repeater {
                 model: screen.mode === "sale" ? screen.r.rows : []
                 Rectangle {
-                    width: 600; height: 116; radius: 8; color: "white"; border.color: "#c3cad1"
+                    width: 600; height: 116; radius: 8; color: "white"; border.color: "#76808a"
                     Label { x: 12; y: 8; width: 440; elide: Text.ElideRight; font.bold: true; text: modelData.name }
                     Label { x: 12; y: 35; width: 576; font.pixelSize: 16; color: "#4a545e"; text: modelData.sold }
                     Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 10; font.pixelSize: 24; text: modelData.amount }

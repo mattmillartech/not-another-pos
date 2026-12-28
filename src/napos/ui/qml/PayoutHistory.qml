@@ -57,7 +57,7 @@ Item {
                 Rectangle {
                     width: 600; height: 57; radius: 8
                     color: modelData.on ? "#dce6ef" : "white"
-                    border.color: modelData.on ? "#1f3b57" : "#8b949e"
+                    border.color: modelData.on ? "#1f3b57" : "#6e7781"
                     Label { x: 12; y: 6; width: 392; font.bold: true; text: modelData.payee + (modelData.state ? "  (" + modelData.state + ")" : "") }
                     Label { x: 12; y: 31; width: 392; font.pixelSize: 16; color: "#4a545e"; text: modelData.when + "   " + modelData.what }
                     Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 6; font.pixelSize: 20; font.bold: true; text: modelData.paid }
@@ -96,7 +96,7 @@ Item {
                 }
             }
         }
-        Rectangle { y: 404; width: 392; height: 1; color: "#8b949e" }
+        Rectangle { y: 404; width: 392; height: 1; color: "#6e7781" }
         Label { y: 410; width: 160; font.bold: true; text: "All" }
         Label { x: 160; y: 410; width: 112; horizontalAlignment: Text.AlignRight; font.bold: true; text: screen.p.all ? screen.p.all.cash : "" }
         Label { x: 280; y: 410; width: 112; horizontalAlignment: Text.AlignRight; font.bold: true; text: screen.p.all ? screen.p.all.other : "" }

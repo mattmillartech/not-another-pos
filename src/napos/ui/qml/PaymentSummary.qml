@@ -14,7 +14,7 @@ Item {
         height: cardBody.implicitHeight + 32
         radius: 8
         color: "white"
-        border.color: "#c3cad1"
+        border.color: "#76808a"
 
         Column {
             id: cardBody

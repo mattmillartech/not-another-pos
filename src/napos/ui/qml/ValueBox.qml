@@ -9,7 +9,7 @@ Rectangle {
     height: 56
     radius: 8
     color: "#f4f6f8"
-    border.color: "#c3cad1"
+    border.color: "#76808a"
     Text {
         id: label
         textFormat: Text.PlainText

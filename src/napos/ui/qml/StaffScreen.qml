@@ -29,7 +29,7 @@ Item {
             Rectangle {
                 width: 488; height: 68; radius: 8
                 color: modelData.on ? "#1f3b57" : "white"
-                border.color: modelData.on ? color : "#8b949e"
+                border.color: modelData.on ? color : "#6e7781"
                 Label {
                     x: 14; y: 10; width: 460
                     font.pixelSize: 18; font.bold: true

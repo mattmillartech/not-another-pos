@@ -53,7 +53,7 @@ Item {
 
     Rectangle {
         x: 16; y: 180; width: 992; height: 444; radius: 8
-        color: "white"; border.color: "#d5dbe1"
+        color: "white"; border.color: "#76808a"
         visible: !!proposal.id
         Label { x: 16; y: 12; width: 960; font.bold: true; text: proposal.kind || "" }
         Label { x: 16; y: 40; width: 960; font.pixelSize: 26; font.bold: true; text: proposal.name || "" }
@@ -106,7 +106,7 @@ Item {
         text: v.message || v.agentError
     }
     Pager {
-        x: 16; y: 696; buttonWidth: 128; labelWidth: 120; barHeight: 56
+        x: 16; y: 696; buttonWidth: 128; labelWidth: 120; barHeight: 64
         page: a.page || 0; pages: a.count || 1; visible: !!proposal.id
         onTurned: function(delta) { screen.app.turnAgent(delta) }
     }
@@ -114,13 +114,13 @@ Item {
         x: 632; y: 696; spacing: 12; visible: !!proposal.id
         Btn {
             property string pressedTicket
-            width: 182; text: "Reject"; danger: true
+            width: 182; height: 64; text: "Reject"; danger: true
             onPressed: pressedTicket = proposal.ticket || ""
             onTapped: screen.app.reviewAgentProposal(pressedTicket, false)
         }
         Btn {
             property string pressedTicket
-            width: 182; text: "Approve"; primary: true; enabled: !proposal.problem
+            width: 182; height: 64; text: "Approve"; primary: true; enabled: !proposal.problem
             onPressed: pressedTicket = proposal.ticket || ""
             onTapped: screen.app.reviewAgentProposal(pressedTicket, true)
         }

@@ -57,7 +57,7 @@ Item {
                 Rectangle {
                     width: 600; height: 60; radius: 8
                     color: modelData.on ? "#dce6ef" : "white"
-                    border.color: modelData.on ? "#1f3b57" : "#8b949e"
+                    border.color: modelData.on ? "#1f3b57" : "#6e7781"
                     Label { id: who; x: 12; y: lineCount > 1 ? 2 : 7; width: 430; wrapMode: Text.Wrap; maximumLineCount: 2; lineHeight: 0.9; font.bold: true; text: modelData.customer }
                     Label { x: 12; y: who.lineCount > 1 ? 40 : 34; width: 430; font.pixelSize: who.lineCount > 1 ? 14 : 16; color: "#4a545e"; text: modelData.detail }
                     Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 7; font.pixelSize: 20; font.bold: true; text: modelData.amount }

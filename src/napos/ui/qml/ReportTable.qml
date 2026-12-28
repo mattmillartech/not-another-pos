@@ -48,7 +48,7 @@ Item {
             font.pixelSize: 16; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 11; font.bold: true; color: "#1f3b57"; text: modelData
         }
     }
-    Rectangle { x: 8; y: 150; width: 1008; height: 1; color: "#8b949e" }
+    Rectangle { x: 8; y: 150; width: 1008; height: 1; color: "#6e7781" }
     Label { x: 12; y: 168; visible: (screen.r.rows || []).length === 0; text: "Nothing in these days." }
     Column {
         x: 8; y: 152
@@ -61,7 +61,7 @@ Item {
             }
         }
     }
-    Rectangle { x: 8; y: 550; width: 1008; height: 1; color: "#8b949e" }
+    Rectangle { x: 8; y: 550; width: 1008; height: 1; color: "#6e7781" }
     Line { x: 8; y: 552; strong: true; row: screen.r.total || ({}) }
 
     // Down one column, then the other. What does not fit is on further pages, so that all of it can be read.

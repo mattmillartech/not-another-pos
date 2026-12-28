@@ -41,7 +41,7 @@ Item {
         }
         Label { visible: !!c.invoicesPaid; width: 560; wrapMode: Text.WordWrap; font.pixelSize: 15; color: "#4a545e"; text: "Besides that, invoices paid: " + (c.invoicesPaid || "") }
 
-        Rectangle { width: 560; height: 1; color: "#c3cad1" }
+        Rectangle { width: 560; height: 1; color: "#76808a" }
 
         Label { font.pixelSize: 18; font.bold: true; color: "#4a545e"; text: "Cash drawer" }
         Column {
@@ -131,7 +131,7 @@ Item {
             height: 360
             radius: 8
             color: "white"
-            border.color: "#c3cad1"
+            border.color: "#76808a"
             Column {
                 x: 20
                 y: 20

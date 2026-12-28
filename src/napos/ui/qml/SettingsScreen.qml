@@ -39,10 +39,17 @@ Item {
         Row {
             spacing: 8
             visible: t.enabled
-            Btn { width: 276; height: 56; text: "Add a rate"; enabled: t.rates.length < 5; reason: "Limit of 5 rates"; onTapped: componentRoot.app.addRate() }
+            Btn { width: 276; height: 56; text: "Add a rate"; enabled: t.rates.length < 5; onTapped: componentRoot.app.addRate() }
             Btn { width: 276; height: 56; selected: t.noDefault; text: "No default rate"; onTapped: componentRoot.app.defaultRate("") }
         }
-        Item { width: 1; height: 8 }
+        Label {
+            visible: t.enabled && t.rates.length >= 5
+            width: 560
+            font.pixelSize: 14
+            color: "#4a545e"
+            text: "Limit of 5 rates"
+        }
+        Item { width: 1; height: 8; visible: !(t.enabled && t.rates.length >= 5) }
         Label { text: "Weighing (when a scale is connected)" }
         Row {
             spacing: 8

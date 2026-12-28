@@ -158,12 +158,20 @@ Item {
 
         Column {
             y: 58
-            spacing: 7
+            spacing: 5
             visible: !detail.busy && !!a.key
             Row {
                 spacing: 8
                 Btn { width: 232; height: 48; size: 22; text: a.price; onTapped: componentRoot.app.editPrice() }
-                Btn { width: 240; height: 48; enabled: a.taxOn; reason: "Turn on in Settings"; text: a.taxOn ? a.taxChoice : "Tax is off"; onTapped: componentRoot.app.cycleTax() }
+                Btn { width: 240; height: 48; enabled: a.taxOn; text: a.taxOn ? a.taxChoice : "Tax is off"; onTapped: componentRoot.app.cycleTax() }
+            }
+            Label {
+                visible: !a.taxOn
+                width: 480
+                horizontalAlignment: Text.AlignRight
+                font.pixelSize: 14
+                color: "#4a545e"
+                text: "Turn on in Settings"
             }
             Row {
                 spacing: 8
@@ -206,15 +214,15 @@ Item {
             }
         }
         Row {
-            y: 496
+            y: 506
             spacing: 8
             visible: !detail.busy
-            Btn { width: 156; height: 56; text: "Import CSV"; onTapped: componentRoot.app.go("import") }
-            Btn { width: 156; height: 56; text: "Export template"; onTapped: componentRoot.app.exportTemplate() }
-            Btn { width: 152; height: 56; text: "Export CSV"; onTapped: componentRoot.app.exportCatalog() }
+            Btn { width: 156; height: 52; text: "Import CSV"; onTapped: componentRoot.app.go("import") }
+            Btn { width: 156; height: 52; text: "Export template"; onTapped: componentRoot.app.exportTemplate() }
+            Btn { width: 152; height: 52; text: "Export CSV"; onTapped: componentRoot.app.exportCatalog() }
         }
-        Btn { y: 556; width: 232; height: 64; primary: true; visible: !detail.busy; text: "New product"; onTapped: componentRoot.app.newProduct() }
-        Label { x: 244; y: 556; width: 236; height: 64; visible: !detail.busy && v.adminNotice !== ""; wrapMode: Text.WordWrap; maximumLineCount: 3; color: "#14633f"; font.bold: true; text: v.adminNotice }
+        Btn { y: 566; width: 232; height: 64; primary: true; visible: !detail.busy; text: "New product"; onTapped: componentRoot.app.newProduct() }
+        Label { x: 244; y: 566; width: 236; height: 64; visible: !detail.busy && v.adminNotice !== ""; wrapMode: Text.WordWrap; maximumLineCount: 3; color: "#14633f"; font.bold: true; text: v.adminNotice }
 
         Column {
             y: 72
@@ -247,7 +255,7 @@ Item {
                 model: a.marking ? a.marks : []
                 Btn { width: 480; height: 48; selected: modelData.on; text: modelData.name + (modelData.on ? ": yes" : ": no"); onTapped: componentRoot.app.markProduct(modelData.key) }
             }
-            Btn { width: 480; height: 56; primary: true; text: "Done"; onTapped: componentRoot.app.closeMarks() }
+            Btn { width: 480; height: 64; primary: true; text: "Done"; onTapped: componentRoot.app.closeMarks() }
             Label { width: 480; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
         }
 
@@ -313,13 +321,13 @@ Item {
             }
             Keypad { app: componentRoot.app; y: 180; keyHeight: 54 }
             Btn {
-                y: 432; width: 328; height: 60; primary: true
+                y: 428; width: 328; height: 64; primary: true
                 text: "Save count"
                 enabled: v.entry !== "" && !!a.correctionReason
                 reason: !a.correctionReason ? "Choose a reason" : "Enter a count"
                 onTapped: componentRoot.app.saveCorrection()
             }
-            Btn { x: 336; y: 432; width: 128; height: 60; text: "Cancel"; onTapped: componentRoot.app.pick(a.key) }
+            Btn { x: 336; y: 428; width: 128; height: 64; text: "Cancel"; onTapped: componentRoot.app.pick(a.key) }
             Label { y: 500; width: 464; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
         }
     }

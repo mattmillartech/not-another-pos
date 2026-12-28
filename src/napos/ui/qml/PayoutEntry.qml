@@ -73,10 +73,10 @@ Item {
             Btn { width: 296; selected: !screen.stock.now; text: "Link receipt (already received)"; onTapped: screen.app.payoutStockBy("before") }
         }
         Column {
-            x: 8; y: 192; spacing: 8
+            x: 8; y: 192; spacing: 5
             Repeater {
                 model: screen.stock.rows || []
-                Btn { width: 600; selected: modelData.on; text: modelData.name + (modelData.detail ? "   " + modelData.detail : ""); onTapped: screen.app.payoutStockPick(modelData.id) }
+                Btn { width: 600; height: 56; selected: modelData.on; text: modelData.name + (modelData.detail ? "   " + modelData.detail : ""); onTapped: screen.app.payoutStockPick(modelData.id) }
             }
         }
         Label {
@@ -84,7 +84,7 @@ Item {
             visible: screen.mode === "stock" && (screen.stock.rows || []).length === 0
             text: screen.stock.now ? "No product has Count stock on." : "Everything received is already linked to a payout."
         }
-        Btn { x: 8; y: 640; width: 600; height: 48; primary: true; text: "Stock is right"; onTapped: screen.app.payoutStockDone() }
+        Btn { x: 8; y: 624; width: 600; height: 64; primary: true; text: "Stock is right"; onTapped: screen.app.payoutStockDone() }
         Pager {
             x: 8; y: 696; barHeight: 64
             page: screen.stock.page || 0

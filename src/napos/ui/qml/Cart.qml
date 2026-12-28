@@ -6,161 +6,174 @@ Item {
     width: 400
     height: 696
     property var v: componentRoot.app.view
+    readonly property string actionHelper: v.frozen ? "Payment taken"
+        : v.entering ? "Finish entry first"
+        : v.count === 0 ? "Basket is empty"
+        : v.screen !== "sell" ? "Return to Sell"
+        : ""
 
-    Column {
-        spacing: 8
-        Item {
-            width: 400
-            height: 416
-            Label {
-                visible: v.count === 0
-                anchors.centerIn: parent
-                width: parent.width - 32
-                horizontalAlignment: Text.AlignHCenter
-                wrapMode: Text.WordWrap
-                color: "#5b6670"
-                text: "Tap a product to start a sale"
-            }
-            Column {
-                spacing: 8
-                Repeater {
-                    model: v.cart
-                    Rectangle {
-                        width: 400
-                        height: 98
-                        radius: 8
-                        color: "white"
-                        border.color: "#c3cad1"
-                        Label { x: 8; y: 4; width: 376 - lineTotal.width; text: modelData.name; font.bold: true }
-                        Label { id: lineTotal; anchors.right: parent.right; anchors.rightMargin: 8; y: 4; text: modelData.total; font.bold: true }
-                        Label { x: 8; y: 26; width: 384; font.pixelSize: 15; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 10; color: "#4a545e"; text: modelData.detail }
-                        Row {
-                            x: 8
-                            y: 46
-                            spacing: 8
-                            enabled: !v.frozen
-                            Btn { visible: !modelData.weighed && !modelData.custom; width: 56; height: 48; size: 24; text: "\u2212"; onTapped: componentRoot.app.step(modelData.index, -1) }
-                            Btn { visible: !modelData.custom; width: modelData.weighed ? 272 : 96; height: 48; size: modelData.weights ? 14 : 18; text: modelData.weights ? modelData.quantity + " net\n" + modelData.weights : modelData.quantity; onTapped: componentRoot.app.typeQuantity(modelData.index) }
-                            Btn { visible: !modelData.weighed && !modelData.custom; width: 56; height: 48; size: 24; text: "+"; onTapped: componentRoot.app.step(modelData.index, 1) }
-                            Btn { visible: modelData.custom; width: 168; height: 48; text: "Discount item"; onTapped: componentRoot.app.discountCustom(modelData.index) }
-                            Item { width: modelData.custom ? 96 : 40; height: 1; visible: !modelData.weighed }
-                            Btn { width: 104; height: 48; danger: true; text: "Remove"; onTapped: componentRoot.app.remove(modelData.index) }
-                        }
+    Item {
+        width: 400
+        height: 404
+        Label {
+            visible: v.count === 0
+            anchors.centerIn: parent
+            width: parent.width - 32
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.WordWrap
+            color: "#5b6670"
+            text: "Tap a product to start a sale"
+        }
+        Column {
+            spacing: 8
+            Repeater {
+                model: v.cart
+                Rectangle {
+                    width: 400
+                    height: 95
+                    radius: 8
+                    color: "white"
+                    border.color: "#76808a"
+                    Label { x: 8; y: 3; width: 376 - lineTotal.width; text: modelData.name; font.bold: true }
+                    Label { id: lineTotal; anchors.right: parent.right; anchors.rightMargin: 8; y: 3; text: modelData.total; font.bold: true }
+                    Label { x: 8; y: 24; width: 384; font.pixelSize: 15; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 10; color: "#4a545e"; text: modelData.detail }
+                    Row {
+                        x: 8
+                        y: 43
+                        spacing: 8
+                        enabled: !v.frozen
+                        Btn { visible: !modelData.weighed && !modelData.custom; width: 56; height: 48; size: 24; text: "\u2212"; onTapped: componentRoot.app.step(modelData.index, -1) }
+                        Btn { visible: !modelData.custom; width: modelData.weighed ? 272 : 96; height: 48; size: modelData.weights ? 14 : 18; text: modelData.weights ? modelData.quantity + " net\n" + modelData.weights : modelData.quantity; onTapped: componentRoot.app.typeQuantity(modelData.index) }
+                        Btn { visible: !modelData.weighed && !modelData.custom; width: 56; height: 48; size: 24; text: "+"; onTapped: componentRoot.app.step(modelData.index, 1) }
+                        Btn { visible: modelData.custom; width: 168; height: 48; text: "Discount item"; onTapped: componentRoot.app.discountCustom(modelData.index) }
+                        Item { width: modelData.custom ? 96 : 40; height: 1; visible: !modelData.weighed }
+                        Btn { width: 104; height: 48; danger: true; text: "Remove"; onTapped: componentRoot.app.remove(modelData.index) }
                     }
                 }
             }
         }
-        Row {
-            spacing: 8
-            Btn { width: 128; height: 48; text: "Previous"; enabled: v.cartBefore; onTapped: componentRoot.app.turnCart(-1) }
-            Btn { width: 128; height: 48; text: "Undo"; enabled: v.canUndo; onTapped: componentRoot.app.undo() }
-            Btn { width: 128; height: 48; text: "Next"; enabled: v.cartAfter; onTapped: componentRoot.app.turnCart(1) }
+    }
+    Row {
+        y: 412
+        spacing: 8
+        Btn { width: 128; height: 48; text: "Previous"; enabled: v.cartBefore; onTapped: componentRoot.app.turnCart(-1) }
+        Btn { width: 128; height: 48; text: "Undo"; enabled: v.canUndo; onTapped: componentRoot.app.undo() }
+        Btn { width: 128; height: 48; text: "Next"; enabled: v.cartAfter; onTapped: componentRoot.app.turnCart(1) }
+    }
+    Item {
+        y: 468
+        width: 400
+        height: 86
+        Label {
+            x: 8
+            y: v.taxText ? 0 : 14
+            width: 260
+            font.pixelSize: 15
+            color: "#4a545e"
+            text: v.discountText ? "Subtotal  \u00b7  " + v.discountText : "Subtotal"
         }
-        Column {
-            spacing: 8
-            Item {
-                width: 400
-                height: 88
-                Label {
-                    x: 8
-                    y: v.taxText ? 0 : 16
-                    width: 260
-                    font.pixelSize: 15
-                    color: "#4a545e"
-                    text: v.discountText ? "Subtotal  \u00b7  " + v.discountText : "Subtotal"
-                }
-                Label {
-                    anchors.right: parent.right
-                    anchors.rightMargin: 8
-                    y: v.taxText ? 0 : 16
-                    font.pixelSize: 15
-                    color: "#16202a"
-                    text: v.subtotal
-                }
-                Label {
-                    visible: v.taxText !== ""
-                    x: 8
-                    y: 20
-                    font.pixelSize: 15
-                    color: "#4a545e"
-                    text: "Tax"
-                }
-                Label {
-                    visible: v.taxText !== ""
-                    x: 48
-                    y: 20
-                    width: 344
-                    horizontalAlignment: Text.AlignRight
-                    font.pixelSize: 15
-                    fontSizeMode: Text.HorizontalFit
-                    minimumPixelSize: 11
-                    color: "#4a545e"
-                    text: v.taxText
-                }
-                Rectangle {
-                    x: 8
-                    y: 41
-                    width: 384
-                    height: 1
-                    color: "#c3cad1"
-                }
-                Label {
-                    x: 8
-                    y: v.lines ? 44 : 52
-                    font.pixelSize: 22
-                    text: "Total"
-                }
-                Label {
-                    visible: v.lines !== ""
-                    x: 8
-                    y: 70
-                    width: 376 - saleTotal.width
-                    font.pixelSize: 13
-                    color: "#4a545e"
-                    text: v.lines
-                }
-                Label {
-                    id: saleTotal
-                    anchors.right: parent.right
-                    anchors.rightMargin: 8
-                    y: 44
-                    height: 44
-                    verticalAlignment: Text.AlignVCenter
-                    width: Math.min(implicitWidth, 252)
-                    horizontalAlignment: Text.AlignRight
-                    font.pixelSize: text.length > 9 ? 28 : 36
-                    fontSizeMode: Text.HorizontalFit
-                    minimumPixelSize: 18
-                    font.bold: true
-                    text: v.total
-                }
-            }
-            Row {
-                spacing: 8
-                Btn {
-                    width: 128
-                    height: 48
-                    danger: true
-                    selected: v.confirmClear
-                    size: v.confirmClear ? 15 : 18
-                    text: v.confirmClear ? "Tap again to clear" : "Clear"
-                    enabled: v.count > 0 && !v.frozen
-                    reason: v.frozen ? "Payment taken" : "Basket is empty"
-                    onTapped: componentRoot.app.clear()
-                }
-                Btn { width: 128; height: 48; text: "Hold"; enabled: v.canHold; reason: v.entering ? "Finish entry first" : v.frozen ? "Payment taken" : "Basket is empty"; onTapped: componentRoot.app.holdCart() }
-                Btn { width: 128; height: 48; text: "Discount"; selected: v.discountText !== ""; enabled: v.screen === "sell" && v.count > 0 && !v.frozen && !v.entering; reason: v.entering ? "Finish entry first" : v.frozen ? "Payment taken" : v.count === 0 ? "Basket is empty" : "Return to Sell"; onTapped: componentRoot.app.openDiscount() }
-            }
-            Btn {
-                width: 400
-                height: 64
-                primary: v.screen !== "pay"
-                size: 24
-                text: v.screen === "pay" ? "Back to the sale" : "Pay " + v.total
-                enabled: v.count > 0 && !v.entering
-                reason: v.entering ? "Finish entry first" : "Basket is empty"
-                onTapped: componentRoot.app.go(v.screen === "pay" ? "sell" : "pay")
-            }
+        Label {
+            anchors.right: parent.right
+            anchors.rightMargin: 8
+            y: v.taxText ? 0 : 14
+            font.pixelSize: 15
+            color: "#16202a"
+            text: v.subtotal
         }
+        Label {
+            visible: v.taxText !== ""
+            x: 8
+            y: 20
+            font.pixelSize: 15
+            color: "#4a545e"
+            text: "Tax"
+        }
+        Label {
+            visible: v.taxText !== ""
+            x: 48
+            y: 20
+            width: 344
+            horizontalAlignment: Text.AlignRight
+            font.pixelSize: 15
+            fontSizeMode: Text.HorizontalFit
+            minimumPixelSize: 11
+            color: "#4a545e"
+            text: v.taxText
+        }
+        Rectangle {
+            x: 8
+            y: 41
+            width: 384
+            height: 1
+            color: "#76808a"
+        }
+        Label {
+            x: 8
+            y: v.lines ? 44 : 50
+            font.pixelSize: 22
+            text: "Total"
+        }
+        Label {
+            visible: v.lines !== ""
+            x: 8
+            y: 68
+            width: 376 - saleTotal.width
+            font.pixelSize: 13
+            color: "#4a545e"
+            text: v.lines
+        }
+        Label {
+            id: saleTotal
+            anchors.right: parent.right
+            anchors.rightMargin: 8
+            y: 43
+            height: 43
+            verticalAlignment: Text.AlignVCenter
+            width: Math.min(implicitWidth, 252)
+            horizontalAlignment: Text.AlignRight
+            font.pixelSize: text.length > 9 ? 28 : 36
+            fontSizeMode: Text.HorizontalFit
+            minimumPixelSize: 18
+            font.bold: true
+            text: v.total
+        }
+    }
+    Row {
+        y: 558
+        spacing: 8
+        Btn {
+            width: 128
+            height: 48
+            danger: true
+            selected: v.confirmClear
+            size: v.confirmClear ? 15 : 18
+            text: v.confirmClear ? "Tap again to clear" : "Clear"
+            enabled: v.count > 0 && !v.frozen
+            onTapped: componentRoot.app.clear()
+        }
+        Btn { width: 128; height: 48; text: "Hold"; enabled: v.canHold; onTapped: componentRoot.app.holdCart() }
+        Btn { width: 128; height: 48; text: "Discount"; selected: v.discountText !== ""; enabled: v.screen === "sell" && v.count > 0 && !v.frozen && !v.entering; onTapped: componentRoot.app.openDiscount() }
+    }
+    Label {
+        y: 608
+        width: 400
+        height: 20
+        visible: componentRoot.actionHelper !== ""
+        horizontalAlignment: Text.AlignHCenter
+        verticalAlignment: Text.AlignVCenter
+        font.pixelSize: 14
+        color: "#4a545e"
+        text: componentRoot.actionHelper
+    }
+    Btn {
+        y: 632
+        width: 400
+        height: 64
+        primary: v.screen !== "pay"
+        size: 24
+        text: v.screen === "pay" ? "Back to the sale" : "Pay " + v.total
+        enabled: v.count > 0 && !v.entering
+        reason: v.entering ? "Finish entry first" : "Basket is empty"
+        onTapped: componentRoot.app.go(v.screen === "pay" ? "sell" : "pay")
     }
 }

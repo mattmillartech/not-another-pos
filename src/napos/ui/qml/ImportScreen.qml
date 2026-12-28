@@ -38,7 +38,7 @@ Item {
                     y: 40
                     width: 246
                     height: imp.step === modelData.key ? 4 : 1
-                    color: imp.step === modelData.key ? "#1f3b57" : "#8b949e"
+                    color: imp.step === modelData.key ? "#1f3b57" : "#6e7781"
                 }
             }
         }
@@ -226,7 +226,7 @@ Item {
                     height: 72
                     radius: 8
                     color: "#ffffff"
-                    border.color: modelData.action === "error" ? "#a3261b" : "#cfd6dd"
+                    border.color: modelData.action === "error" ? "#a3261b" : "#76808a"
                     border.width: modelData.action === "error" ? 2 : 1
 
                     Rectangle {
@@ -314,7 +314,7 @@ Item {
         Rectangle {
             x: 162; y: 64; width: 700; height: 340; radius: 12
             color: "#ffffff"
-            border.color: "#cfd6dd"
+            border.color: "#76808a"
             Column {
                 anchors.fill: parent
                 anchors.margins: 32

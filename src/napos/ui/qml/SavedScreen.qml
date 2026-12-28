@@ -23,7 +23,7 @@ Item {
             visible: !!(v.saved.printerAlert || v.saved.drawerAlert || v.saved.reprintStatus)
             radius: 8
             color: (v.saved.printerAlert || v.saved.drawerAlert) ? "#fff8eb" : "#edf7ed"
-            border.color: (v.saved.printerAlert || v.saved.drawerAlert) ? "#d9822b" : "#2e7d32"
+            border.color: (v.saved.printerAlert || v.saved.drawerAlert) ? "#b35900" : "#2e7d32"
             Column {
                 id: deviceAlerts
                 x: 16; y: 10; width: 688; spacing: 4
@@ -63,7 +63,7 @@ Item {
             visible: !!(v.saved.lines && v.saved.lines.length > 0)
             radius: 8
             color: "white"
-            border.color: "#c3cad1"
+            border.color: "#76808a"
             Column {
                 id: saleLines
                 x: 16; y: 10; width: 688; spacing: 4

@@ -5,7 +5,7 @@ Rectangle {
     property alias text: label.text
     property string rightText: ""
     property string reason: ""
-    readonly property bool showReason: !enabled && reason !== ""
+    readonly property bool showReason: !enabled && reason !== "" && height >= 64
     property bool primary: false
     property bool selected: false
     property bool danger: false
@@ -16,7 +16,7 @@ Rectangle {
     height: 56
     radius: 8
     color: !enabled ? "#e4e4e4" : (danger && selected) ? (area.pressed ? "#871f16" : "#a3261b") : primary ? "#14633f" : selected ? "#1f3b57" : area.pressed ? "#d5dbe1" : "#ffffff"
-    border.color: !enabled ? "#8b949e" : danger ? "#a3261b" : primary || selected ? color : "#8b949e"
+    border.color: !enabled ? "#6e7781" : danger ? "#a3261b" : primary || selected ? color : "#6e7781"
     border.width: danger ? 2 : 1
     Text {
         id: label
@@ -37,7 +37,7 @@ Rectangle {
         elide: Text.ElideRight
         font.pixelSize: btn.size
         fontSizeMode: btn.rightText ? Text.FixedSize : Text.Fit
-        minimumPixelSize: 10
+        minimumPixelSize: Math.min(14, btn.size)
         font.bold: btn.primary || (btn.danger && btn.selected)
         color: !btn.enabled ? "#606060" : btn.primary || btn.selected ? "#ffffff" : btn.danger ? "#a3261b" : "#16202a"
     }
@@ -49,16 +49,16 @@ Rectangle {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.margins: 4
-        height: Math.min(28, Math.round((btn.height - 10) * 0.42))
+        height: Math.min(28, Math.max(18, Math.round((btn.height - 10) * 0.40)))
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
         wrapMode: Text.WordWrap
         maximumLineCount: 2
         elide: Text.ElideRight
-        font.pixelSize: 12
+        font.pixelSize: 14
         fontSizeMode: Text.Fit
-        minimumPixelSize: 9
-        color: "#5b6670"
+        minimumPixelSize: 14
+        color: "#4a545e"
         text: btn.reason
     }
     Text {

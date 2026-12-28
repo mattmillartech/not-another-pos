@@ -21,7 +21,7 @@ Item {
             Rectangle {
                 width: 276; height: 56; radius: 8
                 color: v.scannerProblem ? "#fff8eb" : "white"
-                border.color: v.scannerProblem ? "#d9822b" : "#8b949e"
+                border.color: v.scannerProblem ? "#b35900" : "#6e7781"
                 Label {
                     x: 12; width: 252
                     anchors.verticalCenter: parent.verticalCenter
@@ -39,7 +39,6 @@ Item {
                 selected: v.search !== ""
                 text: v.search ? "Show all" : "Search"
                 enabled: !v.frozen || v.search !== ""
-                reason: "Payment taken"
                 onTapped: v.search ? componentRoot.app.clearSearch() : componentRoot.app.openSearch()
             }
             Btn {
@@ -48,9 +47,18 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 text: "Custom amount"
                 enabled: !v.frozen
-                reason: "Payment taken"
                 onTapped: componentRoot.app.openCustomAmount()
             }
+        }
+        Label {
+            visible: v.frozen
+            width: 600
+            height: 18
+            horizontalAlignment: Text.AlignRight
+            verticalAlignment: Text.AlignVCenter
+            font.pixelSize: 14
+            color: "#4a545e"
+            text: "Payment taken"
         }
         Row {
             spacing: 8
@@ -77,7 +85,7 @@ Item {
                     Rectangle {
                         width: 144; height: 110; radius: 8
                         color: area.pressed ? "#d5dbe1" : "white"
-                        border.color: "#8b949e"
+                        border.color: "#6e7781"
                         // With a picture the stock sits on its corner, so the picture stays large.
                         Image {
                             x: 4; y: 4; width: 136; height: 60
@@ -109,7 +117,7 @@ Item {
                             visible: !!modelData.picture && !!modelData.left
                             x: 140 - width; y: 4; width: corner.implicitWidth + 8; height: 18; radius: 4
                             color: "white"
-                            border.color: "#8b949e"
+                            border.color: "#6e7781"
                             Label { id: corner; anchors.centerIn: parent; font.pixelSize: 13; color: modelData.left === "0 left" ? "#a3261b" : "#4a545e"; text: modelData.left || "" }
                         }
                         MouseArea { id: area; anchors.fill: parent; onClicked: componentRoot.app.tap(modelData.key) }
@@ -124,24 +132,24 @@ Item {
                 text: "No matching products"
             }
             Rectangle {  // its buttons lie on the paging row, so a second tap on Dismiss sells nothing
-                y: 300
+                y: 296
                 width: 600
-                height: 228
+                height: 224
                 radius: 10
                 color: "white"
                 border.color: "#1f3b57"
                 border.width: 2
                 visible: !!v.unknownCode
                 MouseArea { anchors.fill: parent }
-                Label { x: 16; y: 16; width: 568; font.pixelSize: 24; font.bold: true; text: "Unknown code: " + (v.unknownCode || "") }
-                Label { x: 16; y: 60; width: 568; wrapMode: Text.WordWrap; color: "#4a545e"; text: "No product has this code. With the admin passcode, add a product or give the code to one that is there. Or dismiss this to go on selling." }
-                Btn { x: 8; y: 164; width: 184; height: 56; primary: true; text: "Add product"; onTapped: componentRoot.app.addUnknownProduct() }
-                Btn { x: 204; y: 164; width: 184; height: 56; text: "Dismiss"; onTapped: componentRoot.app.dismissUnknownCode() }
-                Btn { x: 400; y: 164; width: 184; height: 56; text: "Existing product"; onTapped: componentRoot.app.attachUnknownCode() }
+                Label { x: 16; y: 14; width: 568; font.pixelSize: 24; font.bold: true; text: "Unknown code: " + (v.unknownCode || "") }
+                Label { x: 16; y: 54; width: 568; wrapMode: Text.WordWrap; color: "#4a545e"; text: "No product has this code. With the admin passcode, add a product or give the code to one that is there. Or dismiss this to go on selling." }
+                Btn { x: 8; y: 152; width: 184; height: 64; primary: true; text: "Add product"; onTapped: componentRoot.app.addUnknownProduct() }
+                Btn { x: 204; y: 152; width: 184; height: 64; text: "Dismiss"; onTapped: componentRoot.app.dismissUnknownCode() }
+                Btn { x: 400; y: 152; width: 184; height: 64; text: "Existing product"; onTapped: componentRoot.app.attachUnknownCode() }
             }
         }
         Pager { page: v.page; pages: v.pages; barHeight: 48; onTurned: function(delta) { componentRoot.app.turnPage(delta) } }
-        Message { app: componentRoot.app; width: 600; height: 60; font.pixelSize: 16; maximumLineCount: 3 }
+        Message { app: componentRoot.app; width: 600; height: v.frozen ? 37 : 60; font.pixelSize: 16; maximumLineCount: v.frozen ? 2 : 3 }
     }
 
     Item {
@@ -188,7 +196,7 @@ Item {
                     height: 120
                     radius: 10
                     color: sizeArea.pressed ? "#d5dbe1" : "white"
-                    border.color: "#8b949e"
+                    border.color: "#6e7781"
                     Label {
                         x: 12
                         y: 16
@@ -328,7 +336,7 @@ Item {
                 height: 82
                 radius: 8
                 color: "white"
-                border.color: "#c3cad1"
+                border.color: "#76808a"
                 Column {
                     x: 12; y: 10; width: 140; spacing: 4
                     Label { font.pixelSize: 15; color: "#4a545e"; text: "Gross" }
@@ -359,7 +367,6 @@ Item {
                     width: 112; height: 52; size: 18
                     text: "Tare"
                     enabled: !!w.canTare
-                    reason: "Wait for scale"
                     onTapped: componentRoot.app.captureTare()
                 }
                 Btn {
@@ -372,7 +379,6 @@ Item {
                     width: w.scaleConnected ? 136 : 192; height: 52; size: 18
                     text: "Clear tare"
                     enabled: !!w.hasTare
-                    reason: "No tare set"
                     onTapped: componentRoot.app.clearTare()
                 }
                 Btn {
@@ -383,18 +389,29 @@ Item {
                 }
             }
 
-            Label { y: 188; width: 600; font.pixelSize: 16; color: "#4a545e"; text: w.help || "" }
+            Label {
+                y: 184; width: 600; font.pixelSize: 14; color: "#4a545e"
+                visible: (!!w.scaleConnected && !w.canTare) || !w.hasTare
+                text: (w.scaleConnected && !w.canTare && !w.hasTare)
+                    ? "Tare: wait for scale  \u00b7  Clear tare: no tare set"
+                    : (w.scaleConnected && !w.canTare)
+                        ? "Tare: wait for scale"
+                        : !w.hasTare
+                            ? "Clear tare: no tare set"
+                            : ""
+            }
+            Label { y: 204; width: 600; font.pixelSize: 16; color: "#4a545e"; text: w.help || "" }
             Btn { y: 648; width: 328; height: 48; visible: !!w.replacing; text: "Discount item"; onTapped: componentRoot.app.openLineDiscount() }
             Label { x: 340; y: 661; width: 260; color: "#4a545e"; visible: !!w.discount; text: "Line discount: " + (w.discount || "") }
 
             // Live scale mode
             Item {
-                y: 220
+                y: 228
                 width: 600
                 height: 460
                 visible: w.mode === "scale" && !w.enteringTare
                 Rectangle {
-                    width: 600; height: 156; radius: 8; color: "white"; border.color: "#8b949e"
+                    width: 600; height: 156; radius: 8; color: "white"; border.color: "#6e7781"
                     Label { x: 16; y: 16; font.pixelSize: 16; color: "#4a545e"; text: "Net weight (live scale)" }
                     Label { x: 16; y: 44; font.pixelSize: 48; font.bold: true; text: w.netText || "" }
                     Label { x: 16; y: 112; width: 568; font.pixelSize: 16; color: "#4a545e"; text: "Gross " + (w.grossText || "") + "  \u2212  Tare " + (w.tareText || "") + " (" + (w.tareSource || "None") + ")" }
@@ -407,18 +424,18 @@ Item {
 
             // Manual weight or manual tare keypad
             Item {
-                y: 220
+                y: 228
                 width: 600
                 height: 460
                 visible: w.mode === "manual" || !!w.enteringTare
                 Label { font.pixelSize: 38; font.bold: true; text: (w.enteringTare ? "Tare: " : "Gross: ") + (v.entry || "0") + " " + (w.unit || "") }
-                Keypad { app: componentRoot.app; x: 0; y: 56; keyHeight: 64 }
+                Keypad { app: componentRoot.app; x: 0; y: 50; keyHeight: 62 }
                 Rectangle {
                     visible: !!w.scaleOffline
                     x: 344
-                    y: 56
+                    y: 50
                     width: 256
-                    height: Math.min(280, Math.max(104, offlineCol.implicitHeight + 24))
+                    height: Math.min(272, Math.max(104, offlineCol.implicitHeight + 24))
                     radius: 8
                     color: "#fdf0ee"
                     border.color: "#a3261b"
@@ -446,18 +463,18 @@ Item {
                     }
                 }
                 Btn {
-                    y: 348; width: 160; height: 72
+                    y: 330; width: 160; height: 72
                     text: "Cancel"
                     onTapped: w.enteringTare ? componentRoot.app.cancelTare() : componentRoot.app.cancelEntry()
                 }
                 Btn {
-                    x: 168; y: 348; width: 196; height: 72; primary: true
+                    x: 168; y: 330; width: 196; height: 72; primary: true
                     text: w.enteringTare ? "Set tare" : (w.action || "Add")
                     enabled: w.enteringTare ? !!w.tareEntryValid : !!w.valid
                     onTapped: w.enteringTare ? componentRoot.app.acceptTare() : componentRoot.app.acceptEntry()
                 }
                 Label {
-                    x: 376; y: 348; width: 224; height: 72
+                    x: 376; y: 330; width: 224; height: 72
                     verticalAlignment: Text.AlignVCenter
                     wrapMode: Text.WordWrap
                     color: "#a3261b"
@@ -481,7 +498,7 @@ Item {
             y: 44
             spacing: 8
             Rectangle {
-                width: 424; height: 48; radius: 8; color: "white"; border.color: "#8b949e"
+                width: 424; height: 48; radius: 8; color: "white"; border.color: "#6e7781"
                 Label {
                     x: 16; width: 392; anchors.verticalCenter: parent.verticalCenter
                     color: customPanel.c.hasLabel ? "#16202a" : "#5b6670"
@@ -545,7 +562,7 @@ Item {
                         height: 126
                         radius: 8
                         color: "white"
-                        border.color: modelData.earlier ? "#a3261b" : "#c3cad1"
+                        border.color: modelData.earlier ? "#a3261b" : "#76808a"
                         Label { x: 12; y: 2; width: 560 - heldTotal.width; font.pixelSize: 19; font.bold: true; text: modelData.label }
                         Label { id: heldTotal; anchors.right: parent.right; anchors.rightMargin: 12; y: 2; font.pixelSize: 20; font.bold: true; text: modelData.total }
                         Label { x: 12; y: 25; width: 576; font.pixelSize: 14; color: modelData.earlier ? "#a3261b" : "#4a545e"; text: modelData.meta }

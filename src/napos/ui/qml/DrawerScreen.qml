@@ -35,7 +35,7 @@ Rectangle {
                 height: 56
                 radius: 8
                 color: "white"
-                border.color: screen.d.reason ? "#1f3b57" : "#8b949e"
+                border.color: screen.d.reason ? "#1f3b57" : "#6e7781"
                 Label {
                     x: 16
                     width: 524

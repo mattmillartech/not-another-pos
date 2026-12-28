@@ -25,7 +25,7 @@ Item {
             Rectangle {
                 width: 242; height: 166; radius: 8
                 color: area.pressed ? "#d5dbe1" : "white"
-                border.color: "#8b949e"
+                border.color: "#6e7781"
                 Image {
                     x: 8; y: 8; width: 226; height: 120
                     source: modelData.source

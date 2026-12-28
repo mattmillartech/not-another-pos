@@ -22,7 +22,7 @@ Item {
             Rectangle {
                 width: 500; height: 62; radius: 8
                 color: modelData.on ? "#1f3b57" : "white"
-                border.color: modelData.on ? color : "#8b949e"
+                border.color: modelData.on ? color : "#6e7781"
                 Label { x: 12; y: 8; width: 476; font.pixelSize: 20; font.bold: true; color: modelData.on ? "white" : "#16202a"; text: modelData.name }
                 Label { x: 12; y: 36; width: 476; font.pixelSize: 16; color: modelData.on ? "white" : "#4a545e"; text: modelData.detail }
                 MouseArea { anchors.fill: parent; onClicked: screen.app.methodPick(modelData.key) }
@@ -78,31 +78,31 @@ Item {
         visible: !!screen.m.marking
         Row {
             spacing: 8
-            Label { width: 344; height: 48; verticalAlignment: Text.AlignVCenter; font.pixelSize: 22; font.bold: true; elide: Text.ElideRight; text: "Mark products: " + (screen.one.name || "") }
-            Btn { width: 128; height: 48; primary: true; text: "Done"; onTapped: screen.app.methodCloseMarking() }
+            Label { width: 344; height: 64; verticalAlignment: Text.AlignVCenter; font.pixelSize: 22; font.bold: true; elide: Text.ElideRight; text: "Mark products: " + (screen.one.name || "") }
+            Btn { width: 128; height: 64; primary: true; text: "Done"; onTapped: screen.app.methodCloseMarking() }
         }
-        Label { y: 52; width: 480; height: 22; font.pixelSize: 16; color: "#4a545e"; text: screen.one.marked || "" }
+        Label { y: 68; width: 480; height: 22; font.pixelSize: 16; color: "#4a545e"; text: screen.one.marked || "" }
         Row {
-            y: 80; spacing: 8
-            Label { width: (screen.m.catPages || 1) > 1 ? 304 : 480; height: 32; verticalAlignment: Text.AlignVCenter; font.bold: true; font.pixelSize: 16; text: "By category (mark or clear all)" }
-            Btn { width: 80; height: 32; size: 15; visible: (screen.m.catPages || 1) > 1; enabled: (screen.m.catPage || 0) > 0; text: "<"; onTapped: screen.app.methodTurnCategories(-1) }
-            Btn { width: 80; height: 32; size: 15; visible: (screen.m.catPages || 1) > 1; enabled: (screen.m.catPage || 0) + 1 < (screen.m.catPages || 1); text: ">"; onTapped: screen.app.methodTurnCategories(1) }
+            y: 94; spacing: 8
+            Label { width: (screen.m.catPages || 1) > 1 ? 304 : 480; height: 48; verticalAlignment: Text.AlignVCenter; font.bold: true; font.pixelSize: 16; text: "By category (mark or clear all)" }
+            Btn { width: 80; height: 48; size: 15; visible: (screen.m.catPages || 1) > 1; enabled: (screen.m.catPage || 0) > 0; text: "<"; onTapped: screen.app.methodTurnCategories(-1) }
+            Btn { width: 80; height: 48; size: 15; visible: (screen.m.catPages || 1) > 1; enabled: (screen.m.catPage || 0) + 1 < (screen.m.catPages || 1); text: ">"; onTapped: screen.app.methodTurnCategories(1) }
         }
         Grid {
-            y: 116; columns: 2; spacing: 8
+            y: 150; columns: 2; spacing: 8
             Repeater {
                 model: screen.m.markCategories || []
                 Btn {
-                    width: 236; height: 52; size: 16
+                    width: 236; height: 48; size: 16
                     selected: !!modelData.all
                     text: modelData.name + " (" + modelData.marked + "/" + modelData.total + ")"
                     onTapped: screen.app.methodToggleCategory(modelData.name)
                 }
             }
         }
-        Label { y: 236; width: 480; height: 22; font.bold: true; font.pixelSize: 16; text: "Individual products" }
+        Label { y: 262; width: 480; height: 22; font.bold: true; font.pixelSize: 16; text: "Individual products" }
         Column {
-            y: 262; spacing: 6
+            y: 292; spacing: 8
             Repeater {
                 model: screen.m.markProducts || []
                 Btn {

@@ -29,12 +29,13 @@ Rectangle {
         id: banner
         readonly property real maxWidth: Math.max(0, parent.bannerRight - 200)
         readonly property string warning: header.app.view.backupWarning
-        width: Math.min(Math.max(note.implicitWidth, warning ? warningText.implicitWidth + 16 : 0), maxWidth)
+        width: Math.min(Math.max(note.implicitWidth, warning ? warningText.implicitWidth + 20 : 0), maxWidth)
         x: Math.min(Math.round(parent.bannerCenter - width / 2), parent.bannerRight - width)
         anchors.verticalCenter: parent.verticalCenter
         spacing: 2
         Label {
             id: note
+            visible: text !== ""
             width: banner.width
             horizontalAlignment: Text.AlignHCenter
             fontSizeMode: Text.HorizontalFit
@@ -45,9 +46,11 @@ Rectangle {
         Rectangle {
             visible: banner.warning !== ""
             width: banner.width
-            height: warningText.implicitHeight
+            height: warningText.implicitHeight + 8
             radius: 4
             color: "#a3261b"
+            border.color: "#ffffff"
+            border.width: 2
             Label {
                 id: warningText
                 anchors.centerIn: parent

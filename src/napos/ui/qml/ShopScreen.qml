@@ -26,7 +26,7 @@ Item {
             height: 60
             radius: 10
             color: shopNameArea.pressed ? "#d5dbe1" : "#ffffff"
-            border.color: "#8b949e"
+            border.color: "#6e7781"
             Label { x: 18; width: 170; anchors.verticalCenter: parent.verticalCenter; color: "#4a545e"; text: "Shop name" }
             Label {
                 x: 196
@@ -46,7 +46,7 @@ Item {
             height: 60
             radius: 10
             color: header1Area.pressed ? "#d5dbe1" : "#ffffff"
-            border.color: "#8b949e"
+            border.color: "#6e7781"
             Label { x: 18; width: 170; anchors.verticalCenter: parent.verticalCenter; color: "#4a545e"; text: "Receipt header" }
             Label {
                 x: 196
@@ -65,7 +65,7 @@ Item {
             height: 56
             radius: 10
             color: header2Area.pressed ? "#d5dbe1" : "#ffffff"
-            border.color: "#8b949e"
+            border.color: "#6e7781"
             Label { x: 18; width: 210; anchors.verticalCenter: parent.verticalCenter; color: "#4a545e"; text: "Receipt header (line 2)" }
             Label {
                 x: 236
@@ -84,7 +84,7 @@ Item {
             height: 60
             radius: 10
             color: footerArea.pressed ? "#d5dbe1" : "#ffffff"
-            border.color: "#8b949e"
+            border.color: "#6e7781"
             Label { x: 18; width: 170; anchors.verticalCenter: parent.verticalCenter; color: "#4a545e"; text: "Receipt footer" }
             Label {
                 x: 196
@@ -132,7 +132,7 @@ Item {
             height: 348
             radius: 10
             color: "white"
-            border.color: "#8b949e"
+            border.color: "#6e7781"
             Text {
                 anchors.fill: parent
                 anchors.margins: 20
@@ -149,7 +149,7 @@ Item {
 
         Btn {
             width: 400
-            height: 60
+            height: 64
             primary: true
             size: 18
             enabled: !!screen.s.hasPrinter && !screen.s.printing

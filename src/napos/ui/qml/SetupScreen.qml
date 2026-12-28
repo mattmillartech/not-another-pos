@@ -54,7 +54,7 @@ Item {
                 height: 56
                 radius: 8
                 color: setupShopArea.pressed ? "#d5dbe1" : "#ffffff"
-                border.color: "#8b949e"
+                border.color: "#6e7781"
                 Label { x: 16; width: 140; anchors.verticalCenter: parent.verticalCenter; color: "#4a545e"; text: "Shop name" }
                 Label {
                     x: 164

@@ -65,10 +65,10 @@ Item {
         height: 432
         radius: 8
         color: "white"
-        border.color: "#c3cad1"
+        border.color: "#76808a"
 
         // Center divider
-        Rectangle { x: 448; y: 0; width: 1; height: parent.height; color: "#c3cad1" }
+        Rectangle { x: 448; y: 0; width: 1; height: parent.height; color: "#76808a" }
 
         // Left column: Sales & refunds
         Item {
@@ -87,7 +87,7 @@ Item {
                 Label { x: 200; width: 96; horizontalAlignment: Text.AlignRight; font.pixelSize: 15; color: "#4a545e"; text: "Sales" }
                 Label { x: 304; width: 96; horizontalAlignment: Text.AlignRight; font.pixelSize: 15; color: "#4a545e"; text: "Refunds" }
             }
-            Rectangle { y: 60; width: 400; height: 1; color: "#c3cad1" }
+            Rectangle { y: 60; width: 400; height: 1; color: "#76808a" }
 
             // Payment method rows
             Column {
@@ -114,7 +114,7 @@ Item {
                     color: "#4a545e"
                     text: "No sales or refunds."
                 }
-                Rectangle { width: 400; height: 1; color: "#c3cad1" }
+                Rectangle { width: 400; height: 1; color: "#76808a" }
                 Item {
                     width: 400
                     height: 40
@@ -185,7 +185,7 @@ Item {
                         Rectangle { y: 43; width: 400; height: 1; color: "#e6eaee" }
                     }
                 }
-                Rectangle { width: 400; height: 1; color: "#c3cad1" }
+                Rectangle { width: 400; height: 1; color: "#76808a" }
                 Item {
                     width: 400
                     height: 46

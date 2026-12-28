@@ -20,7 +20,7 @@ Item {
         Label { x: 686; width: 170; horizontalAlignment: Text.AlignRight; font.pixelSize: 16; font.bold: true; color: "#1f3b57"; text: "Over / short" }
         Label { x: 876; width: 124; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 16; font.bold: true; color: "#1f3b57"; text: "Z-report" }
     }
-    Rectangle { x: 8; y: 156; width: 1008; height: 1; color: "#8b949e" }
+    Rectangle { x: 8; y: 156; width: 1008; height: 1; color: "#6e7781" }
 
     Label {
         x: 16
@@ -65,7 +65,7 @@ Item {
         }
     }
 
-    Rectangle { x: 8; y: 594; width: 1008; height: 1; color: "#8b949e" }
+    Rectangle { x: 8; y: 594; width: 1008; height: 1; color: "#6e7781" }
 
     // Summary & status row
     Item {
