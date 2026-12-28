@@ -32,6 +32,10 @@ def catalogue(products: Iterable[Product]) -> list[CatalogItem]:
             "has_picture": bool(p.picture),
             "barcode": p.barcode,
             "short_code": p.code,
+            "pack_name": p.pack_name,
+            "pack_size": p.pack_size,
+            "pack_price_cents": p.pack_price,
+            "decimals": p.decimals,
         }
         for p in products
     ]

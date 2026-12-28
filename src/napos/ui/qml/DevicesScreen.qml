@@ -20,7 +20,7 @@ Item {
         y: 72
         spacing: 8
         Label { text: "Receipt printer (tap to change)" }
-        Btn { width: 480; height: 64; text: d.printer || ""; onTapped: componentRoot.app.nextPrinter() }
+        Btn { width: 480; height: 64; enabled: !!d.scanned && !d.scanning; text: d.printer || ""; onTapped: componentRoot.app.nextPrinter() }
         Row {
             spacing: 8
             Btn { width: 236; height: 56; size: 16; text: "Paper: " + (d.paper || ""); onTapped: componentRoot.app.togglePaper() }
@@ -52,7 +52,7 @@ Item {
         y: 72
         spacing: 8
         Label { text: "Scale port (tap to change)" }
-        Btn { width: 480; height: 64; text: d.port || ""; onTapped: componentRoot.app.nextScalePort() }
+        Btn { width: 480; height: 64; enabled: !!d.scanned && !d.scanning; text: d.port || ""; onTapped: componentRoot.app.nextScalePort() }
         Btn { width: 480; height: 56; text: "Scale speed: " + (d.speed || ""); onTapped: componentRoot.app.nextScaleSpeed() }
         Label { width: 480; height: 64; font.pixelSize: Theme.fontH1; fontSizeMode: Text.Fit; minimumPixelSize: 14; wrapMode: Text.WordWrap; text: componentRoot.app.scaleLine }
         Item { width: 1; height: 16 }

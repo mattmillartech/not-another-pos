@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from .money import ONE, money, quantity_text, round_cash
+from .money import ONE, money, pack_text, quantity_text, round_cash
 from .scale import tare_source_label
 from .shop import ShopProfile
 
@@ -25,6 +25,8 @@ class ReceiptLine:
     tax_exempt_reason: str = ""
     tax_exempt_ref: str = ""
     detail: str = ""  # a gift card line's card and balance
+    pack_name: str = ""  # the pack the product had when sold, if any
+    pack_size: int = 0
 
 
 def format_weight_breakdown(
@@ -58,7 +60,9 @@ def format_receipt_line_parts(line: ReceiptLine) -> tuple[str, str]:
         )
         typed = " · Typed" if line.typed_weight else ""
         return f"{line.name}  {weight}{typed}{exempt}", money(line.total_cents)
-    return f"{line.name}  × {quantity_text(line.quantity)}{exempt}", money(line.total_cents)
+    packs = pack_text(line.quantity, line.pack_name, line.pack_size)
+    packs = f" ({packs})" if packs else ""
+    return f"{line.name}  × {quantity_text(line.quantity)}{packs}{exempt}", money(line.total_cents)
 
 
 def format_receipt_line(line: ReceiptLine) -> str:

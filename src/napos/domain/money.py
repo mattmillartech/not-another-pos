@@ -19,6 +19,33 @@ def line_total(price_cents: int, quantity: int) -> int:
     return (price_cents * quantity + ONE // 2) // ONE
 
 
+def shelf_total(price_cents: int, quantity: int, pack_size: int = 0, pack_price: int = 0) -> int:
+    """What `quantity` thousandths cost before any discount, with the pack rule.
+
+    A line that reaches the pack size is charged the pack's rate for every piece on it, worked out from the pack
+    price and rounded once for the line, halves up. Below that, or without a pack, it is price times quantity.
+    """
+    if pack_size and quantity >= pack_size * ONE:
+        if pack_price < 0:
+            raise ValueError("price and quantity cannot be negative")
+        size = pack_size * ONE
+        return (pack_price * quantity + size // 2) // size
+    return line_total(price_cents, quantity)
+
+
+def quantity_step(weighed: bool, decimals: bool = False) -> int:
+    """The smallest amount of a product that can be sold, in thousandths."""
+    return 1 if weighed else ONE // 100 if decimals else ONE
+
+
+def pack_text(quantity: int, pack_name: str, pack_size: int) -> str:
+    """A quantity as packs and single pieces, such as "1 dozen + 6". Empty below one pack."""
+    if not pack_size or quantity < pack_size * ONE:
+        return ""
+    packs, rest = divmod(quantity, pack_size * ONE)
+    return f"{packs} {pack_name}" + (f" + {quantity_text(rest)}" if rest else "")
+
+
 def round_cash(cents: int, step: int) -> int:
     """Round a cash amount to the nearest `step` cents (1 means no rounding)."""
     if cents < 0 or step < 1:

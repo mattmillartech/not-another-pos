@@ -922,6 +922,26 @@ MIGRATIONS = (
         FROM payment p LEFT JOIN payment_correction c ON c.sale_id = p.sale_id AND c.position = p.position
             AND NOT EXISTS (SELECT 1 FROM payment_correction n WHERE n.previous = c.id);
     """,
+    # 42: a product sold by the piece may have a pack at its own price, or be sold in amounts with decimals. A
+    # sale line and a held or unfinished basket keep what the product had, so a later change alters neither.
+    """
+    ALTER TABLE product ADD COLUMN pack_name TEXT NOT NULL DEFAULT '';
+    ALTER TABLE product ADD COLUMN pack_size INTEGER NOT NULL DEFAULT 0 CHECK (pack_size = 0 OR pack_size >= 2);
+    ALTER TABLE product ADD COLUMN pack_price INTEGER NOT NULL DEFAULT 0 CHECK (pack_price >= 0);
+    ALTER TABLE product ADD COLUMN decimals INTEGER NOT NULL DEFAULT 0 CHECK (decimals IN (0, 1));
+    ALTER TABLE sale_line ADD COLUMN pack_name TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sale_line ADD COLUMN pack_size INTEGER NOT NULL DEFAULT 0 CHECK (pack_size = 0 OR pack_size >= 2);
+    ALTER TABLE sale_line ADD COLUMN pack_price INTEGER NOT NULL DEFAULT 0 CHECK (pack_price >= 0);
+    ALTER TABLE sale_line ADD COLUMN decimals INTEGER NOT NULL DEFAULT 0 CHECK (decimals IN (0, 1));
+    ALTER TABLE parked_line ADD COLUMN pack_name TEXT NOT NULL DEFAULT '';
+    ALTER TABLE parked_line ADD COLUMN pack_size INTEGER NOT NULL DEFAULT 0 CHECK (pack_size = 0 OR pack_size >= 2);
+    ALTER TABLE parked_line ADD COLUMN pack_price INTEGER NOT NULL DEFAULT 0 CHECK (pack_price >= 0);
+    ALTER TABLE parked_line ADD COLUMN decimals INTEGER NOT NULL DEFAULT 0 CHECK (decimals IN (0, 1));
+    ALTER TABLE pending_line ADD COLUMN pack_name TEXT NOT NULL DEFAULT '';
+    ALTER TABLE pending_line ADD COLUMN pack_size INTEGER NOT NULL DEFAULT 0 CHECK (pack_size = 0 OR pack_size >= 2);
+    ALTER TABLE pending_line ADD COLUMN pack_price INTEGER NOT NULL DEFAULT 0 CHECK (pack_price >= 0);
+    ALTER TABLE pending_line ADD COLUMN decimals INTEGER NOT NULL DEFAULT 0 CHECK (decimals IN (0, 1));
+    """,
     # 43: retrofit immutability triggers onto the remaining append-only ledger and audit tables.
     # Any later migration that updates or deletes rows in these tables must drop and recreate
     # these triggers first (several earlier migrations updated `sale` and `sale_line`).
