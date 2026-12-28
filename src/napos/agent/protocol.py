@@ -84,13 +84,17 @@ def _price(value: object) -> int:
     return value
 
 
-def _fields(kind: Kind, raw: object) -> dict[str, str | int | bool]:
+def _fields(kind: Kind, raw: object, *, decode_images: bool = True) -> dict[str, str | int | bool]:
     data = mapping(raw)
     if kind == "picture":
         if data.keys() != {"image_base64"} or not isinstance(encoded := data["image_base64"], str):
             raise ValueError("Expected a picture upload.")
-        decode_image(encoded)
-        return {"image_base64": encoded}
+        if decode_images:
+            decode_image(encoded)
+            return {"image_base64": encoded}
+        if not 0 < len(encoded) <= MAX_BASE64:
+            raise ValueError("Picture is empty or exceeds the upload limit.")
+        return {}
     required = {"name", "price_cents", "category", "weighed", "unit"}
     editable = {"name", "price_cents", "category", "hidden"}
     if (kind == "change" and (not data or data.keys() - editable)) or (kind == "product" and data.keys() != required):
@@ -110,6 +114,51 @@ def _fields(kind: Kind, raw: object) -> dict[str, str | int | bool]:
     return values
 
 
+def _parse_envelope(raw: object) -> tuple[str, str, Kind, str, str, str, str, object]:
+    data = mapping(raw)
+    if data.keys() != {"id", "epoch", "kind", "product_key", "revision", "request_id", "note", "fields"}:
+        raise ValueError("Invalid proposal record.")
+    kind = data["kind"]
+    if kind != "picture" and kind != "change" and kind != "product":
+        raise ValueError("Invalid proposal kind.")
+    key, revision, request = data["product_key"], data["revision"], data["request_id"]
+    if kind == "product":
+        if key != "" or revision != "":
+            raise ValueError("New products cannot target an existing product.")
+        key = revision = ""
+    else:
+        if not isinstance(key, str) or not 0 < len(key) <= MAX_KEY or not key.isprintable():
+            raise ValueError("Invalid product key.")
+        revision = token(revision)
+    if kind == "picture":
+        request = token(request)
+    elif request != "":
+        raise ValueError("Only pictures belong to a picture request.")
+    else:
+        request = ""
+    return (
+        token(data["id"]),
+        token(data["epoch"]),
+        kind,
+        key,
+        revision,
+        request,
+        text(data["note"], "note", MAX_NOTE, optional=True),
+        data["fields"],
+    )
+
+
+@dataclass(frozen=True)
+class ProposalSummary:
+    id: str
+    epoch: str
+    kind: Kind
+    product_key: str
+
+    def summary(self) -> dict[str, str]:
+        return {"id": self.id, "kind": self.kind, "product_key": self.product_key}
+
+
 @dataclass(frozen=True)
 class Proposal:
     id: str
@@ -124,39 +173,28 @@ class Proposal:
     def summary(self) -> dict[str, str]:
         return {"id": self.id, "kind": self.kind, "product_key": self.product_key}
 
+    def to_summary(self) -> ProposalSummary:
+        return ProposalSummary(self.id, self.epoch, self.kind, self.product_key)
+
     @classmethod
     def parse(cls, raw: object) -> Proposal:
-        data = mapping(raw)
-        if data.keys() != {"id", "epoch", "kind", "product_key", "revision", "request_id", "note", "fields"}:
-            raise ValueError("Invalid proposal record.")
-        kind = data["kind"]
-        if kind != "picture" and kind != "change" and kind != "product":
-            raise ValueError("Invalid proposal kind.")
-        key, revision, request = data["product_key"], data["revision"], data["request_id"]
-        if kind == "product":
-            if key != "" or revision != "":
-                raise ValueError("New products cannot target an existing product.")
-            key = revision = ""
-        else:
-            if not isinstance(key, str) or not 0 < len(key) <= MAX_KEY or not key.isprintable():
-                raise ValueError("Invalid product key.")
-            revision = token(revision)
-        if kind == "picture":
-            request = token(request)
-        elif request != "":
-            raise ValueError("Only pictures belong to a picture request.")
-        else:
-            request = ""
+        proposal_id, epoch, kind, key, revision, request, note, raw_fields = _parse_envelope(raw)
         return cls(
-            token(data["id"]),
-            token(data["epoch"]),
+            proposal_id,
+            epoch,
             kind,
             key,
             revision,
             request,
-            text(data["note"], "note", MAX_NOTE, optional=True),
-            _fields(kind, data["fields"]),
+            note,
+            _fields(kind, raw_fields),
         )
+
+    @classmethod
+    def parse_summary(cls, raw: object) -> ProposalSummary:
+        proposal_id, epoch, kind, key, _revision, _request, _note, raw_fields = _parse_envelope(raw)
+        _fields(kind, raw_fields, decode_images=False)
+        return ProposalSummary(proposal_id, epoch, kind, key)
 
     @classmethod
     def create(

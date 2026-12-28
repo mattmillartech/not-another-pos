@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import errno
 import json
 import os
@@ -22,8 +23,9 @@ from sqlcipher3 import dbapi2 as sqlcipher
 
 from napos import demo
 from napos.agent import exchange as exchange_module
+from napos.agent import protocol as protocol_module
 from napos.agent.exchange import ACCESS, CATALOG, LOCK, REQUEST, RESULTS, Exchange, read_json
-from napos.agent.protocol import MAX_PENDING, MAX_PROPOSAL, Proposal
+from napos.agent.protocol import MAX_BASE64, MAX_IMAGE, MAX_PENDING, MAX_PROPOSAL, Proposal, ProposalSummary
 from napos.agent.sdk import MAX_FRAME
 from napos.agent.server import Connector
 from napos.domain.sale import Product
@@ -523,3 +525,198 @@ def test_a_loop_of_links_is_refused_without_stopping_the_start(tmp_path: Path, m
     (tmp_path / "file").write_text("not a directory")
     with pytest.raises(ValueError, match="real directories"):
         exchange.initialise()
+
+
+def test_list_proposals_warm_cache_skips_reads_and_keeps_cache_lightweight(
+    desk: AgentDesk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    desk.enable()
+    desk.ask()
+    encoded = base64.b64encode(b"x" * MAX_IMAGE).decode("ascii")
+    writer = Connector(desk.exchange.folder)
+    expected_ids = [
+        writer.propose("picture", PRODUCT.key, "", {"image_base64": encoded}, request_id=desk.request)["id"]
+        for _ in range(MAX_PENDING)
+    ]
+
+    reader = Connector(desk.exchange.folder)
+    b64_calls = 0
+    decode_calls = 0
+    read_paths: list[Path] = []
+    real_read_json = exchange_module._read_json
+    real_b64decode = base64.b64decode
+    real_decode_image = protocol_module.decode_image
+
+    def count_b64decode(*args: object, **kwargs: object) -> bytes:
+        nonlocal b64_calls
+        b64_calls += 1
+        return real_b64decode(*args, **kwargs)  # type: ignore[arg-type]
+
+    def count_decode_image(value: object) -> bytes:
+        nonlocal decode_calls
+        decode_calls += 1
+        return real_decode_image(value)
+
+    def count_read_json(path: Path, limit: int) -> tuple[object, exchange_module.Stamp]:
+        if path.parent == desk.exchange.inbox:
+            read_paths.append(path)
+        return real_read_json(path, limit)
+
+    monkeypatch.setattr(base64, "b64decode", count_b64decode)
+    monkeypatch.setattr(protocol_module, "decode_image", count_decode_image)
+    monkeypatch.setattr(exchange_module, "_read_json", count_read_json)
+
+    # First call (cold start): reads each slot once with 0 base64 decodes.
+    first = reader.list_proposals()
+    assert [row["id"] for row in first] == expected_ids
+    assert all(
+        row == {"id": item_id, "kind": "picture", "product_key": PRODUCT.key, "status": "pending"}
+        for row, item_id in zip(first, expected_ids, strict=True)
+    )
+    assert len(read_paths) == MAX_PENDING
+    assert b64_calls == 0
+    assert decode_calls == 0
+
+    # Second call (warm cache): 0 proposal file reads and 0 decodes.
+    read_paths.clear()
+    second = reader.list_proposals()
+    assert second == first
+    assert read_paths == []
+    assert b64_calls == 0
+    assert decode_calls == 0
+
+    # Summary cache retains only lightweight ProposalSummary records (no image_base64).
+    assert len(reader._summary_cache) == MAX_PENDING
+    assert all(isinstance(entry[1], ProposalSummary) for entry in reader._summary_cache.values())
+    cache_bytes = sys.getsizeof(reader._summary_cache) + sum(
+        sys.getsizeof(k)
+        + sys.getsizeof(v)
+        + sys.getsizeof(v[0])
+        + sys.getsizeof(v[1])
+        + sys.getsizeof(v[1].id)
+        + sys.getsizeof(v[1].epoch)
+        + sys.getsizeof(v[1].kind)
+        + sys.getsizeof(v[1].product_key)
+        for k, v in reader._summary_cache.items()
+    )
+    assert cache_bytes < 16 * 1024
+
+
+def test_propose_warms_summary_cache_for_subsequent_list_proposals(
+    desk: AgentDesk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    desk.enable()
+    desk.ask()
+    connector = Connector(desk.exchange.folder)
+    submitted = connector.propose("picture", PRODUCT.key, "", {"image_base64": "YQ=="}, request_id=desk.request)
+
+    inbox_reads: list[Path] = []
+    real_read_json = exchange_module._read_json
+
+    def track_read_json(path: Path, limit: int) -> tuple[object, exchange_module.Stamp]:
+        if path.parent == desk.exchange.inbox:
+            inbox_reads.append(path)
+        return real_read_json(path, limit)
+
+    monkeypatch.setattr(exchange_module, "_read_json", track_read_json)
+    listed = connector.list_proposals()
+    assert listed == [submitted]
+    assert inbox_reads == []
+
+
+def test_list_proposals_cold_start_validates_security_and_schema_without_unlinking(
+    desk: AgentDesk, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    desk.enable()
+    desk.ask()
+    slots = list(desk.exchange.slots())
+    revision = desk.till.catalog_revisions[PRODUCT.key]
+
+    def make_valid(idx: int) -> Proposal:
+        return Proposal.create(desk.epoch, "picture", PRODUCT.key, revision, desk.request, "", {"image_base64": "YQ=="})
+
+    valid = make_valid(0)
+    slots[0].write_text(json.dumps(valid.json()))
+    # Duplicate ID in slot 1
+    slots[1].write_text(json.dumps(valid.json()))
+    # Wrong epoch in slot 2
+    wrong_epoch = replace(make_valid(2), epoch="0" * 32)
+    slots[2].write_text(json.dumps(wrong_epoch.json()))
+    # Malformed envelope (missing key) in slot 3
+    bad_envelope = make_valid(3).json()
+    bad_envelope.pop("note")
+    slots[3].write_text(json.dumps(bad_envelope))
+    # Oversized image_base64 in slot 4
+    oversized_b64 = make_valid(4).json()
+    oversized_b64["fields"] = {"image_base64": "A" * (MAX_BASE64 + 1)}
+    slots[4].write_text(json.dumps(oversized_b64))
+    # Empty image_base64 in slot 5
+    empty_b64 = make_valid(5).json()
+    empty_b64["fields"] = {"image_base64": ""}
+    slots[5].write_text(json.dumps(empty_b64))
+    # Oversized file in slot 6
+    with slots[6].open("wb") as stream:
+        stream.truncate(MAX_PROPOSAL + 1)
+    # Hardlink in slot 7
+    secret = tmp_path / "secret"
+    secret.write_text(json.dumps(make_valid(7).json()))
+    os.link(secret, slots[7])
+    # Symlink in slot 8 (POSIX)
+    if sys.platform != "win32":
+        slots[8].symlink_to(secret)
+
+    def fail_b64decode(*args: object, **kwargs: object) -> bytes:
+        raise AssertionError("base64.b64decode must not be called during list_proposals")
+
+    monkeypatch.setattr(base64, "b64decode", fail_b64decode)
+
+    connector = Connector(desk.exchange.folder)
+    listed = connector.list_proposals()
+    assert listed == [{**valid.summary(), "status": "pending"}]
+
+    # Connector.list_proposals() is strictly read-only: invalid files remain on disk.
+    for index in range(1, 8):
+        assert slots[index].exists()
+    if sys.platform != "win32":
+        assert slots[8].is_symlink()
+
+    # AgentDesk.refresh() still owns invalid-slot cleanup.
+    monkeypatch.undo()
+    desk.refresh()
+    assert list(desk.proposals) == [valid.id]
+    for index in range(1, 8):
+        assert not slots[index].exists()
+    if sys.platform != "win32":
+        assert not slots[8].is_symlink()
+
+
+def test_list_proposals_invalidates_cache_on_slot_modification_or_corruption(desk: AgentDesk) -> None:
+    desk.enable()
+    connector = Connector(desk.exchange.folder)
+    first = connector.propose("change", PRODUCT.key, "", {"price_cents": 800})
+    assert connector.list_proposals() == [first]
+
+    slot = next(desk.exchange.slots())
+    replacement = Proposal.create(
+        desk.epoch,
+        "product",
+        "",
+        "",
+        "",
+        "updated",
+        {"name": "New kite", "price_cents": 950, "category": "Toys", "weighed": False, "unit": ""},
+    )
+    # Replace slot atomically with a new proposal (different Stamp).
+    temp = slot.with_name(".tmp-replace")
+    temp.write_text(json.dumps(replacement.json()))
+    temp.replace(slot)
+
+    updated = connector.list_proposals()
+    assert updated == [{**replacement.summary(), "status": "pending"}]
+
+    # Corrupt the slot on disk; next list_proposals() omits it and leaves the file intact.
+    temp.write_text("{not valid json")
+    temp.replace(slot)
+    assert connector.list_proposals() == []
+    assert slot.exists()
+    assert slot not in connector._summary_cache

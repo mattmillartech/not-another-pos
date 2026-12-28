@@ -8,14 +8,15 @@ import os
 import stat
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
-from .protocol import MAX_CATALOG_BYTES, MAX_PENDING, MAX_PROPOSAL, Proposal
+from .protocol import MAX_CATALOG_BYTES, MAX_PENDING, MAX_PROPOSAL, Proposal, ProposalSummary
 
 type Stamp = tuple[int, int, int, int, int]
 type CachedProposals = dict[Path, tuple[Stamp, Proposal]]
+type CachedSummaries = dict[Path, tuple[Stamp, ProposalSummary]]
 
 CATALOG = "catalog.json"
 ACCESS = "access.json"
@@ -316,15 +317,16 @@ class Exchange:
         for slot in range(MAX_PENDING):
             yield self.inbox / f"proposal-{slot}.json"
 
-    def pending(
-        self, epoch: str, *, cache: CachedProposals | None = None, problems: list[str] | None = None
-    ) -> dict[Path, Proposal]:
-        """Read the fixed slots. The optional display cache is never used for decisions.
-
-        With a cache, invalid entries are removed. A file the system will not let us read
-        stays where it is, and why is added to `problems`.
-        """
-        proposals: dict[Path, Proposal] = {}
+    def _scan_pending[T: (Proposal, ProposalSummary)](
+        self,
+        epoch: str,
+        parse: Callable[[object], T],
+        *,
+        cache: dict[Path, tuple[Stamp, T]] | None = None,
+        problems: list[str] | None = None,
+        remove_invalid: bool = False,
+    ) -> dict[Path, T]:
+        proposals: dict[Path, T] = {}
         seen: set[str] = set()
         for path in self.slots():
             invalid = False
@@ -336,7 +338,7 @@ class Exchange:
                     item = cached[1]
                 else:
                     raw, stamp = _read_json(path, MAX_PROPOSAL)
-                    item = Proposal.parse(raw)
+                    item = parse(raw)
                     if cache is not None:
                         cache[path] = stamp, item
                 if item.epoch != epoch or item.id in seen:
@@ -356,19 +358,35 @@ class Exchange:
                 continue
             if cache is not None:
                 cache.pop(path, None)
-                if invalid:
-                    try:
-                        _remove(path)
-                    except OSError as error:
-                        if problems is not None:
-                            problems.append(f"A proposal could not be removed: {error.strerror}.")
+            if remove_invalid and invalid:
+                try:
+                    _remove(path)
+                except OSError as error:
+                    if problems is not None:
+                        problems.append(f"A proposal could not be removed: {error.strerror}.")
         return proposals
 
-    def submit(self, proposal: Proposal) -> None:
+    def pending(
+        self, epoch: str, *, cache: CachedProposals | None = None, problems: list[str] | None = None
+    ) -> dict[Path, Proposal]:
+        """Read the fixed slots. The optional display cache is never used for decisions.
+
+        With a cache, invalid entries are removed. A file the system will not let us read
+        stays where it is, and why is added to `problems`.
+        """
+        return self._scan_pending(
+            epoch, Proposal.parse, cache=cache, problems=problems, remove_invalid=cache is not None
+        )
+
+    def pending_summaries(self, epoch: str, *, cache: CachedSummaries | None = None) -> dict[Path, ProposalSummary]:
+        """Read lightweight proposal metadata without decoding images or removing invalid slots."""
+        return self._scan_pending(epoch, Proposal.parse_summary, cache=cache, remove_invalid=False)
+
+    def submit(self, proposal: Proposal) -> tuple[Path, Stamp]:
         for path in self.slots():
             try:
                 path.lstat()
             except FileNotFoundError:
                 write_json(path, proposal.json(), MAX_PROPOSAL)
-                return
+                return path, _stamp(path.lstat(), listed=True)
         raise ValueError("The queue is full. Ask the till administrator to review it.")

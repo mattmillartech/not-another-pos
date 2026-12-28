@@ -5,13 +5,14 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from .exchange import ACCESS, CATALOG, REQUEST, RESULTS, Exchange
+from .exchange import ACCESS, CATALOG, REQUEST, RESULTS, CachedSummaries, Exchange
 from .protocol import Kind, Proposal, mapping, token
 
 
 class Connector:
     def __init__(self, folder: Path) -> None:
         self.exchange = Exchange(folder)
+        self._summary_cache: CachedSummaries = {}
 
     def _access(self) -> tuple[str, dict[str, object]]:
         try:
@@ -67,7 +68,8 @@ class Connector:
                         "The picture request changed. Read the open request before generating more pictures."
                     )
             proposal = Proposal.create(epoch, kind, key, revision, request_id, note, fields)
-            self.exchange.submit(proposal)
+            path, stamp = self.exchange.submit(proposal)
+            self._summary_cache[path] = stamp, proposal.to_summary()
             return {**proposal.summary(), "status": "pending"}
 
     def list_proposals(self) -> list[dict[str, object]]:
@@ -80,7 +82,7 @@ class Connector:
             ids = {entry["id"] for entry in decided}
             pending: list[dict[str, object]] = [
                 {**proposal.summary(), "status": "pending"}
-                for proposal in self.exchange.pending(epoch).values()
+                for proposal in self.exchange.pending_summaries(epoch, cache=self._summary_cache).values()
                 if proposal.id not in ids
             ]
             return pending + decided
