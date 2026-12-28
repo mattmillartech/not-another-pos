@@ -59,7 +59,11 @@ Item {
                 onTapped: componentRoot.app.toggleManualTareAdmin()
             }
         }
-        Btn { width: 560; height: 56; visible: !!v.hasHardware; text: "Printer, drawer and scale"; onTapped: componentRoot.app.go("devices") }
+        Row {
+            spacing: 8
+            Btn { width: v.canBackUp ? 276 : 560; height: 56; size: v.canBackUp ? 16 : 18; visible: !!v.hasHardware; text: "Printer, drawer and scale"; onTapped: componentRoot.app.go("devices") }
+            Btn { width: v.hasHardware ? 276 : 560; height: 56; visible: !!v.canBackUp; text: "Backups"; onTapped: componentRoot.app.go("backups") }
+        }
     }
     Column {
         id: codes

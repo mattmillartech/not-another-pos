@@ -618,6 +618,16 @@ class Store:
                  method.active),
             )  # fmt: skip
 
+    # ----- single settings -----
+
+    def setting(self, name: str) -> str:
+        row = self.db.execute("SELECT value FROM setting WHERE name = ?", (name,)).fetchone()
+        return str(row[0]) if row else ""
+
+    def put_setting(self, name: str, value: str) -> None:
+        with transaction(self.db):
+            self.db.execute("INSERT OR REPLACE INTO setting VALUES (?, ?)", (name, value))
+
     # ----- shop profile -----
 
     def _put_shop_profile(self, profile: ShopProfile) -> None:

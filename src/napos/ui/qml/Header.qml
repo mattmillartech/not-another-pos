@@ -25,16 +25,38 @@ Rectangle {
         font.bold: true
         text: parent.title
     }
-    Label {
+    Column {
         id: banner
         readonly property real maxWidth: Math.max(0, parent.bannerRight - 200)
-        width: Math.min(implicitWidth, maxWidth)
+        readonly property string warning: header.app.view.backupWarning
+        width: Math.min(Math.max(note.implicitWidth, warning ? warningText.implicitWidth + 16 : 0), maxWidth)
         x: Math.min(Math.round(parent.bannerCenter - width / 2), parent.bannerRight - width)
         anchors.verticalCenter: parent.verticalCenter
-        fontSizeMode: Text.HorizontalFit
-        minimumPixelSize: 12
-        color: "#ffd76a"
-        text: header.app.view.banner
+        spacing: 2
+        Label {
+            id: note
+            width: banner.width
+            horizontalAlignment: Text.AlignHCenter
+            fontSizeMode: Text.HorizontalFit
+            minimumPixelSize: 12
+            color: "#ffd76a"
+            text: header.app.view.banner
+        }
+        Rectangle {
+            visible: banner.warning !== ""
+            width: banner.width
+            height: warningText.implicitHeight
+            radius: 4
+            color: "#a3261b"
+            Label {
+                id: warningText
+                anchors.centerIn: parent
+                font.pixelSize: 16
+                font.bold: true
+                color: "white"
+                text: banner.warning
+            }
+        }
     }
     Row {
         id: navRow

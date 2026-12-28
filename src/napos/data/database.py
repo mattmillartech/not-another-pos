@@ -826,7 +826,7 @@ def _migrate(connection: Connection, path: Path, key: bytes) -> None:
     if version > len(MIGRATIONS):
         raise RuntimeError("this database was made by a newer version")
     if 0 < version < len(MIGRATIONS):
-        _clear_partials(path.parent, rf"{re.escape(path.name)}\.before-\d+-from-\d+")
+        clear_partials(path.parent, rf"{re.escape(path.name)}\.before-\d+-from-\d+")
         # One copy per step, refreshed on each try, so a failing upgrade cannot fill the disk.
         backup(connection, path.with_name(f"{path.name}.before-{len(MIGRATIONS)}-from-{version}"), key, replace=True)
     for number in range(version, len(MIGRATIONS)):
@@ -869,7 +869,7 @@ def _sales_in(connection: Connection) -> int:
     return int(connection.execute("SELECT count(*) FROM sale").fetchone()[0])
 
 
-def _clear_partials(folder: Path, name: str) -> None:
+def clear_partials(folder: Path, name: str) -> None:
     """Remove half copies that a crash or a power cut left behind. `name` is a pattern for the finished one."""
     left = re.compile(rf"{name}\.partial-[0-9a-f]{{8}}(-journal|-wal|-shm)?")
     try:
@@ -880,24 +880,56 @@ def _clear_partials(folder: Path, name: str) -> None:
         logging.getLogger(__name__).warning("a half copy could not be removed: %s", error)
 
 
-def backup(connection: Connection | Path, destination: Path, key: bytes, replace: bool = False) -> None:
+def check_copy(path: Path, key: bytes) -> tuple[int, int]:
+    """Read every page of a finished copy, and return its schema version and how many sales it has.
+
+    It must stand alone: no till has it open and it has no log. It is not migrated or changed.
+    """
+    check = sqlcipher.connect(str(path), isolation_level=None)
+    try:
+        check.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
+        try:
+            check.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        except sqlcipher.OperationalError:
+            raise
+        except sqlcipher.DatabaseError as error:
+            raise WrongKey(f"{path} cannot be read with this key") from error
+        if (
+            check.execute("PRAGMA cipher_integrity_check").fetchall()
+            or check.execute("PRAGMA integrity_check").fetchone()[0] != "ok"
+        ):
+            raise RuntimeError("the backup does not read back")
+        if check.execute("PRAGMA foreign_key_check").fetchall():
+            raise RuntimeError("the backup has broken foreign keys")
+        return check.execute("PRAGMA user_version").fetchone()[0], _sales_in(check)
+    finally:
+        check.close()
+
+
+def backup(
+    connection: Connection | Path, destination: Path, key: bytes, replace: bool = False, *, live: bool = False
+) -> None:
     """Write a consistent, encrypted copy and check that it reads back.
 
     The copy is made on a connection of its own, so a failure cannot leave the
     till's connection with a half-written database attached to it. A path can
-    be used for a closed till without creating or migrating the source.
+    be used for a closed till without creating or migrating the source. With
+    `live` the path is the database that this program's till has open: its log
+    is its own, and copying the two to try them while sales are written could
+    wrongly call them damaged. The copy is still one moment of the database.
     """
     if destination.exists() and not replace:
         raise FileExistsError(destination)
     if isinstance(connection, Path):
         if connection.exists() and connection.stat().st_size == 0:
             raise FileNotFoundError(f"{connection} is empty. Restore the database from a backup.")
-        _check_log_of_closed_till(connection, key)
+        if not live:
+            _check_log_of_closed_till(connection, key)
         source = str(connection)
     else:
         source = next(row[2] for row in connection.execute("PRAGMA database_list").fetchall() if row[1] == "main")
     # Written beside the destination and renamed, so a half copy never takes its name.
-    _clear_partials(destination.parent, re.escape(destination.name))
+    clear_partials(destination.parent, re.escape(destination.name))
     partial = destination.with_name(f"{destination.name}.partial-{secrets.token_hex(4)}")
     try:
         # Private from the start, and not only once it is whole. The library then writes into it.
@@ -915,17 +947,9 @@ def backup(connection: Connection | Path, destination: Path, key: bytes, replace
             reader.execute("DETACH DATABASE copy")
         finally:
             reader.close()
-        check = sqlcipher.connect(str(partial))
-        try:
-            check.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
-            if check.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-                raise RuntimeError("the backup does not read back")
-            if check.execute("PRAGMA foreign_key_check").fetchall():
-                raise RuntimeError("the backup has broken foreign keys")
-            if _sales_in(check) < sales or check.execute("PRAGMA user_version").fetchone()[0] != version:
-                raise RuntimeError("the backup is missing data")
-        finally:
-            check.close()
+        copied_version, copied_sales = check_copy(partial, key)
+        if copied_sales < sales or copied_version != version:
+            raise RuntimeError("the backup is missing data")
         with partial.open("r+b") as file:
             os.fsync(file.fileno())
         partial.replace(destination)

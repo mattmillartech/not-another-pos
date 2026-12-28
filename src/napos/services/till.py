@@ -45,6 +45,7 @@ from ..domain.scale import WeighSettings
 from ..domain.shop import ShopProfile
 from ..domain.tax import TaxSettings
 from .access import Attempt, check, hash_passcode
+from .backups import Backups
 
 DATABASE = "till.db"
 KEY = "till.key"
@@ -113,8 +114,10 @@ class Till:
         recovery_key: str = "",
         lock: FolderLock | None = None,
         agent_dir: Path | None = None,
+        backups: Backups | None = None,
     ) -> None:
         self.store = store
+        self.backups = backups  # None where nothing is saved
         self.agent_dir = agent_dir
         self._lock = lock  # held for as long as the till is open
         self.others = {method.key: method for method in store.methods()}  # those switched off too
@@ -1016,7 +1019,8 @@ def _open_locked(
         if not store.people():  # also a database from before there were passcodes
             store.put_people(people)
         recovery = "" if store.recovery_confirmed() else recovery_text(key)
-        return Till(store, drawer=drawer, recovery_key=recovery, lock=lock, agent_dir=agent_dir)
+        backups = Backups(store, database, key)
+        return Till(store, drawer=drawer, recovery_key=recovery, lock=lock, agent_dir=agent_dir, backups=backups)
     except BaseException:
         store.db.close()
         raise

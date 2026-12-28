@@ -50,6 +50,7 @@ from ..services.day_close import DayCloseService, DaySummary, format_z_report
 from ..services.refunds import RefundDesk
 from ..services.till import Resumed, SaveFailed, Till, open_demo
 from .agent_review import AgentReview
+from .backing_up import BackingUp
 from .devices import TEST_SLIP, after, devices_view, scale_line
 from .importing import CatalogImportDesk, write_catalog_file, write_errors_file, write_template_file
 from .invoicing import Invoicing
@@ -89,6 +90,7 @@ ADMIN_SCREENS = (
     "import",
     "payouts",
     "reports",
+    "backups",
 )
 CLOSE_METHOD_ROWS = 4  # payment methods on one page of CloseScreen
 CLOSE_DONE_METHOD_ROWS = 5  # payment methods on one page of CloseDoneScreen
@@ -187,7 +189,7 @@ def demo_till(drawer: CashDrawer | None = None) -> Till:
     return till
 
 
-class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, ManagingStaff, QObject):
+class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, ManagingStaff, BackingUp, QObject):
     changed = Signal()
     weighingChanged = Signal()  # apart from `changed`, so a moving scale does not redraw the cart
 
@@ -302,6 +304,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._new_methods()
         self._new_staff()
         self._new_reports()
+        self._new_backups()
         self._bg = _BgBridge(self)
         self._bg.done.connect(self._on_bg_done)
         self._bg_seq = 0
@@ -355,6 +358,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self.pollAgent()
         if self._agent is not None and QCoreApplication.instance() is not None:
             self._agent_poll.start()
+        self._start_backups()
 
     def field_snapshot(self) -> tuple[object, ...]:
         """What is typed in every field that physical keys reach."""
@@ -1290,6 +1294,9 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             "shop": self.till.shop_profile.name or "Not Another POS",
             "saves": self.till.saves,
             "banner": "TRIAL: saved on this computer" if self.till.saves else "DEMO: nothing is saved",
+            "backupWarning": self._backup_warning(),
+            "canBackUp": self.till.backups is not None,
+            "backups": self._backups_view() if self._screen == "backups" else {},
             "clerk": self._seller,
             "unfinished": self._unfinished_view(),
             "clerks": clerks,
@@ -2272,7 +2279,11 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     @Slot(str)
     def go(self, screen: str) -> None:
-        if self.till.needs_setup or (screen == "agent" and self._agent is None):
+        if (
+            self.till.needs_setup
+            or (screen == "agent" and self._agent is None)
+            or (screen == "backups" and self.till.backups is None)
+        ):
             return
         if (
             (self._screen == "import" and self._importer.busy)
@@ -2343,6 +2354,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             self._new_methods()
         if screen == "staff" and self._screen != "staff":
             self._new_staff()
+        if screen == "backups" and self._screen != "backups":
+            self._backup_picker = None
         if screen == "import" and self._screen != "import" and not self._importer.busy:
             self._importer.reset()
         self._admin_notice = ""
@@ -3468,6 +3481,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     def close(self) -> None:
         """Revoke agent access, finish submitted drawer work and give the ports back, for good."""
         self._agent_poll.stop()
+        self._backup_timer.stop()
         if self._agent is not None:
             try:
                 self._agent.desk.reset(wait=True)  # gives up after a while, so the till can still close

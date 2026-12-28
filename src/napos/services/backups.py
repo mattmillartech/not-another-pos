@@ -1,0 +1,172 @@
+"""Automatic backups: when one is due, what the copies are called and which are kept.
+
+A copy is the encrypted database alone, made and checked by data.database.backup. The key file is
+never copied. `job` returns the work that runs away from the screen thread; the rest belongs to it.
+"""
+
+from __future__ import annotations
+
+import errno
+import logging
+import re
+import secrets
+from collections.abc import Callable, Iterable
+from datetime import UTC, datetime
+from pathlib import Path
+
+from ..data.database import backup, clear_partials
+from ..data.permissions import try_to_restrict
+from ..data.store import Store
+
+# Every half hour while the till is on, so a dead computer costs at most half an hour of sales,
+# and so the night has its copies too without a schedule of its own.
+SNAPSHOT_EVERY = 30 * 60
+# After a failure, often: a stick that has been put back is used within a minute.
+RETRY_EVERY = 60
+# Four snapshots in a row have been missed: worth telling the clerk, and no single slow one does it.
+OVERDUE_AFTER = 4 * SNAPSHOT_EVERY
+# A day of copies from a till that stays on, to go back to just before a mistake.
+KEEP_SNAPSHOTS = 48
+# And the last copy of each of a month of days, for a mistake that is found late.
+KEEP_DAYS = 30
+
+# In UTC, so that names sort by time through a change of clocks, and with nothing that FAT refuses.
+_STAMP = "%Y%m%d-%H%M%S"
+_NAME = re.compile(r"napos-(\d{8}-\d{6})Z\.db")
+_SUBFOLDER = "napos-backups"
+
+
+class NotConnected(OSError):
+    """The folder that was chosen is not there, as when its stick has been pulled out."""
+
+
+def name_for(when: float) -> str:
+    return f"napos-{datetime.fromtimestamp(when, UTC).strftime(_STAMP)}Z.db"
+
+
+def _day(name: str) -> str | None:
+    """The local day a copy was made on, or None for a file that is not one of these."""
+    found = _NAME.fullmatch(name)
+    if not found:
+        return None
+    try:
+        made = datetime.strptime(found[1], _STAMP).replace(tzinfo=UTC)
+    except ValueError:
+        return None
+    return made.astimezone().date().isoformat()
+
+
+def doomed(names: Iterable[str], just_made: str) -> list[str]:
+    """The copies to remove once `just_made` is safely written. Other files are never among them."""
+    ours = sorted((name, day) for name in names if (day := _day(name)))
+    last_of_day = {day: name for name, day in ours}
+    kept = {just_made, *(name for name, _ in ours[-KEEP_SNAPSHOTS:])}
+    kept.update(last_of_day[day] for day in sorted(last_of_day)[-KEEP_DAYS:])
+    return [name for name, _ in ours if name not in kept]
+
+
+def due(last_good: float | None, failed_at: float | None, now: float) -> bool:
+    """Whether to try now. A clock that was put back makes it due rather than waiting out the difference."""
+    if failed_at is not None:
+        return not 0 <= now - failed_at < RETRY_EVERY
+    return last_good is None or not 0 <= now - last_good < SNAPSHOT_EVERY
+
+
+def overdue(configured: bool, last_good: float | None, now: float) -> bool:
+    return not configured or last_good is None or not 0 <= now - last_good < OVERDUE_AFTER
+
+
+def prepare(chosen: Path, till_folder: Path, till_id: str) -> Path:
+    """Make this till's own folder inside the one chosen, and return it.
+
+    It is made only here. A missing one later means the drive is not connected, even where an
+    empty mount point is left behind that would take the copies onto the till's own disk. Each
+    till has its own, so two that share a stick do not rotate each other's copies away.
+    """
+    real, own = chosen.resolve(), till_folder.resolve()
+    if real == own or own in real.parents:
+        raise ValueError("Choose a folder other than the till's own, best on a USB stick.")
+    name = f"{_SUBFOLDER}-{till_id}"
+    folder = real if real.name == name else real / name
+    folder.mkdir(exist_ok=True)
+    try_to_restrict(folder)
+    return folder
+
+
+def snapshot(database: Path, key: bytes, folder: Path, when: float) -> None:
+    """Write one checked copy of the open till's database, then remove the copies no longer kept."""
+    if not folder.is_dir():
+        raise NotConnected(errno.ENOENT, f"The backup drive is not connected: {folder} is not there.")
+    clear_partials(folder, _NAME.pattern)  # one that a power cut stopped had another name
+    made = folder / name_for(when)
+    backup(database, made, key, replace=True, live=True)
+    try:
+        for name in doomed((path.name for path in folder.iterdir()), made.name):
+            (folder / name).unlink()
+    except OSError as error:  # the new copy is safe; old ones only cost space
+        logging.getLogger(__name__).warning("an old backup could not be removed: %s", error)
+
+
+def problem(error: BaseException) -> str:
+    """Why a backup failed, for Admin."""
+    if isinstance(error, NotConnected):
+        return str(error.strerror)
+    if isinstance(error, OSError) and error.errno == errno.ENOSPC:
+        return "The backup drive is full."
+    return f"{error}" or type(error).__name__
+
+
+class Backups:
+    """Where a till's backups go and how the last one went. Kept in the till's settings."""
+
+    def __init__(self, store: Store, database: Path, key: bytes) -> None:
+        self.store = store
+        self.database = database
+        self.till_folder = database.parent
+        self._key = key
+        folder = store.setting("backup.folder")
+        last_good = store.setting("backup.last_good")
+        self.folder = Path(folder) if folder else None
+        self.last_good = float(last_good) if last_good else None
+        self.failed_at: float | None = None
+        self.error = ""
+
+    def till_id(self) -> str:
+        """A few characters that tell this till's copies from another's on the same stick."""
+        found = self.store.setting("backup.till")
+        if not found:
+            found = secrets.token_hex(3)
+            self.store.put_setting("backup.till", found)
+        return found
+
+    def chosen(self, folder: Path) -> None:
+        """Back up to `folder` from now on, starting at once."""
+        self.store.put_setting("backup.folder", str(folder))
+        self.folder, self.failed_at, self.error = folder, None, ""
+        self.last_good = None  # what is there is in another place; this one has no copy yet
+        self.store.put_setting("backup.last_good", "")
+
+    def due(self, now: float) -> bool:
+        return self.folder is not None and due(self.last_good, self.failed_at, now)
+
+    def overdue(self, now: float) -> bool:
+        return overdue(self.folder is not None, self.last_good, now)
+
+    def job(self, now: float) -> Callable[[], None]:
+        """The work of one backup, which touches nothing that the screen thread does."""
+        folder = self.folder
+        if folder is None:
+            raise ValueError("no backup folder is chosen")
+        database, key = self.database, self._key
+        return lambda: snapshot(database, key, folder, now)
+
+    def finished(self, started: float, error: BaseException | None) -> None:
+        if error is not None:
+            logging.getLogger(__name__).warning("the backup failed: %s", error)
+            self.failed_at, self.error = started, problem(error)
+            return
+        self.failed_at, self.error, self.last_good = None, "", started
+        try:
+            self.store.put_setting("backup.last_good", repr(started))
+        except Exception:  # the copy is good; only a restart would not know of it
+            logging.getLogger(__name__).exception("the backup time could not be saved")
