@@ -58,6 +58,7 @@ from ..services.day_close import (
     denomination_total,
     format_z_report,
 )
+from ..services.names import unique
 from ..services.refunds import RefundDesk
 from ..services.till import Resumed, SaveFailed, Till, open_demo
 from .agent_review import AgentReview
@@ -69,6 +70,7 @@ from .invoicing import Invoicing
 from .methods import SettingUpMethods
 from .paying import Paying
 from .paying_out import PayingOut, demo_payees
+from .picking import UNGROUPED, Choosing, Picking
 from .pictures import (
     PICTURES_PER_PAGE,
     decode_picture,
@@ -83,7 +85,7 @@ from .state import Good, Naming
 
 PAGE = 16  # product tiles on one page
 CLERK_PAGE = 6  # active clerks on one page of the start screen
-SIZE_ROWS = 8  # size choices on one page of the inline size picker
+SIZE_ROWS = 8  # choices on one page of an open group
 GROUP_PREFIX = "__group__:"
 ROWS = 4  # cart rows on one page
 REVERSAL_ROWS = 5  # payments on one page of the reversal panel
@@ -210,7 +212,7 @@ def demo_till(drawer: CashDrawer | None = None) -> Till:
 
 
 class Controller(
-    Paying, PayingOut, Invoicing, Correcting, Reporting, SettingUpMethods, ManagingStaff, BackingUp, QObject
+    Paying, PayingOut, Invoicing, Correcting, Reporting, SettingUpMethods, ManagingStaff, BackingUp, Choosing, QObject
 ):
     changed = Signal()
     weighingChanged = Signal()  # apart from `changed`, so a moving scale does not redraw the cart
@@ -282,7 +284,7 @@ class Controller(
         self._query = ""  # what the product tiles are narrowed to
         self._unknown_code = ""  # scanned just now and no product's
         self._page = 0
-        self._size_group: tuple[str, str] | None = None  # (group_name, category) open in the inline size picker
+        self._size_group: str | None = None  # the group whose choices are open on Sell
         self._size_page = 0
         self._cart_back = 0  # how many lines before the newest the cart view ends
         self._entry = ""
@@ -315,6 +317,8 @@ class Controller(
         self._admin_page = 0
         self._admin_query = ""
         self._admin_category = ""
+        self._admin_group = ""  # a group to show, or UNGROUPED
+        self._choosing: Picking | None = None
         self._picture_for = ""
         self._picture_busy = False
         self._picture_choices: list[tuple[str, bytes]] = []
@@ -1031,7 +1035,7 @@ class Controller(
         self._naming, self._new_name, self._new_barcode = None, "", ""
         self._attaching, self._attach_picked = "", False
         self._receiving, self._correcting, self._correction_reason = False, False, ""
-        self._drawer_action, self._marking = None, False
+        self._drawer_action, self._marking, self._choosing = None, False, None
         self._lock = Lock("admin", then=self._screen)
         self._emit()
 
@@ -1065,7 +1069,7 @@ class Controller(
         elif naming.purpose == "note":
             title = f"Note for Hold #{self._note_for}"
         elif naming.purpose == "search":
-            title = "Find a product by name or code"
+            title = "Find a product"
         elif naming.purpose == "barcode":
             title = f"Barcode for {self.products[self._admin].name}"
         elif naming.purpose == "correction_reason":
@@ -1079,7 +1083,7 @@ class Controller(
             "text": naming.text,
             # A capital starts each name; Shift gives one anywhere else.
             "upper": naming.shift
-            or (not naming.text and naming.purpose not in ("search", "admin_search", "barcode", "unit")),
+            or (not naming.text and naming.purpose not in ("search", "admin_search", "pick_search", "barcode", "unit")),
             "shift": naming.shift,
             "hint": "Scan it, or type it here."
             if naming.purpose == "barcode" and self.scanner is not None
@@ -1472,8 +1476,16 @@ class Controller(
         """The chosen tab, or Favourites once the category has no products on sale."""
         return self._category if self._category in self._categories() else FAVOURITES
 
+    def _grouped(self, group: str) -> list[Product]:
+        """The products on sale in this group, whatever their categories."""
+        return [p for p in self._members(group) if not p.hidden]
+
     def _shown(self) -> list[list[Product]]:
-        """The sell-grid tiles on the chosen tab or search query, collapsing same-group variants."""
+        """The sell-grid tiles on the chosen tab or search query, one for each group.
+
+        A category's tile for a group holds the whole group. A search or a pinned favourite holds the members
+        found, so that one alone is added with one tap.
+        """
         tab = self._tab
         filtered = filter_products(
             self.products.values(),
@@ -1481,20 +1493,19 @@ class Controller(
             "" if tab == FAVOURITES else tab,
             favourites_only=(tab == FAVOURITES),
         )
+        browsing = tab != FAVOURITES and not self._query.split()
         entries: list[list[Product]] = []
-        groups: dict[tuple[str, str], list[Product]] = {}
+        groups: dict[str, list[Product]] = {}
         for product in filtered:
-            if product.group_name:
-                group_key = (product.group_name.casefold(), product.category)
-                bucket = groups.get(group_key)
-                if bucket is None:
-                    bucket = [product]
-                    groups[group_key] = bucket
-                    entries.append(bucket)
-                else:
-                    bucket.append(product)
-            else:
+            if not product.group_name:
                 entries.append([product])
+                continue
+            group = product.group_name.casefold()
+            if group not in groups:
+                groups[group] = self._grouped(group) if browsing else [product]
+                entries.append(groups[group])
+            elif not browsing:
+                groups[group].append(product)
         return entries
 
     def _pages(self) -> int:
@@ -1508,12 +1519,11 @@ class Controller(
     def _tile(self, entry: list[Product]) -> dict[str, Any]:
         if len(entry) > 1:
             first = entry[0]
-            group_key = f"{GROUP_PREFIX}{first.group_name}\0{first.category}"
             return {
-                "key": group_key,
+                "key": f"{GROUP_PREFIX}{first.group_name}",
                 "picture": picture_source(next((p.picture for p in entry if p.picture), b"")),
                 "name": first.group_name,
-                "price": "Choose size",
+                "price": f"{len(self._grouped(first.group_name))} choices",
                 "left": "",
                 "grouped": True,
                 "group": first.group_name,
@@ -1533,16 +1543,8 @@ class Controller(
         }
 
     def _size_options(self) -> list[Product]:
-        """Visible non-hidden variants in the currently open size picker group."""
-        if self._size_group is None:
-            return []
-        group_name, category = self._size_group
-        wanted = group_name.casefold()
-        return [
-            p
-            for p in self.products.values()
-            if not p.hidden and p.group_name.casefold() == wanted and p.category == category
-        ]
+        """What the open group offers."""
+        return [] if self._size_group is None else self._grouped(self._size_group)
 
     def _size_pages(self, options: list[Product] | None = None) -> int:
         items = self._size_options() if options is None else options
@@ -1557,16 +1559,17 @@ class Controller(
         pages = self._size_pages(options)
         page = min(self._size_page, pages - 1)
         shown = options[page * SIZE_ROWS : (page + 1) * SIZE_ROWS]
+        # A label alone tells apart sizes of one thing, not different things that share a label.
+        one_thing = len({p.name.casefold() for p in options}) == 1
         return {
             "open": True,
             "group": options[0].group_name,
-            "category": options[0].category,
             "page": page,
             "pages": pages,
             "options": [
                 {
                     "key": p.key,
-                    "label": p.size_label or p.name,
+                    "label": (p.size_label or p.name) if one_thing else p.display_name,
                     "price": money(p.price) + (f" / {p.unit}" if p.weighed else ""),
                     "left": self._left(p),
                 }
@@ -1968,8 +1971,27 @@ class Controller(
         """The products shown in Admin Products, including hidden ones, narrowed by category and search."""
         items: Iterable[Product] = self.products.values()
         if self._admin_category:
-            items = (p for p in items if p.category == self._admin_category)
+            category = self._admin_category.casefold()
+            items = (p for p in items if p.category.casefold() == category)
+        if self._admin_group == UNGROUPED:
+            items = (p for p in items if not p.group_name)
+        elif self._admin_group:
+            wanted = self._admin_group.casefold()
+            items = (p for p in items if p.group_name.casefold() == wanted)
         return filter_products(items, self._admin_query, include_hidden=True)
+
+    def _supplier_names(self) -> list[str]:
+        """Suppliers products have, and the payees paid for stock, who can be one before anything is filed."""
+        payees = (
+            payee.name
+            for payee in self._payout_service.payees.values()
+            if payee.active
+            and (kind := self._payout_service.kinds.get(payee.kind_id)) is not None
+            and kind.active
+            and kind.brings_stock
+        )
+        found = [p.supplier for p in self.products.values()]
+        return unique([*found, *(name for name in payees if not supplier_problem(name))])
 
     def _admin_pages(self, count: int) -> int:
         return max((count - 1) // ADMIN_ROWS + 1, 1)
@@ -1992,13 +2014,15 @@ class Controller(
                     "key": q.key,
                     "name": q.display_name + (" (hidden)" if q.hidden else ""),
                     "price": money(q.price),
+                    "note": f"Group: {q.group_name}" if q.group_name else "",
                     "on": q.key == p.key and (self._attach_picked or not self._attaching),
                 }
                 for q in shown
             ],
             "search": self._admin_query,
             "categoryFilter": self._admin_category,
-            "filtered": bool(self._admin_query or self._admin_category),
+            "groupFilter": "Not grouped" if self._admin_group == UNGROUPED else self._admin_group,
+            "filtered": bool(self._admin_query or self._admin_category or self._admin_group),
             "newName": self._new_name,
             "newBarcode": self._new_barcode,
             "attaching": self._attaching,
@@ -2007,6 +2031,8 @@ class Controller(
             "groupName": p.group_name,
             "sizeLabel": p.size_label,
             "supplier": p.supplier,
+            "picker": self._picker_view(),
+            "groupEdit": self._group_view(),
             "receiving": self._receiving,
             "correcting": self._correcting,
             "correctionReason": self._correction_reason,
@@ -2055,7 +2081,13 @@ class Controller(
 
     @Slot()
     def openPictures(self) -> None:
-        if not (self._elevated and self._screen == "admin" and not self._new_name and not self._pricing):
+        if not (
+            self._elevated
+            and self._screen == "admin"
+            and not self._new_name
+            and not self._pricing
+            and not self._choosing
+        ):
             return
         self._picture_for = self._admin
         self._picture_choices = []
@@ -2405,7 +2437,7 @@ class Controller(
         self._staged_card, self._reversing = "", False
         self._parked_open, self._confirm_discard, self._note_for = False, None, None
         self._confirm_clear = False
-        self._notice, self._short, self._marking = [], set(), False
+        self._notice, self._short, self._marking, self._choosing = [], set(), False, None
         self._reset_paying()
         if screen == "reports" and self._screen != "reports":
             self._new_reports()  # before the passcode, so that an old report never comes back as today's
@@ -2448,7 +2480,7 @@ class Controller(
         if self._can_edit():
             self._confirm_clear = False
             self._unknown_code = ""
-            self._naming = Naming("search", self._query)
+            self._naming = Naming("search", self._query, hint="Name, code, category, supplier or group.")
             self._emit()
 
     def _search_for(self, text: str) -> None:
@@ -2773,13 +2805,13 @@ class Controller(
         if self._save(lambda: self.till.set_custom_passcode(not self.till.custom_passcode)):
             self._emit()
 
-    def _open_sizes(self, group: str, category: str) -> None:
+    def _open_sizes(self, group: str) -> None:
         if not self._can_edit():
             return
         self._confirm_clear = False
         self._custom, self._custom_label, self._custom_tax = False, "", ""
         self._unknown_code = ""
-        self._size_group, self._size_page = (group, category), 0
+        self._size_group, self._size_page = group, 0
         self._emit()
 
     @Slot()
@@ -2834,8 +2866,7 @@ class Controller(
         if not self._can_edit():
             return
         if key.startswith(GROUP_PREFIX):
-            group, _, category = key.removeprefix(GROUP_PREFIX).partition("\0")
-            self._open_sizes(group, category)
+            self._open_sizes(key.removeprefix(GROUP_PREFIX))
             return
         self._add_product(key)
 
@@ -2861,6 +2892,19 @@ class Controller(
             message = change()
         self._emit(message)
 
+    def _integer_only(self) -> bool:
+        """Whether the active keypad accepts whole numbers only (no decimal point)."""
+        if self._drawer_action is not None:
+            return False
+        if self._typing_code():
+            return True
+        if self._screen == "sell" and self._line is not None:
+            product = self._weighing_product()
+            return product is not None and not product.weighed
+        if self._screen == "refund":
+            return not self._desk.typing_allows_decimal()
+        return False
+
     @Slot(str)
     def key(self, pressed: str) -> None:
         if self._drawer_action is not None and self._drawer_action.kind == "no_sale":
@@ -2869,9 +2913,8 @@ class Controller(
             self._entry = self._entry[:-1]
         else:
             candidate = self._entry + pressed
-            typing_code = self._drawer_action is None and self._typing_code()
-            if typing_code:  # a code is plain digits
-                if pressed.isdigit() and len(candidate) <= 8:
+            if self._integer_only():
+                if pressed.isascii() and pressed.isdigit() and len(candidate) <= 8:
                     self._entry = candidate
                     self._emit()
                 return
@@ -3793,6 +3836,7 @@ class Controller(
                 (self._pricing or self._receiving or self._correcting or self._editing_tare)
                 and not self._attaching
                 and not self._marking
+                and not self._choosing
                 and not self._picture_for
             )
         if screen == "settings":
@@ -3908,6 +3952,7 @@ class Controller(
             and not self._editing_tare
             and not self._attaching
             and not self._marking
+            and not self._choosing
             and not self._picture_for
         )
 
@@ -3925,7 +3970,7 @@ class Controller(
                 return
             keys = [item.key for item in self._admin_products()]
             if product.key not in keys:
-                self._admin_query, self._admin_category = "", ""
+                self._admin_query, self._admin_category, self._admin_group = "", "", ""
                 keys = [item.key for item in self._admin_products()]
             self._admin = product.key
             self._admin_page = keys.index(product.key) // ADMIN_ROWS
@@ -4322,6 +4367,7 @@ class Controller(
         self._attach_picked = bool(self._attaching)
         self._new_name, self._new_barcode, self._receiving = "", "", False
         self._correcting, self._correction_reason, self._admin_notice = False, "", ""
+        self._choosing = None
         self._emit()
 
     @Slot(int)
@@ -4336,26 +4382,17 @@ class Controller(
             self._naming = Naming(
                 "admin_search",
                 self._admin_query,
-                title="Search products by name, barcode or code",
-                hint="Leave blank and tap OK to show all.",
+                title="Search products",
+                hint="Name, code, category, supplier or group. Blank shows all.",
             )
             self._emit()
 
     @Slot()
     def clearAdminFilters(self) -> None:
         if self._elevated and self._screen == "admin":
-            self._admin_query, self._admin_category, self._admin_page, self._admin_notice = "", "", 0, ""
+            self._admin_query, self._admin_category, self._admin_group = "", "", ""
+            self._admin_page, self._admin_notice = 0, ""
             self._emit()
-
-    @Slot()
-    def cycleAdminCategory(self) -> None:
-        if not (self._elevated and self._screen == "admin"):
-            return
-        choices = ["", *dict.fromkeys(p.category for p in self.products.values() if p.category)]
-        at = choices.index(self._admin_category) + 1 if self._admin_category in choices else 0
-        self._admin_category = choices[at % len(choices)]
-        self._admin_page = 0
-        self._emit()
 
     @Slot()
     def editPrice(self) -> None:
@@ -4375,38 +4412,26 @@ class Controller(
             self._emit()
 
     @Slot()
-    def editGroup(self) -> None:
-        if self._elevated and self._screen == "admin" and self._admin in self.products:
-            p = self.products[self._admin]
-            self._naming = Naming(
-                "group",
-                p.group_name,
-                title=f"Group for {p.display_name}",
-                hint="Products with the same group share one tile. Leave blank for none.",
-            )
-            self._emit()
-
-    @Slot()
     def editSize(self) -> None:
         if self._elevated and self._screen == "admin" and self._admin in self.products:
             p = self.products[self._admin]
             self._naming = Naming(
                 "size",
                 p.size_label,
-                title=f"Size for {p.name}",
-                hint="e.g. Small, Medium, Large. Leave blank for none.",
+                title=f"Option label for {p.name}",
+                hint="What sets it apart in its group, e.g. Small or Vanilla. Leave blank for none.",
             )
             self._emit()
 
-    @Slot()
-    def editSupplier(self) -> None:
+    def editSupplier(self, new: bool = False) -> None:
+        """Type the product's supplier: the one it has, or with `new` another, which cannot be blank."""
         if self._elevated and self._screen == "admin" and self._admin in self.products:
             p = self.products[self._admin]
             self._naming = Naming(
-                "supplier",
-                p.supplier,
+                "supplier_new" if new else "supplier",
+                "" if new else p.supplier,
                 title=f"Supplier of {p.display_name}",
-                hint="Where this product comes from. Leave blank for none.",
+                hint="Where this product comes from." + ("" if new else " Leave blank for none."),
             )
             self._emit()
 
@@ -4449,7 +4474,7 @@ class Controller(
             self._admin, self._new_name, self._new_barcode = changed.key, "", ""
             keys = [item.key for item in self._admin_products()]
             if changed.key not in keys:
-                self._admin_query, self._admin_category = "", ""
+                self._admin_query, self._admin_category, self._admin_group = "", "", ""
                 keys = [item.key for item in self._admin_products()]
             self._admin_page = keys.index(changed.key) // ADMIN_ROWS
             self._pricing, self._entry = False, ""
@@ -4582,7 +4607,7 @@ class Controller(
             category = next((c for c in known if c.casefold() == name.casefold()), name)
             if self._change_product(category=category):
                 self._known_categories = list(dict.fromkeys([*known, category]))
-                self._naming = None
+                self._naming, self._choosing = None, None
                 self._emit()
             else:
                 naming.message = self._message
@@ -4601,14 +4626,6 @@ class Controller(
                 naming.message = self._message
             self._emit()
             return
-        if naming.purpose == "group":
-            changed = replace(self.products[self._admin], group_name=name)
-            if self._save(lambda: self.till.put_product(changed)):
-                self._naming = None
-            else:
-                naming.message = self._message
-            self._emit()
-            return
         if naming.purpose == "size":
             changed = replace(self.products[self._admin], size_label=name)
             if self._save(lambda: self.till.put_product(changed)):
@@ -4617,8 +4634,9 @@ class Controller(
                 naming.message = self._message
             self._emit()
             return
-        if naming.purpose == "supplier":
-            if problem := supplier_problem(name):
+        if naming.purpose in ("supplier", "supplier_new"):
+            blank = naming.purpose == "supplier_new" and not name
+            if problem := "Type a supplier name." if blank else supplier_problem(name):
                 naming.message = problem
                 self._emit()
                 return
@@ -4630,7 +4648,7 @@ class Controller(
                 )
             changed = replace(self.products[self._admin], supplier=supplier)
             if self._save(lambda: self.till.put_product(changed)):
-                self._naming = None
+                self._naming, self._choosing = None, None
             else:
                 naming.message = self._message
             self._emit()
@@ -4667,7 +4685,6 @@ class Controller(
             return True
         return False
 
-    @Slot()
     def newCategory(self) -> None:
         if self._elevated and self._screen == "admin" and self._admin in self.products:
             self._naming = Naming(
@@ -4676,19 +4693,6 @@ class Controller(
                 hint="Type a category name for this product.",
             )
             self._emit()
-
-    @Slot()
-    def cycleCategory(self) -> None:
-        """The next category that products have, hidden ones too.
-
-        They keep their order and stay on offer when their last product moves on, so that going round finds each one.
-        """
-        found = (p.category for p in self.products.values() if p.category)
-        self._known_categories = choices = list(dict.fromkeys([*self._known_categories, *found]))
-        current = self.products[self._admin].category
-        at = choices.index(current) + 1 if current in choices else 0
-        if choices:
-            self._change_product(category=choices[at % len(choices)])
 
     @Slot()
     def toggleWeighed(self) -> None:
@@ -5143,7 +5147,7 @@ class Controller(
         def act() -> str:
             saved = self._desk.done
             with self.till.defer_drawer(pulses.append):
-                problem = self._desk.confirm(self._clerk or demo.ADMIN)
+                problem = self._desk.confirm(self._clerk or self._approver or demo.ADMIN)
             if saved is None and self._desk.done is not None and self._desk.done.cash:
                 self._drawer_activity += 1
             return problem

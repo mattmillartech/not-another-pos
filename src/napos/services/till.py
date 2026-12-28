@@ -483,6 +483,22 @@ class Till:
         self._reload(tuple(product.key for product in changed))
         self._switch_off_unmarked(before)
 
+    def set_group(self, keys: Iterable[str], group: str) -> None:
+        """Put these products in the group, or in none when it is blank, all or none."""
+        changed = [
+            replace(product, group_name=group)
+            for product in (self.products.get(key) for key in keys)
+            if product is not None and product.group_name != group
+        ]
+        if not changed:
+            return
+        with writing():
+            self.store.import_products(changed)
+        for product in changed:
+            self.catalog_revisions[product.key] = uuid4().hex  # a proposal made before this is out of date
+            self.products[product.key] = product  # still right if the read below fails
+        self._reload(tuple(product.key for product in changed))
+
     def import_products(
         self, products: Iterable[Product], counts: Mapping[str, int] | None = None, *, add_only: bool = False
     ) -> tuple[int, int]:
