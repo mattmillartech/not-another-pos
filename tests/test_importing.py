@@ -1,84 +1,199 @@
-"""Unit tests for USB root discovery and CSV export helpers in napos.ui.importing."""
+"""Unit tests for USB root discovery and CSV export helpers in napos.ui.importing and napos.ui.drives."""
 
 from __future__ import annotations
 
+import ctypes
 import os
+import struct
 from collections.abc import Callable
-from pathlib import Path, PureWindowsPath
+from ctypes import wintypes
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
 from napos.domain.catalog_csv import DryRunResult, RowError, export_errors_csv, starter_template_csv
-from napos.ui import importing
+from napos.ui import drives, importing
 
 
-def _patch_posix_roots(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[Path, Path, Path]:
+def _mountinfo_line(mount_point: Path | str, source: str = "/dev/sdb1", fstype: str = "vfat") -> str:
+    raw = mount_point.as_posix() if isinstance(mount_point, Path) else mount_point
+    escaped = raw.replace(" ", r"\040")
+    return f"42 1 8:17 / {escaped} rw,nosuid,nodev - {fstype} {source} rw"
+
+
+def _patch_linux_mountinfo(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    lines: list[str],
+    *,
+    use_tmp_roots: bool = True,
+) -> tuple[Path, Path, Path]:
+    mountinfo = tmp_path / "mountinfo"
+    mountinfo.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
     media = tmp_path / "media"
     run_media = tmp_path / "run_media"
     mnt = tmp_path / "mnt"
-    monkeypatch.setattr(importing.sys, "platform", "linux")
-    monkeypatch.setattr(importing, "_MEDIA_ROOTS", (media, run_media))
-    monkeypatch.setattr(importing, "_MNT_ROOTS", (mnt,))
+    monkeypatch.setattr(drives.sys, "platform", "linux")
+    monkeypatch.setattr(drives, "_MOUNTINFO", mountinfo)
+    if use_tmp_roots:
+        monkeypatch.setattr(drives, "_MEDIA_ROOTS", (media, run_media))
+        monkeypatch.setattr(drives, "_MNT_ROOTS", (mnt,))
     return media, run_media, mnt
 
 
-def test_empty_user_mount_parent_is_not_listed_as_usb_drive(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    media, run_media, _ = _patch_posix_roots(monkeypatch, tmp_path)
+def _fake_windows_kernel(
+    *,
+    system_dir: str = r"C:\Windows",
+    drive_types: dict[str, int],
+    bus_types: dict[str, int] | None = None,
+) -> MagicMock:
+    kernel = MagicMock()
+
+    def windows_directory(buffer: ctypes.Array[ctypes.c_wchar], size: int) -> int:
+        if not system_dir:
+            return 0
+        buffer.value = system_dir
+        return len(buffer.value)
+
+    kernel.GetSystemWindowsDirectoryW.side_effect = windows_directory
+    kernel.GetDriveTypeW.side_effect = drive_types.__getitem__
+
+    bus_map = bus_types or {}
+    handles: dict[int, str] = {}
+    next_handle = 10
+
+    def create_file(path: str, *_args: object) -> int:
+        nonlocal next_handle
+        drive = path.removeprefix("\\\\.\\")
+        if drive not in bus_map:
+            return int(ctypes.c_void_p(-1).value or -1)
+        handle = next_handle
+        next_handle += 1
+        handles[handle] = drive
+        return handle
+
+    def device_io_control(
+        handle: int,
+        code: int,
+        request: bytes,
+        request_size: int,
+        response: ctypes.Array[ctypes.c_char],
+        response_size: int,
+        returned: object,
+        overlapped: object,
+    ) -> bool:
+        assert code == drives.IOCTL_STORAGE_QUERY_PROPERTY
+        assert request == bytes(12) and request_size == 12
+        drive = handles.get(handle)
+        if drive is None:
+            return False
+        struct.pack_into("<I", response, 28, bus_map[drive])
+        ctypes.cast(returned, ctypes.POINTER(wintypes.DWORD)).contents.value = 32
+        return True
+
+    kernel.CreateFileW.side_effect = create_file
+    kernel.DeviceIoControl.side_effect = device_io_control
+    return kernel
+
+
+def _patch_windows(
+    monkeypatch: pytest.MonkeyPatch,
+    kernel: MagicMock,
+    drive_list: list[str],
+    accessible: set[str],
+) -> None:
+    monkeypatch.setattr(drives.sys, "platform", "win32")
+    monkeypatch.setattr(drives.os, "listdrives", lambda: drive_list, raising=False)
+    monkeypatch.setattr(drives.ctypes, "windll", SimpleNamespace(kernel32=kernel), raising=False)
+    monkeypatch.setattr(importing.Path, "home", lambda: SimpleNamespace(anchor="C:\\"))
+    real_isdir = os.path.isdir
+    monkeypatch.setattr(
+        importing.os.path,
+        "isdir",
+        lambda p: str(p) in accessible if str(p) in set(drive_list) else real_isdir(p),
+    )
+
+
+def test_linux_unmounted_local_directories_are_not_listed_as_usb_drives(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    media, run_media, mnt = _patch_linux_mountinfo(monkeypatch, tmp_path, [])
     (media / "till").mkdir(parents=True)
     (run_media / "till").mkdir(parents=True)
-    monkeypatch.setenv("USER", "till")
+    (mnt / "disks").mkdir(parents=True)
 
     assert importing._usb_roots() == []
 
 
-def test_real_drives_alongside_user_parent_skip_user_dir_and_keep_cap(
+def test_linux_mountinfo_filters_dev_mounts_decodes_escapes_and_keeps_cap(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    media, run_media, mnt = _patch_posix_roots(monkeypatch, tmp_path)
-    shop_usb = media / "till" / "SHOP_USB"
-    shop_usb.mkdir(parents=True)
-    (media / "till" / ".hidden").mkdir(parents=True)
-    (run_media / "till").mkdir(parents=True)
-    backup_usb = mnt / "BACKUP_USB_LONG_NAME"
-    backup_usb.mkdir(parents=True)
-    (mnt / "THIRD_USB").mkdir(parents=True)
-    monkeypatch.setenv("USER", "till")
+    media = tmp_path / "media"
+    run_media = tmp_path / "run_media"
+    mnt = tmp_path / "mnt"
+    shop_usb = media / "till" / "SHOP USB"
+    backup_usb = mnt / "BACKUP_DISK"
+    third_usb = run_media / "till" / "THIRD_USB_LONG_NAME"
+    nested_mnt = mnt / "nested" / "DEEP_USB"
+    tmpfs_usb = media / "till" / "RAM_DISK"
+    unmounted = mnt / "disks"
+    for folder in (shop_usb, backup_usb, third_usb, nested_mnt, tmpfs_usb, unmounted):
+        folder.mkdir(parents=True)
+
+    lines = [
+        _mountinfo_line("/", source="/dev/nvme0n1p2", fstype="ext4"),
+        _mountinfo_line(media, source="/dev/sda1", fstype="ext4"),
+        _mountinfo_line(tmpfs_usb, source="tmpfs", fstype="tmpfs"),
+        _mountinfo_line(nested_mnt, source="/dev/sdb9", fstype="vfat"),
+        _mountinfo_line(shop_usb, source="/dev/sdb1", fstype="vfat"),
+        _mountinfo_line(backup_usb, source="/dev/sdc1", fstype="exfat"),
+        _mountinfo_line(third_usb, source="/dev/sdd1", fstype="vfat"),
+    ]
+    _patch_linux_mountinfo(monkeypatch, tmp_path, lines)
 
     assert importing._usb_roots() == [
-        ("USB: SHOP_USB", shop_usb),
-        ("USB: BACKUP_USB_L", backup_usb),
+        ("USB: SHOP USB", shop_usb),
+        ("USB: THIRD_USB_LO", third_usb),  # automounted, so ahead of the disk under /mnt listed before it
     ]
 
 
-def test_unset_user_falls_back_to_getpass_getuser(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    media, _, _ = _patch_posix_roots(monkeypatch, tmp_path)
-    shop_usb = media / "till" / "SHOP_USB"
-    shop_usb.mkdir(parents=True)
-    monkeypatch.delenv("USER", raising=False)
-    monkeypatch.setattr(importing.getpass, "getuser", lambda: "till")
-
-    assert importing._usb_roots() == [("USB: SHOP_USB", shop_usb)]
-
-
-@pytest.mark.parametrize("exc_type", [OSError, KeyError])
-def test_unset_user_handles_getpass_errors_and_still_scans_standard_bases(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, exc_type: type[Exception]
+def test_linux_default_mount_bases_match_media_run_media_and_mnt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    _, _, mnt = _patch_posix_roots(monkeypatch, tmp_path)
-    backup_usb = mnt / "BACKUP_USB"
-    backup_usb.mkdir(parents=True)
-    monkeypatch.delenv("USER", raising=False)
+    lines = [
+        _mountinfo_line("/media/till/SHOP USB", source="/dev/sdb1"),
+        _mountinfo_line("/run/media/till/BACKUP_USB", source="/dev/sdc1"),
+        _mountinfo_line("/mnt/EXTRA", source="/dev/sdd1"),
+    ]
+    _patch_linux_mountinfo(monkeypatch, tmp_path, lines, use_tmp_roots=False)
+    existing = {str(Path("/media/till/SHOP USB")), str(Path("/run/media/till/BACKUP_USB"))}
+    monkeypatch.setattr(importing.os.path, "isdir", lambda p: str(p) in existing)
 
-    def _fail() -> str:
-        raise exc_type("no user")
-
-    monkeypatch.setattr(importing.getpass, "getuser", _fail)
-
-    assert importing._usb_roots() == [("USB: BACKUP_USB", backup_usb)]
+    assert importing._usb_roots() == [
+        ("USB: SHOP USB", Path("/media/till/SHOP USB")),
+        ("USB: BACKUP_USB", Path("/run/media/till/BACKUP_USB")),
+    ]
 
 
-def test_symlink_to_same_drive_is_deduplicated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    media, _, mnt = _patch_posix_roots(monkeypatch, tmp_path)
+def test_linux_usb_stick_comes_before_disks_mounted_earlier_under_mnt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    lines = [
+        _mountinfo_line("/mnt/data", source="/dev/sda3"),
+        _mountinfo_line("/mnt/windows", source="/dev/sda4"),
+        _mountinfo_line("/media/till/STICK", source="/dev/sdb1"),
+    ]
+    _patch_linux_mountinfo(monkeypatch, tmp_path, lines, use_tmp_roots=False)
+    monkeypatch.setattr(importing.os.path, "isdir", lambda p: True)
+
+    assert importing._usb_roots() == [("USB: STICK", Path("/media/till/STICK")), ("USB: data", Path("/mnt/data"))]
+
+
+def test_linux_deduplicates_duplicate_mounts_and_symlinks(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    media = tmp_path / "media"
+    mnt = tmp_path / "mnt"
     real_drive = mnt / "REAL_USB"
     real_drive.mkdir(parents=True)
     (media / "till").mkdir(parents=True)
@@ -87,26 +202,119 @@ def test_symlink_to_same_drive_is_deduplicated(monkeypatch: pytest.MonkeyPatch, 
         link.symlink_to(real_drive, target_is_directory=True)
     except OSError:
         pytest.skip("symlinks unavailable in this environment")
-    monkeypatch.setenv("USER", "till")
+
+    lines = [
+        _mountinfo_line(link, source="/dev/sdb1"),
+        _mountinfo_line(link, source="/dev/sdb1"),
+        _mountinfo_line(real_drive, source="/dev/sdb1"),
+    ]
+    _patch_linux_mountinfo(monkeypatch, tmp_path, lines)
 
     assert importing._usb_roots() == [("USB: LINK_USB", link)]
 
 
-def test_win32_filters_home_drive_case_insensitively_and_returns_early(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    media = tmp_path / "media"
-    (media / "POSIX_DRIVE").mkdir(parents=True)
-    monkeypatch.setattr(importing, "_MEDIA_ROOTS", (media,))
-    monkeypatch.setattr(importing, "_MNT_ROOTS", ())
-    monkeypatch.setattr(importing.sys, "platform", "win32")
-    monkeypatch.setattr(importing.os, "listdrives", lambda: ["C:\\", "D:\\"], raising=False)
-    monkeypatch.setattr(importing.Path, "home", classmethod(lambda cls: PureWindowsPath("c:\\Users\\till")))
-    real_isdir = os.path.isdir
-    fake_drives = {"C:\\": True, "D:\\": True}
-    monkeypatch.setattr(importing.os.path, "isdir", lambda p: fake_drives.get(str(p), real_isdir(p)))
+def test_linux_skips_inaccessible_mount_directories(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    mnt = tmp_path / "mnt"
+    missing = mnt / "MISSING_USB"
+    present = mnt / "PRESENT_USB"
+    present.mkdir(parents=True)
 
-    assert importing._usb_roots() == [("Drive D:", Path("D:\\"))]
+    lines = [
+        _mountinfo_line(missing, source="/dev/sdb1"),
+        _mountinfo_line(present, source="/dev/sdc1"),
+    ]
+    _patch_linux_mountinfo(monkeypatch, tmp_path, lines)
+
+    assert importing._usb_roots() == [("USB: PRESENT_USB", present)]
+
+
+def test_linux_unreadable_mountinfo_returns_empty_list(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(drives.sys, "platform", "linux")
+    monkeypatch.setattr(drives, "_MOUNTINFO", tmp_path / "does-not-exist")
+
+    assert importing._usb_roots() == []
+
+
+def test_win32_puts_a_removable_drive_before_internal_partitions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    drive_list = ["C:\\", "D:\\", "E:\\", "F:\\"]
+    kernel = _fake_windows_kernel(
+        system_dir=r"c:\Windows",
+        drive_types={
+            "C:\\": drives.DRIVE_FIXED,
+            "D:\\": drives.DRIVE_FIXED,
+            "E:\\": drives.DRIVE_FIXED,
+            "F:\\": drives.DRIVE_REMOVABLE,
+        },
+        bus_types={"D:": 11, "E:": 11},  # SATA internal partitions
+    )
+    _patch_windows(monkeypatch, kernel, drive_list, set(drive_list))
+
+    assert importing._usb_roots() == [("Drive F:", Path("F:\\")), ("Drive D:", Path("D:\\"))]
+
+
+def test_win32_puts_a_usb_fixed_drive_before_internal_sata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    drive_list = ["C:\\", "D:\\", "E:\\", "F:\\"]
+    kernel = _fake_windows_kernel(
+        system_dir=r"C:\Windows",
+        drive_types={
+            "C:\\": drives.DRIVE_FIXED,
+            "D:\\": drives.DRIVE_FIXED,
+            "E:\\": drives.DRIVE_FIXED,
+            "F:\\": drives.DRIVE_FIXED,
+        },
+        bus_types={"D:": 11, "E:": 11, "F:": drives.BUS_TYPE_USB},
+    )
+    _patch_windows(monkeypatch, kernel, drive_list, set(drive_list))
+
+    assert importing._usb_roots() == [("Drive F:", Path("F:\\")), ("Drive D:", Path("D:\\"))]
+
+
+def test_win32_skips_inaccessible_and_network_drives_deduplicates_and_caps_at_two(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    drive_list = ["C:\\", "E:\\", "F:\\", "F:\\", "G:\\", "H:\\", "Z:\\"]
+    kernel = _fake_windows_kernel(
+        system_dir=r"C:\Windows",
+        drive_types={
+            "C:\\": drives.DRIVE_FIXED,
+            "E:\\": drives.DRIVE_REMOVABLE,
+            "F:\\": drives.DRIVE_REMOVABLE,
+            "G:\\": drives.DRIVE_REMOVABLE,
+            "H:\\": drives.DRIVE_REMOVABLE,
+            "Z:\\": 4,  # DRIVE_REMOTE
+        },
+    )
+    # E:\ is inaccessible (e.g. empty card reader slot)
+    _patch_windows(monkeypatch, kernel, drive_list, {"C:\\", "F:\\", "G:\\", "H:\\", "Z:\\"})
+
+    assert importing._usb_roots() == [
+        ("Drive F:", Path("F:\\")),
+        ("Drive G:", Path("G:\\")),
+    ]
+
+
+def test_win32_still_offers_other_drives_when_system_directory_lookup_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    drive_list = ["C:\\", "F:\\"]
+    kernel = _fake_windows_kernel(
+        system_dir="",
+        drive_types={"C:\\": drives.DRIVE_FIXED, "F:\\": drives.DRIVE_REMOVABLE},
+    )
+    _patch_windows(monkeypatch, kernel, drive_list, set(drive_list))
+
+    assert importing._usb_roots() == [("Drive F:", Path("F:\\"))]
+
+
+def test_win32_keeps_a_mapped_share_within_reach_without_a_usb_stick(monkeypatch: pytest.MonkeyPatch) -> None:
+    drive_list = ["C:\\", "Z:\\"]
+    kernel = _fake_windows_kernel(drive_types={"C:\\": drives.DRIVE_FIXED, "Z:\\": 4})  # DRIVE_REMOTE
+    _patch_windows(monkeypatch, kernel, drive_list, set(drive_list))
+
+    assert list(drives.removable_roots()) == []
+    assert importing._usb_roots() == [("Drive Z:", Path("Z:\\"))]
 
 
 def _sample_dry_run() -> DryRunResult:

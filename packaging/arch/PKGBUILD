@@ -29,6 +29,7 @@ depends=(
   'xcb-util-keysyms'
   'xcb-util-renderutil'
   'xcb-util-wm'
+  'wayland'
 )
 makedepends=('python>=3.12' 'python-build' 'python-hatchling' 'python-pip')
 # The wheels are shipped as their publishers built them.
