@@ -24,6 +24,7 @@ def devices_view(
     *,
     printing: bool = False,
     scanning: bool = False,
+    scanned: bool = False,
 ) -> dict[str, Any]:
     return {
         "printer": settings.printer or "No printer",
@@ -35,6 +36,7 @@ def devices_view(
         "unit": unit,
         "printing": printing,
         "scanning": scanning,
+        "scanned": scanned,
     }
 
 
