@@ -102,7 +102,7 @@ def test_each_admin_section_leads_back_to_admin_without_locking(shop: Shop, scre
             assert not any(one.at.intersects(other.at) for other in header[number + 1 :]), one
     (back,) = [words for words in header if words.text == "Admin"]
     shop.tap_at(round(back.at.center().x()), round(back.at.center().y()))
-    assert shop.app.view["screen"] == "admin" and not shop.app.view["lock"]
+    assert shop.app.view["screen"] == "admin_home" and not shop.app.view["lock"]
 
 
 def test_refund_header_geometry_in_list_and_detail_modes(shop: Shop) -> None:
