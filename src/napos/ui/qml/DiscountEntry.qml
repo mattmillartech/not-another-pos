@@ -36,5 +36,5 @@ Item {
                     ? "$" + (root.entry || "0")
                     : (root.entry || "0") + "%"
     }
-    Keypad { app: root.app; y: root.keypadY }
+    Keypad { app: root.app; y: root.keypadY; allowDecimal: root.enteringValue }
 }

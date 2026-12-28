@@ -2,14 +2,7 @@
 
 from __future__ import annotations
 
-import os
-
 import pytest
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ.setdefault("QT_QUICK_BACKEND", "software")
-
-from PySide6.QtCore import qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
 from trial import wait_for_passcode
@@ -18,8 +11,6 @@ from napos.devices.base import DeviceStatus
 from napos.domain.scale import ScaleSimulator, WeighSettings
 from napos.ui.controller import Controller
 from napos.ui.window import make_view
-
-MESSAGES: list[str] = []
 
 
 def enter_passcode(controller: Controller, code: str = "1234") -> None:
@@ -40,15 +31,9 @@ def type_digits(controller: Controller, text: str) -> None:
         controller.key(ch)
 
 
-@pytest.fixture(scope="module")
-def app() -> QGuiApplication:
-    qInstallMessageHandler(lambda kind, context, text: MESSAGES.append(text))
-    return QGuiApplication.instance() or QGuiApplication([])
-
-
 @pytest.fixture
-def scale_screen(app):
-    MESSAGES.clear()
+def scale_screen(app, qt_messages: list[str]):
+    qt_messages.clear()
     clock = [1000.0]
     scale = ScaleSimulator(connected=True, clock=lambda: clock[0])
     controller = Controller(scale=scale)
@@ -58,7 +43,7 @@ def scale_screen(app):
     QTest.qWait(40)
     yield controller, scale, clock, view
     view.close()
-    errors = [m for m in MESSAGES if ".qml" in m]
+    errors = [m for m in qt_messages if ".qml" in m]
     assert not errors, errors
 
 
@@ -425,8 +410,10 @@ def test_offline_scale_warning_and_no_scale_behaviour(app: QGuiApplication) -> N
     assert with_offline.sale.lines[0].typed_weight is True
 
 
-def test_offline_scale_status_message_surfaces_and_renders_on_disconnect(app: QGuiApplication) -> None:
-    MESSAGES.clear()
+def test_offline_scale_status_message_surfaces_and_renders_on_disconnect(
+    app: QGuiApplication, qt_messages: list[str]
+) -> None:
+    qt_messages.clear()
     fault_message = "Permission denied on /dev/ttyUSB99. Check access or join the dialout or uucp group."
 
     class FaultyScale:
@@ -468,5 +455,5 @@ def test_offline_scale_status_message_surfaces_and_renders_on_disconnect(app: QG
         assert controller.sale.lines[0].quantity == 250
     finally:
         view.close()
-    errors = [m for m in MESSAGES if ".qml" in m]
+    errors = [m for m in qt_messages if ".qml" in m]
     assert not errors, errors

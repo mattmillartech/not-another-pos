@@ -2,34 +2,23 @@
 
 from __future__ import annotations
 
-import os
 import threading
 from pathlib import Path
 
 import pytest
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ.setdefault("QT_QUICK_BACKEND", "software")
-
-from PySide6.QtCore import QPoint, QRectF, Qt, qInstallMessageHandler
+from PySide6.QtCore import QPoint
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtQml import QQmlExpression, qmlContext
 from PySide6.QtQuick import QQuickItem, QQuickView
 from PySide6.QtTest import QTest
 from trial import wait_for_passcode
+from ui_helpers import assert_no_text_overlap
+from ui_helpers import enter as _enter_lock
+from ui_helpers import tap as click_view
 
 from napos.__main__ import till_for
 from napos.ui import importing, reporting
 from napos.ui.controller import Controller
 from napos.ui.window import make_view
-
-MESSAGES: list[str] = []
-
-
-@pytest.fixture(scope="module")
-def app() -> QGuiApplication:
-    qInstallMessageHandler(lambda kind, context, text: MESSAGES.append(text))
-    return QGuiApplication.instance() or QGuiApplication([])
 
 
 def _walk(item: QQuickItem) -> list[QQuickItem]:
@@ -60,45 +49,20 @@ def _find_visible_btn(view: QQuickView, text: str) -> QQuickItem:
 def _tap_item(view: QQuickView, item: QQuickItem) -> None:
     QTest.qWait(30)
     center = item.mapToScene(QPoint(int(item.width() / 2), int(item.height() / 2))).toPoint()
-    QTest.mouseClick(view, Qt.MouseButton.LeftButton, pos=center)
-    QTest.qWait(30)
-
-
-def _enter_lock(controller: Controller, code: str = "1234") -> None:
-    for digit in code:
-        controller.lockKey(digit)
-    controller.lockOk()
-    wait_for_passcode(controller)
+    click_view(view, center.x(), center.y())
 
 
 def _assert_no_text_overlap(view: QQuickView) -> None:
-    QTest.qWait(50)
-    boxes: list[tuple[str, QRectF]] = []
-    for item in _walk(view.rootObject()):
-        if not item.isVisible():
-            continue
-        if item.metaObject().className().startswith(("QQuickText", "Label_")) and item.property("text"):
-            wide, high = item.property("contentWidth"), item.property("contentHeight")
-            across, down = (
-                QQmlExpression(qmlContext(item), item, name).evaluate()[0]
-                for name in ("effectiveHorizontalAlignment", "verticalAlignment")
-            )
-            left = {2: 1.0, 4: 0.5}.get(across, 0.0) * (item.width() - wide)
-            top = {64: 1.0, 128: 0.5}.get(down, 0.0) * (item.height() - high)
-            at = item.mapRectToScene(QRectF(left, top, wide, high))
-            assert QRectF(0, 0, 1024, 768).contains(at), (item.property("text"), at)
-            boxes.append((item.property("text"), at))
-    for i, (text_a, rect_a) in enumerate(boxes):
-        for text_b, rect_b in boxes[i + 1 :]:
-            shared = rect_a.intersected(rect_b)
-            assert shared.width() <= 1 or shared.height() <= 4, (text_a, rect_a, text_b, rect_b)
+    assert_no_text_overlap(view)
 
 
-def test_setup_ok_enabled_before_recovery_confirmation_shows_reminder(app: QGuiApplication, tmp_path: Path) -> None:
+def test_setup_ok_enabled_before_recovery_confirmation_shows_reminder(
+    app: QGuiApplication, qt_messages: list[str], tmp_path: Path
+) -> None:
     till = till_for(["--trial", str(tmp_path)])
     assert till.needs_setup
     controller = Controller(till)
-    MESSAGES.clear()
+    qt_messages.clear()
     view = make_view(controller)
     view.show()
     QTest.qWait(50)
@@ -134,7 +98,7 @@ def test_setup_ok_enabled_before_recovery_confirmation_shows_reminder(app: QGuiA
     finally:
         view.close()
         till.close()
-    assert not [m for m in MESSAGES if ".qml" in m]
+    assert not [m for m in qt_messages if ".qml" in m]
 
 
 def test_folder_picker_folder_label_maps_home_usb_and_outside_paths(
@@ -178,7 +142,7 @@ def test_folder_picker_folder_label_maps_home_usb_and_outside_paths(
 
 
 def test_report_screen_shows_folder_label_and_busy_overlay_during_export(
-    app: QGuiApplication, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    app: QGuiApplication, qt_messages: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr(importing, "_usb_roots", list)
     books = tmp_path / "Books"
@@ -197,7 +161,7 @@ def test_report_screen_shows_folder_label_and_busy_overlay_during_export(
     controller = Controller()
     controller.set_import_folder(tmp_path)
     controller.start("Alex")
-    MESSAGES.clear()
+    qt_messages.clear()
     view = make_view(controller)
     view.show()
     QTest.qWait(50)
@@ -236,13 +200,15 @@ def test_report_screen_shows_folder_label_and_busy_overlay_during_export(
     finally:
         release.set()
         view.close()
-    assert not [m for m in MESSAGES if ".qml" in m]
+    assert not [m for m in qt_messages if ".qml" in m]
 
 
-def test_reversal_confirmation_buttons_use_danger_style_and_pay_keeps_primary(app: QGuiApplication) -> None:
+def test_reversal_confirmation_buttons_use_danger_style_and_pay_keeps_primary(
+    app: QGuiApplication, qt_messages: list[str]
+) -> None:
     controller = Controller()
     controller.start("Alex")
-    MESSAGES.clear()
+    qt_messages.clear()
     view = make_view(controller)
     view.show()
     QTest.qWait(50)
@@ -303,13 +269,15 @@ def test_reversal_confirmation_buttons_use_danger_style_and_pay_keeps_primary(ap
         assert undo_btn.property("primary") is False
     finally:
         view.close()
-    assert not [m for m in MESSAGES if ".qml" in m]
+    assert not [m for m in qt_messages if ".qml" in m]
 
 
-def test_payout_review_pages_stock_lines_and_hides_pager_for_five_or_fewer(app: QGuiApplication) -> None:
+def test_payout_review_pages_stock_lines_and_hides_pager_for_five_or_fewer(
+    app: QGuiApplication, qt_messages: list[str]
+) -> None:
     controller = Controller()
     controller.start("Alex")
-    MESSAGES.clear()
+    qt_messages.clear()
     view = make_view(controller)
     view.show()
     QTest.qWait(50)
@@ -386,4 +354,24 @@ def test_payout_review_pages_stock_lines_and_hides_pager_for_five_or_fewer(app: 
         assert _find_visible_text(view, lines_7[0]) is not None
     finally:
         view.close()
-    assert not [m for m in MESSAGES if ".qml" in m]
+    assert not [m for m in qt_messages if ".qml" in m]
+
+
+def test_drawing_a_folder_does_not_look_for_drives_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    looks: list[int] = []
+
+    def look() -> list[tuple[str, Path]]:
+        looks.append(1)
+        return [("USB: STICK", tmp_path)]
+
+    monkeypatch.setattr(importing, "_usb_roots", look)
+    picker = importing.FolderPicker(tmp_path)
+    assert not looks  # nothing is looked for until a chooser is drawn
+    first = picker.folder_view()
+    assert picker.folder_view() == first and len(looks) == 1
+    picker.browse(tmp_path)
+    picker.folder_view()
+    assert len(looks) == 2
+    picker.browse(tmp_path / "pulled-out")
+    picker.folder_view()
+    assert len(looks) == 3
