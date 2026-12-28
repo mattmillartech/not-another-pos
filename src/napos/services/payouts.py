@@ -157,13 +157,34 @@ class PayoutService:
         if attempt.person is None:
             return None, attempt, problem
         by = attempt.person
-        if not by.admin and (by.name != clerk or order.amount > self.till.clerk_payout_limit):
+        # A repeat of a payout already recorded is not counted against the limit a second time.
+        if not by.admin and (
+            by.name != clerk or (not self.book.recorded(request) and self.refusal(clerk, order.amount))
+        ):
             raise ValueError("an admin has to allow this payout")
         with writing():
             payout, new = self.book.save(request, order, paid, clerk, attempt.person.name)
         keys = [key for key, _ in order.received]
         problem = f"{problem} {self.till.saved(keys, cash=new and payout.source == CASH)}".strip()
         return payout, attempt, problem
+
+    def paid_today(self, clerk: str) -> int:
+        """What this clerk has paid out today on their own passcode, reversed payouts left out."""
+        today = local(self.till.store.clock()).date()
+        return sum(
+            payout.amount
+            for payout in self.book.all_between(period("day", today).bounds())
+            if payout.authorised_by == clerk and not payout.reverses and not payout.reversed_by
+        )
+
+    def refusal(self, clerk: str, amount: int) -> str:
+        """Why this clerk may not pay this amount without an admin, or nothing when they may."""
+        per, daily = self.till.clerk_limits(clerk)
+        if amount > per:
+            return f"over the {money(per)} limit for one payout"
+        if daily and (paid := self.paid_today(clerk)) + amount > daily:
+            return f"over the {money(daily)} daily limit, with {money(paid)} paid today"
+        return ""
 
     def reverse(
         self,

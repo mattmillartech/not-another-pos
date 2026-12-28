@@ -387,7 +387,8 @@ class Controller(
         self._admin_notice = ""  # non-error status message on Admin Products (e.g. export saved)
         self._discounting = ""  # "", "staff", "code" or "admin"
         self._editing_staff_limit = False
-        self._editing_payout_limit = False
+        self._editing_payout_limit = ""  # which limit is being typed: "per", "day", "own_per" or "own_day"
+        self._payout_panel = False
         self._clerk_payouts = False
         self._discount_line: int | None = None  # cart line being discounted, or None for whole sale
         self._admin_actor = ""  # the administrator who unlocked the current admin session
@@ -1124,7 +1125,7 @@ class Controller(
         self._elevated = False
         self._admin_actor = ""
         self._editing_staff_limit = False
-        self._editing_payout_limit = False
+        self._editing_payout_limit = ""
         self._drop_new_rate()
         self._pricing, self._editing_cost, self._editing_tare, self._entry = False, False, False, ""
         self._new_code = None
@@ -1510,11 +1511,12 @@ class Controller(
             "cashStep": self.till.cash_step,
             "staffLimit": _percent(self.till.staff_discount_limit),
             "editingStaffLimit": self._editing_staff_limit,
-            "payoutLimit": money(self.till.clerk_payout_limit) if self.till.clerk_payout_limit else "",
+            "clerkLimits": self._clerk_limits_view() if self._screen == "staff" else {},
             "editingPayoutLimit": self._editing_payout_limit,
+            "payoutPanel": self._payout_panel,
             "payoutLimitTyped": money(self._typed_cents() or 0) if self._editing_payout_limit else "",
             "clerkPayouts": self._clerk_payouts,
-            "offerPayouts": bool(self.till.clerk_payout_limit and self._clerk),
+            "offerPayouts": bool(self._clerk and self.till.clerk_limits(self._clerk)[0]),
             "canHold": self._can_hold(),
             "parkedOpen": self._parked_open,
             "parkedCount": len(self.till.parked),
@@ -2712,7 +2714,7 @@ class Controller(
         self._ask = None
         self._discounting, self._discount_line, self._new_code = "", None, None
         self._editing_staff_limit = False
-        self._editing_payout_limit = False
+        self._editing_payout_limit = ""
         self._naming, self._new_name, self._new_barcode = None, "", ""
         self._attaching, self._attach_picked = "", False
         self._receiving, self._correcting, self._correction_reason = False, False, ""
@@ -2746,7 +2748,7 @@ class Controller(
             screen == "payouts"
             and not self._elevated
             and (self._clerk_payouts or self._screen == "sell")
-            and bool(self.till.clerk_payout_limit and self._clerk)
+            and bool(self._clerk and self.till.clerk_limits(self._clerk)[0])
         )
         if screen not in ADMIN_SCREENS or self._clerk_payouts:
             self._elevated = False  # leaving the admin screens locks them
@@ -2763,6 +2765,8 @@ class Controller(
             self._new_invoices()
         if screen == "methods" and self._screen != "methods":
             self._new_methods()
+        if screen != "staff":
+            self._payout_panel = False
         if screen == "staff" and self._screen != "staff":
             self._new_staff()
         if screen == "import" and self._screen != "import" and not self._importer.busy:
@@ -3046,9 +3050,8 @@ class Controller(
     def _ask_payout(self, question: str) -> None:
         """A clerk confirms their own payout; over the limit, or with no passcode, an admin has to."""
         if len(self._payout_approvers()) == len(self.till.admins()):
-            limit = self.till.clerk_payout_limit
-            over = self._payouts.amount_due() > limit
-            question += f": over the {money(limit)} limit for clerks" if over else ": you have no passcode yet"
+            over = self._payout_service.refusal(self._clerk, self._payouts.amount_due())
+            question += f": {over}" if over else ": you have no passcode yet"
         self._lock = Lock("payout", self._clerk, message=question, record=self._record_payout)
         self._emit()
 
@@ -3056,7 +3059,8 @@ class Controller(
         """Admins, and the signed-in clerk if this payout is within the limit and they have a passcode."""
         admins = self.till.admins()
         clerk = self.till.people.get(self._clerk)
-        within = 0 < self._payouts.amount_due() <= self.till.clerk_payout_limit
+        due = self._payouts.amount_due()
+        within = due > 0 and not self._payout_service.refusal(self._clerk, due)
         if self._clerk_payouts and within and clerk and clerk.active and clerk.passcode and not clerk.admin:
             return [*admins, clerk]
         return admins
@@ -4235,7 +4239,7 @@ class Controller(
         if screen == "tax":
             return self.till.tax.enabled and self._rate is not None
         if screen == "staff":
-            return self._editing_staff_limit or self._editing_payout_limit
+            return self._editing_staff_limit or bool(self._editing_payout_limit)
         if screen == "refund":
             return self._desk.past is None or self._desk.number is None or self._desk.typing is not None
         if screen == "payouts":
@@ -5576,14 +5580,14 @@ class Controller(
     @Slot()
     def editStaffDiscountLimit(self) -> None:
         if self._elevated and self._screen == "staff":
-            self._editing_payout_limit = False
+            self._editing_payout_limit = ""
             self._editing_staff_limit, self._entry, self._new_code, self._rate = True, "", None, None
             self._emit()
 
     @Slot()
     def cancelStaffDiscountLimit(self) -> None:
         self._editing_staff_limit, self._entry = False, ""
-        self._editing_payout_limit = False
+        self._editing_payout_limit = ""
         self._emit()
 
     @Slot()
@@ -5604,25 +5608,83 @@ class Controller(
         self.cancelStaffDiscountLimit()
 
     @Slot()
-    def editClerkPayoutLimit(self) -> None:
+    def openClerkPayouts(self) -> None:
         if self._elevated and self._screen == "staff":
-            self._editing_staff_limit, self._editing_payout_limit, self._entry = False, True, ""
+            self._payout_panel = True
             self._emit()
 
     @Slot()
+    def closeClerkPayouts(self) -> None:
+        if self._elevated and self._screen == "staff":
+            self._payout_panel = False
+            self._emit()
+
+    @Slot(str)
+    def editClerkPayoutLimit(self, which: str) -> None:
+        if not (self._elevated and self._screen == "staff" and which in ("per", "day", "own_per", "own_day")):
+            return
+        if which.startswith("own") and not self._limited_clerk():
+            return
+        self._editing_staff_limit, self._editing_payout_limit, self._entry = False, which, ""
+        self._emit()
+
+    @Slot()
     def saveClerkPayoutLimit(self) -> None:
-        if not (self._elevated and self._screen == "staff" and self._editing_payout_limit):
+        which = self._editing_payout_limit
+        if not (self._elevated and self._screen == "staff" and which):
             return
         cents = self._typed_cents()
         if cents is None or not 0 <= cents <= MAX_RATE:
             self._emit(f"A limit is from $0.00 to {money(MAX_RATE)}.")
             return
         try:
-            self.till.set_clerk_payout_limit(cents)
+            if which == "per":
+                self.till.set_clerk_payout_limit(cents)
+            elif which == "day":
+                self.till.set_clerk_daily_limit(cents)
+            elif name := self._limited_clerk():
+                per, daily = self.till.clerk_limits(name)
+                self.till.set_own_clerk_limits(name, (cents, daily) if which == "own_per" else (per, cents))
         except SaveFailed as error:
             self._emit(f"Not saved: {error}")
             return
         self.cancelStaffDiscountLimit()
+
+    @Slot()
+    def shareClerkLimits(self) -> None:
+        """Put the picked clerk back on everyone's limits."""
+        if not (self._elevated and self._screen == "staff" and (name := self._limited_clerk())):
+            return
+        try:
+            self.till.set_own_clerk_limits(name, None)
+        except SaveFailed as error:
+            self._emit(f"Not saved: {error}")
+            return
+        self._emit()
+
+    def _limited_clerk(self) -> str:
+        """The clerk picked on the Staff screen, if limits apply to them (an admin has none)."""
+        name = str(self._staff_view().get("one", {}).get("name", ""))
+        person = self.till.people.get(name)
+        return name if person and not person.admin else ""
+
+    def _clerk_limits_view(self) -> dict[str, Any]:
+        def per_text(cents: int) -> str:
+            return money(cents) if cents else "Off"
+
+        def day_text(cents: int) -> str:
+            return money(cents) if cents else "No limit"
+
+        name = self._limited_clerk()
+        per, daily = self.till.clerk_limits(name) if name else (0, 0)
+        return {
+            "per": per_text(self.till.clerk_payout_limit),
+            "day": day_text(self.till.clerk_daily_limit),
+            "name": name,
+            "ownPer": per_text(per),
+            "ownDay": day_text(daily),
+            "own": bool(name and self.till.own_clerk_limits(name)),
+        }
 
     # ----- discount codes -----
 

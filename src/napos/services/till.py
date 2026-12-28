@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import json
 import logging
 import os
 import re
@@ -147,6 +148,7 @@ class Till:
         self.custom_passcode = store.custom_amount_passcode()
         self.staff_discount_limit = store.staff_discount_limit()
         self.clerk_payout_limit = int(store.setting("payouts.clerk_limit") or 0)  # cents; 0: admins only
+        self.clerk_daily_limit = int(store.setting("payouts.clerk_daily") or 0)  # cents; 0: no daily limit
         self.drawer_passcode = store.drawer_passcode()
         self._day = store.day_totals()
         self._day_stale = False  # something may have been saved since it was read
@@ -549,6 +551,30 @@ class Till:
         with writing():
             self.store.put_setting("payouts.clerk_limit", str(cents))
         self.clerk_payout_limit = cents
+
+    def set_clerk_daily_limit(self, cents: int) -> None:
+        with writing():
+            self.store.put_setting("payouts.clerk_daily", str(cents))
+        self.clerk_daily_limit = cents
+
+    def own_clerk_limits(self, name: str) -> tuple[int, int] | None:
+        """This clerk's own (per payout, per day) limits, or None while they have everyone's."""
+        own = json.loads(self.store.setting("payouts.clerk_own") or "{}").get(name)
+        return (int(own[0]), int(own[1])) if own else None
+
+    def clerk_limits(self, name: str) -> tuple[int, int]:
+        """What applies to this clerk: (per payout, per day) in cents."""
+        return self.own_clerk_limits(name) or (self.clerk_payout_limit, self.clerk_daily_limit)
+
+    def set_own_clerk_limits(self, name: str, limits: tuple[int, int] | None) -> None:
+        """Give one clerk their own limits, or with None put them back on everyone's."""
+        own = json.loads(self.store.setting("payouts.clerk_own") or "{}")
+        if limits is None:
+            own.pop(name, None)
+        else:
+            own[name] = list(limits)
+        with writing():
+            self.store.put_setting("payouts.clerk_own", json.dumps(own))
 
     def set_custom_passcode(self, required: bool) -> None:
         with writing():
