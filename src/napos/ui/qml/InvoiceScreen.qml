@@ -164,12 +164,21 @@ Item {
         }
         Label { width: parent.width; visible: !!screen.one.stands; wrapMode: Text.WordWrap; font.pixelSize: 14; color: "#4a545e"; text: screen.one.stands || "" }
     }
-    Btn {
-        x: 624; y: 552; width: 392; height: 56
-        visible: screen.mode === "list" && !!(screen.i.canReprint)
-        enabled: !screen.i.printing
-        text: screen.i.printing ? "Printing" : "Reprint receipt"
-        onTapped: screen.app.invoiceReprint()
+    Row {
+        x: 624; y: 552; spacing: 8
+        visible: screen.mode === "list" && !!(screen.i.canViewReceipt)
+        Btn {
+            width: screen.i.canReprint ? 192 : 392; height: 56
+            text: "View receipt"
+            onTapped: screen.app.invoiceViewReceipt()
+        }
+        Btn {
+            visible: !!(screen.i.canReprint)
+            width: 192; height: 56
+            enabled: !screen.i.printing
+            text: screen.i.printing ? "Printing" : "Reprint receipt"
+            onTapped: screen.app.invoiceReprint()
+        }
     }
     Btn { x: 624; y: 616; width: 392; height: 64; visible: screen.mode === "list" && !screen.one.canPay && !!screen.one.canUndo; danger: true; text: "Undo payment"; onTapped: screen.app.invoiceUndo() }
     Btn { x: 624; y: 616; width: 392; height: 64; visible: screen.mode === "list" && !!screen.one.canPay; primary: true; size: 22; text: "Record payment"; onTapped: screen.app.invoicePay() }

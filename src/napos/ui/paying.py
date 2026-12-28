@@ -264,8 +264,7 @@ class Paying:
         bill = self._billing
         if bill is None or self._pay != "invoice":
             return {}
-        all_saved = self._customers()
-        saved = self._customers(bill.query) if bill.query else all_saved
+        saved = self._customers(bill.query)
         pages = max((len(saved) - 1) // CUSTOMERS + 1, 1)
         page = min(bill.page, pages - 1)
         due_iso = due_date_for(self._invoice_today().date(), bill.term)
@@ -278,7 +277,6 @@ class Paying:
             "dueText": f"Due {due_date:%b} {due_date.day}, {due_date.year}",
             "terms": [{"key": key, "label": label, "on": key == bill.term} for key, label, _ in TERMS],
             "filter": bill.query,
-            "hasSaved": bool(all_saved),
             "saved": [
                 {"name": name, "on": name == bill.customer} for name in saved[page * CUSTOMERS : (page + 1) * CUSTOMERS]
             ],

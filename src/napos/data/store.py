@@ -121,6 +121,24 @@ class SavedReceipt:
 
 
 @dataclass(frozen=True)
+class SavedRefundReceipt:
+    """All persisted fields needed to rebuild a refund receipt for a saved refund."""
+
+    refund_id: int
+    sale_number: int
+    at: str
+    clerk: str
+    reason: str
+    total: int
+    tax_total: int
+    lines: tuple[ReceiptLine, ...]
+    handover: Handover
+    voucher_method: str = ""
+    voucher_denomination: int = 0
+    voucher_amount: int = 0  # what the vouchers settled, which can be less than their face value
+
+
+@dataclass(frozen=True)
 class PastSale:
     lines: list[SoldLine]
     names: list[str]
@@ -1022,15 +1040,20 @@ class Store:
         bounds: tuple[int, int] | None = None,
         query: str = "",
         method_keys: Sequence[str] = (),
-    ) -> list[tuple[int, str, str, int, int]]:
-        """Newest first: receipt number, time, clerk, total and how many refunds it has."""
+    ) -> list[tuple[int, str, str, int, int, bool]]:
+        """Newest first: receipt number, time, clerk, total, refund count, and whether it was corrected."""
         where, params = self._sales_where(bounds, query, method_keys)
         rows = self.db.execute(
-            "SELECT s.id, s.at, s.clerk, s.total, (SELECT count(*) FROM refund r WHERE r.sale_id = s.id)"
+            "SELECT s.id, s.at, s.clerk, s.total,"
+            " (SELECT count(*) FROM refund r WHERE r.sale_id = s.id),"
+            " EXISTS (SELECT 1 FROM payment_correction c WHERE c.sale_id = s.id)"
             f" FROM sale s{where} ORDER BY s.id DESC LIMIT ? OFFSET ?",
             (*params, limit, offset),
         ).fetchall()
-        return [(int(n), at, clerk, int(total), int(refunds)) for n, at, clerk, total, refunds in rows]
+        return [
+            (int(n), at, clerk, int(total), int(refunds), bool(corrected))
+            for n, at, clerk, total, refunds, corrected in rows
+        ]
 
     def sale_receipt(self, number: int) -> SavedReceipt:
         """Load all persisted fields needed to rebuild a receipt for `number`."""
@@ -1092,6 +1115,85 @@ class Store:
             payments=payments,
             change=change,
             corrected=corrected is not None,
+        )
+
+    def refund_id_for_request(self, request: str) -> int | None:
+        """Return the saved refund ID for `request`, or None if it has not been saved."""
+        row = self.db.execute("SELECT id FROM refund WHERE request = ?", (request,)).fetchone()
+        return int(row[0]) if row else None
+
+    def sale_refund_ids(self, number: int) -> tuple[int, ...]:
+        """Saved refund IDs for sale `number`, newest first."""
+        rows = self.db.execute("SELECT id FROM refund WHERE sale_id = ? ORDER BY id DESC", (number,)).fetchall()
+        return tuple(int(row[0]) for row in rows)
+
+    def refund_receipt(self, refund_id: int) -> SavedRefundReceipt:
+        """Load all persisted fields needed to rebuild a refund receipt for `refund_id`."""
+        row = self.db.execute(
+            "SELECT id, sale_id, at, clerk, reason, handover FROM refund WHERE id = ?",
+            (refund_id,),
+        ).fetchone()
+        if not row:
+            raise KeyError(refund_id)
+        sale_number = int(row[1])
+        line_rows = self.db.execute(
+            "SELECT s.name, s.unit, s.gross_weight, l.quantity, l.amount, l.tax"
+            " FROM refund_line l"
+            " JOIN sale_line s ON s.sale_id = ? AND s.position = l.position"
+            " WHERE l.refund_id = ?"
+            " ORDER BY l.position",
+            (sale_number, refund_id),
+        ).fetchall()
+        lines = tuple(
+            ReceiptLine(
+                name=name,
+                unit=unit if int(gross_weight) > 0 else "",
+                quantity=int(quantity),
+                gross_weight=int(quantity) if int(gross_weight) > 0 else 0,
+                tare_weight=0,
+                tare_source="",
+                typed_weight=False,
+                total_cents=int(amount),
+            )
+            for name, unit, gross_weight, quantity, amount, _tax in line_rows
+        )
+        total = sum(int(line_row[4]) for line_row in line_rows)
+        tax_total = sum(int(line_row[5]) for line_row in line_rows)
+        handover = _handover_from(row[5])
+        voucher_method = ""
+        voucher_denomination = 0
+        voucher_amount = 0
+        if handover.vouchers:
+            method_row = self.db.execute(
+                "SELECT method FROM refund_method WHERE refund_id = ? AND vouchers > 0 LIMIT 1",
+                (refund_id,),
+            ).fetchone()
+            if method_row:
+                voucher_method = str(method_row[0])
+                denom_row = self.db.execute(
+                    "SELECT denomination FROM standing_payment WHERE sale_id = ? AND method = ? AND denomination > 0 LIMIT 1",
+                    (sale_number, voucher_method),
+                ).fetchone()
+                if denom_row:
+                    voucher_denomination = int(denom_row[0])
+            settled = self.db.execute(
+                "SELECT coalesce(sum(amount), 0) FROM refund_method WHERE refund_id = ? AND vouchers > 0",
+                (refund_id,),
+            ).fetchone()
+            voucher_amount = int(settled[0])
+        return SavedRefundReceipt(
+            refund_id=int(row[0]),
+            sale_number=sale_number,
+            at=str(row[2]),
+            clerk=str(row[3]),
+            reason=str(row[4]),
+            total=total,
+            tax_total=tax_total,
+            lines=lines,
+            handover=handover,
+            voucher_method=voucher_method,
+            voucher_denomination=voucher_denomination,
+            voucher_amount=voucher_amount,
         )
 
     def _load_past_sale(self, number: int) -> _RefundContext:

@@ -54,6 +54,8 @@ class Invoicing:
             then: Callable[[], None] | None = None,
         ) -> None: ...
         def _clear_past_reprint(self) -> None: ...
+        def _clear_receipt_preview(self) -> None: ...
+        def _open_receipt_preview(self, number: int, screen: str) -> None: ...
         def _past_reprint_view(self, screen: str, number: int | None) -> dict[str, Any]: ...
         def _reprint_past(self, number: int, screen: str) -> None: ...
         def _ask_admin(
@@ -78,6 +80,7 @@ class Invoicing:
     @Slot(str)
     def invoicesTab(self, tab: str) -> None:
         self._clear_past_reprint()
+        self._clear_receipt_preview()
         self._invoice_does(lambda: self._invoices.show(tab))
 
     def invoicesShow(self, owed: bool) -> None:
@@ -86,16 +89,19 @@ class Invoicing:
     @Slot(str)
     def invoicesDatePreset(self, preset: str) -> None:
         self._clear_past_reprint()
+        self._clear_receipt_preview()
         self._invoice_does(lambda: self._invoices.set_date_preset(preset))
 
     @Slot()
     def invoicesSearch(self) -> None:
         self._clear_past_reprint()
+        self._clear_receipt_preview()
         self._invoice_note("Search invoices", self._invoices.query, self._invoices.set_query)
 
     @Slot()
     def invoicesResetFilters(self) -> None:
         self._clear_past_reprint()
+        self._clear_receipt_preview()
         self._invoice_does(self._invoices.reset_filters)
 
     @Slot(int)
@@ -105,7 +111,13 @@ class Invoicing:
     @Slot(int)
     def invoiceLook(self, number: int) -> None:
         self._clear_past_reprint()
+        self._clear_receipt_preview()
         self._invoice_does(lambda: self._invoices.look_at(number))
+
+    @Slot()
+    def invoiceViewReceipt(self) -> None:
+        if self._elevated and self._screen == "invoices" and self._invoices.mode == "list" and self._invoices.one:
+            self._open_receipt_preview(self._invoices.one.number, "invoices")
 
     @Slot()
     def invoiceReprint(self) -> None:
@@ -114,14 +126,17 @@ class Invoicing:
 
     @Slot()
     def invoicePay(self) -> None:
+        self._clear_receipt_preview()
         self._invoice_does(self._invoices.start_paying)
 
     @Slot()
     def invoiceUndo(self) -> None:
+        self._clear_receipt_preview()
         self._invoice_does(self._invoices.start_undoing)
 
     @Slot(int)
     def invoiceUndoPayment(self, payment_id: int) -> None:
+        self._clear_receipt_preview()
         self._invoice_does(lambda: self._invoices.start_undoing(payment_id))
 
     @Slot(str)
