@@ -17,7 +17,7 @@ from ..domain.refunds import CARDS, INVOICE, Choice, Method, MethodReturn, Plan,
 from ..domain.refunds import CASH as CASH_KEY
 from ..domain.sale import Line, ParkedCart, Payment, PendingCheckout, Product, Sale
 from ..domain.scale import WeighSettings
-from ..domain.shop import ShopProfile
+from ..domain.shop import RECEIPT_ASK, RECEIPT_MODES, ShopProfile
 from ..domain.tax import TaxRate, TaxSettings
 from .database import Connection, transaction
 
@@ -656,6 +656,7 @@ class Store:
             ("shop.name", clean.name),
             ("shop.receipt_header", clean.receipt_header),
             ("shop.receipt_footer", clean.receipt_footer),
+            ("shop.receipt_mode", clean.receipt_mode),
             ("cash.step", str(clean.cash_step)),
         ):
             self.db.execute("INSERT OR REPLACE INTO setting VALUES (?, ?)", (name, value))
@@ -667,11 +668,15 @@ class Store:
 
     def shop_profile(self) -> ShopProfile:
         values = dict(self.db.execute("SELECT name, value FROM setting WHERE name LIKE 'shop.%'").fetchall())
+        mode = values.get("shop.receipt_mode", RECEIPT_ASK)
+        if mode not in RECEIPT_MODES:
+            mode = RECEIPT_ASK
         return ShopProfile(
             name=values.get("shop.name", ""),
             receipt_header=values.get("shop.receipt_header", ""),
             receipt_footer=values.get("shop.receipt_footer", ""),
             cash_step=self.cash_step(),
+            receipt_mode=mode,
         ).normalized()
 
     # ----- weighing settings -----

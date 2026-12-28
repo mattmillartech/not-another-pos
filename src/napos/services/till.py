@@ -547,6 +547,13 @@ class Till:
             self.store.put_device_settings(settings)
         self.devices = settings
 
+    @property
+    def receipt_mode(self) -> str:
+        return self.shop_profile.receipt_mode
+
+    def set_receipt_mode(self, mode: str) -> None:
+        self.set_shop_profile(replace(self.shop_profile, receipt_mode=mode))
+
     def set_shop_profile(self, profile: ShopProfile) -> None:
         profile.check()
         clean = profile.normalized()

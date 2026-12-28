@@ -8,15 +8,22 @@ from .money import CASH_STEPS
 
 MAX_HEADER_LINES = 2
 
+RECEIPT_ASK = "ask"
+RECEIPT_AUTO_PRINT = "auto_print"
+RECEIPT_AUTO_QR = "auto_qr"
+RECEIPT_NONE = "none"
+RECEIPT_MODES = (RECEIPT_ASK, RECEIPT_AUTO_PRINT, RECEIPT_AUTO_QR, RECEIPT_NONE)
+
 
 @dataclass(frozen=True)
 class ShopProfile:
-    """The shop's identity, receipt header/footer text, and cash rounding rule."""
+    """The shop's identity, receipt header/footer text, cash rounding, and default receipt mode."""
 
     name: str = ""
     receipt_header: str = ""
     receipt_footer: str = ""
     cash_step: int = 1
+    receipt_mode: str = RECEIPT_ASK
 
     @property
     def header_lines(self) -> tuple[str, ...]:
@@ -31,11 +38,14 @@ class ShopProfile:
             receipt_header="\n".join(lines),
             receipt_footer=" ".join(self.receipt_footer.split()),
             cash_step=self.cash_step,
+            receipt_mode=self.receipt_mode,
         )
 
     def check(self) -> None:
         if isinstance(self.cash_step, bool) or self.cash_step not in CASH_STEPS:
             raise ValueError(f"cash rounding step must be one of {CASH_STEPS}")
+        if self.receipt_mode not in RECEIPT_MODES:
+            raise ValueError(f"receipt mode must be one of {RECEIPT_MODES}")
         if "\n" in self.name or "\r" in self.name:
             raise ValueError("shop name must be a single line")
         if "\n" in self.receipt_footer or "\r" in self.receipt_footer:

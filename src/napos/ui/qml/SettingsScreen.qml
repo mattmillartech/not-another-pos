@@ -92,6 +92,42 @@ Item {
         }
         Btn { width: 396; text: "Add a code"; visible: v.codes.length < 4; onTapped: componentRoot.app.startCode() }
     }
+    // Default receipt choice after each sale, above the bottom toggles.
+    Column {
+        x: 600
+        y: 528
+        spacing: 8
+        visible: codes.visible
+        Label { text: "After each sale (default receipt)" }
+        Grid {
+            columns: 2
+            spacing: 8
+            Btn {
+                width: 194; height: 48; size: 16
+                selected: (v.receiptMode || "ask") === "ask"
+                text: "Ask after sale"
+                onTapped: componentRoot.app.setReceiptMode("ask")
+            }
+            Btn {
+                width: 194; height: 48; size: 16
+                selected: v.receiptMode === "auto_print"
+                text: "Auto-print"
+                onTapped: componentRoot.app.setReceiptMode("auto_print")
+            }
+            Btn {
+                width: 194; height: 48; size: 16
+                selected: v.receiptMode === "auto_qr"
+                text: "Auto-show QR"
+                onTapped: componentRoot.app.setReceiptMode("auto_qr")
+            }
+            Btn {
+                width: 194; height: 48; size: 16
+                selected: v.receiptMode === "none"
+                text: "No receipt by default"
+                onTapped: componentRoot.app.setReceiptMode("none")
+            }
+        }
+    }
     // Below the longest list: four codes, which is the most, leave this row free.
     Row {
         x: 600

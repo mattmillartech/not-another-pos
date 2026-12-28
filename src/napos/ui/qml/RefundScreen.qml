@@ -114,12 +114,15 @@ Item {
         Row {
             x: 8; y: 568; spacing: 8
             id: actions
-            property int each: (600 - 8 * (1 + (screen.r.canReprint ? 1 : 0) + (screen.r.canCorrect ? 1 : 0))) / (2 + (screen.r.canReprint ? 1 : 0) + (screen.r.canCorrect ? 1 : 0))
-            Btn { width: actions.each; height: 64; text: "Everything"; onTapped: screen.app.refundAll(true) }
-            Btn { width: actions.each; height: 64; text: "Clear"; onTapped: screen.app.refundAll(false) }
+            property int count: 3 + (screen.r.canReprint ? 1 : 0) + (screen.r.canCorrect ? 1 : 0)
+            property int each: Math.floor((600 - 8 * (count - 1)) / count)
+            Btn { width: actions.each; height: 64; size: 16; text: "Everything"; onTapped: screen.app.refundAll(true) }
+            Btn { width: actions.each; height: 64; size: 16; text: "Clear"; onTapped: screen.app.refundAll(false) }
+            Btn { width: actions.each; height: 64; size: 16; text: "QR receipt"; onTapped: screen.app.refundQrReceipt() }
             Btn {
                 visible: !!(screen.r.canReprint)
                 width: actions.each; height: 64
+                size: 16
                 enabled: !screen.r.printing
                 text: screen.r.printing ? "Printing" : "Reprint receipt"
                 onTapped: screen.app.refundReprint()
@@ -262,5 +265,86 @@ Item {
         Label { anchors.horizontalCenter: parent.horizontalCenter; visible: !!screen.r.openByKey; font.pixelSize: 24; font.bold: true; text: "Open the drawer with its key." }
         Message { app: screen.app; anchors.horizontalCenter: parent.horizontalCenter; visible: screen.mode === "done" && text !== ""; width: 800; horizontalAlignment: Text.AlignHCenter }
         Btn { anchors.horizontalCenter: parent.horizontalCenter; width: 328; height: 72; primary: true; text: "Done"; onTapped: screen.app.refundBack() }
+    }
+
+    // ----- past sale QR receipt overlay -----
+    Rectangle {
+        visible: !!(screen.r.qr && screen.r.qr.image)
+        x: 0; y: 56; width: 1024; height: 712
+        color: "#eef1f4"
+
+        Column {
+            x: 36; y: 40; width: 456; spacing: 14
+            Label {
+                width: 456
+                font.pixelSize: 40
+                font.bold: true
+                text: "Receipt #" + ((screen.r.qr && screen.r.qr.receipt) || "")
+            }
+            Label {
+                width: 456
+                font.pixelSize: 22
+                color: "#4a545e"
+                text: (screen.r.qr && screen.r.qr.when) || ""
+            }
+            Label {
+                width: 456
+                font.pixelSize: 36
+                font.bold: true
+                text: "Total " + ((screen.r.qr && screen.r.qr.total) || "")
+            }
+            Label {
+                width: 456
+                wrapMode: Text.WordWrap
+                font.pixelSize: 18
+                color: "#4a545e"
+                text: "Scan this QR code with a phone camera to view a copy of this receipt offline. Nothing is printed or opened."
+            }
+            Label {
+                visible: !!(screen.r.qr && screen.r.qr.truncated)
+                width: 456
+                wrapMode: Text.WordWrap
+                font.pixelSize: 18
+                color: "#4a545e"
+                text: "Long basket summarized in QR code. The full sale stays saved under this receipt number."
+            }
+            Item { width: 1; height: 24 }
+            Btn {
+                width: 280
+                height: 72
+                primary: true
+                size: 22
+                text: "Close QR"
+                onTapped: screen.app.refundCloseQr()
+            }
+        }
+
+        Rectangle {
+            x: 528; y: 40; width: 460; height: 540
+            radius: 12
+            color: "#ffffff"
+            border.color: "#c3cad1"
+            border.width: 2
+            Column {
+                anchors.centerIn: parent
+                spacing: 12
+                Image {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: 400
+                    height: 400
+                    smooth: false
+                    cache: false
+                    fillMode: Image.PreserveAspectFit
+                    source: (screen.r.qr && screen.r.qr.image) || ""
+                }
+                Label {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    font.pixelSize: 18
+                    font.bold: true
+                    color: "#16202a"
+                    text: "Scan for receipt #" + ((screen.r.qr && screen.r.qr.receipt) || "")
+                }
+            }
+        }
     }
 }

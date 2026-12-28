@@ -30,6 +30,7 @@ from ..domain.catalog_csv import ImportMode, PresetName, parse_csv_bytes, valida
 from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS
 from ..domain.discount import CODE, PERCENT_POINTS, STAFF, Discount, admin_discount_label
 from ..domain.money import CASH_STEPS, ONE, line_total, money, parse_decimal, quantity_text
+from ..domain.qr import QrReceipt, format_qr_receipt
 from ..domain.receipt import ReceiptLine, format_receipt, format_receipt_line, sample_receipt
 from ..domain.refunds import CARDS, INVOICE
 from ..domain.sale import CUSTOM_LABEL, MAX_CUSTOM, Line, Payment, Product, Sale, item_count, scanned, supplier_problem
@@ -42,7 +43,7 @@ from ..domain.scale import (
     check_reading,
     tare_source_label,
 )
-from ..domain.shop import ShopProfile
+from ..domain.shop import RECEIPT_AUTO_PRINT, RECEIPT_AUTO_QR, RECEIPT_MODES, RECEIPT_NONE, ShopProfile
 from ..domain.tax import NO_TAX, TaxRate, TaxSettings, tax_on
 from ..services.access import Attempt, check, hash_passcode, in_use
 from ..services.agent import AgentDesk
@@ -299,7 +300,9 @@ class Controller(
         self._reversal_page = 0
         self._reset_paying()
         self._saved: dict[str, Any] = {}
+        self._last_qr: QrReceipt | None = None
         self._past_reprint: dict[str, Any] = {}
+        self._refund_qr: dict[str, Any] = {}
         self._message = ""
         self._admin = next(iter(self.products), "")
         self._admin_page = 0
@@ -1358,6 +1361,7 @@ class Controller(
             "custom": self._custom_view(),
             "customPasscode": self.till.custom_passcode,
             "cashStep": self.till.cash_step,
+            "receiptMode": self.till.receipt_mode,
             "staffLimit": _percent(self.till.staff_discount_limit),
             "editingStaffLimit": self._editing_staff_limit,
             "canHold": self._can_hold(),
@@ -3911,23 +3915,66 @@ class Controller(
         else:
             self.tap(product.key)
 
-    def _receipt_lines(self) -> list[str]:
-        """Each line of the sale on screen as the customer pays it."""
-        return [
-            format_receipt_line(
-                ReceiptLine(
-                    name=line.product.display_name,
-                    unit=line.product.unit if line.product.weighed else "",
-                    quantity=line.quantity,
-                    gross_weight=line.gross_weight,
-                    tare_weight=line.tare_weight,
-                    tare_source=line.tare_source,
-                    typed_weight=line.typed_weight,
-                    total_cents=line.gross,
-                )
+    def _receipt_items(self) -> tuple[ReceiptLine, ...]:
+        """Structured receipt lines for the sale on screen."""
+        return tuple(
+            ReceiptLine(
+                name=line.product.display_name,
+                unit=line.product.unit if line.product.weighed else "",
+                quantity=line.quantity,
+                gross_weight=line.gross_weight,
+                tare_weight=line.tare_weight,
+                tare_source=line.tare_source,
+                typed_weight=line.typed_weight,
+                total_cents=line.gross,
             )
             for line in self.sale.priced()
-        ]
+        )
+
+    def _receipt_lines(self) -> list[str]:
+        """Each line of the sale on screen as the customer pays it."""
+        return [format_receipt_line(item) for item in self._receipt_items()]
+
+    def _qr_for_current_sale(self, number: int, change: int) -> QrReceipt:
+        """Build an offline QR receipt for the sale on screen without customer PII or internal keys."""
+        sale = self.sale
+        when = datetime.fromtimestamp(self.now()).strftime("%Y-%m-%d %H:%M")
+        payments: list[tuple[str, int]] = []
+        for payment in sale.payments:
+            name = "Invoice" if payment.method == INVOICE else self._method_name(payment.method)
+            payments.append((name, payment.received or payment.applied))
+        return format_qr_receipt(
+            self.till.shop_profile,
+            number=number,
+            when=when,
+            lines=self._receipt_items(),
+            total=sale.total,
+            payments=payments,
+            discounts=sale.shelf_total - sale.subtotal + sale.discount_total,
+            tax_total=sale.tax_total,
+            rounding=sale.rounding,
+            change=change,
+        )
+
+    def _qr_for_saved(self, saved: SavedReceipt) -> QrReceipt:
+        """Build an offline QR receipt from a persisted sale without customer PII or internal keys."""
+        when = datetime.fromisoformat(saved.at).astimezone().strftime("%Y-%m-%d %H:%M")
+        payments: list[tuple[str, int]] = []
+        for payment in saved.payments:
+            name = "Invoice" if payment.method == INVOICE else self._method_name(payment.method)
+            payments.append((name, payment.received or payment.applied))
+        return format_qr_receipt(
+            self.till.shop_profile,
+            number=saved.number,
+            when=when,
+            lines=saved.lines,
+            total=saved.total,
+            payments=payments,
+            discounts=saved.discount,
+            tax_total=saved.tax_total,
+            rounding=saved.rounding,
+            change=saved.change,
+        )
 
     def _receipt(self, number: int, lines: list[str], change: int) -> tuple[str, ...]:
         """The whole receipt for the sale on screen, for the printer."""
@@ -4077,7 +4124,13 @@ class Controller(
         printer, receipt, number = self.printer, self._last_receipt, self._saved["receipt"]
         if printer is None:
             return
-        self._saved = {**self._saved, "printing": True, "printerAlert": "", "reprintStatus": ""}
+        self._saved = {
+            **self._saved,
+            "printing": True,
+            "printAttempted": True,
+            "printerAlert": "",
+            "reprintStatus": "",
+        }
         self._print_receipt(printer, receipt, number, reprint=reprint)
 
     def _print_receipt(self, printer: ReceiptPrinter, receipt: tuple[str, ...], number: str, *, reprint: bool) -> None:
@@ -4088,8 +4141,21 @@ class Controller(
                 logging.getLogger(__name__).warning("the receipt did not print: %s", code)
                 problem = f"{error} The sale is saved." if isinstance(error, DeviceError) else PRINTER_FAILED
             if self._saved.get("receipt") == number:
-                printed = "" if problem or not reprint else "Receipt reprinted."
-                self._saved = {**self._saved, "printing": False, "printerAlert": problem, "reprintStatus": printed}
+                if problem:
+                    printed = ""
+                elif reprint:
+                    printed = "Receipt reprinted."
+                elif self._saved.get("autoPrint"):
+                    printed = ""
+                else:
+                    printed = "Receipt printed."
+                self._saved = {
+                    **self._saved,
+                    "printing": False,
+                    "printed": bool(self._saved.get("printed")) or not problem,
+                    "printerAlert": problem,
+                    "reprintStatus": printed,
+                }
                 self._emit(self._message)
             elif problem and self._scan_active() and not self._message:
                 if code in ("printer_status_unknown", "printer_cancel_unconfirmed"):
@@ -4112,6 +4178,7 @@ class Controller(
         self._unsaved, self._recorded, self._active, self._restored = None, True, None, False
         lines = self._receipt_lines()
         self._last_receipt = self._receipt(number, lines, change)
+        self._last_qr = self._qr_for_current_sale(number, change)
         more = len(lines) - RECEIPT_ROWS
         bill = self.sale.invoice
         pulses: list[Callable[[], str]] = []
@@ -4119,6 +4186,9 @@ class Controller(
             drawer_alert = self.till.open_for_sale(number)
         receipt_no = str(number)
         printer, receipt = self.printer, self._last_receipt
+        mode = self.till.receipt_mode
+        auto_print = mode == RECEIPT_AUTO_PRINT and printer is not None
+        auto_qr = mode == RECEIPT_AUTO_QR
         self._saved = {
             "receipt": receipt_no,
             "total": money(self.sale.total),
@@ -4129,8 +4199,16 @@ class Controller(
             "drawerAlert": drawer_alert,
             "printerAlert": "",
             "reprintStatus": "",
-            "printing": printer is not None,
+            "printing": auto_print,
+            "printed": False,
+            "printAttempted": auto_print,
+            "autoPrint": auto_print,
             "canReprint": printer is not None,
+            "showQr": auto_qr,
+            "qrImage": self._last_qr.data_uri if auto_qr else "",
+            "qrPayload": self._last_qr.payload,
+            "qrTruncated": self._last_qr.truncated,
+            "noReceiptDefault": mode == RECEIPT_NONE,
             "simulated": "Demo: the printer and drawer are simulated, so nothing prints or opens."
             if self._simulated
             else "",
@@ -4146,17 +4224,47 @@ class Controller(
                 self._emit_drawer_fallback(problem)
 
         start_print = (
-            (lambda: self._print_receipt(printer, receipt, receipt_no, reprint=False)) if printer is not None else None
+            (lambda: self._print_receipt(printer, receipt, receipt_no, reprint=False))
+            if auto_print and printer is not None
+            else None
         )
         # Pulse the drawer before the receipt prints: the clerk owes change, and a shared transport must not drop it.
         self._dispatch_drawer(pulses, on_sale_drawer_problem, then=start_print)
 
     @Slot()
     def reprintReceipt(self) -> None:
-        """Print another copy, marked as one. The drawer stays shut and nothing is recorded."""
-        if self._screen == "saved" and self.printer is not None and not self._saved["printing"]:
-            self._print(reprint=True)
+        """Print the receipt (or a marked reprint if already attempted). Never opens the drawer or duplicates a sale."""
+        if self._screen == "saved" and self.printer is not None and not self._saved.get("printing"):
+            reprint = bool(self._saved.get("printAttempted"))
+            self._saved = {**self._saved, "autoPrint": False}
+            self._print(reprint=reprint)
             self._emit()
+
+    @Slot()
+    def showQrReceipt(self) -> None:
+        """Display the offline QR receipt on the saved screen without printing or opening the cash drawer."""
+        if self._screen != "saved" or self._last_qr is None:
+            return
+        self._saved = {
+            **self._saved,
+            "showQr": True,
+            "qrImage": self._saved.get("qrImage") or self._last_qr.data_uri,
+            "qrPayload": self._last_qr.payload,
+            "qrTruncated": self._last_qr.truncated,
+        }
+        self._emit()
+
+    @Slot()
+    def hideQrReceipt(self) -> None:
+        """Return from the QR receipt view to the saved sale summary."""
+        if self._screen == "saved" and self._saved.get("showQr"):
+            self._saved = {**self._saved, "showQr": False}
+            self._emit()
+
+    @Slot()
+    def noReceipt(self) -> None:
+        """Skip receipt delivery and return to Sell without printing."""
+        self.newSale()
 
     @Slot()
     def saveAgain(self) -> None:
@@ -4167,7 +4275,7 @@ class Controller(
     def newSale(self) -> None:
         if self.sale.frozen and not self._recorded:
             return  # money has been taken for the sale on screen
-        self._last_receipt, self._saved = (), {}
+        self._last_receipt, self._last_qr, self._saved = (), None, {}
         self._show_sale(self._new_sale(), uuid4().hex, None, self._clerk)
         self._screen = "sell" if self._clerk else "start"  # nobody is signed in after an admin settled a checkout
         self._staged_card, self._reversing, self._note_for = "", False, None
@@ -4922,6 +5030,13 @@ class Controller(
             self._emit()
 
     @Slot(str)
+    def setReceiptMode(self, mode: str) -> None:
+        if not self._elevated or mode not in RECEIPT_MODES:
+            return
+        if self._save(lambda: self.till.set_receipt_mode(mode)):
+            self._emit()
+
+    @Slot(str)
     def defaultRate(self, key: str) -> None:
         self._set_tax(default=key)
 
@@ -4978,6 +5093,7 @@ class Controller(
         number = self._desk.number if view.get("mode") == "sale" else None
         view.update(self._past_reprint_view("refund", number))
         view["canCorrect"] = number is not None and bool(self._desk.past and self._desk.past.tenders)
+        view["qr"] = self._refund_qr if number is not None and self._refund_qr.get("number") == number else {}
         if number is not None and self._corrections.book.history(number):
             view["paid"] += " (corrected)"
         return view
@@ -5020,6 +5136,7 @@ class Controller(
     def refundOpen(self, number: int) -> None:
         self._entry = ""
         self._clear_past_reprint()
+        self._refund_qr = {}
         self._desk_does(lambda: self._desk.open(number))
 
     @Slot()
@@ -5034,6 +5151,42 @@ class Controller(
             self._reprint_past(self._desk.number, "refund")
 
     @Slot()
+    def refundQrReceipt(self) -> None:
+        """Open the offline QR receipt for a past sale without printing or opening the drawer."""
+        if (
+            not self._elevated
+            or self._screen != "refund"
+            or self._desk.number is None
+            or self._desk.reviewing
+            or self._desk.done is not None
+        ):
+            return
+        number = self._desk.number
+        try:
+            saved = self.till.sale_receipt(number)
+        except KeyError:
+            self._emit(f"There is no sale {number}.")
+            return
+        qr = self._qr_for_saved(saved)
+        when = datetime.fromisoformat(saved.at).astimezone().strftime("%Y-%m-%d %H:%M")
+        self._refund_qr = {
+            "number": number,
+            "receipt": str(number),
+            "when": when,
+            "total": money(saved.total),
+            "image": qr.data_uri,
+            "payload": qr.payload,
+            "truncated": qr.truncated,
+        }
+        self._emit()
+
+    @Slot()
+    def refundCloseQr(self) -> None:
+        if self._refund_qr:
+            self._refund_qr = {}
+            self._emit()
+
+    @Slot()
     def refundOpenTyped(self) -> None:
         if self._entry.isdigit():
             self.refundOpen(int(self._entry))
@@ -5044,6 +5197,7 @@ class Controller(
     def refundBack(self) -> None:
         self._entry = ""
         self._clear_past_reprint()
+        self._refund_qr = {}
         self._desk_does(self._desk.leave_sale)
 
     @Slot(int, int)
