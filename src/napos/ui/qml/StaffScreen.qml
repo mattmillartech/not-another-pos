@@ -185,7 +185,7 @@ Item {
             Btn { y: 96; width: 480; height: 56; text: "One day: " + (screen.c.ownDay || ""); onTapped: screen.app.editClerkPayoutLimit("own_day") }
             Btn { y: 164; width: 480; height: 56; enabled: !!screen.c.own; text: "Use everyone's limits"; onTapped: screen.app.shareClerkLimits() }
         }
-        Btn { y: 624; width: 252; height: 56; text: "Done"; primary: true; onTapped: screen.app.closeClerkPayouts() }
+        Btn { y: 624; width: 252; height: 64; text: "Done"; primary: true; onTapped: screen.app.closeClerkPayouts() }
     }
     Item {
         x: 528; y: 72
