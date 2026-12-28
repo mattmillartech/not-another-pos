@@ -5024,10 +5024,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     @Slot(str)
     def refundReason(self, reason: str) -> None:
-        def act() -> None:
-            self._desk.reason = reason
-
-        self._desk_does(act)
+        self._desk_does(lambda: self._desk.set_reason(reason))
 
     @Slot()
     def refundReview(self) -> None:

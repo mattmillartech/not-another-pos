@@ -4030,3 +4030,41 @@ def test_agent_access_turns_off_and_the_till_closes_while_the_exchange_is_busy(
     finally:
         controller.close()
         till.close()
+
+
+def test_a_refund_is_saved_as_reviewed_or_not_at_all(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    sell(controller, "bread", "bread")
+    controller.newSale()
+    admin(controller, "refund")
+    controller.refundOpen(1)
+    controller.refundStep(0, 1)
+    controller.refundReason("Changed their mind")
+    controller.refundReview()
+    reviewed = controller.view["refund"]["gives"]
+    controller.refundReason("Something else")  # not while it is being reviewed
+    assert controller.view["refund"]["reason"] == "Changed their mind"
+
+    # Both loaves come back some other way while this one is being looked at.
+    store = controller.till.store
+    store.save_refund("elsewhere", 1, "Sam", "returned", store.quotes(1, [2000])[0])
+    controller.refundConfirm()
+    assert store.db.execute("SELECT count(*) FROM refund").fetchone()[0] == 1
+    assert "look at the refund again" in controller.view["message"] and reviewed
+    assert controller.view["refund"]["mode"] == "sale" and controller.view["refund"]["rows"][0]["back"] == "0"
+
+    controller.refundBack()
+    controller.go("sell")
+    controller.start("Alex")
+    sell(controller, "bread")
+    controller.newSale()
+    admin(controller, "refund")
+    controller.refundOpen(2)
+    controller.refundStep(0, 1)
+    controller.refundReason("Changed their mind")
+    controller.refundReview()
+    controller.refundConfirm()
+    assert controller.view["refund"]["mode"] == "done"
+    controller.refundReason("Something else")  # nor once it is saved
+    assert controller._desk.reason == "Changed their mind"

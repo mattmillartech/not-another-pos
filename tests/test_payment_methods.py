@@ -733,3 +733,25 @@ def test_an_older_demo_voucher_can_be_added_by_the_owner(tmp_path: Path) -> None
     sale.pay_other("Voucher", 1000)
     assert sale.complete
     till.close()
+
+
+def test_an_invoice_paid_after_the_review_does_not_turn_into_cash_unseen(
+    till: Till, drawer: CashDrawerSimulator
+) -> None:
+    number = invoiced(till, "tea")
+    desk = RefundDesk(till)
+    desk.open(number)
+    desk.everything(True)
+    desk.set_reason("Changed their mind")
+    desk.review()
+    assert desk.view()["gives"] == [{"label": "Take off the invoice", "amount": "$9.99"}]
+    service = InvoiceService(till, 5)
+    assert service.mark_paid("a", service.book.invoice(number), CASH, "", "Alex", "1234", 0.0)[0]
+    pulses = drawer.pulses
+
+    assert desk.view()["gives"] == [{"label": "Take off the invoice", "amount": "$9.99"}]  # still what was reviewed
+    assert "look at the refund again" in desk.confirm("Alex")
+    assert desk.done is None and till.past_sale(number).refunds == [] and drawer.pulses == pulses
+    assert desk.view()["mode"] == "sale" and desk.view()["gives"] == [{"label": "Cash", "amount": "$10.00"}]
+    desk.review()
+    assert not desk.confirm("Alex") and desk.done is not None and desk.done.cash == 1000
