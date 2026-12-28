@@ -113,11 +113,14 @@ class CorrectionDesk:
             return []
         rules = self.till.methods
         held = self.book.standing(self.number)
+        last = bool(held) and payment.position == held[-1].position
+        step = self.book.cash_step(self.number)
         keys = dict.fromkeys([CASH, *CARDS, *(m.key for m in self.till.others.values() if m.active)])
         return [
             (key, self._name(key))
             for key in keys
-            if key != payment.method and not refused_target(key, rules.get(key), self._name(key), held)
+            if key != payment.method
+            and not refused_target(key, rules.get(key), self._name(key), held, payment, last, step)
         ]
 
     def _cash_note(self, old: str, old_amount: int, new: str, new_amount: int) -> str:
