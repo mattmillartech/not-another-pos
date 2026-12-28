@@ -18,6 +18,7 @@ Rectangle {
         && !(header.app.view.lock && header.app.view.lock.title)
         && !(header.app.view.naming && header.app.view.naming.title)
         && !(header.app.view.drawer && header.app.view.drawer.kind)
+        && !(header.app.view.receiptPreview && header.app.view.receiptPreview.open)
     width: 1024
     height: 56
     color: admin ? "#6b2d0f" : "#1f3b57"

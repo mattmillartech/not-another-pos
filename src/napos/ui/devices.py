@@ -18,7 +18,13 @@ def after[T](current: T, choices: Sequence[T]) -> T:
     return choices[(at + 1) % len(choices)]
 
 
-def devices_view(settings: DeviceSettings, unit: str) -> dict[str, Any]:
+def devices_view(
+    settings: DeviceSettings,
+    unit: str,
+    *,
+    printing: bool = False,
+    scanning: bool = False,
+) -> dict[str, Any]:
     return {
         "printer": settings.printer or "No printer",
         "hasPrinter": bool(settings.printer),
@@ -27,7 +33,15 @@ def devices_view(settings: DeviceSettings, unit: str) -> dict[str, Any]:
         "port": settings.scale_port or "No scale",
         "speed": str(settings.scale_baud),
         "unit": unit,
+        "printing": printing,
+        "scanning": scanning,
     }
+
+
+def scan_summary(printers: int, ports: int) -> str:
+    printer_word = "printer" if printers == 1 else "printers"
+    port_word = "scale port" if ports == 1 else "scale ports"
+    return f"Found {printers} {printer_word} and {ports} {port_word}."
 
 
 def scale_line(reading: ScaleReading) -> str:
