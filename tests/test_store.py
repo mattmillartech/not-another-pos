@@ -1922,3 +1922,25 @@ def test_a_till_in_use_stays_said_when_its_mark_cannot_be_read(tmp_path: Path, m
             open_trial(folder, [BREAD], TaxSettings())
     finally:
         holder.release()
+
+
+def test_an_export_left_over_is_removed_before_an_upgrade_makes_another(
+    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "till"
+    folder.mkdir()
+    with monkeypatch.context() as old:
+        old.setattr(database, "MIGRATIONS", MIGRATIONS[:4])
+        connect(folder / "till.db", key).close()
+    (folder / "till.key").write_bytes(key)
+    left = folder / "till.db.export.partial-0123abcd"
+    left.write_bytes(b"half a copy")
+    real, there = database.backup, []
+
+    def upgrading(*arguments: Any, **options: Any) -> None:
+        there.append(left.exists())
+        real(*arguments, **options)
+
+    monkeypatch.setattr(database, "backup", upgrading)
+    open_trial(folder, [BREAD], TaxSettings()).close()
+    assert there and not there[0]

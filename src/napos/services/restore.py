@@ -132,11 +132,15 @@ def _move_aside(folder: Path, old_key: bytes | None, keep_database: bool) -> tup
 def _copy_private(source: Path, destination: Path) -> None:
     """Copy into a new file of this account's own, and have it on the disk."""
     os.close(os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-    try_to_restrict(destination)
-    with source.open("rb") as incoming, destination.open("r+b") as copy:
-        shutil.copyfileobj(incoming, copy)
-        copy.flush()
-        os.fsync(copy.fileno())
+    try:
+        try_to_restrict(destination)
+        with source.open("rb") as incoming, destination.open("r+b") as copy:
+            shutil.copyfileobj(incoming, copy)
+            copy.flush()
+            os.fsync(copy.fileno())
+    except BaseException:
+        destination.unlink(missing_ok=True)  # half a database is nothing to keep
+        raise
 
 
 def _put_back(folder: Path, kept: Path, moved: list[Path]) -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import io
 import shutil
 from pathlib import Path
@@ -658,3 +659,24 @@ def test_a_key_link_that_leads_nowhere_is_left_alone(
     with pytest.raises(restore.RestoreError, match="link"):
         restore.restore(copy, folder, lambda: recovery_text(key))
     assert (folder / "till.key").is_symlink()
+
+
+def test_a_database_that_cannot_be_copied_aside_leaves_nothing_behind(
+    shop: tuple[Path, Path, bytes, dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder, copy, key, _ = shop
+    (folder / "till.key").unlink()
+    before = contents(folder)
+    real = shutil.copyfileobj
+
+    def no_room(incoming: Any, outgoing: Any, *arguments: Any) -> None:
+        if any(folder.glob("replaced-*/till.db")):
+            outgoing.write(incoming.read(100))
+            raise OSError(errno.ENOSPC, "No space left on device")
+        real(incoming, outgoing, *arguments)
+
+    monkeypatch.setattr(shutil, "copyfileobj", no_room)
+    with pytest.raises(OSError, match="No space"):
+        restore.restore(copy, folder, lambda: recovery_text(key))
+    assert contents(folder) == before
+    assert not list(folder.glob("replaced-*"))

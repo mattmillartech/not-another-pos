@@ -157,7 +157,6 @@ class Backups:
         self._key = key
         # One copy at a time to a folder, as each clears the others' half copies there.
         self._writing: dict[Path, threading.Lock] = {}
-        clear_partials(database.parent, re.escape(f"{database.name}.export"))  # left by a power cut
         folder = store.setting("backup.folder")
         last_good = store.setting("backup.last_good")
         self.folder = Path(folder) if folder else None

@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import logging
 import os
+import re
 import secrets
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -16,7 +17,7 @@ from uuid import uuid4
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
 from .. import demo
-from ..data.database import connect
+from ..data.database import clear_partials, connect
 from ..data.keys import create_key, read_key, recovery_text, sync_folder
 from ..data.lock import CHECKING, OPEN, FolderLock, TillInUse, marked
 from ..data.permissions import try_to_restrict
@@ -1012,6 +1013,8 @@ def _open_locked(
         sync_folder(folder)
         key = create_key(key_file)
         try_to_restrict(database)
+    # An export that a power cut left is as large as the database. Cleared before an upgrade needs the room.
+    clear_partials(folder, re.escape(f"{DATABASE}.export"))
     store = Store(connect(database, key))
     try:
         try:
