@@ -868,6 +868,8 @@ class Till:
             if current is not None:
                 current.failures = person.failures
                 current.locked_until = person.locked_until
+                if person.passcode.partition("#")[0] == current.passcode:
+                    current.passcode = person.passcode  # its length, learnt on this sign-in
                 updated.append(current)
         if attempt.person is not None and attempt.person.name in self.people:
             attempt = Attempt(person=self.people[attempt.person.name], wait=attempt.wait)

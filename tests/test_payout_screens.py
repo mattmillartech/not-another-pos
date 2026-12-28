@@ -309,7 +309,7 @@ def test_a_trial_is_set_up_from_nothing_and_keeps_its_payouts(app, qt_messages: 
         controller.nameBack()
     write(controller, "suppliers")
     assert payouts(controller)["picked"] == {
-        "name": "Suppliers", "detail": "brings stock", "active": True, "bringsStock": True
+        "name": "Inventory", "detail": "brings stock", "active": True, "bringsStock": True
     }  # fmt: skip
     controller.payoutAdd()
     write(controller, "crew")
