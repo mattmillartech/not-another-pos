@@ -116,20 +116,32 @@ def _removable(folder: Path, made: str) -> list[Path]:
 
 
 def _make_room(made: Path, size: int) -> bool:
-    """Give up this till's oldest copy for a new one of `size`, where that can make room for it."""
-    old = _removable(made.parent, made.name)
-    while old:
+    """Give up this till's oldest copies for a new one of `size`, where that can make room for it."""
+    log = logging.getLogger(__name__)
+    old: list[tuple[Path, int]] = []
+    for path in _removable(made.parent, made.name):
+        try:
+            old.append((path, path.stat().st_size))
+        except OSError as error:
+            log.warning("an old backup could not be measured: %s", error)
+    reclaimable = sum(bytes_ for _, bytes_ in old)
+    removed = False
+    for path, bytes_ in old:
+        free = shutil.disk_usage(made.parent).free
+        if removed and free >= size:
+            return True
         # Where something else has filled the drive, or what is left will not go, giving up the history
         # would gain nothing. Asked again before each one, without those that could not be removed.
-        if shutil.disk_usage(made.parent).free + sum(path.stat().st_size for path in old) < size:
-            return False
+        if free + reclaimable < size:
+            break
+        reclaimable -= bytes_
         try:
-            old.pop(0).unlink()
+            path.unlink()
         except OSError as error:
-            logging.getLogger(__name__).warning("an old backup could not be removed: %s", error)
+            log.warning("an old backup could not be removed: %s", error)
         else:
-            return True
-    return False
+            removed = True
+    return removed
 
 
 def snapshot(database: Path, key: bytes, folder: Path, when: float) -> None:
