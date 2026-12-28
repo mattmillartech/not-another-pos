@@ -922,6 +922,36 @@ MIGRATIONS = (
         FROM payment p LEFT JOIN payment_correction c ON c.sale_id = p.sale_id AND c.position = p.position
             AND NOT EXISTS (SELECT 1 FROM payment_correction n WHERE n.previous = c.id);
     """,
+    # 42: index table tracking received stock movements with no standing payout, kept exact by triggers so
+    # unpaid receipt lookups scale with unpaid deliveries instead of all historical paid receipts.
+    """
+    CREATE TABLE unpaid_receipt (
+        movement_id INTEGER PRIMARY KEY REFERENCES stock_movement(id)
+    );
+    INSERT INTO unpaid_receipt (movement_id)
+    SELECT m.id FROM stock_movement m
+    WHERE m.kind = 'received'
+      AND NOT EXISTS (
+          SELECT 1 FROM payout_receipt l
+          WHERE l.movement_id = m.id
+            AND NOT EXISTS (SELECT 1 FROM payout r WHERE r.reverses = l.payout_id)
+      );
+    CREATE TRIGGER unpaid_receipt_on_receive AFTER INSERT ON stock_movement
+    WHEN NEW.kind = 'received'
+    BEGIN
+        INSERT INTO unpaid_receipt (movement_id) VALUES (NEW.id);
+    END;
+    CREATE TRIGGER unpaid_receipt_on_pay AFTER INSERT ON payout_receipt
+    BEGIN
+        DELETE FROM unpaid_receipt WHERE movement_id = NEW.movement_id;
+    END;
+    CREATE TRIGGER unpaid_receipt_on_reverse AFTER INSERT ON payout
+    WHEN NEW.reverses IS NOT NULL
+    BEGIN
+        INSERT OR IGNORE INTO unpaid_receipt (movement_id)
+        SELECT movement_id FROM payout_receipt WHERE payout_id = NEW.reverses;
+    END;
+    """,
 )
 
 
