@@ -111,12 +111,58 @@ class ReportStore:
     def closes(self) -> int:
         return int(self.db.execute("SELECT count(*) FROM day_close").fetchone()[0])
 
-    def close_history(self) -> list[CloseRecord]:
-        """All recorded day closes, newest first."""
-        rows = self.db.execute(
+    def last_close_at(self) -> str | None:
+        """The timestamp of the newest recorded day close, or None if none exist."""
+        row = self.db.execute("SELECT at FROM day_close ORDER BY id DESC LIMIT 1").fetchone()
+        return str(row[0]) if row else None
+
+    @staticmethod
+    def _close_where(seconds: tuple[int, int] | None, variance_only: bool) -> tuple[str, tuple[int, ...]]:
+        clauses: list[str] = []
+        params: list[int] = []
+        if seconds is not None:
+            clauses.append(_between("day_close"))
+            params.extend(seconds)
+        if variance_only:
+            clauses.append("counted <> expected")
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        return where, tuple(params)
+
+    def close_summary(
+        self,
+        seconds: tuple[int, int] | None = None,
+        variance_only: bool = False,
+    ) -> tuple[int, int]:
+        """Return (count, net_variance) for recorded day closes matching the filters."""
+        where, params = self._close_where(seconds, variance_only)
+        row = self.db.execute(
+            f"SELECT count(*), coalesce(sum(counted - expected), 0) FROM day_close{where}",
+            params,
+        ).fetchone()
+        return int(row[0]), int(row[1])
+
+    def close_history(
+        self,
+        seconds: tuple[int, int] | None = None,
+        variance_only: bool = False,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[CloseRecord]:
+        """Recorded day closes matching the filters, newest first."""
+        where, params = self._close_where(seconds, variance_only)
+        sql = (
             "SELECT id, at, closed_by, opening_float, cash_sales, cash_refunds, top_ups, drops,"
-            " payouts, invoice_cash, expected, counted, cash_corrections, denominations FROM day_close ORDER BY id DESC"
-        ).fetchall()
+            " payouts, invoice_cash, expected, counted, cash_corrections, denominations"
+            f" FROM day_close{where} ORDER BY id DESC"
+        )
+        query_params: list[int] = list(params)
+        if limit is not None:
+            sql += " LIMIT ? OFFSET ?"
+            query_params.extend((limit, offset))
+        elif offset:
+            sql += " LIMIT -1 OFFSET ?"
+            query_params.append(offset)
+        rows = self.db.execute(sql, tuple(query_params)).fetchall()
         return [self._close_record(row) for row in rows]
 
     def close_record(self, close_id: int) -> CloseRecord | None:

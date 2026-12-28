@@ -8,22 +8,27 @@ import os
 import stat
 import subprocess
 import sys
+import threading
+import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from itertools import pairwise
 from pathlib import Path
 from threading import Event, Thread
 from types import SimpleNamespace
 
 import anyio
 import pytest
-from mcp import Client, StdioServerParameters
+from mcp import Client, StdioServerParameters, types
 from sqlcipher3 import dbapi2 as sqlcipher
 
 from napos import demo
 from napos.agent import exchange as exchange_module
-from napos.agent.exchange import ACCESS, CATALOG, LOCK, REQUEST, RESULTS, Exchange, read_json
-from napos.agent.protocol import MAX_PENDING, MAX_PROPOSAL, Proposal
+from napos.agent import sdk as sdk_module
+from napos.agent import server as server_module
+from napos.agent.exchange import ACCESS, CATALOG, LOCK, REQUEST, RESULTS, Exchange, ExchangeBusy, read_json
+from napos.agent.protocol import MAX_BASE64, MAX_PENDING, MAX_PROPOSAL, Proposal
 from napos.agent.sdk import MAX_FRAME
 from napos.agent.server import Connector
 from napos.domain.sale import Product
@@ -558,3 +563,188 @@ def test_cancel_request_clears_request_while_keeping_access_and_proposals(desk: 
     desk.reset()
     with pytest.raises(ValueError, match="off"):
         desk.cancel_request()
+
+
+@pytest.mark.parametrize("method", ["list_products", "get_request", "propose", "list_proposals"])
+def test_connector_waits_for_briefly_held_lock(
+    desk: AgentDesk, held: Event, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    connector = Connector(desk.exchange.folder)
+    try_lock = exchange_module._try_lock
+    contended = False
+
+    def release_once_refused(fd: int) -> None:
+        nonlocal contended
+        try:
+            try_lock(fd)
+        except OSError:
+            contended = True
+            held.set()
+            raise
+
+    monkeypatch.setattr(exchange_module, "_try_lock", release_once_refused)
+    if method == "list_products":
+        result: object = connector.list_products(False)
+        assert isinstance(result, list) and len(result) == 1
+    elif method == "get_request":
+        assert connector.get_request() == {}
+    elif method == "propose":
+        proposed = connector.propose("change", PRODUCT.key, "", {"price_cents": 800})
+        assert proposed["status"] == "pending"
+    else:
+        assert connector.list_proposals() == []
+    assert contended
+
+
+def test_connector_times_out_when_lock_held_longer_than_wait(
+    desk: AgentDesk, held: Event, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(server_module, "CONNECTOR_LOCK_WAIT", 0.15)
+    connector = Connector(desk.exchange.folder)
+
+    with pytest.raises(ExchangeBusy, match=r"^The exchange is busy\. Try again\.$"):
+        connector.list_products(False)
+
+    async def call_over_sdk() -> types.CallToolResult:
+        params = types.CallToolRequestParams(name="list_products", arguments={})
+        return await sdk_module._call_tool(connector, params)
+
+    result = anyio.run(call_over_sdk)
+    assert result.is_error
+    assert len(result.content) == 1
+    assert isinstance(result.content[0], types.TextContent)
+    assert result.content[0].text == "The exchange is busy. Try again."
+
+
+def test_connector_fails_if_access_revoked_while_waiting_for_lock(
+    desk: AgentDesk, held: Event, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connector = Connector(desk.exchange.folder)
+    try_lock = exchange_module._try_lock
+
+    def revoke_and_release_once_refused(fd: int) -> None:
+        try:
+            try_lock(fd)
+        except OSError:
+            desk.exchange.revoke()
+            held.set()
+            raise
+
+    monkeypatch.setattr(exchange_module, "_try_lock", revoke_and_release_once_refused)
+    with pytest.raises(ValueError, match="Agent access is off"):
+        connector.list_products(False)
+
+
+def test_call_tool_offloads_blocking_io_and_keeps_heartbeat_responsive(
+    desk: AgentDesk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    desk.enable()
+    connector = Connector(desk.exchange.folder)
+    worker_threads: list[int] = []
+
+    def slow_list_products(missing_picture_only: bool) -> list[dict[str, object]]:
+        worker_threads.append(threading.get_ident())
+        time.sleep(0.25)
+        return []
+
+    monkeypatch.setattr(connector, "list_products", slow_list_products)
+
+    async def run_with_heartbeat() -> tuple[int, types.CallToolResult, list[float]]:
+        loop_thread = threading.get_ident()
+        ticks: list[float] = []
+        done = anyio.Event()
+
+        async def heartbeat() -> None:
+            while not done.is_set():
+                ticks.append(time.monotonic())
+                await anyio.sleep(0.02)
+
+        async def invoke() -> types.CallToolResult:
+            try:
+                params = types.CallToolRequestParams(name="list_products", arguments={})
+                return await sdk_module._call_tool(connector, params)
+            finally:
+                done.set()
+
+        result_box: list[types.CallToolResult] = []
+
+        async def run_invoke() -> None:
+            result_box.append(await invoke())
+
+        async with anyio.create_task_group() as group:
+            group.start_soon(heartbeat)
+            group.start_soon(run_invoke)
+
+        return loop_thread, result_box[0], ticks
+
+    loop_thread, result, ticks = anyio.run(run_with_heartbeat)
+    assert not result.is_error
+    assert worker_threads and worker_threads[0] != loop_thread
+    assert len(ticks) >= 5
+    max_gap = max(b - a for a, b in pairwise(ticks))
+    assert max_gap < 0.15
+
+
+def _error_text(result: types.CallToolResult) -> str:
+    assert result.is_error
+    assert len(result.content) == 1
+    assert isinstance(result.content[0], types.TextContent)
+    return result.content[0].text
+
+
+def test_validation_errors_report_sanitized_fields_and_omit_raw_values(desk: AgentDesk) -> None:
+    desk.enable()
+    connector = Connector(desk.exchange.folder)
+
+    async def call(name: str, arguments: dict[str, object]) -> str:
+        params = types.CallToolRequestParams(name=name, arguments=arguments)
+        return _error_text(await sdk_module._call_tool(connector, params))
+
+    async def check_all() -> None:
+        # propose_change: wrong type, missing required field, unknown extra key
+        wrong_price = await call("propose_change", {"product_key": PRODUCT.key, "price_cents": "SECRET_PRICE_850"})
+        assert "price_cents" in wrong_price and "int_type" in wrong_price
+        assert "SECRET_PRICE_850" not in wrong_price
+
+        missing_key = await call("propose_change", {})
+        assert "product_key" in missing_key and "missing" in missing_key
+
+        extra_key = await call("propose_change", {"product_key": PRODUCT.key, "bogus": "SECRET_EXTRA_VAL"})
+        assert "bogus" in extra_key and "extra_forbidden" in extra_key
+        assert "SECRET_EXTRA_VAL" not in extra_key
+
+        # propose_picture: oversized image_base64 and short request_id must not echo raw payload
+        huge_image = "SECRET_IMAGE_DATA_" + ("A" * (MAX_BASE64 + 10))
+        bad_picture = await call(
+            "propose_picture",
+            {"product_key": PRODUCT.key, "image_base64": huge_image, "request_id": "SECRET_SHORT_REQ"},
+        )
+        assert "image_base64" in bad_picture and "string_too_long" in bad_picture
+        assert "request_id" in bad_picture and "string_too_short" in bad_picture
+        assert "SECRET_IMAGE_DATA_" not in bad_picture
+        assert "SECRET_SHORT_REQ" not in bad_picture
+        assert len(bad_picture) <= sdk_module._MAX_VALIDATION_CHARS
+
+        # propose_product: wrong types on required fields
+        bad_product = await call("propose_product", {"name": 12345, "price_cents": True, "category": "Toys"})
+        assert "name" in bad_product and "string_type" in bad_product
+        assert "price_cents" in bad_product and "int_type" in bad_product
+        assert "12345" not in bad_product
+
+        # list_products: invalid bool, oversized extra key name, and many extra keys are bounded
+        bad_list = await call("list_products", {"missing_picture_only": "SECRET_BOOL_STR"})
+        assert "missing_picture_only" in bad_list and "bool_type" in bad_list
+        assert "SECRET_BOOL_STR" not in bad_list
+
+        huge_key_name = "k" * 500
+        many_extras: dict[str, object] = {huge_key_name: "SECRET_HUGE_VAL"}
+        for index in range(10):
+            many_extras[f"extra_{index}"] = f"SECRET_VAL_{index}"
+        bounded = await call("list_products", many_extras)
+        assert "extra_forbidden" in bounded
+        assert "SECRET_HUGE_VAL" not in bounded
+        assert "SECRET_VAL_0" not in bounded
+        assert huge_key_name not in bounded
+        assert len(bounded) <= sdk_module._MAX_VALIDATION_CHARS
+
+    anyio.run(check_all)

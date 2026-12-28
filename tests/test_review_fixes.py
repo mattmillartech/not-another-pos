@@ -41,6 +41,7 @@ def test_a_till_with_hardware_starts_and_reopening_keeps_the_drawer(tmp_path: Pa
     controller = Controller(till=till, hardware=hardware)
     try:
         admin(controller, "devices")
+        until(lambda: not controller.view["devices"]["scanning"])
         controller.nextPrinter()  # opens the devices again
         controller.toggleDrawerPluggedIn()  # and again
         controller.go("sell")

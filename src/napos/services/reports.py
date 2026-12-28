@@ -78,18 +78,24 @@ class ReportDesk:
         self.line_page = 0
         self.layout_page = 0
         self.table: Table | None = None  # the report on screen, once it is made
-        self.all_close_records: list[CloseRecord] = []  # all recorded closes when report == CLOSES
-        self.close_records: list[CloseRecord] = []  # filtered recorded closes when report == CLOSES
+        self.close_records: list[CloseRecord] = []  # visible page of recorded closes when report == CLOSES
+        self.closes_count = 0
+        self.closes_net_variance = 0
         self.closes_date_preset = "all"
         self.closes_variance_only = False
         self.label = ""
         self.file_name = ""  # for the report on screen, before a number is added to keep apart from another
+
+    @property
+    def can_export(self) -> bool:
+        return self.report == CLOSES or self.table is not None
 
     # ----- choosing -----
 
     def choose_report(self, report: str) -> None:
         if report == CLOSES:
             self.report = CLOSES
+            self.table = None
             self.picked, self.removing = 0, False
             self.page, self.line_page = 0, 0
             self.closes_date_preset = "all"
@@ -98,44 +104,37 @@ class ReportDesk:
         elif report in GROUPS:
             self._new(report)
 
+    def _closes_seconds(self) -> tuple[int, int] | None:
+        today = self.now().date()
+        if self.closes_date_preset == "today":
+            return dates(today, today).bounds()
+        if self.closes_date_preset == "7d":
+            return dates(today - timedelta(days=6), today).bounds()
+        if self.closes_date_preset == "30d":
+            return dates(today - timedelta(days=29), today).bounds()
+        return None
+
     def refresh_closes(self) -> None:
-        """Load the day_close history newest first into the closes table."""
-        self.all_close_records = self.book.close_history()
+        """Load the current page and summary of day_close history newest first."""
         self._apply_closes_filters()
 
     def _apply_closes_filters(self) -> None:
-        today = self.now().date()
-        records = self.all_close_records
-        if self.closes_date_preset == "today":
-            records = [r for r in records if local(r.at).date() == today]
-        elif self.closes_date_preset == "7d":
-            first = today - timedelta(days=6)
-            records = [r for r in records if first <= local(r.at).date() <= today]
-        elif self.closes_date_preset == "30d":
-            first = today - timedelta(days=29)
-            records = [r for r in records if first <= local(r.at).date() <= today]
-        if self.closes_variance_only:
-            records = [r for r in records if r.difference != 0]
-        self.close_records = records
-        raw = [
-            (
-                r.id,
-                r.at,
-                r.closed_by,
-                r.opening_float,
-                r.cash_sales,
-                r.cash_refunds,
-                r.top_ups,
-                r.drops,
-                r.payouts,
-                r.invoice_cash,
-                r.expected,
-                r.counted,
-                r.cash_corrections,
+        seconds = self._closes_seconds()
+        self.closes_count, self.closes_net_variance = self.book.close_summary(
+            seconds=seconds,
+            variance_only=self.closes_variance_only,
+        )
+        self.page = min(self.page, _pages(self.closes_count, CLOSES_ROWS) - 1)
+        if self.closes_count:
+            self.close_records = self.book.close_history(
+                seconds=seconds,
+                variance_only=self.closes_variance_only,
+                limit=CLOSES_ROWS,
+                offset=self.page * CLOSES_ROWS,
             )
-            for r in self.close_records
-        ]
-        self.table = closes_table(raw, local)
+        else:
+            self.close_records = []
+        self.table = None
         preset_labels = {
             "all": "All recorded day closes, newest first",
             "today": "Today",
@@ -149,7 +148,6 @@ class ReportDesk:
             )
         self.label = label
         self.file_name = f"day-closes-{self.now():%Y-%m-%d}.csv"
-        self.page = min(self.page, _pages(len(self.close_records), CLOSES_ROWS) - 1)
 
     def set_closes_date_preset(self, preset: str) -> None:
         if self.report == CLOSES and preset in CLOSES_DATE_PRESETS:
@@ -171,12 +169,12 @@ class ReportDesk:
             self._apply_closes_filters()
 
     def choose_period(self, name: str) -> None:
-        if name in PERIODS and self.table is None:
+        if self.report != CLOSES and name in PERIODS and self.table is None:
             self.period, self.back, self.removing, self.calendar_which = name, 0, False, ""
 
     def open_calendar(self, which: str) -> None:
         """Open the inline month grid for picking either the first or last custom date."""
-        if self.period != DATES or self.table is not None or which not in ("first", "last"):
+        if self.report == CLOSES or self.period != DATES or self.table is not None or which not in ("first", "last"):
             return
         target = self.first if which == "first" else self.last
         self.calendar_which = which
@@ -188,7 +186,7 @@ class ReportDesk:
 
     def calendar_step_month(self, by: int) -> None:
         """Move the displayed calendar month, clamped between EARLIEST and today's month."""
-        if self.period != DATES or self.table is not None or not self.calendar_which:
+        if self.report == CLOSES or self.period != DATES or self.table is not None or not self.calendar_which:
             return
         today = self.now().date()
         earliest_month = date(EARLIEST.year, EARLIEST.month, 1)
@@ -198,7 +196,7 @@ class ReportDesk:
 
     def pick_date(self, chosen: date | str) -> None:
         """Pick one day from the calendar grid, clamping the opposite bound if crossed."""
-        if self.period != DATES or self.table is not None or not self.calendar_which:
+        if self.report == CLOSES or self.period != DATES or self.table is not None or not self.calendar_which:
             return
         if isinstance(chosen, str):
             try:
@@ -222,11 +220,11 @@ class ReportDesk:
 
     def look_back(self, by: int) -> None:
         """Go through the days that were closed, one close at a time."""
-        if self.period == SINCE_CLOSE and self.table is None:
+        if self.report != CLOSES and self.period == SINCE_CLOSE and self.table is None:
             self.back = max(0, min(self.back + by, self.book.closes()))
 
     def choose_group(self, group: str) -> None:
-        if group in GROUPS[self.report] and self.table is None:
+        if self.report != CLOSES and group in GROUPS[self.report] and self.table is None:
             self.group, self.removing = group, False
             if self.report == SALES and not self.columns & set(columns_for(group)):
                 self.columns |= set(columns_for(group))  # none of those chosen goes with these rows
@@ -264,8 +262,10 @@ class ReportDesk:
         return saved is not None and replace(saved, id=0, name="") != self._layout()
 
     def pick_layout(self, number: int) -> None:
+        if self.report == CLOSES or self.table is not None:
+            return
         saved = next((layout for layout in self.layouts if layout.id == number), None)
-        if saved is None or saved.report != self.report or self.table is not None:
+        if saved is None or saved.report != self.report:
             return
         self.group, self.columns, self.period, self.back = saved.group, set(saved.columns), saved.period, 0
         self.first, self.last = saved.first or self.first, saved.last or self.last
@@ -327,6 +327,8 @@ class ReportDesk:
 
     def show(self) -> None:
         """Make the report from what is saved now."""
+        if self.report == CLOSES:
+            return
         try:
             self._make()
         except sqlcipher.Error as error:
@@ -352,7 +354,15 @@ class ReportDesk:
 
     def turn(self, by: int) -> None:
         if self.report == CLOSES:
-            self.page = max(0, min(self.page + by, _pages(len(self.close_records), CLOSES_ROWS) - 1))
+            new_page = max(0, min(self.page + by, _pages(self.closes_count, CLOSES_ROWS) - 1))
+            if new_page != self.page:
+                self.page = new_page
+                self.close_records = self.book.close_history(
+                    seconds=self._closes_seconds(),
+                    variance_only=self.closes_variance_only,
+                    limit=CLOSES_ROWS,
+                    offset=self.page * CLOSES_ROWS,
+                )
         elif self.table is None:
             self.layout_page = max(0, min(self.layout_page + by, _pages(len(self._mine()), LAYOUTS) - 1))
         else:
@@ -363,17 +373,46 @@ class ReportDesk:
         if self.table is not None:
             self.line_page = (self.line_page + 1) % _pages(len(self.table.lines), LINES)
 
+    def _closes_table(self) -> Table:
+        records = self.book.close_history(
+            seconds=self._closes_seconds(),
+            variance_only=self.closes_variance_only,
+        )
+        raw = [
+            (
+                r.id,
+                r.at,
+                r.closed_by,
+                r.opening_float,
+                r.cash_sales,
+                r.cash_refunds,
+                r.top_ups,
+                r.drops,
+                r.payouts,
+                r.invoice_cash,
+                r.expected,
+                r.counted,
+                r.cash_corrections,
+            )
+            for r in records
+        ]
+        return closes_table(raw, local)
+
     def export(self) -> tuple[str, str]:
         """The name and the contents of the file for the report on screen."""
-        if self.table is None:
+        if self.report == CLOSES:
+            table = self._closes_table()
+        elif self.table is not None:
+            table = self.table
+        else:
             raise ValueError("there is no report to export")
         saved = self._picked()
-        about = [("Report", self.table.title), ("Period", self.label), ("Made", f"{self.now():%Y-%m-%d %H:%M}")]
+        about = [("Report", table.title), ("Period", self.label), ("Made", f"{self.now():%Y-%m-%d %H:%M}")]
         if saved and not self.changed:
             about.append(("Layout", saved.name))
         if note := self._demo_note():
             about.append(("Demo", note))
-        return self.file_name, export_csv(self.table, about)
+        return self.file_name, export_csv(table, about)
 
     def _demo_note(self) -> str:
         """Close day in the demo starts from made-up takings that no sale stands behind."""
@@ -394,10 +433,8 @@ class ReportDesk:
         return view | (self._setup_view() if self.table is None else self._table_view(self.table))
 
     def _closes_view(self) -> dict[str, Any]:
-        start = self.page * CLOSES_ROWS
-        visible = self.close_records[start : start + CLOSES_ROWS]
-        net_variance = sum(r.difference for r in self.close_records)
-        count = len(self.close_records)
+        net_variance = self.closes_net_variance
+        count = self.closes_count
         return {
             "rows": [
                 {
@@ -409,7 +446,7 @@ class ReportDesk:
                     "difference": shown(r.difference, "variance"),
                     "hasVariance": r.difference != 0,
                 }
-                for r in visible
+                for r in self.close_records
             ],
             "totalLabel": f"{count} close" if count == 1 else f"{count} closes",
             "totalDifference": shown(net_variance, "variance"),

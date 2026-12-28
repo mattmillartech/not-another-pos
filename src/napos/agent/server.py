@@ -8,6 +8,9 @@ from pathlib import Path
 from .exchange import ACCESS, CATALOG, REQUEST, RESULTS, Exchange
 from .protocol import Kind, Proposal, mapping, token
 
+# Matches DECIDE_WAIT on the till side so normal 2-second till refreshes do not fail connector calls.
+CONNECTOR_LOCK_WAIT = 2.0
+
 
 class Connector:
     def __init__(self, folder: Path) -> None:
@@ -24,7 +27,7 @@ class Connector:
     def _session(self, *, inbox: bool = True) -> Iterator[None]:
         if not self.exchange.active():
             raise ValueError("Agent access is off.")
-        with self.exchange.locked(inbox=inbox):
+        with self.exchange.locked(inbox=inbox, wait=CONNECTOR_LOCK_WAIT):
             yield
 
     def get_request(self) -> dict[str, object]:
