@@ -1082,6 +1082,96 @@ def test_barcodes_are_unique_and_can_be_swapped_in_one_import(store: Store) -> N
     with pytest.raises(sqlcipher.IntegrityError):
         store.put_product(replace(SOAP, barcode="2"))
 
+    # A duplicate barcode inside a bulk import rolls back barcode clearing and movements.
+    before_products = store.products()
+    before_moves = store.db.execute("SELECT count(*) FROM stock_movement").fetchone()[0]
+    with pytest.raises(sqlcipher.IntegrityError):
+        store.import_products(
+            [
+                replace(BREAD, barcode="99"),
+                Product("dup", "Dup", 100, "Food", stock=5000, barcode="99"),
+            ]
+        )
+    assert store.products() == before_products
+    assert store.db.execute("SELECT count(*) FROM stock_movement").fetchone()[0] == before_moves
+
+
+def test_bulk_import_batches_sql_and_chunks_large_product_reads(store: Store) -> None:
+    count = 600
+    batch = [
+        Product(f"item-{i:04d}", f"Item {i}", 100 + i, "Food", stock=5000, barcode=f"8{i:05d}", code=f"K{i:04d}")
+        for i in range(count)
+    ]
+    statements: list[str] = []
+    store.db.set_trace_callback(statements.append)
+    try:
+        added, updated = store.import_products(batch)
+    finally:
+        store.db.set_trace_callback(None)
+
+    assert (added, updated) == (count, 0)
+    selects = [s for s in statements if s.lstrip().upper().startswith("SELECT")]
+    # One product prefetch, one tax_rate prefetch, and two 500-key stock_movement chunks.
+    assert len(selects) <= 4
+    # Bound total SQL executions (upserts + opening movements + prefetches + transaction statements).
+    assert len(statements) <= count * 2 + 10
+
+    # Reading >500 keys via Store.products(keys) chunks the IN clause and preserves p.rowid order.
+    reversed_keys = [product.key for product in reversed(batch)]
+    loaded = store.products(reversed_keys)
+    assert [product.key for product in loaded] == [product.key for product in batch]
+    assert all(product.stock == 5000 for product in loaded)
+
+
+def test_import_products_handles_duplicate_keys_and_uncounted_corrections(store: Store) -> None:
+    initial_bread = store.stock("bread")
+    batch = [
+        Product("dup-new", "Dup New 1", 100, "Food", stock=10000),
+        Product("dup-new", "Dup New 2", 150, "Food", stock=25000),
+        replace(BREAD, stock=None),
+        replace(BREAD, stock=12000),
+    ]
+    store.import_products(batch, counts={"soap": 3000, "bread": 12000})
+
+    by_key = {p.key: p for p in store.products(["dup-new", "bread", "soap"])}
+    assert by_key["dup-new"].price == 150 and by_key["dup-new"].stock == 10000
+    assert by_key["bread"].stock == 12000
+    assert by_key["soap"].stock is None
+
+    dup_moves = store.db.execute(
+        "SELECT quantity, note FROM stock_movement WHERE product_key = 'dup-new' ORDER BY id"
+    ).fetchall()
+    assert dup_moves == [(10000, "opening count")]
+    bread_moves = store.db.execute(
+        "SELECT quantity, note FROM stock_movement WHERE product_key = 'bread' ORDER BY id"
+    ).fetchall()
+    assert bread_moves[-1] == (12000 - initial_bread, "opening count")
+    assert all(note != "CSV import" for _, note in bread_moves)
+    soap_moves = store.db.execute("SELECT quantity, note FROM stock_movement WHERE product_key = 'soap'").fetchall()
+    assert soap_moves == []
+
+
+def test_till_import_products_reloads_only_affected_keys(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    muffin = Product("muffin", "Muffin", 350, "Food", stock=4000)
+    store.put_product(muffin)
+    till = Till(store)
+
+    seen_keys: list[tuple[str, ...] | None] = []
+    real_products = store.products
+
+    def spy_products(keys: Any = None) -> list[Product]:
+        seen_keys.append(None if keys is None else tuple(keys))
+        return real_products(keys)
+
+    monkeypatch.setattr(store, "products", spy_products)
+    added, updated = till.import_products([replace(BREAD, price=700)], {"muffin": 9000})
+
+    assert (added, updated) == (0, 1)
+    assert seen_keys == [("bread", "muffin")]
+    assert till.products["bread"].price == 700
+    assert till.products["muffin"].stock == 9000
+    assert till.products["soap"] == SOAP
+
 
 def test_a_parked_basket_keeps_barcodes_and_still_joins_the_same_product(store: Store) -> None:
     coded = replace(SOAP, barcode="501", code="S1")

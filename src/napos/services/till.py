@@ -494,7 +494,8 @@ class Till:
         for product in batch:
             self.catalog_revisions[product.key] = uuid4().hex
             self.products[product.key] = product  # still right if the read below fails
-        self._reload()
+        affected = tuple(dict.fromkeys((*(product.key for product in batch), *(counts or ()))))
+        self._reload(affected)
         self._switch_off_unmarked(before)
         return result
 

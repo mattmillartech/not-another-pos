@@ -31,6 +31,61 @@ LINE_COLUMNS = (
 CHANGE = "CASE WHEN p.gives_change THEN p.received - p.applied ELSE 0 END"
 # The row that says an invoice is paid: one that no later row has undone.
 STANDING = "i.reverses IS NULL AND NOT EXISTS (SELECT 1 FROM invoice_payment u WHERE u.reverses = i.id)"
+# Maximum keys per SQL `IN (...)` clause, staying well below SQLite's bind-parameter limit.
+_SQL_CHUNK_SIZE = 500
+_UPSERT_PRODUCT_SQL = (
+    "INSERT INTO product (key, name, price, category, weighed, unit, counted, eligible, tax, hidden, tare,"
+    " barcode, code, picture, favourite, favourite_order, group_name, size_label, supplier)"
+    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET"
+    " name = excluded.name,"
+    " price = excluded.price, category = excluded.category, weighed = excluded.weighed,"
+    " unit = excluded.unit, counted = excluded.counted, eligible = excluded.eligible,"
+    " tax = excluded.tax, hidden = excluded.hidden, tare = excluded.tare,"
+    " barcode = excluded.barcode, code = excluded.code, picture = excluded.picture,"
+    " favourite = excluded.favourite, favourite_order = excluded.favourite_order,"
+    " group_name = excluded.group_name, size_label = excluded.size_label, supplier = excluded.supplier"
+)
+_INSERT_MOVEMENT_SQL = (
+    "INSERT INTO stock_movement (product_key, at, kind, quantity, sale_id, note) VALUES (?, ?, ?, ?, ?, ?)"
+)
+_PRODUCT_SELECT = (
+    "SELECT p.rowid, p.key, p.name, p.price, p.category, p.weighed, p.unit, p.counted, p.eligible, p.tax, p.hidden,"
+    " p.tare, p.barcode, p.code, p.picture, p.favourite, p.favourite_order, p.group_name, p.size_label,"
+    " p.supplier,"
+    " CASE WHEN p.counted"
+    " THEN (SELECT coalesce(sum(quantity), 0) FROM stock_movement m WHERE m.product_key = p.key)"
+    " ELSE NULL END"
+    " FROM product p"
+)
+
+
+def _chunks(items: Sequence[str], size: int = _SQL_CHUNK_SIZE) -> Iterable[Sequence[str]]:
+    for start in range(0, len(items), size):
+        yield items[start : start + size]
+
+
+def _product_row(product: Product) -> tuple[object, ...]:
+    return (
+        product.key,
+        product.name,
+        product.price,
+        product.category,
+        product.weighed,
+        product.unit,
+        product.stock is not None,
+        _marks(product.eligible),
+        product.tax,
+        product.hidden,
+        product.tare,
+        product.barcode,
+        product.code,
+        product.picture,
+        product.favourite,
+        product.favourite_order,
+        product.group_name,
+        product.size_label,
+        product.supplier,
+    )
 
 
 def _marks(eligible: Iterable[str]) -> str:
@@ -377,16 +432,68 @@ class Store:
         """
         batch = list(products)
         with transaction(self.db):
-            known = {key for (key,) in self.db.execute("SELECT key FROM product")}
-            updated = [product.key for product in batch if product.key in known]
+            counted_by_key = {
+                key: bool(counted) for key, counted in self.db.execute("SELECT key, counted FROM product")
+            }
+            updated = [product.key for product in batch if product.key in counted_by_key]
             if updated and add_only:
                 raise ValueError(f"product key {updated[0]!r} already exists")
-            for key in updated:  # cleared first, so two products can swap barcodes
-                self.db.execute("UPDATE product SET barcode = '', code = '' WHERE key = ?", (key,))
+            if batch:
+                valid_taxes = {key for (key,) in self.db.execute("SELECT key FROM tax_rate")}
+                for product in batch:
+                    if product.tax not in ("", "none") and product.tax not in valid_taxes:
+                        raise ValueError(f"there is no tax rate called {product.tax!r}")
+            stock_keys: list[str] = []
+            seen_stock_keys: set[str] = set()
+            sim_counted = dict(counted_by_key)
             for product in batch:
-                self._put_product(product)
+                now_counted = product.stock is not None
+                if now_counted and not sim_counted.get(product.key, False) and product.key not in seen_stock_keys:
+                    seen_stock_keys.add(product.key)
+                    stock_keys.append(product.key)
+                sim_counted[product.key] = now_counted
+            for key in counts or ():
+                if sim_counted.get(key, False) and key not in seen_stock_keys:
+                    seen_stock_keys.add(key)
+                    stock_keys.append(key)
+            stock_by_key: dict[str, int] = {}
+            for chunk in _chunks(stock_keys):
+                placeholders = ", ".join("?" for _ in chunk)
+                rows = self.db.execute(
+                    "SELECT product_key, coalesce(sum(quantity), 0) FROM stock_movement"
+                    f" WHERE product_key IN ({placeholders}) GROUP BY product_key",
+                    chunk,
+                )
+                for product_key, total in rows:
+                    stock_by_key[product_key] = int(total)
+            if updated:  # cleared first, so two products can swap barcodes
+                self.db.executemany(
+                    "UPDATE product SET barcode = '', code = '' WHERE key = ?",
+                    [(key,) for key in dict.fromkeys(updated)],
+                )
+            product_rows: list[tuple[object, ...]] = []
+            movements: list[tuple[str, str, str, int, int | None, str]] = []
+            for product in batch:
+                product_rows.append(_product_row(product))
+                was_counted = counted_by_key.get(product.key, False)
+                counted_by_key[product.key] = product.stock is not None
+                if product.stock is not None and not was_counted:
+                    current = stock_by_key.get(product.key, 0)
+                    opening = product.stock - current
+                    if opening:
+                        movements.append((product.key, self.clock(), "corrected", opening, None, "opening count"))
+                        stock_by_key[product.key] = current + opening
             for key, counted in (counts or {}).items():
-                self._correct(key, counted, "CSV import")
+                if counted_by_key.get(key, False):
+                    current = stock_by_key.get(key, 0)
+                    difference = counted - current
+                    if difference:
+                        movements.append((key, self.clock(), "corrected", difference, None, "CSV import"))
+                        stock_by_key[key] = current + difference
+            if product_rows:
+                self.db.executemany(_UPSERT_PRODUCT_SQL, product_rows)
+            if movements:
+                self.db.executemany(_INSERT_MOVEMENT_SQL, movements)
         return len(batch) - len(updated), len(updated)
 
     def code_tries(self) -> tuple[int, float, float]:
@@ -490,39 +597,7 @@ class Store:
         known = "SELECT 1 FROM tax_rate WHERE key = ?"
         if product.tax not in ("", "none") and not self.db.execute(known, (product.tax,)).fetchone():
             raise ValueError(f"there is no tax rate called {product.tax!r}")
-        self.db.execute(
-            "INSERT INTO product (key, name, price, category, weighed, unit, counted, eligible, tax, hidden, tare,"
-            " barcode, code, picture, favourite, favourite_order, group_name, size_label, supplier)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET"
-            " name = excluded.name,"
-            " price = excluded.price, category = excluded.category, weighed = excluded.weighed,"
-            " unit = excluded.unit, counted = excluded.counted, eligible = excluded.eligible,"
-            " tax = excluded.tax, hidden = excluded.hidden, tare = excluded.tare,"
-            " barcode = excluded.barcode, code = excluded.code, picture = excluded.picture,"
-            " favourite = excluded.favourite, favourite_order = excluded.favourite_order,"
-            " group_name = excluded.group_name, size_label = excluded.size_label, supplier = excluded.supplier",
-            (
-                product.key,
-                product.name,
-                product.price,
-                product.category,
-                product.weighed,
-                product.unit,
-                product.stock is not None,
-                _marks(product.eligible),
-                product.tax,
-                product.hidden,
-                product.tare,
-                product.barcode,
-                product.code,
-                product.picture,
-                product.favourite,
-                product.favourite_order,
-                product.group_name,
-                product.size_label,
-                product.supplier,
-            ),
-        )
+        self.db.execute(_UPSERT_PRODUCT_SQL, _product_row(product))
         # Counting starts, or starts again, from the count given now: sales made
         # while it was off left no movement.
         if product.stock is not None and not was_counted:
@@ -531,24 +606,23 @@ class Store:
                 self._movement(product.key, "corrected", opening, None, "opening count")
 
     def products(self, keys: Iterable[str] | None = None) -> list[Product]:
-        params: tuple[str, ...] = ()
-        where = ""
-        if keys is not None:
+        if keys is None:
+            rows = self.db.execute(f"{_PRODUCT_SELECT} ORDER BY p.rowid").fetchall()
+        else:
             wanted = tuple(dict.fromkeys(keys))
             if not wanted:
                 return []
-            where = f" WHERE p.key IN ({', '.join('?' for _ in wanted)})"
-            params = wanted
-        rows = self.db.execute(
-            "SELECT p.key, p.name, p.price, p.category, p.weighed, p.unit, p.counted, p.eligible, p.tax, p.hidden,"
-            " p.tare, p.barcode, p.code, p.picture, p.favourite, p.favourite_order, p.group_name, p.size_label,"
-            " p.supplier,"
-            " CASE WHEN p.counted"
-            " THEN (SELECT coalesce(sum(quantity), 0) FROM stock_movement m WHERE m.product_key = p.key)"
-            " ELSE NULL END"
-            f" FROM product p{where} ORDER BY p.rowid",
-            params,
-        ).fetchall()
+            if len(wanted) <= _SQL_CHUNK_SIZE:
+                placeholders = ", ".join("?" for _ in wanted)
+                rows = self.db.execute(
+                    f"{_PRODUCT_SELECT} WHERE p.key IN ({placeholders}) ORDER BY p.rowid", wanted
+                ).fetchall()
+            else:
+                rows = []
+                for chunk in _chunks(wanted):
+                    placeholders = ", ".join("?" for _ in chunk)
+                    rows.extend(self.db.execute(f"{_PRODUCT_SELECT} WHERE p.key IN ({placeholders})", chunk).fetchall())
+                rows.sort(key=lambda row: row[0])
         return [
             Product(
                 key,
@@ -572,6 +646,7 @@ class Store:
                 supplier,
             )
             for (
+                _rowid,
                 key,
                 name,
                 price,
@@ -816,10 +891,7 @@ class Store:
         return self._movement(key, "received", quantity, None, note)
 
     def _movement(self, key: str, kind: str, quantity: int, sale_id: int | None, note: str = "") -> int:
-        added = self.db.execute(
-            "INSERT INTO stock_movement (product_key, at, kind, quantity, sale_id, note) VALUES (?, ?, ?, ?, ?, ?)",
-            (key, self.clock(), kind, quantity, sale_id, note),
-        )
+        added = self.db.execute(_INSERT_MOVEMENT_SQL, (key, self.clock(), kind, quantity, sale_id, note))
         return int(added.lastrowid)
 
     def _counted(self, key: str) -> bool:
