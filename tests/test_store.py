@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 from sqlcipher3 import dbapi2 as sqlcipher
 
-from napos.data import keys, permissions
+from napos.data import database, keys, permissions
 from napos.data.database import MIGRATIONS, StaleLog, WrongKey, backup, connect
 from napos.data.keys import create_key, key_from_recovery, read_key, recovery_text, restore_key
 from napos.data.permissions import restrict_dir, restrict_file, try_to_restrict
@@ -1486,3 +1486,42 @@ def test_a_wrong_key_beside_a_log_is_still_a_wrong_key(tmp_path: Path, key: byte
     with pytest.raises(WrongKey):
         connect(database, secrets.token_bytes(32))
     assert (database.read_bytes(), log.read_bytes()) == before
+
+
+@pytest.mark.parametrize("upgraded_from", [7, 29])
+def test_pieces_with_a_unit_sold_before_tares_are_not_taken_for_weights(
+    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch, upgraded_from: int
+) -> None:
+    path = tmp_path / "old.db"
+    monkeypatch.setattr(database, "MIGRATIONS", MIGRATIONS[:7])
+    old = connect(path, key)
+    old.execute(
+        "INSERT INTO product (key, name, price, category, weighed, unit) VALUES"
+        " ('herbs', 'Herbs', 300, 'Food', 0, 'bunch'), ('cheese', 'Cheese', 1899, 'Food', 1, 'kg'),"
+        " ('flour', 'Flour', 500, 'Food', 0, 'kg')"
+    )
+    old.execute(
+        "INSERT INTO sale (checkout, at, clerk, total, rounding) VALUES ('c', '2026-03-11T12:00:00+00:00', 'Alex', 1, 0)"
+    )
+    lines = [
+        ("herbs", "bunch", 2000, 0),
+        ("cheese", "kg", 1000, 0),
+        ("flour", "kg", 1000, 0),
+        ("herbs", "bunch", 1000, 1),
+    ]
+    for position, (product, unit, quantity, typed) in enumerate(lines):
+        old.execute(
+            "INSERT INTO sale_line (sale_id, position, product_key, name, price, unit, quantity, net, typed_weight,"
+            " voucher_ok, tax_points, tax, tax_included) VALUES (1, ?, ?, 'x', 1, ?, ?, 1, ?, 0, 0, 0, 0)",
+            (position, product, unit, quantity, typed),
+        )
+    old.close()
+    if upgraded_from > 7:
+        monkeypatch.setattr(database, "MIGRATIONS", MIGRATIONS[:upgraded_from])
+        connect(path, key).close()
+    monkeypatch.setattr(database, "MIGRATIONS", MIGRATIONS)
+    new = connect(path, key)
+    weights = [row[0] for row in new.execute("SELECT gross_weight FROM sale_line ORDER BY position")]
+    # A kilogram of anything, and a typed weight, stay as they are: they may have been weighed.
+    assert weights == [0, 1000, 1000, 1000]
+    new.close()

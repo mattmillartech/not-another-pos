@@ -637,6 +637,16 @@ MIGRATIONS = (
     ALTER TABLE parked_line ADD COLUMN supplier TEXT NOT NULL DEFAULT '';
     ALTER TABLE pending_line ADD COLUMN supplier TEXT NOT NULL DEFAULT '';
     """,
+    # 30: 8 took every line with a unit for a weighed one, so a product sold by the piece with a unit, such as a
+    # bunch, could not be restocked. Only a line that cannot have been weighed is put right: the product is still
+    # sold by the piece in that unit, which is not one a scale weighs in, and nothing about the line says weight.
+    """
+    UPDATE sale_line SET gross_weight = 0
+        WHERE gross_weight = quantity AND tare_weight = 0 AND tare_source = '' AND NOT typed_weight
+        AND quantity % 1000 = 0 AND lower(unit) NOT IN ('kg', 'lb', 'g', 'oz')
+        AND EXISTS (SELECT 1 FROM product WHERE product.key = sale_line.product_key
+            AND NOT product.weighed AND product.unit = sale_line.unit);
+    """,
 )
 
 
