@@ -43,7 +43,7 @@ Item {
     Item {
         y: 120
         visible: screen.mode === "export"
-        Label { x: 16; y: -48; width: 992; font.pixelSize: 22; font.bold: true; text: "Where should the payouts be saved?" }
+        Label { x: 16; y: -48; width: 992; font.pixelSize: Theme.fontTitle; font.bold: true; text: "Where should the payouts be saved?" }
         FolderList {
             x: 8
             f: screen.p.files || ({})
@@ -59,11 +59,32 @@ Item {
             spacing: 16
             Label { width: 392; font.bold: true; text: "File" }
             Label { width: 392; wrapMode: Text.WrapAnywhere; text: screen.p.fileName || "" }
-            Label { width: 392; wrapMode: Text.WordWrap; color: "#4a545e"; text: "If there is one of that name already, this one gets a number and nothing is replaced." }
-            Label { width: 392; wrapMode: Text.WordWrap; color: "#4a545e"; text: "The file is not encrypted: anyone who has it can read it." }
-            Label { width: 392; wrapMode: Text.WordWrap; font.bold: true; color: "#a3261b"; text: screen.p.files ? screen.p.files.error : "" }
+            Label { width: 392; wrapMode: Text.WordWrap; color: Theme.textMuted; text: "If there is one of that name already, this one gets a number and nothing is replaced." }
+            Label { width: 392; wrapMode: Text.WordWrap; color: Theme.textMuted; text: "The file is not encrypted: anyone who has it can read it." }
+            Label { width: 392; wrapMode: Text.WordWrap; font.bold: true; color: Theme.danger; text: screen.p.files ? screen.p.files.error : "" }
         }
         Btn { x: 624; y: 392; width: 392; height: 64; text: "Cancel"; enabled: !(screen.p.files && screen.p.files.busy); onTapped: screen.app.payoutCancelExport() }
         Btn { x: 624; y: 480; width: 392; height: 64; primary: true; text: "Save here"; enabled: !(screen.p.files && screen.p.files.busy); onTapped: screen.app.payoutSaveHere() }
+    }
+
+    // Busy overlay while off-UI-thread work runs
+    Rectangle {
+        anchors.fill: parent
+        visible: !!(screen.p.files && screen.p.files.busy)
+        color: Theme.scrimBusy
+        MouseArea { anchors.fill: parent }
+        Rectangle {
+            anchors.centerIn: parent
+            width: 420; height: 120; radius: Theme.radiusLg
+            color: Theme.surface
+            border.color: Theme.selected
+            border.width: 2
+            Label {
+                anchors.centerIn: parent
+                font.pixelSize: Theme.fontTitle
+                font.bold: true
+                text: (screen.p.files && screen.p.files.busyText) || "Working..."
+            }
+        }
     }
 }
