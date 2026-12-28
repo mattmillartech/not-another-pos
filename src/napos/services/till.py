@@ -797,7 +797,7 @@ class Till:
     # ----- people -----
 
     def admins(self) -> list[Person]:
-        return [person for person in self.people.values() if person.admin]
+        return [person for person in self.people.values() if person.admin and person.active]
 
     def clerks(self) -> list[str]:
         return [person.name for person in self.people.values() if not person.admin and person.active]
