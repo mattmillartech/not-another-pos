@@ -2,31 +2,21 @@
 
 from __future__ import annotations
 
-import os
 import tomllib
 from pathlib import Path
 
 import pytest
-from trial import open_past_setup
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ.setdefault("QT_QUICK_BACKEND", "software")
-
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
+from trial import open_past_setup
 
 from napos import __main__ as start
 from napos.ui.controller import Controller
 from napos.ui.window import make_view
 
 ROOT = Path(__file__).resolve().parent.parent
-
-
-@pytest.fixture(scope="module")
-def qt_app() -> QGuiApplication:
-    return QGuiApplication.instance() or QGuiApplication([])
 
 
 def test_parse_args_demo_windowed_and_fullscreen() -> None:

@@ -7,49 +7,35 @@ from pathlib import Path
 from threading import Event, Thread
 
 import pytest
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ.setdefault("QT_QUICK_BACKEND", "software")
-
-from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer, QUrl, qInstallMessageHandler
+from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer, QUrl
 from PySide6.QtGui import QFont, QFontDatabase, QFontMetrics, QGuiApplication, QImage
 from PySide6.QtTest import QTest
-from ui_helpers import admin, enter, sell, type_keys
+from ui_helpers import admin, enter, labels, sell, type_keys
+from ui_helpers import tap as click_view
 
 from napos import demo
 from napos.agent.exchange import CATALOG, Exchange
 from napos.domain.discount import Discount
 from napos.services import agent as agent_service
 from napos.ui.controller import ADMIN_ROWS, Controller, demo_till
-from napos.ui.window import make_view, use_bundled_font
-
-MESSAGES: list[str] = []
-
-
-@pytest.fixture(scope="module")
-def app() -> QGuiApplication:
-    qInstallMessageHandler(lambda kind, context, text: MESSAGES.append(text))
-    instance = QGuiApplication.instance() or QGuiApplication([])
-    use_bundled_font()
-    return instance
+from napos.ui.window import make_view
 
 
 @pytest.fixture
-def screen(app):
-    MESSAGES.clear()
+def screen(app: QGuiApplication, qt_messages: list[str]):
+    qt_messages.clear()
     controller = Controller()
     view = make_view(controller)
     view.show()
     QTest.qWait(50)
 
     def tap(x: int, y: int) -> None:
-        QTest.mouseClick(view, Qt.MouseButton.LeftButton, pos=QPoint(x, y))
-        QTest.qWait(30)
+        click_view(view, x, y)
 
     yield controller, view, tap
     view.setSource(QUrl())
     view.close()
-    errors = [m for m in MESSAGES if ".qml" in m]
+    errors = [m for m in qt_messages if ".qml" in m]
     assert not errors, errors
 
 
@@ -1514,20 +1500,6 @@ def test_the_passcode_setting_is_on_screen_with_four_discount_codes(screen) -> N
     assert not controller.view["customPasscode"]
 
 
-def labels(item, found=None) -> list:
-    """Every visible text on screen, as (text, left, top, right, bottom) of its painted part."""
-    found = [] if found is None else found
-    if not item.isVisible():
-        return found
-    text = item.property("text")
-    if item.property("contentWidth") is not None and text and item.property("truncated") is not None:
-        painted = item.mapRectToScene(item.boundingRect())  # for a Text, the letters rather than the box
-        found.append((text, painted.left(), painted.top(), painted.right(), painted.bottom()))
-    for child in item.childItems():
-        labels(child, found)
-    return found
-
-
 def test_large_totals_overlap_nothing(screen) -> None:
     controller, view, _ = screen
     controller.start("Alex")
@@ -2759,7 +2731,7 @@ def test_screens_say_catalogue() -> None:
             assert text.endswith(".csv") or not re.search(r"\bcatalogs?\b", text, re.IGNORECASE), f"{path.name}: {text}"
 
 
-def test_screens_use_the_font_that_ships_with_the_app() -> None:
+def test_screens_use_the_font_that_ships_with_the_app(app: QGuiApplication) -> None:
     controller = Controller()
     view = make_view(controller)
     assert QGuiApplication.font().family().startswith("Inter")
