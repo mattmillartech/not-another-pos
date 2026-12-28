@@ -573,3 +573,20 @@ def test_stock_exactly_at_the_threshold_is_low() -> None:
     finally:
         controller.close()
         controller.till.close()
+
+
+def test_a_scan_leaves_the_saved_alert_to_be_replaced() -> None:
+    controller = Controller()
+    try:
+        controller.start("Alex")
+        admin(controller)
+        _set_alert(controller, "bread", "20")
+        controller.editThreshold()
+        before = controller.field_snapshot()
+        type_keys(controller, "400")  # a scanner's digits reach the keypad before it is known to be a scan
+        controller.field_restore(before)
+        type_keys(controller, "5")
+        assert cast(dict[str, Any], controller.view)["entry"] == "5"
+    finally:
+        controller.close()
+        controller.till.close()
