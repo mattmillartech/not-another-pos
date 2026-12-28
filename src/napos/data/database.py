@@ -816,6 +816,33 @@ MIGRATIONS = (
     WHERE EXISTS (SELECT 1 FROM invoice v WHERE v.sale_id = sale.id)
       AND customer_id IS NULL;
     """,
+    # 40: checkout tax-exemption overrides on sales, parked carts, and pending checkouts, and per line.
+    """
+    ALTER TABLE sale ADD COLUMN tax_exempt INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE sale ADD COLUMN tax_exempt_reason TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sale ADD COLUMN tax_exempt_ref TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sale ADD COLUMN tax_exempt_by TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sale_line ADD COLUMN tax_exempt INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE sale_line ADD COLUMN tax_exempt_reason TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sale_line ADD COLUMN tax_exempt_ref TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sale_line ADD COLUMN tax_exempt_by TEXT NOT NULL DEFAULT '';
+    ALTER TABLE parked_cart ADD COLUMN tax_exempt INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE parked_cart ADD COLUMN tax_exempt_reason TEXT NOT NULL DEFAULT '';
+    ALTER TABLE parked_cart ADD COLUMN tax_exempt_ref TEXT NOT NULL DEFAULT '';
+    ALTER TABLE parked_cart ADD COLUMN tax_exempt_by TEXT NOT NULL DEFAULT '';
+    ALTER TABLE parked_line ADD COLUMN tax_exempt INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE parked_line ADD COLUMN tax_exempt_reason TEXT NOT NULL DEFAULT '';
+    ALTER TABLE parked_line ADD COLUMN tax_exempt_ref TEXT NOT NULL DEFAULT '';
+    ALTER TABLE parked_line ADD COLUMN tax_exempt_by TEXT NOT NULL DEFAULT '';
+    ALTER TABLE pending_checkout ADD COLUMN tax_exempt INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE pending_checkout ADD COLUMN tax_exempt_reason TEXT NOT NULL DEFAULT '';
+    ALTER TABLE pending_checkout ADD COLUMN tax_exempt_ref TEXT NOT NULL DEFAULT '';
+    ALTER TABLE pending_checkout ADD COLUMN tax_exempt_by TEXT NOT NULL DEFAULT '';
+    ALTER TABLE pending_line ADD COLUMN tax_exempt INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE pending_line ADD COLUMN tax_exempt_reason TEXT NOT NULL DEFAULT '';
+    ALTER TABLE pending_line ADD COLUMN tax_exempt_ref TEXT NOT NULL DEFAULT '';
+    ALTER TABLE pending_line ADD COLUMN tax_exempt_by TEXT NOT NULL DEFAULT '';
+    """,
 )
 
 

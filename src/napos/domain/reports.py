@@ -153,6 +153,7 @@ class Entry(NamedTuple):
     supplier: str = ""  # as it was when sold; empty for none
     cogs: int | None = None  # exact line cost in cents; None when unit cost was unset; below zero when returned
     hour: int = 0  # local hour of the day, 0..23
+    tax_exempt: bool = False  # marked tax-exempt at checkout
 
     @property
     def net(self) -> int:
@@ -180,6 +181,7 @@ def sold(
     supplier: str = "",
     cost: int | None = None,
     hour: int = 0,
+    tax_exempt: bool = False,
 ) -> Entry:
     """A line as sold. `shelf` is its price before any discount; `paid` is what the customer owed for it.
 
@@ -189,7 +191,22 @@ def sold(
     discounts = gross - (paid - tax)
     line_cogs = None if cost is None else line_total(cost, quantity)
     return Entry(
-        day, clerk, key, name, category, unit, typed, quantity, gross, discounts, 0, tax, supplier, line_cogs, hour
+        day,
+        clerk,
+        key,
+        name,
+        category,
+        unit,
+        typed,
+        quantity,
+        gross,
+        discounts,
+        0,
+        tax,
+        supplier,
+        line_cogs,
+        hour,
+        tax_exempt,
     )
 
 
@@ -207,6 +224,7 @@ def returned(
     supplier: str = "",
     cost_back: int | None = None,
     hour: int = 0,
+    tax_exempt: bool = False,
 ) -> Entry:
     """Goods that came back, on the day and under the clerk of the refund. `amount` includes the tax.
 
@@ -215,7 +233,22 @@ def returned(
     """
     line_cogs = None if cost_back is None else -cost_back
     return Entry(
-        day, clerk, key, name, category, unit, typed, -quantity, 0, 0, amount - tax, -tax, supplier, line_cogs, hour
+        day,
+        clerk,
+        key,
+        name,
+        category,
+        unit,
+        typed,
+        -quantity,
+        0,
+        0,
+        amount - tax,
+        -tax,
+        supplier,
+        line_cogs,
+        hour,
+        tax_exempt,
     )
 
 
@@ -380,6 +413,8 @@ class _Sums:
     costed_net: int = 0
     uncosted_net: int = 0
     cogs_total: int = 0
+    tax_exempt: int = 0
+    has_tax_exempt: bool = False
 
     def add(self, entry: Entry) -> None:
         unit = entry.unit
@@ -398,6 +433,9 @@ class _Sums:
             self.costed_lines += 1
             self.costed_net += entry.net
             self.cogs_total += entry.cogs
+        if entry.tax_exempt:
+            self.tax_exempt += entry.net
+            self.has_tax_exempt = True
 
     @property
     def net(self) -> int:
@@ -489,6 +527,10 @@ def sales_table(
     offered = columns_for(group)
     wanted = [column for column in offered if column in columns] or list(offered)
     detail = _correction_rows(paid.corrections, method_name)
+    has_exempt = any(entry.tax_exempt for entry in entries)
+    exempt_lines = (
+        (("Tax-exempt sales", sum(entry.net for entry in entries if entry.tax_exempt)),) if has_exempt else ()
+    )
     if group == BY_METHOD:
         ways = in_order(paid.ways)
         whole_way = (sum(way.payments for way in ways), paid.taken, paid.back, check.kept)
@@ -511,7 +553,7 @@ def sales_table(
             (Column("Way of paying"), *figures),
             tuple(chosen(method_name(w.method), (w.payments, w.taken, w.back, w.kept), w.corrected) for w in ways),
             chosen("Total", whole_way, paid.corrected),
-            (*check.lines(), *_invoice_lines(paid)),
+            (*check.lines(), *exempt_lines, *_invoice_lines(paid)),
             tuple(notes),
             problem,
             detail,
@@ -547,10 +589,13 @@ def sales_table(
     )
     if whole.typed or whole.scale:  # always said, whatever columns are chosen
         heads += (Column("Typed weight", "quantity", "below"), Column("Scale weight", "quantity", "below"))
+    if whole.has_tax_exempt:
+        heads += (Column("Tax-exempt", "money", "below"),)
 
     def cells(sums: _Sums) -> tuple[Any, ...]:
         weights = (sums.typed, sums.scale) if whole.typed or whole.scale else ()
-        return (sums.label, *(getattr(sums, column) for column in wanted), *weights)
+        exempt = (sums.tax_exempt if sums.has_tax_exempt else None,) if whole.has_tax_exempt else ()
+        return (sums.label, *(getattr(sums, column) for column in wanted), *weights, *exempt)
 
     cost_lines: list[tuple[str, int]] = []
     if any(col in COST_COLUMNS for col in wanted) and whole.uncosted_lines:
@@ -566,7 +611,7 @@ def sales_table(
         heads,
         tuple(cells(sums) for sums in in_a_row),
         cells(whole),
-        (*cost_lines, *check.lines(), *ways_kept, *_invoice_lines(paid)),
+        (*cost_lines, *check.lines(), *exempt_lines, *ways_kept, *_invoice_lines(paid)),
         tuple(notes),
         problem,
         detail,

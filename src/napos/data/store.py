@@ -25,7 +25,8 @@ from .database import Connection, transaction
 # The columns that hold a line of an unfinished basket, in parked_line and in pending_line.
 LINE_COLUMNS = (
     "product_key, name, price, category, weighed, unit, eligible, tax, custom, quantity,"
-    " typed_weight, tax_points, tax_included, discount_kind, discount_value, discount_label,"
+    " typed_weight, tax_points, tax_included, tax_exempt, tax_exempt_reason, tax_exempt_ref, tax_exempt_by,"
+    " discount_kind, discount_value, discount_label,"
     " tare_weight, tare_source, barcode, code, group_name, size_label, supplier, cost, note"
 )
 # The cash a payment in another method gave back as change. It came out of the drawer.
@@ -120,6 +121,10 @@ class SavedReceipt:
     corrected: bool = False  # the way it was paid has been put right since
     note: str = ""
     customer_name: str = ""  # snapshot of customer attached when the sale was saved
+    tax_exempt: bool = False
+    tax_exempt_reason: str = ""
+    tax_exempt_ref: str = ""
+    tax_exempt_by: str = ""
 
 
 @dataclass(frozen=True)
@@ -1042,24 +1047,28 @@ class Store:
                 inv_cid = None
             number = self.db.execute(
                 "INSERT INTO sale (checkout, at, clerk, total, rounding, discount, discount_label, cash_step, note,"
-                " customer_id, customer_name)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " customer_id, customer_name, tax_exempt, tax_exempt_reason, tax_exempt_ref, tax_exempt_by)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (checkout, self.clock(), clerk, sale.total, sale.rounding, sale.discount_total, discount_label,
-                 sale.cash_step, sale.note, customer_id, customer_name),
+                 sale.cash_step, sale.note, customer_id, customer_name,
+                 sale.tax_exempt, sale.tax_exempt_reason, sale.tax_exempt_ref, sale.tax_exempt_by),
             ).lastrowid  # fmt: skip
             for position, line in enumerate(sale.priced()):
                 p = line.product
                 self.db.execute(
                     "INSERT INTO sale_line (sale_id, position, product_key, name, price, unit, quantity, net,"
-                    " typed_weight, eligible, tax_points, tax, tax_included, discount,"
+                    " typed_weight, eligible, tax_points, tax, tax_included, tax_exempt,"
+                    " tax_exempt_reason, tax_exempt_ref, tax_exempt_by, discount,"
                     " discount_kind, discount_value, discount_cents, discount_label,"
                     " gross_weight, tare_weight, tare_source, category, supplier, cost, note)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (number, position, p.key, p.display_name, p.price, p.unit, line.quantity, line.gross,
-                     line.typed_weight, _marks(p.eligible), line.tax_points, line.tax, line.tax_included, line.off,
-                     line.discount_kind, line.discount_value, line.discount_cents, _saved_label(line.discount_label),
-                     line.gross_weight, line.tare_weight, line.tare_source, "" if line.custom else p.category,
-                     "" if line.custom else p.supplier, None if line.custom else p.cost, line.note),
+                     line.typed_weight, _marks(p.eligible), line.tax_points, line.tax, line.tax_included,
+                     line.tax_exempt, line.tax_exempt_reason, line.tax_exempt_ref, line.tax_exempt_by,
+                     line.off, line.discount_kind, line.discount_value, line.discount_cents,
+                     _saved_label(line.discount_label), line.gross_weight, line.tare_weight, line.tare_source,
+                     "" if line.custom else p.category, "" if line.custom else p.supplier,
+                     None if line.custom else p.cost, line.note),
                 )  # fmt: skip
                 if self._moves(p.key, p.weighed, p.unit):
                     self._movement(p.key, "sold", -line.quantity, number)
@@ -1198,17 +1207,19 @@ class Store:
     def sale_receipt(self, number: int) -> SavedReceipt:
         """Load all persisted fields needed to rebuild a receipt for `number`."""
         sale = self.db.execute(
-            f"SELECT id, at, clerk, total, {ROUNDING}, discount, note, customer_name FROM sale WHERE id = ?",
+            f"SELECT id, at, clerk, total, {ROUNDING}, discount, note, customer_name,"
+            " tax_exempt, tax_exempt_reason, tax_exempt_ref, tax_exempt_by FROM sale WHERE id = ?",
             (number,),
         ).fetchone()
         if not sale:
             raise KeyError(number)
         line_rows = self.db.execute(
             "SELECT name, unit, quantity, net, typed_weight, tax, discount_cents,"
-            " gross_weight, tare_weight, tare_source, note"
+            " gross_weight, tare_weight, tare_source, note, tax_exempt, tax_exempt_reason, tax_exempt_ref"
             " FROM sale_line WHERE sale_id = ? ORDER BY position",
             (number,),
         ).fetchall()
+        whole_exempt = bool(sale[8])
         lines = tuple(
             ReceiptLine(
                 name=name,
@@ -1220,8 +1231,26 @@ class Store:
                 typed_weight=bool(typed_weight),
                 total_cents=int(net),
                 note=note,
+                tax_exempt=bool(line_tax_exempt) and not whole_exempt,
+                tax_exempt_reason=line_exempt_reason if bool(line_tax_exempt) and not whole_exempt else "",
+                tax_exempt_ref=line_exempt_ref if bool(line_tax_exempt) and not whole_exempt else "",
             )
-            for name, unit, quantity, net, typed_weight, _tax, _disc, gross_weight, tare_weight, tare_source, note in line_rows
+            for (
+                name,
+                unit,
+                quantity,
+                net,
+                typed_weight,
+                _tax,
+                _disc,
+                gross_weight,
+                tare_weight,
+                tare_source,
+                note,
+                line_tax_exempt,
+                line_exempt_reason,
+                line_exempt_ref,
+            ) in line_rows
         )
         tax_total = sum(int(row[5]) for row in line_rows)
         discount = int(sale[5]) + sum(int(row[6]) for row in line_rows)
@@ -1259,6 +1288,10 @@ class Store:
             corrected=corrected is not None,
             note=sale[6],
             customer_name=str(sale[7]),
+            tax_exempt=bool(sale[8]),
+            tax_exempt_reason=sale[9],
+            tax_exempt_ref=sale[10],
+            tax_exempt_by=sale[11],
         )
 
     def refund_id_for_request(self, request: str) -> int | None:
@@ -1909,7 +1942,8 @@ class Store:
             values = (
                 p.key, p.name, p.price, p.category, p.weighed, p.unit,
                 _marks(p.eligible), p.tax, line.custom, line.quantity, line.typed_weight, line.tax_points,
-                line.tax_included, line.discount_kind, line.discount_value, line.discount_label,
+                line.tax_included, line.tax_exempt, line.tax_exempt_reason, line.tax_exempt_ref, line.tax_exempt_by,
+                line.discount_kind, line.discount_value, line.discount_label,
                 line.tare_weight, line.tare_source, p.barcode, p.code, p.group_name, p.size_label,
                 p.supplier, None if line.custom else p.cost, line.note,
             )  # fmt: skip
@@ -1930,6 +1964,10 @@ class Store:
                 bool(typed),
                 tax_points,
                 bool(tax_included),
+                bool(tax_exempt),
+                exempt_reason,
+                exempt_ref,
+                exempt_by,
                 custom=bool(custom),
                 discount_kind=kind,
                 discount_value=value,
@@ -1939,7 +1977,8 @@ class Store:
                 note=note,
             )
             for key, name, price, category, weighed, unit, eligible, tax, custom, quantity, typed, tax_points,
-            tax_included, kind, value, by, tare, source, barcode, code, group, size, supplier, cost, note in self.db.execute(
+            tax_included, tax_exempt, exempt_reason, exempt_ref, exempt_by, kind, value, by, tare, source, barcode,
+            code, group, size, supplier, cost, note in self.db.execute(
                 f"SELECT {LINE_COLUMNS} FROM {table} WHERE {owner} = ? ORDER BY position",
                 (owned_by,),
             ).fetchall()
@@ -1971,11 +2010,13 @@ class Store:
             off = sale.discount
             self.db.execute(
                 "INSERT INTO pending_checkout (checkout, at, clerk, parked_id, total, rounding, cash_step,"
-                " discount_label, discount_points, discount_amount, note, customer_id, customer_name)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " discount_label, discount_points, discount_amount, note, customer_id, customer_name,"
+                " tax_exempt, tax_exempt_reason, tax_exempt_ref, tax_exempt_by)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (checkout, self.clock(), clerk, parked_id, sale.total if sale.expected is None else sale.expected,
                  sale.rounding, sale.cash_step, off.label if off else "", off.points if off else 0,
-                 off.amount if off else 0, sale.note, sale.customer_id, sale.customer_name),
+                 off.amount if off else 0, sale.note, sale.customer_id, sale.customer_name,
+                 sale.tax_exempt, sale.tax_exempt_reason, sale.tax_exempt_ref, sale.tax_exempt_by),
             )  # fmt: skip
             self._put_lines("pending_line", "checkout", checkout, sale.lines)
             payments = [(payment, True) for payment in sale.payments]
@@ -2013,9 +2054,14 @@ class Store:
             note,
             customer_id,
             customer_name,
+            tax_exempt,
+            tax_exempt_reason,
+            tax_exempt_ref,
+            tax_exempt_by,
         ) in self.db.execute(
             "SELECT checkout, clerk, parked_id, total, rounding, cash_step, discount_label, discount_points,"
-            " discount_amount, note, customer_id, customer_name FROM pending_checkout ORDER BY at, rowid"
+            " discount_amount, note, customer_id, customer_name, tax_exempt, tax_exempt_reason, tax_exempt_ref, tax_exempt_by"
+            " FROM pending_checkout ORDER BY at, rowid"
         ).fetchall():
             sale = Sale(
                 cash_step=step,
@@ -2026,6 +2072,10 @@ class Store:
                 note=note,
                 customer_id=int(customer_id) if customer_id is not None else None,
                 customer_name=str(customer_name),
+                tax_exempt=bool(tax_exempt),
+                tax_exempt_reason=tax_exempt_reason,
+                tax_exempt_ref=tax_exempt_ref,
+                tax_exempt_by=tax_exempt_by,
             )
             for (
                 method,
@@ -2065,17 +2115,20 @@ class Store:
         values = (
             self.clock(), clerk, off.label if off else "", off.points if off else 0,
             off.amount if off else 0, sale.customer_id, sale.customer_name,
+            sale.tax_exempt, sale.tax_exempt_reason, sale.tax_exempt_ref, sale.tax_exempt_by,
         )  # fmt: skip
         if parked_id is None:
             parked_id = self.db.execute(
                 "INSERT INTO parked_cart (at, clerk, discount_label, discount_points, discount_amount,"
-                " customer_id, customer_name, checkout, sale_note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " customer_id, customer_name, tax_exempt, tax_exempt_reason, tax_exempt_ref, tax_exempt_by,"
+                " checkout, sale_note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (*values, checkout, sale.note),
             ).lastrowid
         else:
             changed = self.db.execute(
                 "UPDATE parked_cart SET at = ?, clerk = ?, discount_label = ?, discount_points = ?,"
-                " discount_amount = ?, customer_id = ?, customer_name = ?, sale_note = ?, resumed = 0 WHERE id = ?",
+                " discount_amount = ?, customer_id = ?, customer_name = ?, tax_exempt = ?, tax_exempt_reason = ?,"
+                " tax_exempt_ref = ?, tax_exempt_by = ?, sale_note = ?, resumed = 0 WHERE id = ?",
                 (*values, sale.note, parked_id),
             ).rowcount
             if not changed:
@@ -2087,13 +2140,16 @@ class Store:
     def _parked(self, parked_id: int) -> ParkedCart:
         row = self.db.execute(
             "SELECT at, clerk, note, checkout, resumed, discount_label, discount_points, discount_amount, sale_note,"
-            " customer_id, customer_name"
+            " customer_id, customer_name, tax_exempt, tax_exempt_reason, tax_exempt_ref, tax_exempt_by"
             " FROM parked_cart WHERE id = ?",
             (parked_id,),
         ).fetchone()
         if not row:
             raise ValueError("that parked basket is no longer there")
-        at, clerk, note, checkout, resumed, label, points, amount, sale_note, customer_id, customer_name = row
+        (
+            at, clerk, note, checkout, resumed, label, points, amount, sale_note, customer_id, customer_name,
+            tax_exempt, tax_exempt_reason, tax_exempt_ref, tax_exempt_by,
+        ) = row  # fmt: skip
         lines = tuple(self._lines("parked_line", "parked_id", parked_id))
         discount = Discount(label, points, amount) if points or amount else None
         return ParkedCart(
@@ -2108,6 +2164,10 @@ class Store:
             sale_note,
             int(customer_id) if customer_id is not None else None,
             str(customer_name),
+            bool(tax_exempt),
+            tax_exempt_reason,
+            tax_exempt_ref,
+            tax_exempt_by,
         )
 
     def park_cart(self, clerk: str, sale: Sale, checkout: str, parked_id: int | None = None) -> ParkedCart:

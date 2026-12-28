@@ -180,15 +180,16 @@ class ReportStore:
         """Every line sold and every line that came back, sales first, each oldest first."""
         line = (
             "l.product_key, l.name, l.category, CASE WHEN l.gross_weight > 0 THEN l.unit ELSE '' END,"
-            " l.typed_weight, l.supplier"
+            " l.typed_weight, l.supplier, l.tax_exempt"
         )
         where, values = reach.rows("sale", "s")
         found = [
             sold(
                 (when := local(at)).date(), clerk, key, name, category, unit, bool(typed), quantity,
-                line_total(price, quantity), net, tax, points, bool(included), supplier, cost, hour=when.hour,
+                line_total(price, quantity), net, tax, points, bool(included), supplier, cost,
+                hour=when.hour, tax_exempt=bool(exempt),
             )
-            for at, clerk, key, name, category, unit, typed, supplier, cost, quantity, price, net, tax, points, included
+            for at, clerk, key, name, category, unit, typed, supplier, exempt, cost, quantity, price, net, tax, points, included
             in self.db.execute(
                 f"SELECT s.at, s.clerk, {line}, l.cost, l.quantity, l.price, l.net, l.tax, l.tax_points, l.tax_included"
                 f" FROM sale s JOIN sale_line l ON l.sale_id = s.id WHERE {where} ORDER BY s.id, l.position",
@@ -198,10 +199,10 @@ class ReportStore:
         where, values = reach.rows("refund", "r")
         found += [
             returned(
-                (when := local(at)).date(), clerk, key, name, category, unit, bool(typed), quantity, amount, tax, supplier, back,
-                hour=when.hour,
+                (when := local(at)).date(), clerk, key, name, category, unit, bool(typed), quantity, amount, tax,
+                supplier, back, hour=when.hour, tax_exempt=bool(exempt),
             )
-            for at, clerk, key, name, category, unit, typed, supplier, back, quantity, amount, tax in self.db.execute(
+            for at, clerk, key, name, category, unit, typed, supplier, exempt, back, quantity, amount, tax in self.db.execute(
                 f"SELECT r.at, r.clerk, {line},"
                 " CASE WHEN l.cost IS NOT NULL THEN coalesce(b.cost_back, 0) END,"
                 " b.quantity, b.amount, b.tax FROM refund r"

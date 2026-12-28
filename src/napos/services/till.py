@@ -281,6 +281,8 @@ class Till:
             return ""
         if sale.admin_allowed:
             return "a discount"
+        if sale.tax_exempt or any(line.tax_exempt for line in sale.lines):
+            return "a tax exemption"
         return "a custom amount" if self.custom_passcode and any(line.custom for line in sale.lines) else ""
 
     def resume_needs_admin(self, parked_id: int, clerk: str) -> str:

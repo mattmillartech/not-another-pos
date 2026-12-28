@@ -95,7 +95,8 @@ Item {
                     font.pixelSize: Theme.fontBodySm
                     fontSizeMode: Text.HorizontalFit
                     minimumPixelSize: 11
-                    color: Theme.textMuted
+                    font.bold: !!v.taxExempt
+                    color: v.taxExempt ? Theme.selected : Theme.textMuted
                     text: v.taxText
                 }
                 Rectangle {
@@ -168,6 +169,7 @@ Item {
                     reason: v.entering ? "Finish entry first" : v.frozen ? "Payment taken" : "Basket is empty"
                     onTapped: componentRoot.app.editSaleNote()
                 }
+                Btn { width: extraActions.buttonWidth; height: 48; text: "Tax"; selected: !!v.taxExemptOpen || !!v.taxExempt; enabled: v.screen === "sell" && v.count > 0 && !v.frozen && !v.entering && (!!v.taxSettings.enabled || !!v.taxExempt); reason: v.entering ? "Finish entry first" : v.frozen ? "Payment taken" : v.count === 0 ? "Basket is empty" : v.screen !== "sell" ? "Return to Sell" : "Tax is off"; onTapped: componentRoot.app.openTaxExempt() }
             }
             Btn {
                 width: 400
