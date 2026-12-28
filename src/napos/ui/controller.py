@@ -5105,7 +5105,7 @@ class Controller(
         def act() -> str:
             saved = self._desk.done
             with self.till.defer_drawer(pulses.append):
-                problem = self._desk.confirm(self._clerk or demo.ADMIN)
+                problem = self._desk.confirm(self._clerk or self._approver or demo.ADMIN)
             if saved is None and self._desk.done is not None and self._desk.done.cash:
                 self._drawer_activity += 1
             return problem

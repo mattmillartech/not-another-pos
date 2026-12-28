@@ -15,8 +15,12 @@ from ui_helpers import tap as click_view
 
 from napos import demo
 from napos.agent.exchange import CATALOG, Exchange
+from napos.data.reports import Reach, ReportStore
+from napos.domain.access import Person
 from napos.domain.discount import Discount
 from napos.services import agent as agent_service
+from napos.services.access import hash_passcode
+from napos.services.till import open_demo
 from napos.ui.controller import ADMIN_ROWS, Controller, demo_till
 from napos.ui.window import make_view
 
@@ -4241,3 +4245,54 @@ def test_a_sale_that_changed_is_read_again_when_the_review_is_drawn(screen, by) 
     assert controller.view["refund"]["mode"] == "sale"
     assert "1 already back" in controller.view["refund"]["rows"][0]["sold"]
     assert controller.view["refund"]["rows"][0]["back"] == "0.5"
+
+
+def test_refund_from_start_screen_records_approver_as_clerk(app) -> None:
+    till = open_demo(
+        demo.PRODUCTS,
+        demo.TAX,
+        demo.METHODS,
+        [Person("Morgan"), Person("Jordan", admin=True, passcode=hash_passcode("1234"))],
+    )
+    try:
+        controller = Controller(till)
+        controller.start("Morgan")
+        sell(controller, "bread", new_sale=True)
+        controller.go("start")
+        admin(controller, "refund")
+        controller.refundOpen(1)
+        controller.refundAll(True)
+        controller.refundReason("Changed their mind")
+        controller.refundReview()
+        controller.refundConfirm()
+        assert controller.view["refund"]["mode"] == "done"
+        assert till.store.db.execute("SELECT clerk, money_paid FROM refund").fetchall() == [("Jordan", 650)]
+        returned_entries = [entry for entry in ReportStore(till.store).entries(Reach()) if entry.quantity < 0]
+        assert [(entry.clerk, -entry.total) for entry in returned_entries] == [("Jordan", 650)]
+    finally:
+        till.store.db.close()
+
+
+def test_refund_from_sell_screen_records_signed_in_clerk(app) -> None:
+    till = open_demo(
+        demo.PRODUCTS,
+        demo.TAX,
+        demo.METHODS,
+        [Person("Morgan"), Person("Jordan", admin=True, passcode=hash_passcode("1234"))],
+    )
+    try:
+        controller = Controller(till)
+        controller.start("Morgan")
+        sell(controller, "bread", new_sale=True)
+        admin(controller, "refund")
+        controller.refundOpen(1)
+        controller.refundAll(True)
+        controller.refundReason("Changed their mind")
+        controller.refundReview()
+        controller.refundConfirm()
+        assert controller.view["refund"]["mode"] == "done"
+        assert till.store.db.execute("SELECT clerk, money_paid FROM refund").fetchall() == [("Morgan", 650)]
+        returned_entries = [entry for entry in ReportStore(till.store).entries(Reach()) if entry.quantity < 0]
+        assert [(entry.clerk, -entry.total) for entry in returned_entries] == [("Morgan", 650)]
+    finally:
+        till.store.db.close()
