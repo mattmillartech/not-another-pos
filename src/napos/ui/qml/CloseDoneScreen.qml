@@ -5,12 +5,16 @@ Item {
     id: screen
     property var v: screen.app.view
     property var d: v.closeDone || ({})
-    Header { app: screen.app; title: d.fromHistory ? "ADMIN  \u00b7  Day close Z-report" : "ADMIN  \u00b7  Close day"; admin: true; bannerRight: 688 }
+    Header { app: screen.app; title: d.fromHistory ? (d.corrections ? "ADMIN  \u00b7  Z-report" : "ADMIN  \u00b7  Day close Z-report") : "ADMIN  \u00b7  Close day"; admin: true; bannerRight: (d.corrections || (d.correctionEntries || []).length > 0) && !screen.listing ? 480 : 688 }
+    property bool listing: false
+    Btn { x: 488; y: 4; width: 200; height: 48; size: 15; visible: (!!d.corrections || (d.correctionEntries || []).length > 0) && !screen.listing; text: d.correctionNote ? "Payments corrected\nincl. closed days" : "Payments corrected"; onTapped: screen.listing = true }
+    CorrectionsList { visible: screen.listing; ways: d.correctionWays || []; entries: d.correctionEntries || []; note: d.correctionNote || ""; onDone: screen.listing = false }
     Btn { x: 696; y: 4; width: 144; height: 48; text: "Admin"; onTapped: screen.app.go("admin") }
     Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: screen.app.go("sell") }
 
     // Centered headline block
     Column {
+        visible: !screen.listing
         anchors.horizontalCenter: parent.horizontalCenter
         y: 64
         width: 896
@@ -59,6 +63,7 @@ Item {
 
     // Two-column Z-report summary card
     Rectangle {
+        visible: !screen.listing
         x: 64
         y: 238
         width: 896
@@ -168,6 +173,10 @@ Item {
 
             Label { font.pixelSize: 18; font.bold: true; text: "Cash drawer" }
 
+            // Closer together when there are rows that most days lack, so that all stay in the card.
+            property int rowHeight: (d.invoiceCash ? 1 : 0) + (d.cashCorrections ? 1 : 0) > 0 ? 36 : 44
+
+            id: drawer
             Column {
                 y: 38
                 width: 400
@@ -175,14 +184,15 @@ Item {
                 Repeater {
                     model: [["Opening float", d.float], ["Cash sales", d.sales]].concat(
                         d.invoiceCash ? [["Invoices paid in cash", d.invoiceCash]] : [],
+                        d.cashCorrections ? [["Cash corrections", d.cashCorrections]] : [],
                         [["Float top-ups", d.topUps], ["Cash refunds", d.refunds], ["Cash payouts", d.payouts], ["Cash drops", d.drops]]
                     )
                     Item {
                         width: 400
-                        height: 44
-                        Label { width: 250; height: 44; verticalAlignment: Text.AlignVCenter; font.pixelSize: 18; text: modelData[0] }
-                        Label { x: 250; width: 150; height: 44; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: 18; text: modelData[1] || "" }
-                        Rectangle { y: 43; width: 400; height: 1; color: "#e6eaee" }
+                        height: drawer.rowHeight
+                        Label { width: 250; height: drawer.rowHeight; verticalAlignment: Text.AlignVCenter; font.pixelSize: 18; text: modelData[0] }
+                        Label { x: 250; width: 150; height: drawer.rowHeight; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: 18; text: modelData[1] || "" }
+                        Rectangle { y: drawer.rowHeight - 1; width: 400; height: 1; color: "#e6eaee" }
                     }
                 }
                 Rectangle { width: 400; height: 1; color: "#c3cad1" }
@@ -198,6 +208,7 @@ Item {
 
     // Bottom primary actions
     Row {
+        visible: !screen.listing
         anchors.horizontalCenter: parent.horizontalCenter
         y: 688
         spacing: 16

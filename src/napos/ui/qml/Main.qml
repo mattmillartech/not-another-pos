@@ -13,6 +13,7 @@ Rectangle {
     Component { id: agentScreenComponent; AgentScreen { app: componentRoot.app } }
     Component { id: importScreenComponent; ImportScreen { app: componentRoot.app } }
     Component { id: refundScreenComponent; RefundScreen { app: componentRoot.app } }
+    Component { id: correctionScreenComponent; CorrectionScreen { app: componentRoot.app } }
     Component { id: closeScreenComponent; CloseScreen { app: componentRoot.app } }
     Component { id: closeDoneScreenComponent; CloseDoneScreen { app: componentRoot.app } }
     Component { id: payoutScreenComponent; PayoutScreen { app: componentRoot.app } }
@@ -25,6 +26,7 @@ Rectangle {
     Component { id: devicesScreenComponent; DevicesScreen { app: componentRoot.app } }
     Component { id: sellScreenComponent; SellScreen { app: componentRoot.app } }
     Component { id: drawerScreenComponent; DrawerScreen { app: componentRoot.app } }
+    Component { id: receiptPreviewModalComponent; ReceiptPreviewModal { app: componentRoot.app } }
     Component { id: lockScreenComponent; LockScreen { app: componentRoot.app } }
     Component { id: nameScreenComponent; NameScreen { app: componentRoot.app } }
     width: 1024
@@ -51,6 +53,7 @@ Rectangle {
                 case "agent": return agentScreenComponent
                 case "import": return importScreenComponent
                 case "refund": return refundScreenComponent
+                case "correction": return correctionScreenComponent
                 case "close": return closeScreenComponent
                 case "close_done": return closeDoneScreenComponent
                 case "payouts": return payoutScreenComponent
@@ -69,6 +72,10 @@ Rectangle {
         Loader {
             anchors.fill: parent
             sourceComponent: componentRoot.app.view.drawer.kind ? drawerScreenComponent : null
+        }
+        Loader {
+            anchors.fill: parent
+            sourceComponent: (componentRoot.app.view.receiptPreview && componentRoot.app.view.receiptPreview.open) ? receiptPreviewModalComponent : null
         }
         Loader {
             anchors.fill: parent

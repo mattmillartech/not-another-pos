@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-import os
 import secrets
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import QCoreApplication, QEvent, Qt, QUrl
@@ -34,12 +31,6 @@ from napos.services.methods import MethodDesk
 from napos.services.till import SaveFailed
 from napos.ui.controller import Controller
 from napos.ui.window import make_view
-
-
-@pytest.fixture(scope="module")
-def app() -> QGuiApplication:
-    return QGuiApplication.instance() or QGuiApplication([])  # type: ignore[return-value]
-
 
 # ----- devices -----
 
@@ -459,7 +450,8 @@ def test_a_reprint_is_one_at_a_time_and_hides_no_later_error(app: QGuiApplicatio
     try:
         admin(controller, "refund")
         controller.refundOpen(1)
-        controller.refundReprint()
+        controller.refundViewReceipt()
+        controller.reprintReceiptPreview()
         until(lambda: not controller.view["refund"]["printing"])
         QTest.qWait(30)
         assert "Receipt reprinted." in shown(view)
@@ -688,7 +680,8 @@ def test_a_failed_reprint_adds_to_the_message_on_screen(app: QGuiApplication) ->
     admin(controller, "refund")
     controller.refundOpen(1)
     printer.connected = False
-    controller.refundReprint()
+    controller.refundViewReceipt()
+    controller.reprintReceiptPreview()
     controller.refundBack()
     controller._emit("Something else went wrong.")
     until(lambda: not controller._past_reprint["printing"])

@@ -17,7 +17,7 @@ import sys
 import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -683,6 +683,28 @@ def administration(folder: Path) -> None:
             app.tap(key)
         shop.picture("38-sale-with-tax")
 
+        shop.admin()
+        app.pick("bread")
+        app.openPicker("category")
+        shop.picture("78-category-picker")
+        app.openPicker("groups")
+        app.newChoice()
+        shop.write("bakery")
+        app.nameOk()
+        for key in ("bread", "pie"):
+            app.toggleMember(key)
+        shop.picture("79-group-editor")
+        app.closeGroup()
+        app.closePicker()
+        app.openPicker("filter_group")
+        app.choose("Bakery")
+        app.pick("bread")
+        shop.picture("80-grouped-products")
+        app.clearAdminFilters()
+        app.go("sell")
+        app.tap("__group__:Bakery")
+        shop.picture("81-sell-group")
+
 
 def reporting(folder: Path) -> None:
     with demo_shop(folder) as shop, tempfile.TemporaryDirectory() as files:
@@ -748,7 +770,8 @@ def reporting(folder: Path) -> None:
         app.reportChange()
         app.reportGroup("product")
         app.reportPeriod("dates")
-        app.reportStep("first", "day", -13)
+        app.reportOpenCalendar("first")
+        app.reportPickDate((OPENED.date() - timedelta(days=13)).isoformat())
         save("two weeks by product")
         shop.picture("49-reports")
         app.reportShow()

@@ -57,10 +57,6 @@ class Reporting(ControllerHost):
     def reportPeriod(self, name: str) -> None:
         self._report_does(lambda: self._reports.choose_period(name))
 
-    @Slot(str, str, int)
-    def reportStep(self, which: str, unit: str, by: int) -> None:
-        self._report_does(lambda: self._reports.step(which, unit, by))
-
     @Slot(str)
     def reportOpenCalendar(self, which: str) -> None:
         self._report_does(lambda: self._reports.open_calendar(which))
@@ -149,6 +145,18 @@ class Reporting(ControllerHost):
     @Slot(int)
     def reportOpenClose(self, close_id: int) -> None:
         self._report_does(lambda: self._open_close_history(close_id))
+
+    @Slot(str)
+    def reportClosesDatePreset(self, preset: str) -> None:
+        self._report_does(lambda: self._reports.set_closes_date_preset(preset))
+
+    @Slot()
+    def reportClosesVarianceOnly(self) -> None:
+        self._report_does(self._reports.toggle_closes_variance_only)
+
+    @Slot()
+    def reportClosesResetFilters(self) -> None:
+        self._report_does(self._reports.reset_closes_filters)
 
     # ----- exporting it -----
 

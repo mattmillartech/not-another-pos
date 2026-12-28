@@ -4,19 +4,17 @@ from __future__ import annotations
 
 import csv
 import io
-import os
 import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ.setdefault("QT_QUICK_BACKEND", "software")
-
+import pytest
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
-from test_screen_fit import Shop
 from trial import wait_for_passcode
+from ui_helpers import ScreenHarness
 
+from napos.data.invoices import InvoiceStore
 from napos.devices import CashDrawerSimulator, ReceiptPrinterSimulator
 from napos.devices.printer import REPRINT_MARKER
 from napos.domain.methods import OtherMethod
@@ -75,9 +73,8 @@ def _make_invoice_sale(app: Controller, key: str, customer: str, note: str = "")
     return number
 
 
-def test_persisted_receipt_reprint_from_past_sale_and_invoice_after_new_sale() -> None:
-    qt = QGuiApplication.instance() or QGuiApplication([])
-    assert qt
+def test_persisted_receipt_reprint_from_past_sale_and_invoice_after_new_sale(qt_app: QGuiApplication) -> None:
+    assert qt_app
     printer = ReceiptPrinterSimulator()
     drawer = CashDrawerSimulator()
     app = Controller(printer=printer)
@@ -113,7 +110,8 @@ def test_persisted_receipt_reprint_from_past_sale_and_invoice_after_new_sale() -
     _unlock(app, "refund")
     app.refundOpen(first_sale)
     assert app.view["refund"]["canReprint"] is True
-    app.refundReprint()
+    app.refundViewReceipt()
+    app.reprintReceiptPreview()
     _wait_until(lambda: len(printer.printed) == printed_before + 1 and not app.view["refund"]["printing"])
     reprint = printer.printed[-1]
     assert reprint.reprint is True
@@ -143,9 +141,8 @@ def test_persisted_receipt_reprint_from_past_sale_and_invoice_after_new_sale() -
     assert app.till.store.db.execute("SELECT count(*) FROM payment").fetchone()[0] == payments_before
 
 
-def test_past_reprint_handles_printer_error_busy_and_missing_printer() -> None:
-    qt = QGuiApplication.instance() or QGuiApplication([])
-    assert qt
+def test_past_reprint_handles_printer_error_busy_and_missing_printer(qt_app: QGuiApplication) -> None:
+    assert qt_app
     printer = ReceiptPrinterSimulator()
     app = Controller(printer=printer)
     app.start("Alex")
@@ -155,7 +152,8 @@ def test_past_reprint_handles_printer_error_busy_and_missing_printer() -> None:
     printer.set_connected(False)
     _unlock(app, "refund")
     app.refundOpen(sale_id)
-    app.refundReprint()
+    app.refundViewReceipt()
+    app.reprintReceiptPreview()
     _wait_until(lambda: not app.view["refund"]["printing"] and bool(app.view["refund"]["printerAlert"]))
     assert "unplugged" in app.view["refund"]["printerAlert"].lower()
     assert app.view["screen"] == "refund"
@@ -175,10 +173,12 @@ def test_past_reprint_handles_printer_error_busy_and_missing_printer() -> None:
             super().print_receipt(lines, reprint=reprint)
 
     app.printer = BlockingPrinter()
-    app.refundReprint()
+    app.refundViewReceipt()
+    app.reprintReceiptPreview()
     assert started.wait(1.0)
     assert app.view["refund"]["printing"] is True
-    app.refundReprint()  # ignored while printing
+    app.refundViewReceipt()
+    app.reprintReceiptPreview()  # ignored while printing
     release.set()
     _wait_until(lambda: not app.view["refund"]["printing"])
     assert calls == 1
@@ -187,12 +187,12 @@ def test_past_reprint_handles_printer_error_busy_and_missing_printer() -> None:
     # No printer configured -> canReprint is False on both Refund and Invoices screens.
     app.printer = None
     assert app.view["refund"]["canReprint"] is False
-    app.refundReprint()  # no-op
+    app.refundViewReceipt()
+    app.reprintReceiptPreview()  # no-op
 
 
-def test_sales_list_filters_by_date_preset_and_search_text_and_resets() -> None:
-    qt = QGuiApplication.instance() or QGuiApplication([])
-    assert qt
+def test_sales_list_filters_by_date_preset_and_search_text_and_resets(qt_app: QGuiApplication) -> None:
+    assert qt_app
     base = datetime(2026, 6, 15, 12, 0).astimezone()
     clock = [base]
     app = Controller()
@@ -266,9 +266,10 @@ def test_sales_list_filters_by_date_preset_and_search_text_and_resets() -> None:
     assert [s["number"] for s in app.view["refund"]["sales"]] == [s_today, s_yest, s_old]
 
 
-def test_checkout_invoice_customer_picker_filters_and_resets() -> None:
-    qt = QGuiApplication.instance() or QGuiApplication([])
-    assert qt
+def test_checkout_invoice_customer_picker_filters_and_resets(
+    qt_app: QGuiApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert qt_app
     app = Controller()
     app.start("Alex")
     for name in ("Maple Hall", "Oak Bakery", "Harbour Cafe", "Cedar Farm"):
@@ -282,7 +283,19 @@ def test_checkout_invoice_customer_picker_filters_and_resets() -> None:
 
     app.invoiceFilterCustomers()
     _type_name(app, "bak")
+
+    customer_queries: list[str] = []
+    original_customers = InvoiceStore.customers
+
+    def tracked_customers(store: InvoiceStore, query: str = "") -> list[str]:
+        customer_queries.append(query)
+        return original_customers(store, query)
+
+    monkeypatch.setattr(InvoiceStore, "customers", tracked_customers)
     inv = app.view["pay"]["invoice"]
+    assert len(customer_queries) == 1
+    assert customer_queries[0].casefold() == "bak"
+    assert "hasSaved" not in inv
     assert inv["filter"].casefold() == "bak"
     assert [c["name"] for c in inv["saved"]] == ["Oak Bakery"]
 
@@ -294,9 +307,8 @@ def test_checkout_invoice_customer_picker_filters_and_resets() -> None:
     assert len(app.view["pay"]["invoice"]["saved"]) == 4
 
 
-def test_invoice_ledger_filters_unpaid_and_paid_and_keeps_total_owed_accurate() -> None:
-    qt = QGuiApplication.instance() or QGuiApplication([])
-    assert qt
+def test_invoice_ledger_filters_unpaid_and_paid_and_keeps_total_owed_accurate(qt_app: QGuiApplication) -> None:
+    assert qt_app
     base = datetime(2026, 6, 15, 12, 0).astimezone()
     clock = [base]
     app = Controller()
@@ -356,9 +368,8 @@ def test_invoice_ledger_filters_unpaid_and_paid_and_keeps_total_owed_accurate() 
     assert app.view["invoices"]["tabs"] == ["Unpaid (2)", "Paid (1)"]
 
 
-def test_payout_history_filters_totals_and_inline_csv_export(tmp_path: Path) -> None:
-    qt = QGuiApplication.instance() or QGuiApplication([])
-    assert qt
+def test_payout_history_filters_totals_and_inline_csv_export(qt_app: QGuiApplication, tmp_path: Path) -> None:
+    assert qt_app
     app = Controller()
     app.start("Alex")
     service = PayoutService(app.till, app.sale.cash_step)
@@ -427,10 +438,9 @@ def test_payout_history_filters_totals_and_inline_csv_export(tmp_path: Path) -> 
     assert app.view["payouts"]["all"]["paid"] == "$100.00"
 
 
-def test_updated_screens_fit_1024x768_without_overlap() -> None:
-    qt = QGuiApplication.instance() or QGuiApplication([])
-    assert qt
-    shop = Shop()
+def test_updated_screens_fit_1024x768_without_overlap(qt_app: QGuiApplication) -> None:
+    assert qt_app
+    shop = ScreenHarness(start_clerk="Alex")
     try:
         app = shop.app
         app.printer = ReceiptPrinterSimulator()
@@ -442,7 +452,9 @@ def test_updated_screens_fit_1024x768_without_overlap() -> None:
         shop.clear()
         app.refundOpen(n1)
         shop.clear()
+        shop.tap("Receipt")
         shop.read("Reprint receipt")
+        app.closeReceiptPreview()
 
         # 2. PayMethods invoice customer picker with filter
         app.go("sell")

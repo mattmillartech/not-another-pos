@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import sys
+import threading
 import time
 from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QCoreApplication
-from PySide6.QtGui import QGuiApplication
 from test_trial import admin, sell
 from trial import open_past_setup
 
@@ -21,6 +21,7 @@ from napos.domain.devices import DeviceSettings
 from napos.domain.sale import Payment
 from napos.domain.scale import ScaleReading
 from napos.ui.controller import Controller
+from napos.ui.devices import devices_view, scan_summary
 
 
 class Sink:
@@ -76,12 +77,7 @@ def until(true: object) -> None:
         time.sleep(0.01)
 
 
-@pytest.fixture
-def app() -> QCoreApplication:
-    return QGuiApplication.instance() or QGuiApplication([])
-
-
-def open_app(folder: Path, hardware: MadeUp) -> Controller:
+def open_app(folder: Path, hardware: Hardware) -> Controller:
     till, _ = open_past_setup(folder)
     return controller_for(till, hardware)
 
@@ -219,3 +215,309 @@ def test_a_cash_reversal_keeps_the_result_and_drawer_guidance(
     ]
     controller.till.close()
     controller.close()
+
+
+def test_switching_printers_clears_a_hung_printer_gate(
+    tmp_path: Path, app: QCoreApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = threading.Event()
+    healthy_sink = Sink()
+
+    class HangingSink:
+        def send(self, data: bytes, *, deadline: float | None = None) -> None:
+            release.wait(timeout=5)
+
+    class TwoPrinters(Hardware):
+        def printers(self) -> list[str]:
+            return ["Hung printer", "Healthy printer"]
+
+        def ports(self) -> list[str]:
+            return []
+
+        def open(self, settings: DeviceSettings) -> Devices:
+            if settings.printer == "Hung printer":
+                printer: EscposPrinter | None = EscposPrinter(HangingSink(), settings.columns)
+            elif settings.printer == "Healthy printer":
+                printer = EscposPrinter(healthy_sink, settings.columns)
+            else:
+                printer = None
+            return Devices(printer, None, None)
+
+    monkeypatch.setattr("napos.ui.controller.PRINTER_WAIT", 0.05)
+    controller = open_app(tmp_path, TwoPrinters())
+    try:
+        admin(controller, "devices")
+        controller.nextPrinter()
+        assert controller.view["devices"]["printer"] == "Hung printer"
+        controller.testPrinter()
+        until(lambda: controller.view["message"] != "")
+        assert controller.view["message"] == (
+            "The printer did not answer. Check the printer and its queue before retrying."
+        )
+
+        # Switch to a healthy replacement printer while the old print call is still hung.
+        controller.nextPrinter()
+        assert controller.view["devices"]["printer"] == "Healthy printer"
+        controller.testPrinter()
+        until(lambda: bool(healthy_sink.sent))
+        until(lambda: controller.view["message"] == "Sent to the printer. Check the paper.")
+        assert b"Test slip" in healthy_sink.sent[0]
+    finally:
+        release.set()
+        controller.till.close()
+        controller.close()
+
+
+def test_another_setting_does_not_send_a_second_job_to_a_hung_printer(tmp_path: Path, app: QCoreApplication) -> None:
+    controller = open_app(tmp_path, MadeUp())
+    try:
+        admin(controller, "devices")
+        controller.nextPrinter()
+        gate = controller._printer_gate()
+        controller.togglePaper()
+        controller.nextScaleSpeed()
+        assert controller._printer_gate() is gate
+        controller.nextPrinter()
+        assert controller._printer_gate() is not gate
+    finally:
+        controller.till.close()
+        controller.close()
+
+
+def test_coming_back_to_a_hung_printer_does_not_send_it_a_second_job(
+    tmp_path: Path, app: QCoreApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = threading.Event()
+    jobs: list[bytes] = []
+
+    class HangingSink:
+        def send(self, data: bytes, *, deadline: float | None = None) -> None:
+            jobs.append(data)
+            release.wait(timeout=30)
+
+    class TwoPrinters(Hardware):
+        def printers(self) -> list[str]:
+            return ["Hung printer", "Other printer"]
+
+        def ports(self) -> list[str]:
+            return []
+
+        def open(self, settings: DeviceSettings) -> Devices:
+            sink = HangingSink() if settings.printer == "Hung printer" else Sink()
+            printer = EscposPrinter(sink, settings.columns) if settings.printer else None
+            return Devices(printer, None, None)
+
+    monkeypatch.setattr("napos.ui.controller.PRINTER_WAIT", 0.05)
+    controller = open_app(tmp_path, TwoPrinters())
+    try:
+        admin(controller, "devices")
+        controller.nextPrinter()
+        controller.testPrinter()
+        until(lambda: controller.view["message"] != "")
+        for _ in range(3):  # the other one, none, and round to the hung one
+            controller.nextPrinter()
+        assert controller.view["devices"]["printer"] == "Hung printer"
+        controller.testPrinter()
+        until(lambda: controller.view["message"] != "")
+        assert controller.view["message"] == "The printer is still not answering."
+        assert len(jobs) == 1
+    finally:
+        release.set()
+        controller.till.close()
+        controller.close()
+
+
+def test_devices_view_exposes_printing_and_scanning_flags() -> None:
+    default = devices_view(DeviceSettings(), "kg")
+    assert default["printing"] is False
+    assert default["scanning"] is False
+
+    busy = devices_view(DeviceSettings(printer="Counter printer"), "lb", printing=True, scanning=True)
+    assert busy["hasPrinter"] is True
+    assert busy["printing"] is True
+    assert busy["scanning"] is True
+
+    assert scan_summary(0, 0) == "Found 0 printers and 0 scale ports."
+    assert scan_summary(1, 1) == "Found 1 printer and 1 scale port."
+    assert scan_summary(2, 1) == "Found 2 printers and 1 scale port."
+
+
+def test_rescan_discovers_newly_connected_devices_off_thread_and_keeps_selection(
+    tmp_path: Path, app: QCoreApplication
+) -> None:
+    started = threading.Event()
+    release = threading.Event()
+    worker_threads: list[int] = []
+    scan_calls = 0
+
+    class DynamicHardware(MadeUp):
+        def __init__(self) -> None:
+            super().__init__()
+            self.available_printers = ["Counter printer"]
+            self.available_ports = ["COM7"]
+            self.block_next = False
+
+        def printers(self) -> list[str]:
+            nonlocal scan_calls
+            scan_calls += 1
+            if self.block_next:
+                worker_threads.append(threading.get_ident())
+                started.set()
+                release.wait(5)
+            return list(self.available_printers)
+
+        def ports(self) -> list[str]:
+            return list(self.available_ports)
+
+    hardware = DynamicHardware()
+    controller = open_app(tmp_path, hardware)
+    try:
+        admin(controller, "devices")
+        controller.nextPrinter()
+        controller.nextScalePort()
+        assert controller.view["devices"]["printer"] == "Counter printer"
+        assert controller.view["devices"]["port"] == "COM7"
+        assert controller.view["devices"]["scanning"] is False
+
+        # Unplug Counter printer, plug in Back printer and COM9.
+        hardware.available_printers = ["Back printer"]
+        hardware.available_ports = ["COM7", "COM9"]
+        hardware.block_next = True
+        calls_before = scan_calls
+
+        controller.rescanDevices()
+        assert started.wait(5)
+        assert worker_threads == [worker_threads[0]] and worker_threads[0] != threading.get_ident()
+        assert controller.view["devices"]["scanning"] is True
+
+        # Overlapping rescan requests are ignored while active.
+        controller.rescanDevices()
+        assert scan_calls == calls_before + 1
+
+        release.set()
+        until(lambda: not controller.view["devices"]["scanning"])
+
+        assert controller.view["message"] == "Found 1 printer and 2 scale ports."
+        assert controller.view["messageGood"] is True
+        # Existing selections stay intact even though Counter printer was unplugged.
+        assert controller.view["devices"]["printer"] == "Counter printer"
+        assert controller.view["devices"]["port"] == "COM7"
+
+        # Tapping the selectors now cycles through the newly discovered lists.
+        controller.nextPrinter()
+        assert controller.view["devices"]["printer"] == "No printer"
+        controller.nextPrinter()
+        assert controller.view["devices"]["printer"] == "Back printer"
+
+        controller.nextScalePort()
+        assert controller.view["devices"]["port"] == "COM9"
+    finally:
+        release.set()
+        controller.till.close()
+        controller.close()
+
+
+def test_rescan_error_reports_plain_language_message(tmp_path: Path, app: QCoreApplication) -> None:
+    class FailingHardware(MadeUp):
+        def __init__(self) -> None:
+            super().__init__()
+            self.fail = False
+
+        def printers(self) -> list[str]:
+            if self.fail:
+                raise OSError("spooler offline")
+            return super().printers()
+
+    hardware = FailingHardware()
+    controller = open_app(tmp_path, hardware)
+    try:
+        admin(controller, "devices")
+        hardware.fail = True
+        controller.rescanDevices()
+        until(lambda: not controller.view["devices"]["scanning"])
+        assert controller.view["message"] == "Could not scan for devices."
+        assert controller.view["messageGood"] is False
+    finally:
+        controller.till.close()
+        controller.close()
+
+
+@pytest.mark.parametrize("change", ["leave", "return"])
+def test_stale_rescan_callback_is_ignored_after_leaving_devices(
+    tmp_path: Path, app: QCoreApplication, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    controller = open_app(tmp_path, MadeUp())
+    try:
+        admin(controller, "devices")
+        callbacks = []
+        with monkeypatch.context() as patch:
+            patch.setattr(controller, "_run_off_thread", lambda work, done: callbacks.append(done))
+            controller.rescanDevices()
+        assert controller.view["devices"]["scanning"] is True
+        controller.go("sell")
+        if change == "return":
+            admin(controller, "devices")
+            assert controller.view["devices"]["scanning"] is False
+        controller._emit("A newer message")
+        callbacks[0]((["Late printer"], ["COM9"]), None)
+        assert controller.view["message"] == "A newer message"
+        assert controller._found_printers == ["Counter printer"]
+        assert controller._found_ports == ["COM7"]
+    finally:
+        controller.till.close()
+        controller.close()
+
+
+def test_rescan_is_ignored_outside_devices_screen(tmp_path: Path, app: QCoreApplication) -> None:
+    calls = 0
+
+    class CountingHardware(MadeUp):
+        def printers(self) -> list[str]:
+            nonlocal calls
+            calls += 1
+            return super().printers()
+
+    controller = open_app(tmp_path, CountingHardware())
+    try:
+        controller.rescanDevices()
+        assert calls == 0
+    finally:
+        controller.till.close()
+        controller.close()
+
+
+def test_test_printer_exposes_printing_state_and_suppresses_duplicate_taps(
+    tmp_path: Path, app: QCoreApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller = open_app(tmp_path, MadeUp())
+    try:
+        admin(controller, "devices")
+        controller.nextPrinter()
+        assert controller.view["devices"]["printing"] is False
+
+        dispatched = []
+        with monkeypatch.context() as patch:
+            patch.setattr(controller, "_run_off_thread", lambda work, done: dispatched.append((work, done)))
+            controller.testPrinter()
+            assert controller.view["devices"]["printing"] is True
+            # Repeated tap while printing is ignored.
+            controller.testPrinter()
+            assert len(dispatched) == 1
+
+            # Completing the print clears printing state and reports status.
+            dispatched[0][1](None, None)
+            assert controller.view["devices"]["printing"] is False
+            assert controller.view["message"] == "Sent to the printer. Check the paper."
+            assert controller.view["messageGood"] is True
+
+            # Changing printer/paper clears printing state so another test slip can run.
+            controller.testPrinter()
+            assert controller.view["devices"]["printing"] is True
+            assert len(dispatched) == 2
+            controller.togglePaper()
+            assert controller.view["devices"]["printing"] is False
+            controller.testPrinter()
+            assert len(dispatched) == 3
+    finally:
+        controller.till.close()
+        controller.close()
