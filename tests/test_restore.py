@@ -136,7 +136,7 @@ def contents(folder: Path) -> dict[str, bytes]:
     return {path.name: path.read_bytes() for path in folder.iterdir() if path.is_file() and path.name != "till.lock"}
 
 
-@pytest.mark.parametrize("spoil", ["damaged", "other key", "newer", "not finished", "empty", "itself"])
+@pytest.mark.parametrize("spoil", ["damaged", "other key", "newer", "broken links", "not finished", "empty", "itself"])
 def test_a_bad_backup_leaves_the_till_as_it_was(
     shop: tuple[Path, Path, bytes, dict[str, Any]], tmp_path: Path, spoil: str
 ) -> None:
@@ -157,6 +157,14 @@ def test_a_bad_backup_leaves_the_till_as_it_was(
         db = sqlcipher.connect(str(copy))
         db.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
         db.execute(f"PRAGMA user_version = {len(MIGRATIONS) + 1}")
+        db.close()
+    elif spoil == "broken links":
+        from sqlcipher3 import dbapi2 as sqlcipher
+
+        db = sqlcipher.connect(str(copy), isolation_level=None)
+        db.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
+        db.execute("PRAGMA foreign_keys = OFF")
+        db.execute("INSERT INTO invoice (sale_id, customer, note, amount) VALUES (999, 'No name', '', 100)")
         db.close()
     elif spoil == "not finished":
         copy.with_name("copy.db-wal").write_bytes(b"later sales")
