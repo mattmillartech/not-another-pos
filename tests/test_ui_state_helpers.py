@@ -85,7 +85,7 @@ def test_controller_host_is_empty_at_runtime_and_shared_by_all_mixins() -> None:
     controller = Controller()
     assert isinstance(controller, host)
 
-    all_mixins = (*MIXIN_FILES, "staff.py", "backing_up.py")
+    all_mixins = (*MIXIN_FILES, "staff.py", "backing_up.py", "correcting.py", "picking.py")
     for filename in all_mixins:
         tree = ast.parse((UI_DIR / filename).read_text(encoding="utf-8"), filename=filename)
         guards = [node for node in ast.walk(tree) if isinstance(node, ast.If) and _is_type_checking_guard(node)]

@@ -10,11 +10,13 @@ if TYPE_CHECKING:
     from concurrent.futures import ThreadPoolExecutor
     from typing import Any
 
-    from ..domain.sale import Sale
+    from ..domain.sale import Product, Sale
     from ..services.access import Attempt
     from ..services.day_close import DaySummary
+    from ..services.refunds import RefundDesk
     from ..services.till import Till
     from .importing import CatalogImportDesk
+    from .picking import Picking
 
 
 class Good(str):
@@ -56,6 +58,16 @@ class ControllerHost:
         _owner: str
         _restored: bool
         _naming: Naming | None
+        _desk: RefundDesk
+        _admin: str
+        _admin_category: str
+        _admin_group: str
+        _admin_page: int
+        _known_categories: list[str]
+        _choosing: Picking | None
+
+        @property
+        def products(self) -> dict[str, Product]: ...
 
         def _emit(self, message: str = "") -> None: ...
         def _open_naming(
@@ -113,3 +125,8 @@ class ControllerHost:
         def _unfinished(self) -> bool: ...
         def _method_name(self, method: str) -> str: ...
         def _open_close_history(self, close_id: int) -> str: ...
+        def _change_product(self, **changes: object) -> bool: ...
+        def _supplier_names(self) -> list[str]: ...
+        def _save(self, write: Callable[[], None]) -> bool: ...
+        def newCategory(self) -> None: ...
+        def editSupplier(self, new: bool = False) -> None: ...
