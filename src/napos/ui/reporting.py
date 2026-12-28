@@ -4,15 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Slot
 
 from ..services.reports import ReportDesk
 from ..services.till import SaveFailed, Till
-from .importing import CatalogImportDesk, FolderPicker, write_report_file
-from .state import Good
+from .importing import CatalogImportDesk, CsvExportPicker, FolderPicker, write_report_file
 
 
 class Reporting:
@@ -54,19 +52,30 @@ class Reporting:
 
     def _new_reports(self) -> None:
         self._reports = ReportDesk(self.till, lambda: datetime.fromtimestamp(self.now()), self._method_name)
-        self._saving_to: FolderPicker | None = None  # where to save, while that is being chosen
+        self._report_export = CsvExportPicker(
+            mode="files",
+            busy_text="Saving the report...",
+            importer=lambda: self._importer,
+            run=lambda act, saving: self._report_does(act, saving=saving),
+            run_off_thread=self._run_off_thread,
+            emit=self._emit,
+        )
+
+    @property
+    def _saving_to(self) -> FolderPicker | None:
+        return self._report_export.picker
+
+    @_saving_to.setter
+    def _saving_to(self, picker: FolderPicker | None) -> None:
+        self._report_export.picker = picker
 
     @property
     def _report_busy(self) -> bool:
-        return self._saving_to is not None and self._saving_to.busy
+        return self._report_export.busy
 
     def _reports_view(self) -> dict[str, Any]:
         view = self._reports.view()
-        if self._saving_to is not None:
-            view["mode"] = "files"
-            view["files"] = self._saving_to.folder_view()
-            view["fileName"] = self._reports.file_name
-        elif self._unfinished():
+        if not self._report_export.apply_view(view, lambda: self._reports.file_name) and self._unfinished():
             view["unfinished"] = "The sale being paid is not in a report until it is finished."
         return view
 
@@ -78,7 +87,7 @@ class Reporting:
         self._run_action(
             "reports",
             act,
-            allow=not self._report_busy and saving == (self._saving_to is not None),
+            allow=not self._report_busy and saving == self._report_export.active,
         )
 
     # ----- what to show -----
@@ -135,7 +144,7 @@ class Reporting:
 
     @Slot()
     def reportSaveAs(self) -> None:
-        if not self._elevated or self._screen != "reports" or self._report_busy or self._saving_to is not None:
+        if not self._elevated or self._screen != "reports" or self._report_busy or self._report_export.active:
             return
 
         def take(name: str) -> str:
@@ -189,56 +198,24 @@ class Reporting:
     @Slot()
     def reportExport(self) -> None:
         """Ask for a folder. It starts at the one that the CSV import screen is on."""
-
-        def ask() -> None:
-            if self._reports.table is None:
-                return
-            self._saving_to = FolderPicker(self._importer.default_folder)
-            self._saving_to.browse(self._importer.folder)
-
-        self._report_does(ask)
-
-    def _picker_does(self, act: Callable[[FolderPicker], None]) -> None:
-        picker = self._saving_to
-        if picker is not None:
-            self._report_does(lambda: act(picker), saving=True)
+        self._report_export.open(lambda: self._reports.table is not None)
 
     @Slot(str)
     def reportBrowse(self, folder: str) -> None:
-        self._picker_does(lambda picker: picker.browse(Path(folder)))
+        self._report_export.browse(folder)
 
     @Slot()
     def reportUp(self) -> None:
-        self._picker_does(lambda picker: picker.go_up())
+        self._report_export.go_up()
 
     @Slot(int)
     def reportFolderTurn(self, by: int) -> None:
-        self._picker_does(lambda picker: picker.turn(by))
+        self._report_export.turn(by)
 
     @Slot()
     def reportCancelExport(self) -> None:
-        def cancel(picker: FolderPicker) -> None:
-            self._saving_to = None
-
-        self._picker_does(cancel)
+        self._report_export.cancel()
 
     @Slot()
     def reportSaveHere(self) -> None:
-        def save(picker: FolderPicker) -> None:
-            name, text = self._reports.export()
-            folder = picker.folder
-            picker.busy, picker.busy_text, picker.error = True, "Saving the report...", ""
-
-            def done(result: Any, error: Exception | None) -> None:
-                picker.busy = False
-                if error is not None:
-                    picker.error = f"Not saved: {error}"
-                    self._emit()
-                    return
-                self._saving_to = None
-                self._importer.browse(folder)  # the next one starts here
-                self._emit(Good(f"Saved {result.name} in {folder.name or folder}."))
-
-            self._run_off_thread(lambda: write_report_file(folder, name, text), done)
-
-        self._picker_does(save)
+        self._report_export.save_here(self._reports.export, writer=write_report_file)

@@ -40,30 +40,16 @@ Item {
     }
 
     // ----- where to save filtered payout CSV -----
-    Item {
-        y: 120
+    ExportFolderPanel {
         visible: screen.mode === "export"
-        Label { x: 16; y: -48; width: 992; font.pixelSize: 22; font.bold: true; text: "Where should the payouts be saved?" }
-        FolderList {
-            x: 8
-            f: screen.p.files || ({})
-            empty: "No folders in here. The payouts can still be saved here."
-            onUp: screen.app.payoutUp()
-            onPicked: function(path) { screen.app.payoutBrowse(path) }
-            onRoot: function(path) { screen.app.payoutBrowse(path) }
-            onTurned: function(delta) { screen.app.payoutFolderTurn(delta) }
-        }
-        Column {
-            x: 624
-            width: 392
-            spacing: 16
-            Label { width: 392; font.bold: true; text: "File" }
-            Label { width: 392; wrapMode: Text.WrapAnywhere; text: screen.p.fileName || "" }
-            Label { width: 392; wrapMode: Text.WordWrap; color: "#4a545e"; text: "If there is one of that name already, this one gets a number and nothing is replaced." }
-            Label { width: 392; wrapMode: Text.WordWrap; color: "#4a545e"; text: "The file is not encrypted: anyone who has it can read it." }
-            Label { width: 392; wrapMode: Text.WordWrap; font.bold: true; color: "#a3261b"; text: screen.p.files ? screen.p.files.error : "" }
-        }
-        Btn { x: 624; y: 392; width: 392; height: 64; text: "Cancel"; enabled: !(screen.p.files && screen.p.files.busy); onTapped: screen.app.payoutCancelExport() }
-        Btn { x: 624; y: 480; width: 392; height: 64; primary: true; text: "Save here"; enabled: !(screen.p.files && screen.p.files.busy); onTapped: screen.app.payoutSaveHere() }
+        files: screen.p.files || ({})
+        fileName: screen.p.fileName || ""
+        heading: "Where should the payouts be saved?"
+        emptyText: "No folders in here. The payouts can still be saved here."
+        onUp: screen.app.payoutUp()
+        onBrowse: function(path) { screen.app.payoutBrowse(path) }
+        onTurned: function(delta) { screen.app.payoutFolderTurn(delta) }
+        onCancel: screen.app.payoutCancelExport()
+        onSaveHere: screen.app.payoutSaveHere()
     }
 }

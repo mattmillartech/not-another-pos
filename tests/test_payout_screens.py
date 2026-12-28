@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 from pathlib import Path
 
 import pytest
@@ -12,10 +13,12 @@ os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
 from PySide6.QtCore import QPoint, Qt, qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication
+from PySide6.QtQuick import QQuickItem, QQuickView
 from PySide6.QtTest import QTest
 from trial import open_past_setup, wait_for_passcode
 
 from napos.devices import CashDrawerSimulator
+from napos.ui import importing, paying_out
 from napos.ui.controller import Controller, demo_till
 from napos.ui.window import make_view
 
@@ -397,3 +400,143 @@ def test_the_window_is_named_after_the_mode_it_runs_in(app, tmp_path: Path, mode
     controller = Controller(open_past_setup(tmp_path)[0]) if mode == "trial" else Controller()
     view, _ = shown(controller)
     assert view.title() == f"Not Another POS ({mode})"
+
+
+def _walk_items(item: QQuickItem) -> list[QQuickItem]:
+    items = [item]
+    for child in item.childItems():
+        items.extend(_walk_items(child))
+    return items
+
+
+def _find_visible_text(view: QQuickView, text: str) -> QQuickItem | None:
+    for item in _walk_items(view.rootObject()):
+        if (
+            item.isVisible()
+            and item.metaObject().className().startswith(("QQuickText", "Label_"))
+            and item.property("text") == text
+        ):
+            return item
+    return None
+
+
+def _find_visible_btn(view: QQuickView, text: str) -> QQuickItem:
+    for item in _walk_items(view.rootObject()):
+        if item.isVisible() and item.metaObject().className().startswith("Btn_") and item.property("text") == text:
+            return item
+    raise AssertionError(f"Visible Btn with text {text!r} not found")
+
+
+def _tap_item(view: QQuickView, item: QQuickItem) -> None:
+    QTest.qWait(30)
+    center = item.mapToScene(QPoint(int(item.width() / 2), int(item.height() / 2))).toPoint()
+    QTest.mouseClick(view, Qt.MouseButton.LeftButton, pos=center)
+    QTest.qWait(30)
+
+
+def _wait_payout_export(controller: Controller) -> None:
+    for _ in range(300):
+        if not controller._payout_busy:
+            return
+        QTest.qWait(10)
+    raise AssertionError("payout export did not finish")
+
+
+def test_payout_export_shows_busy_overlay_and_blocks_taps_during_write(
+    app: QGuiApplication, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(importing, "_usb_roots", list)
+    folder = tmp_path / "Payouts"
+    folder.mkdir()
+    started = threading.Event()
+    release = threading.Event()
+    original_write = paying_out.write_report_file
+
+    def slow_write(dest: Path, name: str, text: str) -> Path:
+        started.set()
+        release.wait(timeout=5)
+        return original_write(dest, name, text)
+
+    monkeypatch.setattr(paying_out, "write_report_file", slow_write)
+
+    controller = Controller()
+    controller.set_import_folder(tmp_path)
+    controller.start("Alex")
+    view, _ = shown(controller)
+    try:
+        controller.go("payouts")
+        enter(controller)
+        controller.payoutTab("history")
+        controller.payoutExport()
+        controller.payoutBrowse(str(folder))
+        QTest.qWait(50)
+
+        assert _find_visible_text(view, "Folder: Home / Payouts") is not None
+        assert _find_visible_text(view, "Saving the payouts...") is None
+
+        _tap_item(view, _find_visible_btn(view, "Save here"))
+        assert started.wait(timeout=2)
+        QTest.qWait(30)
+
+        assert controller._payout_busy is True
+        assert _find_visible_text(view, "Saving the payouts...") is not None
+
+        # Tapping Cancel behind the modal overlay or navigating away is blocked while busy
+        _tap_item(view, _find_visible_btn(view, "Cancel"))
+        controller.go("admin")
+        assert controller.view["screen"] == "payouts"
+        assert payouts(controller)["mode"] == "export"
+        assert payouts(controller)["files"]["busy"] is True
+
+        release.set()
+        _wait_payout_export(controller)
+        QTest.qWait(30)
+
+        assert _find_visible_text(view, "Saving the payouts...") is None
+        assert payouts(controller)["mode"] == "history"
+        assert controller.view["message"].startswith("Saved ")
+        assert controller._importer.folder == folder.resolve()
+        assert len(list(folder.glob("payouts-*.csv"))) == 1
+    finally:
+        release.set()
+        view.close()
+    assert not [m for m in MESSAGES if ".qml" in m]
+
+
+def test_payout_export_error_closes_overlay_shows_message_and_unlocks(
+    app: QGuiApplication, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(importing, "_usb_roots", list)
+
+    def broken_write(dest: Path, name: str, text: str) -> Path:
+        raise OSError("read-only media")
+
+    monkeypatch.setattr(paying_out, "write_report_file", broken_write)
+
+    controller = Controller()
+    controller.set_import_folder(tmp_path)
+    controller.start("Alex")
+    view, _ = shown(controller)
+    try:
+        controller.go("payouts")
+        enter(controller)
+        controller.payoutTab("history")
+        controller.payoutExport()
+        QTest.qWait(50)
+
+        _tap_item(view, _find_visible_btn(view, "Save here"))
+        _wait_payout_export(controller)
+        QTest.qWait(30)
+
+        assert controller._payout_busy is False
+        assert payouts(controller)["mode"] == "export"
+        assert _find_visible_text(view, "Saving the payouts...") is None
+        assert _find_visible_text(view, "Not saved: read-only media") is not None
+
+        # Buttons and navigation are unlocked again after the error
+        _tap_item(view, _find_visible_btn(view, "Cancel"))
+        QTest.qWait(30)
+        assert payouts(controller)["mode"] == "history"
+    finally:
+        view.close()
+    assert not [m for m in MESSAGES if ".qml" in m]

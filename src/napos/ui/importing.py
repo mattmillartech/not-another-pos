@@ -5,6 +5,7 @@ from __future__ import annotations
 import getpass
 import os
 import sys
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ from ..domain.catalog_csv import (
     starter_template_csv,
 )
 from ..domain.sale import Product
+from .state import Good
 
 FILE_ROWS = 6  # folders and CSV files per page
 MAP_ROWS = 6  # product fields per page
@@ -166,6 +168,102 @@ class FolderPicker:
             "notice": self.notice,
             "error": self.error,
         }
+
+
+class CsvExportPicker:
+    """Shared folder-picker lifecycle and off-thread CSV export flow for admin screens."""
+
+    def __init__(
+        self,
+        *,
+        mode: str,
+        busy_text: str,
+        importer: Callable[[], CatalogImportDesk],
+        run: Callable[[Callable[[], str | None], bool], None],
+        run_off_thread: Callable[[Callable[[], Any], Callable[[Any, Exception | None], None]], None],
+        emit: Callable[[str], None],
+    ) -> None:
+        self._mode = mode
+        self._busy_text = busy_text
+        self._importer = importer
+        self._run = run
+        self._run_off_thread = run_off_thread
+        self._emit = emit
+        self.picker: FolderPicker | None = None
+
+    @property
+    def active(self) -> bool:
+        return self.picker is not None
+
+    @property
+    def busy(self) -> bool:
+        return self.picker is not None and self.picker.busy
+
+    def apply_view(self, view: dict[str, Any], file_name: Callable[[], str]) -> bool:
+        """Populate export mode/files/fileName in *view* when active. Returns whether active."""
+        if self.picker is None:
+            return False
+        view["mode"] = self._mode
+        view["files"] = self.picker.folder_view()
+        view["fileName"] = file_name()
+        return True
+
+    def open(self, can_open: Callable[[], bool] | None = None) -> None:
+        def ask() -> None:
+            if can_open is not None and not can_open():
+                return
+            importer = self._importer()
+            self.picker = FolderPicker(importer.default_folder)
+            self.picker.browse(importer.folder)
+
+        self._run(ask, False)
+
+    def _with_picker(self, act: Callable[[FolderPicker], None]) -> None:
+        picker = self.picker
+        if picker is not None:
+            self._run(lambda: act(picker), True)
+
+    def browse(self, folder: str) -> None:
+        self._with_picker(lambda picker: picker.browse(Path(folder)))
+
+    def go_up(self) -> None:
+        self._with_picker(lambda picker: picker.go_up())
+
+    def turn(self, by: int) -> None:
+        self._with_picker(lambda picker: picker.turn(by))
+
+    def cancel(self) -> None:
+        def close(_picker: FolderPicker) -> None:
+            self.picker = None
+
+        self._with_picker(close)
+
+    def save_here(
+        self,
+        produce: Callable[[], tuple[str, str]],
+        *,
+        writer: Callable[[Path, str, str], Path] | None = None,
+    ) -> None:
+        write = writer or write_report_file
+
+        def save(picker: FolderPicker) -> None:
+            name, text = produce()
+            folder = picker.folder
+            picker.busy, picker.busy_text, picker.error = True, self._busy_text, ""
+
+            def done(result: Any, error: Exception | None) -> None:
+                picker.busy = False
+                if error is not None:
+                    picker.error = f"Not saved: {error}"
+                    self._emit("")
+                    return
+                self.picker = None
+                self._importer().browse(folder)  # the next one starts here
+                self._emit(Good(f"Saved {result.name} in {folder.name or folder}."))
+
+            self._run_off_thread(lambda: write(folder, name, text), done)
+
+        self._with_picker(save)
 
 
 class CatalogImportDesk(FolderPicker):
