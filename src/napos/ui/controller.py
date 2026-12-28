@@ -36,6 +36,7 @@ from ..domain.receipt import (
     ReceiptLine,
     format_receipt,
     format_receipt_line,
+    format_receipt_line_parts,
     format_refund_receipt,
     sample_receipt,
 )
@@ -749,8 +750,17 @@ class Controller(
             demo_hint = lock.kind == "admin" and self._demo_hint
             hint = f"Demo passcode: {demo.ADMIN_PASSCODE}" if demo_hint else ""
         # Only the number of digits typed ever reaches the screen.
-        dots = "\u25cf " * len(lock.entry)
-        return {"title": title, "hint": hint, "dots": dots, "message": lock.message, "cancel": lock.cancel or "Cancel"}
+        digit_count = len(lock.entry)
+        dots = "\u25cf " * digit_count
+        return {
+            "title": title,
+            "hint": hint,
+            "dots": dots,
+            "digitCount": digit_count,
+            "canSubmit": digit_count > 0 and not lock.busy and not self._passcode_verifying,
+            "message": lock.message,
+            "cancel": lock.cancel or "Cancel",
+        }
 
     @Slot(str)
     def lockKey(self, digit: str) -> None:
@@ -1965,7 +1975,7 @@ class Controller(
             "cashDue": money(sale.cash_due),
             "cashRounded": rounded,
             "paidTotal": money(sale.paid),
-            "headline": "Cash due" if rounded and cash_view else "Still to pay",
+            "headline": "Cash due (rounded)" if rounded and cash_view else "Still to pay",
             "due": money(sale.cash_due if rounded and cash_view else sale.due),
             "rounded": f"{money(sale.due)} before rounding" if rounded and cash_view else "",
             "received": money(received),
@@ -4148,23 +4158,25 @@ class Controller(
         else:
             self.tap(product.key)
 
-    def _receipt_lines(self) -> list[str]:
-        """Each line of the sale on screen as the customer pays it."""
+    def _sale_receipt_lines(self) -> list[ReceiptLine]:
+        """Structured receipt lines for the current sale."""
         return [
-            format_receipt_line(
-                ReceiptLine(
-                    name=line.product.display_name,
-                    unit=line.product.unit if line.product.weighed else "",
-                    quantity=line.quantity,
-                    gross_weight=line.gross_weight,
-                    tare_weight=line.tare_weight,
-                    tare_source=line.tare_source,
-                    typed_weight=line.typed_weight,
-                    total_cents=line.gross,
-                )
+            ReceiptLine(
+                name=line.product.display_name,
+                unit=line.product.unit if line.product.weighed else "",
+                quantity=line.quantity,
+                gross_weight=line.gross_weight,
+                tare_weight=line.tare_weight,
+                tare_source=line.tare_source,
+                typed_weight=line.typed_weight,
+                total_cents=line.gross,
             )
             for line in self.sale.priced()
         ]
+
+    def _receipt_lines(self) -> list[str]:
+        """Each line of the sale on screen as the customer pays it."""
+        return [format_receipt_line(line) for line in self._sale_receipt_lines()]
 
     def _receipt(self, number: int, lines: list[str], change: int) -> tuple[str, ...]:
         """The whole receipt for the sale on screen, for the printer."""
@@ -4494,7 +4506,12 @@ class Controller(
             self._emit(f"Not saved: {error}")
             return
         self._unsaved, self._recorded, self._active, self._restored = None, True, None, False
-        lines = self._receipt_lines()
+        receipt_lines = self._sale_receipt_lines()
+        lines = [format_receipt_line(line) for line in receipt_lines]
+        items = [
+            {"label": label, "price": price}
+            for label, price in (format_receipt_line_parts(line) for line in receipt_lines[:RECEIPT_ROWS])
+        ]
         self._last_receipt = self._receipt(number, lines, change)
         more = len(lines) - RECEIPT_ROWS
         bill = self.sale.invoice
@@ -4507,8 +4524,10 @@ class Controller(
             "receipt": receipt_no,
             "total": money(self.sale.total),
             "change": money(change),
+            "hasChange": change > 0,
             "invoice": f"{money(bill.applied)} on an invoice to {bill.customer}, not paid yet" if bill else "",
             "lines": lines[:RECEIPT_ROWS],
+            "items": items,
             "more": f"and {more} more {'line' if more == 1 else 'lines'}" if more > 0 else "",
             "drawerAlert": drawer_alert,
             "printerAlert": "",
@@ -4612,6 +4631,17 @@ class Controller(
         except (ValueError, OSError, SaveFailed) as error:
             self._emit(f"Could not request pictures: {error}")
 
+    @Slot()
+    def cancelAgentRequest(self) -> None:
+        panel = self._agent_admin()
+        if panel is None or not panel.desk.epoch or not panel.desk.request:
+            return
+        try:
+            panel.desk.cancel_request()
+            self._emit(Good("Cancelled the open picture request."))
+        except (ValueError, OSError, SaveFailed) as error:
+            self._emit(f"Could not cancel the picture request: {error}")
+
     @Slot(int)
     def turnAgent(self, step: int) -> None:
         panel = self._agent_admin()
@@ -4629,7 +4659,7 @@ class Controller(
     def approveAgentPictures(self) -> None:
         panel = self._agent_admin()
         if panel is not None:
-            pictures = [item for item in panel.desk.proposals.values() if item.kind == "picture"]
+            pictures = panel.valid_pictures()
             if pictures:
                 self._authorize_agent_decision(pictures, True)
 
@@ -4658,7 +4688,8 @@ class Controller(
         self.pollAgent()
         action = "Approved" if approve else "Rejected"
         if problems:
-            self._emit(f"{action} {count}. {problems[0]}")
+            failed = len(items) - count or len(problems)
+            self._emit(f"{action} {count}, {failed} failed. {problems[0]}")
         else:
             self._emit(Good(f"{action} {count} proposal(s)."))
 

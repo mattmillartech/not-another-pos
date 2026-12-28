@@ -9,7 +9,7 @@ Item {
     property bool confirmingRemove: false
     property string message
 
-    Rectangle { anchors.fill: parent; color: "#eef1f4" }
+    Rectangle { anchors.fill: parent; color: Theme.canvasBg }
     MouseArea { anchors.fill: parent } // keep taps on the picker until Back or a choice
 
     Header { app: picker.app; title: "ADMIN  ·  Product picture"; admin: true; bannerRight: 840 }
@@ -20,7 +20,7 @@ Item {
         verticalAlignment: Text.AlignVCenter
         text: "Choose a picture for " + picker.productName
         elide: Text.ElideRight
-        font.pixelSize: 24
+        font.pixelSize: Theme.fontHeading
     }
     Btn {
         x: 824; y: 64; width: 184; height: 48
@@ -49,9 +49,9 @@ Item {
         Repeater {
             model: picker.visible ? picker.pictures.choices : []
             Rectangle {
-                width: 242; height: 166; radius: 8
-                color: area.pressed ? "#d5dbe1" : "white"
-                border.color: "#8b949e"
+                width: 242; height: 166; radius: Theme.radiusMd
+                color: area.pressed ? Theme.surfacePressed : Theme.surface
+                border.color: Theme.border
                 Image {
                     x: 8; y: 8; width: 226; height: 120
                     source: modelData.source
@@ -60,7 +60,7 @@ Item {
                 Text {
                     x: 8; y: 134; width: 226
                     textFormat: Text.PlainText
-                    font.pixelSize: 16
+                    font.pixelSize: Theme.fontMd
                     elide: Text.ElideRight
                     horizontalAlignment: Text.AlignHCenter
                     text: modelData.name
@@ -86,5 +86,5 @@ Item {
         text: "Look again"
         onTapped: picker.app.lookForPictures()
     }
-    Label { x: 16; y: 640; width: 992; color: "#a3261b"; text: picker.message }
+    Label { x: 16; y: 640; width: 992; color: Theme.danger; text: picker.message }
 }

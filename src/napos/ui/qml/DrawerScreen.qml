@@ -7,7 +7,10 @@ Rectangle {
     id: screen
     property var v: screen.app.view
     property var d: v.drawer
-    color: "#eef1f4"
+    readonly property bool customReason: !!screen.d.reason && (screen.d.reasons || []).indexOf(screen.d.reason) === -1
+    readonly property int footerY: 668
+    readonly property int footerHeight: 72
+    color: Theme.canvasBg
     MouseArea { anchors.fill: parent }  // nothing underneath can be touched
 
     Header { app: screen.app; title: "Cash drawer"; admin: !!screen.d.admin }
@@ -29,27 +32,18 @@ Rectangle {
             x: 24
             y: 152
             spacing: 8
-            Label { font.pixelSize: 22; font.bold: true; text: "Reason" }
-            Rectangle {
-                width: 556
-                height: 56
-                radius: 8
-                color: "white"
-                border.color: screen.d.reason ? "#1f3b57" : "#8b949e"
-                Label {
-                    x: 16
-                    width: 524
-                    anchors.verticalCenter: parent.verticalCenter
-                    font.pixelSize: 22
-                    color: screen.d.reason ? "#16202a" : "#5b6670"
-                    text: screen.d.reason || "Pick or type one"
-                }
-            }
+            Label { font.pixelSize: Theme.fontTitle; font.bold: true; text: "Reason" }
             Repeater {
                 model: screen.d.reasons || []
                 Btn { width: 556; selected: screen.d.reason === modelData; text: modelData; onTapped: screen.app.drawerReason(modelData) }
             }
-            Btn { width: 556; text: "Type another reason"; onTapped: screen.app.drawerTypeReason() }
+            Btn {
+                objectName: "drawerCustomReasonBtn"
+                width: 556
+                selected: screen.customReason
+                text: screen.customReason ? screen.d.reason : "Type another reason"
+                onTapped: screen.app.drawerTypeReason()
+            }
         }
 
         Column {
@@ -58,7 +52,7 @@ Rectangle {
             spacing: 8
             visible: !!screen.d.needsAmount
             Label { text: screen.d.kind === "cash_drop" ? "Cash taken out of the drawer" : "Cash put in the drawer" }
-            Label { font.pixelSize: 48; text: "$" + (v.entry || "0") }
+            Label { font.pixelSize: Theme.fontDisplayLg; text: "$" + (v.entry || "0") }
             Keypad { app: screen.app; }
         }
         Label {
@@ -77,11 +71,28 @@ Rectangle {
             height: 84
             wrapMode: Text.WordWrap
             maximumLineCount: 3
-            color: screen.d.message ? "#a3261b" : "#4a545e"
+            color: screen.d.message ? Theme.danger : Theme.textMuted
             font.bold: !!screen.d.message
             text: screen.d.message || screen.d.hint || ""
         }
-        Btn { x: 620; y: 668; width: 216; height: 72; primary: true; text: screen.d.confirmText || ""; enabled: !!screen.d.canConfirm; onTapped: screen.app.drawerConfirm() }
+        Btn {
+            x: 620
+            y: screen.footerY
+            width: 216
+            height: screen.footerHeight
+            primary: true
+            text: screen.d.confirmText || ""
+            enabled: !!screen.d.canConfirm
+            onTapped: screen.app.drawerConfirm()
+        }
+    }
+
+    Rectangle {
+        x: 24
+        y: screen.footerY - 8
+        width: 976
+        height: 1
+        color: Theme.surfacePressed
     }
 
     Column {
@@ -90,26 +101,25 @@ Rectangle {
         width: 600
         spacing: 16
         visible: !!screen.d.done
-        Label { width: 600; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: 32; font.bold: true; text: screen.d.done || "" }
-        Label { width: 600; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: 22; text: screen.d.message || "" }
+        Label { width: 600; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontH1; font.bold: true; text: screen.d.done || "" }
+        Label { width: 600; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontTitle; text: screen.d.message || "" }
     }
-    Btn { x: 212; y: 668; width: 192; height: 72; text: screen.d.done ? "Done" : "Cancel"; onTapped: screen.app.drawerCancel() }
+    Btn {
+        x: 212
+        y: screen.footerY
+        width: 192
+        height: screen.footerHeight
+        text: screen.d.done ? "Done" : "Cancel"
+        onTapped: screen.app.drawerCancel()
+    }
 
-    Rectangle {
-        anchors.fill: parent
+    ModalOverlay {
         visible: !!screen.d.asking
-        color: "#99000000"
-        MouseArea { anchors.fill: parent }
-        Rectangle {
-            anchors.centerIn: parent
-            anchors.verticalCenterOffset: 96  // its buttons clear the reasons underneath
-            width: 520
-            height: 240
-            radius: 12
-            color: "white"
-            Label { x: 24; y: 24; width: 472; wrapMode: Text.WordWrap; maximumLineCount: 4; font.pixelSize: 22; text: screen.d.asking || "" }
-            Btn { x: 24; y: 144; width: 228; height: 72; text: "Go back"; onTapped: screen.app.drawerAnswer(false) }
-            Btn { x: 268; y: 144; width: 228; height: 72; primary: true; text: "Record it anyway"; onTapped: screen.app.drawerAnswer(true) }
-        }
+        dialogWidth: 520
+        dialogHeight: 240
+        dialogVerticalOffset: 96  // its buttons clear the reasons underneath
+        Label { x: 24; y: 24; width: 472; wrapMode: Text.WordWrap; maximumLineCount: 4; font.pixelSize: Theme.fontTitle; text: screen.d.asking || "" }
+        Btn { x: 24; y: 144; width: 228; height: 72; text: "Go back"; onTapped: screen.app.drawerAnswer(false) }
+        Btn { x: 268; y: 144; width: 228; height: 72; primary: true; text: "Record it anyway"; onTapped: screen.app.drawerAnswer(true) }
     }
 }

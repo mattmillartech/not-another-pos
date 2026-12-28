@@ -1303,7 +1303,7 @@ def test_other_methods_inline_split_and_staged_debit_cancel(screen) -> None:
     assert controller.view["pay"]["stagedCard"] == "Debit"
     assert controller.sale.pending is None and not controller.sale.frozen and not controller.view["pay"]["locked"]
     # Accidental Debit tap can be cancelled freely.
-    tap(552, 716)  # Cancel
+    tap(86, 724)  # Cancel
     assert controller.view["pay"]["stagedCard"] == ""
     assert controller.sale.pending is None and not controller.sale.frozen and not controller.view["pay"]["locked"]
     assert controller.view["pay"]["mode"] == "others"

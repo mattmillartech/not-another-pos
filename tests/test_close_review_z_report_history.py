@@ -158,6 +158,9 @@ def test_inline_confirmation_and_double_tap_safety_on_variance_and_parked(qshop:
     assert done["simulated"] == "Demo: the printer is simulated, so nothing prints."
     qshop.clear()
 
+    shown = [word.text for word in qshop.words()]
+    assert "Back to sales" not in shown and "Admin" not in shown  # Done is the only way out
+
     # Tapping Done navigates to StartScreen and clears transient close state
     qshop.tap("Done")
     assert app.view["screen"] == "start"

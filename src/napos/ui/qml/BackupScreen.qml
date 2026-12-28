@@ -14,14 +14,14 @@ Item {
         y: 68
         spacing: 12
         visible: !screen.b.choosing
-        Label { font.pixelSize: 26; font.bold: true; text: "Last good backup: " + (screen.b.lastGood || "") }
+        Label { font.pixelSize: Theme.fontHeading; font.bold: true; text: "Last good backup: " + (screen.b.lastGood || "") }
         Label {
             visible: !!screen.b.error
             width: 992
             wrapMode: Text.Wrap
             maximumLineCount: 3
             elide: Text.ElideRight
-            color: "#a3261b"
+            color: Theme.danger
             font.bold: true
             text: "Last error: " + (screen.b.error || "")
         }
@@ -40,7 +40,7 @@ Item {
         Label {
             width: 700
             wrapMode: Text.WordWrap
-            color: "#4a5568"
+            color: Theme.textMuted
             text: "While the till is on, a checked and encrypted copy is saved every " + screen.b.minutes + " minutes. The newest " + screen.b.newest + " are kept, and the last copy of each of " + screen.b.days + " days.\n\nThe key is not copied. A copy opens only with this till's key file or the recovery key."
         }
     }
@@ -63,8 +63,8 @@ Item {
         Label { width: 360; wrapMode: Text.WordWrap; text: "Choose where the copies go, best on a USB stick. The till makes a folder of its own there." }
         Btn { width: 360; height: 72; primary: true; text: "Use this folder"; enabled: !(screen.b.files || {}).busy; onTapped: screen.app.backupUseHere() }
         Btn { width: 360; height: 64; text: "Cancel"; enabled: !(screen.b.files || {}).busy; onTapped: screen.app.backupCancelChoose() }
-        Label { width: 360; wrapMode: Text.Wrap; maximumLineCount: 6; elide: Text.ElideRight; color: "#a3261b"; font.bold: true; text: (screen.b.files || {}).error || "" }
+        Label { width: 360; wrapMode: Text.Wrap; maximumLineCount: 6; elide: Text.ElideRight; color: Theme.danger; font.bold: true; text: (screen.b.files || {}).error || "" }
     }
 
-    Label { x: 16; y: 724; width: 992; elide: Text.ElideRight; color: screen.v.messageGood ? "#14633f" : "#a3261b"; font.bold: true; visible: !screen.b.choosing; text: screen.v.message }
+    Label { x: 16; y: 724; width: 992; elide: Text.ElideRight; color: screen.v.messageGood ? Theme.primary : Theme.danger; font.bold: true; visible: !screen.b.choosing; text: screen.v.message }
 }
