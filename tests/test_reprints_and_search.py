@@ -609,11 +609,11 @@ def test_sales_search_fts5_parity_edge_cases() -> None:
         assert search_ids(term) == [n_spec], f"Failed literal search for {term!r}"
 
 
-def test_migration_31_backfills_sale_search_and_backup_passes(tmp_path: Path, monkeypatch) -> None:
+def test_migration_32_backfills_sale_search_and_backup_passes(tmp_path: Path, monkeypatch) -> None:
     db_path = tmp_path / "till.db"
     key = b"k" * 32
     with monkeypatch.context() as old:
-        old.setattr(database, "MIGRATIONS", MIGRATIONS[:30])
+        old.setattr(database, "MIGRATIONS", MIGRATIONS[:31])
         conn = connect(db_path, key)
         conn.execute(
             "INSERT INTO sale (id, checkout, at, clerk, total, rounding, discount, discount_label, cash_step)"
@@ -626,7 +626,13 @@ def test_migration_31_backfills_sale_search_and_backup_passes(tmp_path: Path, mo
         )
         conn.execute(
             "INSERT INTO payment (sale_id, position, method, applied, received, vouchers, denomination,"
-            " restricted, same_form, gives_change) VALUES (1, 0, 'Cash', 650, 650, 0, 0, 0, 0, 1)"
+            " restricted, same_form, gives_change) VALUES (1, 0, 'Debit', 650, 650, 0, 0, 0, 0, 0)"
+        )
+        conn.execute(
+            "INSERT INTO payment_correction (request, at, sale_id, position, previous, old_method, old_amount,"
+            " new_method, new_amount, reason, clerk, authorised_by)"
+            " VALUES ('req-1', '2026-06-15T12:05:00+00:00', 1, 0, NULL, 'Debit', 650, 'Cash', 650,"
+            " 'Paid cash', 'Sam', 'Alex')"
         )
         conn.close()
 
@@ -637,6 +643,22 @@ def test_migration_31_backfills_sale_search_and_backup_passes(tmp_path: Path, mo
         for q in ("Sam", "Sourdough", "$6.50", "Cash", "1"):
             rows, total = store.sales_page(8, 0, query=q)
             assert total == 1 and [r[0] for r in rows] == [1], f"Backfill search failed for {q!r}"
+        # Corrected payment method replaced Debit with Cash before migration 32.
+        assert store.sale_count(query="Debit", method_keys=("Debit",)) == 0
+        assert store.sale_count(query="De", method_keys=("Debit",)) == 0
+        assert store.sale_count(query="Cash", method_keys=("Cash",)) == 1
+        assert store.sale_count(query="Ca", method_keys=("Cash",)) == 1
+
+        # Subsequent payment corrections update sale_search via trigger.
+        upgraded.execute(
+            "INSERT INTO payment_correction (request, at, sale_id, position, previous, old_method, old_amount,"
+            " new_method, new_amount, reason, clerk, authorised_by)"
+            " VALUES ('req-2', '2026-06-15T12:10:00+00:00', 1, 0, 1, 'Cash', 650, 'Credit', 650,"
+            " 'Actually credit', 'Sam', 'Alex')"
+        )
+        assert store.sale_count(query="Cash", method_keys=("Cash",)) == 0
+        assert store.sale_count(query="Credit", method_keys=("Credit",)) == 1
+        assert store.sale_count(query="Cr", method_keys=("Credit",)) == 1
 
         backup_path = tmp_path / "backup.db"
         backup(upgraded, backup_path, key)
