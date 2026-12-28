@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import errno
-import os
 import shutil
 import threading
 import time
@@ -13,9 +12,6 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-
 from PySide6.QtCore import QCoreApplication
 from PySide6.QtGui import QGuiApplication
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
@@ -224,8 +220,11 @@ class Screens:
 
 
 @pytest.fixture
-def screens(till: Till) -> Iterator[Screens]:
-    assert QGuiApplication.instance() or QGuiApplication([])
+def screens(till: Till, qt_app: QGuiApplication, monkeypatch: pytest.MonkeyPatch) -> Iterator[Screens]:
+    assert qt_app
+    # Closing gives a slow drive only so long. A busy test machine can be slower than that, so these
+    # screens wait for the copy; the test of giving up sets its own limit.
+    monkeypatch.setattr(backing_up, "CLOSE_WAIT", None)
     made = Screens(till)
     made.settle()
     yield made

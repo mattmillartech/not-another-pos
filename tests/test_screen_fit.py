@@ -3,23 +3,17 @@
 from __future__ import annotations
 
 import base64
-import os
 from collections.abc import Iterator
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ.setdefault("QT_QUICK_BACKEND", "software")
-
-from PySide6.QtCore import QPoint, QRectF, Qt, QUrl, qInstallMessageHandler
+from PySide6.QtCore import QRectF, Qt, QUrl
 from PySide6.QtGui import QGuiApplication, QImage
-from PySide6.QtQml import QQmlExpression, qmlContext
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 from trial import open_past_setup, wait_for_passcode
-from ui_helpers import admin
+from ui_helpers import ScreenHarness, admin
 
 from napos.__main__ import till_for
 from napos.agent.server import Connector
@@ -35,126 +29,26 @@ from napos.services.till import Till
 from napos.ui.controller import Controller, demo_till
 from napos.ui.window import make_view
 
-MESSAGES: list[str] = []
 LONG_CUSTOMER = "Worshipful Company of Mapmakers, Ledgers"  # as long as a customer's name may be
 LONG_PAYEE = "Bartholomew Featherstonehaugh-Wetherby"
 
 
-@dataclass(frozen=True)
-class Words:
-    text: str
-    at: QRectF  # what is drawn, not the space kept for it
-    cut: bool
-    size: int  # as drawn, after any shrinking
-
-
-class Shop:
+class Shop(ScreenHarness):
     """The till's window, and what can be read on it."""
 
-    def __init__(self, till: Till | None = None) -> None:
-        MESSAGES.clear()
-        self.app = Controller(till)
-        self.view = make_view(self.app)
-        self.view.show()
-        if till is None:
-            self.app.start("Alex")
-
-    def button(self, text: str) -> QQuickItem:
-        """The one visible Btn with this label."""
-        QTest.qWait(50)
-        found: list[QQuickItem] = []
-
-        def look(item: QQuickItem) -> None:
-            if not item.isVisible():
-                return
-            if item.metaObject().className().startswith("Btn_") and item.property("text") == text:
-                found.append(item)
-            for child in item.childItems():
-                look(child)
-
-        look(self.view.rootObject())
-        assert len(found) == 1, (text, len(found))
-        return found[0]
-
-    def words(self) -> list[Words]:
-        QTest.qWait(50)
-        found: list[Words] = []
-
-        def look(item: QQuickItem) -> None:
-            if not item.isVisible():
-                return
-            if item.metaObject().className().startswith(("QQuickText", "Label_")) and item.property("text"):
-                wide, high = item.property("contentWidth"), item.property("contentHeight")
-                across, down, size = (
-                    QQmlExpression(qmlContext(item), item, name).evaluate()[0]
-                    for name in ("effectiveHorizontalAlignment", "verticalAlignment", "fontInfo.pixelSize")
-                )
-                left = {2: 1.0, 4: 0.5}.get(across, 0.0) * (item.width() - wide)  # right, or in the middle
-                top = {64: 1.0, 128: 0.5}.get(down, 0.0) * (item.height() - high)  # bottom, or in the middle
-                at = item.mapRectToScene(QRectF(left, top, wide, high))
-                found.append(Words(item.property("text"), at, item.property("truncated"), size))
-            for child in item.childItems():
-                look(child)
-
-        look(self.view.rootObject())
-        return found
-
-    def read(self, text: str) -> Words:
-        """The one place that says this, whole."""
-        found = [words for words in self.words() if words.text == text]
-        assert len(found) == 1, (text, [words.text for words in self.words()])
-        assert not found[0].cut, text
-        return found[0]
-
-    def tap(self, text: str) -> None:
-        QTest.mouseClick(self.view, Qt.MouseButton.LeftButton, pos=self.read(text).at.center().toPoint())
-        QTest.qWait(30)
-
-    def tap_at(self, x: int, y: int) -> None:
-        QTest.mouseClick(self.view, Qt.MouseButton.LeftButton, pos=QPoint(x, y))
-        QTest.qWait(30)
-
-    def clear(self) -> None:
-        """No words are off the screen or over others."""
-        every = self.words()
-        for number, one in enumerate(every):
-            assert QRectF(0, 0, 1024, 768).contains(one.at), one
-            for other in every[number + 1 :]:
-                shared = one.at.intersected(other.at)
-                assert shared.width() <= 1 or shared.height() <= 4, (one, other)
-
-    def write(self, text: str) -> None:
-        for letter in text:
-            self.app.nameKey(letter)
-        self.app.nameOk()
-
-    def press(self, text: str) -> None:
-        for pressed in text:
-            self.app.key(pressed)
-
-    def admin(self, screen: str) -> dict:
-        self.app.go(screen)
-        for digit in "1234" if self.app.view["lock"] else "":
-            self.app.lockKey(digit)
-        self.app.lockOk()
-        wait_for_passcode(self.app)
-        return self.app.view.get(screen, {})
+    def __init__(self, till: Till | None = None, *, messages: list[str] | None = None) -> None:
+        super().__init__(till=till, messages=messages, start_clerk="Alex" if till is None else None)
 
 
 @pytest.fixture
-def shop() -> Iterator[Shop]:
-    app = QGuiApplication.instance() or QGuiApplication([])
-    assert app
-    before = qInstallMessageHandler(lambda kind, context, text: MESSAGES.append(text))
-    shop = Shop()
+def shop(qt_app: QGuiApplication, qt_messages: list[str]) -> Iterator[Shop]:
+    assert qt_app
+    shop = Shop(messages=qt_messages)
     yield shop
-    shop.view.close()
-    qInstallMessageHandler(before)
-    errors = [m for m in MESSAGES if ".qml" in m]
-    assert not errors, errors
+    shop.close()
 
 
-def pay_every_way(shop: Shop) -> list[str]:
+def pay_every_way(shop: ScreenHarness) -> list[str]:
     """Take a payment in as many ways as there can be at once, and give their names."""
     app = shop.app
     names = [f"Harbour market card no {number}" for number in range(8)]
@@ -582,13 +476,13 @@ def test_lock_screen_keypad_renders_and_dispatches_taps(shop: Shop) -> None:
     assert not app.view["lock"] and app.view["screen"] == "admin"
 
 
-def test_setup_screen_keypad_disables_ok_until_ready_and_completes_setup(tmp_path: Path) -> None:
-    gui = QGuiApplication.instance() or QGuiApplication([])
-    assert gui
-    before = qInstallMessageHandler(lambda kind, context, text: MESSAGES.append(text))
+def test_setup_screen_keypad_disables_ok_until_ready_and_completes_setup(
+    qt_app: QGuiApplication, qt_messages: list[str], tmp_path: Path
+) -> None:
+    assert qt_app
     till = till_for(["--trial", str(tmp_path)])
     assert isinstance(till, Till)
-    setup_shop = Shop(till)
+    setup_shop = Shop(till, messages=qt_messages)
     try:
         app = setup_shop.app
         assert app.view["screen"] == "setup"
@@ -632,18 +526,17 @@ def test_setup_screen_keypad_disables_ok_until_ready_and_completes_setup(tmp_pat
         wait_for_passcode(app)
         assert app.view["screen"] == "start" and not till.needs_setup
     finally:
-        setup_shop.view.close()
         till.close()
-        qInstallMessageHandler(before)
-    errors = [m for m in MESSAGES if ".qml" in m]
-    assert not errors, errors
+        setup_shop.close()
 
 
 def test_admin_search_filters_and_new_category_fit_the_screen(shop: Shop) -> None:
     app = shop.app
     shop.admin("admin")
     shop.clear()
-    shop.tap("New")
+    shop.tap("Category: " + app.view["admin"]["category"])
+    shop.clear()
+    shop.tap("New category")
     shop.write("artisan sourdough bakery")
     assert app.view["admin"]["category"] == "Artisan sourdough bakery"
     shop.clear()
@@ -879,8 +772,9 @@ def test_a_long_supplier_fits_the_product_screen_and_its_report(shop: Shop) -> N
     shop.admin("admin")
     app.pick("pie")
     shop.tap("Supplier: none")
-    shop.write(supplier.lower())
-    assert app.products["pie"].supplier == supplier  # spelled as the one already in use
+    shop.clear()
+    shop.tap(supplier)  # picked from those in use
+    assert app.products["pie"].supplier == supplier
     shop.read(f"Supplier: {supplier}")
     shop.read("In stock: 12")
     shop.clear()
@@ -891,9 +785,8 @@ def test_a_long_supplier_fits_the_product_screen_and_its_report(shop: Shop) -> N
 
     assert area("Correct count").bottom() <= area("Import CSV").top()
     shop.tap(f"Supplier: {supplier}")
-    for _ in supplier:
-        app.nameBack()
-    app.nameOk()
+    shop.clear()
+    shop.tap("No supplier")
     shop.read("Supplier: none")
 
     shop.admin("reports")
@@ -1272,3 +1165,51 @@ def test_backup_header_shortcuts_chooser_busy_and_error_message(
         shop.view.setSource(QUrl())
         app.close()
         till.close()
+
+
+def test_groups_are_made_and_changed_by_tapping_and_everything_fits(shop: Shop) -> None:
+    app = shop.app
+    long = "Hand poured seasonal candle, large size"
+    app.till.put_product(replace(app.products["bread"], name=long, group_name="Winter gift range for the window"))
+    shop.admin("admin")
+    shop.tap("Groups")
+    shop.clear()
+    shop.tap("Winter gift range for the window")
+    shop.clear()
+    shop.read(long)
+    QTest.qWait(QGuiApplication.styleHints().mouseDoubleClickInterval())  # the editor ignores a double tap's second
+    shop.tap("Coffee")
+    assert app.products["coffee"].group_name == "Winter gift range for the window"
+    shop.clear()
+    shop.tap("Remove group")
+    shop.clear()
+    shop.tap("Keep it")
+    shop.tap("Done")
+    shop.tap("Cancel")
+    app.go("sell")
+    app.tap("__group__:Winter gift range for the window")
+    shop.read(long)  # whole, on its choice
+    shop.clear()
+
+
+def test_a_group_that_cannot_be_saved_is_said_on_the_panel(shop: Shop, monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    app = shop.app
+    app.till.put_product(replace(app.products["bread"], group_name="Gifts"))
+    shop.admin("admin")
+    monkeypatch.setattr(app.till.store, "import_products", refuse)
+    for panel in ("Groups", "Gifts"):
+        shop.tap(panel)
+    QTest.qWait(QGuiApplication.styleHints().mouseDoubleClickInterval())  # the editor ignores a double tap's second
+    shop.tap("Coffee")
+    shop.read(app.view["message"])
+    shop.clear()
+    shop.tap("Done")
+    shop.tap("Cancel")
+    app.pick("coffee")
+    shop.tap("Group: none")
+    shop.tap("Gifts")
+    shop.read(app.view["message"])
+    shop.clear()

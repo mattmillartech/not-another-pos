@@ -2,20 +2,13 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import pytest
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ.setdefault("QT_QUICK_BACKEND", "software")
-
-from PySide6.QtCore import QRectF
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtQml import QQmlExpression, qmlContext
-from PySide6.QtQuick import QQuickItem
-from PySide6.QtTest import QTest
+from PySide6.QtQuick import QQuickView
 from trial import wait_for_passcode
+from ui_helpers import assert_no_text_overlap
 
 from napos import demo
 from napos.data import database
@@ -243,15 +236,15 @@ def test_fifteen_grouped_items_fit_on_one_sell_grid_page() -> None:
     view = app.view
     assert view["pages"] == 1
     assert len(view["tiles"]) == 15
-    assert all(tile["price"] == "Choose size" and tile["grouped"] for tile in view["tiles"])
+    assert all(tile["price"] == "3 choices" and tile["grouped"] for tile in view["tiles"])
 
 
 def test_sell_grouped_tile_size_picker_stock_and_single_variant_fallback() -> None:
     app = _controller(_coffee_catalog())
     tiles = {t["name"]: t for t in app.view["tiles"]}
 
-    # 4 coffee sizes collapse into 1 tile labeled "Choose size".
-    assert tiles["Coffee"]["price"] == "Choose size"
+    # 4 coffee sizes collapse into 1 tile that says how many there are.
+    assert tiles["Coffee"]["price"] == "4 choices"
     assert tiles["Coffee"]["grouped"] is True
     # Flat product renders as a single-tap tile with price.
     assert tiles["Bread loaf"]["price"] == "$6.50"
@@ -350,7 +343,8 @@ def test_admin_can_set_and_clear_group_and_size() -> None:
     assert app.view["admin"]["groupName"] == ""
     assert app.view["admin"]["sizeLabel"] == ""
 
-    app.editGroup()
+    app.openPicker("group")
+    app.newChoice()
     for ch in "loaves":
         app.nameKey(ch)
     app.nameOk()
@@ -364,11 +358,9 @@ def test_admin_can_set_and_clear_group_and_size() -> None:
     assert app.products["bread"].size_label == "Large"
     assert app.view["admin"]["sizeLabel"] == "Large"
 
-    # Clearing group and size via backspace to empty.
-    app.editGroup()
-    for _ in range(10):
-        app.nameBack()
-    app.nameOk()
+    # No group is one tap; the label is cleared by deleting it.
+    app.openPicker("group")
+    app.choose("")
     assert app.products["bread"].group_name == ""
 
     app.editSize()
@@ -378,37 +370,11 @@ def test_admin_can_set_and_clear_group_and_size() -> None:
     assert app.products["bread"].size_label == ""
 
 
-def test_size_picker_and_admin_group_controls_fit_without_overlap() -> None:
-    qt_app = QGuiApplication.instance() or QGuiApplication([])
+def test_size_picker_and_admin_group_controls_fit_without_overlap(qt_app: QGuiApplication) -> None:
     assert qt_app
 
-    def check_no_overlap(view: object) -> None:
-        QTest.qWait(50)
-        found: list[tuple[str, QRectF]] = []
-
-        def look(item: QQuickItem) -> None:
-            if not item.isVisible():
-                return
-            if item.metaObject().className().startswith(("QQuickText", "Label_")) and item.property("text"):
-                wide, high = item.property("contentWidth"), item.property("contentHeight")
-                across, down = (
-                    QQmlExpression(qmlContext(item), item, name).evaluate()[0]
-                    for name in ("effectiveHorizontalAlignment", "verticalAlignment")
-                )
-                left = {2: 1.0, 4: 0.5}.get(across, 0.0) * (item.width() - wide)
-                top = {64: 1.0, 128: 0.5}.get(down, 0.0) * (item.height() - high)
-                at = item.mapRectToScene(QRectF(left, top, wide, high))
-                assert not item.property("truncated"), item.property("text")
-                assert QRectF(0, 0, 1024, 768).contains(at), (item.property("text"), at)
-                found.append((item.property("text"), at))
-            for child in item.childItems():
-                look(child)
-
-        look(view.rootObject())  # type: ignore[attr-defined]
-        for idx, (text_a, rect_a) in enumerate(found):
-            for text_b, rect_b in found[idx + 1 :]:
-                shared = rect_a.intersected(rect_b)
-                assert shared.width() <= 1 or shared.height() <= 4, (text_a, rect_a, text_b, rect_b)
+    def check_no_overlap(view: QQuickView) -> None:
+        assert_no_text_overlap(view, check_truncated=True)
 
     products = [
         *_coffee_catalog(),
