@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import os
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
@@ -12,18 +13,19 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
-from PySide6.QtCore import QPoint, QRectF, Qt, qInstallMessageHandler
+from PySide6.QtCore import QPoint, QRectF, Qt, QUrl, qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication, QImage
 from PySide6.QtQml import QQmlExpression, qmlContext
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 
+from napos.agent.server import Connector
 from napos.domain.invoices import CUSTOMER_LENGTH, WAYS
 from napos.domain.methods import OtherMethod
 from napos.domain.payouts import Payee, PayeeKind, Rate
 from napos.domain.sale import Product
 from napos.services.invoices import InvoiceService
-from napos.ui.controller import Controller
+from napos.ui.controller import Controller, demo_till
 from napos.ui.window import make_view
 
 MESSAGES: list[str] = []
@@ -436,3 +438,86 @@ def test_admin_product_details_with_favourites_tare_and_stock_fit(shop: Shop) ->
     shop.read("Import CSV")
     shop.read("New product")
     shop.clear()
+
+
+def test_agent_reviews_fit_and_require_a_fresh_passcode(shop: Shop, tmp_path: Path) -> None:
+    till = demo_till()
+    exchange = tmp_path / "exchange"
+    till.agent_dir = exchange
+    shop.view.setSource(QUrl())
+    shop.view.close()
+    shop.app = app = Controller(till)
+    shop.view = make_view(app)
+    shop.view.show()
+    try:
+        app.start("Alex")
+        app.toggleAgent()  # The controller has no admin authorization yet.
+        assert not exchange.exists()
+        shop.admin("admin")
+        shop.tap("Agent proposals")
+        shop.tap("Agent access: off")
+        app.askAgentPictures()
+
+        image = QImage(512, 384, QImage.Format.Format_RGB32)
+        image.fill(0xFFB77543)
+        image.setText("Comment", "Metadata fixture")
+        path = tmp_path / "sample.png"
+        assert image.save(str(path))
+        connector = Connector(exchange)
+        connector.propose(
+            "picture",
+            "pie",
+            "A sample picture for the product listing.",
+            {"image_base64": base64.b64encode(path.read_bytes()).decode("ascii")},
+            request_id=str(connector.get_request()["id"]),
+        )
+        connector.propose("change", "pie", "A sample price change.", {"price_cents": 878})
+        app.pollAgent()
+        shop.read("Current picture")
+        shop.read("Proposed picture")
+        shop.clear()
+        old_ticket = app.view["agent"]["item"]["ticket"]
+        app.turnAgent(1)
+        app.reviewAgentProposal(old_ticket, True)
+        assert not app.view["lock"]
+        app.turnAgent(-1)
+
+        shop.tap("Approve")
+        app.lockCancel()
+        assert not till.products["pie"].picture
+        shop.tap("Approve all pictures")
+        for digit in "1234":
+            app.lockKey(digit)
+        app.lockOk()
+        assert till.products["pie"].picture
+        stored = QImage.fromData(till.products["pie"].picture, "JPEG")
+        assert max(stored.width(), stored.height()) == 320
+        assert not stored.text("Comment")
+
+        # The other proposal is stale because approving the photo changed that product.
+        shop.read("Product change")
+        assert "changed" in app.view["agent"]["item"]["problem"]
+        shop.clear()
+        shop.tap("Back to products")
+        shop.read("Agent proposals (1)")
+    finally:
+        shop.view.setSource(QUrl())
+        app.close()
+        till.close()
+
+
+def test_price_audit_keeps_admin_after_editing_clerk_passcode(shop: Shop) -> None:
+    app = shop.app
+    shop.admin("settings")
+    app.choosePasscode("Alex")
+    for _ in range(2):
+        for digit in "2468":
+            app.lockKey(digit)
+        app.lockOk()
+    app.go("admin")
+    app.pick("pie")
+    app.editPrice()
+    shop.press("8.78")
+    app.savePrice()
+    (actor,) = app.till.store.db.execute("SELECT actor FROM catalog_audit").fetchone()
+    assert actor == "Admin"

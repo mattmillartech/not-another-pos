@@ -551,7 +551,23 @@ MIGRATIONS = (
     """,
     # 19: optional small catalogue pictures, included automatically in database backups
     "ALTER TABLE product ADD COLUMN picture BLOB NOT NULL DEFAULT X'';",
-    # 20: pinned favourites and their tile order on the Favourites tab.
+    # 20: manual price edits and authenticated decisions on agent proposals.
+    """
+    CREATE TABLE catalog_audit (
+        id INTEGER PRIMARY KEY,
+        at TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        product_key TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        decision TEXT NOT NULL,
+        proposal_id TEXT UNIQUE,
+        epoch TEXT,
+        before TEXT,
+        after TEXT
+    );
+    CREATE INDEX catalog_audit_epoch ON catalog_audit(epoch, id);
+    """,
+    # 21: pinned favourites and their tile order on the Favourites tab.
     """
     ALTER TABLE product ADD COLUMN favourite INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE product ADD COLUMN favourite_order INTEGER NOT NULL DEFAULT 0;

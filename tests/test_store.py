@@ -1165,14 +1165,14 @@ def test_copies_left_by_an_interrupted_upgrade_are_removed(
     assert (tmp_path / f"till.db.before-{len(MIGRATIONS)}-from-4").exists()
 
 
-def test_migration_20_adds_favourite_columns_and_round_trips(
+def test_migration_21_adds_favourite_columns_and_round_trips(
     tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from napos.data import database
 
     path = tmp_path / "till.db"
     with monkeypatch.context() as old:
-        old.setattr(database, "MIGRATIONS", MIGRATIONS[:19])
+        old.setattr(database, "MIGRATIONS", MIGRATIONS[:20])
         db = connect(path, key)
         db.execute("INSERT INTO product (key, name, price, category) VALUES ('bread', 'Bread', 650, 'Food')")
         db.close()
