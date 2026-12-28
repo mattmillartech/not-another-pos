@@ -313,3 +313,232 @@ def test_a_row_is_named_as_its_latest_sale_has_it_not_as_a_refund_does(till: Til
     desk.choose_group("product")
     desk.show()
     assert net_by_name(desk) == {"Rye loaf": 650}
+
+
+def _open_admin(till: Till) -> Controller:
+    app = Controller(till)
+    app.start("Alex")
+    app.go("admin")
+    for digit in "1234":
+        app.lockKey(digit)
+    app.lockOk()
+    wait_for_passcode(app)
+    return app
+
+
+def test_filter_products_only_matches_supplier_when_opted_in(till: Till) -> None:
+    from napos.services.catalog import filter_products
+
+    supply(till, "bread", FARM)
+    products = list(till.products.values())
+
+    assert filter_products(products, "orchard") == []
+    assert [p.key for p in filter_products(products, "orchard", include_supplier=True)] == ["bread"]
+
+    app = _open_admin(till)
+    app.go("sell")
+    app._search_for("orchard")
+    assert app._shown() == []
+
+    app.go("admin")
+    for digit in "1234":
+        app.lockKey(digit)
+    app.lockOk()
+    wait_for_passcode(app)
+    app.openAdminSearch()
+    for ch in "orchard":
+        app.nameKey(ch)
+    app.nameOk()
+    assert [row["key"] for row in app.view["admin"]["list"]] == ["bread"]
+
+
+def test_known_suppliers_merges_catalog_and_active_stock_payees_case_insensitively(till: Till) -> None:
+    from napos.domain.payouts import Payee, PayeeKind
+    from napos.services.payouts import PayoutService
+
+    supply(till, "bread", "example honey")
+    supply(till, "coffee", DAIRY)
+    service = PayoutService(till, till.cash_step)
+    suppliers_kind = service.put_kind(PayeeKind(0, "Suppliers", brings_stock=True))
+    workers_kind = service.put_kind(PayeeKind(0, "Pickers", brings_stock=False))
+    inactive_kind = service.put_kind(PayeeKind(0, "Old suppliers", brings_stock=True, active=False))
+    service.put_payee(Payee(0, suppliers_kind, "Example Honey", active=True))  # duplicate casing of catalog
+    service.put_payee(Payee(0, suppliers_kind, "Made-up Preserves", active=True))
+    service.put_payee(Payee(0, suppliers_kind, "Inactive Farm", active=False))
+    service.put_payee(Payee(0, workers_kind, "Pat Picker", active=True))
+    service.put_payee(Payee(0, inactive_kind, "Closed Co-op", active=True))
+
+    app = _open_admin(till)
+    assert app._known_suppliers() == ["example honey", DAIRY, "Made-up Preserves"]
+
+
+def test_inline_supplier_picker_assigns_clears_paginates_and_handles_errors(
+    till: Till, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from napos.services.till import SaveFailed
+    from napos.ui.paying_out import demo_payees
+
+    demo_payees(till)
+    # Add enough catalog suppliers to require 2 picker pages (> 8 suppliers).
+    keys = list(till.products)
+    for i in range(8):
+        supply(till, keys[i], f"Supplier {i + 1}")
+
+    app = _open_admin(till)
+    app.pick("tea")
+    app.openSupplierPicker()
+    admin_view = app.view["admin"]
+    assert admin_view["pickingSupplier"] is True
+    assert admin_view["supplierPages"] == 2
+    assert len(admin_view["supplierChoices"]) == 8
+
+    # Paginate to page 2 and pick a Payouts supplier in one tap without keyboard
+    app.turnSupplierPicker(1)
+    assert app.view["admin"]["supplierPage"] == 1
+    page2_names = [row["name"] for row in app.view["admin"]["supplierChoices"]]
+    assert "Example Honey" in page2_names
+    app.pickSupplier("Example Honey")
+    assert app.products["tea"].supplier == "Example Honey"
+    assert app.view["admin"]["pickingSupplier"] is False
+    assert app.view["naming"] == {}
+
+    # Clear supplier via No supplier
+    app.openSupplierPicker()
+    app.pickSupplier("")
+    assert app.products["tea"].supplier == ""
+    assert app.view["admin"]["pickingSupplier"] is False
+
+    # New supplier from picker matches existing Payouts capitalization and rejects reserved names
+    app.openSupplierPicker()
+    app.editSupplier()
+    app.nameClear()
+    for ch in "  made-up   preserves ":
+        app.nameKey(ch)
+    app.nameOk()
+    assert app.products["tea"].supplier == "Made-up Preserves"
+    assert app.view["admin"]["pickingSupplier"] is False
+
+    # Surface SaveFailed in Admin error banner
+    def fail_put(_product: Product) -> None:
+        raise SaveFailed("disk full")
+
+    monkeypatch.setattr(till, "put_product", fail_put)
+    app.openSupplierPicker()
+    app.pickSupplier("Example Honey")
+    assert "disk full" in app.view["message"]
+    assert app.view["admin"]["pickingSupplier"] is True
+    app.closeSupplierPicker()
+    assert app.view["admin"]["pickingSupplier"] is False
+
+
+def test_admin_supplier_filter_cycles_combines_and_resets(till: Till) -> None:
+    from napos.ui.paying_out import demo_payees
+
+    demo_payees(till)
+    supply(till, "bread", "Example Honey")
+    supply(till, "coffee", "Made-up Preserves")
+
+    app = _open_admin(till)
+    assert app.view["admin"]["supplierFilter"] == ""
+    assert app.view["admin"]["supplierFilterText"] == "All suppliers"
+    assert app.view["admin"]["filtered"] is False
+
+    # First tap: No supplier
+    app.cycleAdminSupplier()
+    assert app.view["admin"]["supplierFilter"] == "No supplier"
+    assert app.view["admin"]["filtered"] is True
+    unassigned_keys = {p.key for p in app._admin_products()}
+    assert "bread" not in unassigned_keys and "coffee" not in unassigned_keys and "tea" in unassigned_keys
+
+    # Second tap: Example Honey
+    app.cycleAdminSupplier()
+    assert app.view["admin"]["supplierFilter"] == "Example Honey"
+    assert [p.key for p in app._admin_products()] == ["bread"]
+
+    # Combine with category filter (Drinks -> empty)
+    while app.view["admin"]["categoryFilter"] != "Drinks":
+        app.cycleAdminCategory()
+    assert app.view["admin"]["list"] == []
+
+    # Clear resets search, category, and supplier filters together
+    app.clearAdminFilters()
+    assert app.view["admin"]["supplierFilter"] == ""
+    assert app.view["admin"]["categoryFilter"] == ""
+    assert app.view["admin"]["search"] == ""
+    assert app.view["admin"]["filtered"] is False
+
+
+def test_bulk_supplier_assignment_by_category_and_product(till: Till, monkeypatch: pytest.MonkeyPatch) -> None:
+    from napos.services.till import SaveFailed
+    from napos.ui.paying_out import demo_payees
+
+    demo_payees(till)
+    app = _open_admin(till)
+    app.pick("bread")
+    app.openSupplierPicker()
+    app.openBulkSupplier()
+
+    view = app.view["admin"]
+    assert view["bulkSupplier"] is True
+    assert view["bulkTarget"] == "Example Honey"
+    assert view["bulkProdPages"] > 1
+
+    # Assign a full category in one tap
+    app.bulkAssignCategory("Drinks")
+    drinks = [p for p in app.products.values() if p.category == "Drinks"]
+    assert drinks and all(p.supplier == "Example Honey" for p in drinks)
+    drinks_row = next(c for c in app.view["admin"]["bulkCategories"] if c["name"] == "Drinks")
+    assert drinks_row["assigned"] == len(drinks) and drinks_row["all"] is True
+
+    # Tapping the fully-assigned category again clears all products in that category
+    app.bulkAssignCategory("Drinks")
+    assert all(p.supplier == "" for p in app.products.values() if p.category == "Drinks")
+
+    # Toggle individual products across pages
+    page0_key = app.view["admin"]["bulkProducts"][0]["key"]
+    app.bulkToggleProduct(page0_key)
+    assert app.products[page0_key].supplier == "Example Honey"
+    app.bulkToggleProduct(page0_key)
+    assert app.products[page0_key].supplier == ""
+
+    app.turnBulkProducts(1)
+    assert app.view["admin"]["bulkProdPage"] == 1
+    page1_key = app.view["admin"]["bulkProducts"][0]["key"]
+    app.bulkToggleProduct(page1_key)
+    assert app.products[page1_key].supplier == "Example Honey"
+
+    # Switch to a brand-new supplier via New inside bulk panel
+    app.editSupplier()
+    app.nameOk()  # blank rejected
+    assert "Type a supplier name" in app.view["naming"]["message"]
+    for ch in "No supplier":
+        app.nameKey(ch)
+    app.nameOk()  # reserved rejected
+    assert "Reports use" in app.view["naming"]["message"]
+    app.nameClear()
+    for ch in "Fresh Apiaries":
+        app.nameKey(ch)
+    app.nameOk()
+    assert app.view["admin"]["bulkTarget"] == "Fresh Apiaries"
+    assert app.view["admin"]["bulkSupplierPages"] == 2
+    app.bulkToggleProduct(page1_key)
+    assert app.products[page1_key].supplier == "Fresh Apiaries"
+
+    # Switch to No supplier target to clear a category
+    app.selectBulkSupplier("")
+    assert app.view["admin"]["bulkTarget"] == ""
+    app.bulkToggleProduct(page1_key)
+    assert app.products[page1_key].supplier == ""
+
+    # Surface SaveFailed on bulk write
+    app.selectBulkSupplier("Example Honey")
+
+    def fail_put(_product: Product) -> None:
+        raise SaveFailed("storage locked")
+
+    monkeypatch.setattr(till, "put_product", fail_put)
+    app.bulkToggleProduct(page1_key)
+    assert "storage locked" in app.view["message"]
+
+    app.closeBulkSupplier()
+    assert app.view["admin"]["bulkSupplier"] is False

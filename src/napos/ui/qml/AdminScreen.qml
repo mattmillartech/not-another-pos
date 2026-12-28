@@ -49,25 +49,33 @@ Item {
         y: 128
         spacing: 8
         Btn {
-            width: 224
+            width: 136
             height: 54
-            size: 16
+            size: 15
             selected: a.search !== ""
             text: a.search ? "Search: " + a.search : "Search"
             onTapped: componentRoot.app.openAdminSearch()
         }
         Btn {
-            width: 180
+            width: 126
             height: 54
-            size: 16
+            size: 15
             selected: a.categoryFilter !== ""
             text: a.categoryFilter || "All categories"
             onTapped: componentRoot.app.cycleAdminCategory()
         }
         Btn {
+            width: 134
+            height: 54
+            size: 15
+            selected: a.supplierFilter !== ""
+            text: a.supplierFilterText || "All suppliers"
+            onTapped: componentRoot.app.cycleAdminSupplier()
+        }
+        Btn {
             width: 80
             height: 54
-            size: 16
+            size: 15
             enabled: a.filtered
             text: "Clear"
             onTapped: componentRoot.app.clearAdminFilters()
@@ -142,11 +150,12 @@ Item {
         x: 532
         y: 128
         width: 480
-        height: 630
-        property bool busy: a.pricing || a.receiving || a.correcting || !!a.editingTare || !!a.attaching || !!a.marking
+        height: 632
+        property bool busy: a.pricing || a.receiving || a.correcting || !!a.editingTare || !!a.attaching || !!a.marking || !!a.pickingSupplier || !!a.bulkSupplier
         id: detail
         Label {
             width: 344
+            visible: !a.bulkSupplier
             wrapMode: Text.WordWrap
             maximumLineCount: 2
             elide: Text.ElideRight
@@ -195,7 +204,7 @@ Item {
             }
             Row {
                 spacing: 8
-                Btn { width: a.counted ? 232 : 480; height: 48; size: 16; text: "Supplier: " + (a.supplier || "none"); onTapped: componentRoot.app.editSupplier() }
+                Btn { width: a.counted ? 232 : 480; height: 48; size: 16; text: "Supplier: " + (a.supplier || "none"); onTapped: componentRoot.app.openSupplierPicker() }
                 Label { width: 240; height: 48; visible: a.counted; verticalAlignment: Text.AlignVCenter; font.pixelSize: 22; text: "In stock: " + a.stock }
             }
             Row {
@@ -252,10 +261,299 @@ Item {
         }
 
         Item {
+            objectName: "supplierPickerPanel"
+            y: 58
+            width: 480
+            height: 574
+            visible: !!a.pickingSupplier
+            Label {
+                width: 480
+                height: 24
+                font.pixelSize: 16
+                color: "#4a545e"
+                text: "Tap a supplier to save it, or assign to many products."
+            }
+            Row {
+                y: 32
+                spacing: 8
+                Btn {
+                    width: 236
+                    height: 52
+                    size: 16
+                    selected: !a.supplier
+                    text: "No supplier"
+                    onTapped: componentRoot.app.pickSupplier("")
+                }
+                Btn {
+                    width: 236
+                    height: 52
+                    size: 16
+                    text: "New supplier"
+                    onTapped: componentRoot.app.editSupplier()
+                }
+            }
+            Grid {
+                y: 92
+                columns: 2
+                spacing: 8
+                Repeater {
+                    model: a.pickingSupplier ? (a.supplierChoices || []) : []
+                    Btn {
+                        width: 236
+                        height: 52
+                        size: 16
+                        selected: !!modelData.on
+                        text: modelData.name
+                        onTapped: componentRoot.app.pickSupplier(modelData.name)
+                    }
+                }
+            }
+            Label {
+                y: 108
+                width: 480
+                visible: !!a.pickingSupplier && (a.supplierChoices || []).length === 0
+                color: "#5b6670"
+                font.pixelSize: 16
+                text: "No saved suppliers yet. Tap New supplier to add one."
+            }
+            Row {
+                y: 332
+                spacing: 8
+                visible: (a.supplierPages || 1) > 1
+                Btn {
+                    width: 152
+                    height: 48
+                    size: 16
+                    enabled: (a.supplierPage || 0) > 0
+                    text: "Previous"
+                    onTapped: componentRoot.app.turnSupplierPicker(-1)
+                }
+                Label {
+                    width: 160
+                    height: 48
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    text: "Page " + ((a.supplierPage || 0) + 1) + " of " + (a.supplierPages || 1)
+                }
+                Btn {
+                    width: 152
+                    height: 48
+                    size: 16
+                    enabled: (a.supplierPage || 0) + 1 < (a.supplierPages || 1)
+                    text: "Next"
+                    onTapped: componentRoot.app.turnSupplierPicker(1)
+                }
+            }
+            Btn {
+                y: 394
+                width: 480
+                height: 52
+                size: 17
+                text: "Assign to many products"
+                onTapped: componentRoot.app.openBulkSupplier()
+            }
+            Btn {
+                y: 454
+                width: 480
+                height: 52
+                size: 17
+                text: "Cancel"
+                onTapped: componentRoot.app.closeSupplierPicker()
+            }
+            Label {
+                y: 514
+                width: 480
+                height: 54
+                wrapMode: Text.WordWrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+                color: "#a3261b"
+                font.bold: true
+                text: v.message
+            }
+        }
+
+        Item {
+            objectName: "bulkSupplierPanel"
+            y: 0
+            width: 480
+            height: 632
+            visible: !!a.bulkSupplier
+            Row {
+                spacing: 8
+                Label {
+                    width: 344
+                    height: 48
+                    verticalAlignment: Text.AlignVCenter
+                    font.pixelSize: 21
+                    font.bold: true
+                    elide: Text.ElideRight
+                    text: "Assign supplier: " + (a.bulkTarget || "No supplier")
+                }
+                Btn {
+                    width: 128
+                    height: 48
+                    primary: true
+                    text: "Done"
+                    onTapped: componentRoot.app.closeBulkSupplier()
+                }
+            }
+            Label {
+                y: 52
+                width: 480
+                height: 20
+                font.pixelSize: 15
+                color: "#4a545e"
+                text: "Tap a supplier to switch, or assign by category and product."
+            }
+            Row {
+                y: 78
+                spacing: 6
+                property bool paged: (a.bulkSupplierPages || 1) > 1
+                property int shownCount: (a.bulkSuppliers || []).length
+                Btn {
+                    width: 48
+                    height: 48
+                    size: 16
+                    visible: parent.paged
+                    enabled: (a.bulkSupplierPage || 0) > 0
+                    text: "<"
+                    onTapped: componentRoot.app.turnBulkSuppliers(-1)
+                }
+                Repeater {
+                    model: a.bulkSupplier ? (a.bulkSuppliers || []) : []
+                    Btn {
+                        width: parent.paged ? (parent.shownCount === 1 ? 210 : 102) : (parent.shownCount === 1 ? 240 : 146)
+                        height: 48
+                        size: 14
+                        selected: !!modelData.on
+                        text: modelData.name
+                        onTapped: componentRoot.app.selectBulkSupplier(modelData.name)
+                    }
+                }
+                Btn {
+                    width: 48
+                    height: 48
+                    size: 16
+                    visible: parent.paged
+                    enabled: (a.bulkSupplierPage || 0) + 1 < (a.bulkSupplierPages || 1)
+                    text: ">"
+                    onTapped: componentRoot.app.turnBulkSuppliers(1)
+                }
+                Btn {
+                    width: parent.paged ? 96 : (parent.shownCount === 0 ? 237 : parent.shownCount === 1 ? 132 : 104)
+                    height: 48
+                    size: 14
+                    selected: a.bulkTarget === ""
+                    text: "No supplier"
+                    onTapped: componentRoot.app.selectBulkSupplier("")
+                }
+                Btn {
+                    width: parent.paged ? 54 : (parent.shownCount === 0 ? 237 : parent.shownCount === 1 ? 96 : 66)
+                    height: 48
+                    size: 14
+                    text: "New"
+                    onTapped: componentRoot.app.editSupplier()
+                }
+            }
+            Row {
+                y: 132
+                spacing: 8
+                Label {
+                    width: (a.bulkCatPages || 1) > 1 ? 304 : 480
+                    height: 48
+                    verticalAlignment: Text.AlignVCenter
+                    font.bold: true
+                    font.pixelSize: 15
+                    color: "#4a545e"
+                    text: "By category (assign or clear all)"
+                }
+                Btn {
+                    width: 80
+                    height: 48
+                    size: 15
+                    visible: (a.bulkCatPages || 1) > 1
+                    enabled: (a.bulkCatPage || 0) > 0
+                    text: "<"
+                    onTapped: componentRoot.app.turnBulkCategories(-1)
+                }
+                Btn {
+                    width: 80
+                    height: 48
+                    size: 15
+                    visible: (a.bulkCatPages || 1) > 1
+                    enabled: (a.bulkCatPage || 0) + 1 < (a.bulkCatPages || 1)
+                    text: ">"
+                    onTapped: componentRoot.app.turnBulkCategories(1)
+                }
+            }
+            Grid {
+                y: 184
+                columns: 2
+                spacing: 8
+                Repeater {
+                    model: a.bulkSupplier ? (a.bulkCategories || []) : []
+                    Btn {
+                        width: 236
+                        height: 48
+                        size: 16
+                        selected: !!modelData.all
+                        text: modelData.name + " (" + modelData.assigned + "/" + modelData.total + ")"
+                        onTapped: componentRoot.app.bulkAssignCategory(modelData.name)
+                    }
+                }
+            }
+            Label {
+                y: 292
+                width: 480
+                height: 22
+                font.bold: true
+                font.pixelSize: 15
+                color: "#4a545e"
+                text: "Individual products"
+            }
+            Column {
+                y: 318
+                spacing: 6
+                Repeater {
+                    model: a.bulkSupplier ? (a.bulkProducts || []) : []
+                    Btn {
+                        width: 480
+                        height: 48
+                        size: 16
+                        selected: !!modelData.on
+                        text: modelData.name + "  \u2014  " + (modelData.supplier || "none")
+                        onTapped: componentRoot.app.bulkToggleProduct(modelData.key)
+                    }
+                }
+            }
+            Label {
+                y: 530
+                width: 480
+                height: 34
+                wrapMode: Text.WordWrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+                color: "#a3261b"
+                font.bold: true
+                text: v.message
+            }
+            Pager {
+                y: 568
+                buttonWidth: 152
+                labelWidth: 160
+                barHeight: 64
+                page: a.bulkProdPage || 0
+                pages: a.bulkProdPages || 1
+                onTurned: function(delta) { componentRoot.app.turnBulkProducts(delta) }
+            }
+        }
+
+        Item {
             y: 64
             width: 480
             height: 560
-            visible: detail.busy && !a.correcting && !a.attaching && !a.marking
+            visible: detail.busy && !a.correcting && !a.attaching && !a.marking && !a.pickingSupplier && !a.bulkSupplier
             Label {
                 font.pixelSize: 30
                 text: a.editingTare

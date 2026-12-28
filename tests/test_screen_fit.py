@@ -855,6 +855,9 @@ def test_a_long_supplier_fits_the_product_screen_and_its_report(shop: Shop) -> N
     shop.admin("admin")
     app.pick("pie")
     shop.tap("Supplier: none")
+    shop.read(supplier)
+    shop.clear()
+    shop.tap("New supplier")
     shop.write(supplier.lower())
     assert app.products["pie"].supplier == supplier  # spelled as the one already in use
     shop.read(f"Supplier: {supplier}")
@@ -867,9 +870,7 @@ def test_a_long_supplier_fits_the_product_screen_and_its_report(shop: Shop) -> N
 
     assert area("Correct count").bottom() <= area("Import CSV").top()
     shop.tap(f"Supplier: {supplier}")
-    for _ in supplier:
-        app.nameBack()
-    app.nameOk()
+    shop.tap("No supplier")
     shop.read("Supplier: none")
 
     shop.admin("reports")
@@ -886,6 +887,36 @@ def test_a_long_supplier_fits_the_product_screen_and_its_report(shop: Shop) -> N
     shop.read("Sales by supplier")
     shop.read("No supplier")
     shop.read(supplier)
+    shop.clear()
+
+
+def test_supplier_picker_filter_and_bulk_assignment_fit_1024x768(shop: Shop) -> None:
+    app = shop.app
+    shop.admin("admin")
+    shop.read("All suppliers")
+    shop.tap("All suppliers")
+    shop.read("No supplier")
+    shop.clear()
+
+    shop.tap("Supplier: none")
+    shop.read("Example Honey")
+    shop.read("Made-up Preserves")
+    shop.read("Assign to many products")
+    shop.clear()
+
+    shop.tap("Assign to many products")
+    shop.read("Assign supplier: Example Honey")
+    shop.read("By category (assign or clear all)")
+    shop.read("Individual products")
+    shop.clear()
+
+    shop.tap("Food (0/6)")
+    shop.read("Food (6/6)")
+    shop.clear()
+    assert all(p.supplier == "Example Honey" for p in app.products.values() if p.category == "Food")
+
+    shop.tap("Done")
+    shop.read("Supplier: Example Honey")
     shop.clear()
 
 

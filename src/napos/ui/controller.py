@@ -31,7 +31,19 @@ from ..domain.discount import CODE, PERCENT_POINTS, STAFF, Discount, admin_disco
 from ..domain.money import CASH_STEPS, ONE, line_total, money, parse_decimal, quantity_text
 from ..domain.receipt import ReceiptLine, format_receipt, format_receipt_line, sample_receipt
 from ..domain.refunds import CARDS, INVOICE
-from ..domain.sale import CUSTOM_LABEL, MAX_CUSTOM, Line, Payment, Product, Sale, item_count, scanned, supplier_problem
+from ..domain.reports import NO_CATEGORY
+from ..domain.sale import (
+    CUSTOM_LABEL,
+    MAX_CUSTOM,
+    NO_SUPPLIER,
+    Line,
+    Payment,
+    Product,
+    Sale,
+    item_count,
+    scanned,
+    supplier_problem,
+)
 from ..domain.scale import (
     TARE_MANUAL,
     TARE_NONE,
@@ -81,6 +93,10 @@ NOTICE_ROWS = 6  # things listed on one page about a resumed basket
 FAVOURITES = "Favourites"  # pinned favourites in tile order, or every product when none are pinned
 TABS = 5  # category buttons on the sale screen, Favourites and More included
 ADMIN_ROWS = 7  # products on one page of the admin list
+SUPPLIER_PICKER_ROWS = 8  # known suppliers on one page of the inline supplier picker
+BULK_SUPPLIERS = 2  # known suppliers shown beside No supplier and New in bulk assignment
+BULK_CATEGORIES = 4  # category buttons on one page of bulk supplier assignment
+BULK_PRODUCTS = 4  # individual products on one page of bulk supplier assignment
 # Those that need the admin passcode.
 ADMIN_SCREENS = (
     "admin",
@@ -299,6 +315,14 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._admin_page = 0
         self._admin_query = ""
         self._admin_category = ""
+        self._admin_supplier = ""
+        self._picking_supplier = False
+        self._supplier_page = 0
+        self._bulk_supplier_open = False
+        self._bulk_supplier = ""
+        self._bulk_supplier_page = 0
+        self._bulk_cat_page = 0
+        self._bulk_prod_page = 0
         self._picture_for = ""
         self._picture_busy = False
         self._picture_choices: list[tuple[str, bytes]] = []
@@ -994,6 +1018,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._attaching, self._attach_picked = "", False
         self._receiving, self._correcting, self._correction_reason = False, False, ""
         self._drawer_action, self._marking = None, False
+        self._reset_supplier_panels()
         self._lock = Lock("admin", then=self._screen)
         self._emit()
 
@@ -1925,15 +1950,56 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             key=lambda product: product.favourite_order,
         )
 
+    def _known_suppliers(self) -> list[str]:
+        """Known supplier names from catalog products and active stock-bringing Payouts payees.
+
+        Deduplicated case-insensitively while preserving existing capitalization.
+        """
+        seen: dict[str, str] = {}
+        for product in self.products.values():
+            name = " ".join(product.supplier.split())
+            if name and not supplier_problem(name):
+                seen.setdefault(name.casefold(), name)
+        kinds = self._payout_service.kinds
+        for payee in self._payout_service.payees.values():
+            kind = kinds.get(payee.kind_id)
+            if not (payee.active and kind is not None and kind.active and kind.brings_stock):
+                continue
+            name = " ".join(payee.name.split())
+            if name and not supplier_problem(name):
+                seen.setdefault(name.casefold(), name)
+        return list(seen.values())
+
+    def _reset_supplier_panels(self) -> None:
+        self._picking_supplier = False
+        self._supplier_page = 0
+        self._bulk_supplier_open = False
+        self._bulk_supplier = ""
+        self._bulk_supplier_page = 0
+        self._bulk_cat_page = 0
+        self._bulk_prod_page = 0
+
     def _admin_products(self) -> list[Product]:
-        """The products shown in Admin Products, including hidden ones, narrowed by category and search."""
+        """The products shown in Admin Products, including hidden ones, narrowed by category, supplier and search."""
         items: Iterable[Product] = self.products.values()
         if self._admin_category:
             items = (p for p in items if p.category == self._admin_category)
-        return filter_products(items, self._admin_query, include_hidden=True)
+        if self._admin_supplier == NO_SUPPLIER:
+            items = (p for p in items if not p.supplier)
+        elif self._admin_supplier:
+            wanted_supplier = self._admin_supplier.casefold()
+            items = (p for p in items if p.supplier.casefold() == wanted_supplier)
+        return filter_products(items, self._admin_query, include_hidden=True, include_supplier=True)
 
     def _admin_pages(self, count: int) -> int:
         return max((count - 1) // ADMIN_ROWS + 1, 1)
+
+    def _bulk_supplier_choices(self) -> list[str]:
+        """Suppliers offered in the bulk panel selector, including a freshly typed unsaved target."""
+        known = self._known_suppliers()
+        if self._bulk_supplier and not any(s.casefold() == self._bulk_supplier.casefold() for s in known):
+            known.append(self._bulk_supplier)
+        return known
 
     def _admin_view(self) -> dict[str, Any]:
         p = self.products.get(self._admin)
@@ -1947,6 +2013,59 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         pinned_at = next((i for i, q in enumerate(pinned) if q.key == p.key), None)
         price_typed = self._typed_cents() if self._pricing else None
         price_invalid = self._pricing and self._entry != "" and (price_typed is None or price_typed <= 0)
+        known_suppliers = self._known_suppliers()
+        supplier_pages = max((len(known_suppliers) - 1) // SUPPLIER_PICKER_ROWS + 1, 1)
+        supplier_page = min(self._supplier_page, supplier_pages - 1)
+        supplier_rows = [
+            {"name": s, "on": p.supplier.casefold() == s.casefold()}
+            for s in known_suppliers[supplier_page * SUPPLIER_PICKER_ROWS : (supplier_page + 1) * SUPPLIER_PICKER_ROWS]
+        ]
+        bulk_choices = self._bulk_supplier_choices()
+        bulk_supplier_pages = max((len(bulk_choices) - 1) // BULK_SUPPLIERS + 1, 1)
+        bulk_supplier_page = min(self._bulk_supplier_page, bulk_supplier_pages - 1)
+        bulk_target = self._bulk_supplier
+        bulk_target_cf = bulk_target.casefold()
+        bulk_suppliers = [
+            {"name": s, "on": bool(bulk_target) and s.casefold() == bulk_target_cf}
+            for s in bulk_choices[bulk_supplier_page * BULK_SUPPLIERS : (bulk_supplier_page + 1) * BULK_SUPPLIERS]
+        ]
+        all_products = list(self.products.values())
+        bulk_categories_all = list(dict.fromkeys(q.category or NO_CATEGORY for q in all_products))
+        bulk_cat_pages = max((len(bulk_categories_all) - 1) // BULK_CATEGORIES + 1, 1)
+        bulk_cat_page = min(self._bulk_cat_page, bulk_cat_pages - 1)
+        bulk_cat_rows = []
+        if self._bulk_supplier_open:
+            for cat_name in bulk_categories_all[
+                bulk_cat_page * BULK_CATEGORIES : (bulk_cat_page + 1) * BULK_CATEGORIES
+            ]:
+                cat_items = [q for q in all_products if (q.category or NO_CATEGORY) == cat_name]
+                if bulk_target:
+                    assigned = sum(q.supplier.casefold() == bulk_target_cf for q in cat_items)
+                else:
+                    assigned = sum(not q.supplier for q in cat_items)
+                bulk_cat_rows.append(
+                    {
+                        "name": cat_name,
+                        "assigned": assigned,
+                        "total": len(cat_items),
+                        "all": bool(cat_items) and assigned == len(cat_items),
+                    }
+                )
+        bulk_prod_pages = max((len(all_products) - 1) // BULK_PRODUCTS + 1, 1)
+        bulk_prod_page = min(self._bulk_prod_page, bulk_prod_pages - 1)
+        bulk_prod_rows = (
+            [
+                {
+                    "key": q.key,
+                    "name": q.display_name,
+                    "supplier": q.supplier,
+                    "on": (q.supplier.casefold() == bulk_target_cf) if bulk_target else (not q.supplier),
+                }
+                for q in all_products[bulk_prod_page * BULK_PRODUCTS : (bulk_prod_page + 1) * BULK_PRODUCTS]
+            ]
+            if self._bulk_supplier_open
+            else []
+        )
         return {
             "list": [
                 {
@@ -1959,7 +2078,9 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             ],
             "search": self._admin_query,
             "categoryFilter": self._admin_category,
-            "filtered": bool(self._admin_query or self._admin_category),
+            "supplierFilter": self._admin_supplier,
+            "supplierFilterText": self._admin_supplier or "All suppliers",
+            "filtered": bool(self._admin_query or self._admin_category or self._admin_supplier),
             "newName": self._new_name,
             "newBarcode": self._new_barcode,
             "attaching": self._attaching,
@@ -1968,6 +2089,21 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             "groupName": p.group_name,
             "sizeLabel": p.size_label,
             "supplier": p.supplier,
+            "pickingSupplier": self._picking_supplier,
+            "supplierChoices": supplier_rows,
+            "supplierPage": supplier_page,
+            "supplierPages": supplier_pages,
+            "bulkSupplier": self._bulk_supplier_open,
+            "bulkTarget": bulk_target,
+            "bulkSuppliers": bulk_suppliers,
+            "bulkSupplierPage": bulk_supplier_page,
+            "bulkSupplierPages": bulk_supplier_pages,
+            "bulkCategories": bulk_cat_rows,
+            "bulkCatPage": bulk_cat_page,
+            "bulkCatPages": bulk_cat_pages,
+            "bulkProducts": bulk_prod_rows,
+            "bulkProdPage": bulk_prod_page,
+            "bulkProdPages": bulk_prod_pages,
             "receiving": self._receiving,
             "correcting": self._correcting,
             "correctionReason": self._correction_reason,
@@ -2016,7 +2152,14 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     @Slot()
     def openPictures(self) -> None:
-        if not (self._elevated and self._screen == "admin" and not self._new_name and not self._pricing):
+        if not (
+            self._elevated
+            and self._screen == "admin"
+            and not self._new_name
+            and not self._pricing
+            and not self._picking_supplier
+            and not self._bulk_supplier_open
+        ):
             return
         self._picture_for = self._admin
         self._picture_choices = []
@@ -2333,6 +2476,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._parked_open, self._confirm_discard, self._note_for = False, None, None
         self._confirm_clear = False
         self._notice, self._short, self._marking = [], set(), False
+        self._reset_supplier_panels()
         self._reset_paying()
         if screen == "reports" and self._screen != "reports":
             self._new_reports()  # before the passcode, so that an old report never comes back as today's
@@ -3720,6 +3864,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
                 (self._pricing or self._receiving or self._correcting or self._editing_tare)
                 and not self._attaching
                 and not self._marking
+                and not self._picking_supplier
+                and not self._bulk_supplier_open
                 and not self._picture_for
             )
         if screen == "settings":
@@ -3835,6 +3981,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             and not self._editing_tare
             and not self._attaching
             and not self._marking
+            and not self._picking_supplier
+            and not self._bulk_supplier_open
             and not self._picture_for
         )
 
@@ -3852,7 +4000,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
                 return
             keys = [item.key for item in self._admin_products()]
             if product.key not in keys:
-                self._admin_query, self._admin_category = "", ""
+                self._admin_query, self._admin_category, self._admin_supplier = "", "", ""
                 keys = [item.key for item in self._admin_products()]
             self._admin = product.key
             self._admin_page = keys.index(product.key) // ADMIN_ROWS
@@ -4246,6 +4394,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._attach_picked = bool(self._attaching)
         self._new_name, self._new_barcode, self._receiving = "", "", False
         self._correcting, self._correction_reason, self._admin_notice = False, "", ""
+        self._reset_supplier_panels()
         self._emit()
 
     @Slot(int)
@@ -4260,7 +4409,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             self._naming = Naming(
                 "admin_search",
                 self._admin_query,
-                title="Search products by name, barcode or code",
+                title="Search products by name, supplier, barcode or code",
                 hint="Leave blank and tap OK to show all.",
             )
             self._emit()
@@ -4268,7 +4417,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     @Slot()
     def clearAdminFilters(self) -> None:
         if self._elevated and self._screen == "admin":
-            self._admin_query, self._admin_category, self._admin_page, self._admin_notice = "", "", 0, ""
+            self._admin_query, self._admin_category, self._admin_supplier = "", "", ""
+            self._admin_page, self._admin_notice = 0, ""
             self._emit()
 
     @Slot()
@@ -4282,6 +4432,18 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._emit()
 
     @Slot()
+    def cycleAdminSupplier(self) -> None:
+        if not (self._elevated and self._screen == "admin"):
+            return
+        choices = ["", NO_SUPPLIER, *self._known_suppliers()]
+        folded = [c.casefold() for c in choices]
+        current = self._admin_supplier.casefold()
+        at = folded.index(current) + 1 if current in folded else 0
+        self._admin_supplier = choices[at % len(choices)]
+        self._admin_page = 0
+        self._emit()
+
+    @Slot()
     def editPrice(self) -> None:
         self._pricing, self._editing_tare, self._receiving, self._correcting, self._entry = (
             True,
@@ -4290,6 +4452,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             False,
             "",
         )
+        self._reset_supplier_panels()
         self._emit()
 
     @Slot()
@@ -4323,8 +4486,171 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             self._emit()
 
     @Slot()
-    def editSupplier(self) -> None:
+    def openSupplierPicker(self) -> None:
         if self._elevated and self._screen == "admin" and self._admin in self.products:
+            self._pricing, self._editing_tare, self._receiving, self._correcting = False, False, False, False
+            self._marking, self._bulk_supplier_open = False, False
+            self._picking_supplier, self._supplier_page = True, 0
+            self._emit()
+
+    @Slot()
+    def closeSupplierPicker(self) -> None:
+        if self._picking_supplier:
+            self._picking_supplier = False
+            self._emit()
+
+    @Slot(int)
+    def turnSupplierPicker(self, by: int) -> None:
+        if not (self._elevated and self._screen == "admin" and self._picking_supplier):
+            return
+        pages = max((len(self._known_suppliers()) - 1) // SUPPLIER_PICKER_ROWS + 1, 1)
+        self._supplier_page = max(0, min(self._supplier_page + by, pages - 1))
+        self._emit()
+
+    @Slot(str)
+    def pickSupplier(self, name: str) -> None:
+        if not (self._elevated and self._screen == "admin" and self._admin in self.products):
+            return
+        cleaned = " ".join(name.split())
+        if problem := supplier_problem(cleaned):
+            self._emit(problem)
+            return
+        known = self._known_suppliers()
+        supplier = next((s for s in known if s.casefold() == cleaned.casefold()), cleaned) if cleaned else ""
+        changed = replace(self.products[self._admin], supplier=supplier)
+        if self._save(lambda: self.till.put_product(changed)):
+            self._picking_supplier = False
+            self._emit()
+
+    @Slot()
+    def openBulkSupplier(self) -> None:
+        if not (self._elevated and self._screen == "admin"):
+            return
+        self._pricing, self._editing_tare, self._receiving, self._correcting = False, False, False, False
+        self._marking, self._picking_supplier = False, False
+        current = self.products.get(self._admin)
+        known = self._known_suppliers()
+        if current and current.supplier:
+            self._bulk_supplier = current.supplier
+        elif known:
+            self._bulk_supplier = known[0]
+        else:
+            self._bulk_supplier = ""
+        self._bulk_supplier_open = True
+        self._bulk_supplier_page = 0
+        self._bulk_cat_page = 0
+        self._bulk_prod_page = 0
+        if self._bulk_supplier:
+            choices = self._bulk_supplier_choices()
+            idx = next((i for i, s in enumerate(choices) if s.casefold() == self._bulk_supplier.casefold()), 0)
+            self._bulk_supplier_page = idx // BULK_SUPPLIERS
+        self._emit()
+
+    @Slot()
+    def closeBulkSupplier(self) -> None:
+        if self._bulk_supplier_open:
+            self._bulk_supplier_open = False
+            self._emit()
+
+    @Slot(str)
+    def selectBulkSupplier(self, name: str) -> None:
+        if not (self._elevated and self._screen == "admin" and self._bulk_supplier_open):
+            return
+        cleaned = " ".join(name.split())
+        if problem := supplier_problem(cleaned):
+            self._emit(problem)
+            return
+        if not cleaned:
+            self._bulk_supplier = ""
+        else:
+            choices = self._bulk_supplier_choices()
+            self._bulk_supplier = next((s for s in choices if s.casefold() == cleaned.casefold()), cleaned)
+        self._emit()
+
+    @Slot(int)
+    def turnBulkSuppliers(self, by: int) -> None:
+        if not (self._elevated and self._screen == "admin" and self._bulk_supplier_open):
+            return
+        pages = max((len(self._bulk_supplier_choices()) - 1) // BULK_SUPPLIERS + 1, 1)
+        self._bulk_supplier_page = max(0, min(self._bulk_supplier_page + by, pages - 1))
+        self._emit()
+
+    @Slot(int)
+    def turnBulkCategories(self, by: int) -> None:
+        if not (self._elevated and self._screen == "admin" and self._bulk_supplier_open):
+            return
+        cats = list(dict.fromkeys(p.category or NO_CATEGORY for p in self.products.values()))
+        pages = max((len(cats) - 1) // BULK_CATEGORIES + 1, 1)
+        self._bulk_cat_page = max(0, min(self._bulk_cat_page + by, pages - 1))
+        self._emit()
+
+    @Slot(int)
+    def turnBulkProducts(self, by: int) -> None:
+        if not (self._elevated and self._screen == "admin" and self._bulk_supplier_open):
+            return
+        pages = max((len(self.products) - 1) // BULK_PRODUCTS + 1, 1)
+        self._bulk_prod_page = max(0, min(self._bulk_prod_page + by, pages - 1))
+        self._emit()
+
+    @Slot(str)
+    def bulkAssignCategory(self, category: str) -> None:
+        """Assign the active bulk supplier to every product in `category`, or clear all when every one has it."""
+        if not (self._elevated and self._screen == "admin" and self._bulk_supplier_open):
+            return
+        target = " ".join(self._bulk_supplier.split())
+        if problem := supplier_problem(target):
+            self._emit(problem)
+            return
+        items = [p for p in self.products.values() if (p.category or NO_CATEGORY) == category]
+        if not items:
+            return
+        if target:
+            target_cf = target.casefold()
+            all_assigned = all(p.supplier.casefold() == target_cf for p in items)
+            new_supplier = "" if all_assigned else target
+        else:
+            new_supplier = ""
+        for item in items:
+            if item.supplier == new_supplier:
+                continue
+            changed = replace(item, supplier=new_supplier)
+            if not self._save(lambda c=changed: self.till.put_product(c)):  # type: ignore[misc]
+                return
+        self._emit()
+
+    @Slot(str)
+    def bulkToggleProduct(self, key: str) -> None:
+        """Assign or clear the active bulk supplier on one product."""
+        if not (self._elevated and self._screen == "admin" and self._bulk_supplier_open):
+            return
+        product = self.products.get(key)
+        if product is None:
+            return
+        target = " ".join(self._bulk_supplier.split())
+        if problem := supplier_problem(target):
+            self._emit(problem)
+            return
+        new_supplier = ("" if product.supplier.casefold() == target.casefold() else target) if target else ""
+        if product.supplier == new_supplier:
+            return
+        changed = replace(product, supplier=new_supplier)
+        if self._save(lambda: self.till.put_product(changed)):
+            self._emit()
+
+    @Slot()
+    def editSupplier(self) -> None:
+        if not (self._elevated and self._screen == "admin"):
+            return
+        if self._bulk_supplier_open:
+            self._naming = Naming(
+                "bulk_supplier",
+                "",
+                title="New supplier",
+                hint="Type a supplier name to assign to products.",
+            )
+            self._emit()
+            return
+        if self._admin in self.products:
             p = self.products[self._admin]
             self._naming = Naming(
                 "supplier",
@@ -4339,6 +4665,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         if self._elevated and self._admin in self.products and self.products[self._admin].weighed:
             self._editing_tare, self._pricing, self._receiving, self._correcting = True, False, False, False
             self._entry, self._new_name, self._new_barcode, self._correction_reason = "", "", "", ""
+            self._reset_supplier_panels()
             self._emit()
 
     @Slot()
@@ -4373,7 +4700,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             self._admin, self._new_name, self._new_barcode = changed.key, "", ""
             keys = [item.key for item in self._admin_products()]
             if changed.key not in keys:
-                self._admin_query, self._admin_category = "", ""
+                self._admin_query, self._admin_category, self._admin_supplier = "", "", ""
                 keys = [item.key for item in self._admin_products()]
             self._admin_page = keys.index(changed.key) // ADMIN_ROWS
             self._pricing, self._entry = False, ""
@@ -4399,6 +4726,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             self._pricing, self._editing_tare, self._receiving, self._correcting = False, False, False, False
             self._entry, self._new_name, self._new_barcode, self._correction_reason = "", "", "", ""
             self._marking = False
+            self._reset_supplier_panels()
             self._emit()
 
     @Slot()
@@ -4548,15 +4876,31 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
                 return
             # One already used keeps its spelling. Retyping this product's own in other capitals corrects it.
             supplier = name
-            if name.casefold() != self.products[self._admin].supplier.casefold():
-                supplier = next(
-                    (p.supplier for p in self.products.values() if p.supplier.casefold() == name.casefold()), name
-                )
+            if name and name.casefold() != self.products[self._admin].supplier.casefold():
+                supplier = next((s for s in self._known_suppliers() if s.casefold() == name.casefold()), name)
             changed = replace(self.products[self._admin], supplier=supplier)
             if self._save(lambda: self.till.put_product(changed)):
                 self._naming = None
+                self._picking_supplier = False
             else:
                 naming.message = self._message
+            self._emit()
+            return
+        if naming.purpose == "bulk_supplier":
+            if not name:
+                naming.message = "Type a supplier name."
+                self._emit()
+                return
+            if problem := supplier_problem(name):
+                naming.message = problem
+                self._emit()
+                return
+            supplier = next((s for s in self._known_suppliers() if s.casefold() == name.casefold()), name)
+            self._bulk_supplier = supplier
+            choices = self._bulk_supplier_choices()
+            idx = next((i for i, s in enumerate(choices) if s.casefold() == supplier.casefold()), 0)
+            self._bulk_supplier_page = idx // BULK_SUPPLIERS
+            self._naming = None
             self._emit()
             return
         if naming.purpose == "correction_reason":
@@ -4709,6 +5053,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         if self._elevated and self.products[self._admin].stock is not None:
             self._receiving, self._pricing, self._editing_tare, self._correcting = True, False, False, False
             self._entry, self._new_name, self._new_barcode, self._correction_reason = "", "", "", ""
+            self._reset_supplier_panels()
             self._emit()
 
     @Slot()
@@ -4734,6 +5079,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         if self._elevated and self.products[self._admin].stock is not None:
             self._correcting, self._receiving, self._pricing, self._editing_tare = True, False, False, False
             self._entry, self._new_name, self._new_barcode, self._correction_reason = "", "", "", ""
+            self._reset_supplier_panels()
             self._emit()
 
     @Slot(str)
