@@ -65,6 +65,7 @@ QtObject {
     readonly property int fontDisplayMd: 40
     readonly property int fontDisplayLg: 48
     readonly property int fontDisplayXl: 56
+    readonly property int fontChange: 60
     readonly property int fontHero: 64
 
     // Corner radii
