@@ -82,3 +82,11 @@ def test_a_file_with_the_whole_group_can_correct_its_capitals() -> None:
 def test_a_file_may_head_the_label_column_option_label() -> None:
     parsed = parse_csv_bytes(b"name,price,option label\nA,1.00,Red\n")
     assert auto_map_headers(parsed.headers)[1]["size_label"] == "option label"
+
+
+@pytest.mark.parametrize(
+    "rows", ["a,A,1.00,Gift sets\nb,B,1.00,gift SETS\n", "b,B,1.00,gift SETS\na,A,1.00,Gift sets\n"]
+)
+def test_a_file_with_an_unchanged_member_adds_others_to_its_group(rows: str) -> None:
+    there = Product("a", "A", 100, "Food", group_name="Gift sets")
+    assert _imported("key,name,price,group\n" + rows, there) == [("b", "Gift sets")]

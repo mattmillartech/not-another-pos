@@ -56,7 +56,7 @@ FIELD_LABELS: dict[str, str] = {
     "tare": "Container weight",
     "picture": "Picture file",
     "group_name": "Group name",
-    "size_label": "Size label",
+    "size_label": "Option label",
     "supplier": "Supplier",
 }
 
@@ -778,18 +778,23 @@ def _one_spelling_per_group(rows: list[_Row], existing: Mapping[str, Product]) -
     """Give each group in the file the spelling of the products the file leaves alone, or else its first."""
     in_file = {row.key for row in rows}
     spellings: dict[str, str] = {}
-    for key, product in existing.items():
+    for key, other in existing.items():
         if key not in in_file:
-            spellings.setdefault(product.group_name.casefold(), product.group_name)
+            spellings.setdefault(other.group_name.casefold(), other.group_name)
+    changed: list[_Row] = []
     for row in rows:
         product = row.product
         if product is None or not product.group_name:
             continue
         base = existing.get(row.key)
         if base is not None and base.group_name == product.group_name:
-            continue  # the file leaves it as it is
-        group = spellings.setdefault(product.group_name.casefold(), product.group_name)
-        row.product = replace(product, group_name=group)
+            spellings.setdefault(product.group_name.casefold(), product.group_name)  # left as it is
+        else:
+            changed.append(row)
+    for row in changed:
+        assert row.product is not None
+        group = spellings.setdefault(row.product.group_name.casefold(), row.product.group_name)
+        row.product = replace(row.product, group_name=group)
 
 
 def validate_import(
