@@ -43,7 +43,7 @@ from ..domain.receipt import (
     format_refund_receipt,
     sample_receipt,
 )
-from ..domain.refunds import CARDS, INVOICE
+from ..domain.refunds import CARDS, GIFT_CARD, INVOICE
 from ..domain.reports import Corrected
 from ..domain.sale import (
     CUSTOM_LABEL,
@@ -68,6 +68,7 @@ from ..domain.scale import (
     tare_source_label,
 )
 from ..domain.shop import ShopProfile
+from ..domain.stored_value import StoredValueSummary, mask_code, validate_code
 from ..domain.tax import NO_TAX, TaxRate, TaxSettings, tax_on
 from ..services.access import Attempt, check, hash_passcode, in_use
 from ..services.agent import AgentDesk
@@ -91,6 +92,7 @@ from .backing_up import BackingUp
 from .correcting import Correcting
 from .customers import ManagingCustomers
 from .devices import TEST_SLIP, after, devices_view, scale_line, scan_summary
+from .gift_cards import GiftCards
 from .importing import CatalogImportDesk, FolderPicker, write_catalog_file, write_errors_file, write_template_file
 from .invoicing import Invoicing
 from .methods import SettingUpMethods
@@ -150,6 +152,7 @@ ADMIN_SCREENS = (
     "payouts",
     "reports",
     "backups",
+    "gift_cards",
 )
 CLOSE_METHOD_ROWS = 4  # payment methods on one page of CloseScreen
 MOST_OF_A_DENOMINATION = 9999  # notes or coins of one kind in a drawer count
@@ -266,6 +269,7 @@ BASKET_FIELDS = (
 
 class Controller(
     Paying,
+    GiftCards,
     PayingOut,
     Invoicing,
     ManagingCustomers,
@@ -379,6 +383,7 @@ class Controller(
         self._reversal = ""  # one id per reversal, so a retry cannot record it twice
         self._reversal_page = 0
         self._reset_paying()
+        self._init_gift_cards()
         self._saved: dict[str, Any] = {}
         self._past_reprint: dict[str, Any] = {}
         self._refund_print: dict[str, Any] = {}
@@ -1594,8 +1599,10 @@ class Controller(
             "canUndo": self._undo is not None and self._can_edit(),
             "count": len(sale.lines),
             "lines": f"Lines {first + 1}-{end} of {count}" if count > ROWS else "",
-            "entering": bool(self._weigh) or self._line is not None or self._custom,
+            "entering": bool(self._weigh) or self._line is not None or self._custom or self._gc_sell_open,
             "custom": self._custom_view(),
+            "giftCardSell": self._gc_sell_view(),
+            "giftCards": self._gift_cards_view(),
             "customPasscode": self.till.custom_passcode,
             "cashStep": self.till.cash_step,
             "staffLimit": _percent(self.till.staff_discount_limit),
@@ -1912,12 +1919,15 @@ class Controller(
             parts.append("Typed")
         if line.custom:
             parts.append("Custom")
+        if line.is_gift_card:
+            parts.append(f"Card {line.gift_card_code}")
+            parts.append("No tax")
         line_off = self._line_discount_text(line)
         if line_off:
             parts.append(line_off)
         if line.tax_exempt and not self.sale.tax_exempt:
             parts.append(f"Tax exempt ({line.tax_exempt_reason})" if line.tax_exempt_reason else "Tax exempt")
-        if not line.custom and self._product_removed(line.product.key):
+        if not line.custom and not line.is_gift_card and self._product_removed(line.product.key):
             parts.append("Removed from catalogue")
         if line.note:
             parts.append(f"Note: {line.note}")
@@ -1932,6 +1942,7 @@ class Controller(
             "weighed": line.product.weighed,
             "custom": line.custom,
             "taxExempt": line.tax_exempt or self.sale.tax_exempt,
+            "giftCard": line.is_gift_card,
             "total": money(shown_total),
         }
 
@@ -2125,6 +2136,8 @@ class Controller(
                 todo = f"Give back {count} \u00d7 {money(payment.rules.denomination)} {name}"
             elif payment.method == INVOICE:
                 todo = f"Nothing to give back: no invoice to {payment.customer} is made"
+            elif payment.method == GIFT_CARD:
+                todo = f"Restore {money(payment.applied)} to gift card {payment.gift_card_code}"
             elif payment.method == "Cash":
                 todo = f"Give back {money(payment.applied)}"
             else:
@@ -2233,6 +2246,7 @@ class Controller(
             "othersText": found[0].name if len(found) == 1 else f"{len(found)} more ways" if found else "None set up",
             "other": self._other_view(),
             "invoice": self._invoice_view(),
+            "giftCard": self._gift_card_view(),
             "hasInvoice": sale.invoice is not None,
             "canAdmin": sale.frozen and sale.pending is None and self._unsaved is None,
             "pending": money(sale.pending.applied if sale.pending else 0),
@@ -2345,6 +2359,7 @@ class Controller(
         last = datetime.fromisoformat(closes[0].at).astimezone() if closes else None
         waiting = len(self._agent.desk.proposals) if self._agent else 0
         active_customers = self._customer_service.count_customers("", active_only=True)
+        liability = self.till.gift_card_liability()
         return {
             "admin": f"{len(self.products)} products",
             "refund": "Refund or correct a past sale",
@@ -2354,6 +2369,7 @@ class Controller(
             "reports": f"Last close {last:%b} {last.day}" if last else "Not closed yet",
             "settings": "No backup set up" if self._backup_warning() else "Staff, shop, devices, backups",
             "agent": f"{waiting} to review" if waiting else "Nothing waiting",
+            "gift_cards": f"{money(liability)} liability" if liability else "No active balance",
         }
 
     def _admin_view(self) -> dict[str, Any]:
@@ -2673,6 +2689,11 @@ class Controller(
             "finishReason": blocked,
             "confirming": self._confirming_close and not blocked,
             "parkedCount": len(self.till.parked),
+            "storedValue": (
+                f"Gift cards & store credit  \u00b7  Liability {money(day.totals.stored_value.outstanding)}"
+                if day.totals.stored_value.any_activity
+                else ""
+            ),
         }
 
     def _corrections_view(
@@ -3648,7 +3669,7 @@ class Controller(
 
     @Slot(int)
     def typeQuantity(self, index: int) -> None:
-        if self._can_edit() and not self.sale.lines[index].custom:
+        if self._can_edit() and not (self.sale.lines[index].custom or self.sale.lines[index].is_gift_card):
             line = self.sale.lines[index]
             self._close_sell_panels()
             self._line, self._weigh, self._entry = index, None, ""
@@ -3666,7 +3687,7 @@ class Controller(
         was_confirm = self._confirm_clear
         self._confirm_clear = False
         line = self.sale.lines[index]
-        if line.custom:
+        if line.custom or line.is_gift_card:
             if was_confirm:
                 self._emit()
             return
@@ -4644,6 +4665,16 @@ class Controller(
 
     def _on_scan(self, code: str) -> None:
         """Add what was scanned, or say why it was not."""
+        if self._screen == "pay" and self._pay == "giftcard" and not self._lock and not self._naming:
+            self.giftCardPayLookup(code)
+            return
+        if self._screen == "sell" and self._gc_sell_open and not self._lock and not self._naming:
+            try:
+                self._gc_sell_code = validate_code(code)
+                self._emit()
+            except ValueError as error:
+                self._emit(str(error))
+            return
         if self._naming and self._naming.purpose == "barcode" and self._elevated and not self._lock:
             self._naming.text, self._naming.message = code, self._code_taken(code)  # saved only by OK
             self._emit()
@@ -4697,6 +4728,11 @@ class Controller(
                 tax_exempt=line.tax_exempt and not whole_exempt,
                 tax_exempt_reason=line.tax_exempt_reason if line.tax_exempt and not whole_exempt else "",
                 tax_exempt_ref=line.tax_exempt_ref if line.tax_exempt and not whole_exempt else "",
+                detail=(
+                    f"Card {mask_code(line.gift_card_code)}  \u00b7  Balance {money(self.till.gift_card_balance(line.gift_card_code))}"
+                    if line.is_gift_card
+                    else ""
+                ),
             )
             for line in self.sale.priced()
         ]
@@ -4713,9 +4749,13 @@ class Controller(
         payments: list[tuple[str, int, str]] = []
         for payment in sale.payments:
             name = self._method_name(payment.method)
+            note = payment.note
             if payment.method == INVOICE:
                 name = f"Invoice to {payment.customer}, not paid yet"
-            payments.append((name, payment.received or payment.applied, payment.note))
+            elif payment.method == GIFT_CARD and payment.gift_card_code:
+                remaining = self.till.gift_card_balance(payment.gift_card_code)
+                note = f"Card {mask_code(payment.gift_card_code)}  \u00b7  Remaining {money(remaining)}"
+            payments.append((name, payment.received or payment.applied, note))
         exempt_lines = (
             ()
             if sale.tax_exempt
@@ -4798,15 +4838,21 @@ class Controller(
         if saved.handover.cash:
             tenders.append(("Cash", saved.handover.cash, ""))
         for back in saved.handover.other:
+            note = ""
             if back.method == INVOICE:
                 label = "Take off the invoice"
+            elif back.method == GIFT_CARD:
+                label = "Store credit" if back.originally == 0 else "Back on gift card"
+                if back.gift_card_code:
+                    bal = self.till.store.stored_value.balance_after(back.gift_card_code, refund_id=saved.refund_id)
+                    note = f"Card {mask_code(back.gift_card_code)}  \u00b7  Balance {money(bal)}"
             elif back.method in CARDS:
                 label = f"Back on {back.method}"
             elif back.method in WAYS:
                 label = "Back another way" if back.method == WAYS[-1] else f"Back by {back.method.lower()}"
             else:
                 label = f"Back on {self._method_name(back.method)}"
-            tenders.append((label, back.amount, ""))
+            tenders.append((label, back.amount, note))
         if saved.handover.vouchers:
             name = self._method_name(saved.voucher_method) if saved.voucher_method else "voucher"
             face = saved.handover.vouchers * saved.voucher_denomination
@@ -6369,6 +6415,30 @@ class Controller(
     def refundCashInstead(self) -> None:
         self._desk_does(self._desk.toggle_cash)
 
+    @Slot()
+    def refundStoreCredit(self) -> None:
+        self._desk_does(self._desk.toggle_store_credit)
+
+    @Slot()
+    def refundStoreCreditNewCode(self) -> None:
+        self._desk_does(self._desk.new_store_credit_code)
+
+    @Slot()
+    def refundStoreCreditEnterCode(self) -> None:
+        if self._screen != "refund":
+            return
+
+        def take(text: str) -> str:
+            return self._desk.set_store_credit_code(text)
+
+        self._open_naming(
+            "refund_sc_code",
+            self._desk.store_credit_code,
+            title="Store credit card code",
+            hint="Enter an existing gift card code to reload, or a new code.",
+            done=take,
+        )
+
     @Slot(int)
     def refundChoose(self, index: int) -> None:
         self._desk_does(lambda: self._desk.choose(index))
@@ -6726,6 +6796,7 @@ class Controller(
             cash_corrections=day.totals.drawer_corrections,
             corrections=day.totals.corrections,
             correction_entries=self._reports.book.corrections(self._reports.book.between_closes(1)),
+            stored_value=day.totals.stored_value,
             parked_count=parked,
             from_history=False,
             reprint=False,
@@ -6746,7 +6817,8 @@ class Controller(
         by_method = [
             (self._method_name(way.method), way.taken, way.back) for way in payments.ways if way.taken or way.back
         ]
-        total_sales = sum(sales for _, sales, _ in by_method)
+        cards = payments.stored_value
+        total_sales = sum(sales for _, sales, _ in by_method) - cards.issued - cards.reloaded
         total_refunds = sum(refunds for _, _, refunds in by_method)
         invoices_paid = ", ".join(f"{way} {money(paid)}" for way, paid in payments.invoices)
         self._set_close_done(
@@ -6769,6 +6841,7 @@ class Controller(
             cash_corrections=record.cash_corrections,
             corrections=[(way.method, way.corrected) for way in payments.ways if way.corrected],
             correction_entries=payments.corrections,
+            stored_value=payments.stored_value,
             parked_count=0,
             from_history=True,
             reprint=True,
@@ -6798,6 +6871,7 @@ class Controller(
         cash_corrections: int,
         corrections: Sequence[tuple[str, int]],
         correction_entries: Sequence[Corrected] = (),
+        stored_value: StoredValueSummary | None = None,
         parked_count: int,
         from_history: bool,
         reprint: bool,
@@ -6827,6 +6901,7 @@ class Controller(
             invoices_paid=invoices_paid,
             cash_corrections=cash_corrections,
             corrections=corrections_text(corrections, cash_corrections, self._method_name),
+            stored_value=stored_value,
             parked_count=parked_count,
             trial=self.hardware is not None,
         )
@@ -6853,6 +6928,11 @@ class Controller(
             "totalSales": money(total_sales),
             "totalRefunds": money(total_refunds),
             "invoicesPaid": invoices_paid,
+            "storedValue": (
+                f"Gift cards & store credit  \u00b7  Liability {money(stored_value.outstanding)}"
+                if stored_value is not None and stored_value.any_activity
+                else ""
+            ),
             "cashCorrections": money(cash_corrections) if cash_corrections else "",
             **self._corrections_view(corrections, cash_corrections, correction_entries),
             "float": money(opening_float),

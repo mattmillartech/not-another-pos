@@ -133,14 +133,28 @@ Item {
             Keypad { app: componentRoot.app; x: 272 }
 
             Label {
-                y: 328
+                y: 318
                 width: 600
                 wrapMode: Text.WordWrap
+                maximumLineCount: 2
                 font.pixelSize: Theme.fontMd
                 color: p.stagedCard ? Theme.textPrimary : Theme.textMuted
                 text: p.stagedCard
                     ? "Tap Start " + p.stagedCard + " when you are ready to key " + p.splitAmount + " into the terminal."
                     : "Type a smaller amount to split, or leave blank for the full balance."
+            }
+
+            Btn {
+                objectName: "payGiftCardBtn"
+                visible: p.stagedCard === ""
+                y: 372
+                width: 600
+                height: 64
+                size: 20
+                text: "Gift card"
+                enabled: p.canStageCard
+                reason: "Nothing due"
+                onTapped: componentRoot.app.payGiftCard()
             }
 
             Row {

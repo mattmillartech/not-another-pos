@@ -645,7 +645,7 @@ def test_a_day_close_from_before_denominations_survives_the_upgrade(
     db = database.connect(path, key)
     try:
         assert db.execute("PRAGMA user_version").fetchone()[0] == len(database.MIGRATIONS)
-        assert db.execute("SELECT * FROM day_close").fetchall() == [(*before[0], None)]
+        assert db.execute("SELECT * FROM day_close").fetchall() == [(*before[0], None, 0)]
         record = ReportStore(Store(db)).close_record(1)
         assert record is not None and record.counted == 340 and record.denominations is None
         for change in ("UPDATE day_close SET counted = 0", "DELETE FROM day_close"):

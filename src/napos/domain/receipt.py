@@ -24,6 +24,7 @@ class ReceiptLine:
     tax_exempt: bool = False
     tax_exempt_reason: str = ""
     tax_exempt_ref: str = ""
+    detail: str = ""  # a gift card line's card and balance
 
 
 def format_weight_breakdown(
@@ -63,7 +64,8 @@ def format_receipt_line_parts(line: ReceiptLine) -> tuple[str, str]:
 def format_receipt_line(line: ReceiptLine) -> str:
     """Format one sale line for printed receipts and saved sale summaries."""
     label, price = format_receipt_line_parts(line)
-    return f"{label}  {price}"
+    base = f"{label}  {price}"
+    return f"{base}\n  {line.detail}" if line.detail else base
 
 
 def format_receipt_lines(lines: Sequence[ReceiptLine]) -> list[str]:

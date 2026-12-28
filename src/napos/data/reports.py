@@ -13,6 +13,7 @@ from ..domain.reports import Corrected, Entry, Layout, Payments, VoucherEntry, W
 from .database import transaction
 from .payouts import COLUMNS as PAYOUT_COLUMNS
 from .store import CHANGE, Store, parse_denominations
+from .stored_value import StoredValueStore
 
 
 @lru_cache(maxsize=4096)
@@ -31,6 +32,7 @@ class Close:
     payout: int = 0
     invoice_payment: int = 0
     payment_correction: int = 0
+    stored_value_entry: int = 0
 
 
 @dataclass(frozen=True)
@@ -76,6 +78,14 @@ class Reach:
         if self.upto is None:
             return f"{alias}.id > ?", (after,)
         return f"{alias}.id > ? AND {alias}.id <= ?", (after, getattr(self.upto, table))
+
+    def until(self, table: str, alias: str) -> tuple[str, tuple[int, ...]]:
+        """Everything on a ledger table up to the end of this reach."""
+        if self.seconds:
+            return f"CAST(strftime('%s', {alias}.at) AS INTEGER) < ?", (self.seconds[1],)
+        if self.upto is None:
+            return "1", ()
+        return f"{alias}.id <= ?", (getattr(self.upto, table),)
 
     def times(self, alias: str) -> tuple[str, tuple[int, ...]]:
         """The condition on a table the close keeps no place in."""
@@ -163,8 +173,8 @@ class ReportStore:
     def between_closes(self, back: int) -> Reach:
         """What came after the last close (0), or in the closed day that many before it."""
         rows = self.db.execute(
-            "SELECT at, last_sale, last_refund, last_payout, last_invoice_payment, last_payment_correction"
-            " FROM day_close ORDER BY id DESC LIMIT 2 OFFSET ?",
+            "SELECT at, last_sale, last_refund, last_payout, last_invoice_payment, last_payment_correction,"
+            " last_stored_value_entry FROM day_close ORDER BY id DESC LIMIT 2 OFFSET ?",
             (max(back - 1, 0),),
         ).fetchall()
         closes = [Close(*row) for row in rows]
@@ -192,7 +202,7 @@ class ReportStore:
             for at, clerk, key, name, category, unit, typed, supplier, exempt, cost, quantity, price, net, tax, points, included
             in self.db.execute(
                 f"SELECT s.at, s.clerk, {line}, l.cost, l.quantity, l.price, l.net, l.tax, l.tax_points, l.tax_included"
-                f" FROM sale s JOIN sale_line l ON l.sale_id = s.id WHERE {where} ORDER BY s.id, l.position",
+                f" FROM sale s JOIN sale_line l ON l.sale_id = s.id WHERE {where} AND l.gift_card_code = '' ORDER BY s.id, l.position",
                 values,
             )
         ]  # fmt: skip
@@ -208,7 +218,7 @@ class ReportStore:
                 " b.quantity, b.amount, b.tax FROM refund r"
                 " JOIN refund_line b ON b.refund_id = r.id"
                 " JOIN sale_line l ON l.sale_id = r.sale_id AND l.position = b.position"
-                f" WHERE {where} ORDER BY r.id, b.position",
+                f" WHERE {where} AND l.gift_card_code = '' ORDER BY r.id, b.position",
                 values,
             )
         ]  # fmt: skip
@@ -220,6 +230,22 @@ class ReportStore:
         sales, sale_rounding = self.db.execute(
             f"SELECT coalesce(sum(s.total), 0), coalesce(sum(s.rounding), 0) FROM sale s WHERE {where}", values
         ).fetchone()
+        gift_cards_sold = int(
+            self.db.execute(
+                "SELECT coalesce(sum(l.net), 0) FROM sale s JOIN sale_line l ON l.sale_id = s.id"
+                f" WHERE {where} AND l.gift_card_code <> ''",
+                values,
+            ).fetchone()[0]
+        )
+        back_where, back_values = reach.rows("refund", "r")
+        gift_cards_sold -= int(
+            self.db.execute(
+                "SELECT coalesce(sum(b.amount), 0) FROM refund r JOIN refund_line b ON b.refund_id = r.id"
+                " JOIN sale_line l ON l.sale_id = r.sale_id AND l.position = b.position"
+                f" WHERE {back_where} AND l.gift_card_code <> ''",
+                back_values,
+            ).fetchone()[0]
+        )
         took = {}
         change_given = 0  # in cash, for another method: that one took it, and the drawer gave it
         for method, count, amount, change in self.db.execute(
@@ -274,6 +300,10 @@ class ReportStore:
             for method in dict.fromkeys([*took, *gave, *moved])
         )
         settled = money + held + forfeited
+        sv_where, sv_values = reach.rows("stored_value_entry", "e")
+        stored_value = StoredValueStore(self.db).period_summary(
+            sv_where, sv_values, reach.until("stored_value_entry", "e")
+        )
         return Payments(
             ways,
             sales,
@@ -285,6 +315,8 @@ class ReportStore:
             undone,
             tuple(map(tuple, invoices)),
             corrections,
+            gift_cards_sold,
+            stored_value,
         )
 
     def corrections(self, reach: Reach) -> tuple[Corrected, ...]:

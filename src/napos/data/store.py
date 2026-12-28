@@ -6,28 +6,43 @@ import json
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
+from uuid import uuid4
 
 from ..domain.access import Person
 from ..domain.devices import DeviceSettings
 from ..domain.discount import CODE, DEFAULT_STAFF_LIMIT, PERCENT_POINTS, Discount, code_in
 from ..domain.invoices import DEFAULT_TERM, TERM_DAYS, WAYS
 from ..domain.methods import OtherMethod
-from ..domain.money import CASH_STEPS, ONE, line_total, round_cash
+from ..domain.money import CASH_STEPS, ONE, line_total, money, round_cash
 from ..domain.receipt import ReceiptLine
-from ..domain.refunds import CARDS, INVOICE, Choice, Method, MethodReturn, Plan, Refunded, SoldLine, Tender, plan_refund
+from ..domain.refunds import (
+    CARDS,
+    GIFT_CARD,
+    INVOICE,
+    Choice,
+    Method,
+    MethodReturn,
+    Plan,
+    Refunded,
+    SoldLine,
+    Tender,
+    plan_refund,
+)
 from ..domain.refunds import CASH as CASH_KEY
 from ..domain.sale import Line, ParkedCart, Payment, PendingCheckout, Product, Sale, StockMovement
 from ..domain.scale import WeighSettings
 from ..domain.shop import ShopProfile
+from ..domain.stored_value import KIND_GIFT_CARD, StoredValueSummary, mask_code, validate_code
 from ..domain.tax import TaxRate, TaxSettings
 from .database import Connection, transaction
+from .stored_value import StoredValueStore
 
 # The columns that hold a line of an unfinished basket, in parked_line and in pending_line.
 LINE_COLUMNS = (
     "product_key, name, price, category, weighed, unit, eligible, tax, custom, quantity,"
     " typed_weight, tax_points, tax_included, tax_exempt, tax_exempt_reason, tax_exempt_ref, tax_exempt_by,"
     " discount_kind, discount_value, discount_label,"
-    " tare_weight, tare_source, barcode, code, group_name, size_label, supplier, cost, note"
+    " tare_weight, tare_source, barcode, code, group_name, size_label, supplier, cost, note, gift_card_code, gift_card_action"
 )
 # The cash a payment in another method gave back as change. It came out of the drawer.
 CHANGE = "CASE WHEN p.gives_change THEN p.received - p.applied ELSE 0 END"
@@ -62,6 +77,7 @@ class Back:
     amount: int
     payment: int  # which payment on the sale, counting from 0
     originally: int  # what that payment covered, so the clerk can tell two cards apart
+    gift_card_code: str = ""  # card code when going back to a gift card or store credit
 
 
 @dataclass(frozen=True)
@@ -102,6 +118,7 @@ class ReceiptPayment:
     gives_change: bool
     customer: str = ""
     note: str = ""
+    gift_card_code: str = ""
 
 
 @dataclass(frozen=True)
@@ -204,6 +221,8 @@ class _RefundContext:
     cash_before: int  # given back as cash, before rounding
     cards_before: int  # given back on a card, or the way a paid invoice was
     paid_before: int  # cash handed over, after rounding
+    payment_codes: dict[int, str] = field(default_factory=dict)  # payment position -> gift card code
+    line_codes: dict[int, str] = field(default_factory=dict)  # line position -> the card it loaded
 
 
 DRAWER_EVENT_KINDS = ("no_sale", "cash_drop", "float_top_up")
@@ -238,6 +257,7 @@ class LedgerPosition:
     last_invoice_payment: int
     last_payment_reversal: int = 0
     last_payment_correction: int = 0
+    last_stored_value_entry: int = 0
 
 
 def _normalize_denominations(denominations: Mapping[int, int]) -> dict[int, int]:
@@ -305,6 +325,8 @@ class DayTotals:
     # to one of its sales is already in the float and moves no expected cash.
     drawer_corrections: int = 0
     last_payment_correction: int = 0
+    last_stored_value_entry: int = 0
+    stored_value: StoredValueSummary = field(default_factory=StoredValueSummary)
 
     @property
     def invoice_cash(self) -> int:
@@ -329,6 +351,7 @@ class DayTotals:
             self.last_invoice_payment,
             self.last_payment_reversal,
             self.last_payment_correction,
+            self.last_stored_value_entry,
         )
 
 
@@ -401,6 +424,7 @@ class Store:
     def __init__(self, connection: Connection, clock: Callable[[], str] = _now) -> None:
         self.db = connection
         self.clock = clock
+        self.stored_value = StoredValueStore(connection, clock)
 
     # ----- catalogue and stock -----
 
@@ -1060,17 +1084,39 @@ class Store:
                     " typed_weight, eligible, tax_points, tax, tax_included, tax_exempt,"
                     " tax_exempt_reason, tax_exempt_ref, tax_exempt_by, discount,"
                     " discount_kind, discount_value, discount_cents, discount_label,"
-                    " gross_weight, tare_weight, tare_source, category, supplier, cost, note)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " gross_weight, tare_weight, tare_source, category, supplier, cost, note, gift_card_code, gift_card_action)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (number, position, p.key, p.display_name, p.price, p.unit, line.quantity, line.gross,
                      line.typed_weight, _marks(p.eligible), line.tax_points, line.tax, line.tax_included,
                      line.tax_exempt, line.tax_exempt_reason, line.tax_exempt_ref, line.tax_exempt_by,
                      line.off, line.discount_kind, line.discount_value, line.discount_cents,
                      _saved_label(line.discount_label), line.gross_weight, line.tare_weight, line.tare_source,
                      "" if line.custom else p.category, "" if line.custom else p.supplier,
-                     None if line.custom else p.cost, line.note),
+                     None if line.custom else p.cost, line.note,
+                     line.gift_card_code, line.gift_card_action),
                 )  # fmt: skip
-                if self._moves(p.key, p.weighed, p.unit):
+                if line.is_gift_card:
+                    gc_req = f"sale:{number}:line:{position}"
+                    if line.gift_card_action == "reload":
+                        self.stored_value.reload_in_tx(
+                            request=gc_req,
+                            code=line.gift_card_code,
+                            amount=line.gross,
+                            clerk=clerk,
+                            sale_id=int(number),
+                            note=p.display_name,
+                        )
+                    else:
+                        self.stored_value.issue_in_tx(
+                            request=gc_req,
+                            code=line.gift_card_code,
+                            amount=line.gross,
+                            clerk=clerk,
+                            kind=KIND_GIFT_CARD,
+                            sale_id=int(number),
+                            note=p.display_name,
+                        )
+                elif self._moves(p.key, p.weighed, p.unit):
                     self._movement(p.key, "sold", -line.quantity, number)
             for position, payment in enumerate(sale.payments):
                 method = payment.rules
@@ -1079,9 +1125,10 @@ class Store:
                 count = payment.received // method.denomination if method.denomination else 0
                 self.db.execute(
                     "INSERT INTO payment (sale_id, position, method, applied, received, vouchers, denomination,"
-                    " restricted, same_form, gives_change) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " restricted, same_form, gives_change, gift_card_code) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (number, position, method.key, payment.applied, payment.received, count,
-                     method.denomination, method.restricted, method.same_form, method.change),
+                     method.denomination, method.restricted, method.same_form, method.change,
+                     payment.gift_card_code),
                 )  # fmt: skip
                 if payment.method == INVOICE:
                     self.db.execute(
@@ -1089,7 +1136,42 @@ class Store:
                         " VALUES (?, ?, ?, ?, ?, ?)",
                         (number, payment.customer, payment.note, payment.applied, payment.due_at, inv_cid),
                     )
+            self._hold_gift_cards(checkout, clerk, sale, int(number))
         return int(number)
+
+    def _checkout_of(self, number: int) -> str:
+        return str(self.db.execute("SELECT checkout FROM sale WHERE id = ?", (number,)).fetchone()[0])
+
+    def _hold_gift_cards(self, checkout: str, clerk: str, sale: Sale, sale_id: int | None = None) -> None:
+        """Make the ledger hold what this checkout redeems, however often it is saved or was reversed."""
+        wanted: dict[str, int] = {}
+        for payment in sale.payments:
+            if payment.method == GIFT_CARD:
+                wanted[payment.gift_card_code] = wanted.get(payment.gift_card_code, 0) + payment.applied
+        for code, amount in wanted.items():
+            if (more := amount - self.stored_value.held(checkout, code)) > 0:
+                self.stored_value.redeem_in_tx(
+                    request=f"checkout:{checkout}:gc:{uuid4().hex}",
+                    code=code,
+                    amount=more,
+                    clerk=clerk,
+                    checkout=checkout,
+                    sale_id=sale_id,
+                )
+
+    def gift_code_held(self, code: str, parked_id: int | None = None, checkout: str = "") -> bool:
+        """Whether a basket other than this one (`parked_id`, `checkout`) is selling or reloading this card."""
+        row = self.db.execute(
+            "SELECT 1 FROM parked_line WHERE gift_card_code = ? AND parked_id IS NOT ?"
+            " UNION ALL SELECT 1 FROM pending_line WHERE gift_card_code = ? AND checkout <> ?",
+            (code, parked_id, code, checkout),
+        ).fetchone()
+        return row is not None
+
+    def _check_gift_codes(self, sale: Sale, parked_id: int | None, checkout: str) -> None:
+        for line in sale.lines:
+            if line.is_gift_card and self.gift_code_held(line.gift_card_code, parked_id, checkout):
+                raise ValueError(f"Card {line.gift_card_code} is in a held basket. Finish or discard that one first.")
 
     def save_reversal(self, request: str, checkout: str, clerk: str, authorised_by: str, sale: Sale) -> None:
         """Record every payment on an unfinished sale as reversed, all or none.
@@ -1111,11 +1193,23 @@ class Store:
             for position, payment in enumerate(sale.payments):
                 self.db.execute(
                     "INSERT INTO payment_reversal"
-                    " (request, position, checkout, at, clerk, method, amount, received, authorised_by)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " (request, position, checkout, at, clerk, method, amount, received, authorised_by,"
+                    " gift_card_code)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (request, position, checkout, at, clerk, payment.method, payment.applied, payment.received,
-                     authorised_by),
+                     authorised_by, payment.gift_card_code),
                 )  # fmt: skip
+            for code in {p.gift_card_code for p in sale.payments if p.method == GIFT_CARD}:
+                if held := self.stored_value.held(checkout, code):
+                    self.stored_value.reverse_in_tx(
+                        request=f"reversal:{request}:{code}",
+                        code=code,
+                        amount=held,
+                        clerk=clerk,
+                        authorised_by=authorised_by,
+                        checkout=checkout,
+                        at=at,
+                    )
 
     @staticmethod
     def _like(text: str) -> str:
@@ -1215,7 +1309,7 @@ class Store:
             raise KeyError(number)
         line_rows = self.db.execute(
             "SELECT name, unit, quantity, net, typed_weight, tax, discount_cents,"
-            " gross_weight, tare_weight, tare_source, note, tax_exempt, tax_exempt_reason, tax_exempt_ref"
+            " gross_weight, tare_weight, tare_source, note, tax_exempt, tax_exempt_reason, tax_exempt_ref, gift_card_code"
             " FROM sale_line WHERE sale_id = ? ORDER BY position",
             (number,),
         ).fetchall()
@@ -1234,6 +1328,11 @@ class Store:
                 tax_exempt=bool(line_tax_exempt) and not whole_exempt,
                 tax_exempt_reason=line_exempt_reason if bool(line_tax_exempt) and not whole_exempt else "",
                 tax_exempt_ref=line_exempt_ref if bool(line_tax_exempt) and not whole_exempt else "",
+                detail=(
+                    f"Card {mask_code(gc_code)}  \u00b7  Balance {money(self.stored_value.balance_after(gc_code, sale_id=number))}"
+                    if gc_code
+                    else ""
+                ),
             )
             for (
                 name,
@@ -1250,6 +1349,7 @@ class Store:
                 line_tax_exempt,
                 line_exempt_reason,
                 line_exempt_ref,
+                gc_code,
             ) in line_rows
         )
         tax_total = sum(int(row[5]) for row in line_rows)
@@ -1258,7 +1358,8 @@ class Store:
         inv_customer = invoice_row[0] if invoice_row else ""
         inv_note = invoice_row[1] if invoice_row else ""
         pay_rows = self.db.execute(
-            "SELECT method, applied, received, gives_change FROM standing_payment WHERE sale_id = ? ORDER BY position",
+            "SELECT method, applied, received, gives_change, gift_card_code"
+            " FROM standing_payment WHERE sale_id = ? ORDER BY position",
             (number,),
         ).fetchall()
         corrected = self.db.execute("SELECT 1 FROM payment_correction WHERE sale_id = ?", (number,)).fetchone()
@@ -1269,9 +1370,18 @@ class Store:
                 received=int(received),
                 gives_change=bool(gives_change),
                 customer=inv_customer if method == INVOICE else "",
-                note=inv_note if method == INVOICE else "",
+                note=(
+                    inv_note
+                    if method == INVOICE
+                    else (
+                        f"Card {mask_code(gc_code)}  \u00b7  Remaining {money(self.stored_value.balance_after(gc_code, sale_id=number, checkout=self._checkout_of(number)))}"
+                        if method == GIFT_CARD and gc_code
+                        else ""
+                    )
+                ),
+                gift_card_code=gc_code if method == GIFT_CARD else "",
             )
-            for method, applied, received, gives_change in pay_rows
+            for method, applied, received, gives_change, gc_code in pay_rows
         )
         change = sum(max(p.received - p.applied, 0) for p in payments if p.gives_change or p.method == CASH_KEY)
         return SavedReceipt(
@@ -1379,20 +1489,21 @@ class Store:
             raise KeyError(number)
         rows = self.db.execute(
             "SELECT position, product_key, name, net, quantity, eligible, unit, gross_weight, tare_weight,"
-            " tare_source, tax, cost, note FROM sale_line WHERE sale_id = ? ORDER BY position",
+            " tare_source, tax, cost, note, gift_card_code FROM sale_line WHERE sale_id = ? ORDER BY position",
             (number,),
         ).fetchall()
         tender_rows = self.db.execute(
-            "SELECT method, applied, vouchers, denomination, restricted, same_form, gives_change, position"
-            " FROM standing_payment WHERE sale_id = ? ORDER BY position",
+            "SELECT method, applied, vouchers, denomination, restricted, same_form, gives_change, position,"
+            " gift_card_code FROM standing_payment WHERE sale_id = ? ORDER BY position",
             (number,),
         ).fetchall()
         tenders = [
             Tender(Method(key, denomination, bool(restricted), bool(same), bool(change)), applied, vouchers, position)
-            for key, applied, vouchers, denomination, restricted, same, change, position in tender_rows
+            for key, applied, vouchers, denomination, restricted, same, change, position, _gc_code in tender_rows
         ]
         invoice_parts: dict[str, list[int]] = {}  # by way: what it settled, and what was taken
         invoice_unpaid = 0
+        payment_codes = {int(position): str(gc_code) for *_, position, gc_code in tender_rows if gc_code}
         if any(tender.method.key == INVOICE for tender in tenders):
             for way, settled, paid in self.db.execute(
                 "SELECT i.way, sum(i.amount), sum(i.paid) FROM invoice_payment i"
@@ -1424,7 +1535,7 @@ class Store:
         tax_returned = []
         line_cost = []
         restocked_before = []
-        for position, _, _, net, quantity, eligible, _, _, _, _, tax, cost, _ in rows:
+        for position, _, _, net, quantity, eligible, _, _, _, _, tax, cost, _, _ in rows:
             returned, amount, already_tax, restocked = returned_by_pos.get(position, (0, 0, 0, 0))
             line_cost.append(cost)
             restocked_before.append(restocked)
@@ -1480,6 +1591,8 @@ class Store:
             cash_before,
             cards_before,
             paid_before,
+            payment_codes,
+            {position: str(r[13]) for position, r in enumerate(rows) if r[13]},
         )
 
     def past_sale(self, number: int) -> PastSale:
@@ -1536,9 +1649,19 @@ class Store:
         """
         closed = self.db.execute(
             "SELECT at, counted, last_sale, last_refund, last_event, last_payout, last_invoice_payment,"
-            " last_payment_correction FROM day_close ORDER BY id DESC LIMIT 1"
+            " last_payment_correction, last_stored_value_entry FROM day_close ORDER BY id DESC LIMIT 1"
         ).fetchone()
-        since, opening, sale, refund, event, payout, invoice, correction = closed or ("", 0, 0, 0, 0, 0, 0, 0)
+        since, opening, sale, refund, event, payout, invoice, correction, sv_entry = closed or (
+            "",
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        )
         # Change given for a voucher left the drawer, so it is on top of what the voucher paid for.
         sales: dict[str, int] = {}
         change_given = 0
@@ -1610,6 +1733,8 @@ class Store:
             tuple((method, int(amount)) for method, amount in corrections),
             int(drawer_corrections),
             last("payment_correction", correction),
+            last("stored_value_entry", sv_entry),
+            self.stored_value.period_summary("e.id > ?", (sv_entry,)),
         )
 
     def drawer_count(self) -> DrawerCount | None:
@@ -1633,6 +1758,7 @@ class Store:
                 int(data["last_invoice_payment"]),
                 int(data.get("last_payment_reversal", 0)),
                 int(data.get("last_payment_correction", 0)),
+                int(data.get("last_stored_value_entry", 0)),
             ),
             denominations,
         )
@@ -1651,6 +1777,7 @@ class Store:
             "last_invoice_payment": count.position.last_invoice_payment,
             "last_payment_reversal": count.position.last_payment_reversal,
             "last_payment_correction": count.position.last_payment_correction,
+            "last_stored_value_entry": count.position.last_stored_value_entry,
         }
         if count.denominations is not None:
             normalized = _normalize_denominations(count.denominations)
@@ -1697,13 +1824,14 @@ class Store:
             self.db.execute(
                 "INSERT INTO day_close (at, closed_by, opening_float, cash_sales, cash_refunds, top_ups, drops,"
                 " expected, counted, last_sale, last_refund, last_event, payouts, last_payout, invoice_cash,"
-                " last_invoice_payment, cash_corrections, last_payment_correction, denominations)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " last_invoice_payment, cash_corrections, last_payment_correction, denominations,"
+                " last_stored_value_entry)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (at, closed_by, confirmed.opening_float, confirmed.cash_sales, confirmed.cash_refunds,
                  confirmed.top_ups, confirmed.drops, expected, counted, confirmed.last_sale, confirmed.last_refund,
                  confirmed.last_event, confirmed.payouts, confirmed.last_payout, confirmed.invoice_cash,
                  confirmed.last_invoice_payment, confirmed.drawer_corrections, confirmed.last_payment_correction,
-                 denoms_json),
+                 denoms_json, confirmed.last_stored_value_entry),
             )  # fmt: skip
             self.db.execute("DELETE FROM setting WHERE name = ?", (DRAWER_COUNT_SETTING,))
         return DayClose(at, closed_by, expected, counted, normalized)
@@ -1733,20 +1861,48 @@ class Store:
         past = self.past_sale(number)
         return plan_refund(past.lines, past.tenders, quantities, past.refunds, past.rounding)
 
-    def quotes(self, number: int, quantities: list[int], cash_instead_of_card: bool = False) -> list[Quote]:
+    def _check_gift_lines(self, context: _RefundContext, quantities: Sequence[int]) -> None:
+        for position, code in context.line_codes.items():
+            if position < len(quantities) and quantities[position]:
+                loaded, left = context.past.lines[position].net, self.stored_value.balance(code)
+                if left < loaded:
+                    raise ValueError(
+                        f"Gift card {code} has been used: only {money(left)} of {money(loaded)} is left,"
+                        " so it cannot be refunded."
+                    )
+
+    def quotes(
+        self,
+        number: int,
+        quantities: list[int],
+        cash_instead_of_card: bool = False,
+        *,
+        to_store_credit: bool = False,
+        store_credit_code: str = "",
+    ) -> list[Quote]:
         """What would be handed back, for the review screen. The usual way first."""
         context = self._load_past_sale(number)
         past = context.past
         plan = plan_refund(past.lines, past.tenders, quantities, past.refunds, past.rounding)
+        code = validate_code(store_credit_code) if to_store_credit and store_credit_code.strip() else ""
+        self._check_gift_lines(context, quantities)
         return [
-            Quote(tuple(quantities), choice, self._hand(context, choice, quantities, cash_instead_of_card))
+            Quote(
+                tuple(quantities),
+                choice,
+                self._hand(context, choice, quantities, cash_instead_of_card, to_store_credit, code),
+            )
             for choice in plan.choices
         ]
 
     @staticmethod
     def _given_by(method: str, cash_instead_of_card: bool) -> str:
         """How money paid in this method goes back: on the card it came from, or else in cash."""
-        return method if method in CARDS and not cash_instead_of_card else CASH_KEY
+        if method == GIFT_CARD:
+            return GIFT_CARD  # never paid out in cash
+        if method not in CARDS:
+            return CASH_KEY
+        return CASH_KEY if cash_instead_of_card else method
 
     @staticmethod
     def _taken(context: _RefundContext) -> int:
@@ -1756,7 +1912,7 @@ class Store:
 
     @staticmethod
     def _money_allocations(
-        context: _RefundContext, choice: Choice, cash_instead_of_card: bool
+        context: _RefundContext, choice: Choice, cash_instead_of_card: bool, to_store_credit: bool = False
     ) -> list[tuple[MethodReturn, str, int]]:
         """Split each refund money_part into (part, given_by, amount).
 
@@ -1766,7 +1922,8 @@ class Store:
         allocations: list[tuple[MethodReturn, str, int]] = []
         for part in choice.money_parts:
             if part.key != INVOICE:
-                allocations.append((part, Store._given_by(part.key, cash_instead_of_card), part.amount))
+                via = GIFT_CARD if to_store_credit else Store._given_by(part.key, cash_instead_of_card)
+                allocations.append((part, via, part.amount))
                 continue
             past = context.past
             if not past.invoice_parts:
@@ -1777,16 +1934,18 @@ class Store:
             for via, can in ((INVOICE, past.invoice_unpaid), *((one.way, one.left) for one in past.invoice_parts)):
                 take = max(0, min(can, rest))
                 if take:
-                    via = CASH_KEY if cash_instead_of_card and via != INVOICE else via
+                    if via != INVOICE:
+                        via = GIFT_CARD if to_store_credit else CASH_KEY if cash_instead_of_card else via
                     by_way[via] = by_way.get(via, 0) + take
                     rest -= take
             if rest:
-                by_way[CASH_KEY] = by_way.get(CASH_KEY, 0) + rest
+                over = GIFT_CARD if to_store_credit else CASH_KEY
+                by_way[over] = by_way.get(over, 0) + rest
             allocations += [(part, via, amount) for via, amount in by_way.items()]
         return allocations
 
     def _to_cards(
-        self, context: _RefundContext, choice: Choice, cash_instead_of_card: bool
+        self, context: _RefundContext, choice: Choice, cash_instead_of_card: bool, to_store_credit: bool = False
     ) -> dict[tuple[int, str], int]:
         """What goes back on each card payment, or each way an invoice was paid, by the payment's position
         on the sale and the way.
@@ -1796,7 +1955,7 @@ class Store:
         """
         left = max(self._taken(context) - context.cards_before - context.paid_before, 0)
         amounts: dict[tuple[int, str], int] = {}
-        for part, via, part_amount in self._money_allocations(context, choice, cash_instead_of_card):
+        for part, via, part_amount in self._money_allocations(context, choice, cash_instead_of_card, to_store_credit):
             if via not in (CASH_KEY, INVOICE):
                 given = min(part_amount, left)
                 amounts[part.payment, via] = amounts.get((part.payment, via), 0) + given
@@ -1804,7 +1963,13 @@ class Store:
         return amounts
 
     def _hand(
-        self, context: _RefundContext, choice: Choice, quantities: list[int], cash_instead_of_card: bool
+        self,
+        context: _RefundContext,
+        choice: Choice,
+        quantities: list[int],
+        cash_instead_of_card: bool,
+        to_store_credit: bool = False,
+        store_credit_code: str = "",
     ) -> Handover:
         tenders = context.past.tenders
         cash_step = context.past.cash_step  # the sale's own rounding, whatever the till's is now
@@ -1815,18 +1980,26 @@ class Store:
                     via, amount, payment, next(one.paid for one in context.past.invoice_parts if one.way == via)
                 )
             mine = [(tender.payment, tender.applied) for tender in tenders if tender.method.key == method]
-            position = payment if method in CARDS else mine[0][0]
-            originally = sum(applied for p, applied in mine if method not in CARDS or p == position)
-            return Back(method, amount, position, originally)
+            position = payment if method in (*CARDS, GIFT_CARD) else mine[0][0]
+            originally = sum(applied for p, applied in mine if method not in (*CARDS, GIFT_CARD) or p == position)
+            gc_code = context.payment_codes.get(position, "") if method == GIFT_CARD else ""
+            return Back(method, amount, position, originally, gc_code)
 
-        allocations = self._money_allocations(context, choice, cash_instead_of_card)
+        allocations = self._money_allocations(context, choice, cash_instead_of_card, to_store_credit)
         cash_now = sum(part_amount for _, via, part_amount in allocations if via == CASH_KEY)
-        to_cards = self._to_cards(context, choice, cash_instead_of_card)
-        other = [
-            back(part.key, amount, part.payment, via)
-            for part, via, part_amount in allocations
-            if via != CASH_KEY and (amount := part_amount if via == INVOICE else to_cards.get((part.payment, via), 0))
-        ]
+        to_cards = self._to_cards(context, choice, cash_instead_of_card, to_store_credit)
+        other: list[Back] = []
+        if to_store_credit:
+            other = [back(part.key, amount, part.payment, via) for part, via, amount in allocations if via == INVOICE]
+            if credit_total := sum(to_cards.values()):
+                other.append(Back(GIFT_CARD, credit_total, -1, 0, store_credit_code))
+        else:
+            other = [
+                back(part.key, amount, part.payment, via)
+                for part, via, part_amount in allocations
+                if via != CASH_KEY
+                and (amount := part_amount if via == INVOICE else to_cards.get((part.payment, via), 0))
+            ]
         # The most cash this sale may give back in all: the money taken for it that has not gone back on
         # a card, rounded down to a coin.
         on_cards = context.cards_before + sum(to_cards.values())
@@ -1856,6 +2029,9 @@ class Store:
         confirmed: Quote,
         restock: frozenset[int] = frozenset(),
         cash_instead_of_card: bool = False,
+        *,
+        to_store_credit: bool = False,
+        store_credit_code: str = "",
     ) -> Handover:
         """Save the refund the clerk confirmed and return what was handed back.
 
@@ -1865,6 +2041,7 @@ class Store:
         if not reason.strip():
             raise ValueError("a refund needs a reason")
         quantities = list(confirmed.quantities)
+        code = validate_code(store_credit_code) if to_store_credit and store_credit_code.strip() else ""
         with transaction(self.db):
             found = self.db.execute("SELECT handover FROM refund WHERE request = ?", (request,)).fetchone()
             if found:
@@ -1889,9 +2066,15 @@ class Store:
                 raise RefundChanged("this sale has changed; look at the refund again") from error
             if confirmed.choice not in plan.choices:
                 raise RefundChanged("this sale has changed; look at the refund again")
-            handover = self._hand(context, confirmed.choice, quantities, cash_instead_of_card)
+            handover = self._hand(context, confirmed.choice, quantities, cash_instead_of_card, to_store_credit, code)
             if handover != confirmed.handover:
                 raise RefundChanged("the amounts have changed; look at the refund again")
+            for back in handover.other:
+                if back.method == GIFT_CARD and back.amount > 0 and not back.gift_card_code:
+                    raise ValueError("A store credit code is required.")
+                if back.method == GIFT_CARD and to_store_credit and self.gift_code_held(back.gift_card_code):
+                    raise ValueError(f"Card {back.gift_card_code} is in a held basket. Use another code.")
+            self._check_gift_lines(context, quantities)
 
             refund_id = self.db.execute(
                 "INSERT INTO refund (request, sale_id, at, clerk, reason, money, money_paid, handover)"
@@ -1919,19 +2102,44 @@ class Store:
                 )
                 if restocked:
                     self._movement(key, "returned", quantity, number)
-            to_cards = self._to_cards(context, confirmed.choice, cash_instead_of_card)
+                if card := context.line_codes.get(position):
+                    self.stored_value.refund_debit_in_tx(
+                        request=f"refund:{refund_id}:line:{position}",
+                        code=card,
+                        amount=amount,
+                        clerk=clerk,
+                        refund_id=int(refund_id),
+                    )
+            to_cards = self._to_cards(context, confirmed.choice, cash_instead_of_card, to_store_credit)
             rows = [(part, 1, part.key, part.amount) for part in confirmed.choice.methods]
             rows += [
                 (part, 0, via, part_amount)
-                for part, via, part_amount in self._money_allocations(context, confirmed.choice, cash_instead_of_card)
+                for part, via, part_amount in self._money_allocations(
+                    context, confirmed.choice, cash_instead_of_card, to_store_credit
+                )
             ]
             for part, held, by, part_amount in rows:
                 as_paid = held or by in (CASH_KEY, INVOICE)
                 amount = part_amount if as_paid else to_cards.get((part.payment, by), 0)
+                gc_code = ""
+                if not held and by == GIFT_CARD:
+                    gc_code = code if to_store_credit else context.payment_codes.get(part.payment, "")
                 self.db.execute(
-                    "INSERT INTO refund_method VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (refund_id, part.key, held, amount, part.vouchers, part.forfeited, by, part.payment),
+                    "INSERT INTO refund_method"
+                    " (refund_id, method, held, amount, vouchers, forfeited, given_by, payment, gift_card_code)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (refund_id, part.key, held, amount, part.vouchers, part.forfeited, by, part.payment, gc_code),
                 )
+            for idx, back in enumerate(handover.other):
+                if back.method == GIFT_CARD and back.amount > 0:
+                    self.stored_value.refund_credit_in_tx(
+                        request=f"refund:{refund_id}:gc:{idx}",
+                        code=back.gift_card_code,
+                        amount=back.amount,
+                        clerk=clerk,
+                        refund_id=int(refund_id),
+                        note=reason,
+                    )
         return handover
 
     # ----- the lines of an unfinished basket, parked or part paid -----
@@ -1945,7 +2153,7 @@ class Store:
                 line.tax_included, line.tax_exempt, line.tax_exempt_reason, line.tax_exempt_ref, line.tax_exempt_by,
                 line.discount_kind, line.discount_value, line.discount_label,
                 line.tare_weight, line.tare_source, p.barcode, p.code, p.group_name, p.size_label,
-                p.supplier, None if line.custom else p.cost, line.note,
+                p.supplier, None if line.custom else p.cost, line.note, line.gift_card_code, line.gift_card_action,
             )  # fmt: skip
             self.db.execute(
                 f"INSERT INTO {table} ({owner}, position, {LINE_COLUMNS})"
@@ -1975,10 +2183,13 @@ class Store:
                 tare_weight=tare,
                 tare_source=source,
                 note=note,
+                gift_card_code=gc_code,
+                gift_card_action=gc_action,
             )
             for key, name, price, category, weighed, unit, eligible, tax, custom, quantity, typed, tax_points,
             tax_included, tax_exempt, exempt_reason, exempt_ref, exempt_by, kind, value, by, tare, source, barcode,
-            code, group, size, supplier, cost, note in self.db.execute(
+            code, group, size, supplier, cost, note, gc_code,
+            gc_action in self.db.execute(
                 f"SELECT {LINE_COLUMNS} FROM {table} WHERE {owner} = ? ORDER BY position",
                 (owned_by,),
             ).fetchall()
@@ -1993,6 +2204,7 @@ class Store:
         A checkout that is already saved as a sale is never kept beside it.
         """
         with transaction(self.db):
+            self._check_gift_codes(sale, parked_id, checkout)
             if self.db.execute("SELECT 1 FROM sale WHERE checkout = ?", (checkout,)).fetchone():
                 self._drop_pending(checkout)
                 return
@@ -2028,12 +2240,14 @@ class Store:
                     raise ValueError("a payment has no method rules")
                 self.db.execute(
                     "INSERT INTO pending_payment (checkout, position, method, applied, received, denomination,"
-                    " restricted, same_form, settled, gives_change, customer, note, due_at, customer_id)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " restricted, same_form, settled, gives_change, customer, note, due_at, customer_id, gift_card_code)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (checkout, position, method.key, payment.applied, payment.received,
                      method.denomination, method.restricted, method.same_form, settled, method.change,
-                     payment.customer, payment.note, payment.due_at, payment.customer_id),
+                     payment.customer, payment.note, payment.due_at, payment.customer_id,
+                     payment.gift_card_code),
                 )  # fmt: skip
+            self._hold_gift_cards(checkout, clerk, sale)
 
     def _drop_pending(self, checkout: str) -> None:
         self.db.execute("DELETE FROM pending_checkout WHERE checkout = ?", (checkout,))
@@ -2086,16 +2300,17 @@ class Store:
                 note,
                 due_at,
                 cid,
+                gc_code,
                 denomination,
                 *flags,
             ) in self.db.execute(
-                "SELECT method, applied, received, settled, customer, note, due_at, customer_id, denomination,"
+                "SELECT method, applied, received, settled, customer, note, due_at, customer_id, gift_card_code, denomination,"
                 " restricted,"
                 " same_form, gives_change FROM pending_payment WHERE checkout = ? ORDER BY position",
                 (checkout,),
             ).fetchall():
                 rules = Method(method, denomination, *map(bool, flags))
-                payment = Payment(method, applied, received, rules, customer, note, due_at, cid)
+                payment = Payment(method, applied, received, rules, customer, note, due_at, cid, gc_code)
                 if settled:
                     sale.payments.append(payment)
                 else:
@@ -2111,6 +2326,7 @@ class Store:
             raise ValueError("cannot park an empty basket")
         if not sale.can_park:
             raise ValueError("cannot park a basket once a payment is taken or pending")
+        self._check_gift_codes(sale, parked_id, checkout)
         off = sale.discount
         values = (
             self.clock(), clerk, off.label if off else "", off.points if off else 0,
@@ -2207,7 +2423,12 @@ class Store:
 
 
 def _handover_text(handover: Handover) -> str:
-    other = [[b.method, b.amount, b.payment, b.originally] for b in handover.other]
+    other = [
+        [b.method, b.amount, b.payment, b.originally, b.gift_card_code]
+        if b.gift_card_code
+        else [b.method, b.amount, b.payment, b.originally]
+        for b in handover.other
+    ]
     return json.dumps([handover.cash, other, handover.vouchers, handover.forfeited])
 
 

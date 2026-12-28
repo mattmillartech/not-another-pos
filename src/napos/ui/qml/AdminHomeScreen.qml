@@ -16,7 +16,7 @@ Item {
         { to: "reports", name: "Reports & close day" },
         { to: "settings", name: "Settings" },
         { to: "customers", name: "Customers" }
-    ].concat(screen.v.hasAgent ? [{ to: "agent", name: "Agent proposals" }] : [])
+    ].concat(screen.v.hasAgent ? [{ to: "agent", name: "Agent proposals" }] : [], [{ to: "gift_cards", name: "Gift cards" }])
 
     readonly property string backTarget: topBar.backText
     Header {

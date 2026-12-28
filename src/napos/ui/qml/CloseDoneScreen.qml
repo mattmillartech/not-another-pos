@@ -149,9 +149,17 @@ Item {
             }
 
             Column {
-                y: 348
+                y: 344
                 width: 400
-                spacing: 4
+                spacing: 2
+                Label {
+                    visible: !!d.storedValue
+                    width: 400
+                    elide: Text.ElideRight
+                    font.pixelSize: Theme.fontBodySm
+                    color: Theme.primary
+                    text: d.storedValue || ""
+                }
                 Label {
                     visible: !!d.invoicesPaid
                     width: 400

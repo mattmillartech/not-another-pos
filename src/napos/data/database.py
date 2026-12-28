@@ -843,6 +843,85 @@ MIGRATIONS = (
     ALTER TABLE pending_line ADD COLUMN tax_exempt_ref TEXT NOT NULL DEFAULT '';
     ALTER TABLE pending_line ADD COLUMN tax_exempt_by TEXT NOT NULL DEFAULT '';
     """,
+    # 41: dedicated offline append-only stored-value ledger for gift cards and store credit.
+    """
+    CREATE TABLE stored_value_card (
+        code TEXT PRIMARY KEY CHECK (code <> ''),
+        created_at TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('gift_card', 'store_credit')),
+        initial_amount INTEGER NOT NULL CHECK (typeof(initial_amount) = 'integer' AND initial_amount >= 0),
+        clerk TEXT NOT NULL CHECK (clerk <> ''),
+        sale_id INTEGER REFERENCES sale(id),
+        refund_id INTEGER REFERENCES refund(id)
+    );
+    CREATE TRIGGER stored_value_card_no_update BEFORE UPDATE ON stored_value_card
+    BEGIN SELECT RAISE(ABORT, 'stored-value cards are never changed'); END;
+    CREATE TRIGGER stored_value_card_no_delete BEFORE DELETE ON stored_value_card
+    BEGIN SELECT RAISE(ABORT, 'stored-value cards are never deleted'); END;
+    CREATE TRIGGER stored_value_card_no_replace BEFORE INSERT ON stored_value_card
+    WHEN EXISTS (SELECT 1 FROM stored_value_card WHERE code = NEW.code)
+    BEGIN SELECT RAISE(ABORT, 'stored-value cards are never replaced'); END;
+
+    CREATE TABLE stored_value_entry (
+        id INTEGER PRIMARY KEY,
+        request TEXT NOT NULL UNIQUE,
+        code TEXT NOT NULL REFERENCES stored_value_card(code),
+        at TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('issue', 'reload', 'redeem', 'refund_credit', 'reversal', 'adjustment', 'refund_debit')),
+        amount INTEGER NOT NULL CHECK (typeof(amount) = 'integer' AND amount <> 0),
+        sale_id INTEGER REFERENCES sale(id),
+        refund_id INTEGER REFERENCES refund(id),
+        checkout TEXT NOT NULL DEFAULT '',
+        clerk TEXT NOT NULL CHECK (clerk <> ''),
+        authorised_by TEXT NOT NULL DEFAULT '',
+        note TEXT NOT NULL DEFAULT '',
+        CHECK (
+            (kind IN ('issue', 'reload', 'refund_credit', 'reversal') AND amount > 0)
+            OR (kind IN ('redeem', 'refund_debit') AND amount < 0)
+            OR (kind = 'adjustment' AND amount <> 0)
+        ),
+        CHECK (kind <> 'adjustment' OR (length(trim(note)) > 0 AND authorised_by <> ''))
+    );
+    CREATE INDEX stored_value_entry_by_code ON stored_value_entry(code, id);
+    CREATE INDEX stored_value_entry_by_epoch ON stored_value_entry(CAST(strftime('%s', at) AS INTEGER));
+    CREATE INDEX stored_value_entry_by_checkout ON stored_value_entry(checkout) WHERE checkout <> '';
+    CREATE TRIGGER stored_value_entry_no_update BEFORE UPDATE ON stored_value_entry
+    BEGIN SELECT RAISE(ABORT, 'stored-value entries are never changed'); END;
+    CREATE TRIGGER stored_value_entry_no_delete BEFORE DELETE ON stored_value_entry
+    BEGIN SELECT RAISE(ABORT, 'stored-value entries are never deleted'); END;
+    CREATE TRIGGER stored_value_entry_no_replace BEFORE INSERT ON stored_value_entry
+    WHEN EXISTS (SELECT 1 FROM stored_value_entry WHERE id = NEW.id OR request = NEW.request)
+    BEGIN SELECT RAISE(ABORT, 'stored-value entries are never replaced'); END;
+    CREATE TRIGGER stored_value_no_overdraw BEFORE INSERT ON stored_value_entry
+    WHEN NEW.amount < 0
+        AND (SELECT coalesce(sum(amount), 0) FROM stored_value_entry WHERE code = NEW.code) + NEW.amount < 0
+    BEGIN SELECT RAISE(ABORT, 'stored-value balance cannot go below zero'); END;
+
+    ALTER TABLE sale_line ADD COLUMN gift_card_code TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sale_line ADD COLUMN gift_card_action TEXT NOT NULL DEFAULT '';
+    ALTER TABLE parked_line ADD COLUMN gift_card_code TEXT NOT NULL DEFAULT '';
+    ALTER TABLE parked_line ADD COLUMN gift_card_action TEXT NOT NULL DEFAULT '';
+    ALTER TABLE pending_line ADD COLUMN gift_card_code TEXT NOT NULL DEFAULT '';
+    ALTER TABLE pending_line ADD COLUMN gift_card_action TEXT NOT NULL DEFAULT '';
+    ALTER TABLE payment ADD COLUMN gift_card_code TEXT NOT NULL DEFAULT '';
+    ALTER TABLE pending_payment ADD COLUMN gift_card_code TEXT NOT NULL DEFAULT '';
+    ALTER TABLE payment_reversal ADD COLUMN gift_card_code TEXT NOT NULL DEFAULT '';
+    ALTER TABLE refund_method ADD COLUMN gift_card_code TEXT NOT NULL DEFAULT '';
+    ALTER TABLE day_close ADD COLUMN last_stored_value_entry INTEGER NOT NULL DEFAULT 0;
+    DROP VIEW standing_payment;
+    CREATE VIEW standing_payment AS
+        SELECT p.sale_id, p.position, coalesce(c.new_method, p.method) AS method,
+            coalesce(c.new_amount, p.applied) AS applied, coalesce(c.new_amount, p.received) AS received,
+            CASE WHEN c.id IS NULL THEN p.vouchers ELSE 0 END AS vouchers,
+            CASE WHEN c.id IS NULL THEN p.denomination ELSE 0 END AS denomination,
+            CASE WHEN c.id IS NULL THEN p.restricted ELSE 0 END AS restricted,
+            CASE WHEN c.id IS NULL THEN p.same_form ELSE 0 END AS same_form,
+            CASE WHEN c.id IS NULL THEN p.gives_change ELSE 0 END AS gives_change,
+            coalesce(c.id, 0) AS correction,
+            p.gift_card_code
+        FROM payment p LEFT JOIN payment_correction c ON c.sale_id = p.sale_id AND c.position = p.position
+            AND NOT EXISTS (SELECT 1 FROM payment_correction n WHERE n.previous = c.id);
+    """,
 )
 
 

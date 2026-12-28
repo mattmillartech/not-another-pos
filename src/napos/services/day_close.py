@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from ..data.store import DayClose, DayTotals, DrawerCount, LedgerPosition
 from ..domain.money import money
 from ..domain.refunds import CASH
+from ..domain.stored_value import StoredValueSummary
 from .till import Till
 
 # The demo opens in the middle of a made-up day.
@@ -55,11 +56,13 @@ class DaySummary:
 
     @property
     def total_sales(self) -> int:
-        return sum(amount for _, amount in self.sales_by_method)
+        """Goods sold. Money for a card is counted when the card is spent, not also when it is bought."""
+        cards = self.totals.stored_value
+        return sum(amount for _, amount in self.sales_by_method) - cards.issued - cards.reloaded
 
     @property
     def total_refunds(self) -> int:
-        return sum(amount for _, amount in self.totals.refunds_by_method)
+        return sum(amount for _, amount in self.totals.refunds_by_method) - self.totals.stored_value.refunded
 
     @property
     def expected(self) -> int:
@@ -190,6 +193,7 @@ def format_z_report(
     invoices_paid: str = "",
     cash_corrections: int = 0,
     corrections: str = "",
+    stored_value: StoredValueSummary | None = None,
     parked_count: int = 0,
     trial: bool = False,
 ) -> tuple[str, ...]:
@@ -238,6 +242,27 @@ def format_z_report(
         f"Difference  {diff_text}",
         f"Next opening float  {money(counted)}",
     ]
+    if stored_value is not None and stored_value.any_activity:
+        lines += [
+            "-" * 32,
+            "Gift cards & store credit",
+        ]
+        if stored_value.issued:
+            lines.append(f"Issued  {money(stored_value.issued)}")
+        if stored_value.reloaded:
+            lines.append(f"Reloaded  {money(stored_value.reloaded)}")
+        if stored_value.refunded:
+            lines.append(f"Card sales refunded  {money(stored_value.refunded)}")
+        if stored_value.refund_credited:
+            lines.append(f"Refund credit  {money(stored_value.refund_credited)}")
+        if stored_value.redeemed:
+            lines.append(f"Redeemed  {money(stored_value.redeemed)}")
+        if stored_value.reversed_amount:
+            lines.append(f"Reversed  {money(stored_value.reversed_amount)}")
+        if stored_value.adjusted:
+            sign = "-" if stored_value.adjusted < 0 else "+"
+            lines.append(f"Adjustments  {sign}{money(abs(stored_value.adjusted))}")
+        lines.append(f"Outstanding liability  {money(stored_value.outstanding)}")
     if parked_count:
         noun = "parked basket" if parked_count == 1 else "parked baskets"
         lines.append(f"{parked_count} {noun} held")

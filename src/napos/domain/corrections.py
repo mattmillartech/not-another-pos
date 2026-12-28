@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 from .money import round_cash
 from .refunds import CARDS, CASH, INVOICE, Method
+from .stored_value import GIFT_CARD
 
 REASONS = ("Wrong button", "Card declined, paid cash", "Terminal shows otherwise")
 
@@ -38,6 +39,8 @@ def blocked(payment: Standing, name: str) -> str:
     """Why this payment cannot be corrected, or nothing when it can."""
     if payment.method == INVOICE:
         return "An invoice is changed on the Invoices screen, not here."
+    if payment.method == GIFT_CARD:
+        return "A gift card payment is tracked in the gift card ledger and cannot be corrected here."
     if _own_rules(payment.denomination, payment.restricted, payment.same_form, payment.gives_change):
         return f"{name} cannot be corrected: no rule has been decided for vouchers and methods like it."
     return ""
@@ -58,6 +61,8 @@ def refused_target(
     """
     if method == INVOICE:
         return "An invoice cannot be made after the sale. See the Invoices screen."
+    if method == GIFT_CARD:
+        return "A payment cannot be corrected to a gift card here."
     if method == CASH:
         if not last and payment.amount % cash_step != 0:
             return "That amount cannot be paid in coins, and only the last payment is rounded."

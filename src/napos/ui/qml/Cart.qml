@@ -39,9 +39,9 @@ Item {
                             y: 40
                             spacing: 8
                             enabled: !v.frozen
-                            Btn { visible: !modelData.weighed && !modelData.custom; width: 56; height: 48; size: 24; text: "\u2212"; onTapped: componentRoot.app.step(modelData.index, -1) }
-                            Btn { visible: !modelData.custom; width: modelData.weighed ? 216 : 88; height: 48; size: modelData.weights ? 15 : 18; text: modelData.weights ? modelData.quantity + " net" : modelData.quantity; note: modelData.weights; onTapped: componentRoot.app.typeQuantity(modelData.index) }
-                            Btn { visible: !modelData.weighed && !modelData.custom; width: 56; height: 48; size: 24; text: "+"; onTapped: componentRoot.app.step(modelData.index, 1) }
+                            Btn { visible: !modelData.weighed && !modelData.custom && !modelData.giftCard; width: 56; height: 48; size: 24; text: "\u2212"; onTapped: componentRoot.app.step(modelData.index, -1) }
+                            Btn { visible: !modelData.custom && !modelData.giftCard; width: modelData.weighed ? 216 : 88; height: 48; size: modelData.weights ? 15 : 18; text: modelData.weights ? modelData.quantity + " net" : modelData.quantity; note: modelData.weights; onTapped: componentRoot.app.typeQuantity(modelData.index) }
+                            Btn { visible: !modelData.weighed && !modelData.custom && !modelData.giftCard; width: 56; height: 48; size: 24; text: "+"; onTapped: componentRoot.app.step(modelData.index, 1) }
                             Btn { visible: modelData.custom; width: 168; height: 48; text: "Discount item"; onTapped: componentRoot.app.discountCustom(modelData.index) }
                             Item { width: modelData.custom ? 28 : 0; height: 1; visible: modelData.custom }
                             Btn { width: 68; height: 48; selected: !!modelData.note; text: "Note"; onTapped: componentRoot.app.editLineNote(modelData.index) }
@@ -168,6 +168,15 @@ Item {
                     enabled: v.count > 0 && !v.frozen && !v.entering
                     reason: v.entering ? "Finish entry first" : v.frozen ? "Payment taken" : "Basket is empty"
                     onTapped: componentRoot.app.editSaleNote()
+                }
+                Btn {
+                    objectName: "sellGiftCardBtn"
+                    width: extraActions.buttonWidth
+                    height: 48
+                    text: "Gift card"
+                    enabled: v.screen === "sell" && !v.frozen && !v.entering
+                    reason: v.entering ? "Finish entry first" : v.frozen ? "Payment taken" : "Return to Sell"
+                    onTapped: componentRoot.app.openGiftCardSell()
                 }
                 Btn { width: extraActions.buttonWidth; height: 48; text: "Tax"; selected: !!v.taxExemptOpen || !!v.taxExempt; enabled: v.screen === "sell" && v.count > 0 && !v.frozen && !v.entering && (!!v.taxSettings.enabled || !!v.taxExempt); reason: v.entering ? "Finish entry first" : v.frozen ? "Payment taken" : v.count === 0 ? "Basket is empty" : v.screen !== "sell" ? "Return to Sell" : "Tax is off"; onTapped: componentRoot.app.openTaxExempt() }
             }

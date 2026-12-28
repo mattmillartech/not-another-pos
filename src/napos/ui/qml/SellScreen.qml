@@ -15,7 +15,7 @@ Item {
         x: 8
         y: 64
         spacing: 5
-        visible: !v.weigh.name && !v.discount.mode && !v.custom.open && !v.parkedOpen && !v.sizes.open && !(v.sellCustomer && v.sellCustomer.open) && !v.taxExemptPanel.open
+        visible: !v.weigh.name && !v.discount.mode && !v.custom.open && !v.parkedOpen && !v.sizes.open && !(v.sellCustomer && v.sellCustomer.open) && !v.taxExemptPanel.open && !(v.giftCardSell && v.giftCardSell.open)
         Row {
             spacing: 8
             Rectangle {
@@ -1160,6 +1160,109 @@ Item {
             Btn { width: 194; height: 68; text: "Cancel"; onTapped: componentRoot.app.closeTaxExempt() }
             Btn { width: 196; height: 68; primary: true; text: "Apply tax-exempt"; enabled: !!taxExemptPanel.te.canApply; reason: "Pick a reason"; onTapped: componentRoot.app.applyTaxExempt() }
             Btn { width: 194; height: 68; danger: true; text: "Restore tax"; enabled: !!taxExemptPanel.te.active; reason: "Not exempt"; onTapped: componentRoot.app.clearTaxExempt() }
+        }
+    }
+
+    // Gift card sell / reload panel
+    Item {
+        id: gcSellPanel
+        objectName: "sellGiftCardPanel"
+        x: 8
+        y: 64
+        width: 600
+        height: 696
+        visible: !!(v.giftCardSell && v.giftCardSell.open)
+        property var card: v.giftCardSell || ({})
+
+        Row {
+            spacing: 8
+            Btn {
+                width: 296; height: 52; size: 18
+                selected: gcSellPanel.card.action === "issue"
+                text: "New gift card"
+                onTapped: componentRoot.app.giftCardSellMode("issue")
+            }
+            Btn {
+                width: 296; height: 52; size: 18
+                selected: gcSellPanel.card.action === "reload"
+                text: "Reload existing card"
+                onTapped: componentRoot.app.giftCardSellMode("reload")
+            }
+        }
+
+        Rectangle {
+            y: 64
+            width: 376
+            height: 64
+            radius: Theme.radiusMd
+            color: Theme.surface
+            border.color: Theme.borderSubtle
+            Label { x: 14; y: 8; font.pixelSize: Theme.fontXs; font.bold: true; color: Theme.textMuted; text: "GIFT CARD CODE" }
+            Label {
+                x: 14; y: 28; width: 348; elide: Text.ElideRight
+                font.pixelSize: Theme.fontHeading; font.bold: true
+                color: gcSellPanel.card.code ? Theme.textPrimary : Theme.textSubtle
+                text: gcSellPanel.card.code || "Scan or enter card code"
+            }
+        }
+        Btn {
+            x: 384; y: 64; width: 104; height: 64; size: 15
+            text: "Enter code"
+            onTapped: componentRoot.app.giftCardSellEnterCode()
+        }
+        Btn {
+            x: 496; y: 64; width: 104; height: 64; size: 15
+            text: "New code"
+            onTapped: componentRoot.app.giftCardSellNewCode()
+        }
+
+        Column {
+            y: 140
+            width: 264
+            spacing: 10
+            Rectangle {
+                width: 264; height: 112; radius: Theme.radiusMd
+                color: Theme.surface; border.color: Theme.borderSubtle
+                Label { x: 14; y: 12; font.pixelSize: Theme.fontXs; font.bold: true; color: Theme.textMuted; text: "AMOUNT TO LOAD" }
+                Label { x: 14; y: 34; font.pixelSize: Theme.fontDisplaySm; font.bold: true; text: gcSellPanel.card.amount || "$0.00" }
+                Label {
+                    x: 14; y: 82; width: 236; elide: Text.ElideRight
+                    font.pixelSize: Theme.fontSm; color: Theme.primary
+                    text: gcSellPanel.card.existing ? ("Current: " + gcSellPanel.card.existingBalance + (gcSellPanel.card.newBalance ? " \u2192 " + gcSellPanel.card.newBalance : "")) : "Tax-exempt at purchase"
+                }
+            }
+            Grid {
+                columns: 2; spacing: 8
+                Repeater {
+                    model: [1000, 2500, 5000, 10000]
+                    Btn {
+                        width: 128; height: 56; size: 20
+                        text: "$" + (modelData / 100)
+                        onTapped: componentRoot.app.giftCardSellQuick(modelData)
+                    }
+                }
+            }
+            Label {
+                width: 264; wrapMode: Text.WordWrap
+                font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.danger
+                text: gcSellPanel.card.problem || v.message || ""
+            }
+        }
+
+        Keypad { app: componentRoot.app; x: 272; y: 140 }
+
+        Row {
+            y: 624
+            spacing: 8
+            Btn { width: 156; height: 64; text: "Cancel"; onTapped: componentRoot.app.cancelGiftCardSell() }
+            Btn {
+                objectName: "sellGiftCardAddBtn"
+                width: 436; height: 64; primary: true; size: 22
+                enabled: !!(gcSellPanel.card.ready)
+                reason: gcSellPanel.card.problem ? "Check code or amount" : "Enter an amount"
+                text: gcSellPanel.card.buttonText || "Add gift card"
+                onTapped: componentRoot.app.acceptGiftCardSell()
+            }
         }
     }
 
