@@ -52,6 +52,7 @@ class Product:
     group_name: str = ""  # optional parent group name for multi-size sell tiles
     size_label: str = ""  # optional size or variant label shown in the size picker and cart
     supplier: str = ""  # optional: where the shop got it
+    cost: int | None = None  # optional unit cost in cents; None means unset
 
     def __post_init__(self) -> None:
         if len(self.picture) > MAX_PICTURE_BYTES:
@@ -60,6 +61,8 @@ class Product:
             raise ValueError("tare weight cannot be negative")
         if self.tare > 0 and not self.weighed:
             raise ValueError("only weighed products can have a default tare weight")
+        if self.cost is not None and self.cost < 0:
+            raise ValueError("unit cost cannot be negative")
 
     @property
     def display_name(self) -> str:

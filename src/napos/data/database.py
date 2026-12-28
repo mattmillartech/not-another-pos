@@ -710,6 +710,14 @@ MIGRATIONS = (
     ALTER TABLE day_close ADD COLUMN cash_corrections INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE day_close ADD COLUMN last_payment_correction INTEGER NOT NULL DEFAULT 0;
     """,
+    # 32: optional unit cost in whole cents (NULL when unset). Sale, parked, and pending lines keep a
+    # snapshot of the unit cost as it was when sold; lines saved before this stay NULL (unknown).
+    """
+    ALTER TABLE product ADD COLUMN cost INTEGER DEFAULT NULL CHECK (cost IS NULL OR cost >= 0);
+    ALTER TABLE sale_line ADD COLUMN cost INTEGER DEFAULT NULL CHECK (cost IS NULL OR cost >= 0);
+    ALTER TABLE parked_line ADD COLUMN cost INTEGER DEFAULT NULL CHECK (cost IS NULL OR cost >= 0);
+    ALTER TABLE pending_line ADD COLUMN cost INTEGER DEFAULT NULL CHECK (cost IS NULL OR cost >= 0);
+    """,
 )
 
 

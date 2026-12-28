@@ -143,7 +143,7 @@ Item {
         y: 128
         width: 480
         height: 630
-        property bool busy: a.pricing || a.receiving || a.correcting || !!a.editingTare || !!a.attaching || !!a.marking
+        property bool busy: a.pricing || !!a.editingCost || a.receiving || a.correcting || !!a.editingTare || !!a.attaching || !!a.marking
         id: detail
         Label {
             width: 344
@@ -162,8 +162,9 @@ Item {
             visible: !detail.busy && !!a.key
             Row {
                 spacing: 8
-                Btn { width: 232; height: 48; size: 22; text: a.price; onTapped: componentRoot.app.editPrice() }
-                Btn { width: 240; height: 48; enabled: a.taxOn; reason: "Turn on in Settings"; text: a.taxOn ? a.taxChoice : "Tax is off"; onTapped: componentRoot.app.cycleTax() }
+                Btn { width: 156; height: 48; size: 20; text: a.price; onTapped: componentRoot.app.editPrice() }
+                Btn { width: 156; height: 48; size: 16; text: "Cost: " + (a.cost || "none"); onTapped: componentRoot.app.editCost() }
+                Btn { width: 152; height: 48; enabled: a.taxOn; reason: "Turn on in Settings"; text: a.taxOn ? a.taxChoice : "Tax is off"; onTapped: componentRoot.app.cycleTax() }
             }
             Row {
                 spacing: 8
@@ -262,18 +263,27 @@ Item {
                     ? "Default tare (" + (a.unit || "") + "): " + (v.entry || "0")
                     : a.receiving
                         ? "Receive " + (v.entry || "0") + (a.unit ? " " + a.unit : "")
-                        : "Price $" + (v.entry || "0")
+                        : a.editingCost
+                            ? "Unit cost $" + (v.entry || "0")
+                            : "Price $" + (v.entry || "0")
             }
             Keypad { app: componentRoot.app; y: 52; keyHeight: 64 }
             Btn {
-                y: 348; width: 328; height: 64; primary: true
-                text: a.editingTare ? "Save tare" : a.receiving ? "Receive stock" : "Save price"
-                enabled: a.editingTare ? v.entry !== "" : a.receiving ? v.entry !== "" : !!a.canSavePrice
-                reason: a.editingTare ? "Enter a tare" : a.receiving ? "Enter a quantity" : (a.priceHint ? "Price must be over $0" : "Enter a price")
-                onTapped: a.editingTare ? componentRoot.app.saveTare() : a.receiving ? componentRoot.app.saveReceive() : componentRoot.app.savePrice()
+                y: 348; width: a.editingCost ? 204 : 328; height: 64; primary: true
+                text: a.editingTare ? "Save tare" : a.receiving ? "Receive stock" : a.editingCost ? "Save cost" : "Save price"
+                enabled: a.editingTare ? v.entry !== "" : a.receiving ? v.entry !== "" : a.editingCost ? !!a.canSaveCost : !!a.canSavePrice
+                reason: a.editingTare ? "Enter a tare" : a.receiving ? "Enter a quantity" : a.editingCost ? "Enter a cost" : (a.priceHint ? "Price must be over $0" : "Enter a price")
+                onTapped: a.editingTare ? componentRoot.app.saveTare() : a.receiving ? componentRoot.app.saveReceive() : a.editingCost ? componentRoot.app.saveCost() : componentRoot.app.savePrice()
             }
-            Btn { x: 336; y: 348; width: 128; height: 64; text: "Cancel"; onTapped: componentRoot.app.pick(a.key) }
-            Label { y: 424; width: 464; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message || (a.pricing ? (a.priceHint || "") : "") }
+            Btn {
+                x: 212; y: 348; width: 128; height: 64
+                visible: !!a.editingCost
+                enabled: a.cost !== ""
+                text: "Clear cost"
+                onTapped: componentRoot.app.clearCost()
+            }
+            Btn { x: a.editingCost ? 348 : 336; y: 348; width: a.editingCost ? 116 : 128; height: 64; text: "Cancel"; onTapped: componentRoot.app.pick(a.key) }
+            Label { y: 424; width: 464; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message || (a.pricing ? (a.priceHint || "") : a.editingCost ? (a.costHint || "") : "") }
         }
 
         Item {

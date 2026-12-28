@@ -14,7 +14,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, NamedTuple
 
 from .catalog_csv import sanitize_csv_cell
-from .money import money, quantity_text
+from .money import line_total, money, quantity_text
 from .payouts import CASH as FROM_DRAWER
 from .payouts import Payout, Period, period
 from .refunds import CARDS, CASH, INVOICE
@@ -65,7 +65,12 @@ COLUMNS = {
     "net": "Net",
     "tax": "Tax",
     "total": "Total",
+    "cogs": "COGS",
+    "gross_profit": "Gross profit",
+    "margin": "Margin %",
 }
+DEFAULT_COLUMNS = ("quantity", "gross", "discounts", "refunds", "net", "tax", "total")
+COST_COLUMNS = ("cogs", "gross_profit", "margin")
 # By way of paying there is only the money: a sale paid two ways has no discount or tax of its own for each.
 METHOD_COLUMNS = {"quantity": "Payments", "gross": "Taken", "refunds": "Given back", "net": "Kept"}
 NO_CATEGORY = "No category"
@@ -109,7 +114,7 @@ class Layout:
 
     report: str = SALES
     group: str = "product"
-    columns: tuple[str, ...] = tuple(COLUMNS)
+    columns: tuple[str, ...] = DEFAULT_COLUMNS
     period: str = "today"
     first: date | None = None  # only for picked dates
     last: date | None = None
@@ -149,6 +154,7 @@ class Entry(NamedTuple):
     refunds: int
     tax: int  # below zero when it came back
     supplier: str = ""  # as it was when sold; empty for none
+    cogs: int | None = None  # exact line cost in cents; None when unit cost was unset; below zero when returned
 
     @property
     def net(self) -> int:
@@ -174,6 +180,7 @@ def sold(
     points: int,
     included: bool,
     supplier: str = "",
+    cost: int | None = None,
 ) -> Entry:
     """A line as sold. `shelf` is its price before any discount; `paid` is what the customer owed for it.
 
@@ -181,7 +188,8 @@ def sold(
     """
     gross = shelf - tax_on(shelf, points, True) if included else shelf
     discounts = gross - (paid - tax)
-    return Entry(day, clerk, key, name, category, unit, typed, quantity, gross, discounts, 0, tax, supplier)
+    line_cogs = None if cost is None else line_total(cost, quantity)
+    return Entry(day, clerk, key, name, category, unit, typed, quantity, gross, discounts, 0, tax, supplier, line_cogs)
 
 
 def returned(
@@ -196,9 +204,11 @@ def returned(
     amount: int,
     tax: int,
     supplier: str = "",
+    cost: int | None = None,
 ) -> Entry:
     """Goods that came back, on the day and under the clerk of the refund. `amount` includes the tax."""
-    return Entry(day, clerk, key, name, category, unit, typed, -quantity, 0, 0, amount - tax, -tax, supplier)
+    line_cogs = None if cost is None else -line_total(cost, quantity)
+    return Entry(day, clerk, key, name, category, unit, typed, -quantity, 0, 0, amount - tax, -tax, supplier, line_cogs)
 
 
 # ----- what was paid -----
@@ -357,6 +367,11 @@ class _Sums:
     discounts: int = 0
     refunds: int = 0
     tax: int = 0
+    costed_lines: int = 0
+    uncosted_lines: int = 0
+    costed_net: int = 0
+    uncosted_net: int = 0
+    cogs_total: int = 0
 
     def add(self, entry: Entry) -> None:
         unit = entry.unit
@@ -368,6 +383,13 @@ class _Sums:
         self.discounts += entry.discounts
         self.refunds += entry.refunds
         self.tax += entry.tax
+        if entry.cogs is None:
+            self.uncosted_lines += 1
+            self.uncosted_net += entry.net
+        else:
+            self.costed_lines += 1
+            self.costed_net += entry.net
+            self.cogs_total += entry.cogs
 
     @property
     def net(self) -> int:
@@ -376,6 +398,23 @@ class _Sums:
     @property
     def total(self) -> int:
         return self.net + self.tax
+
+    @property
+    def cogs(self) -> int | None:
+        return self.cogs_total if self.costed_lines else None
+
+    @property
+    def gross_profit(self) -> int | None:
+        return self.costed_net - self.cogs_total if self.costed_lines else None
+
+    @property
+    def margin(self) -> int | None:
+        """Gross margin on costed net sales in tenths of a percent, using exact integer arithmetic."""
+        if not self.costed_lines or self.costed_net <= 0:
+            return None
+        profit = self.costed_net - self.cogs_total
+        sign = -1 if profit < 0 else 1
+        return sign * ((abs(profit) * 1000 + self.costed_net // 2) // self.costed_net)
 
 
 def custom_name(label: str) -> str:
@@ -483,8 +522,20 @@ def sales_table(
     in_a_row = sorted(
         found.values(), key=lambda s: s.label.isoformat() if isinstance(s.label, date) else s.label.casefold()
     )
-    heads: tuple[Column, ...] = (Column(GROUPS[SALES][group], "date" if group == "day" else "text"),
-             *(Column(COLUMNS[c], "quantity" if c == "quantity" else "money") for c in wanted))  # fmt: skip
+
+    def _column_kind(col: str) -> str:
+        if col == "quantity":
+            return "quantity"
+        if col in ("cogs", "gross_profit"):
+            return "optional_money"
+        if col == "margin":
+            return "percent"
+        return "money"
+
+    heads: tuple[Column, ...] = (
+        Column(GROUPS[SALES][group], "date" if group == "day" else "text"),
+        *(Column(COLUMNS[c], _column_kind(c)) for c in wanted),
+    )
     if whole.typed or whole.scale:  # always said, whatever columns are chosen
         heads += (Column("Typed weight", "quantity", "below"), Column("Scale weight", "quantity", "below"))
 
@@ -492,13 +543,21 @@ def sales_table(
         weights = (sums.typed, sums.scale) if whole.typed or whole.scale else ()
         return (sums.label, *(getattr(sums, column) for column in wanted), *weights)
 
+    cost_lines: list[tuple[str, int]] = []
+    if any(col in COST_COLUMNS for col in wanted) and whole.uncosted_lines:
+        some = "1 line has" if whole.uncosted_lines == 1 else f"{whole.uncosted_lines} lines have"
+        notes.append(
+            f"{some} no unit cost and {'is' if whole.uncosted_lines == 1 else 'are'} excluded from COGS and Margin %."
+        )
+        cost_lines = [("Costed net sales", whole.costed_net), ("Uncosted net sales", whole.uncosted_net)]
+
     ways_kept = [(f"Of that, {method_name(way.method)}", way.kept) for way in in_order(paid.ways)]
     return Table(
         title,
         heads,
         tuple(cells(sums) for sums in in_a_row),
         cells(whole),
-        (*check.lines(), *ways_kept, *_invoice_lines(paid)),
+        (*cost_lines, *check.lines(), *ways_kept, *_invoice_lines(paid)),
         tuple(notes),
         problem,
         detail,
@@ -724,16 +783,24 @@ def quantities_text(quantities: Quantities) -> str:
     return " + ".join(parts) or "0"
 
 
+def _percent_text(tenths: int) -> str:
+    sign = "-" if tenths < 0 else ""
+    whole, part = divmod(abs(tenths), 10)
+    return f"{sign}{whole}.{part}%"
+
+
 def shown(value: Any, kind: str) -> str:
     """A cell as the screen shows it."""
     if value is None:
-        return ""
+        return "\u2014" if kind in ("optional_money", "percent") else ""
     if isinstance(value, datetime):
         return f"{value:%b} {value.day}, {value:%H:%M}"
     if isinstance(value, date):
         return f"{value:%a}, {value:%b} {value.day}, {value.year}"
-    if kind == "money":
+    if kind in ("money", "optional_money"):
         return money(value)
+    if kind == "percent":
+        return _percent_text(value)
     if kind == "variance":
         return money(abs(value)) + (" over" if value > 0 else " short" if value < 0 else "")
     if kind == "quantity" and not isinstance(value, str):
@@ -751,8 +818,10 @@ def _written(value: Any, kind: str) -> str:
         return value.isoformat()
     if isinstance(value, str):
         return sanitize_csv_cell(value)
-    if kind in ("money", "variance"):
+    if kind in ("money", "optional_money", "variance"):
         return _amount(value)
+    if kind == "percent":
+        return _percent_text(value)
     return quantity_text(value) if kind == "number" else str(value)
 
 

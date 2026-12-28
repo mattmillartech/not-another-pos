@@ -77,32 +77,32 @@ Item {
         }
     }
 
-    Label { x: 8; y: 456; visible: !screen.pickingDate && (screen.r.groups || []).length > 1; font.bold: true; text: "One row for each" }
+    Label { x: 8; y: 450; visible: !screen.pickingDate && (screen.r.groups || []).length > 1; font.bold: true; text: "One row for each" }
     Row {
-        x: 8; y: 482; spacing: 8
+        x: 8; y: 474; spacing: 8
         visible: !screen.pickingDate && (screen.r.groups || []).length > 1
         Repeater {
             model: screen.r.groups || []
-            Btn { width: screen.groupWidth; size: 17; selected: modelData.on; text: modelData.name; onTapped: screen.app.reportGroup(modelData.key) }
+            Btn { width: screen.groupWidth; height: 52; size: 17; selected: modelData.on; text: modelData.name; onTapped: screen.app.reportGroup(modelData.key) }
         }
     }
-    Label { x: 8; y: 546; visible: !screen.pickingDate && screen.r.report === "sales"; font.bold: true; text: "Columns" }
-    Row {
-        x: 8; y: 572; spacing: 8
+    Label { x: 8; y: 534; visible: !screen.pickingDate && screen.r.report === "sales"; font.bold: true; text: "Columns" }
+    Grid {
+        x: 8; y: 560; columns: 5; spacing: 8
         visible: !screen.pickingDate
         Repeater {
             model: screen.r.columns || []
-            Btn { width: screen.r.byMethod ? 113 : 78; size: 15; selected: modelData.on; text: modelData.name; onTapped: screen.app.reportColumn(modelData.key) }
+            Btn { width: screen.r.byMethod ? 144 : 113; height: 44; size: 15; selected: modelData.on; text: modelData.name; onTapped: screen.app.reportColumn(modelData.key) }
         }
     }
     Label {
-        x: 8; y: 636; width: 600; wrapMode: Text.WordWrap; font.pixelSize: 16; color: "#4a545e"
+        x: 8; y: 616; width: 600; wrapMode: Text.WordWrap; font.pixelSize: 16; color: "#4a545e"
         visible: !screen.pickingDate && !!screen.r.byMethod && !warning.text
         text: "The same amounts as in Close day. A sale paid two ways has no discount or tax of its own for each, so there are no such columns."
     }
     Label {
         id: warning
-        x: 8; y: 636; width: 600; height: 52; wrapMode: Text.WordWrap; verticalAlignment: Text.AlignVCenter; font.bold: true; color: "#a3261b"
+        x: 8; y: screen.r.byMethod ? 616 : 658; width: 600; height: screen.r.byMethod ? 72 : 36; wrapMode: Text.WordWrap; verticalAlignment: Text.AlignVCenter; font.bold: true; color: "#a3261b"
         visible: !screen.pickingDate
         text: screen.v.message || screen.r.unfinished || ""
     }

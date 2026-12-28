@@ -449,6 +449,9 @@ def test_the_file_is_safe_in_a_spreadsheet_and_replaces_nothing(tmp_path: Path) 
         "-7.00",
         "0.00",
         "-7.00",
+        "",
+        "",
+        "",
     ]  # numbers stay numbers
     first = write_report_file(tmp_path, "sales.csv", text)
     second = write_report_file(tmp_path, "sales.csv", text)

@@ -25,7 +25,7 @@ from .database import Connection, transaction
 LINE_COLUMNS = (
     "product_key, name, price, category, weighed, unit, eligible, tax, custom, quantity,"
     " typed_weight, tax_points, tax_included, discount_kind, discount_value, discount_label,"
-    " tare_weight, tare_source, barcode, code, group_name, size_label, supplier"
+    " tare_weight, tare_source, barcode, code, group_name, size_label, supplier, cost"
 )
 # The cash a payment in another method gave back as change. It came out of the drawer.
 CHANGE = "CASE WHEN p.gives_change THEN p.received - p.applied ELSE 0 END"
@@ -507,15 +507,16 @@ class Store:
             raise ValueError(f"there is no tax rate called {product.tax!r}")
         self.db.execute(
             "INSERT INTO product (key, name, price, category, weighed, unit, counted, eligible, tax, hidden, tare,"
-            " barcode, code, picture, favourite, favourite_order, group_name, size_label, supplier)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET"
+            " barcode, code, picture, favourite, favourite_order, group_name, size_label, supplier, cost)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET"
             " name = excluded.name,"
             " price = excluded.price, category = excluded.category, weighed = excluded.weighed,"
             " unit = excluded.unit, counted = excluded.counted, eligible = excluded.eligible,"
             " tax = excluded.tax, hidden = excluded.hidden, tare = excluded.tare,"
             " barcode = excluded.barcode, code = excluded.code, picture = excluded.picture,"
             " favourite = excluded.favourite, favourite_order = excluded.favourite_order,"
-            " group_name = excluded.group_name, size_label = excluded.size_label, supplier = excluded.supplier",
+            " group_name = excluded.group_name, size_label = excluded.size_label, supplier = excluded.supplier,"
+            " cost = excluded.cost",
             (
                 product.key,
                 product.name,
@@ -536,6 +537,7 @@ class Store:
                 product.group_name,
                 product.size_label,
                 product.supplier,
+                product.cost,
             ),
         )
         # Counting starts, or starts again, from the count given now: sales made
@@ -557,7 +559,7 @@ class Store:
         rows = self.db.execute(
             "SELECT p.key, p.name, p.price, p.category, p.weighed, p.unit, p.counted, p.eligible, p.tax, p.hidden,"
             " p.tare, p.barcode, p.code, p.picture, p.favourite, p.favourite_order, p.group_name, p.size_label,"
-            " p.supplier,"
+            " p.supplier, p.cost,"
             " CASE WHEN p.counted"
             " THEN (SELECT coalesce(sum(quantity), 0) FROM stock_movement m WHERE m.product_key = p.key)"
             " ELSE NULL END"
@@ -585,6 +587,7 @@ class Store:
                 group_name,
                 size_label,
                 supplier,
+                cost,
             )
             for (
                 key,
@@ -606,6 +609,7 @@ class Store:
                 group_name,
                 size_label,
                 supplier,
+                cost,
                 count,
             ) in rows
         ]
@@ -883,13 +887,13 @@ class Store:
                     "INSERT INTO sale_line (sale_id, position, product_key, name, price, unit, quantity, net,"
                     " typed_weight, eligible, tax_points, tax, tax_included, discount,"
                     " discount_kind, discount_value, discount_cents, discount_label,"
-                    " gross_weight, tare_weight, tare_source, category, supplier)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " gross_weight, tare_weight, tare_source, category, supplier, cost)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (number, position, p.key, p.display_name, p.price, p.unit, line.quantity, line.gross,
                      line.typed_weight, _marks(p.eligible), line.tax_points, line.tax, line.tax_included, line.off,
                      line.discount_kind, line.discount_value, line.discount_cents, _saved_label(line.discount_label),
                      line.gross_weight, line.tare_weight, line.tare_source, "" if line.custom else p.category,
-                     "" if line.custom else p.supplier),
+                     "" if line.custom else p.supplier, None if line.custom else p.cost),
                 )  # fmt: skip
                 if self._moves(p.key, p.weighed, p.unit):
                     self._movement(p.key, "sold", -line.quantity, number)
@@ -1542,7 +1546,7 @@ class Store:
                 _marks(p.eligible), p.tax, line.custom, line.quantity, line.typed_weight, line.tax_points,
                 line.tax_included, line.discount_kind, line.discount_value, line.discount_label,
                 line.tare_weight, line.tare_source, p.barcode, p.code, p.group_name, p.size_label,
-                p.supplier,
+                p.supplier, None if line.custom else p.cost,
             )  # fmt: skip
             self.db.execute(
                 f"INSERT INTO {table} ({owner}, position, {LINE_COLUMNS})"
@@ -1555,7 +1559,7 @@ class Store:
             Line(
                 Product(
                     key, name, price, category, bool(weighed), unit, eligible=_marked(eligible), tax=tax,
-                    barcode=barcode, code=code, group_name=group, size_label=size, supplier=supplier,
+                    barcode=barcode, code=code, group_name=group, size_label=size, supplier=supplier, cost=cost,
                 ),
                 quantity,
                 bool(typed),
@@ -1569,7 +1573,7 @@ class Store:
                 tare_source=source,
             )
             for key, name, price, category, weighed, unit, eligible, tax, custom, quantity, typed, tax_points,
-            tax_included, kind, value, by, tare, source, barcode, code, group, size, supplier in self.db.execute(
+            tax_included, kind, value, by, tare, source, barcode, code, group, size, supplier, cost in self.db.execute(
                 f"SELECT {LINE_COLUMNS} FROM {table} WHERE {owner} = ? ORDER BY position",
                 (owned_by,),
             ).fetchall()

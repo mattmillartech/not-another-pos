@@ -19,6 +19,7 @@ from ..domain.reports import (
     CLOSES,
     COLUMNS,
     DATES,
+    DEFAULT_COLUMNS,
     GROUPS,
     PAYOUTS,
     PERIODS,
@@ -64,7 +65,7 @@ class ReportDesk:
     def _new(self, report: str) -> None:
         self.report = report
         self.group = next(iter(GROUPS[report]))
-        self.columns = set(COLUMNS)
+        self.columns = set(DEFAULT_COLUMNS)
         self.period = "today"
         self.first = self.last = self.now().date()
         self.calendar_which = ""  # "", "first" or "last" while the inline month grid is open

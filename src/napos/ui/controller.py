@@ -288,6 +288,7 @@ class Controller(
         self._tare_admin_ok = False
         self._weight_admin_ok = False
         self._pricing = False
+        self._editing_cost = False
         self._editing_tare = False
         self._ask: tuple[str, Callable[[], str]] | None = None  # waiting on "Sell anyway"
         self._allowed: set[str] = set()  # items already allowed past their count in this sale
@@ -1012,7 +1013,14 @@ class Controller(
         self._elevated = False
         self._admin_actor = ""
         self._editing_staff_limit = False
-        self._pricing, self._editing_tare, self._entry, self._rate, self._new_code = False, False, "", None, None
+        self._pricing, self._editing_cost, self._editing_tare, self._entry, self._rate, self._new_code = (
+            False,
+            False,
+            False,
+            "",
+            None,
+            None,
+        )
         self._naming, self._new_name, self._new_barcode = None, "", ""
         self._attaching, self._attach_picked = "", False
         self._receiving, self._correcting, self._correction_reason = False, False, ""
@@ -1971,6 +1979,8 @@ class Controller(
         pinned_at = next((i for i, q in enumerate(pinned) if q.key == p.key), None)
         price_typed = self._typed_cents() if self._pricing else None
         price_invalid = self._pricing and self._entry != "" and (price_typed is None or price_typed <= 0)
+        cost_typed = self._typed_cents() if self._editing_cost else None
+        cost_invalid = self._editing_cost and self._entry != "" and (cost_typed is None or cost_typed < 0)
         return {
             "list": [
                 {
@@ -2015,6 +2025,10 @@ class Controller(
             "picture": picture_source(p.picture),
             "price": money(p.price),
             "pricing": self._pricing,
+            "cost": "" if p.cost is None else money(p.cost),
+            "editingCost": self._editing_cost,
+            "canSaveCost": self._editing_cost and cost_typed is not None and cost_typed >= 0,
+            "costHint": "Unit cost must be $0.00 or more." if cost_invalid else "",
             "pictures": self._picture_view(),
             "canSavePrice": self._pricing and price_typed is not None and price_typed > 0,
             "priceHint": "Price must be more than $0.00." if price_invalid else "",
@@ -2040,7 +2054,13 @@ class Controller(
 
     @Slot()
     def openPictures(self) -> None:
-        if not (self._elevated and self._screen == "admin" and not self._new_name and not self._pricing):
+        if not (
+            self._elevated
+            and self._screen == "admin"
+            and not self._new_name
+            and not self._pricing
+            and not self._editing_cost
+        ):
             return
         self._picture_for = self._admin
         self._picture_choices = []
@@ -2363,7 +2383,12 @@ class Controller(
             self._close_done_from_history = False
         self._search_for("")
         self._size_group, self._size_page = None, 0
-        self._pay, self._pricing, self._editing_tare = "card" if self.sale.pending else "cash", False, False
+        self._pay, self._pricing, self._editing_cost, self._editing_tare = (
+            "card" if self.sale.pending else "cash",
+            False,
+            False,
+            False,
+        )
         self._staged_card, self._reversing = "", False
         self._parked_open, self._confirm_discard, self._note_for = False, None, None
         self._confirm_clear = False
@@ -3752,7 +3777,7 @@ class Controller(
             return True
         if screen == "admin":
             return (
-                (self._pricing or self._receiving or self._correcting or self._editing_tare)
+                (self._pricing or self._editing_cost or self._receiving or self._correcting or self._editing_tare)
                 and not self._attaching
                 and not self._marking
                 and not self._picture_for
@@ -3865,6 +3890,7 @@ class Controller(
             and self._naming is None
             and self._drawer_action is None
             and not self._pricing
+            and not self._editing_cost
             and not self._receiving
             and not self._correcting
             and not self._editing_tare
@@ -4280,7 +4306,7 @@ class Controller(
 
     @Slot(str)
     def pick(self, key: str) -> None:
-        self._admin, self._pricing, self._editing_tare, self._entry = key, False, False, ""
+        self._admin, self._pricing, self._editing_cost, self._editing_tare, self._entry = key, False, False, False, ""
         self._attach_picked = bool(self._attaching)
         self._new_name, self._new_barcode, self._receiving = "", "", False
         self._correcting, self._correction_reason, self._admin_notice = False, "", ""
@@ -4321,14 +4347,50 @@ class Controller(
 
     @Slot()
     def editPrice(self) -> None:
-        self._pricing, self._editing_tare, self._receiving, self._correcting, self._entry = (
+        self._pricing, self._editing_cost, self._editing_tare, self._receiving, self._correcting, self._entry = (
             True,
+            False,
             False,
             False,
             False,
             "",
         )
         self._emit()
+
+    @Slot()
+    def editCost(self) -> None:
+        if self._elevated and self._screen == "admin" and self._admin in self.products:
+            self._editing_cost, self._pricing, self._editing_tare, self._receiving, self._correcting = (
+                True,
+                False,
+                False,
+                False,
+                False,
+            )
+            self._entry, self._new_name, self._new_barcode, self._correction_reason = "", "", "", ""
+            self._emit()
+
+    @Slot()
+    def saveCost(self) -> None:
+        typed = self._typed_cents()
+        if not self._elevated or not self._editing_cost or self._admin not in self.products:
+            return
+        if typed is None or typed < 0:
+            self._emit("Unit cost must be $0.00 or more.")
+            return
+        changed = replace(self.products[self._admin], cost=typed)
+        if self._save(lambda: self.till.put_product(changed, actor=self._admin_actor)):
+            self._editing_cost, self._entry = False, ""
+            self._emit()
+
+    @Slot()
+    def clearCost(self) -> None:
+        if not self._elevated or not self._editing_cost or self._admin not in self.products:
+            return
+        changed = replace(self.products[self._admin], cost=None)
+        if self._save(lambda: self.till.put_product(changed, actor=self._admin_actor)):
+            self._editing_cost, self._entry = False, ""
+            self._emit()
 
     @Slot()
     def editBarcode(self) -> None:
@@ -4375,7 +4437,13 @@ class Controller(
     @Slot()
     def editTare(self) -> None:
         if self._elevated and self._admin in self.products and self.products[self._admin].weighed:
-            self._editing_tare, self._pricing, self._receiving, self._correcting = True, False, False, False
+            self._editing_tare, self._pricing, self._editing_cost, self._receiving, self._correcting = (
+                True,
+                False,
+                False,
+                False,
+                False,
+            )
             self._entry, self._new_name, self._new_barcode, self._correction_reason = "", "", "", ""
             self._emit()
 
@@ -4434,7 +4502,13 @@ class Controller(
     def newProduct(self) -> None:
         if self._elevated and self._screen == "admin":
             self._naming = Naming("new")
-            self._pricing, self._editing_tare, self._receiving, self._correcting = False, False, False, False
+            self._pricing, self._editing_cost, self._editing_tare, self._receiving, self._correcting = (
+                False,
+                False,
+                False,
+                False,
+                False,
+            )
             self._entry, self._new_name, self._new_barcode, self._correction_reason = "", "", "", ""
             self._marking = False
             self._emit()
@@ -4745,7 +4819,13 @@ class Controller(
     @Slot()
     def startReceive(self) -> None:
         if self._elevated and self.products[self._admin].stock is not None:
-            self._receiving, self._pricing, self._editing_tare, self._correcting = True, False, False, False
+            self._receiving, self._pricing, self._editing_cost, self._editing_tare, self._correcting = (
+                True,
+                False,
+                False,
+                False,
+                False,
+            )
             self._entry, self._new_name, self._new_barcode, self._correction_reason = "", "", "", ""
             self._emit()
 
@@ -4770,7 +4850,13 @@ class Controller(
     @Slot()
     def startCorrection(self) -> None:
         if self._elevated and self.products[self._admin].stock is not None:
-            self._correcting, self._receiving, self._pricing, self._editing_tare = True, False, False, False
+            self._correcting, self._receiving, self._pricing, self._editing_cost, self._editing_tare = (
+                True,
+                False,
+                False,
+                False,
+                False,
+            )
             self._entry, self._new_name, self._new_barcode, self._correction_reason = "", "", "", ""
             self._emit()
 
