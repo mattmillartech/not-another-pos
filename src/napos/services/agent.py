@@ -102,6 +102,16 @@ class AgentDesk:
             self.exchange.write(REQUEST, {"id": request, "product_keys": missing})
             self.request, self.requested = request, frozenset(missing)
 
+    def cancel_request(self) -> None:
+        if not self.epoch:
+            raise ValueError("Agent access is off.")
+        if not self.request:
+            return
+        with self.exchange.locked():
+            self.exchange.remove(REQUEST)
+            self.request = ""
+            self.requested = frozenset()
+
     def _publish(self) -> None:
         revisions = self.till.catalog_revisions
         if len(revisions) > MAX_CATALOG:
