@@ -18,7 +18,7 @@ from uuid import uuid4
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
 from .. import demo
-from ..data.database import clear_partials, connect
+from ..data.database import clear_partials, close_database, connect
 from ..data.keys import create_key, read_key, recovery_text, sync_folder
 from ..data.lock import CHECKING, OPEN, FolderLock, TillInUse, marked
 from ..data.permissions import try_to_restrict
@@ -163,9 +163,11 @@ class Till:
 
     def close(self) -> None:
         """Close the database and let another copy of the till open its folder."""
-        self.store.db.close()
-        if self._lock:
-            self._lock.release()
+        try:
+            close_database(self.store.db)
+        finally:
+            if self._lock:
+                self._lock.release()
 
     @property
     def needs_setup(self) -> bool:

@@ -941,6 +941,61 @@ class UncheckedLog(Exception):
     """The log beside the database could not be checked, so neither file was touched."""
 
 
+class DamagedDatabase(RuntimeError):
+    """The database failed its startup integrity check."""
+
+
+BUSY_TIMEOUT_MS = 5000
+JOURNAL_SIZE_LIMIT = 64 * 1024 * 1024  # 64 MiB cap on retained WAL size
+
+
+def open_encrypted(target: Path | str, key: bytes, *, mode: str | None = None) -> Connection:
+    """Open a SQLCipher connection with key, in-memory temp storage, and busy timeout."""
+    if mode is not None:
+        connection = sqlcipher.connect(f"file:{quote(str(target))}?mode={mode}", isolation_level=None, uri=True)
+    else:
+        connection = sqlcipher.connect(str(target), isolation_level=None)
+    try:
+        # A raw key: the hex form skips key stretching, which random bytes do not need.
+        connection.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
+        connection.execute("PRAGMA temp_store = MEMORY")
+        connection.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
+    except BaseException:
+        connection.close()
+        raise
+    return connection
+
+
+def close_database(connection: Connection) -> None:
+    """Run best-effort query planner maintenance and WAL truncation before closing."""
+    log = logging.getLogger(__name__)
+    try:
+        try:
+            # Never block till shutdown waiting on a busy background reader.
+            connection.execute("PRAGMA busy_timeout = 0")
+        except sqlcipher.ProgrammingError:
+            return  # already closed
+        except sqlcipher.Error as error:
+            log.warning("could not clear busy_timeout before closing database: %s", error)
+        try:
+            connection.execute("PRAGMA optimize")
+        except sqlcipher.Error as error:
+            log.warning("PRAGMA optimize failed while closing database: %s", error)
+        try:
+            row = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            if row and row[0]:
+                log.warning(
+                    "WAL checkpoint did not complete while closing database (busy=%s, log=%s, checkpointed=%s)",
+                    row[0],
+                    row[1],
+                    row[2],
+                )
+        except sqlcipher.Error as error:
+            log.warning("WAL checkpoint failed while closing database: %s", error)
+    finally:
+        connection.close()
+
+
 def _log_of(path: Path) -> Path:
     return path.with_name(f"{path.name}-wal")
 
@@ -957,9 +1012,8 @@ def _read_copy(path: Path, key: bytes, with_log: bool) -> str:
         shutil.copyfile(path, copy)
         if with_log:
             shutil.copyfile(_log_of(path), _log_of(copy))
-        reader = sqlcipher.connect(str(copy), isolation_level=None)
+        reader = open_encrypted(copy, key)
         try:
-            reader.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
             reader.execute("SELECT count(*) FROM sqlite_master").fetchone()
             reader.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
             return "damaged" if reader.execute("PRAGMA cipher_integrity_check").fetchall() else "ok"
@@ -1097,12 +1151,11 @@ def _check_log_of_closed_till(path: Path, key: bytes) -> Iterator[None]:
 
 def connect(path: Path, key: bytes) -> Connection:
     """Open the database, creating it if needed, and apply any migrations."""
-    if str(path) != ":memory:":
+    is_memory = str(path) == ":memory:"
+    if not is_memory:
         _check_log(path, key)
-    connection = sqlcipher.connect(str(path), isolation_level=None)
+    connection = open_encrypted(path, key)
     try:
-        # A raw key: the hex form skips key stretching, which random bytes do not need.
-        connection.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
         if not connection.execute("PRAGMA cipher_version").fetchone():
             raise RuntimeError("this database library cannot encrypt")
         try:
@@ -1112,7 +1165,18 @@ def connect(path: Path, key: bytes) -> Connection:
             if "file is not a database" not in str(error):
                 raise
             raise WrongKey(f"{path} cannot be read with this key") from error
+        if not is_memory:
+            try:
+                quick_check = connection.execute("PRAGMA quick_check").fetchall()
+            except sqlcipher.OperationalError:
+                raise
+            except sqlcipher.DatabaseError as error:
+                raise DamagedDatabase(f"{path} failed integrity check: {error}") from error
+            if quick_check != [("ok",)]:
+                details = "; ".join(str(row[0]) for row in quick_check) or "unknown error"
+                raise DamagedDatabase(f"{path} failed integrity check: {details}")
         connection.execute("PRAGMA journal_mode = WAL")
+        connection.execute(f"PRAGMA journal_size_limit = {JOURNAL_SIZE_LIMIT}")
         connection.execute("PRAGMA synchronous = FULL")
         connection.execute("PRAGMA foreign_keys = ON")
         _migrate(connection, path, key)
@@ -1190,9 +1254,8 @@ def check_copy(path: Path, key: bytes) -> tuple[int, int]:
 
     It must stand alone: no till has it open and it has no log. It is not migrated or changed.
     """
-    check = sqlcipher.connect(str(path), isolation_level=None)
+    check = open_encrypted(path, key, mode="ro")
     try:
-        check.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
         try:
             check.execute("SELECT count(*) FROM sqlite_master").fetchone()
         except sqlcipher.OperationalError:
@@ -1227,15 +1290,22 @@ def _private_file(path: Path) -> None:
 def _export(source: str, local: Path, key: bytes) -> tuple[int, int]:
     """Write one moment of the database at `source` into `local`. Returns its schema version and sales."""
     _private_file(local)
-    # mode=rw: a database that has been moved or unmounted is an error, not a new empty one.
-    reader = sqlcipher.connect(f"file:{quote(source)}?mode=rw", isolation_level=None, uri=True)
+    # mode=rw: a database that has been moved or unmounted is an error, not a new empty one,
+    # and a closed WAL database without a -shm file needs write access to initialize -shm.
+    reader = open_encrypted(source, key, mode="rw")
     try:
-        reader.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
-        version = reader.execute("PRAGMA user_version").fetchone()[0]
-        sales = _sales_in(reader)
         reader.execute(f"ATTACH DATABASE ? AS copy KEY \"x'{key.hex()}'\"", (str(local),))
-        reader.execute("SELECT sqlcipher_export('copy')").fetchone()
-        reader.execute(f"PRAGMA copy.user_version = {version}")
+        reader.execute("BEGIN")
+        try:
+            version = reader.execute("PRAGMA user_version").fetchone()[0]
+            sales = _sales_in(reader)
+            reader.execute("SELECT sqlcipher_export('copy')").fetchone()
+            reader.execute(f"PRAGMA copy.user_version = {version}")
+            reader.execute("COMMIT")
+        except BaseException:
+            if reader.in_transaction:
+                reader.execute("ROLLBACK")
+            raise
         reader.execute("DETACH DATABASE copy")
     finally:
         reader.close()

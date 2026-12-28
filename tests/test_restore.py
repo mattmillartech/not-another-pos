@@ -836,3 +836,29 @@ def test_a_restore_to_a_drive_that_is_not_there_says_so(
     monkeypatch.setattr(Path, "exists", lambda path, **kwargs: False)  # as for Q:\\till where there is no Q:
     with pytest.raises(restore.RestoreError, match="no drive"):
         restore.restore(copy, tmp_path / "till", never_asked)
+
+
+def test_figures_reads_readonly_backup_and_fails_cleanly_when_missing(
+    shop: tuple[Path, Path, bytes, dict[str, Any]], tmp_path: Path
+) -> None:
+    from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
+
+    _, copy, key, taken = shop
+    before = copy.read_bytes()
+    if os.name != "nt":
+        os.chmod(copy, 0o400)
+    try:
+        sales, total, _, tenders, _, _ = restore._figures(copy, key)
+        assert sales == 2 and total == taken["sales"][1]
+        assert dict(tenders) == dict(taken["tenders"])
+        assert copy.read_bytes() == before
+        assert not copy.with_name(f"{copy.name}-wal").exists()
+        assert not copy.with_name(f"{copy.name}-shm").exists()
+    finally:
+        if os.name != "nt":
+            os.chmod(copy, 0o600)
+
+    missing = tmp_path / "missing.db"
+    with pytest.raises(sqlcipher.OperationalError):
+        restore._figures(missing, key)
+    assert not missing.exists()
