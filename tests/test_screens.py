@@ -535,6 +535,9 @@ def test_a_receipt_that_does_not_exist_is_said(screen) -> None:
     assert controller.view["message"] == "There is no sale 9."
     controller.key("1")
     controller.key(".")
+    assert controller.view["entry"] == "1"
+    # Defensive guardrail if a non-digit receipt entry is ever submitted directly.
+    controller._entry = "1."
     controller.refundOpenTyped()
     assert controller.view["message"] == "Type a whole receipt number."
 
@@ -4118,6 +4121,9 @@ def test_a_piece_is_sold_and_refunded_in_whole_numbers(screen) -> None:
     controller.tap("bread")
     controller.typeQuantity(0)
     type_keys(controller, "1.5")
+    assert controller.view["entry"] == "15"
+    # Defensive guardrail if a fractional entry is ever evaluated directly.
+    controller._entry = "1.5"
     assert not controller.view["weigh"]["valid"] and "whole" in controller.view["weigh"]["blocked"]
     controller.acceptEntry()
     assert controller.sale.lines[0].quantity == 1000
@@ -4132,6 +4138,9 @@ def test_a_piece_is_sold_and_refunded_in_whole_numbers(screen) -> None:
     controller.refundOpen(1)
     controller.refundType(0)
     type_keys(controller, "0.5")
+    assert controller.view["entry"] == "05"
+    # Defensive guardrail in RefundDesk.typed() if fractional entry is ever submitted directly.
+    controller._entry = "0.5"
     controller.refundTyped()
     assert "whole number" in controller.view["message"]
     assert controller.view["refund"]["rows"][0]["back"] == "0"

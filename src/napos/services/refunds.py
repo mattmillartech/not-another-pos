@@ -160,6 +160,12 @@ class RefundDesk:
     def type_for(self, row: int) -> None:
         self.typing = row if self._editable(row) else None
 
+    def typing_allows_decimal(self) -> bool:
+        """Whether the refund line currently being typed accepts fractional input."""
+        if self.typing is None or self.past is None:
+            return False
+        return self.past.weighed(self.typing) or self._left(self.typing) % ONE != 0
+
     def typed(self, entry: str) -> str:
         """Take the keypad's quantity for the line being typed."""
         row = self.typing
@@ -389,7 +395,11 @@ class RefundDesk:
         if self.typing is not None:
             left = self._amount(self.typing, self._left(self.typing))
             asks = "What weight came back, without the container?" if self._unit(self.typing) else "How many came back?"
-            typing = {"name": self.past.names[self.typing], "ask": f"{asks} Up to {left}."}
+            typing = {
+                "name": self.past.names[self.typing],
+                "ask": f"{asks} Up to {left}.",
+                "allowDecimal": self.typing_allows_decimal(),
+            }
         returned = [
             {"name": self.past.names[row], "quantity": self._amount(row, q), "restock": row in self.restock}
             for row, q in enumerate(self.back)
