@@ -92,11 +92,48 @@ def test_key_file_is_private_and_never_overwritten(tmp_path: Path, key: bytes) -
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits are not enforced on Windows")
 @pytest.mark.parametrize("mode", [0o644, 0o640])
-def test_read_key_rejects_group_or_world_accessible_posix_modes(tmp_path: Path, key: bytes, mode: int) -> None:
+def test_read_key_tightens_owned_group_or_world_accessible_posix_modes(tmp_path: Path, key: bytes, mode: int) -> None:
     path = tmp_path / "till.key"
     os.chmod(path, mode)
+    assert read_key(path) == key
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits are not enforced on Windows")
+@pytest.mark.parametrize("mode", [0o644, 0o640])
+def test_read_key_refuses_unsafe_posix_modes_when_tightening_fails(
+    tmp_path: Path, key: bytes, mode: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "till.key"
+    os.chmod(path, mode)
+
+    def fail_fchmod(_handle: int, _mode: int) -> None:
+        raise OSError(errno.EPERM, "operation not permitted")
+
+    monkeypatch.setattr(keys.os, "fchmod", fail_fchmod)
     with pytest.raises(PermissionError, match="0600"):
         read_key(path)
+    assert stat.S_IMODE(path.stat().st_mode) == mode
+
+    monkeypatch.setattr(keys.os, "fchmod", lambda _handle, _mode: None)
+    with pytest.raises(PermissionError, match="0600"):
+        read_key(path)
+    assert stat.S_IMODE(path.stat().st_mode) == mode
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits are not enforced on Windows")
+def test_read_key_refuses_unsafe_posix_modes_when_not_owned_by_current_user(
+    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "till.key"
+    os.chmod(path, 0o644)
+    called: list[tuple[int, int]] = []
+    monkeypatch.setattr(keys.os, "geteuid", lambda: path.stat().st_uid + 1)
+    monkeypatch.setattr(keys.os, "fchmod", lambda handle, mode: called.append((handle, mode)))
+    with pytest.raises(PermissionError, match="0600"):
+        read_key(path)
+    assert called == []
+    assert stat.S_IMODE(path.stat().st_mode) == 0o644
 
 
 @pytest.mark.skipif(os.name == "nt", reason="links need extra rights on Windows")
@@ -1967,7 +2004,7 @@ def test_a_till_does_not_say_it_is_open_before_it_has_checked_its_log(
     tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _, stopped = till_stopped_mid_day(tmp_path, key)
-    keys.write_key(stopped / "till.key", key)
+    (stopped / "till.key").write_bytes(key)
     refused: list[bool] = []
 
     def back_up_meanwhile(path: Path, key: bytes, with_log: bool) -> str:
@@ -2125,7 +2162,7 @@ def test_an_export_left_over_is_removed_before_an_upgrade_makes_another(
     with monkeypatch.context() as old:
         old.setattr(database, "MIGRATIONS", MIGRATIONS[:4])
         connect(folder / "till.db", key).close()
-    keys.write_key(folder / "till.key", key)
+    (folder / "till.key").write_bytes(key)
     left = folder / "till.db.export.partial-0123abcd"
     left.write_bytes(b"half a copy")
     real, there = database.backup, []

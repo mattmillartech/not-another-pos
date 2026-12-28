@@ -237,7 +237,7 @@ def _prepare(source: Path, folder: Path, recovery: Callable[[], str]) -> Figures
     try_to_restrict(part)
     key: bytes | None = None
     if key_file.exists():
-        with suppress(ValueError):  # cut short or overwritten: the recovery key can still do it
+        with suppress(OSError, ValueError):  # unreadable, bad link, or cut short: the recovery key can still do it
             key = read_key(key_file)
     _copy_private(source, staged)
     text = ""  # set only when the key has to come from it

@@ -59,6 +59,27 @@ def restore_key(path: Path, text: str) -> bytes:
     return write_key(path, key_from_recovery(text))
 
 
+def _tighten_key_permissions(path: Path, handle: int, info: os.stat_result) -> None:
+    """Tighten a POSIX key file to 0600 on its open descriptor when this account owns it."""
+    mode = stat.S_IMODE(info.st_mode)
+    if not (mode & 0o077):
+        return
+    geteuid = getattr(os, "geteuid", None)
+    fchmod = getattr(os, "fchmod", None)
+    if callable(geteuid) and callable(fchmod) and info.st_uid == geteuid():
+        try:
+            fchmod(handle, 0o600)
+            after = stat.S_IMODE(os.fstat(handle).st_mode)
+        except OSError as error:
+            raise PermissionError(
+                f"{path} has unsafe permissions ({mode:04o}); restrict it to 0600 before continuing"
+            ) from error
+        if not (after & 0o077):
+            return
+        mode = after
+    raise PermissionError(f"{path} has unsafe permissions ({mode:04o}); restrict it to 0600 before continuing")
+
+
 def read_key(path: Path) -> bytes:
     """Read a private database key file without following links or reading unbounded data."""
     if os.name == "nt" and path.is_symlink():
@@ -71,11 +92,10 @@ def read_key(path: Path) -> bytes:
         info = os.fstat(handle)
         if not stat.S_ISREG(info.st_mode):
             raise ValueError(f"{path} is not a regular file")
-        if os.name != "nt" and stat.S_IMODE(info.st_mode) & 0o077:
-            mode = stat.S_IMODE(info.st_mode)
-            raise PermissionError(f"{path} has unsafe permissions ({mode:04o}); restrict it to 0600 before continuing")
         if info.st_size != LENGTH:
             raise ValueError(f"{path} is not a database key")
+        if os.name != "nt":
+            _tighten_key_permissions(path, handle, info)
     except BaseException:
         os.close(handle)
         raise
