@@ -810,7 +810,11 @@ def connect(path: Path, key: bytes) -> Connection:
             # Only this message means the key: a busy or failing disk must not look like a wrong one.
             if "file is not a database" not in str(error):
                 raise
-            raise WrongKey(f"{path} cannot be read with this key") from error
+            log = _log_of(path)
+            hint = ""
+            if str(path) != ":memory:" and log.is_file() and log.stat().st_size:
+                hint = f" (a stale {log.name} file beside a restored backup can cause this)"
+            raise WrongKey(f"{path} cannot be read with this key{hint}") from error
         connection.execute("PRAGMA journal_mode = WAL")
         connection.execute("PRAGMA synchronous = FULL")
         connection.execute("PRAGMA foreign_keys = ON")
@@ -929,6 +933,52 @@ def backup(connection: Connection | Path, destination: Path, key: bytes, replace
         with partial.open("r+b") as file:
             os.fsync(file.fileno())
         partial.replace(destination)
+        sync_folder(destination.parent)
+    finally:
+        partial.unlink(missing_ok=True)
+
+
+def restore(source: Path, destination: Path, key: bytes) -> None:
+    """Verify an encrypted backup and replace `destination`, removing companion WAL files.
+
+    `source` is checked read-only with `key` before anything at `destination` is touched.
+    """
+    if not source.exists():
+        raise FileNotFoundError(source)
+    if not source.is_file():
+        raise ValueError(f"{source} is not a file")
+    if source.stat().st_size == 0:
+        raise ValueError(f"{source} is empty")
+    reader = sqlcipher.connect(f"file:{quote(str(source))}?mode=ro&immutable=1", isolation_level=None, uri=True)
+    try:
+        reader.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
+        try:
+            reader.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        except sqlcipher.DatabaseError as error:
+            if "file is not a database" not in str(error):
+                raise
+            raise WrongKey(f"{source} cannot be read with this key") from error
+        if reader.execute("PRAGMA cipher_integrity_check").fetchall():
+            raise RuntimeError("the backup does not read back")
+        if reader.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            raise RuntimeError("the backup does not read back")
+        if reader.execute("PRAGMA foreign_key_check").fetchall():
+            raise RuntimeError("the backup has broken foreign keys")
+    finally:
+        reader.close()
+
+    _clear_partials(destination.parent, re.escape(destination.name))
+    partial = destination.with_name(f"{destination.name}.partial-{secrets.token_hex(4)}")
+    try:
+        os.close(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        try_to_restrict(partial)
+        with source.open("rb") as src, partial.open("wb") as dst:
+            shutil.copyfileobj(src, dst)
+            dst.flush()
+            os.fsync(dst.fileno())
+        partial.replace(destination)
+        _log_of(destination).unlink(missing_ok=True)
+        destination.with_name(f"{destination.name}-shm").unlink(missing_ok=True)
         sync_folder(destination.parent)
     finally:
         partial.unlink(missing_ok=True)

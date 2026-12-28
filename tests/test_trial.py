@@ -4,6 +4,8 @@ import ctypes
 import errno
 import logging
 import os
+import secrets
+import shutil
 import stat
 import subprocess
 import sys
@@ -20,11 +22,12 @@ from ui_helpers import admin, enter, sell, type_keys
 from napos import __main__ as start
 from napos import demo
 from napos.data import database
+from napos.data.database import WrongKey, backup
 from napos.data.keys import create_key, read_key, recovery_text
 from napos.data.lock import TillInUse
 from napos.domain.sale import Sale
 from napos.services.access import hash_passcode
-from napos.services.till import SaveFailed, open_trial, writing
+from napos.services.till import SaveFailed, open_trial, restore_trial, writing
 from napos.ui.controller import Controller
 
 
@@ -933,3 +936,89 @@ def test_a_log_without_its_database_is_kept_and_says_to_move_it_aside(tmp_path: 
         open_trial(tmp_path, demo.PRODUCTS, demo.TAX)
     assert (tmp_path / "till.db-wal").read_bytes() == b"sales"
     assert not (tmp_path / "till.db").exists()
+
+
+@pytest.mark.parametrize("companion", ["till.db-wal", "till.db-shm"])
+def test_missing_database_beside_key_warns_about_companion_wal_and_shm(tmp_path: Path, companion: str) -> None:
+    open_trial(tmp_path, demo.PRODUCTS, demo.TAX).close()
+    (tmp_path / "till.db").unlink()
+    (tmp_path / companion).write_bytes(b"" if companion.endswith("-wal") else b"shm")
+    with pytest.raises(FileNotFoundError, match=r"from a backup.*till\.db-wal.*till\.db-shm"):
+        open_trial(tmp_path, demo.PRODUCTS, demo.TAX)
+    assert (tmp_path / companion).exists()
+
+
+@pytest.mark.parametrize("kind", ["backup", "cold_copy"])
+def test_restore_trial_replaces_database_and_clears_stale_wal(tmp_path: Path, kind: str) -> None:
+    live = tmp_path / "live"
+    till, _ = open_past_setup(live)
+    controller = Controller(till)
+    controller.start("Alex")
+    sell(controller, "bread")
+    till.close()
+
+    backup_file = tmp_path / f"{kind}.db"
+    key = read_key(live / "till.key")
+    if kind == "backup":
+        backup(live / "till.db", backup_file, key)
+    else:
+        shutil.copyfile(live / "till.db", backup_file)
+
+    till, _ = open_past_setup(live)
+    controller = Controller(till)
+    controller.start("Alex")
+    sell(controller, "coffee")
+    target = tmp_path / "target"
+    target.mkdir()
+    for name in ("till.key", "till.db", "till.db-wal", "till.db-shm"):
+        shutil.copyfile(live / name, target / name)
+    till.close()
+    assert (target / "till.db-wal").stat().st_size > 0
+
+    restore_trial(target, backup_file)
+
+    assert not (target / "till.db-wal").exists()
+    assert not (target / "till.db-shm").exists()
+    reopened, _ = open_past_setup(target)
+    try:
+        assert reopened.store.db.execute("SELECT count(*) FROM sale").fetchone() == (1,)
+    finally:
+        reopened.close()
+
+
+def test_restore_trial_blocks_while_open_and_preserves_files_on_bad_backup(tmp_path: Path) -> None:
+    folder = tmp_path / "till"
+    till, _ = open_past_setup(folder)
+    key = read_key(folder / "till.key")
+    valid_backup = tmp_path / "valid.db"
+    backup(till.store.db, valid_backup, key)
+
+    with pytest.raises(TillInUse):
+        restore_trial(folder, valid_backup)
+    till.close()
+
+    (folder / "till.db-wal").write_bytes(b"stale-wal")
+    (folder / "till.db-shm").write_bytes(b"stale-shm")
+    before = (
+        (folder / "till.db").read_bytes(),
+        (folder / "till.db-wal").read_bytes(),
+        (folder / "till.db-shm").read_bytes(),
+    )
+
+    wrong_key_backup = tmp_path / "other.db"
+    database.connect(wrong_key_backup, secrets.token_bytes(32)).close()
+    with pytest.raises(WrongKey):
+        restore_trial(folder, wrong_key_backup)
+
+    corrupt_backup = tmp_path / "corrupt.db"
+    raw = bytearray(valid_backup.read_bytes())
+    raw[4096 + 100] ^= 0xFF
+    corrupt_backup.write_bytes(raw)
+    with pytest.raises(RuntimeError):
+        restore_trial(folder, corrupt_backup)
+
+    assert (
+        (folder / "till.db").read_bytes(),
+        (folder / "till.db-wal").read_bytes(),
+        (folder / "till.db-shm").read_bytes(),
+    ) == before

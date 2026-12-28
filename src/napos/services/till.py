@@ -16,7 +16,7 @@ from uuid import uuid4
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
 from .. import demo
-from ..data.database import connect
+from ..data.database import connect, restore
 from ..data.keys import create_key, read_key, recovery_text, sync_folder
 from ..data.lock import CHECKING, OPEN, FolderLock, TillInUse, marked
 from ..data.permissions import try_to_restrict
@@ -960,6 +960,21 @@ def open_trial(
         raise
 
 
+def restore_trial(folder: Path, backup_file: Path) -> None:
+    """Verify `backup_file` with the till's key and replace `till.db`, removing companion WAL files.
+
+    Blocks with TillInUse while another till process holds `folder`.
+    """
+    if not folder.is_dir():
+        raise FileNotFoundError(folder)
+    lock = FolderLock(folder)
+    try:
+        key = read_key(folder / KEY)
+        restore(backup_file, folder / DATABASE, key)
+    finally:
+        lock.release()
+
+
 def _open_locked(
     folder: Path,
     lock: FolderLock,
@@ -971,8 +986,9 @@ def _open_locked(
 ) -> Till:
     key_file, database = folder / KEY, folder / DATABASE
     log = database.with_name(f"{DATABASE}-wal")
+    shm = database.with_name(f"{DATABASE}-shm")
     # What to do with the log and its index before a database is put back beside them.
-    aside = f"first move {log.name} and {DATABASE}-shm to another folder, and keep them: they may hold sales."
+    aside = f"first move {log.name} and {shm.name} to another folder, and keep them: they may hold sales."
     if database.exists() and not database.stat().st_size and log.exists():
         # A first start never gets this far. Opening it would delete the sales still in the other file.
         raise FileNotFoundError(
@@ -984,6 +1000,10 @@ def _open_locked(
     if key_file.exists():
         if not database.exists():
             # Never start a second, empty ledger beside an old key.
+            if log.exists() or shm.exists():
+                raise FileNotFoundError(
+                    f"{database} is missing. Restore it from a backup ({aside}), or remove {KEY} to start a new trial."
+                )
             raise FileNotFoundError(f"{database} is missing. Restore it, or remove {KEY} to start a new trial.")
         if not key_file.stat().st_size and not database.stat().st_size:
             key_file.unlink()  # stopped before the first key was written, so nothing needs it

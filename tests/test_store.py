@@ -16,7 +16,7 @@ import pytest
 from sqlcipher3 import dbapi2 as sqlcipher
 
 from napos.data import database, keys, lock, permissions
-from napos.data.database import MIGRATIONS, DamagedLog, StaleLog, UncheckedLog, WrongKey, backup, connect
+from napos.data.database import MIGRATIONS, DamagedLog, StaleLog, UncheckedLog, WrongKey, backup, connect, restore
 from napos.data.keys import create_key, key_from_recovery, read_key, recovery_text, restore_key
 from napos.data.lock import FolderLock, TillInUse
 from napos.data.permissions import restrict_dir, restrict_file, try_to_restrict
@@ -1810,3 +1810,96 @@ def test_a_till_does_not_say_it_is_open_before_it_has_checked_its_log(
         patch.setattr(database, "_read_copy", back_up_meanwhile)
         open_trial(stopped, [BREAD], TaxSettings()).close()
     assert refused
+
+
+@pytest.mark.parametrize("kind", ["backup", "cold_copy"])
+def test_restore_replaces_database_and_clears_stale_wal(tmp_path: Path, key: bytes, kind: str) -> None:
+    live = tmp_path / "live"
+    live.mkdir()
+    running = Store(connect(live / "till.db", key))
+    running.put_product(BREAD)
+    running.put_product(SOAP)
+    running.save_sale("c1", "Alex", paid_sale())
+    running.db.close()
+
+    source = tmp_path / f"{kind}.db"
+    if kind == "backup":
+        backup(live / "till.db", source, key)
+    else:
+        shutil.copyfile(live / "till.db", source)
+
+    running = Store(connect(live / "till.db", key))
+    running.save_sale("c2", "Alex", paid_sale())
+    running.save_sale("c3", "Alex", paid_sale())
+    stopped = tmp_path / "stopped"
+    stopped.mkdir()
+    for name in ("till.db", "till.db-wal", "till.db-shm"):
+        shutil.copyfile(live / name, stopped / name)
+    running.db.close()
+    assert (stopped / "till.db-wal").stat().st_size > 0
+
+    restore(source, stopped / "till.db", key)
+
+    assert not (stopped / "till.db-wal").exists()
+    assert not (stopped / "till.db-shm").exists()
+    assert not list(stopped.glob("*.partial-*"))
+    if os.name != "nt":
+        assert stat.S_IMODE((stopped / "till.db").stat().st_mode) == 0o600
+    assert sales_in(stopped / "till.db", key) == 1
+
+
+@pytest.mark.parametrize("case", ["wrong_key", "corrupt", "empty", "missing", "broken_fk"])
+def test_restore_rejects_bad_backup_without_touching_destination(tmp_path: Path, key: bytes, case: str) -> None:
+    good_backup, stopped = till_stopped_mid_day(tmp_path, key)
+    dest = stopped / "till.db"
+    wal = stopped / "till.db-wal"
+    shm = stopped / "till.db-shm"
+    before = (dest.read_bytes(), wal.read_bytes(), shm.read_bytes())
+
+    source = tmp_path / "candidate.db"
+    expected: type[Exception]
+    if case == "wrong_key":
+        other_key = secrets.token_bytes(32)
+        connect(source, other_key).close()
+        expected = WrongKey
+    elif case == "corrupt":
+        raw = bytearray(good_backup.read_bytes())
+        raw[4096 + 100] ^= 0xFF
+        source.write_bytes(raw)
+        expected = RuntimeError
+    elif case == "empty":
+        source.write_bytes(b"")
+        expected = ValueError
+    elif case == "missing":
+        expected = FileNotFoundError
+    else:
+        bad = connect(source, key)
+        bad.execute("PRAGMA foreign_keys = OFF")
+        bad.execute("INSERT INTO invoice (sale_id, customer, note, amount) VALUES (999, 'No name', '', 100)")
+        bad.close()
+        expected = RuntimeError
+
+    with pytest.raises(expected):
+        restore(source, dest, key)
+
+    assert (dest.read_bytes(), wal.read_bytes(), shm.read_bytes()) == before
+    assert not list(stopped.glob("*.partial-*"))
+
+
+def test_connect_wrong_key_mentions_stale_wal_when_nonempty_wal_exists(
+    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, stopped = till_stopped_mid_day(tmp_path, key)
+    db_path = stopped / "till.db"
+    wrong_key = secrets.token_bytes(32)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(database, "_check_log", lambda _path, _key: None)
+        with pytest.raises(WrongKey, match=r"till\.db-wal.*restored backup"):
+            connect(db_path, wrong_key)
+
+    (stopped / "till.db-wal").unlink(missing_ok=True)
+    (stopped / "till.db-shm").unlink(missing_ok=True)
+    with pytest.raises(WrongKey) as caught:
+        connect(db_path, wrong_key)
+    assert "till.db-wal" not in str(caught.value)
