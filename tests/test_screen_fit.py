@@ -645,6 +645,84 @@ def test_admin_product_details_with_favourites_tare_and_stock_fit(shop: Shop) ->
     shop.read("Later")
     shop.read("Import CSV")
     shop.read("New product")
+    shop.clear()
+
+
+def test_admin_picture_controls_and_direct_pickers_fit_without_overlap(shop: Shop) -> None:
+    app = shop.app
+    image = QImage(320, 240, QImage.Format.Format_RGB32)
+    image.fill(Qt.GlobalColor.blue)
+    from PySide6.QtCore import QBuffer, QIODevice
+
+    buf = QBuffer()
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    assert image.save(buf, "JPG")
+    photo = bytes(buf.data())
+
+    pie = app.products["pie"]
+    app.till.put_product(
+        replace(pie, picture=photo, weighed=True, unit="kg", stock=12000, tare=150, favourite=True, favourite_order=1)
+    )
+    app.till.put_product(replace(app.products["coffee"], group_name="Hot drinks"))
+    shop.admin("admin")
+    app.pick("pie")
+
+    # Global header bar (y < 56) contains no picture buttons
+    header_texts = [w.text for w in shop.words() if w.at.top() < 56]
+    assert "Back to sales" in header_texts
+    assert not any("picture" in text.lower() for text in header_texts)
+
+    # Product detail header with thumbnail, Picture, Remove picture, Rename fits without overlap
+    shop.clear()
+    remove_btn = shop.button("Remove picture")
+    remove_rect = remove_btn.mapRectToScene(QRectF(0, 0, remove_btn.width(), remove_btn.height()))
+    assert remove_rect.top() >= 128  # inside product detail pane, not global header
+
+    # Tapping Remove picture enters confirmation with Keep it in the exact same coordinates
+    shop.tap_at(int(remove_rect.center().x()), int(remove_rect.center().y()))
+    assert app.view["admin"]["confirmingRemovePicture"] is True
+    shop.clear()
+    keep_btn = shop.button("Keep it")
+    keep_rect = keep_btn.mapRectToScene(QRectF(0, 0, keep_btn.width(), keep_btn.height()))
+    assert keep_rect == remove_rect
+    assert shop.button("Remove it").property("danger") is True
+
+    # Double tap at the original coordinates cancels removal and preserves the picture
+    shop.tap_at(int(remove_rect.center().x()), int(remove_rect.center().y()))
+    assert app.view["admin"]["confirmingRemovePicture"] is False
+    assert app.products["pie"].picture == photo
+
+    # Direct category filter picker, inline product category picker, and inline group picker all fit cleanly
+    app.toggleAdminCategoryPicker()
+    shop.clear()
+    app.setAdminCategory("Food")
+    shop.clear()
+    app.clearAdminFilters()
+
+    app.openCategoryPicker()
+    shop.read("New category")
+    shop.clear()
+    app.closeCategoryPicker()
+
+    app.openGroupPicker()
+    shop.read("No group")
+    shop.read("New group")
+    shop.read("Hot drinks")
+    shop.clear()
+    app.closeGroupPicker()
+
+    # PicturePicker with guarded Remove picture fits cleanly in both normal and confirming states
+    app.openPictures()
+    shop.read("Remove picture")
+    shop.clear()
+    picker_remove = shop.button("Remove picture")
+    picker_remove_rect = picker_remove.mapRectToScene(QRectF(0, 0, picker_remove.width(), picker_remove.height()))
+    shop.tap_at(int(picker_remove_rect.center().x()), int(picker_remove_rect.center().y()))
+    assert app.view["admin"]["confirmingRemovePicture"] is True
+    shop.clear()
+    picker_keep = shop.button("Keep it")
+    assert picker_keep.mapRectToScene(QRectF(0, 0, picker_keep.width(), picker_keep.height())) == picker_remove_rect
+    app.closePictures()
 
 
 def test_settings_cash_rounding_fits_and_cycles(shop: Shop) -> None:

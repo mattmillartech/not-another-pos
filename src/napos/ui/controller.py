@@ -81,6 +81,8 @@ NOTICE_ROWS = 6  # things listed on one page about a resumed basket
 FAVOURITES = "Favourites"  # pinned favourites in tile order, or every product when none are pinned
 TABS = 5  # category buttons on the sale screen, Favourites and More included
 ADMIN_ROWS = 7  # products on one page of the admin list
+ADMIN_CATEGORY_CHOICES = 12  # categories on one page of an admin category picker (2 x 6)
+ADMIN_GROUP_CHOICES = 10  # groups on one page of the admin group picker (2 x 5)
 # Those that need the admin passcode.
 ADMIN_SCREENS = (
     "admin",
@@ -299,6 +301,13 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._admin_page = 0
         self._admin_query = ""
         self._admin_category = ""
+        self._confirm_remove_picture = False
+        self._picking_admin_category = False
+        self._admin_category_page = 0
+        self._picking_category = False
+        self._category_picker_page = 0
+        self._picking_group = False
+        self._group_picker_page = 0
         self._picture_for = ""
         self._picture_busy = False
         self._picture_choices: list[tuple[str, bytes]] = []
@@ -1935,6 +1944,30 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     def _admin_pages(self, count: int) -> int:
         return max((count - 1) // ADMIN_ROWS + 1, 1)
 
+    def _all_categories(self) -> list[str]:
+        """Known categories in stable order, keeping categories whose last product moved away."""
+        found = (p.category for p in self.products.values() if p.category)
+        return list(dict.fromkeys([*self._known_categories, *found]))
+
+    def _all_groups(self) -> list[str]:
+        """All distinct non-empty product group names."""
+        return list(dict.fromkeys(p.group_name for p in self.products.values() if p.group_name))
+
+    def _admin_category_chips(self, all_categories: list[str]) -> list[dict[str, Any]]:
+        """Compact horizontal filter chips (at most 5) that fit above the admin product list."""
+        chips: list[dict[str, Any]] = [{"label": "All", "value": "", "on": self._admin_category == "", "more": False}]
+        if len(all_categories) <= 4:
+            for cat in all_categories:
+                chips.append({"label": cat, "value": cat, "on": self._admin_category == cat, "more": False})
+            return chips
+        shown = list(all_categories[:3])
+        if self._admin_category and self._admin_category not in shown:
+            shown = [self._admin_category, *all_categories[:2]]
+        for cat in shown:
+            chips.append({"label": cat, "value": cat, "on": self._admin_category == cat, "more": False})
+        chips.append({"label": "More\u2026", "value": "", "on": False, "more": True})
+        return chips
+
     def _admin_view(self) -> dict[str, Any]:
         p = self.products.get(self._admin)
         if p is None:
@@ -1943,6 +1976,17 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         pages = self._admin_pages(len(every))
         page = min(self._admin_page, pages - 1)
         shown = every[page * ADMIN_ROWS : (page + 1) * ADMIN_ROWS]
+        all_categories = self._all_categories()
+        admin_cat_pages = max(1, (len(all_categories) + ADMIN_CATEGORY_CHOICES - 1) // ADMIN_CATEGORY_CHOICES)
+        admin_cat_page = min(self._admin_category_page, admin_cat_pages - 1)
+        admin_cat_start = admin_cat_page * ADMIN_CATEGORY_CHOICES
+        cat_pages = max(1, (len(all_categories) + ADMIN_CATEGORY_CHOICES - 1) // ADMIN_CATEGORY_CHOICES)
+        cat_page = min(self._category_picker_page, cat_pages - 1)
+        cat_start = cat_page * ADMIN_CATEGORY_CHOICES
+        all_groups = self._all_groups()
+        group_pages = max(1, (len(all_groups) + ADMIN_GROUP_CHOICES - 1) // ADMIN_GROUP_CHOICES)
+        group_page = min(self._group_picker_page, group_pages - 1)
+        group_start = group_page * ADMIN_GROUP_CHOICES
         pinned = self._pinned_products()
         pinned_at = next((i for i, q in enumerate(pinned) if q.key == p.key), None)
         price_typed = self._typed_cents() if self._pricing else None
@@ -1960,6 +2004,20 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             "search": self._admin_query,
             "categoryFilter": self._admin_category,
             "filtered": bool(self._admin_query or self._admin_category),
+            "adminCategoryChips": self._admin_category_chips(all_categories),
+            "pickingAdminCategory": self._picking_admin_category,
+            "adminCategoryChoices": all_categories[admin_cat_start : admin_cat_start + ADMIN_CATEGORY_CHOICES],
+            "adminCategoryPage": admin_cat_page,
+            "adminCategoryPages": admin_cat_pages,
+            "pickingCategory": self._picking_category,
+            "categoryChoices": all_categories[cat_start : cat_start + ADMIN_CATEGORY_CHOICES],
+            "categoryPage": cat_page,
+            "categoryPages": cat_pages,
+            "pickingGroup": self._picking_group,
+            "groupChoices": all_groups[group_start : group_start + ADMIN_GROUP_CHOICES],
+            "groupPage": group_page,
+            "groupPages": group_pages,
+            "confirmingRemovePicture": self._confirm_remove_picture and bool(p.picture),
             "newName": self._new_name,
             "newBarcode": self._new_barcode,
             "attaching": self._attaching,
@@ -2018,6 +2076,9 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     def openPictures(self) -> None:
         if not (self._elevated and self._screen == "admin" and not self._new_name and not self._pricing):
             return
+        self._confirm_remove_picture = False
+        self._picking_category = False
+        self._picking_group = False
         self._picture_for = self._admin
         self._picture_choices = []
         self._picture_page = 0
@@ -2028,6 +2089,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     def lookForPictures(self) -> None:
         if not self._elevated or self._screen != "admin" or not self._picture_for:
             return
+        self._confirm_remove_picture = False
         if self._picture_busy:
             self._emit()
             return
@@ -2050,12 +2112,14 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     @Slot()
     def closePictures(self) -> None:
+        self._confirm_remove_picture = False
         self._picture_for = ""
         self._picture_choices = []
         self._emit()
 
     @Slot(int)
     def turnPictures(self, step: int) -> None:
+        self._confirm_remove_picture = False
         pages = max(1, (len(self._picture_choices) + PICTURES_PER_PAGE - 1) // PICTURES_PER_PAGE)
         self._picture_page = max(0, min(self._picture_page + step, pages - 1))
         self._emit()
@@ -2068,16 +2132,44 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             and self._picture_for == self._admin
             and 0 <= index < len(self._picture_choices)
         ):
+            self._confirm_remove_picture = False
             _, picture = self._picture_choices[index]
             product = replace(self.products[self._admin], picture=picture)
             if self._save(lambda: self.till.put_product(product)):
                 self.closePictures()
 
     @Slot()
-    def removePicture(self) -> None:
-        if self._elevated and self._screen == "admin" and self.products[self._admin].picture:
+    def askRemovePicture(self) -> None:
+        if (
+            self._elevated
+            and self._screen == "admin"
+            and self._admin in self.products
+            and self.products[self._admin].picture
+        ):
+            self._confirm_remove_picture = True
+            self._emit()
+
+    @Slot()
+    def cancelRemovePicture(self) -> None:
+        if self._confirm_remove_picture:
+            self._confirm_remove_picture = False
+            self._emit()
+
+    @Slot()
+    def confirmRemovePicture(self) -> None:
+        if (
+            self._confirm_remove_picture
+            and self._elevated
+            and self._screen == "admin"
+            and self._admin in self.products
+            and self.products[self._admin].picture
+        ):
             product = replace(self.products[self._admin], picture=b"")
             if self._save(lambda: self.till.put_product(product)):
+                self._confirm_remove_picture = False
+                if self._picture_for:
+                    self._picture_for = ""
+                    self._picture_choices = []
                 self._emit()
 
     def _marks_text(self, product: Product) -> str:
@@ -2333,6 +2425,12 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._parked_open, self._confirm_discard, self._note_for = False, None, None
         self._confirm_clear = False
         self._notice, self._short, self._marking = [], set(), False
+        self._confirm_remove_picture = False
+        self._picking_admin_category = False
+        self._picking_category = False
+        self._picking_group = False
+        self._picture_for = ""
+        self._picture_choices = []
         self._reset_paying()
         if screen == "reports" and self._screen != "reports":
             self._new_reports()  # before the passcode, so that an old report never comes back as today's
@@ -3720,6 +3818,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
                 (self._pricing or self._receiving or self._correcting or self._editing_tare)
                 and not self._attaching
                 and not self._marking
+                and not self._picking_category
+                and not self._picking_group
                 and not self._picture_for
             )
         if screen == "settings":
@@ -3835,6 +3935,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             and not self._editing_tare
             and not self._attaching
             and not self._marking
+            and not self._picking_category
+            and not self._picking_group
             and not self._picture_for
         )
 
@@ -3855,6 +3957,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
                 self._admin_query, self._admin_category = "", ""
                 keys = [item.key for item in self._admin_products()]
             self._admin = product.key
+            self._confirm_remove_picture = False
+            self._picking_admin_category = False
             self._admin_page = keys.index(product.key) // ADMIN_ROWS
             self._admin_notice = f"Found {product.name}."
             self._emit()
@@ -4246,6 +4350,9 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._attach_picked = bool(self._attaching)
         self._new_name, self._new_barcode, self._receiving = "", "", False
         self._correcting, self._correction_reason, self._admin_notice = False, "", ""
+        self._confirm_remove_picture = False
+        self._picking_category = False
+        self._picking_group = False
         self._emit()
 
     @Slot(int)
@@ -4257,6 +4364,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     @Slot()
     def openAdminSearch(self) -> None:
         if self._elevated and self._screen == "admin":
+            self._confirm_remove_picture = False
+            self._picking_admin_category = False
             self._naming = Naming(
                 "admin_search",
                 self._admin_query,
@@ -4269,16 +4378,36 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     def clearAdminFilters(self) -> None:
         if self._elevated and self._screen == "admin":
             self._admin_query, self._admin_category, self._admin_page, self._admin_notice = "", "", 0, ""
+            self._confirm_remove_picture = False
+            self._picking_admin_category = False
+            self._admin_category_page = 0
             self._emit()
 
     @Slot()
-    def cycleAdminCategory(self) -> None:
+    def toggleAdminCategoryPicker(self) -> None:
         if not (self._elevated and self._screen == "admin"):
             return
-        choices = ["", *dict.fromkeys(p.category for p in self.products.values() if p.category)]
-        at = choices.index(self._admin_category) + 1 if self._admin_category in choices else 0
-        self._admin_category = choices[at % len(choices)]
+        self._confirm_remove_picture = False
+        self._picking_admin_category = not self._picking_admin_category
+        self._admin_category_page = 0
+        self._emit()
+
+    @Slot(str)
+    def setAdminCategory(self, category: str) -> None:
+        if not (self._elevated and self._screen == "admin"):
+            return
+        self._confirm_remove_picture = False
+        self._admin_category = category
         self._admin_page = 0
+        self._picking_admin_category = False
+        self._emit()
+
+    @Slot(int)
+    def turnAdminCategories(self, by: int) -> None:
+        if not (self._elevated and self._screen == "admin"):
+            return
+        pages = max(1, (len(self._all_categories()) + ADMIN_CATEGORY_CHOICES - 1) // ADMIN_CATEGORY_CHOICES)
+        self._admin_category_page = max(0, min(self._admin_category_page + by, pages - 1))
         self._emit()
 
     @Slot()
@@ -4290,21 +4419,65 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             False,
             "",
         )
+        self._confirm_remove_picture = False
+        self._picking_category = False
+        self._picking_group = False
         self._emit()
 
     @Slot()
     def editBarcode(self) -> None:
         if self._elevated and self._screen == "admin" and self._admin in self.products:
+            self._confirm_remove_picture = False
             self._naming = Naming("barcode", self.products[self._admin].barcode)
             self._emit()
 
     @Slot()
-    def editGroup(self) -> None:
+    def openGroupPicker(self) -> None:
+        if self._elevated and self._screen == "admin" and self._admin in self.products:
+            self._confirm_remove_picture = False
+            self._picking_category = False
+            self._marking = False
+            self._pricing, self._editing_tare, self._receiving, self._correcting = False, False, False, False
+            self._picking_group = True
+            self._group_picker_page = 0
+            self._emit()
+
+    @Slot()
+    def closeGroupPicker(self) -> None:
+        self._picking_group = False
+        self._emit()
+
+    @Slot(int)
+    def turnGroupPicker(self, by: int) -> None:
+        if not (self._elevated and self._screen == "admin"):
+            return
+        pages = max(1, (len(self._all_groups()) + ADMIN_GROUP_CHOICES - 1) // ADMIN_GROUP_CHOICES)
+        self._group_picker_page = max(0, min(self._group_picker_page + by, pages - 1))
+        self._emit()
+
+    @Slot(str)
+    def setGroup(self, group_name: str) -> None:
+        if not (self._elevated and self._screen == "admin" and self._admin in self.products):
+            return
+        current = self.products[self._admin].group_name
+        if group_name == current:
+            self._picking_group = False
+            self._emit()
+            return
+        if self._change_product(group_name=group_name):
+            self._picking_group = False
+            self._emit()
+
+    @Slot()
+    def newGroup(self) -> None:
         if self._elevated and self._screen == "admin" and self._admin in self.products:
             p = self.products[self._admin]
+            self._confirm_remove_picture = False
+            self._picking_group = False
+            self._picking_category = False
             self._naming = Naming(
                 "group",
-                p.group_name,
+                "",
                 title=f"Group for {p.display_name}",
                 hint="Products with the same group share one tile. Leave blank for none.",
             )
@@ -4313,6 +4486,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     @Slot()
     def editSize(self) -> None:
         if self._elevated and self._screen == "admin" and self._admin in self.products:
+            self._confirm_remove_picture = False
             p = self.products[self._admin]
             self._naming = Naming(
                 "size",
@@ -4325,6 +4499,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     @Slot()
     def editSupplier(self) -> None:
         if self._elevated and self._screen == "admin" and self._admin in self.products:
+            self._confirm_remove_picture = False
             p = self.products[self._admin]
             self._naming = Naming(
                 "supplier",
@@ -4339,6 +4514,9 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         if self._elevated and self._admin in self.products and self.products[self._admin].weighed:
             self._editing_tare, self._pricing, self._receiving, self._correcting = True, False, False, False
             self._entry, self._new_name, self._new_barcode, self._correction_reason = "", "", "", ""
+            self._confirm_remove_picture = False
+            self._picking_category = False
+            self._picking_group = False
             self._emit()
 
     @Slot()
@@ -4399,11 +4577,15 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             self._pricing, self._editing_tare, self._receiving, self._correcting = False, False, False, False
             self._entry, self._new_name, self._new_barcode, self._correction_reason = "", "", "", ""
             self._marking = False
+            self._confirm_remove_picture = False
+            self._picking_category = False
+            self._picking_group = False
             self._emit()
 
     @Slot()
     def renameProduct(self) -> None:
         if self._elevated and self._screen == "admin" and self._admin in self.products:
+            self._confirm_remove_picture = False
             self._naming = Naming("rename", self.products[self._admin].name)
             self._emit()
 
@@ -4594,6 +4776,9 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     @Slot()
     def newCategory(self) -> None:
         if self._elevated and self._screen == "admin" and self._admin in self.products:
+            self._confirm_remove_picture = False
+            self._picking_category = False
+            self._picking_group = False
             self._naming = Naming(
                 "category",
                 title=f"New category for {self.products[self._admin].name}",
@@ -4602,17 +4787,46 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             self._emit()
 
     @Slot()
-    def cycleCategory(self) -> None:
-        """The next category that products have, hidden ones too.
+    def openCategoryPicker(self) -> None:
+        """Open the inline category picker, preserving known categories even after their last product moves away."""
+        if not (self._elevated and self._screen == "admin" and self._admin in self.products):
+            return
+        self._known_categories = self._all_categories()
+        self._confirm_remove_picture = False
+        self._picking_group = False
+        self._marking = False
+        self._pricing, self._editing_tare, self._receiving, self._correcting = False, False, False, False
+        self._picking_category = True
+        self._category_picker_page = 0
+        self._emit()
 
-        They keep their order and stay on offer when their last product moves on, so that going round finds each one.
-        """
-        found = (p.category for p in self.products.values() if p.category)
-        self._known_categories = choices = list(dict.fromkeys([*self._known_categories, *found]))
-        current = self.products[self._admin].category
-        at = choices.index(current) + 1 if current in choices else 0
-        if choices:
-            self._change_product(category=choices[at % len(choices)])
+    @Slot()
+    def closeCategoryPicker(self) -> None:
+        self._picking_category = False
+        self._emit()
+
+    @Slot(int)
+    def turnCategoryPicker(self, by: int) -> None:
+        if not (self._elevated and self._screen == "admin"):
+            return
+        pages = max(1, (len(self._all_categories()) + ADMIN_CATEGORY_CHOICES - 1) // ADMIN_CATEGORY_CHOICES)
+        self._category_picker_page = max(0, min(self._category_picker_page + by, pages - 1))
+        self._emit()
+
+    @Slot(str)
+    def setCategory(self, category: str) -> None:
+        if not (self._elevated and self._screen == "admin" and self._admin in self.products):
+            return
+        if not category:
+            return
+        self._known_categories = self._all_categories()
+        if category == self.products[self._admin].category:
+            self._picking_category = False
+            self._emit()
+            return
+        if self._change_product(category=category):
+            self._picking_category = False
+            self._emit()
 
     @Slot()
     def toggleWeighed(self) -> None:
@@ -4629,10 +4843,13 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     @Slot()
     def openMarks(self) -> None:
         """Say which vouchers may pay for this product: at once when there is one sort, or in a list of them."""
+        self._confirm_remove_picture = False
         methods = list(self.till.markable)
         if len(methods) == 1:
             self.markProduct(methods[0])
         elif methods and self._elevated and self._screen == "admin":
+            self._picking_category = False
+            self._picking_group = False
             self._marking = True
             self._emit()
 
@@ -4709,6 +4926,9 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         if self._elevated and self.products[self._admin].stock is not None:
             self._receiving, self._pricing, self._editing_tare, self._correcting = True, False, False, False
             self._entry, self._new_name, self._new_barcode, self._correction_reason = "", "", "", ""
+            self._confirm_remove_picture = False
+            self._picking_category = False
+            self._picking_group = False
             self._emit()
 
     @Slot()
@@ -4734,6 +4954,9 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         if self._elevated and self.products[self._admin].stock is not None:
             self._correcting, self._receiving, self._pricing, self._editing_tare = True, False, False, False
             self._entry, self._new_name, self._new_barcode, self._correction_reason = "", "", "", ""
+            self._confirm_remove_picture = False
+            self._picking_category = False
+            self._picking_group = False
             self._emit()
 
     @Slot(str)

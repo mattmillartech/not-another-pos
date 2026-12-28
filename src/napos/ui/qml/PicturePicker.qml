@@ -5,6 +5,8 @@ Item {
     id: picker
     property var pictures
     property string productName
+    property bool hasPicture: false
+    property bool confirmingRemove: false
     property string message
 
     Rectangle { anchors.fill: parent; color: "#eef1f4" }
@@ -13,10 +15,34 @@ Item {
     Header { app: picker.app; title: "ADMIN  ·  Product picture"; admin: true; bannerRight: 840 }
     Btn { x: 848; y: 4; width: 168; height: 48; text: "Back"; onTapped: picker.app.closePictures() }
     Label {
-        x: 16; y: 72; width: 990
+        x: 16; y: 64; height: 48
+        width: picker.hasPicture ? (picker.confirmingRemove ? 632 : 796) : 990
+        verticalAlignment: Text.AlignVCenter
         text: "Choose a picture for " + picker.productName
         elide: Text.ElideRight
         font.pixelSize: 24
+    }
+    Btn {
+        x: 824; y: 64; width: 184; height: 48
+        danger: true
+        visible: picker.hasPicture && !picker.confirmingRemove
+        text: "Remove picture"
+        onTapped: picker.app.askRemovePicture()
+    }
+    // Keep it takes the exact slot of Remove picture, so a double tap keeps the photo.
+    Btn {
+        x: 660; y: 64; width: 156; height: 48
+        danger: true
+        selected: true
+        visible: picker.hasPicture && picker.confirmingRemove
+        text: "Remove it"
+        onTapped: picker.app.confirmRemovePicture()
+    }
+    Btn {
+        x: 824; y: 64; width: 184; height: 48
+        visible: picker.hasPicture && picker.confirmingRemove
+        text: "Keep it"
+        onTapped: picker.app.cancelRemovePicture()
     }
     Grid {
         x: 16; y: 120; columns: 4; spacing: 8

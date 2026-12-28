@@ -350,7 +350,9 @@ def test_admin_can_set_and_clear_group_and_size() -> None:
     assert app.view["admin"]["groupName"] == ""
     assert app.view["admin"]["sizeLabel"] == ""
 
-    app.editGroup()
+    app.openGroupPicker()
+    assert "Coffee" in app.view["admin"]["groupChoices"]
+    app.newGroup()
     for ch in "loaves":
         app.nameKey(ch)
     app.nameOk()
@@ -364,11 +366,13 @@ def test_admin_can_set_and_clear_group_and_size() -> None:
     assert app.products["bread"].size_label == "Large"
     assert app.view["admin"]["sizeLabel"] == "Large"
 
-    # Clearing group and size via backspace to empty.
-    app.editGroup()
-    for _ in range(10):
-        app.nameBack()
-    app.nameOk()
+    # Selecting an existing group directly, then clearing via No group.
+    app.openGroupPicker()
+    assert "Loaves" in app.view["admin"]["groupChoices"]
+    app.setGroup("Coffee")
+    assert app.products["bread"].group_name == "Coffee"
+    app.openGroupPicker()
+    app.setGroup("")
     assert app.products["bread"].group_name == ""
 
     app.editSize()

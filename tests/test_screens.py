@@ -1062,7 +1062,8 @@ def test_product_details_are_changed_with_a_tap(screen) -> None:
     controller.start("Alex")
     admin(controller)
     controller.pick("cookie")
-    controller.cycleCategory()
+    controller.openCategoryPicker()
+    controller.setCategory("Drinks")
     controller.toggleCounted()  # a counted item cannot change between pieces and weight
     controller.toggleWeighed()
     controller.openMarks()
@@ -2654,9 +2655,14 @@ def test_changing_a_category_goes_through_the_products_own_and_back(screen) -> N
         controller.till.put_product(replace(product, category="Herbs" if key == "tea" else "Preserves"))
     admin(controller)
     controller.pick("tea")
-    controller.cycleCategory()
+    controller.openCategoryPicker()
+    assert set(controller.view["admin"]["categoryChoices"]) == {"Herbs", "Preserves"}
+    controller.setCategory("Preserves")
     assert controller.view["admin"]["category"] == "Preserves"
-    controller.cycleCategory()
+    assert not controller.view["admin"]["pickingCategory"]
+    controller.openCategoryPicker()
+    assert "Herbs" in controller.view["admin"]["categoryChoices"]
+    controller.setCategory("Herbs")
     assert controller.view["admin"]["category"] == "Herbs"
     controller.newProduct()
     for pressed in "dill":
@@ -3146,7 +3152,7 @@ def test_admin_search_and_category_filter_find_hidden_items_and_handle_empty_res
     assert view["pages"] == 1
 
     # Combining category filter with search narrows to matching items or shows empty state
-    controller.cycleAdminCategory()  # Food
+    controller.setAdminCategory("Food")
     view = controller.view["admin"]
     assert view["categoryFilter"] == "Food"
     assert view["list"] == [] and view["page"] == 0 and view["pages"] == 1
@@ -3157,9 +3163,12 @@ def test_admin_search_and_category_filter_find_hidden_items_and_handle_empty_res
     assert view["search"] == "" and view["categoryFilter"] == "" and not view["filtered"]
     assert len(view["list"]) == 7 and view["pages"] == 3
 
-    # Category filter alone narrows list and includes hidden items in that category
-    while controller.view["admin"]["categoryFilter"] != "Gifts":
-        controller.cycleAdminCategory()
+    # Category filter picker directly selects any category and includes hidden items in that category
+    controller.toggleAdminCategoryPicker()
+    assert controller.view["admin"]["pickingAdminCategory"] is True
+    assert "Gifts" in controller.view["admin"]["adminCategoryChoices"]
+    controller.setAdminCategory("Gifts")
+    assert not controller.view["admin"]["pickingAdminCategory"]
     keys = [row["key"] for row in controller.view["admin"]["list"]]
     assert "tea" in keys and all(controller.products[k].category == "Gifts" for k in keys)
 
@@ -3174,7 +3183,7 @@ def test_admin_barcode_scan_selects_product_and_handles_unknown_codes(screen) ->
     assert controller.view["admin"]["page"] == 0
 
     # Filter to Food, then scan a hidden Gifts item: clears filter, selects product, jumps to its page
-    controller.cycleAdminCategory()
+    controller.setAdminCategory("Food")
     assert controller.view["admin"]["categoryFilter"] == "Food"
     controller._on_scan(controller.products["tea"].barcode)
     view = controller.view["admin"]
@@ -3210,20 +3219,20 @@ def test_admin_can_create_a_new_category_on_the_touch_keyboard(screen) -> None:
     controller.nameBack()
     controller.nameBack()
 
-    # Whitespace is normalized and new category persists and joins cycleCategory
+    # Whitespace is normalized and new category persists and appears in the category picker
     type_name(controller, "bakery   treats  ")
     assert not controller.view["naming"]
     assert controller.products["jam"].category == "Bakery treats"
     assert controller.view["admin"]["category"] == "Bakery treats"
 
-    # Cycling category moves away and comes back to the newly created category
-    controller.cycleCategory()
-    assert controller.view["admin"]["category"] != "Bakery treats"
-    seen = {controller.view["admin"]["category"]}
-    for _ in range(10):
-        controller.cycleCategory()
-        seen.add(controller.view["admin"]["category"])
-    assert "Bakery treats" in seen
+    # Moving away still keeps the newly created category available in the direct picker
+    controller.openCategoryPicker()
+    controller.setCategory("Food")
+    assert controller.view["admin"]["category"] == "Food"
+    controller.openCategoryPicker()
+    assert "Bakery treats" in controller.view["admin"]["categoryChoices"]
+    controller.setCategory("Bakery treats")
+    assert controller.view["admin"]["category"] == "Bakery treats"
 
 
 def test_pinned_favourites_order_and_fallback_on_sell_screen(screen) -> None:
@@ -3429,7 +3438,7 @@ def test_picture_picker_paging_change_and_removal_on_a_new_product(screen, tmp_p
     controller.savePrice()
     key = controller.view["admin"]["key"]
     assert controller.products[key].name.casefold() == "paper cup"
-    tap(570, 25)  # Add picture, on the same screen
+    tap(869, 154)  # Add picture, in the product detail header
     wait_idle(controller)
     assert controller.view["admin"]["pictures"]["choices"] == []
 
@@ -3455,7 +3464,7 @@ def test_picture_picker_paging_change_and_removal_on_a_new_product(screen, tmp_p
     image.fill(Qt.GlobalColor.blue)
     assert image.save(str(tmp_path / "newest.png"))
     os.utime(tmp_path / "newest.png", ns=(100 * 10**9, 100 * 10**9))  # newer than every cup, by the same clock
-    tap(570, 25)  # Change picture
+    tap(765, 154)  # Picture button in the product detail header
     wait_idle(controller)
     assert controller.view["admin"]["pictures"]["choices"][0]["name"] == "newest.png"
     QTest.qWait(100)  # a slow machine needs a moment to draw the thumbnails before one can be tapped
@@ -3469,8 +3478,130 @@ def test_picture_picker_paging_change_and_removal_on_a_new_product(screen, tmp_p
     assert len(tiles) == 1 and tiles[0]["picture"].startswith("data:image/jpeg;base64,")
     assert tiles[0]["price"] == "$2.00"
     admin(controller)
-    tap(750, 25)  # Remove picture
+    # Tapping Remove picture enters confirmation; a second tap at the same coordinates hits Keep it
+    tap(869, 154)  # Remove picture
+    assert controller.view["admin"]["confirmingRemovePicture"] is True
+    assert controller.products[key].picture != b""
+    tap(869, 154)  # Keep it (same slot as Remove picture)
+    assert controller.view["admin"]["confirmingRemovePicture"] is False
+    assert controller.products[key].picture != b""
+    # Explicit two-step confirmation removes the picture
+    tap(869, 154)  # Remove picture
+    tap(753, 154)  # Remove it
+    assert controller.view["admin"]["confirmingRemovePicture"] is False
     assert controller.products[key].picture == b""
+
+
+def test_picture_removal_confirmation_in_picker_and_cancel_on_context_change(screen, tmp_path, monkeypatch) -> None:
+    controller, _, tap = screen
+    monkeypatch.setattr("napos.ui.controller.picture_roots", lambda: [tmp_path])
+    image = QImage(320, 240, QImage.Format.Format_RGB32)
+    image.fill(Qt.GlobalColor.blue)
+    assert image.save(str(tmp_path / "loaf.png"))
+
+    controller.start("Alex")
+    admin(controller)
+    controller.pick("bread")
+    controller.openPictures()
+    wait_idle(controller)
+    controller.choosePicture(0)
+    saved = controller.products["bread"].picture
+    assert saved
+
+    # Switching products cancels pending removal confirmation
+    controller.askRemovePicture()
+    assert controller.view["admin"]["confirmingRemovePicture"] is True
+    controller.pick("coffee")
+    assert controller.view["admin"]["confirmingRemovePicture"] is False
+    assert controller.products["bread"].picture == saved
+
+    # Opening another detail-pane mode cancels pending removal confirmation
+    controller.pick("bread")
+    controller.askRemovePicture()
+    assert controller.view["admin"]["confirmingRemovePicture"] is True
+    controller.openCategoryPicker()
+    assert controller.view["admin"]["confirmingRemovePicture"] is False
+    controller.closeCategoryPicker()
+
+    controller.askRemovePicture()
+    controller.openGroupPicker()
+    assert controller.view["admin"]["confirmingRemovePicture"] is False
+    controller.closeGroupPicker()
+
+    controller.askRemovePicture()
+    controller.editPrice()
+    assert controller.view["admin"]["confirmingRemovePicture"] is False
+    controller.pick("bread")
+
+    # Leaving Admin cancels pending removal confirmation
+    controller.askRemovePicture()
+    assert controller.view["admin"]["confirmingRemovePicture"] is True
+    controller.go("sell")
+    admin(controller)
+    assert controller.view["admin"]["confirmingRemovePicture"] is False
+    assert controller.products["bread"].picture == saved
+
+    # Guarded Remove picture inside PicturePicker: double tap keeps photo, Remove it removes and closes picker
+    controller.openPictures()
+    wait_idle(controller)
+    tap(916, 88)  # Remove picture in PicturePicker
+    assert controller.view["admin"]["confirmingRemovePicture"] is True
+    assert controller.products["bread"].picture == saved
+    tap(916, 88)  # Keep it at the exact same coordinates
+    assert controller.view["admin"]["confirmingRemovePicture"] is False
+    assert controller.products["bread"].picture == saved
+    tap(916, 88)  # Remove picture
+    tap(738, 88)  # Remove it
+    assert controller.products["bread"].picture == b""
+    assert not controller.view["admin"]["pictures"]["open"]
+    assert controller.view["admin"]["confirmingRemovePicture"] is False
+
+
+def test_direct_category_picker_saves_once_and_group_picker_lists_existing_groups(screen, monkeypatch) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller)
+    controller.pick("bread")
+
+    saves = 0
+    original_put = controller.till.put_product
+
+    def counted_put(*args, **kwargs):
+        nonlocal saves
+        saves += 1
+        return original_put(*args, **kwargs)
+
+    monkeypatch.setattr(controller.till, "put_product", counted_put)
+
+    # Selecting the current category does not write; selecting a different category writes once
+    controller.openCategoryPicker()
+    controller.setCategory(controller.products["bread"].category)
+    assert saves == 0
+    controller.openCategoryPicker()
+    controller.setCategory("Gifts")
+    assert saves == 1
+    assert controller.products["bread"].category == "Gifts"
+
+    # Creating a group via Naming flow, then picking it directly on another product without typing
+    controller.openGroupPicker()
+    assert controller.view["admin"]["pickingGroup"] is True
+    controller.newGroup()
+    type_name(controller, "artisan loaves")
+    assert controller.products["bread"].group_name == "Artisan loaves"
+
+    controller.pick("pie")
+    controller.openGroupPicker()
+    assert "Artisan loaves" in controller.view["admin"]["groupChoices"]
+    saves = 0
+    controller.setGroup("Artisan loaves")
+    assert saves == 1
+    assert controller.products["pie"].group_name == "Artisan loaves"
+    assert not controller.view["admin"]["pickingGroup"]
+
+    # Choosing No group clears group_name in one tap
+    controller.openGroupPicker()
+    controller.setGroup("")
+    assert controller.products["pie"].group_name == ""
 
 
 def test_catalogue_picture_files_round_trip_and_stay_inside_the_csv_folder(screen, tmp_path) -> None:

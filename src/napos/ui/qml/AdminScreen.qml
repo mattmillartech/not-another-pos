@@ -5,22 +5,11 @@ Item {
     required property var app
     property var v: componentRoot.app.view
     property var a: v.admin
-    Header { app: componentRoot.app; title: "ADMIN  \u00b7  Products"; admin: true; bannerRight: 444 }
-    Image {
-        x: 452; y: 4; width: 48; height: 48; source: a.picture || ""
-        fillMode: Image.PreserveAspectFit
-        visible: !detail.busy
-    }
-    Btn {
-        x: 508; y: 4; width: 162; height: 48; visible: !detail.busy && !!a.key
-        text: a.picture ? "Change picture" : "Add picture"
-        onTapped: componentRoot.app.openPictures()
-    }
-    Btn {
-        x: 678; y: 4; width: 162; height: 48; visible: !detail.busy && !!a.picture
-        text: "Remove picture"
-        onTapped: componentRoot.app.removePicture()
-    }
+    Item {
+        anchors.fill: parent
+        visible: !a.pictures.open
+
+    Header { app: componentRoot.app; title: "ADMIN  \u00b7  Products"; admin: true; bannerRight: 840 }
     Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: componentRoot.app.go("sell") }
     Row {
         x: 8
@@ -50,7 +39,7 @@ Item {
         spacing: 8
         Btn {
             width: 224
-            height: 54
+            height: 40
             size: 16
             selected: a.search !== ""
             text: a.search ? "Search: " + a.search : "Search"
@@ -58,26 +47,45 @@ Item {
         }
         Btn {
             width: 180
-            height: 54
+            height: 40
             size: 16
-            selected: a.categoryFilter !== ""
-            text: a.categoryFilter || "All categories"
-            onTapped: componentRoot.app.cycleAdminCategory()
+            selected: a.categoryFilter !== "" || !!a.pickingAdminCategory
+            text: (a.categoryFilter || "All categories") + " \u25be"
+            onTapped: componentRoot.app.toggleAdminCategoryPicker()
         }
         Btn {
             width: 80
-            height: 54
+            height: 40
             size: 16
             enabled: a.filtered
             text: "Clear"
             onTapped: componentRoot.app.clearAdminFilters()
         }
     }
+    Row {
+        objectName: "adminCategoryChips"
+        x: 8
+        y: 172
+        spacing: 6
+        visible: !a.pickingAdminCategory
+        Repeater {
+            model: a.adminCategoryChips
+            Btn {
+                width: Math.floor((500 - (a.adminCategoryChips.length - 1) * 6) / Math.max(1, a.adminCategoryChips.length))
+                height: 36
+                size: 14
+                selected: modelData.on
+                text: modelData.label
+                onTapped: modelData.more ? componentRoot.app.toggleAdminCategoryPicker() : componentRoot.app.setAdminCategory(modelData.value)
+            }
+        }
+    }
     Column {
         objectName: "adminProductList"
         x: 8
-        y: 190
-        spacing: 8
+        y: 214
+        spacing: 4
+        visible: !a.pickingAdminCategory
         Repeater {
             model: a.list
             Btn {
@@ -91,12 +99,62 @@ Item {
             }
         }
     }
+    Item {
+        objectName: "adminCategoryPicker"
+        x: 8
+        y: 172
+        width: 500
+        height: 588
+        visible: !!a.pickingAdminCategory
+        Btn {
+            width: 500
+            height: 48
+            size: 17
+            selected: a.categoryFilter === ""
+            text: "All categories"
+            onTapped: componentRoot.app.setAdminCategory("")
+        }
+        Grid {
+            y: 56
+            columns: 2
+            spacing: 8
+            Repeater {
+                model: a.pickingAdminCategory ? a.adminCategoryChoices : []
+                Btn {
+                    width: 246
+                    height: 48
+                    size: 17
+                    selected: a.categoryFilter === modelData
+                    text: modelData
+                    onTapped: componentRoot.app.setAdminCategory(modelData)
+                }
+            }
+        }
+        Pager {
+            y: 524
+            visible: a.adminCategoryPages > 1
+            buttonWidth: 112
+            labelWidth: 120
+            barHeight: 64
+            page: a.adminCategoryPage
+            pages: a.adminCategoryPages
+            onTurned: function(delta) { componentRoot.app.turnAdminCategories(delta) }
+        }
+        Btn {
+            x: a.adminCategoryPages > 1 ? 372 : 0
+            y: 524
+            width: a.adminCategoryPages > 1 ? 128 : 500
+            height: 64
+            text: "Close"
+            onTapped: componentRoot.app.toggleAdminCategoryPicker()
+        }
+    }
     Column {
         x: 8
         y: 280
         width: 500
         spacing: 16
-        visible: a.list.length === 0
+        visible: !a.pickingAdminCategory && a.list.length === 0
         Label {
             width: 500
             horizontalAlignment: Text.AlignHCenter
@@ -118,7 +176,7 @@ Item {
         y: 624
         width: 500
         height: 64
-        visible: !detail.busy && v.message !== ""
+        visible: !detail.busy && !a.pickingAdminCategory && v.message !== ""
         wrapMode: Text.WordWrap
         maximumLineCount: 3
         elide: Text.ElideRight
@@ -131,6 +189,7 @@ Item {
         objectName: "adminPager"
         x: 8
         y: 696
+        visible: !a.pickingAdminCategory
         buttonWidth: 160
         labelWidth: 164
         barHeight: 64
@@ -143,18 +202,74 @@ Item {
         y: 128
         width: 480
         height: 630
-        property bool busy: a.pricing || a.receiving || a.correcting || !!a.editingTare || !!a.attaching || !!a.marking
+        property bool busy: a.pricing || a.receiving || a.correcting || !!a.editingTare || !!a.attaching || !!a.marking || !!a.pickingCategory || !!a.pickingGroup
         id: detail
+        Rectangle {
+            x: 0
+            y: 2
+            width: 48
+            height: 48
+            radius: 6
+            color: "white"
+            border.color: "#8b949e"
+            visible: !detail.busy && !!a.key && !!a.picture
+            Image {
+                anchors.fill: parent
+                anchors.margins: 2
+                source: a.picture || ""
+                fillMode: Image.PreserveAspectFit
+            }
+        }
         Label {
-            width: 344
+            x: (!detail.busy && !!a.key && !!a.picture) ? 56 : 0
+            y: 0
+            height: 52
+            verticalAlignment: Text.AlignVCenter
+            width: (detail.busy || !a.key) ? 480 : !a.picture ? 272 : a.confirmingRemovePicture ? 108 : 132
             wrapMode: Text.WordWrap
             maximumLineCount: 2
             elide: Text.ElideRight
-            font.pixelSize: 24
+            font.pixelSize: 22
+            fontSizeMode: Text.Fit
+            minimumPixelSize: 14
             font.bold: true
             text: a.newName ? ("New: " + a.newName + (a.newBarcode ? " (" + a.newBarcode + ")" : "")) : a.attaching && !a.attachPicked ? "Pick a product on the left" : a.name
         }
-        Btn { x: 360; width: 120; height: 52; visible: !detail.busy && !!a.key; text: "Rename"; onTapped: componentRoot.app.renameProduct() }
+        Btn {
+            x: 278; y: 2; width: 118; height: 48; size: 15
+            visible: !detail.busy && !!a.key && !a.picture
+            text: "Add picture"
+            onTapped: componentRoot.app.openPictures()
+        }
+        Btn {
+            x: 194; y: 2; width: 78; height: 48; size: 15
+            visible: !detail.busy && !!a.key && !!a.picture && !a.confirmingRemovePicture
+            text: "Picture"
+            onTapped: componentRoot.app.openPictures()
+        }
+        Btn {
+            x: 278; y: 2; width: 118; height: 48; size: 15
+            danger: true
+            visible: !detail.busy && !!a.key && !!a.picture && !a.confirmingRemovePicture
+            text: "Remove picture"
+            onTapped: componentRoot.app.askRemovePicture()
+        }
+        // Keep it takes the exact slot of Remove picture, so a double tap keeps the photo.
+        Btn {
+            x: 170; y: 2; width: 102; height: 48; size: 15
+            danger: true
+            selected: true
+            visible: !detail.busy && !!a.key && !!a.picture && !!a.confirmingRemovePicture
+            text: "Remove it"
+            onTapped: componentRoot.app.confirmRemovePicture()
+        }
+        Btn {
+            x: 278; y: 2; width: 118; height: 48; size: 15
+            visible: !detail.busy && !!a.key && !!a.picture && !!a.confirmingRemovePicture
+            text: "Keep it"
+            onTapped: componentRoot.app.cancelRemovePicture()
+        }
+        Btn { x: 402; y: 2; width: 78; height: 48; size: 15; visible: !detail.busy && !!a.key; text: "Rename"; onTapped: componentRoot.app.renameProduct() }
 
         Column {
             y: 58
@@ -167,7 +282,7 @@ Item {
             }
             Row {
                 spacing: 8
-                Btn { width: 156; height: 48; size: 17; text: "Category: " + a.category; onTapped: componentRoot.app.cycleCategory() }
+                Btn { width: 156; height: 48; size: 17; text: "Category: " + a.category + " \u25be"; onTapped: componentRoot.app.openCategoryPicker() }
                 Btn { width: 68; height: 48; size: 17; text: "New"; onTapped: componentRoot.app.newCategory() }
                 Btn { width: 240; height: 48; selected: a.weighed; text: a.weighed ? "Sold by weight: yes" : "Sold by weight: no"; onTapped: componentRoot.app.toggleWeighed() }
             }
@@ -189,7 +304,7 @@ Item {
             }
             Row {
                 spacing: 8
-                Btn { width: a.weighed ? 156 : 232; height: 48; size: 16; text: "Group: " + (a.groupName || "none"); onTapped: componentRoot.app.editGroup() }
+                Btn { width: a.weighed ? 156 : 232; height: 48; size: 16; text: "Group: " + (a.groupName || "none") + " \u25be"; onTapped: componentRoot.app.openGroupPicker() }
                 Btn { width: a.weighed ? 156 : 240; height: 48; size: 16; text: "Size: " + (a.sizeLabel || "none"); onTapped: componentRoot.app.editSize() }
                 Btn { width: 152; height: 48; size: 16; visible: !!a.weighed; text: "Default tare: " + (a.tareText || "none"); onTapped: componentRoot.app.editTare() }
             }
@@ -252,10 +367,110 @@ Item {
         }
 
         Item {
+            objectName: "productCategoryPicker"
             y: 64
             width: 480
             height: 560
-            visible: detail.busy && !a.correcting && !a.attaching && !a.marking
+            visible: !!a.pickingCategory
+            Label {
+                width: 480
+                wrapMode: Text.WordWrap
+                text: "Choose a category for " + a.name
+            }
+            Grid {
+                y: 36
+                columns: 2
+                spacing: 8
+                Repeater {
+                    model: a.pickingCategory ? a.categoryChoices : []
+                    Btn {
+                        width: 236
+                        height: 48
+                        size: 17
+                        selected: modelData === a.category
+                        text: modelData
+                        onTapped: componentRoot.app.setCategory(modelData)
+                    }
+                }
+            }
+            Pager {
+                y: 380
+                visible: a.categoryPages > 1
+                buttonWidth: 140
+                labelWidth: 184
+                barHeight: 48
+                page: a.categoryPage
+                pages: a.categoryPages
+                onTurned: function(delta) { componentRoot.app.turnCategoryPicker(delta) }
+            }
+            Row {
+                y: 440
+                spacing: 8
+                Btn { width: 328; height: 56; primary: true; text: "New category"; onTapped: componentRoot.app.newCategory() }
+                Btn { width: 144; height: 56; text: "Cancel"; onTapped: componentRoot.app.closeCategoryPicker() }
+            }
+            Label { y: 504; width: 480; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
+        }
+
+        Item {
+            objectName: "productGroupPicker"
+            y: 64
+            width: 480
+            height: 560
+            visible: !!a.pickingGroup
+            Label {
+                width: 480
+                wrapMode: Text.WordWrap
+                text: "Choose a group for " + a.name + ". Products in the same group share one sale-screen tile."
+            }
+            Btn {
+                y: 52
+                width: 480
+                height: 48
+                selected: !a.groupName
+                text: "No group"
+                onTapped: componentRoot.app.setGroup("")
+            }
+            Grid {
+                y: 108
+                columns: 2
+                spacing: 8
+                Repeater {
+                    model: a.pickingGroup ? a.groupChoices : []
+                    Btn {
+                        width: 236
+                        height: 48
+                        size: 17
+                        selected: modelData === a.groupName
+                        text: modelData
+                        onTapped: componentRoot.app.setGroup(modelData)
+                    }
+                }
+            }
+            Pager {
+                y: 388
+                visible: a.groupPages > 1
+                buttonWidth: 140
+                labelWidth: 184
+                barHeight: 48
+                page: a.groupPage
+                pages: a.groupPages
+                onTurned: function(delta) { componentRoot.app.turnGroupPicker(delta) }
+            }
+            Row {
+                y: 444
+                spacing: 8
+                Btn { width: 328; height: 56; primary: true; text: "New group"; onTapped: componentRoot.app.newGroup() }
+                Btn { width: 144; height: 56; text: "Cancel"; onTapped: componentRoot.app.closeGroupPicker() }
+            }
+            Label { y: 508; width: 480; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
+        }
+
+        Item {
+            y: 64
+            width: 480
+            height: 560
+            visible: detail.busy && !a.correcting && !a.attaching && !a.marking && !a.pickingCategory && !a.pickingGroup
             Label {
                 font.pixelSize: 30
                 text: a.editingTare
@@ -323,12 +538,15 @@ Item {
             Label { y: 500; width: 464; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
         }
     }
+    }
     PicturePicker { app: componentRoot.app;
         anchors.fill: parent
         z: 2
         visible: !!a.pictures.open
         pictures: a.pictures
         productName: a.name
+        hasPicture: !!a.picture
+        confirmingRemove: !!a.confirmingRemovePicture
         message: v.message
     }
 }
