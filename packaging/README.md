@@ -67,7 +67,7 @@ Install with the distribution's package manager, for example `sudo apt-get insta
    ```
    ```ini
    [Service]
-   Environment=NAPOS_DATA_DIR=%h/path/to/your-till-folder
+   Environment="NAPOS_DATA_DIR=%h/path/to/your-till-folder"
    ```
 
 ### Windows 10/11
