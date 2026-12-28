@@ -29,7 +29,7 @@ Status: early implementation, not ready for real selling yet. The screens can be
 - A sale that has taken money, or has a card payment waiting, survives a crash or a closed till with everything on it. Its own clerk, or the admin, settles it before the till sells again.
 - Discounts on one line or the whole sale, allowed by an admin passcode or a separate discount code. A code for a fixed amount works once per sale. Only the admin can set a one-off price for a line.
 - An unpaid basket can be held while someone else is served, and resumed later with the prices and discounts it had. It survives a restart, and stays saved after it is resumed until its sale is done.
-- Refunds made against the original sale: returned items are picked with plus and minus buttons, and confirming saves the refund immediately in one step (enter any card refund amount shown on the saved screen on the standalone terminal). Later: post-sale payment corrections against a saved sale are planned work; for an unfinished checkout before saving, use **Reverse payment**.
+- Refunds made against the original sale: returned items are picked with plus and minus buttons, and confirming saves the refund immediately in one step (enter any card refund amount shown on the saved screen on the standalone terminal). An admin can correct the way a saved sale was recorded as paid; for an unfinished checkout before saving, use **Reverse payment**.
 - A refund gives money back first, with one limit that comes before it: a method that pays only for marked products can never be left paying for more than the marked products the customer keeps. Its vouchers go back whole, and never so many that the goods kept would be underpaid. The clerk can give one voucher fewer and the money instead, where that leaves the limit intact.
 - A method limited to marked products is always refunded in its own form. Each product, and each sale line at the time of sale, has the methods that may pay for it.
 - Payouts to workers and suppliers: a saved rate times a quantity, fractions included, or a typed amount, from the cash drawer or paid another way. The kinds of payee, the payees and the rates are set up in the app. A supplier's payout can receive its stock, or go with stock received before. The history has totals per payee.
@@ -44,7 +44,7 @@ Status: early implementation, not ready for real selling yet. The screens can be
 Qt 6 with QML screens, and Python (PySide6) for the logic.
 
 - Pricing, rounding, refunds and reports live in plain Python modules that do not import Qt, so they can be tested alone.
-- Scale, printer, drawer and database work runs off the screen thread.
+- The till's database connection stays on the screen thread. Scale, printer and drawer work, passcode hashing, CSV and report files, the search for pictures and automatic backups, which use a connection of their own, run off it.
 - Linux is the first target, on Ubuntu 24.04 LTS, Arch Linux and Fedora. Windows 10 and Windows 11 are targets too.
 - The main alternative considered was C# with Avalonia. It checks more at compile time, but Qt is the stronger fit for a Linux-first touch till.
 - Qt Virtual Keyboard is offered under GPL-3.0, which suits this project's licence.
@@ -67,7 +67,7 @@ Rules for the data:
 
 - Money is stored as whole cents and weights as fixed-point numbers.
 - A sale line keeps the name, category, supplier, price, unit and discount as they were at the time. A payment keeps the rules of its method as they were at the time.
-- Sales are not edited. A refund is saved immediately as a new immutable record linked to the original sale (planned post-sale payment corrections will also be linked records rather than edits).
+- Sales are not edited. A refund is saved immediately as a new immutable record linked to the original sale. A correction of the way a sale was paid is a linked record too, and the payment it corrects cannot be changed.
 - A payment reversed before its sale is finished leaves a record: checkout number, clerk, time, method, amount and who allowed it. It is written before the payment leaves the basket, and the database refuses to change or delete it.
 - Each payment is saved as it is taken, and a card payment before its amount goes into the terminal. What is saved goes in the step that saves the sale or records the reversal, so it is never lost and never counted twice.
 - A sale is committed under a unique checkout number before the receipt prints. A reprint never opens the drawer or records another sale.
@@ -81,8 +81,8 @@ Rules for the data:
 
 The till has to start without anyone typing a long key.
 
-- Where the computer has a working TPM 2.0, the database key is sealed to it.
-- Where it does not, the key sits in a file that only the till's account can read. That protects backups and a removed copy of the database, but not a stolen computer. On Windows the file is only as private as the folder it is in, so keep it in the till account's own folder.
+- Planned (not yet built): where the computer has a working TPM 2.0, seal the database key to it.
+- Currently, the till always stores the database key in an account-only `till.key` file that only the till's account can read. That protects backups and a removed copy of the database, but not a stolen computer. On Windows the file is only as private as the folder it is in, so keep it in the till account's own folder.
 - A recovery key is shown once, at setup, to be written down and kept somewhere else.
 
 The documentation will say plainly what each choice protects against.
