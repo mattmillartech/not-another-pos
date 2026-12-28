@@ -15,8 +15,13 @@ from ui_helpers import tap as click_view
 
 from napos import demo
 from napos.agent.exchange import CATALOG, Exchange
-from napos.domain.discount import Discount
+from napos.domain.access import Person
+from napos.domain.discount import CODE, Discount
+from napos.domain.sale import Product
+from napos.domain.tax import TaxSettings
 from napos.services import agent as agent_service
+from napos.services.access import hash_passcode
+from napos.services.till import open_demo
 from napos.ui.controller import ADMIN_ROWS, Controller, demo_till
 from napos.ui.window import make_view
 
@@ -1841,6 +1846,8 @@ def test_a_code_or_undo_cannot_change_a_price_the_admin_set(screen) -> None:
     controller.openLineDiscount()
     give_code(controller, "555")
     assert controller.view["total"] == "$4.00" and "admin set this price" in controller.view["message"]
+    controller.adminDiscount()
+    enter(controller)
     controller.removeDiscount()
     assert controller.view["total"] == "$6.50" and not controller.view["canUndo"]
 
@@ -4197,7 +4204,8 @@ def test_undo_does_not_bring_back_an_admin_line_discount(screen, kind, by) -> No
     controller.typeQuantity(0)
     controller.openLineDiscount()
     if by == "removed":
-        controller.discountCode()  # the staff panel leaves an admin's discount alone
+        controller.adminDiscount()
+        enter(controller)
         controller.removeDiscount()
     else:
         give_code(controller, "555")
@@ -4316,3 +4324,123 @@ def test_a_sale_that_changed_is_read_again_when_the_review_is_drawn(screen, by) 
     assert controller.view["refund"]["mode"] == "sale"
     assert "1 already back" in controller.view["refund"]["rows"][0]["sold"]
     assert controller.view["refund"]["rows"][0]["back"] == "0.5"
+
+
+def _invented_discount_controller(staff_limit: int = 1000) -> Controller:
+    """Build a controller with invented catalog and credentials for discount guard tests."""
+    people = [
+        Person("Morgan", admin=False),
+        Person("Jordan", admin=True, passcode=hash_passcode("4829")),
+    ]
+    products = [Product("mug", "Ceramic Mug", 2000, "Home", tax="none")]
+    till = open_demo(products, TaxSettings(), [], people)
+    till.set_staff_discount_limit(staff_limit)
+    till.put_code("808", Discount(CODE + "808", points=1500))
+    return Controller(till)
+
+
+@pytest.mark.parametrize("target", ["basket", "line_percent", "line_override"])
+@pytest.mark.parametrize("zero_limit", [False, True])
+def test_clerk_cannot_remove_admin_discount_in_code_mode(app, target: str, zero_limit: bool) -> None:
+    controller = _invented_discount_controller(staff_limit=0 if zero_limit else 1000)
+    try:
+        controller.start("Morgan")
+        controller.tap("mug")
+
+        if target == "basket":
+            controller.openDiscount()
+            controller.adminDiscount()
+            enter(controller, "4829")
+            type_keys(controller, "50")
+            controller.applyDiscount()
+        else:
+            controller.typeQuantity(0)
+            controller.openLineDiscount()
+            controller.adminDiscount()
+            enter(controller, "4829")
+            controller.discountKind("percent" if target == "line_percent" else "override")
+            type_keys(controller, "25" if target == "line_percent" else "12")
+            controller.applyDiscount()
+
+        expected_discount = controller.sale.discount
+        expected_line = replace(controller.sale.lines[0])
+        expected_total = controller.view["total"]
+
+        if target == "basket":
+            controller.openDiscount()
+        else:
+            controller.typeQuantity(0)
+            controller.openLineDiscount()
+
+        if not zero_limit:
+            assert controller.view["discount"]["mode"] == "staff"
+            assert controller.view["discount"]["removable"] is False
+            controller.removeDiscount()
+            assert controller.view["message"] == "Ask the admin to change this discount."
+            assert controller.sale.discount == expected_discount
+            assert controller.sale.lines[0] == expected_line
+            assert controller.view["total"] == expected_total
+            controller.discountCode()
+
+        assert controller.view["discount"]["mode"] == "code"
+        assert controller.view["discount"]["removable"] is False
+        controller.removeDiscount()
+        assert controller.view["message"] == "Ask the admin to change this discount."
+        assert controller.sale.discount == expected_discount
+        assert controller.sale.lines[0] == expected_line
+        assert controller.view["total"] == expected_total
+
+        controller.adminDiscount()
+        enter(controller, "4829")
+        assert controller.view["discount"]["mode"] == "admin"
+        assert controller.view["discount"]["removable"] is True
+        controller.removeDiscount()
+        assert controller.sale.discount is None
+        assert controller.sale.lines[0].discount_kind == ""
+        assert controller.view["total"] == "$20.00"
+    finally:
+        controller.close()
+
+
+@pytest.mark.parametrize("source", ["staff", "code"])
+@pytest.mark.parametrize("target", ["basket", "line"])
+@pytest.mark.parametrize("remove_mode", ["staff", "code"])
+def test_clerk_can_remove_staff_and_code_discounts_in_staff_and_code_modes(
+    app, source: str, target: str, remove_mode: str
+) -> None:
+    controller = _invented_discount_controller(staff_limit=1000)
+    try:
+        controller.start("Morgan")
+        controller.tap("mug")
+
+        if target == "basket":
+            controller.openDiscount()
+        else:
+            controller.typeQuantity(0)
+            controller.openLineDiscount()
+
+        if source == "staff":
+            type_keys(controller, "10")
+            controller.applyDiscount()
+        else:
+            give_code(controller, "808")
+
+        assert controller.view["total"] != "$20.00"
+
+        if target == "basket":
+            controller.openDiscount()
+        else:
+            controller.typeQuantity(0)
+            controller.openLineDiscount()
+
+        if remove_mode == "code":
+            controller.discountCode()
+
+        assert controller.view["discount"]["mode"] == remove_mode
+        assert controller.view["discount"]["removable"] is True
+        controller.removeDiscount()
+        assert controller.sale.discount is None
+        assert controller.sale.lines[0].discount_kind == ""
+        assert controller.view["total"] == "$20.00"
+    finally:
+        controller.close()
