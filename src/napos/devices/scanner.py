@@ -53,6 +53,7 @@ class KeyboardScanner(_ScannerListeners):
     """
 
     GAP = 50  # milliseconds
+    SPLIT_GUARD = 250  # milliseconds
     SHORTEST = 3
     LONGEST = 64
 
@@ -61,6 +62,7 @@ class KeyboardScanner(_ScannerListeners):
         self._typed = ""
         self._last = 0
         self._spoilt = False
+        self._split_prefix = False
 
     @property
     def connected(self) -> bool:
@@ -74,14 +76,15 @@ class KeyboardScanner(_ScannerListeners):
         self._typed = ""
         self._last = 0
         self._spoilt = False
+        self._split_prefix = False
 
     def starts_burst(self, at: int) -> bool:
         """Whether a key at this time would be the first of what may turn out to be a scan."""
-        return not self._typed or not 0 <= at - self._last <= self.GAP
+        return not self._typed or not 0 <= at - self._last <= self.SPLIT_GUARD
 
     def ends_burst(self, at: int) -> bool:
         """Whether Enter or Tab at this time would end a scan, good or spoilt, rather than typing."""
-        return 0 <= at - self._last <= self.GAP and len(self._typed.strip()) >= self.SHORTEST
+        return 0 <= at - self._last <= self.GAP and (len(self._typed.strip()) >= self.SHORTEST or self._split_prefix)
 
     def take(self) -> str | None:
         """Drop what is typed and give it to the caller, or None if it cannot be trusted as a scan."""
@@ -93,12 +96,18 @@ class KeyboardScanner(_ScannerListeners):
         """One key press: what it types, and when in milliseconds. `repeated` is a key held down."""
         if not text:
             return False  # Shift and the like
-        if not 0 <= at - self._last <= self.GAP:
-            self._typed, self._spoilt = "", False
+        gap = at - self._last
+        if not 0 <= gap <= self.GAP:
+            if self._typed and self.GAP < gap <= self.SPLIT_GUARD:
+                if len(self._typed.strip()) >= self.SHORTEST:
+                    self._split_prefix = True
+                self._typed, self._spoilt = "", True
+            else:
+                self._typed, self._spoilt, self._split_prefix = "", False, False
         self._last = at
         if text in ("\r", "\n", "\t", "\r\n"):
             code, spoilt = self._typed.strip(), self._spoilt
-            self._typed, self._spoilt = "", False
+            self._typed, self._spoilt, self._split_prefix = "", False, False
             if not spoilt and self.SHORTEST <= len(code) <= self.LONGEST:
                 self._notify(code)
                 return True

@@ -400,3 +400,62 @@ def test_fast_typing_on_non_selling_screens_types_nothing_and_says_so_where_it_s
     assert controller.input_mode == "scan"
     _type_text(view, "0001005\r", gap=10)
     assert [(line.product.key, line.quantity) for line in controller.sale.lines] == [("coffee", 1000)]
+
+
+def _send_split_scan(view: QQuickView, prefix: str, suffix: str, *, split_gap: int = 55, end: str = "\r") -> None:
+    _CLOCK[0] += 1000
+    for ch in prefix:
+        _send_key(view, Qt.Key(ord(ch.upper())), ch, gap=10)
+    for idx, ch in enumerate(suffix):
+        _send_key(view, Qt.Key(ord(ch.upper())), ch, gap=split_gap if idx == 0 else 10)
+    end_key = Qt.Key.Key_Tab if end == "\t" else Qt.Key.Key_Return
+    _send_key(view, end_key, end, gap=10)
+
+
+@pytest.mark.parametrize("end", ["\r", "\t"])
+def test_jitter_split_scan_restores_keypad_and_search_modal_without_emitting(
+    mounted: tuple[Controller, QQuickView], end: str
+) -> None:
+    controller, view = mounted
+    assert isinstance(controller.scanner, KeyboardScanner)
+    delivered: list[str] = []
+    controller.scanner.subscribe(delivered.append)
+
+    controller.start("Alex")
+    controller.tap("bread")
+
+    # Quantity keypad open with pre-scan entry: 55 ms mid-scan split restores exact entry and delivers no scan
+    controller.typeQuantity(0)
+    assert controller.input_mode == "keypad"
+    _type_text(view, "2", gap=120)
+    assert controller.view["entry"] == "2"
+    _send_split_scan(view, "123456", "7890128", split_gap=55, end=end)
+    assert controller.view["entry"] == "2"
+    assert delivered == []
+    controller.cancelEntry()
+
+    # Scan-accepting search modal open: 55 ms mid-scan split restores pre-scan text and shows retry message
+    controller._query = "bread"
+    controller.openSearch()
+    assert controller.field_takes_scan
+    assert controller.view["naming"]["text"] == "bread"
+    _send_split_scan(view, "123456", "7890128", split_gap=55, end=end)
+    assert controller.view["naming"]
+    assert controller.view["naming"]["text"] == "bread"
+    assert controller.view["naming"]["message"] == "Not read. Scan again."
+    assert delivered == []
+    controller.nameCancel()
+
+
+def test_manual_typing_at_90ms_with_quick_enter_submits_normally(
+    mounted: tuple[Controller, QQuickView],
+) -> None:
+    controller, view = mounted
+    controller.start("Alex")
+    controller.openSearch()
+    assert controller.field_takes_scan
+
+    _type_text(view, "bread", gap=90)
+    _send_key(view, Qt.Key.Key_Return, "\r", gap=40)
+    assert not controller.view["naming"]
+    assert controller._query == "bread"
