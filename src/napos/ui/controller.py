@@ -1988,7 +1988,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             "pages": pages,
             "key": p.key,
             "name": p.name,
-            "picture": picture_source(p.picture),
+            "picture": picture_source(p.picture) if self._screen == "admin" else "",
             "price": money(p.price),
             "pricing": self._pricing,
             "pictures": self._picture_view(),
@@ -2002,6 +2002,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     def _picture_view(self) -> dict[str, Any]:
         start = self._picture_page * PICTURES_PER_PAGE
+        on_admin = self._screen == "admin"
         return {
             "open": bool(self._picture_for),
             "busy": self._picture_busy,
@@ -2009,7 +2010,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             "pages": max(1, (len(self._picture_choices) + PICTURES_PER_PAGE - 1) // PICTURES_PER_PAGE),
             "error": self._picture_error,
             "choices": [
-                {"name": name, "source": picture_source(data), "index": index}
+                {"name": name, "source": picture_source(data) if on_admin else "", "index": index}
                 for index, (name, data) in enumerate(self._picture_choices[start : start + PICTURES_PER_PAGE], start)
             ],
         }

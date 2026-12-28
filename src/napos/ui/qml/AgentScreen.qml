@@ -17,6 +17,8 @@ Item {
                 id: preview
                 anchors.fill: parent
                 fillMode: Image.PreserveAspectFit
+                asynchronous: true
+                cache: true
                 source: parent.parent.picture
             }
             Label { anchors.centerIn: parent; text: "No picture"; visible: preview.source.toString() === "" }

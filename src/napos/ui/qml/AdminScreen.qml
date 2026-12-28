@@ -9,6 +9,8 @@ Item {
     Image {
         x: 452; y: 4; width: 48; height: 48; source: a.picture || ""
         fillMode: Image.PreserveAspectFit
+        asynchronous: true
+        cache: true
         visible: !detail.busy
     }
     Btn {

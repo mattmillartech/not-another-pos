@@ -12,6 +12,7 @@ from PySide6.QtQuick import QQuickView
 
 from ..devices import KeyboardScanner
 from .controller import Controller
+from .pictures import PICTURE_PROVIDER, picture_provider
 
 RunMode = Literal["demo", "trial"]
 
@@ -41,6 +42,8 @@ class TillView(QQuickView):
     def __init__(self, controller: Controller) -> None:
         super().__init__()
         self.controller = controller  # must outlive the screens
+        self._picture_provider = picture_provider()  # must outlive async QML image requests
+        self.engine().addImageProvider(PICTURE_PROVIDER, self._picture_provider)
         self._before_burst = controller.field_snapshot()
         self._scan_ended: int | None = None  # when the Enter or Tab that ended the last scan came
 

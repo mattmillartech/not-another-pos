@@ -2,23 +2,31 @@
 
 from __future__ import annotations
 
-import base64
 import ctypes
+import hashlib
 import os
 import re
 import stat
 import sys
+import threading
+from collections import OrderedDict
 from collections.abc import Iterable
 from ctypes import wintypes
+from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path, PureWindowsPath
 from struct import Struct
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QStandardPaths, Qt
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSize, QStandardPaths, Qt
 from PySide6.QtGui import QImage, QImageReader, QImageWriter, QPainter
+from PySide6.QtQml import QQmlImageProviderBase
+from PySide6.QtQuick import QQuickImageProvider
 
 from ..domain.sale import MAX_PICTURE_BYTES
 
+PICTURE_PROVIDER = "pictures"
+PICTURE_URL_PREFIX = f"image://{PICTURE_PROVIDER}/"
+PICTURE_CACHE_MAX_BYTES = 32 * 1024 * 1024  # bounded memory cap for cached raw/decoded pictures
 SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".webp"})
 FORMATS = (b"jpeg", b"png", b"webp")
 MAX_FILE_BYTES = 12 * 1024 * 1024  # input encoded bytes, including metadata
@@ -43,8 +51,146 @@ MAX_STORAGE_DESCRIPTOR_BYTES = 4096  # fixed buffer for one local volume query, 
 WINDOWS_MAX_PATH = 260  # Win32 MAX_PATH, enough for the system Windows directory
 
 
+@dataclass
+class _PictureEntry:
+    raw: bytes
+    image: QImage | None
+    byte_size: int
+    object_ids: list[int]
+
+
+class PictureCache:
+    """Thread-safe, memory-bounded LRU cache mapping content hashes to decoded QImages."""
+
+    def __init__(self, max_bytes: int = PICTURE_CACHE_MAX_BYTES, provider_name: str = PICTURE_PROVIDER) -> None:
+        self._max_bytes = max(1, max_bytes)
+        self._provider_name = provider_name
+        self._lock = threading.Lock()
+        self._entries: OrderedDict[str, _PictureEntry] = OrderedDict()
+        self._by_id: dict[int, tuple[bytes, str]] = {}
+        self._total_bytes = 0
+
+    @property
+    def total_bytes(self) -> int:
+        with self._lock:
+            return self._total_bytes
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._entries)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+            self._by_id.clear()
+            self._total_bytes = 0
+
+    def _drop_entry_locked(self, digest: str, entry: _PictureEntry) -> None:
+        self._total_bytes -= entry.byte_size
+        for obj_id in entry.object_ids:
+            existing = self._by_id.get(obj_id)
+            if existing is not None and existing[1] == digest:
+                del self._by_id[obj_id]
+
+    def _evict_locked(self, keep: str | None = None) -> None:
+        while self._total_bytes > self._max_bytes and self._entries:
+            oldest_key = next(iter(self._entries))
+            if oldest_key == keep and len(self._entries) == 1:
+                break
+            if oldest_key == keep:
+                self._entries.move_to_end(oldest_key)
+                continue
+            evicted_key, evicted = self._entries.popitem(last=False)
+            self._drop_entry_locked(evicted_key, evicted)
+
+    def register(self, picture: bytes) -> str:
+        if not picture:
+            return ""
+        obj_id = id(picture)
+        with self._lock:
+            hit = self._by_id.get(obj_id)
+            if hit is not None and hit[0] is picture and hit[1] in self._entries:
+                digest = hit[1]
+                self._entries.move_to_end(digest)
+                return f"image://{self._provider_name}/{digest}"
+
+        digest = hashlib.sha256(picture).hexdigest()
+        with self._lock:
+            entry = self._entries.get(digest)
+            if entry is not None:
+                self._entries.move_to_end(digest)
+                if obj_id not in entry.object_ids:
+                    entry.object_ids.append(obj_id)
+                self._by_id[obj_id] = (picture, digest)
+            else:
+                size = len(picture)
+                self._entries[digest] = _PictureEntry(raw=picture, image=None, byte_size=size, object_ids=[obj_id])
+                self._by_id[obj_id] = (picture, digest)
+                self._total_bytes += size
+                self._evict_locked(keep=digest)
+        return f"image://{self._provider_name}/{digest}"
+
+    def image(self, digest: str, requested_size: QSize | None = None) -> QImage:
+        with self._lock:
+            entry = self._entries.get(digest)
+            if entry is None:
+                return QImage()
+            self._entries.move_to_end(digest)
+            cached = entry.image
+            raw = entry.raw if cached is None else b""
+
+        if cached is None:
+            decoded = QImage.fromData(raw)
+            if decoded.isNull():
+                return QImage()
+            with self._lock:
+                entry = self._entries.get(digest)
+                if entry is not None and entry.image is None:
+                    decoded_bytes = decoded.sizeInBytes() + len(entry.raw)
+                    if decoded_bytes <= self._max_bytes:
+                        self._total_bytes += decoded_bytes - entry.byte_size
+                        entry.image = decoded
+                        entry.byte_size = decoded_bytes
+                        self._entries.move_to_end(digest)
+                        self._evict_locked(keep=digest)
+                    else:
+                        del self._entries[digest]
+                        self._drop_entry_locked(digest, entry)
+            cached = decoded
+
+        if requested_size is not None and requested_size.width() > 0 and requested_size.height() > 0:
+            return cached.scaled(
+                requested_size,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        return cached
+
+
+class PictureProvider(QQuickImageProvider):
+    """Serve content-hashed catalogue pictures from an in-memory PictureCache."""
+
+    def __init__(self, cache: PictureCache) -> None:
+        super().__init__(QQmlImageProviderBase.ImageType.Image)
+        self._cache = cache
+
+    def requestImage(self, id: str, size: QSize, requestedSize: QSize) -> QImage:
+        image = self._cache.image(id, requestedSize)
+        if not image.isNull():
+            size.setWidth(image.width())
+            size.setHeight(image.height())
+        return image
+
+
+_PICTURE_CACHE = PictureCache()
+
+
+def picture_provider() -> PictureProvider:
+    return PictureProvider(_PICTURE_CACHE)
+
+
 def picture_source(picture: bytes) -> str:
-    return "data:image/jpeg;base64," + base64.b64encode(picture).decode("ascii") if picture else ""
+    return _PICTURE_CACHE.register(picture)
 
 
 def _windows_usb_volume(kernel: ctypes.CDLL, drive: str) -> bool:

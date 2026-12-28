@@ -3466,7 +3466,7 @@ def test_picture_picker_paging_change_and_removal_on_a_new_product(screen, tmp_p
     controller._search_for("paper cup")
     controller.changed.emit()
     tiles = controller.view["tiles"]
-    assert len(tiles) == 1 and tiles[0]["picture"].startswith("data:image/jpeg;base64,")
+    assert len(tiles) == 1 and tiles[0]["picture"].startswith("image://pictures/")
     assert tiles[0]["price"] == "$2.00"
     admin(controller)
     tap(750, 25)  # Remove picture
