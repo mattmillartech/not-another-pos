@@ -196,6 +196,20 @@ class TillView(QQuickView):
             return
 
         if mode == "keypad":
+            if key == Qt.Key.Key_Escape:
+                if not repeated:
+                    controller.keypadCancel()
+                event.accept()
+                return
+            if is_enter:
+                if not repeated:
+                    controller.keypadConfirm()
+                event.accept()
+                return
+            if is_clear:
+                controller.keypadClear()
+                event.accept()
+                return
             if key == Qt.Key.Key_Backspace:
                 controller.key("back")
                 event.accept()

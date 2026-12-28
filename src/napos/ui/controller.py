@@ -2792,6 +2792,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     def key(self, pressed: str) -> None:
         if self._drawer_action is not None and self._drawer_action.kind == "no_sale":
             return
+        if self._drawer_action is None and self._screen == "close" and self._confirming_close:
+            return
         if pressed == "back":
             self._entry = self._entry[:-1]
         else:
@@ -2819,6 +2821,150 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             if len(candidate) <= 8:
                 self._entry = candidate
         self._emit()
+
+    def keypadClear(self) -> None:
+        """Clear the active keypad entry without touching unrelated screen state."""
+        if not self._keypad_active():
+            return
+        if self._drawer_action is None and self._screen == "close" and self._confirming_close:
+            return
+        if self._entry:
+            self._entry = ""
+            self._emit()
+
+    def keypadConfirm(self) -> None:
+        """Invoke the active keypad panel's primary commit action."""
+        if not self._keypad_active():
+            return
+        if self._drawer_action is not None:
+            self.drawerConfirm()
+            return
+        screen = self._screen
+        if screen == "sell":
+            if self._discounting:
+                if self._discounting == "code":
+                    self.applyCode()
+                else:
+                    self.applyDiscount()
+            elif self._custom:
+                self.acceptCustomAmount()
+            elif self._entering_tare:
+                self.acceptTare()
+            else:
+                self.acceptEntry()
+            return
+        if screen == "pay":
+            if self._pay == "cash":
+                self.acceptCash()
+            elif self._pay == "others":
+                if self._staged_card:
+                    self.startCard()
+            elif self._pay == "amount":
+                self.acceptOther()
+            return
+        if screen == "close":
+            if not self._confirming_close:
+                self.saveCount()
+            return
+        if screen == "admin":
+            if self._editing_tare:
+                self.saveTare()
+            elif self._receiving:
+                self.saveReceive()
+            elif self._correcting:
+                self.saveCorrection()
+            elif self._pricing:
+                self.savePrice()
+            return
+        if screen == "settings":
+            if self._new_code is not None:
+                self.saveCode()
+            elif self._editing_staff_limit:
+                self.saveStaffDiscountLimit()
+            elif self.till.tax.enabled and self._rate is not None:
+                self.saveRate()
+            return
+        if screen == "refund":
+            if self._desk.typing is not None:
+                self.refundTyped()
+            elif self._desk.past is None or self._desk.number is None:
+                self.refundOpenTyped()
+            return
+        if screen == "payouts":
+            if self._payouts.tab == "pay" and not self._payouts.reviewing:
+                if self._payouts.stage == "amount":
+                    self.payoutReview()
+                elif self._payouts.stage == "stock":
+                    self.payoutStockSet()
+            elif self._payouts.tab not in ("pay", "history") and self._payouts.pricing:
+                self.payoutSavePrice()
+            return
+        if screen == "methods" and self._methods.pricing:
+            self.methodSaveFace()
+
+    def keypadCancel(self) -> None:
+        """Dismiss the active keypad panel, cancel the active sub-state, or clear the entry."""
+        if not self._keypad_active():
+            return
+        if self._drawer_action is not None:
+            self.drawerCancel()
+            return
+        screen = self._screen
+        if screen == "sell":
+            if self._discounting:
+                self.closeDiscount()
+            elif self._custom:
+                self.cancelCustomAmount()
+            elif self._entering_tare:
+                self.cancelTare()
+            else:
+                self.cancelEntry()
+            return
+        if screen == "pay":
+            if self._pay == "others":
+                if self._staged_card:
+                    self.cancelCard()
+                else:
+                    self.payMode("cash")
+            elif self._pay == "amount":
+                self.payMode("others")
+            elif self._pay == "cash":
+                self.keypadClear()
+            return
+        if screen == "close":
+            if self._confirming_close:
+                self.cancelClose()
+            else:
+                self.keypadClear()
+            return
+        if screen == "admin":
+            self.pick(self._admin)
+            return
+        if screen == "settings":
+            if self._new_code is not None:
+                self.cancelCode()
+            elif self._editing_staff_limit:
+                self.cancelStaffDiscountLimit()
+            elif self.till.tax.enabled and self._rate is not None:
+                self.cancelRate()
+            return
+        if screen == "refund":
+            if self._desk.typing is not None:
+                self.refundTypeCancel()
+            else:
+                self.keypadClear()
+            return
+        if screen == "payouts":
+            if self._payouts.tab == "pay" and not self._payouts.reviewing:
+                if self._payouts.stage == "stock":
+                    self.payoutStockPick("")
+                elif self._payouts.stage == "amount":
+                    self.keypadClear()
+            elif self._payouts.tab not in ("pay", "history") and self._payouts.pricing:
+                self.payoutPick(0)
+            return
+        if screen == "methods" and self._methods.pricing:
+            self.methodPick(self._methods.picked)
 
     @Slot()
     def captureTare(self) -> None:
