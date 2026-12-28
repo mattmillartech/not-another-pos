@@ -26,18 +26,19 @@ Rectangle {
     Component { id: devicesScreenComponent; DevicesScreen { app: componentRoot.app } }
     Component { id: sellScreenComponent; SellScreen { app: componentRoot.app } }
     Component { id: drawerScreenComponent; DrawerScreen { app: componentRoot.app } }
+    Component { id: receiptPreviewModalComponent; ReceiptPreviewModal { app: componentRoot.app } }
     Component { id: lockScreenComponent; LockScreen { app: componentRoot.app } }
     Component { id: nameScreenComponent; NameScreen { app: componentRoot.app } }
     width: 1024
     height: 768
-    color: "#20262c"
+    color: Theme.windowBg
 
     Rectangle {
         anchors.centerIn: parent
         width: 1024
         height: 768
         scale: Math.min(parent.width / width, parent.height / height)
-        color: "#eef1f4"
+        color: Theme.canvasBg
         clip: true
 
         Loader {
@@ -71,6 +72,10 @@ Rectangle {
         Loader {
             anchors.fill: parent
             sourceComponent: componentRoot.app.view.drawer.kind ? drawerScreenComponent : null
+        }
+        Loader {
+            anchors.fill: parent
+            sourceComponent: (componentRoot.app.view.receiptPreview && componentRoot.app.view.receiptPreview.open) ? receiptPreviewModalComponent : null
         }
         Loader {
             anchors.fill: parent

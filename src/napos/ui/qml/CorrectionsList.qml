@@ -19,7 +19,7 @@ Item {
     width: 1024
     height: 712
 
-    Label { x: 24; y: 20; font.pixelSize: 24; font.bold: true; text: "Payments corrected" }
+    Label { x: 24; y: 20; font.pixelSize: Theme.fontHeading; font.bold: true; text: "Payments corrected" }
     Row {
         x: 704
         y: 12
@@ -46,13 +46,13 @@ Item {
         y: 68
         width: 976
         wrapMode: Text.WordWrap
-        font.pixelSize: 18
-        color: "#4a545e"
+        font.pixelSize: Theme.fontBody
+        color: Theme.textMuted
         text: list.note || (list.mode === "totals" ? "What each way of paying gained or lost by corrections." : "Each payment correction recorded in this day.")
     }
 
     // Totals view (per-method net deltas)
-    Label { x: 24; y: 120; visible: list.mode === "totals" && list.ways.length === 0; font.pixelSize: 18; text: "No change in the totals by way of paying." }
+    Label { x: 24; y: 120; visible: list.mode === "totals" && list.ways.length === 0; font.pixelSize: Theme.fontBody; text: "No change in the totals by way of paying." }
     Grid {
         visible: list.mode === "totals"
         x: 24
@@ -65,15 +65,15 @@ Item {
             Item {
                 width: 468
                 height: 40
-                Label { width: 320; height: 40; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: 18; text: modelData.way }
-                Label { x: 328; width: 140; height: 40; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: 18; text: modelData.amount }
-                Rectangle { y: 39; width: 468; height: 1; color: "#c3cad1" }
+                Label { width: 320; height: 40; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: Theme.fontBody; text: modelData.way }
+                Label { x: 328; width: 140; height: 40; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; text: modelData.amount }
+                Rectangle { y: 39; width: 468; height: 1; color: Theme.borderSubtle }
             }
         }
     }
 
     // By sale view (paged per-sale audit entries)
-    Label { x: 24; y: 120; visible: list.mode === "by_sale" && list.entries.length === 0; font.pixelSize: 18; text: "No payment corrections recorded." }
+    Label { x: 24; y: 120; visible: list.mode === "by_sale" && list.entries.length === 0; font.pixelSize: Theme.fontBody; text: "No payment corrections recorded." }
     Column {
         visible: list.mode === "by_sale"
         x: 24
@@ -85,11 +85,11 @@ Item {
             Item {
                 width: 976
                 height: 74
-                Label { y: 6; width: 240; height: 28; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: 16; font.bold: true; text: modelData.sale + "  \u00b7  " + modelData.when }
-                Label { x: 248; y: 6; width: 728; height: 28; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: 17; font.bold: true; text: modelData.change }
-                Label { y: 38; width: 580; height: 28; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: 15; color: "#4a545e"; text: modelData.reason }
-                Label { x: 596; y: 38; width: 380; height: 28; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: 15; color: "#4a545e"; text: modelData.by }
-                Rectangle { y: 73; width: 976; height: 1; color: "#c3cad1" }
+                Label { y: 6; width: 240; height: 28; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: Theme.fontMd; font.bold: true; text: modelData.sale + "  \u00b7  " + modelData.when }
+                Label { x: 248; y: 6; width: 728; height: 28; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: Theme.fontMd; font.bold: true; text: modelData.change }
+                Label { y: 38; width: 580; height: 28; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: modelData.reason }
+                Label { x: 596; y: 38; width: 380; height: 28; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: modelData.by }
+                Rectangle { y: 73; width: 976; height: 1; color: Theme.borderSubtle }
             }
         }
     }

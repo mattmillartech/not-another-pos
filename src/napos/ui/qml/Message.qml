@@ -5,7 +5,7 @@ Label {
     id: componentRoot
     required property var app
     wrapMode: Text.WordWrap
-    color: componentRoot.app.view.messageGood ? "#14633f" : "#a3261b"
+    color: componentRoot.app.view.messageGood ? Theme.primary : Theme.danger
     font.bold: true
     text: componentRoot.app.view.message
 }

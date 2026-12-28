@@ -84,7 +84,7 @@ Use the left panel for a searchable list and the right for details. Tabs cover P
 
 ### Product files
 
-**Products → Import CSV** adds and changes products from a file in four steps: choose the file, match its columns (**<** and **>** go through them), look at the preview, commit. It reads this till's own export and the Square and Shopify ones. **Export CSV** writes every product, and **Export template** an example.
+**Products → Import CSV** adds and changes products from a file in four steps: choose the file, match its columns (**<** and **>** go through them), look at the preview, commit. It reads this till's own export and the Square and Shopify ones. **Export CSV** writes every product, and **Export template** an example. Each asks which folder to save in, shows the file name, and **Save here** writes it.
 
 - Only matched columns change a product. A column headed `option label` is read as the size label. A blank barcode, short code, group, size, supplier or tax rate means none (for tax, the default). Any other blank cell leaves the product as it is. A file with no `supplier` column leaves every supplier as it is. Only a column headed `supplier` is matched by itself. In a Shopify file, a product's later rows take the supplier of its first row if they have none. A supplier's name is at most 40 letters and cannot be **No supplier** or **Custom amounts**, on the screen or in a file.
 - The preview lists every change to every product. Nothing is written while any row has an error, and a commit saves all rows or none.
@@ -101,6 +101,8 @@ Use the left panel for a searchable list and the right for details. Tabs cover P
 While an invoice is owed, a refund takes its part off the invoice. Once it is paid, the refund gives that money back the way it came, or as cash.
 
 ## Correct how a saved sale was paid
+
+**Receipt** on a past sale, or **View receipt** on an invoice, shows the receipt on screen without printing it. **Reprint receipt** is there too when the till has a printer.
 
 **Sales → sale → Correct payment**. Pick the payment that was recorded wrongly, how it was really paid and why, then **Record correction** and the admin passcode, which allows that one record. The sale and its payment stay as they were rung up; the correction is a record beside them with the clerk, the admin, the time and the reason, and the screen lists the latest ones. A correction can itself be corrected, and earlier ones are listed a page at a time. **Correct payment** stays on the screen with the reason beside it when nothing on the sale can be corrected, and past sales that were corrected are marked in the list.
 
@@ -183,7 +185,7 @@ Confirming asks for the admin passcode, also from the admin screens. The passcod
 - **Saved layouts** keeps the days, rows and columns under a name. Tap one to have it again. **Save changes**, **Save as a new layout** and **Delete this layout** work on them. **Keep it** takes the exact place of **Delete this layout**, so a double tap keeps the layout.
 - **Voucher claim** lists every voucher payment with its receipt number, count and face value, how much of that was used and how much was not, then the vouchers handed back. The total to claim is the count and face value left.
 - **Payouts** has one row per payee or per payout, less what was reversed.
-- **Day closes** lists past day closes, newest first, with **Date**, **Admin**, **Expected**, **Counted** and **Over / short**, the total over or short under the list, and **Export CSV**. Tap a row or its **Z-report** button to open that close's summary, and **Back to reports** to return.
+- **Day closes** lists past day closes, newest first, with **Date**, **Admin**, **Expected**, **Counted** and **Over / short**, the total over or short under the list, and **Export CSV**. **All**, **Today**, **7 days**, **30 days** and **Variance only** narrow the list and its file, and **Reset** clears them. Tap a row or its **Z-report** button to open that close's summary, and **Back to reports** to return.
 - **Export CSV** asks for a folder, as product files do, and never replaces a file. The file has headings, rows and the total first, then the lines under the total, the days and when it was made. Weights typed and from the scale have columns of their own. Amounts are plain numbers, a reversed payout has its quantity below zero as well as its amounts, and text that a spreadsheet would run as a formula gets an apostrophe in front. The file is not encrypted.
 
 **Show report**, **Export CSV** and **Save here** have nothing that acts under a second tap. The demo's Close day starts from made-up takings that no sale stands behind, and its report since the last close says so.

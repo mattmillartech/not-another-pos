@@ -10,7 +10,7 @@ Rectangle {
     readonly property bool customReason: !!screen.d.reason && (screen.d.reasons || []).indexOf(screen.d.reason) === -1
     readonly property int footerY: 668
     readonly property int footerHeight: 72
-    color: "#eef1f4"
+    color: Theme.canvasBg
     MouseArea { anchors.fill: parent }  // nothing underneath can be touched
 
     Header { app: screen.app; title: "Cash drawer"; admin: !!screen.d.admin }
@@ -32,7 +32,7 @@ Rectangle {
             x: 24
             y: 152
             spacing: 8
-            Label { font.pixelSize: 22; font.bold: true; text: "Reason" }
+            Label { font.pixelSize: Theme.fontTitle; font.bold: true; text: "Reason" }
             Repeater {
                 model: screen.d.reasons || []
                 Btn { width: 556; selected: screen.d.reason === modelData; text: modelData; onTapped: screen.app.drawerReason(modelData) }
@@ -52,7 +52,7 @@ Rectangle {
             spacing: 8
             visible: !!screen.d.needsAmount
             Label { text: screen.d.kind === "cash_drop" ? "Cash taken out of the drawer" : "Cash put in the drawer" }
-            Label { font.pixelSize: 48; text: "$" + (v.entry || "0") }
+            Label { font.pixelSize: Theme.fontDisplayLg; text: "$" + (v.entry || "0") }
             Keypad { app: screen.app; }
         }
         Label {
@@ -71,7 +71,7 @@ Rectangle {
             height: 84
             wrapMode: Text.WordWrap
             maximumLineCount: 3
-            color: screen.d.message ? "#a3261b" : "#4a545e"
+            color: screen.d.message ? Theme.danger : Theme.textMuted
             font.bold: !!screen.d.message
             text: screen.d.message || screen.d.hint || ""
         }
@@ -92,7 +92,7 @@ Rectangle {
         y: screen.footerY - 8
         width: 976
         height: 1
-        color: "#d5dbe1"
+        color: Theme.divider
     }
 
     Column {
@@ -101,8 +101,8 @@ Rectangle {
         width: 600
         spacing: 16
         visible: !!screen.d.done
-        Label { width: 600; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: 32; font.bold: true; text: screen.d.done || "" }
-        Label { width: 600; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: 22; text: screen.d.message || "" }
+        Label { width: 600; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontH1; font.bold: true; text: screen.d.done || "" }
+        Label { width: 600; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontTitle; text: screen.d.message || "" }
     }
     Btn {
         x: 212
@@ -113,21 +113,13 @@ Rectangle {
         onTapped: screen.app.drawerCancel()
     }
 
-    Rectangle {
-        anchors.fill: parent
+    ModalOverlay {
         visible: !!screen.d.asking
-        color: "#99000000"
-        MouseArea { anchors.fill: parent }
-        Rectangle {
-            anchors.centerIn: parent
-            anchors.verticalCenterOffset: 96  // its buttons clear the reasons underneath
-            width: 520
-            height: 240
-            radius: 12
-            color: "white"
-            Label { x: 24; y: 24; width: 472; wrapMode: Text.WordWrap; maximumLineCount: 4; font.pixelSize: 22; text: screen.d.asking || "" }
-            Btn { x: 24; y: 144; width: 228; height: 72; text: "Go back"; onTapped: screen.app.drawerAnswer(false) }
-            Btn { x: 268; y: 144; width: 228; height: 72; primary: true; text: "Record it anyway"; onTapped: screen.app.drawerAnswer(true) }
-        }
+        dialogWidth: 520
+        dialogHeight: 240
+        dialogVerticalOffset: 96  // its buttons clear the reasons underneath
+        Label { x: 24; y: 24; width: 472; wrapMode: Text.WordWrap; maximumLineCount: 4; font.pixelSize: Theme.fontTitle; text: screen.d.asking || "" }
+        Btn { x: 24; y: 144; width: 228; height: 72; text: "Go back"; onTapped: screen.app.drawerAnswer(false) }
+        Btn { x: 268; y: 144; width: 228; height: 72; primary: true; text: "Record it anyway"; onTapped: screen.app.drawerAnswer(true) }
     }
 }

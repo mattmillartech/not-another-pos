@@ -46,7 +46,7 @@ Item {
         Row {
             y: 60; spacing: 8
             Btn { width: 116; height: 48; size: 16; enabled: !!screen.cal.canPrev; text: "< month"; onTapped: screen.app.reportCalendarMonth(-1) }
-            Label { width: 228; height: 48; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; font.bold: true; font.pixelSize: 19; text: screen.cal.monthLabel || "" }
+            Label { width: 228; height: 48; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; font.bold: true; font.pixelSize: Theme.fontBody; text: screen.cal.monthLabel || "" }
             Btn { width: 116; height: 48; size: 16; text: "Today"; onTapped: screen.app.reportPickToday() }
             Btn { width: 116; height: 48; size: 16; enabled: !!screen.cal.canNext; text: "month >"; onTapped: screen.app.reportCalendarMonth(1) }
         }
@@ -54,7 +54,7 @@ Item {
             y: 114; spacing: 4
             Repeater {
                 model: screen.cal.weekdays || []
-                Label { width: 82; height: 22; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; font.bold: true; font.pixelSize: 14; color: "#4a545e"; text: modelData }
+                Label { width: 82; height: 22; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; font.bold: true; font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: modelData }
             }
         }
         Grid {
@@ -96,13 +96,13 @@ Item {
         }
     }
     Label {
-        x: 8; y: 636; width: 600; wrapMode: Text.WordWrap; font.pixelSize: 16; color: "#4a545e"
+        x: 8; y: 636; width: 600; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontMd; color: Theme.textMuted
         visible: !screen.pickingDate && !!screen.r.byMethod && !warning.text
         text: "The same amounts as in Close day. A sale paid two ways has no discount or tax of its own for each, so there are no such columns."
     }
     Label {
         id: warning
-        x: 8; y: 636; width: 600; height: 52; wrapMode: Text.WordWrap; verticalAlignment: Text.AlignVCenter; font.bold: true; color: "#a3261b"
+        x: 8; y: 636; width: 600; height: 52; wrapMode: Text.WordWrap; verticalAlignment: Text.AlignVCenter; font.bold: true; color: Theme.danger
         visible: !screen.pickingDate
         text: screen.v.message || screen.r.unfinished || ""
     }
@@ -112,7 +112,7 @@ Item {
     // ----- saved layouts -----
     Label { x: 624; y: 126; font.bold: true; text: "Saved layouts" }
     Label {
-        x: 624; y: 160; width: 392; wrapMode: Text.WordWrap; color: "#4a545e"
+        x: 624; y: 160; width: 392; wrapMode: Text.WordWrap; color: Theme.textMuted
         visible: (screen.r.layouts || []).length === 0
         text: "None yet. Save what is chosen here under a name, to have it again in one tap."
     }

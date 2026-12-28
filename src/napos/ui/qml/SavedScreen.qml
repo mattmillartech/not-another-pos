@@ -10,14 +10,14 @@ Item {
         anchors.horizontalCenter: parent.horizontalCenter
         y: 72
         // In the demo the devices only pretend, and the screen has to say so.
-        Label { visible: !!v.saved.simulated; anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: 16; color: "#4a545e"; text: v.saved.simulated || "" }
+        Label { visible: !!v.saved.simulated; anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: v.saved.simulated || "" }
         spacing: 12
-        Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: 36; text: "Sale " + (v.saved.receipt || "") + " done" }
+        Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: Theme.fontDisplaySm; text: "Sale " + (v.saved.receipt || "") + " done" }
         Label {
             objectName: "savedChangeHero"
             visible: !!v.saved.hasChange
             anchors.horizontalCenter: parent.horizontalCenter
-            font.pixelSize: 60
+            font.pixelSize: Theme.fontDisplayXl
             font.bold: true
             text: "Change " + (v.saved.change || "")
         }
@@ -25,7 +25,7 @@ Item {
             objectName: "savedOutcomeHero"
             visible: !v.saved.hasChange
             anchors.horizontalCenter: parent.horizontalCenter
-            font.pixelSize: 48
+            font.pixelSize: Theme.fontDisplayLg
             font.bold: true
             text: v.saved.invoice ? "Invoice recorded" : "Paid in full"
         }
@@ -34,19 +34,19 @@ Item {
             width: 960
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.WordWrap
-            font.pixelSize: 20
-            color: "#16202a"
+            font.pixelSize: Theme.fontLg
+            color: Theme.textPrimary
             text: v.saved.invoice || ""
         }
-        Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: 24; text: "Total " + (v.saved.total || "") }
+        Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: Theme.fontHeading; text: "Total " + (v.saved.total || "") }
         Rectangle {
             anchors.horizontalCenter: parent.horizontalCenter
             width: 720
             height: deviceAlerts.height + 20
             visible: !!(v.saved.printerAlert || v.saved.drawerAlert || v.saved.reprintStatus)
-            radius: 8
-            color: (v.saved.printerAlert || v.saved.drawerAlert) ? "#fff8eb" : "#edf7ed"
-            border.color: (v.saved.printerAlert || v.saved.drawerAlert) ? "#d9822b" : "#2e7d32"
+            radius: Theme.radiusMd
+            color: (v.saved.printerAlert || v.saved.drawerAlert) ? Theme.warningSurface : Theme.successSurface
+            border.color: (v.saved.printerAlert || v.saved.drawerAlert) ? Theme.warningBorder : Theme.successBorder
             Column {
                 id: deviceAlerts
                 x: 16; y: 10; width: 688; spacing: 4
@@ -54,27 +54,27 @@ Item {
                     visible: !!v.saved.printerAlert
                     width: 688
                     wrapMode: Text.WordWrap
-                    font.pixelSize: 17
+                    font.pixelSize: Theme.fontMd
                     font.bold: true
-                    color: "#8a4b08"
+                    color: Theme.warningText
                     text: v.saved.printerAlert || ""
                 }
                 Label {
                     visible: !!v.saved.drawerAlert
                     width: 688
                     wrapMode: Text.WordWrap
-                    font.pixelSize: 17
+                    font.pixelSize: Theme.fontMd
                     font.bold: true
-                    color: "#8a4b08"
+                    color: Theme.warningText
                     text: v.saved.drawerAlert || ""
                 }
                 Label {
                     visible: !!v.saved.reprintStatus
                     width: 688
                     wrapMode: Text.WordWrap
-                    font.pixelSize: 17
+                    font.pixelSize: Theme.fontMd
                     font.bold: true
-                    color: "#1f5c24"
+                    color: Theme.successText
                     text: v.saved.reprintStatus || ""
                 }
             }
@@ -84,9 +84,9 @@ Item {
             width: 720
             height: saleLines.height + 20
             visible: !!(v.saved.items && v.saved.items.length > 0)
-            radius: 8
-            color: "white"
-            border.color: "#c3cad1"
+            radius: Theme.radiusMd
+            color: Theme.surface
+            border.color: Theme.borderSubtle
             Column {
                 id: saleLines
                 x: 16; y: 10; width: 688; spacing: 6
@@ -103,8 +103,8 @@ Item {
                             anchors.rightMargin: 16
                             anchors.verticalCenter: parent.verticalCenter
                             elide: Text.ElideRight
-                            font.pixelSize: 16
-                            color: "#16202a"
+                            font.pixelSize: Theme.fontMd
+                            color: Theme.textPrimary
                             text: modelData.label || ""
                         }
                         Label {
@@ -113,14 +113,14 @@ Item {
                             anchors.right: parent.right
                             anchors.verticalCenter: parent.verticalCenter
                             horizontalAlignment: Text.AlignRight
-                            font.pixelSize: 16
+                            font.pixelSize: Theme.fontMd
                             font.features: ({ "tnum": 1 })
-                            color: "#16202a"
+                            color: Theme.textPrimary
                             text: modelData.price || ""
                         }
                     }
                 }
-                Label { visible: !!v.saved.more; width: 688; font.pixelSize: 16; font.bold: true; text: v.saved.more || "" }
+                Label { visible: !!v.saved.more; width: 688; font.pixelSize: Theme.fontMd; font.bold: true; text: v.saved.more || "" }
             }
         }
         Row {
