@@ -3470,6 +3470,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._close_devices()
         self._devices = self.hardware.open(self.till.devices)
         self.printer, self.scale = self._devices.printer, self._devices.scale
+        self._printer_call = Patience("printer", PRINTER_WAIT)
         self.till.use_drawer(self._devices.drawer)
 
     def stop_timers(self) -> None:
