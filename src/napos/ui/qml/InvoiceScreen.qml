@@ -8,7 +8,16 @@ Item {
     property var i: v.invoices
     property string mode: i.mode || ""
     property var one: i.one || ({})
-    Header { app: screen.app; title: "ADMIN  \u00b7  Invoices"; admin: true; adminNav: true }
+    readonly property string backTarget: topBar.backText
+    Header {
+        id: topBar
+        app: screen.app
+        admin: true
+        section: true
+        title: "Invoices"
+        backText: screen.mode === "done" ? "" : screen.mode === "pay" || screen.mode === "undo" ? "Invoices" : "Admin"
+        onBack: screen.mode === "pay" || screen.mode === "undo" ? screen.app.invoiceCancel() : screen.app.go("admin_home")
+    }
 
     // ----- the lists -----
     Item {

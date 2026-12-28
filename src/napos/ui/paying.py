@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from PySide6.QtCore import Slot
 
@@ -14,9 +14,9 @@ from ..domain.invoices import CUSTOMER_LENGTH, DEFAULT_TERM, TERM_DAYS, TERMS, d
 from ..domain.methods import EXCEPTIONS, FREE_CHANGE, MAX_CHANGE, OtherMethod
 from ..domain.money import money
 from ..domain.refunds import CARDS
-from ..domain.sale import Payment, Sale
+from ..domain.sale import Payment
 from ..services.invoices import short_note
-from ..services.till import Till
+from .state import ControllerHost
 
 MOST_VOUCHERS = 40  # in one payment
 CUSTOMERS = 4  # saved customers on one page
@@ -34,35 +34,8 @@ class Billing:
     query: str = ""
 
 
-class Paying:
+class Paying(ControllerHost):
     """The part of the controller behind the panels of PayScreen.qml that open from Other payment methods."""
-
-    if TYPE_CHECKING:  # what the controller has
-        till: Till
-        sale: Sale
-        now: Callable[[], float]
-        _entry: str
-        _pay: str
-        _staged_card: str
-        _reversing: bool
-        _unsaved: int | None
-        _drawer_activity: int
-
-        def _emit(self, message: str = "") -> None: ...
-        def _open_naming(
-            self,
-            purpose: str,
-            text: str = "",
-            *,
-            title: str = "",
-            hint: str = "",
-            done: Callable[[str], str] | None = None,
-        ) -> None: ...
-        def _split(self) -> int: ...
-        def _typed_cents(self) -> int | None: ...
-        def _pay_step(self, change: Callable[[], object]) -> str: ...
-        def _finish_or_stay(self, change: int) -> None: ...
-        def _ask_admin(self, then: str, message: str = "", act: Callable[[str], None] | None = None) -> None: ...
 
     def _reset_paying(self) -> None:
         self._other = ""  # the method the owner set up that is open

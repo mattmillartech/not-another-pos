@@ -15,7 +15,7 @@ from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtQml import QQmlExpression, qmlContext
 from PySide6.QtQuick import QQuickItem, QQuickView
 from PySide6.QtTest import QTest
-from ui_helpers import admin, enter, sell, type_keys
+from ui_helpers import admin, enter, sell, type_keys, wait_out_shield
 
 from napos.ui.controller import Controller
 from napos.ui.window import make_view
@@ -202,6 +202,7 @@ def test_admin_list_screens_use_list_row_with_unified_selection_and_press_states
             assert _border_color_hex(row) == "#6b7580", screen_name
 
             pos = _center_in_scene(row)
+            wait_out_shield(view)
             QTest.mousePress(view, Qt.MouseButton.LeftButton, pos=pos)
             QTest.qWait(30)
             assert row.property("pressed") is True, screen_name
@@ -223,6 +224,7 @@ def test_admin_list_screens_use_list_row_with_unified_selection_and_press_states
 
             # Pressing a selected row changes fill to #c9d8e6
             pos = _center_in_scene(row)
+            wait_out_shield(view)
             QTest.mousePress(view, Qt.MouseButton.LeftButton, pos=pos)
             QTest.qWait(30)
             assert row.property("pressed") is True, screen_name
@@ -284,6 +286,7 @@ def test_report_closes_list_row_striping_press_and_single_invocation(app: QGuiAp
         # 1. Tap row body -> highlights row on press and opens close exactly once
         controller.opened_closes.clear()
         body_pos = _center_in_scene(rows[1], x_frac=0.2, y_frac=0.5)
+        wait_out_shield(view)
         QTest.mousePress(view, Qt.MouseButton.LeftButton, pos=body_pos)
         QTest.qWait(30)
         assert rows[1].property("pressed") is True
@@ -314,6 +317,7 @@ def test_report_closes_list_row_striping_press_and_single_invocation(app: QGuiAp
 
         controller.opened_closes.clear()
         btn_pos = _center_in_scene(z_btn)
+        wait_out_shield(view)
         QTest.mousePress(view, Qt.MouseButton.LeftButton, pos=btn_pos)
         QTest.qWait(30)
         assert row0.property("pressed") is False

@@ -9,6 +9,7 @@ Rectangle {
     Component { id: startScreenComponent; StartScreen { app: componentRoot.app } }
     Component { id: payScreenComponent; PayScreen { app: componentRoot.app } }
     Component { id: savedScreenComponent; SavedScreen { app: componentRoot.app } }
+    Component { id: adminHomeScreenComponent; AdminHomeScreen { app: componentRoot.app } }
     Component { id: adminScreenComponent; AdminScreen { app: componentRoot.app } }
     Component { id: agentScreenComponent; AgentScreen { app: componentRoot.app } }
     Component { id: importScreenComponent; ImportScreen { app: componentRoot.app } }
@@ -22,6 +23,7 @@ Rectangle {
     Component { id: methodScreenComponent; MethodScreen { app: componentRoot.app } }
     Component { id: staffScreenComponent; StaffScreen { app: componentRoot.app } }
     Component { id: settingsScreenComponent; SettingsScreen { app: componentRoot.app } }
+    Component { id: taxScreenComponent; TaxScreen { app: componentRoot.app } }
     Component { id: shopScreenComponent; ShopScreen { app: componentRoot.app } }
     Component { id: devicesScreenComponent; DevicesScreen { app: componentRoot.app } }
     Component { id: sellScreenComponent; SellScreen { app: componentRoot.app } }
@@ -33,6 +35,16 @@ Rectangle {
     height: 768
     color: Theme.windowBg
 
+    // Where an admin screen stands: the screen, and where its Back leads.
+    readonly property string place: app.view.screen + "|" + (screenLoader.item && screenLoader.item.backTarget !== undefined ? screenLoader.item.backTarget : "")
+    property bool wasAdmin: false
+    onPlaceChanged: {
+        const admin = !!app.view.adminScreen
+        if (admin || wasAdmin) shieldTimer.restart()
+        wasAdmin = admin
+    }
+    Timer { id: shieldTimer; interval: Qt.styleHints.mouseDoubleClickInterval }
+
     Rectangle {
         anchors.centerIn: parent
         width: 1024
@@ -42,6 +54,7 @@ Rectangle {
         clip: true
 
         Loader {
+            id: screenLoader
             anchors.fill: parent
             sourceComponent: {
                 switch (componentRoot.app.view.screen) {
@@ -49,6 +62,7 @@ Rectangle {
                 case "start": return startScreenComponent
                 case "pay": return payScreenComponent
                 case "saved": return savedScreenComponent
+                case "admin_home": return adminHomeScreenComponent
                 case "admin": return adminScreenComponent
                 case "agent": return agentScreenComponent
                 case "import": return importScreenComponent
@@ -62,6 +76,7 @@ Rectangle {
                 case "methods": return methodScreenComponent
                 case "staff": return staffScreenComponent
                 case "settings": return settingsScreenComponent
+                case "tax": return taxScreenComponent
                 case "shop": return shopScreenComponent
                 case "devices": return devicesScreenComponent
                 case "backups": return backupScreenComponent
@@ -80,6 +95,14 @@ Rectangle {
         Loader {
             anchors.fill: parent
             sourceComponent: componentRoot.app.view.lock.title ? lockScreenComponent : componentRoot.app.view.naming.title ? nameScreenComponent : null
+        }
+        // The second tap of a double tap must not reach what has just taken this one's place.
+        // Touches and clicks only: the scanner and keyboard are not held up.
+        MouseArea {
+            objectName: "inputShield"
+            anchors.fill: parent
+            enabled: shieldTimer.running
+            acceptedButtons: Qt.AllButtons
         }
     }
 }

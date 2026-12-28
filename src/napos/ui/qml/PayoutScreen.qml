@@ -11,7 +11,25 @@ Item {
     property var v: screen.app.view
     property var p: v.payouts
     property string mode: p.mode || ""
-    Header { app: screen.app; title: "ADMIN  \u00b7  Payouts"; admin: true; adminNav: true; navEnabled: !(screen.p.files && screen.p.files.busy) }
+    readonly property bool looking: mode === "history" && !!(p.looking && p.looking.title)
+    readonly property string backTarget: topBar.backText
+    Header {
+        id: topBar
+        app: screen.app
+        admin: true
+        section: true
+        title: "Payouts"
+        backText: screen.mode === "done" ? "" : screen.mode === "review" ? "Pay out" : screen.mode === "reverse" ? "Payout"
+            : screen.mode === "export" ? "Payouts" : screen.looking ? "History" : "Admin"
+        navEnabled: !(screen.p.files && screen.p.files.busy)
+        onBack: {
+            if (screen.mode === "review") screen.app.payoutChange()
+            else if (screen.mode === "reverse") screen.app.payoutKeep()
+            else if (screen.mode === "export") screen.app.payoutCancelExport()
+            else if (screen.looking) screen.app.payoutLook(0)
+            else screen.app.go("admin_home")
+        }
+    }
     Row {
         x: 8
         y: 64
