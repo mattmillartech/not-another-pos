@@ -719,7 +719,11 @@ MIGRATIONS = (
         WHERE first.group_name = product.group_name COLLATE NOCASE ORDER BY first.rowid LIMIT 1
     ) WHERE group_name <> '';
     """,
-    # 33: free-text notes on a sale and on individual lines, kept across hold, restart recovery, and saved sales.
+    # 33: optional cash denomination breakdown recorded when closing the day
+    """
+    ALTER TABLE day_close ADD COLUMN denominations TEXT;
+    """,
+    # 34: free-text notes on a sale and on individual lines, kept across hold, restart recovery, and saved sales.
     """
     ALTER TABLE sale ADD COLUMN note TEXT NOT NULL DEFAULT '';
     ALTER TABLE sale_line ADD COLUMN note TEXT NOT NULL DEFAULT '';

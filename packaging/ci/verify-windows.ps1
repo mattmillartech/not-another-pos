@@ -11,7 +11,7 @@ $app = Join-Path $env:LOCALAPPDATA "Programs\Not Another POS"
 $data = Join-Path $env:LOCALAPPDATA "napos\till"
 if (Test-Path $data) { throw "$data already exists. This check is for a clean machine." }
 
-function Get-UserPathEntries {
+function Get-UserPathEntry {
     $raw = [Environment]::GetEnvironmentVariable("Path", "User")
     if ([string]::IsNullOrWhiteSpace($raw)) { return @() }
     return @(
@@ -22,7 +22,7 @@ function Get-UserPathEntries {
 }
 
 function Assert-UserPathCount([int]$Expected, [string]$Context) {
-    $count = @((Get-UserPathEntries) | Where-Object { $_ -ieq $app }).Count
+    $count = @((Get-UserPathEntry) | Where-Object { $_ -ieq $app }).Count
     if ($count -ne $Expected) {
         throw "Expected HKCU\Environment\Path to contain $app $Expected time(s) $Context, found $count."
     }
@@ -119,7 +119,7 @@ finally {
 if ($restoreExit -ne 1 -or $restoreOut -notmatch "Nothing was restored\.") {
     throw "napos --restore did not pass through console stdio and exit code (exit=$restoreExit)."
 }
-Write-Host "ok: napos.cmd works via user PATH"
+Write-Output "ok: napos.cmd works via user PATH"
 
 $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
 $python = "$app\napos-runtime\python.exe"
@@ -147,7 +147,7 @@ $till = $null
 try {
     $first = Wait-ChildTillWindow -Supervisor $supervisor
     $till = $first.Process
-    Write-Host "ok: the installed till opened its window"
+    Write-Output "ok: the installed till opened its window"
 
     # With the till open, neither uninstalling nor setting up again may touch it.
     Start-Process -FilePath "$app\unins000.exe" -Wait -ArgumentList $quiet
@@ -159,7 +159,7 @@ try {
     $supervisor.Refresh()
     $till.Refresh()
     if ($supervisor.HasExited -or $till.HasExited) { throw "Setup or uninstalling closed the running till." }
-    Write-Host "ok: a running till is left alone"
+    Write-Output "ok: a running till is left alone"
 
     # Force-killing the child till must cause the supervisor to restart it after the 3-second backoff.
     $firstPid = $till.Id
@@ -173,7 +173,7 @@ try {
     if ($backoffSeconds -lt 2.5) {
         throw "The supervisor restarted the till after $([math]::Round($backoffSeconds, 2))s instead of the 3s backoff."
     }
-    Write-Host "ok: the supervisor restarted the till after a crash"
+    Write-Output "ok: the supervisor restarted the till after a crash"
 
     # Closing the till cleanly with exit code 0 must stop the supervisor without restarting.
     $null = $till.CloseMainWindow()
@@ -183,7 +183,7 @@ try {
     if (-not $supervisor.WaitForExit(10000)) { throw "The supervisor did not exit after a clean till exit." }
     $supervisor.Refresh()
     if ($supervisor.ExitCode -ne 0) { throw "The supervisor exited with $($supervisor.ExitCode) instead of 0." }
-    Write-Host "ok: a clean till exit stopped the supervisor without restarting"
+    Write-Output "ok: a clean till exit stopped the supervisor without restarting"
 }
 finally {
     if ($null -ne $supervisor -and -not $supervisor.HasExited) {
@@ -223,4 +223,4 @@ if (-not (Test-Path "$data\till.db")) { throw "Uninstalling removed the till's d
 if (Test-Path $startup) { throw "Uninstalling left the Startup shortcut." }
 if (Test-Path $menu) { throw "Uninstalling left the Start menu shortcut." }
 Assert-UserPathCount 0 "after uninstall"
-Write-Host "ok: Windows installer verified"
+Write-Output "ok: Windows installer verified"

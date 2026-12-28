@@ -207,12 +207,44 @@ class LedgerPosition:
     last_payment_correction: int = 0
 
 
+def _normalize_denominations(denominations: Mapping[int, int]) -> dict[int, int]:
+    """Validate positive cent keys and non-negative integer counts, returning non-zero pairs largest first."""
+    normalized: dict[int, int] = {}
+    for denom, qty in sorted(denominations.items(), reverse=True):
+        if type(denom) is not int or denom <= 0:
+            raise ValueError("denomination value must be a positive integer")
+        if type(qty) is not int or qty < 0:
+            raise ValueError("denomination counts cannot be negative")
+        if qty > 0:
+            normalized[denom] = qty
+    return normalized
+
+
+def serialize_denominations(denominations: Mapping[int, int] | None) -> str | None:
+    """Serialize optional denomination counts to JSON text, or None when absent."""
+    if denominations is None:
+        return None
+    normalized = _normalize_denominations(denominations)
+    return json.dumps({str(denom): qty for denom, qty in normalized.items()})
+
+
+def parse_denominations(raw: str | None) -> dict[int, int] | None:
+    """Parse stored JSON denomination counts, or None when absent."""
+    if raw is None:
+        return None
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        return None
+    return {int(k): int(v) for k, v in data.items() if int(v) > 0}
+
+
 @dataclass(frozen=True)
 class DrawerCount:
     """A drawer count saved for the open day, and the ledger position it was taken at."""
 
     counted: int
     position: LedgerPosition
+    denominations: dict[int, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -275,6 +307,7 @@ class DayClose:
     closed_by: str
     expected: int
     counted: int
+    denominations: dict[int, int] | None = None
 
     @property
     def difference(self) -> int:
@@ -1395,6 +1428,10 @@ class Store:
         if not row:
             return None
         data = json.loads(row[0])
+        raw_denoms = data.get("denominations")
+        denominations = (
+            {int(k): int(v) for k, v in raw_denoms.items() if int(v) > 0} if isinstance(raw_denoms, dict) else None
+        )
         return DrawerCount(
             int(data["counted"]),
             LedgerPosition(
@@ -1407,32 +1444,44 @@ class Store:
                 int(data.get("last_payment_reversal", 0)),
                 int(data.get("last_payment_correction", 0)),
             ),
+            denominations,
         )
 
     def put_drawer_count(self, count: DrawerCount) -> None:
         """Persist a drawer count and the ledger position it was taken at."""
         if type(count.counted) is not int or count.counted < 0:
             raise ValueError("counted cash cannot be negative")
-        payload = json.dumps(
-            {
-                "counted": count.counted,
-                "since": count.position.since,
-                "last_sale": count.position.last_sale,
-                "last_refund": count.position.last_refund,
-                "last_event": count.position.last_event,
-                "last_payout": count.position.last_payout,
-                "last_invoice_payment": count.position.last_invoice_payment,
-                "last_payment_reversal": count.position.last_payment_reversal,
-                "last_payment_correction": count.position.last_payment_correction,
-            }
-        )
+        body: dict[str, object] = {
+            "counted": count.counted,
+            "since": count.position.since,
+            "last_sale": count.position.last_sale,
+            "last_refund": count.position.last_refund,
+            "last_event": count.position.last_event,
+            "last_payout": count.position.last_payout,
+            "last_invoice_payment": count.position.last_invoice_payment,
+            "last_payment_reversal": count.position.last_payment_reversal,
+            "last_payment_correction": count.position.last_payment_correction,
+        }
+        if count.denominations is not None:
+            normalized = _normalize_denominations(count.denominations)
+            if sum(denom * qty for denom, qty in normalized.items()) != count.counted:
+                raise ValueError("denomination total does not match counted cash")
+            body["denominations"] = {str(denom): qty for denom, qty in normalized.items()}
+        payload = json.dumps(body)
         with transaction(self.db):
             self.db.execute(
                 "INSERT INTO setting VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value",
                 (DRAWER_COUNT_SETTING, payload),
             )
 
-    def close_day(self, closed_by: str, confirmed: DayTotals, expected: int, counted: int) -> DayClose:
+    def close_day(
+        self,
+        closed_by: str,
+        confirmed: DayTotals,
+        expected: int,
+        counted: int,
+        denominations: dict[int, int] | None = None,
+    ) -> DayClose:
         """Record the close of the day that was on screen, with what was counted in the drawer.
 
         If anything has been saved since those totals were read, nothing is closed. Nor
@@ -1443,6 +1492,12 @@ class Store:
             raise ValueError("counted cash cannot be negative")
         if not closed_by:
             raise ValueError("a close needs the admin who made it")
+        normalized: dict[int, int] | None = None
+        if denominations is not None:
+            normalized = _normalize_denominations(denominations)
+            if sum(denom * qty for denom, qty in normalized.items()) != counted:
+                raise ValueError("denomination total does not match counted cash")
+        denoms_json = serialize_denominations(normalized)
         with transaction(self.db):
             if self.db.execute("SELECT 1 FROM pending_checkout").fetchone():
                 raise ValueError("a checkout that has taken money is not finished; settle it first")
@@ -1452,15 +1507,16 @@ class Store:
             self.db.execute(
                 "INSERT INTO day_close (at, closed_by, opening_float, cash_sales, cash_refunds, top_ups, drops,"
                 " expected, counted, last_sale, last_refund, last_event, payouts, last_payout, invoice_cash,"
-                " last_invoice_payment, cash_corrections, last_payment_correction)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " last_invoice_payment, cash_corrections, last_payment_correction, denominations)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (at, closed_by, confirmed.opening_float, confirmed.cash_sales, confirmed.cash_refunds,
                  confirmed.top_ups, confirmed.drops, expected, counted, confirmed.last_sale, confirmed.last_refund,
                  confirmed.last_event, confirmed.payouts, confirmed.last_payout, confirmed.invoice_cash,
-                 confirmed.last_invoice_payment, confirmed.drawer_corrections, confirmed.last_payment_correction),
+                 confirmed.last_invoice_payment, confirmed.drawer_corrections, confirmed.last_payment_correction,
+                 denoms_json),
             )  # fmt: skip
             self.db.execute("DELETE FROM setting WHERE name = ?", (DRAWER_COUNT_SETTING,))
-        return DayClose(at, closed_by, expected, counted)
+        return DayClose(at, closed_by, expected, counted, normalized)
 
     # ----- refunds -----
 
