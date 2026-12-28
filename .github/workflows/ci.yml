@@ -311,3 +311,48 @@ jobs:
           path: download
       - name: Install and verify
         run: ./packaging/ci/verify-windows.ps1 -Installer (Get-Item download/*.exe).FullName
+
+  ci-gate:
+    name: ci-gate
+    if: always()
+    needs:
+      - test
+      - arch
+      - fedora
+      - package-deb
+      - install-deb
+      - package-arch
+      - install-arch
+      - package-rpm
+      - install-rpm
+      - package-windows
+      - install-windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check upstream CI results
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          if not needs:
+              print("No upstream CI jobs reported in needs context.", file=sys.stderr)
+              sys.exit(1)
+
+          failed = []
+          for job, info in sorted(needs.items()):
+              result = info.get("result")
+              print(f"{job}: {result}")
+              if result not in {"success", "skipped"}:
+                  failed.append((job, result))
+
+          if failed:
+              summary = ", ".join(f"{job}={result}" for job, result in failed)
+              print(f"CI gate failed: {summary}", file=sys.stderr)
+              sys.exit(1)
+          PY
