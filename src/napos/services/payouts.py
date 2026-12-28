@@ -480,9 +480,9 @@ class PayoutDesk:
 
     def _history_kinds(self) -> list[str]:
         seen = [kind.name for kind in self.service.kinds.values()]
-        for payout in self.service.book.all_between(self._period().bounds()):
-            if payout.kind and payout.kind not in seen:
-                seen.append(payout.kind)
+        for kind in self.service.book.kinds_between(self._period().bounds()):
+            if kind and kind not in seen:
+                seen.append(kind)
         return seen
 
     def set_payee_filter(self, query: str) -> None:
