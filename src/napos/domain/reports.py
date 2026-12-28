@@ -271,9 +271,8 @@ def _invoice_lines(paid: Payments) -> list[tuple[str, int]]:
     return [(f"Invoice money, {way.lower()}", amount) for way, amount in paid.invoices]
 
 
-def reconcile(entries: Iterable[Entry], paid: Payments) -> Check:
-    """Add the goods up to the money, and say how far apart they are when the records disagree."""
-    goods = sum(entry.total for entry in entries)
+def reconcile_goods(goods: int, paid: Payments) -> Check:
+    """Add the goods total up to the money, and say how far apart they are when the records disagree."""
     kept = paid.taken - paid.back
     missing = (
         (paid.sales + paid.sale_rounding - paid.taken)
@@ -281,6 +280,11 @@ def reconcile(entries: Iterable[Entry], paid: Payments) -> Check:
         or (paid.sales - paid.refunds - goods)
     )
     return Check(goods, paid.rounding, paid.forfeited, kept, missing)
+
+
+def reconcile(entries: Iterable[Entry], paid: Payments) -> Check:
+    """Add the goods up to the money, and say how far apart they are when the records disagree."""
+    return reconcile_goods(sum(entry.total for entry in entries), paid)
 
 
 def in_order(ways: Iterable[Way]) -> tuple[Way, ...]:
@@ -319,7 +323,24 @@ class Table:
     problem: str = ""  # why it must not be relied on
 
 
-@dataclass
+class SalesBucket(NamedTuple):
+    """Pre-aggregated sale or refund lines for one (group, unit, weight mode) bucket."""
+
+    key: str | None
+    label: str
+    unit: str
+    typed: bool
+    quantity: int  # positive for sales, negative for refunds
+    gross: int
+    discounts: int
+    refunds: int
+    tax: int
+    first: int = 0  # earliest (id << 32) + position in this bucket
+    last: int = 0  # latest (id << 32) + position in this bucket (sales only)
+    is_sale: bool = True
+
+
+@dataclass(slots=True)
 class _Sums:
     label: Any = ""
     quantity: dict[str, int] = field(default_factory=dict)
@@ -330,16 +351,27 @@ class _Sums:
     refunds: int = 0
     tax: int = 0
 
-    def add(self, entry: Entry) -> None:
-        unit = entry.unit
-        self.quantity[unit] = self.quantity.get(unit, 0) + entry.quantity
+    def _add_amounts(
+        self, unit: str, typed: bool, quantity: int, gross: int, discounts: int, refunds: int, tax: int
+    ) -> None:
+        self.quantity[unit] = self.quantity.get(unit, 0) + quantity
         if unit:
-            how = self.typed if entry.typed else self.scale
-            how[unit] = how.get(unit, 0) + entry.quantity
-        self.gross += entry.gross
-        self.discounts += entry.discounts
-        self.refunds += entry.refunds
-        self.tax += entry.tax
+            how = self.typed if typed else self.scale
+            how[unit] = how.get(unit, 0) + quantity
+        self.gross += gross
+        self.discounts += discounts
+        self.refunds += refunds
+        self.tax += tax
+
+    def add(self, entry: Entry) -> None:
+        self._add_amounts(
+            entry.unit, entry.typed, entry.quantity, entry.gross, entry.discounts, entry.refunds, entry.tax
+        )
+
+    def add_bucket(self, bucket: SalesBucket) -> None:
+        self._add_amounts(
+            bucket.unit, bucket.typed, bucket.quantity, bucket.gross, bucket.discounts, bucket.refunds, bucket.tax
+        )
 
     @property
     def net(self) -> int:
@@ -386,15 +418,48 @@ def _grouping(group: str) -> Callable[[Entry], tuple[Any, Any]]:
     return rules[group]
 
 
-def sales_table(
-    group: str,
-    columns: Sequence[str],
-    entries: Sequence[Entry],
-    paid: Payments,
-    method_name: Callable[[str], str] = str,
-) -> Table:
-    """The sales report. Entries are sales, oldest first, then refunds: a row is named as its latest sale has it."""
-    check = reconcile(entries, paid)
+def _bucket_grouping(group: str) -> Callable[[SalesBucket], tuple[Any, Any]]:
+    """Map a SQL-aggregated bucket to the same (row key, label) pair as `_grouping`."""
+
+    def product(bucket: SalesBucket) -> tuple[Any, Any]:
+        if not bucket.key:
+            name = custom_name(bucket.label)
+            return ("", name.casefold(), ""), name
+        return (bucket.key, "", bucket.unit), bucket.label
+
+    def category(bucket: SalesBucket) -> tuple[Any, Any]:
+        if bucket.key is None:
+            return (True, ""), CUSTOM_GROUP
+        return (False, bucket.key), bucket.key or NO_CATEGORY
+
+    def supplier(bucket: SalesBucket) -> tuple[Any, Any]:
+        if bucket.key is None:
+            return (True, False, ""), CUSTOM_GROUP
+        return (False, bool(bucket.key), bucket.key.casefold()), bucket.key or NO_SUPPLIER
+
+    def day(bucket: SalesBucket) -> tuple[Any, Any]:
+        assert bucket.key is not None
+        when = date.fromisoformat(bucket.key)
+        return when, when
+
+    def clerk(bucket: SalesBucket) -> tuple[Any, Any]:
+        assert bucket.key is not None
+        return bucket.key, bucket.key
+
+    rules: dict[str, Callable[[SalesBucket], tuple[Any, Any]]] = {
+        "product": product,
+        "category": category,
+        "supplier": supplier,
+        "day": day,
+        "clerk": clerk,
+    }
+    return rules[group]
+
+
+def _sales_meta(
+    group: str, columns: Sequence[str], goods: int, paid: Payments
+) -> tuple[Check, tuple[str, ...], str, str, dict[str, str], list[str]]:
+    check = reconcile_goods(goods, paid)
     notes = []
     if paid.reversals:
         some = "1 payment" if paid.reversals == 1 else f"{paid.reversals} payments"
@@ -409,38 +474,44 @@ def sales_table(
     title = f"Sales by {GROUPS[SALES][group].lower()}"
     offered = columns_for(group)
     wanted = [column for column in offered if column in columns] or list(offered)
-    if group == BY_METHOD:
-        ways = in_order(paid.ways)
-        whole_way = (sum(way.payments for way in ways), paid.taken, paid.back, check.kept)
-        places = [list(offered).index(column) for column in wanted]
+    return check, tuple(notes), problem, title, offered, wanted
 
-        def chosen(name: str, amounts: tuple[int, ...]) -> tuple[Any, ...]:
-            return (name, *(amounts[place] for place in places))
 
-        return Table(
-            title,
-            (Column("Way of paying"), *(Column(offered[c], "count" if c == "quantity" else "money") for c in wanted)),
-            tuple(chosen(method_name(w.method), (w.payments, w.taken, w.back, w.kept)) for w in ways),
-            chosen("Total", whole_way),
-            (*check.lines(), *_invoice_lines(paid)),
-            tuple(notes),
-            problem,
-        )
+def method_sales_table(
+    columns: Sequence[str],
+    goods: int,
+    paid: Payments,
+    method_name: Callable[[str], str] = str,
+) -> Table:
+    """The 'Way of paying' sales report built from the scalar goods total and payments."""
+    check, notes, problem, title, offered, wanted = _sales_meta(BY_METHOD, columns, goods, paid)
+    ways = in_order(paid.ways)
+    whole_way = (sum(way.payments for way in ways), paid.taken, paid.back, check.kept)
+    places = [list(offered).index(column) for column in wanted]
 
-    group_of = _grouping(group)
-    found: dict[Any, _Sums] = {}
-    whole = _Sums("Total")
-    for entry in entries:
-        key, label = group_of(entry)
-        if key not in found:
-            found[key] = _Sums()
-        if entry.quantity > 0 or not found[key].label:  # a refund of an old sale does not bring back an old name
-            found[key].label = label
-        found[key].add(entry)
-        whole.add(entry)
-    in_a_row = sorted(
-        found.values(), key=lambda s: s.label.isoformat() if isinstance(s.label, date) else s.label.casefold()
+    def chosen(name: str, amounts: tuple[int, ...]) -> tuple[Any, ...]:
+        return (name, *(amounts[place] for place in places))
+
+    return Table(
+        title,
+        (Column("Way of paying"), *(Column(offered[c], "count" if c == "quantity" else "money") for c in wanted)),
+        tuple(chosen(method_name(w.method), (w.payments, w.taken, w.back, w.kept)) for w in ways),
+        chosen("Total", whole_way),
+        (*check.lines(), *_invoice_lines(paid)),
+        notes,
+        problem,
     )
+
+
+def _grouped_sales_table(
+    group: str,
+    columns: Sequence[str],
+    in_a_row: Sequence[_Sums],
+    whole: _Sums,
+    paid: Payments,
+    method_name: Callable[[str], str],
+) -> Table:
+    check, notes, problem, title, _, wanted = _sales_meta(group, columns, whole.total, paid)
     heads: tuple[Column, ...] = (Column(GROUPS[SALES][group], "date" if group == "day" else "text"),
              *(Column(COLUMNS[c], "quantity" if c == "quantity" else "money") for c in wanted))  # fmt: skip
     if whole.typed or whole.scale:  # always said, whatever columns are chosen
@@ -457,9 +528,84 @@ def sales_table(
         tuple(cells(sums) for sums in in_a_row),
         cells(whole),
         (*check.lines(), *ways_kept, *_invoice_lines(paid)),
-        tuple(notes),
+        notes,
         problem,
     )
+
+
+def sales_table_from_buckets(
+    group: str,
+    columns: Sequence[str],
+    buckets: Sequence[SalesBucket],
+    paid: Payments,
+    method_name: Callable[[str], str] = str,
+) -> Table:
+    """Finalize SQL-aggregated sales and refund buckets into a sales report Table."""
+    if group == BY_METHOD:
+        goods = sum(b.gross - b.discounts - b.refunds + b.tax for b in buckets)
+        return method_sales_table(columns, goods, paid, method_name)
+
+    group_of = _bucket_grouping(group)
+    found: dict[Any, _Sums] = {}
+    first_seen: dict[Any, tuple[int, int]] = {}
+    sale_last: dict[Any, int] = {}
+    refund_first: dict[Any, int] = {}
+    whole = _Sums("Total")
+    for bucket in buckets:
+        key, label = group_of(bucket)
+        if key not in found:
+            found[key] = _Sums()
+        seen = (0 if bucket.is_sale else 1, bucket.first)
+        if key not in first_seen or seen < first_seen[key]:
+            first_seen[key] = seen
+        if bucket.is_sale:
+            if key not in sale_last or bucket.last > sale_last[key]:
+                sale_last[key] = bucket.last
+                found[key].label = label
+        elif key not in sale_last and (key not in refund_first or bucket.first < refund_first[key]):
+            refund_first[key] = bucket.first
+            found[key].label = label
+        found[key].add_bucket(bucket)
+        whole.add_bucket(bucket)
+    in_a_row = [
+        sums
+        for _, sums in sorted(
+            found.items(),
+            key=lambda item: (
+                item[1].label.isoformat() if isinstance(item[1].label, date) else item[1].label.casefold(),
+                first_seen[item[0]],
+            ),
+        )
+    ]
+    return _grouped_sales_table(group, columns, in_a_row, whole, paid, method_name)
+
+
+def sales_table(
+    group: str,
+    columns: Sequence[str],
+    entries: Sequence[Entry],
+    paid: Payments,
+    method_name: Callable[[str], str] = str,
+) -> Table:
+    """The sales report. Entries are sales, oldest first, then refunds: a row is named as its latest sale has it."""
+    if group == BY_METHOD:
+        return method_sales_table(columns, sum(entry.total for entry in entries), paid, method_name)
+
+    group_of = _grouping(group)
+    found: dict[Any, _Sums] = {}
+    whole = _Sums("Total")
+    for entry in entries:
+        key, label = group_of(entry)
+        if key not in found:
+            found[key] = _Sums()
+        if entry.quantity > 0 or not found[key].label:  # a refund of an old sale does not bring back an old name
+            found[key].label = label
+        found[key].add(entry)
+        whole.add(entry)
+    in_a_row = sorted(
+        found.values(), key=lambda s: s.label.isoformat() if isinstance(s.label, date) else s.label.casefold()
+    )
+    return _grouped_sales_table(group, columns, in_a_row, whole, paid, method_name)
 
 
 # ----- vouchers to claim -----

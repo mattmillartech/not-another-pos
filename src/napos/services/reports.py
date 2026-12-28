@@ -33,8 +33,9 @@ from ..domain.reports import (
     columns_for,
     dates,
     export_csv,
+    method_sales_table,
     payout_table,
-    sales_table,
+    sales_table_from_buckets,
     shown,
     step_date,
     voucher_table,
@@ -294,10 +295,14 @@ class ReportDesk:
     def _make(self) -> None:
         reach, self.label, when = self._reach()
         if self.report == SALES:
-            table = sales_table(
-                self.group, self._layout().columns, self.book.entries(reach), self.book.payments(reach),
-                self.method_name,
-            )  # fmt: skip
+            paid = self.book.payments(reach)
+            columns = self._layout().columns
+            if self.group == BY_METHOD:
+                table = method_sales_table(columns, self.book.goods_total(reach), paid, self.method_name)
+            else:
+                table = sales_table_from_buckets(
+                    self.group, columns, self.book.sales_summary(self.group, reach), paid, self.method_name
+                )
         elif self.report == VOUCHERS:
             table = voucher_table(self.book.vouchers(reach), self.method_name)
         else:

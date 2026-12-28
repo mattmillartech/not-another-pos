@@ -26,6 +26,7 @@ from napos.domain.methods import OtherMethod
 from napos.domain.payouts import CASH, OTHER, Order, Payee, PayeeKind, Payout, Rate
 from napos.domain.refunds import RefundBlocked
 from napos.domain.reports import (
+    BY_METHOD,
     COLUMNS,
     GROUPS,
     SALES,
@@ -35,10 +36,12 @@ from napos.domain.reports import (
     Way,
     dates,
     export_csv,
+    method_sales_table,
     payout_table,
     quantities_text,
     returned,
     sales_table,
+    sales_table_from_buckets,
     shown,
     sold,
     step_date,
@@ -935,3 +938,190 @@ def test_calendar_date_selection_bounds_and_clamping(till: Till) -> None:
     assert desk.first == today and desk.view()["calendar"]["which"] == "first"
     desk.close_calendar()
     assert desk.view()["calendar"] == {}
+
+
+def test_report_desk_builds_all_sales_groupings_without_calling_entries(
+    till: Till, desk: ReportDesk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sale = new_sale(till, "bread", "coffee")
+    sale.add_weighed(till.products["cheese"], 500, typed_weight=True)
+    sale.add_custom(300, "Gift wrap")
+    sale.pay_exact("Debit", sale.due)
+    first = ring(till, "s1", sale)
+    give_back(till, "r1", first, [1000, 0, 100, 0])
+
+    def forbidden(_self: ReportStore, _reach: Reach) -> list[object]:
+        raise AssertionError("ReportStore.entries() should not be called by ReportDesk._make")
+
+    monkeypatch.setattr(ReportStore, "entries", forbidden)
+    for group in GROUPS[SALES]:
+        table = made(desk, group)
+        assert not table.problem
+        assert table.rows
+
+
+def test_reconciliation_detects_one_cent_sale_line_mismatch_for_method_and_grouped_reports(
+    till: Till, desk: ReportDesk
+) -> None:
+    sale = new_sale(till, "bread", "coffee")
+    sale.pay_exact("Debit", sale.due)
+    ring(till, "a", sale)
+    for group in GROUPS[SALES]:
+        assert not made(desk, group).problem
+
+    till.store.db.execute("UPDATE sale_line SET net = net - 1 WHERE sale_id = 1 AND position = 0")
+    for group in GROUPS[SALES]:
+        assert "$0.01" in made(desk, group).problem, group
+
+
+def test_aggregated_sales_queries_use_epoch_indexes_without_scans_or_line_order_by(till: Till, clock: Clock) -> None:
+    sale = new_sale(till, "bread")
+    sale.add_weighed(till.products["cheese"], 500, typed_weight=True)
+    sale.add_custom(250, "Gift wrap")
+    sale.pay_exact("Debit", sale.due)
+    first = ring(till, "s1", sale)
+    give_back(till, "r1", first, [1000, 100, 0])
+
+    spy = _PlanSpy(till.store.db)
+    reports = ReportStore(till.store)
+    reports.db = spy
+
+    start = int(NOON.replace(hour=0, minute=0, second=0).timestamp())
+    reach = Reach(seconds=(start, start + 86400))
+
+    reports.goods_total(reach)
+    for group in GROUPS[SALES]:
+        if group != BY_METHOD:
+            reports.sales_summary(group, reach)
+
+    all_lines = [line for _, lines in spy.plans for line in lines]
+    joined = "\n".join(all_lines)
+    for index in (
+        "sale_by_epoch",
+        "refund_by_epoch",
+        "sqlite_autoindex_sale_line_1",
+        "sqlite_autoindex_refund_line_1",
+    ):
+        assert any("SEARCH " in line and index in line for line in all_lines), (index, joined)
+    assert not any(line.startswith("SCAN ") for line in all_lines), joined
+    assert not any("USE TEMP B-TREE FOR ORDER BY" in line for line in all_lines), joined
+
+
+def test_sql_aggregated_sales_reports_match_entries_pipeline_across_edge_cases(till: Till, clock: Clock) -> None:
+    from datetime import timezone
+
+    chance = Random(2026)
+    for method in OTHERS:
+        till.put_method(method)
+
+    # Mixed UTC offsets spanning DST boundaries (spring-forward Mar 8 and fall-back Nov 1, 2026).
+    offsets = (
+        timezone(timedelta(hours=-8)),
+        timezone(timedelta(hours=-5)),
+        UTC,
+        timezone(timedelta(hours=5, minutes=30)),
+        timezone(timedelta(hours=14)),
+    )
+    moments = [
+        datetime(2026, 3, 7, 23, 30, tzinfo=UTC),
+        datetime(2026, 3, 8, 6, 30, tzinfo=UTC),
+        datetime(2026, 3, 8, 10, 15, tzinfo=UTC),
+        datetime(2026, 3, 9, 0, 30, tzinfo=UTC),
+        datetime(2026, 10, 31, 23, 45, tzinfo=UTC),
+        datetime(2026, 11, 1, 5, 30, tzinfo=UTC),
+        datetime(2026, 11, 1, 8, 30, tzinfo=UTC),
+        datetime(2026, 11, 1, 9, 30, tzinfo=UTC),
+    ]
+
+    def set_time(dt: datetime) -> None:
+        tz = chance.choice(offsets)
+        till.store.clock = lambda d=dt, z=tz: d.astimezone(z).isoformat(timespec="seconds")
+
+    # 1. Renamed product + mixed-case Unicode suppliers + custom items + typed & scale weights.
+    suppliers = ["Müller Farm", "müller farm", "CAFÉ Roasters", "café roasters", ""]
+    for idx, (name, cat, sup) in enumerate(
+        (
+            ("Coffee Old", "Drinks", "CAFÉ Roasters"),
+            ("Coffee New", "Hot", "café roasters"),
+            ("Bread Old", "Food", "Müller Farm"),
+            ("Bread New", "Food", "müller farm"),
+        )
+    ):
+        set_time(moments[idx])
+        key = "coffee" if "Coffee" in name else "bread"
+        till.put_product(replace(till.products[key], name=name, category=cat, supplier=sup))
+        sale = new_sale(till, key)
+        if idx == 0:
+            sale.add_weighed(till.products["cheese"], 600, typed_weight=True)
+            sale.add_weighed(till.products["cheese"], 1100, 100, "scale")
+            sale.add_custom(450, "gift wrap")
+            sale.add_custom(200)
+        elif idx == 1:
+            # Same cheese sold by piece (non-weighed) in a later sale to test same-name tie-breaking.
+            till.put_product(replace(till.products["cheese"], weighed=False, unit=""))
+            sale.add(till.products["cheese"], 1000)
+            till.put_product(replace(till.products["cheese"], weighed=True, unit="kg"))
+            sale.add_custom(300, "Gift wrap")
+            sale.add_custom(150, "custom amount")
+        sale.pay_exact("Debit", sale.due)
+        ring(till, f"edge-{idx}", sale, chance.choice(demo.CLERKS))
+
+    # Close day after the first batch so we also test refund-only renamed products in the next period.
+    till.close_day("Admin", till.day_totals(), 0, 0)
+
+    # 2. Refund-only renamed product in the second period (two refunds of different old names).
+    set_time(moments[4])
+    give_back(till, "edge-r1", 1, [1000, 600, 0, 0, 0])  # refunds Coffee Old + full typed cheese weight (0 net)
+    set_time(moments[5])
+    give_back(till, "edge-r2", 2, [1000, 0, 0, 0])  # refunds Coffee New
+
+    # 3. Randomized sales and refunds with tax-inclusive/exclusive, overrides, discounts, and Unicode suppliers.
+    base_moment = moments[6]
+    for step in range(45):
+        set_time(base_moment + timedelta(minutes=step * 47))
+        prod_key = chance.choice(demo.PRODUCTS).key
+        till.put_product(replace(till.products[prod_key], supplier=chance.choice(suppliers)))
+        sale = random_sale(till, chance)
+        pay_somehow(sale, chance)
+        ring(till, f"rand-{step}", sale, chance.choice(demo.CLERKS))
+        if step % 3 == 0 and till.sale_count() > 4:
+            target = chance.randint(5, till.sale_count())
+            past = till.past_sale(target)
+            left = [line.quantity - line.returned for line in past.lines]
+            back = [
+                chance.choice((0, some, some // 2 // step_of * step_of))
+                for some, step_of in ((some, 10 if past.weighed(i) else 1000) for i, some in enumerate(left))
+            ]
+            if any(back):
+                instead = chance.random() < 0.3
+                try:
+                    ways = len(till.quotes(target, back, instead))
+                except RefundBlocked:
+                    continue
+                set_time(base_moment + timedelta(minutes=step * 47 + 15))
+                give_back(till, f"rr-{step}", target, back, instead, chance.randrange(ways))
+
+    book = ReportStore(till.store)
+    reaches = (
+        Reach(),  # all records
+        book.between_closes(0),  # since last close (includes refund-only renamed product)
+        book.between_closes(1),  # first closed day
+        Reach(seconds=(int(moments[0].timestamp()), int(moments[7].timestamp()) + 86400 * 5)),  # epoch bounds
+        Reach(seconds=(0, 1)),  # empty period
+    )
+    column_sets = (tuple(COLUMNS), ("quantity", "total"), ("gross", "discounts", "refunds", "net", "tax"))
+
+    for reach in reaches:
+        paid = book.payments(reach)
+        entries = book.entries(reach)
+        for group in GROUPS[SALES]:
+            for cols in column_sets:
+                expected = sales_table(group, cols, entries, paid, till.method_name)
+                if group == BY_METHOD:
+                    actual = method_sales_table(cols, book.goods_total(reach), paid, till.method_name)
+                else:
+                    actual = sales_table_from_buckets(
+                        group, cols, book.sales_summary(group, reach), paid, till.method_name
+                    )
+                assert actual == expected, (reach, group, cols)
+                assert export_csv(actual) == export_csv(expected), (reach, group, cols)

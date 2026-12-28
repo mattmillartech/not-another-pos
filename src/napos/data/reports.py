@@ -9,7 +9,7 @@ from functools import lru_cache
 from ..domain.money import line_total
 from ..domain.payouts import Payout
 from ..domain.refunds import CASH
-from ..domain.reports import Entry, Layout, Payments, VoucherEntry, Way, returned, sold
+from ..domain.reports import Entry, Layout, Payments, SalesBucket, VoucherEntry, Way, returned, sold
 from .database import transaction
 from .payouts import COLUMNS as PAYOUT_COLUMNS
 from .store import CHANGE, Store
@@ -89,6 +89,33 @@ def _between(alias: str) -> str:
     return f"{seconds} >= ? AND {seconds} < ?"
 
 
+# Exact 64-bit integer halves-up formulas matching domain.money.line_total and domain.tax.tax_on.
+_SHELF = "((l.price * l.quantity + 500) / 1000)"
+_GROSS = (
+    f"CASE WHEN l.tax_included THEN ({_SHELF} * 20000 + (10000 + l.tax_points)) / ((10000 + l.tax_points) * 2)"
+    f" ELSE {_SHELF} END"
+)
+_UNIT = "CASE WHEN l.gross_weight > 0 THEN l.unit ELSE '' END"
+_TYPED = "CASE WHEN l.gross_weight > 0 AND l.typed_weight THEN 1 ELSE 0 END"
+
+# Per-grouping SQL key expressions for 3-column GROUP BY (key, unit, typed).
+# NULL marks custom amounts for category/supplier; text is grouped verbatim and folded with str.casefold() in Python.
+_SINGLE_KEY_SQL: dict[str, tuple[str, str, bool]] = {
+    "category": (
+        "CASE WHEN l.product_key = '' THEN NULL ELSE l.category END",
+        "CASE WHEN l.product_key = '' THEN NULL ELSE l.category END",
+        True,
+    ),
+    "supplier": (
+        "CASE WHEN l.product_key = '' THEN NULL ELSE l.supplier END",
+        "CASE WHEN l.product_key = '' THEN NULL ELSE l.supplier END",
+        True,
+    ),
+    "day": ("date(s.at, 'localtime')", "date(r.at, 'localtime')", False),
+    "clerk": ("s.clerk", "r.clerk", True),
+}
+
+
 class ReportStore:
     def __init__(self, store: Store) -> None:
         self.db = store.db
@@ -166,6 +193,83 @@ class ReportStore:
             )
         ]
         return found
+
+    def goods_total(self, reach: Reach) -> int:
+        """Net value of goods sold less goods refunded, tax included, computed in SQL."""
+        where, values = reach.rows("sale", "s")
+        sold_total = self.db.execute(
+            f"SELECT coalesce(sum(l.net), 0) FROM sale s JOIN sale_line l ON l.sale_id = s.id WHERE {where}",
+            values,
+        ).fetchone()[0]
+        where, values = reach.rows("refund", "r")
+        refunded_total = self.db.execute(
+            f"SELECT coalesce(sum(b.amount), 0) FROM refund r JOIN refund_line b ON b.refund_id = r.id WHERE {where}",
+            values,
+        ).fetchone()[0]
+        return int(sold_total - refunded_total)
+
+    def sales_summary(self, group: str, reach: Reach) -> list[SalesBucket]:
+        """Pre-aggregated sale and refund buckets for one sales report grouping."""
+        if group == "product":
+            return self._product_summary(reach)
+        if group not in _SINGLE_KEY_SQL:
+            raise ValueError(f"unsupported sales summary grouping: {group!r}")
+        sale_key, refund_key, track_order = _SINGLE_KEY_SQL[group]
+        sale_order = ", min((s.id << 32) + l.position), max((s.id << 32) + l.position)" if track_order else ", 0, 0"
+        refund_order = ", min((r.id << 32) + b.position)" if track_order else ", 0"
+        where, values = reach.rows("sale", "s")
+        buckets = [
+            SalesBucket(key, "", unit, bool(typed), qty, gross, discounts, 0, tax, first, last, True)
+            for key, unit, typed, qty, gross, discounts, tax, first, last in self.db.execute(
+                f"SELECT {sale_key}, {_UNIT}, {_TYPED},"
+                f" sum(l.quantity), sum({_GROSS}), sum({_GROSS}) - sum(l.net) + sum(l.tax), sum(l.tax)"
+                f"{sale_order}"
+                f" FROM sale s JOIN sale_line l ON l.sale_id = s.id WHERE {where}"
+                " GROUP BY 1, 2, 3",
+                values,
+            )
+        ]
+        where, values = reach.rows("refund", "r")
+        buckets += [
+            SalesBucket(key, "", unit, bool(typed), -qty, 0, 0, refunds, -tax, first, first, False)
+            for key, unit, typed, qty, refunds, tax, first in self.db.execute(
+                f"SELECT {refund_key}, {_UNIT}, {_TYPED},"
+                f" sum(b.quantity), sum(b.amount) - sum(b.tax), sum(b.tax){refund_order}"
+                " FROM refund r JOIN refund_line b ON b.refund_id = r.id"
+                " JOIN sale_line l ON l.sale_id = r.sale_id AND l.position = b.position"
+                f" WHERE {where} GROUP BY 1, 2, 3",
+                values,
+            )
+        ]
+        return buckets
+
+    def _product_summary(self, reach: Reach) -> list[SalesBucket]:
+        where, values = reach.rows("sale", "s")
+        buckets = [
+            SalesBucket(key, label, unit, bool(typed), qty, gross, discounts, 0, tax, first, last, True)
+            for key, label, unit, typed, qty, gross, discounts, tax, first, last in self.db.execute(
+                f"SELECT l.product_key, l.name, {_UNIT}, {_TYPED},"
+                f" sum(l.quantity), sum({_GROSS}), sum({_GROSS}) - sum(l.net) + sum(l.tax), sum(l.tax),"
+                " min((s.id << 32) + l.position), max((s.id << 32) + l.position)"
+                f" FROM sale s JOIN sale_line l ON l.sale_id = s.id WHERE {where}"
+                " GROUP BY 1, 2, 3, 4",
+                values,
+            )
+        ]
+        where, values = reach.rows("refund", "r")
+        buckets += [
+            SalesBucket(key, label, unit, bool(typed), -qty, 0, 0, refunds, -tax, first, first, False)
+            for key, label, unit, typed, qty, refunds, tax, first in self.db.execute(
+                f"SELECT l.product_key, l.name, {_UNIT}, {_TYPED},"
+                " sum(b.quantity), sum(b.amount) - sum(b.tax), sum(b.tax),"
+                " min((r.id << 32) + b.position)"
+                " FROM refund r JOIN refund_line b ON b.refund_id = r.id"
+                " JOIN sale_line l ON l.sale_id = r.sale_id AND l.position = b.position"
+                f" WHERE {where} GROUP BY 1, 2, 3, 4",
+                values,
+            )
+        ]
+        return buckets
 
     def payments(self, reach: Reach) -> Payments:
         """The money taken and given back, by the way it moved: a card refunded in cash is cash."""
