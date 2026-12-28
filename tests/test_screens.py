@@ -3326,7 +3326,11 @@ def test_staff_limit_setting_clears_an_unpaid_discount_and_zero_requires_admin(s
     assert controller.sale.discount is not None
 
     admin(controller, "settings")
-    tap(405, 94)
+    controller.editStaffDiscountLimit()
+    assert not controller.view["editingStaffLimit"]
+
+    controller.go("staff")
+    tap(760, 456)
     assert controller.view["editingStaffLimit"]
     controller.key("0")
     controller.saveStaffDiscountLimit()

@@ -139,14 +139,16 @@ def test_new_trial_defaults_to_exact_cents_across_sale_refund_invoice_and_payout
         app.till.close()
 
 
-def test_settings_cycle_requires_admin_propagates_and_persists_across_restart(tmp_path: Path) -> None:
+def test_shop_cash_step_requires_admin_propagates_and_persists_across_restart(tmp_path: Path) -> None:
     app = _trial_controller(tmp_path)
     try:
+        assert not hasattr(app, "cycleCashStep")
+
         # Non-elevated call is ignored
-        app.cycleCashStep()
+        app.setCashStep(5)
         assert app.till.cash_step == 1
 
-        # Add an unfrozen 102-cent item before opening Settings
+        # Add an unfrozen 102-cent item before opening Shop & receipts
         app.sale.add_custom(102, "Unfrozen item", "")
         assert app.sale.cash_due == 102
 
@@ -156,10 +158,16 @@ def test_settings_cycle_requires_admin_propagates_and_persists_across_restart(tm
         app.sale.methods = app.till.methods
 
         _unlock_admin(app)
+        # Wrong admin screen is ignored
+        app.setCashStep(5)
+        assert app.till.cash_step == 1
+
+        app.go("shop")
         # 1 -> 5
-        app.cycleCashStep()
+        app.setCashStep(5)
         assert app.till.cash_step == 5
         assert app.view["cashStep"] == 5
+        assert app.view["shopSettings"]["cashStep"] == 5
         assert app.sale.cash_step == 5
         assert app.sale.cash_due == 100
         assert app._payout_service.cash_step == 5
@@ -168,7 +176,7 @@ def test_settings_cycle_requires_admin_propagates_and_persists_across_restart(tm
         assert app.sale.offer("gift", 500).change == 400
 
         # 5 -> 10
-        app.cycleCashStep()
+        app.setCashStep(10)
         assert app.till.cash_step == 10
         assert app.sale.cash_step == 10
         assert app.sale.cash_due == 100
@@ -204,21 +212,23 @@ def test_settings_cycle_requires_admin_propagates_and_persists_across_restart(tm
         assert restarted._payout_service.cash_step == 10
         assert restarted._invoice_service.cash_step == 10
 
-        # 10 -> 1 wraps back to off
+        # 10 -> 1 turns rounding off via ShopScreen
         _unlock_admin(restarted)
-        restarted.cycleCashStep()
+        restarted.go("shop")
+        restarted.setCashStep(1)
         assert restarted.till.cash_step == 1
         assert restarted.sale.cash_step == 1
     finally:
         restarted.till.close()
 
 
-def test_changing_cash_step_does_not_alter_frozen_checkout(tmp_path: Path) -> None:
+def test_changing_cash_step_does_not_alter_frozen_or_restored_checkout(tmp_path: Path) -> None:
     app = _trial_controller(tmp_path)
     try:
         # Start with 5-cent rounding and partially pay a 202-cent sale
         _unlock_admin(app)
-        app.cycleCashStep()
+        app.go("shop")
+        app.setCashStep(5)
         assert app.till.cash_step == 5
 
         app.go("sell")
@@ -234,7 +244,8 @@ def test_changing_cash_step_does_not_alter_frozen_checkout(tmp_path: Path) -> No
 
         # Admin changes cash rounding to 10 cents while checkout is frozen
         _unlock_admin(app)
-        app.cycleCashStep()
+        app.go("shop")
+        app.setCashStep(10)
         assert app.till.cash_step == 10
         # Admin desks update immediately, but frozen checkout keeps cash_step == 5
         assert app._payout_service.cash_step == 10
@@ -258,6 +269,16 @@ def test_changing_cash_step_does_not_alter_frozen_checkout(tmp_path: Path) -> No
         assert restarted.sale.frozen is True
         assert restarted.sale.cash_step == 5
         assert restarted.sale.cash_due == 100
+
+        # Even if admin changes cash step again while restored checkout is active, restored sale keeps step 5
+        _unlock_admin(restarted)
+        restarted.go("shop")
+        restarted.setCashStep(1)
+        assert restarted.till.cash_step == 1
+        assert restarted.sale.cash_step == 5
+        assert restarted.sale.cash_due == 100
+        restarted.setCashStep(10)
+        restarted.go("pay")
 
         # Finish the frozen checkout at its original step (5 cents), then verify the next new sale uses 10 cents
         restarted.quickCash(0)

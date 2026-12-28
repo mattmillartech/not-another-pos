@@ -340,8 +340,11 @@ def test_keypad_physical_keyboard_across_screens(mounted: tuple[Controller, QQui
     assert controller.view["entry"] == "6.75"
     controller.pick("bread")
 
-    # Settings -> staff discount limit keypad
+    # Staff -> staff discount limit keypad
     controller.go("settings")
+    controller.editStaffDiscountLimit()
+    assert controller.input_mode == "none"
+    controller.go("staff")
     assert controller.input_mode == "none"
     controller.editStaffDiscountLimit()
     assert controller.input_mode == "keypad"

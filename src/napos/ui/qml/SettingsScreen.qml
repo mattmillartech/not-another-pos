@@ -5,73 +5,102 @@ Item {
     required property var app
     property var v: componentRoot.app.view
     property var t: v.taxSettings
-    Header { app: componentRoot.app;
+    readonly property bool compact: !!(t.enabled && t.rates && t.rates.length >= 4)
+    readonly property int btnH: compact ? 50 : 56
+    readonly property int rateH: compact ? 44 : 52
+    Header {
+        app: componentRoot.app
         title: "ADMIN  \u00b7  Settings"
         admin: true
         adminNav: true
-        actions: [
-            Btn { width: 64; height: 48; text: "Staff"; onTapped: componentRoot.app.go("staff") },
-            Btn { width: 100; height: 48; size: 16; text: "Shop & receipts"; onTapped: componentRoot.app.go("shop") },
-            Btn { width: 124; height: 48; size: 15; text: "Other payment methods"; onTapped: componentRoot.app.go("methods") }
-        ]
     }
     Column {
         x: 16
         y: 68
-        enabled: !v.editingStaffLimit
-        spacing: 8
+        spacing: componentRoot.compact ? 6 : 8
         Row {
             spacing: 8
-            Btn { width: t.enabled ? 180 : 276; height: 56; size: t.enabled ? 16 : 18; selected: t.enabled; text: t.enabled ? "Charge sales tax: yes" : "Charge sales tax: no"; onTapped: componentRoot.app.toggleTax() }
-            Btn { width: 184; height: 56; size: 16; visible: t.enabled; text: t.included ? "Shelf prices include tax" : "Tax is added to shelf prices"; onTapped: componentRoot.app.toggleTaxIncluded() }
-            Btn { width: t.enabled ? 180 : 276; height: 56; size: t.enabled ? 16 : 18; text: "Staff discount limit: " + v.staffLimit; onTapped: componentRoot.app.editStaffDiscountLimit() }
+            Btn { width: 276; height: componentRoot.btnH; size: 18; selected: t.enabled; text: t.enabled ? "Charge sales tax: yes" : "Charge sales tax: no"; onTapped: componentRoot.app.toggleTax() }
+            Btn { width: 276; height: componentRoot.btnH; size: 16; visible: t.enabled; text: t.included ? "Shelf prices include tax" : "Tax is added to shelf prices"; onTapped: componentRoot.app.toggleTaxIncluded() }
         }
         Label { visible: t.enabled; text: "Rates (tap a percentage to change it)" }
         Repeater {
             model: t.enabled ? t.rates : []
             Row {
                 spacing: 8
-                Label { width: 160; height: 52; verticalAlignment: Text.AlignVCenter; text: modelData.name }
-                Btn { width: 140; height: 52; size: 22; text: modelData.percent; onTapped: componentRoot.app.editRate(modelData.key) }
-                Btn { width: 244; height: 52; selected: modelData.isDefault; text: modelData.isDefault ? "Default for items" : "Make default"; onTapped: componentRoot.app.defaultRate(modelData.key) }
+                Label { width: 160; height: componentRoot.rateH; verticalAlignment: Text.AlignVCenter; text: modelData.name }
+                Btn { width: 140; height: componentRoot.rateH; size: 22; text: modelData.percent; onTapped: componentRoot.app.editRate(modelData.key) }
+                Btn { width: 244; height: componentRoot.rateH; selected: modelData.isDefault; text: modelData.isDefault ? "Default for items" : "Make default"; onTapped: componentRoot.app.defaultRate(modelData.key) }
             }
         }
         Row {
             spacing: 8
             visible: t.enabled
-            Btn { width: 276; height: 56; text: "Add a rate"; enabled: t.rates.length < 5; reason: "Limit of 5 rates"; onTapped: componentRoot.app.addRate() }
-            Btn { width: 276; height: 56; selected: t.noDefault; text: "No default rate"; onTapped: componentRoot.app.defaultRate("") }
+            Btn { width: 276; height: componentRoot.btnH; text: "Add a rate"; enabled: t.rates.length < 5; reason: "Limit of 5 rates"; onTapped: componentRoot.app.addRate() }
+            Btn { width: 276; height: componentRoot.btnH; selected: t.noDefault; text: "No default rate"; onTapped: componentRoot.app.defaultRate("") }
         }
-        Item { width: 1; height: 8 }
+        Item { width: 1; height: componentRoot.compact ? 2 : 8 }
         Label { text: "Weighing (when a scale is connected)" }
         Row {
             spacing: 8
             Btn {
-                width: 276; height: 56; size: 16
+                width: 276; height: componentRoot.btnH; size: 16
                 selected: !!(v.weighSettings && v.weighSettings.manualWeightAdmin)
                 text: (v.weighSettings && v.weighSettings.manualWeightAdmin) ? "Type weight: admin" : "Type weight: anyone"
                 onTapped: componentRoot.app.toggleManualWeightAdmin()
             }
             Btn {
-                width: 276; height: 56; size: 16
+                width: 276; height: componentRoot.btnH; size: 16
                 selected: !!(v.weighSettings && v.weighSettings.manualTareAdmin)
                 text: (v.weighSettings && v.weighSettings.manualTareAdmin) ? "Type tare: admin" : "Type tare: anyone"
                 onTapped: componentRoot.app.toggleManualTareAdmin()
             }
         }
+        Item { width: 1; height: componentRoot.compact ? 2 : 8 }
+        Label { text: "More settings" }
         Row {
             spacing: 8
-            Btn { width: v.canBackUp ? 276 : 560; height: 56; size: v.canBackUp ? 16 : 18; visible: !!v.hasHardware; text: "Printer, drawer and scale"; onTapped: componentRoot.app.go("devices") }
-            Btn { width: v.hasHardware ? 276 : 560; height: 56; visible: !!v.canBackUp; text: "Backups"; onTapped: componentRoot.app.go("backups") }
+            Btn { width: 276; height: componentRoot.btnH; size: 16; text: "Staff"; onTapped: componentRoot.app.go("staff") }
+            Btn { width: 276; height: componentRoot.btnH; size: 16; text: "Shop & receipts"; onTapped: componentRoot.app.go("shop") }
+        }
+        Row {
+            spacing: 8
+            Btn {
+                width: (v.hasHardware && v.canBackUp) ? 200 : 276
+                height: componentRoot.btnH
+                size: 16
+                text: "Other payment methods"
+                onTapped: componentRoot.app.go("methods")
+            }
+            Btn {
+                width: v.canBackUp ? 212 : 276
+                height: componentRoot.btnH
+                size: 16
+                visible: !!v.hasHardware
+                text: "Printer, drawer and scale"
+                onTapped: componentRoot.app.go("devices")
+            }
+            Btn {
+                width: v.hasHardware ? 132 : 276
+                height: componentRoot.btnH
+                size: 16
+                visible: !!v.canBackUp
+                text: "Backups"
+                onTapped: componentRoot.app.go("backups")
+            }
         }
     }
     Column {
         id: codes
         x: 600
-        y: 80
+        y: 72
         spacing: 8
-        visible: !(t.enabled && t.editing !== "") && !v.newCode.title && !v.editingStaffLimit
-        Label { text: "Passcodes" }
+        visible: !(t.enabled && t.editing !== "") && !v.newCode.title
+        Column {
+            spacing: 2
+            Label { text: "Admin passcodes" }
+            Label { font.pixelSize: 15; color: "#4a545e"; text: "Cashier passcodes are managed in Staff." }
+        }
         Repeater {
             model: (v.people || []).filter(function(p) { return p.admin })
             Row {
@@ -92,29 +121,27 @@ Item {
         }
         Btn { width: 396; text: "Add a code"; visible: v.codes.length < 4; onTapped: componentRoot.app.startCode() }
     }
-    // Below the longest list: four codes, which is the most, leave this row free.
-    Row {
+    // Below the longest list: four codes, which is the most, leave this section free.
+    Column {
         x: 600
-        y: 672
+        y: 642
         spacing: 8
         visible: codes.visible
-        Btn {
-            width: 127; height: 64; size: 16
-            selected: !!v.customPasscode
-            text: v.customPasscode ? "Custom amount passcode: yes" : "Custom amount passcode: no"
-            onTapped: componentRoot.app.toggleCustomPasscode()
-        }
-        Btn {
-            width: 127; height: 64; size: 16
-            selected: !!v.drawerPasscode
-            text: v.drawerPasscode ? "Cash drawer passcode: yes" : "Cash drawer passcode: no"
-            onTapped: componentRoot.app.toggleDrawerPasscode()
-        }
-        Btn {
-            width: 126; height: 64; size: 16
-            selected: (v.cashStep || 1) > 1
-            text: (v.cashStep || 1) > 1 ? "Cash rounding: " + v.cashStep + " cents" : "Cash rounding: off"
-            onTapped: componentRoot.app.cycleCashStep()
+        Label { text: "Till passcodes" }
+        Row {
+            spacing: 8
+            Btn {
+                width: 194; height: 64; size: 16
+                selected: !!v.customPasscode
+                text: v.customPasscode ? "Custom amount passcode: yes" : "Custom amount passcode: no"
+                onTapped: componentRoot.app.toggleCustomPasscode()
+            }
+            Btn {
+                width: 194; height: 64; size: 16
+                selected: !!v.drawerPasscode
+                text: v.drawerPasscode ? "Cash drawer passcode: yes" : "Cash drawer passcode: no"
+                onTapped: componentRoot.app.toggleDrawerPasscode()
+            }
         }
     }
     Item {
@@ -135,6 +162,7 @@ Item {
             Btn { width: 160; height: 72; text: "Cancel"; onTapped: componentRoot.app.cancelCode() }
             Btn { width: 160; height: 72; primary: true; text: v.newCode.code ? "Save" : "Next"; enabled: v.entry !== ""; reason: v.newCode.code ? "Enter a value" : "Enter a code"; onTapped: componentRoot.app.saveCode() }
         }
+        Label { y: 592; width: 380; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
     }
     Item {
         x: 620
@@ -151,20 +179,5 @@ Item {
         }
         Label { y: 520; width: 380; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message || t.rateHint || "" }
     }
-    Item {
-        x: 620
-        y: 100
-        visible: !!v.editingStaffLimit
-        Label { text: "Staff discount limit (0 means admin only)" }
-        Label { y: 28; font.pixelSize: 48; text: (v.entry || "0") + "%" }
-        Keypad { app: componentRoot.app; y: 100 }
-        Row {
-            y: 436
-            spacing: 8
-            Btn { width: 160; height: 72; text: "Cancel"; onTapped: componentRoot.app.cancelStaffDiscountLimit() }
-            Btn { width: 160; height: 72; primary: true; text: "Save limit"; enabled: v.entry !== ""; onTapped: componentRoot.app.saveStaffDiscountLimit() }
-        }
-        Label { y: 520; width: 380; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
-    }
-    Label { visible: !(t.enabled && t.editing !== "") && !v.editingStaffLimit; x: 16; y: 730; width: 500; color: "#a3261b"; font.bold: true; text: v.message }
+    Label { visible: !(t.enabled && t.editing !== "") && !v.newCode.title; x: 16; y: 730; width: 560; color: "#a3261b"; font.bold: true; text: v.message }
 }

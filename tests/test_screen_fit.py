@@ -647,25 +647,80 @@ def test_admin_product_details_with_favourites_tare_and_stock_fit(shop: Shop) ->
     shop.read("New product")
 
 
-def test_settings_cash_rounding_fits_and_cycles(shop: Shop) -> None:
+def test_settings_shop_and_staff_ownership_fit(shop: Shop) -> None:
     app = shop.app
     shop.admin("settings")
-    for code in ("111", "222", "333"):  # fill to 4 codes total (555 is already present in demo)
+
+    # Header has only Admin and Back to sales; center demo banner is unclipped.
+    header_words = [w for w in shop.words() if w.at.bottom() <= 56]
+    header_texts = {w.text for w in header_words}
+    assert "Admin" in header_texts and "Back to sales" in header_texts
+    assert not (header_texts & {"Staff", "Shop & receipts", "Other payment methods"})
+    banner = shop.read("DEMO: nothing is saved")
+    assert not banner.cut and banner.at.bottom() <= 56
+
+    # Settings has Admin passcodes + Staff note, More settings, Till passcodes, and no Cash rounding or Staff discount limit.
+    shop.read("Admin passcodes")
+    shop.read("Cashier passcodes are managed in Staff.")
+    shop.read("More settings")
+    shop.read("Till passcodes")
+    all_settings_texts = [w.text for w in shop.words()]
+    assert not any("Cash rounding" in text for text in all_settings_texts)
+    assert not any("Staff discount limit" in text for text in all_settings_texts)
+
+    # Toggling sales tax does not resize or shift Charge sales tax.
+    tax_before = shop.button("Charge sales tax: no").mapRectToScene(
+        QRectF(0, 0, shop.button("Charge sales tax: no").width(), shop.button("Charge sales tax: no").height())
+    )
+    app.toggleTax()
+    tax_after = shop.button("Charge sales tax: yes").mapRectToScene(
+        QRectF(0, 0, shop.button("Charge sales tax: yes").width(), shop.button("Charge sales tax: yes").height())
+    )
+    assert tax_before == tax_after
+    app.toggleTax()
+
+    # Discount code validation errors render inline below the keypad action row (not bottom-left).
+    app.startCode()
+    shop.press("12")
+    app.saveCode()
+    code_err = shop.read("Use 3 to 8 digits.")
+    assert code_err.at.left() >= 600 and code_err.at.top() >= 650, code_err
+    assert len([w for w in shop.words() if w.text == "Use 3 to 8 digits."]) == 1
+    app.cancelCode()
+
+    # Fill to 4 discount codes and ensure the right column stays clear of Till passcodes.
+    for code in ("111", "222", "333"):  # 555 is already present in demo
         app.startCode()
         shop.press(code)
         app.saveCode()
         shop.press("5")
         app.saveCode()
     assert len(app.view["codes"]) == 4
+    shop.clear()
 
-    for label, next_step in (
-        ("Cash rounding: 5 cents", 10),
-        ("Cash rounding: 10 cents", 1),
-        ("Cash rounding: off", 5),
-    ):
+    # Navigate to Shop & receipts via More settings and verify cash rounding controls.
+    shop.tap("Shop & receipts")
+    assert app.view["screen"] == "shop"
+    for label, step in (("Off (1\u00a2)", 1), ("5\u00a2", 5), ("10\u00a2", 10)):
         shop.clear()
         shop.tap(label)
-        assert app.till.cash_step == next_step
+        assert app.till.cash_step == step
+
+    # Navigate to Staff via Settings > More settings and verify Staff discount limit + inline validation.
+    shop.tap("Settings")
+    assert app.view["screen"] == "settings"
+    shop.tap("Staff")
+    assert app.view["screen"] == "staff"
+    shop.read("Store-wide staff rule")
+    shop.tap("Staff discount limit: 10%")
+    assert app.view["editingStaffLimit"]
+    shop.press("150")
+    app.saveStaffDiscountLimit()
+    limit_err = shop.read("Type a percentage from 0 to 100.")
+    assert limit_err.at.left() >= 520 and limit_err.at.top() < 640, limit_err
+    assert len([w for w in shop.words() if w.text == "Type a percentage from 0 to 100."]) == 1
+    shop.clear()
+    app.cancelStaffDiscountLimit()
 
 
 def test_settings_and_shop_screen_fit(shop: Shop) -> None:

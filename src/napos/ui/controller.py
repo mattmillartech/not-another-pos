@@ -3723,11 +3723,9 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
                 and not self._picture_for
             )
         if screen == "settings":
-            return (
-                self._new_code is not None
-                or self._editing_staff_limit
-                or (self.till.tax.enabled and self._rate is not None)
-            )
+            return self._new_code is not None or (self.till.tax.enabled and self._rate is not None)
+        if screen == "staff":
+            return self._editing_staff_limit
         if screen == "refund":
             return self._desk.past is None or self._desk.number is None or self._desk.typing is not None
         if screen == "payouts":
@@ -4771,7 +4769,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     @Slot()
     def editStaffDiscountLimit(self) -> None:
-        if self._elevated and self._screen == "settings":
+        if self._elevated and self._screen == "staff":
             self._editing_staff_limit, self._entry, self._new_code, self._rate = True, "", None, None
             self._emit()
 
@@ -4782,7 +4780,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     @Slot()
     def saveStaffDiscountLimit(self) -> None:
-        if not (self._elevated and self._screen == "settings" and self._editing_staff_limit):
+        if not (self._elevated and self._screen == "staff" and self._editing_staff_limit):
             return
         value = self._typed_cents()
         if value is None or not 0 <= value <= PERCENT_POINTS:
@@ -4869,18 +4867,6 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             return
         changed = replace(self.till.weigh, manual_tare_admin=not self.till.weigh.manual_tare_admin)
         if self._save(lambda: self.till.set_weigh(changed)):
-            self._emit()
-
-    @Slot()
-    def cycleCashStep(self) -> None:
-        if not self._elevated:
-            return
-        nxt = CASH_STEPS[(CASH_STEPS.index(self.till.cash_step) + 1) % len(CASH_STEPS)]
-        if self._save(lambda: self.till.set_cash_step(nxt)):
-            if not self.sale.frozen:
-                self.sale.cash_step = self.till.cash_step
-            self._payout_service.cash_step = self.till.cash_step
-            self._invoice_service.cash_step = self.till.cash_step
             self._emit()
 
     @Slot(str)

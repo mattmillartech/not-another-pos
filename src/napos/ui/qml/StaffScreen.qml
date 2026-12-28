@@ -24,6 +24,7 @@ Item {
 
     Column {
         x: 16; y: 124; spacing: 10
+        enabled: !screen.v.editingStaffLimit
         Repeater {
             model: screen.s.rows || []
             Rectangle {
@@ -57,6 +58,7 @@ Item {
 
     Pager {
         x: 16; y: 696
+        enabled: !screen.v.editingStaffLimit
         buttonWidth: 160; labelWidth: 152; barHeight: 56
         page: screen.s.page || 0
         pages: screen.s.pages || 1
@@ -65,7 +67,7 @@ Item {
 
     Column {
         x: 528; y: 72; width: 480; spacing: 20
-        visible: screen.picked
+        visible: screen.picked && !screen.v.editingStaffLimit
 
         Row {
             spacing: 8
@@ -116,7 +118,42 @@ Item {
         }
     }
 
+    Column {
+        x: 528; y: 400; width: 480; spacing: 8
+        visible: !screen.v.editingStaffLimit
+        Label { font.pixelSize: 16; color: "#4a545e"; text: "Store-wide staff rule" }
+        Btn {
+            width: 480; height: 56
+            text: "Staff discount limit: " + screen.v.staffLimit
+            onTapped: screen.app.editStaffDiscountLimit()
+        }
+        Label {
+            width: 480
+            font.pixelSize: 15
+            wrapMode: Text.WordWrap
+            color: "#4a545e"
+            text: "Maximum discount any cashier can apply without an admin passcode. Set to 0% for admin only."
+        }
+    }
+
+    Item {
+        x: 528
+        y: 80
+        visible: !!screen.v.editingStaffLimit
+        Label { width: 480; wrapMode: Text.WordWrap; text: "Staff discount limit (0 means admin only)" }
+        Label { y: 28; font.pixelSize: 48; text: (screen.v.entry || "0") + "%" }
+        Keypad { app: screen.app; y: 100 }
+        Row {
+            y: 436
+            spacing: 8
+            Btn { width: 160; height: 72; text: "Cancel"; onTapped: screen.app.cancelStaffDiscountLimit() }
+            Btn { width: 160; height: 72; primary: true; text: "Save limit"; enabled: screen.v.entry !== ""; onTapped: screen.app.saveStaffDiscountLimit() }
+        }
+        Label { y: 520; width: 480; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
+    }
+
     Label {
+        visible: !screen.v.editingStaffLimit
         x: 528; y: 616; width: 480; height: 68
         verticalAlignment: Text.AlignBottom
         wrapMode: Text.WordWrap
@@ -126,6 +163,7 @@ Item {
     }
 
     Btn {
+        visible: !screen.v.editingStaffLimit
         x: 788; y: 696; width: 220; height: 56
         selected: true
         text: "Add staff member"
