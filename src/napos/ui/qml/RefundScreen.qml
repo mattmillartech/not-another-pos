@@ -114,34 +114,34 @@ Item {
             }
         }
         Row {
+            id: actions
             x: 8; y: 568; spacing: 8
-            Btn {
-                width: screen.r.canReprint ? (screen.hasPastRefunds ? 124 : 194) : 296
-                height: 64
-                text: "Everything"
-                onTapped: screen.app.refundAll(true)
-            }
-            Btn {
-                width: screen.r.canReprint ? (screen.hasPastRefunds ? 92 : 194) : 296
-                height: 64
-                text: "Clear"
-                onTapped: screen.app.refundAll(false)
-            }
+            property int count: 2 + (screen.r.canReprint ? 1 : 0) + (screen.r.canReprint && screen.hasPastRefunds ? 1 : 0) + (screen.r.canCorrect ? 1 : 0)
+            property int each: (600 - 8 * (count - 1)) / count
+            Btn { width: actions.each; height: 64; size: actions.count > 4 ? 16 : 18; text: "Everything"; onTapped: screen.app.refundAll(true) }
+            Btn { width: actions.each; height: 64; size: actions.count > 4 ? 16 : 18; text: "Clear"; onTapped: screen.app.refundAll(false) }
             Btn {
                 visible: !!(screen.r.canReprint)
-                width: screen.hasPastRefunds ? 180 : 196
-                height: 64
+                width: actions.each; height: 64
+                size: 16
                 enabled: !screen.r.printing
                 text: screen.r.printing ? "Printing" : "Reprint receipt"
                 onTapped: screen.app.refundReprint()
             }
             Btn {
                 visible: !!(screen.r.canReprint && screen.hasPastRefunds)
-                width: 180
-                height: 64
+                width: actions.each; height: 64
+                size: 16
                 enabled: !screen.r.printing
                 text: screen.r.printing ? "Printing" : "Reprint refund"
                 onTapped: screen.app.refundReprintSlip(screen.pastRefunds[0].id)
+            }
+            Btn {
+                visible: !!(screen.r.canCorrect)
+                width: actions.each; height: 64
+                size: 16
+                text: "Correct payment"
+                onTapped: screen.app.correctionOpen()
             }
         }
         Pager {
