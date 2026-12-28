@@ -1007,7 +1007,8 @@ def test_a_long_supplier_fits_the_product_screen_and_its_report(shop: Shop) -> N
         button = shop.button(text)
         return button.mapRectToScene(QRectF(0, 0, button.width(), button.height()))
 
-    assert area("Correct count").bottom() <= area("Import CSV").top()
+    # The fullest card stays beside the list's own actions.
+    assert area("Import CSV").right() < area("Correct count").left()
     shop.tap(f"Supplier: {supplier}")
     shop.clear()
     shop.tap("No supplier")

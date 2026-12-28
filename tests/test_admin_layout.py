@@ -92,7 +92,7 @@ def test_the_product_is_in_two_cards_and_the_list_has_its_own_actions(shop: Scre
     assert price.bottom() < stock.top() and stock.bottom() <= 768
     actions = box(item(shop, "adminCatalogueActions"))
     assert actions.right() <= 508 and box(item(shop, "adminProductList")).bottom() < actions.top()
-    assert actions.bottom() <= box(item(shop, "adminPager")).top()
+    assert actions.bottom() <= box(item(shop, "adminPager")).top() - 8
     assert shop.button("New product").height() >= 64
     assert len(app.view["admin"]["list"]) == 7  # as many to a page as before
     shop.clear()
@@ -109,6 +109,28 @@ def test_the_close_totals_stand_under_their_figures_and_a_saved_count_stays_up(s
     shop.press("3")
     assert item(shop, "closeKeypadReadout").property("text") == "$3"
     shop.clear()
+
+
+@pytest.mark.parametrize("overtaken", ["sale", "bills"])
+def test_an_overtaken_count_is_not_shown_as_the_saved_one(shop: ScreenHarness, overtaken: str) -> None:
+    app = shop.app
+    shop.admin("close")
+    shop.press("12")
+    app.saveCount()
+    if overtaken == "sale":
+        app.go("sell")
+        app.tap("coffee")
+        app.go("pay")
+        app.quickCash(0)
+        app.acceptCash()
+        app.newSale()
+        shop.admin("close")
+    else:
+        app.setCloseMode("denominations")
+        app.stepDenomination(500, 1)
+        app.setCloseMode("lump_sum")
+    assert item(shop, "closeKeypadReadout").property("text") == "$0"
+    shop.read("Type the counted cash")
 
 
 def test_the_report_sums_are_framed_clear_of_the_paging_buttons(shop: ScreenHarness) -> None:

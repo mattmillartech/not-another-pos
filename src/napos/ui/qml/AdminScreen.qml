@@ -129,11 +129,13 @@ Item {
         Label {
             objectName: "adminErrorBanner"
             x: 8
-            y: 556
+            y: 560
             width: 500
-            height: 64
+            height: 56
             visible: !detail.busy && v.message !== ""
             wrapMode: Text.WordWrap
+            fontSizeMode: Text.Fit
+            minimumPixelSize: Theme.fontSm
             maximumLineCount: 3
             elide: Text.ElideRight
             verticalAlignment: Text.AlignVCenter

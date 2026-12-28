@@ -150,7 +150,8 @@ Item {
             id: lumpSum
             visible: c.mode !== "denominations"
             // After a count is saved, show it rather than "$0" until another is typed.
-            readonly property bool showingSaved: !!c.counted && !v.entry
+            // A count the drawer or a later change has overtaken is not shown as the saved one.
+            readonly property bool showingSaved: !!c.counted && !v.entry && !c.stale && !c.unsaved
             Label { x: 620; y: 116; font.pixelSize: Theme.fontMd; text: lumpSum.showingSaved ? "Saved count. Type to count again." : "Type the counted cash" }
             Label { objectName: "closeKeypadReadout"; x: 620; y: 140; font.pixelSize: Theme.fontDisplaySm; text: lumpSum.showingSaved ? c.counted : "$" + (v.entry || "0") }
             Keypad { app: screen.app; x: 620; y: 204; keyHeight: 64 }
