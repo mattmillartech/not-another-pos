@@ -146,6 +146,7 @@ class Till:
         self._code_tries = store.code_tries()
         self.custom_passcode = store.custom_amount_passcode()
         self.staff_discount_limit = store.staff_discount_limit()
+        self.clerk_payout_limit = int(store.setting("payouts.clerk_limit") or 0)  # cents; 0: admins only
         self.drawer_passcode = store.drawer_passcode()
         self._day = store.day_totals()
         self._day_stale = False  # something may have been saved since it was read
@@ -543,6 +544,11 @@ class Till:
         with writing():
             self.store.put_staff_discount_limit(limit)
         self.staff_discount_limit = limit
+
+    def set_clerk_payout_limit(self, cents: int) -> None:
+        with writing():
+            self.store.put_setting("payouts.clerk_limit", str(cents))
+        self.clerk_payout_limit = cents
 
     def set_custom_passcode(self, required: bool) -> None:
         with writing():

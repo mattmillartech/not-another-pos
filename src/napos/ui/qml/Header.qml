@@ -54,7 +54,7 @@ Rectangle {
         width: 340
         anchors.verticalCenter: parent.verticalCenter
         Label {
-            visible: header.title !== ""
+            visible: header.title !== "" && header.admin
             width: parent.width
             color: Theme.textOnDark
             font.pixelSize: Theme.fontBodySm

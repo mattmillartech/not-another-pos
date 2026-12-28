@@ -46,6 +46,7 @@ class ControllerHost:
         changed: Any
         _screen: str
         _elevated: bool
+        _clerk_payouts: bool
         _clerk: str
         _drawer_activity: int
         _message: str
@@ -70,6 +71,7 @@ class ControllerHost:
         def products(self) -> dict[str, Product]: ...
 
         def _emit(self, message: str = "") -> None: ...
+        def _ask_payout(self, question: str) -> None: ...
         def _open_naming(
             self,
             purpose: str,

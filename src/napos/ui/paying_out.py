@@ -111,7 +111,7 @@ class PayingOut(ControllerHost):
         self, title: str, text: str, done: Callable[[str], str | None], unit: bool = False, hint: str = ""
     ) -> None:
         """Open the on-screen keyboard. `done` takes what was typed, and says what is wrong with it."""
-        if not self._elevated or self._screen != "payouts":
+        if not (self._elevated or self._clerk_payouts) or self._screen != "payouts":
             return
 
         def take(name: str) -> str:
@@ -194,8 +194,12 @@ class PayingOut(ControllerHost):
     @Slot()
     def payoutConfirm(self) -> None:
         """Pay or reverse what is on screen. The till checks the passcode again for each one."""
-        if self._elevated and self._screen == "payouts" and (question := self._payouts.question()):
+        if self._screen != "payouts" or not (question := self._payouts.question()):
+            return
+        if self._elevated:
             self._ask_admin("", question, record=self._record_payout)
+        elif self._clerk_payouts:
+            self._ask_payout(question)
 
     def _record_payout(self, verified: tuple[Attempt, str]) -> tuple[Attempt, str]:
         clerk = self._clerk or self.till.admins()[0].name
