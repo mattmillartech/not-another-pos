@@ -105,7 +105,7 @@ def corrections_text(
     corrections: Sequence[tuple[str, int]], drawer_cash: int, method_name: Callable[[str], str]
 ) -> str:
     """What the close says of payments put right in the day, or nothing when there were none."""
-    if not corrections:
+    if not corrections and not drawer_cash:
         return ""
 
     def signed(cents: int) -> str:
@@ -113,7 +113,8 @@ def corrections_text(
 
     # Cash first, then by name, so that a close reads the same when it is looked at again.
     ordered = sorted(corrections, key=lambda pair: (pair[0] != CASH, method_name(pair[0]).casefold()))
-    text = "Payments corrected: " + ", ".join(f"{method_name(way)} {signed(amount)}" for way, amount in ordered)
+    listed = ", ".join(f"{method_name(way)} {signed(amount)}" for way, amount in ordered)
+    text = "Payments corrected: " + (listed or "no change in the totals by way of paying")
     earlier = dict(corrections).get(CASH, 0) - drawer_cash
     if earlier:
         text = f"Cash {signed(earlier)} is for closed days, not in the drawer figures. {text}"

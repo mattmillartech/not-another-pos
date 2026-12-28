@@ -25,7 +25,7 @@ from napos.domain.reports import BY_METHOD, COLUMNS, export_csv, sales_table
 from napos.domain.sale import Sale
 from napos.services import restore
 from napos.services.access import hash_passcode
-from napos.services.day_close import DayCloseService
+from napos.services.day_close import DayCloseService, corrections_text
 from napos.services.payouts import PayoutService
 from napos.services.till import SaveFailed, Till, open_demo, open_trial
 
@@ -315,6 +315,19 @@ def test_a_closed_day_keeps_the_cash_correction_of_its_own_sales(till: Till) -> 
     close(till)
     record = ReportStore(till.store).close_history()[0]
     assert (record.cash_sales, record.cash_corrections, record.expected) == (0, cash, before + cash)
+
+
+def test_the_close_says_what_is_for_closed_days_when_every_method_comes_to_nothing(till: Till) -> None:
+    old = sell(till, (CASH, None))
+    close(till)
+    today = sell(till, ("Debit", None))
+    correct(till, old, "Debit")
+    correct(till, today, CASH)
+    totals = DayCloseService(till).summary().totals
+    assert totals.corrections == () and totals.drawer_corrections > 0
+    text = corrections_text(totals.corrections, totals.drawer_corrections, till.method_name)
+    assert text.startswith("Cash -$") and "for closed days" in text and "no change" in text
+    assert corrections_text((), 0, till.method_name) == ""
 
 
 def test_a_correction_shows_under_the_day_it_was_made_by_date_too(till: Till) -> None:
