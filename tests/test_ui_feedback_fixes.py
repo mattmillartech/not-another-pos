@@ -366,7 +366,12 @@ def test_drawing_a_folder_does_not_look_for_drives_again(tmp_path: Path, monkeyp
 
     monkeypatch.setattr(importing, "_usb_roots", look)
     picker = importing.FolderPicker(tmp_path)
+    assert not looks  # nothing is looked for until a chooser is drawn
     first = picker.folder_view()
     assert picker.folder_view() == first and len(looks) == 1
     picker.browse(tmp_path)
+    picker.folder_view()
     assert len(looks) == 2
+    picker.browse(tmp_path / "pulled-out")
+    picker.folder_view()
+    assert len(looks) == 3
