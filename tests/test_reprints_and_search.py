@@ -8,11 +8,13 @@ import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import pytest
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
 from trial import wait_for_passcode
 from ui_helpers import ScreenHarness
 
+from napos.data.invoices import InvoiceStore
 from napos.devices import CashDrawerSimulator, ReceiptPrinterSimulator
 from napos.devices.printer import REPRINT_MARKER
 from napos.domain.methods import OtherMethod
@@ -108,7 +110,8 @@ def test_persisted_receipt_reprint_from_past_sale_and_invoice_after_new_sale(qt_
     _unlock(app, "refund")
     app.refundOpen(first_sale)
     assert app.view["refund"]["canReprint"] is True
-    app.refundReprint()
+    app.refundViewReceipt()
+    app.reprintReceiptPreview()
     _wait_until(lambda: len(printer.printed) == printed_before + 1 and not app.view["refund"]["printing"])
     reprint = printer.printed[-1]
     assert reprint.reprint is True
@@ -149,7 +152,8 @@ def test_past_reprint_handles_printer_error_busy_and_missing_printer(qt_app: QGu
     printer.set_connected(False)
     _unlock(app, "refund")
     app.refundOpen(sale_id)
-    app.refundReprint()
+    app.refundViewReceipt()
+    app.reprintReceiptPreview()
     _wait_until(lambda: not app.view["refund"]["printing"] and bool(app.view["refund"]["printerAlert"]))
     assert "unplugged" in app.view["refund"]["printerAlert"].lower()
     assert app.view["screen"] == "refund"
@@ -169,10 +173,12 @@ def test_past_reprint_handles_printer_error_busy_and_missing_printer(qt_app: QGu
             super().print_receipt(lines, reprint=reprint)
 
     app.printer = BlockingPrinter()
-    app.refundReprint()
+    app.refundViewReceipt()
+    app.reprintReceiptPreview()
     assert started.wait(1.0)
     assert app.view["refund"]["printing"] is True
-    app.refundReprint()  # ignored while printing
+    app.refundViewReceipt()
+    app.reprintReceiptPreview()  # ignored while printing
     release.set()
     _wait_until(lambda: not app.view["refund"]["printing"])
     assert calls == 1
@@ -181,7 +187,8 @@ def test_past_reprint_handles_printer_error_busy_and_missing_printer(qt_app: QGu
     # No printer configured -> canReprint is False on both Refund and Invoices screens.
     app.printer = None
     assert app.view["refund"]["canReprint"] is False
-    app.refundReprint()  # no-op
+    app.refundViewReceipt()
+    app.reprintReceiptPreview()  # no-op
 
 
 def test_sales_list_filters_by_date_preset_and_search_text_and_resets(qt_app: QGuiApplication) -> None:
@@ -259,7 +266,9 @@ def test_sales_list_filters_by_date_preset_and_search_text_and_resets(qt_app: QG
     assert [s["number"] for s in app.view["refund"]["sales"]] == [s_today, s_yest, s_old]
 
 
-def test_checkout_invoice_customer_picker_filters_and_resets(qt_app: QGuiApplication) -> None:
+def test_checkout_invoice_customer_picker_filters_and_resets(
+    qt_app: QGuiApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
     assert qt_app
     app = Controller()
     app.start("Alex")
@@ -274,7 +283,19 @@ def test_checkout_invoice_customer_picker_filters_and_resets(qt_app: QGuiApplica
 
     app.invoiceFilterCustomers()
     _type_name(app, "bak")
+
+    customer_queries: list[str] = []
+    original_customers = InvoiceStore.customers
+
+    def tracked_customers(store: InvoiceStore, query: str = "") -> list[str]:
+        customer_queries.append(query)
+        return original_customers(store, query)
+
+    monkeypatch.setattr(InvoiceStore, "customers", tracked_customers)
     inv = app.view["pay"]["invoice"]
+    assert len(customer_queries) == 1
+    assert customer_queries[0].casefold() == "bak"
+    assert "hasSaved" not in inv
     assert inv["filter"].casefold() == "bak"
     assert [c["name"] for c in inv["saved"]] == ["Oak Bakery"]
 
@@ -431,7 +452,9 @@ def test_updated_screens_fit_1024x768_without_overlap(qt_app: QGuiApplication) -
         shop.clear()
         app.refundOpen(n1)
         shop.clear()
+        shop.tap("Receipt")
         shop.read("Reprint receipt")
+        app.closeReceiptPreview()
 
         # 2. PayMethods invoice customer picker with filter
         app.go("sell")
@@ -462,5 +485,61 @@ def test_updated_screens_fit_1024x768_without_overlap(qt_app: QGuiApplication) -
         app.payoutExport()
         shop.clear()
         app.payoutCancelExport()
+
+        # 5. AdminScreen Export CSV + FolderPicker
+        app.go("admin")
+        shop.clear()
+        app.exportCatalog()
+        shop.clear()
+        shop.read("Save here")
+        app.adminExportCancel()
     finally:
+        shop.view.close()
+
+
+def test_payout_screen_renders_busy_overlay_during_export(qt_app: QGuiApplication, monkeypatch, tmp_path: Path) -> None:
+    from napos.ui import paying_out
+
+    assert qt_app
+    started = threading.Event()
+    release = threading.Event()
+    original_write = paying_out.write_report_file
+
+    def slow_write(folder: Path, name: str, text: str) -> Path:
+        started.set()
+        release.wait(timeout=5)
+        return original_write(folder, name, text)
+
+    monkeypatch.setattr(paying_out, "write_report_file", slow_write)
+
+    shop = ScreenHarness(start_clerk="Alex")
+    try:
+        app = shop.app
+        app.set_import_folder(tmp_path)
+        shop.admin("payouts")
+        app.payoutTab("history")
+        app.payoutExport()
+        app.payoutBrowse(str(tmp_path))
+        app.payoutSaveHere()
+
+        assert started.wait(timeout=2)
+        QTest.qWait(30)
+
+        p = app.view["payouts"]
+        assert p["mode"] == "export"
+        assert p["files"]["busy"] is True
+        assert p["files"]["busyText"] == "Saving the payouts..."
+        shop.read("Saving the payouts...")
+
+        # Navigation and cancel are blocked while export is running
+        app.go("admin")
+        app.payoutCancelExport()
+        assert app.view["screen"] == "payouts"
+        assert app.view["payouts"]["mode"] == "export"
+
+        release.set()
+        _wait_until(lambda: app.view["payouts"]["mode"] == "history")
+        assert "Saved " in app.view["message"]
+    finally:
+        release.set()
         shop.view.close()

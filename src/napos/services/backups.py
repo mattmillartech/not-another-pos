@@ -116,20 +116,36 @@ def _removable(folder: Path, made: str) -> list[Path]:
 
 
 def _make_room(made: Path, size: int) -> bool:
-    """Give up this till's oldest copy for a new one of `size`, where that can make room for it."""
-    old = _removable(made.parent, made.name)
-    while old:
+    """Give up this till's oldest copies for a new one of `size`, where that can make room for it."""
+    log = logging.getLogger(__name__)
+    old: list[tuple[Path, int]] = []
+    for path in _removable(made.parent, made.name):
+        try:
+            old.append((path, path.stat().st_size))
+        except OSError as error:
+            log.warning("an old backup could not be measured: %s", error)
+    reclaimable = sum(bytes_ for _, bytes_ in old)
+    removed = False
+    # A drive may be slow to report what was freed, so what has been removed counts as room too.
+    at_first, freed = shutil.disk_usage(made.parent).free, 0
+    for path, bytes_ in old:
+        free = shutil.disk_usage(made.parent).free
+        # Less free than at first means something else is writing: then only what the drive says counts.
+        room = free if free < at_first else max(free, at_first + freed)
+        if removed and room >= size:
+            return True
         # Where something else has filled the drive, or what is left will not go, giving up the history
         # would gain nothing. Asked again before each one, without those that could not be removed.
-        if shutil.disk_usage(made.parent).free + sum(path.stat().st_size for path in old) < size:
-            return False
+        if room + reclaimable < size:
+            break
+        reclaimable -= bytes_
         try:
-            old.pop(0).unlink()
+            path.unlink()
         except OSError as error:
-            logging.getLogger(__name__).warning("an old backup could not be removed: %s", error)
+            log.warning("an old backup could not be removed: %s", error)
         else:
-            return True
-    return False
+            removed, freed = True, freed + bytes_
+    return removed
 
 
 def snapshot(database: Path, key: bytes, folder: Path, when: float) -> None:

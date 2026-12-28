@@ -523,3 +523,34 @@ def test_a_loop_of_links_is_refused_without_stopping_the_start(tmp_path: Path, m
     (tmp_path / "file").write_text("not a directory")
     with pytest.raises(ValueError, match="real directories"):
         exchange.initialise()
+
+
+def test_cancel_request_clears_request_while_keeping_access_and_proposals(desk: AgentDesk) -> None:
+    desk.enable()
+    connector = Connector(desk.exchange.folder)
+    desk.ask()
+    request_id = desk.request
+    assert (desk.exchange.folder / REQUEST).exists()
+    change_id = connector.propose("change", PRODUCT.key, "Adjust price", {"price_cents": 800})["id"]
+    pic_id = connector.propose("picture", PRODUCT.key, "Kite photo", {"image_base64": "YQ=="}, request_id=request_id)[
+        "id"
+    ]
+    desk.refresh()
+    epoch_before = desk.epoch
+    assert set(desk.proposals) == {change_id, pic_id}
+
+    desk.cancel_request()
+    assert desk.epoch == epoch_before
+    assert not desk.request
+    assert not desk.requested
+    assert not (desk.exchange.folder / REQUEST).exists()
+    assert set(desk.proposals) == {change_id, pic_id}
+    assert connector.get_request() == {}
+    with pytest.raises(ValueError, match="no open picture request"):
+        connector.propose("picture", PRODUCT.key, "", {"image_base64": "YQ=="}, request_id=request_id)
+
+    # Idempotent while access is on; refuses once access is off.
+    desk.cancel_request()
+    desk.reset()
+    with pytest.raises(ValueError, match="off"):
+        desk.cancel_request()
