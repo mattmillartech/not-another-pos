@@ -72,11 +72,10 @@ def test_a_snapshot_is_due_after_the_interval_and_retried_sooner_after_a_failure
 
 
 def test_overdue_without_a_folder_or_a_recent_good_backup() -> None:
-    assert backups.overdue(False, START, START)
-    assert backups.overdue(True, None, START)
-    assert not backups.overdue(True, START, START + backups.OVERDUE_AFTER - 1)
-    assert backups.overdue(True, START, START + backups.OVERDUE_AFTER)
-    assert backups.overdue(True, START, START - 3600)
+    assert backups.overdue(None, START)
+    assert not backups.overdue(START, START + backups.OVERDUE_AFTER - 1)
+    assert backups.overdue(START, START + backups.OVERDUE_AFTER)
+    assert backups.overdue(START, START - 3600)
 
 
 def test_rotation_keeps_the_newest_and_the_last_of_each_day() -> None:
@@ -112,7 +111,7 @@ def test_a_copy_reads_back_with_the_key_and_the_key_is_never_copied(till: Till, 
     sell(till, 1)
     folder = backups.prepare(tmp_path, till.backups.till_folder, "abc123")
     assert folder == tmp_path / "napos-backups-abc123"
-    till.backups.chosen(folder)
+    till.backups.chosen(folder, START)
     till.backups.job(START)()
     (copy,) = folder.iterdir()
     assert copy.name == backups.name_for(START)
@@ -124,7 +123,7 @@ def test_a_copy_taken_while_selling_is_one_moment_of_the_ledger(till: Till, tmp_
     assert till.backups is not None
     for number in range(150):
         sell(till, number)
-    till.backups.chosen(backups.prepare(tmp_path, till.backups.till_folder, "abc123"))
+    till.backups.chosen(backups.prepare(tmp_path, till.backups.till_folder, "abc123"), START)
     jobs = [till.backups.job(START + turn) for turn in range(5)]
     failures: list[BaseException] = []
 
@@ -162,7 +161,7 @@ def test_a_drive_that_is_not_there_is_an_error_and_is_not_made_again(till: Till,
     usb = tmp_path / "usb"
     usb.mkdir()
     folder = backups.prepare(usb, till.backups.till_folder, "abc123")
-    till.backups.chosen(folder)
+    till.backups.chosen(folder, START)
     shutil.rmtree(folder)
     with pytest.raises(backups.NotConnected, match="not connected"):
         till.backups.job(START)()
@@ -180,7 +179,7 @@ def test_the_tills_own_folder_is_refused(till: Till, tmp_path: Path) -> None:
 def test_a_half_copy_left_by_a_power_cut_is_removed(till: Till, tmp_path: Path) -> None:
     assert till.backups is not None
     folder = backups.prepare(tmp_path, till.backups.till_folder, "abc123")
-    till.backups.chosen(folder)
+    till.backups.chosen(folder, START)
     left = folder / f"{backups.name_for(START - 7200)}.partial-0123abcd"
     left.write_bytes(b"half")
     till.backups.job(START)()
@@ -360,7 +359,7 @@ def older(folder: Path, *ages: int) -> list[str]:
 
 def take(till: Till, folder: Path) -> None:
     assert till.backups is not None
-    till.backups.chosen(folder)
+    till.backups.chosen(folder, START)
     till.backups.job(START)()
 
 
@@ -734,7 +733,7 @@ def test_a_new_folder_and_its_empty_record_are_saved_together(till: Till, tmp_pa
     kept = till.backups
     assert kept is not None
     first, second = tmp_path / "first", tmp_path / "second"
-    kept.chosen(first)
+    kept.chosen(first, START)
     till.store.put_setting("backup.last_good", repr(START))
     kept.last_good = START
     till.store.db.execute(
@@ -742,7 +741,7 @@ def test_a_new_folder_and_its_empty_record_are_saved_together(till: Till, tmp_pa
         " BEGIN SELECT RAISE(ABORT, 'stopped here'); END"
     )
     with pytest.raises(sqlcipher.Error, match="stopped here"):
-        kept.chosen(second)
+        kept.chosen(second, START)
     assert till.store.setting("backup.folder") == str(first)
     assert kept.folder == first and kept.last_good == START
 
@@ -925,12 +924,16 @@ def test_the_first_copy_is_not_called_overdue_while_it_is_being_made(
         pump(screens, 1)
         assert screens.view["backups"]["lastGood"] == "Never"
         assert screens.view["backupWarning"] == ""
-        screens.clock += backups.RETRY_EVERY  # long past what a first copy takes
+        screens.clock += backups.OVERDUE_AFTER - 1
+        screens.app.tickBackups()
+        assert screens.view["backupWarning"] == ""
+        screens.clock += 1
         screens.app.tickBackups()
         assert screens.view["backupWarning"] == "BACKUP OVERDUE"
     finally:
         released.set()
     pump(screens, 0)
+    screens.tick()  # the first copy holds what there was two hours ago; the next one is taken at once
     assert screens.view["backupWarning"] == ""
 
 
@@ -955,3 +958,40 @@ def test_a_copy_beside_the_database_takes_room_for_only_one(
     database.backup(till.store.db, folder / "till.db.before-99-from-1", read_key(folder / "till.key"))
     assert sales_in(folder / "till.db.before-99-from-1", till) == 1
     assert not list(folder.glob("*.partial-*"))
+
+
+def test_a_folder_with_no_copy_yet_is_overdue_two_hours_after_it_was_chosen(till: Till, tmp_path: Path) -> None:
+    assert till.backups is not None
+    till.backups.chosen(tmp_path / "gone", START)
+    for kept in (till.backups, backups.Backups(till.store, till.backups.database, b"")):  # and after a restart
+        assert not kept.overdue(START + backups.OVERDUE_AFTER - 1)
+        assert kept.overdue(START + backups.OVERDUE_AFTER)
+
+
+def test_a_copy_that_will_not_go_is_not_counted_as_room(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    names = older(usb, 3000, 2000, 1000)
+    (usb / names[0]).write_bytes(bytes(20_000_000))  # far more than a copy needs, and it will not go
+    stuck(monkeypatch, names[0])
+    room_for(monkeypatch, 0, "system")
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(0, 0, 0))  # type: ignore
+    with pytest.raises(OSError, match="No space"):
+        take(till, usb)
+    assert [path.name for path in copies(usb)] == names
+
+
+def test_the_newest_good_copy_is_not_given_up_even_where_that_would_make_room(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    names = older(usb, 2000, 1000)
+    (usb / names[-1]).write_bytes(bytes(20_000_000))  # removing it, and only it, would be enough
+    room_for(monkeypatch, 0, "system")
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(0, 0, 0))  # type: ignore
+    with pytest.raises(OSError, match="No space"):
+        take(till, usb)
+    assert [path.name for path in copies(usb)] == names

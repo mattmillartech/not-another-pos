@@ -50,7 +50,7 @@ from .backups import Backups
 
 DATABASE = "till.db"
 KEY = "till.key"
-RESTORING = "till.restoring"  # there while a restore has moved a log from a database it left
+RESTORING = "till.restoring"  # a folder, there while a restore is not finished
 DRAWER_WAIT = 1.0  # seconds the screen may stand still for a drawer that does not answer
 CODE_QUIET = 8 * 3600  # seconds with no wrong discount code before the count starts again
 
@@ -982,8 +982,7 @@ def _open_locked(
     log = database.with_name(f"{DATABASE}-wal")
     if (folder / RESTORING).exists():
         raise FileNotFoundError(
-            f"A restore into {folder} did not finish, and {DATABASE} may lack sales that were in its log."
-            " Run the restore again."
+            f"A restore into {folder} did not finish. Run the restore again, and do not move or delete any files there."
         )
     # What to do with the log and its index before a database is put back beside them.
     aside = f"first move {log.name} and {DATABASE}-shm to another folder, and keep them: they may hold sales."

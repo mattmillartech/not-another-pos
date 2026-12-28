@@ -27,7 +27,7 @@ from .devices import CashDrawerSimulator, KeyboardScanner, ReceiptPrinterSimulat
 from .devices.hardware import Hardware
 from .domain.money import money
 from .domain.scale import ScaleSimulator
-from .services.restore import PutBackFailed, RestoreError, restore
+from .services.restore import RestoreError, Unfinished, Unread, restore
 from .services.till import Till, open_trial
 from .ui.controller import Controller, demo_till
 from .ui.window import make_view
@@ -141,12 +141,20 @@ def put_back(source: Path, folder: Path) -> int:
     """Restore a backup, and say what is in it so that it can be set beside what was taken."""
     try:
         done = restore(source, folder, ask_recovery_key)
-    except PutBackFailed as error:  # something was changed, and it says what
+    except (Unfinished, Unread) as error:  # something was changed, and it says what
         print(error, file=sys.stderr)
         return 1
     except (TillInUse, RestoreError, OSError) as error:
         print(f"Nothing was restored. {error}", file=sys.stderr)
         return 1
+    except KeyboardInterrupt:  # before anything was committed to
+        print("Nothing was restored. It was stopped.", file=sys.stderr)
+        return 1
+    if done.resumed:
+        print(
+            "An earlier restore had not finished, and is finished now. The backup named this time was not read:"
+            " if it is a different one, run the restore again."
+        )
     print(f"Restored {done.sales} sales, {money(done.total)} in all, into {folder}.")
     if done.last_sale:
         print(f"The last of them was saved at {done.last_sale} (UTC).")
@@ -158,14 +166,6 @@ def put_back(source: Path, folder: Path) -> int:
         print(f"  Invoices paid by {way}: {money(amount)}")
     if done.kept is not None:
         print(f"What was there is in {done.kept}. Keep it: it may hold later sales.")
-    if done.unconfirmed:
-        earlier = f" What was there before is in {done.kept}." if done.kept is not None else ""
-        print(
-            f"The backup is in place in {folder}, but the disk did not confirm it: {done.unconfirmed}.{earlier}"
-            " Check the disk before relying on it.",
-            file=sys.stderr,
-        )
-        return 1
     return 0
 
 

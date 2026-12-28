@@ -82,8 +82,9 @@ def due(last_good: float | None, failed_at: float | None, now: float) -> bool:
     return last_good is None or not 0 <= now - last_good < SNAPSHOT_EVERY
 
 
-def overdue(configured: bool, last_good: float | None, now: float) -> bool:
-    return not configured or last_good is None or not 0 <= now - last_good < OVERDUE_AFTER
+def overdue(since: float | None, now: float) -> bool:
+    """`since` is the last good copy, or with none yet when the folder was chosen. None without a folder."""
+    return since is None or not 0 <= now - since < OVERDUE_AFTER
 
 
 def prepare(chosen: Path, till_folder: Path, till_id: str) -> Path:
@@ -117,12 +118,13 @@ def _removable(folder: Path, made: str) -> list[Path]:
 def _make_room(made: Path, size: int) -> bool:
     """Give up this till's oldest copy for a new one of `size`, where that can make room for it."""
     old = _removable(made.parent, made.name)
-    # Where something else has filled the drive, giving up the history would gain nothing.
-    if not old or shutil.disk_usage(made.parent).free + sum(path.stat().st_size for path in old) < size:
-        return False
-    for path in old:
+    while old:
+        # Where something else has filled the drive, or what is left will not go, giving up the history
+        # would gain nothing. Asked again before each one, without those that could not be removed.
+        if shutil.disk_usage(made.parent).free + sum(path.stat().st_size for path in old) < size:
+            return False
         try:
-            path.unlink()
+            old.pop(0).unlink()
         except OSError as error:
             logging.getLogger(__name__).warning("an old backup could not be removed: %s", error)
         else:
@@ -173,6 +175,8 @@ class Backups:
         last_good = store.setting("backup.last_good")
         self.folder = Path(folder) if folder else None
         self.last_good = float(last_good) if last_good else None
+        chosen_at = store.setting("backup.chosen_at")
+        self.chosen_at = float(chosen_at) if chosen_at else None
         self.failed_at: float | None = None
         self.error = ""
 
@@ -184,17 +188,19 @@ class Backups:
             self.store.put_setting("backup.till", found)
         return found
 
-    def chosen(self, folder: Path) -> None:
+    def chosen(self, folder: Path, when: float) -> None:
         """Back up to `folder` from now on, starting at once."""
         # The last good copy is in another place; this one has none yet.
-        self.store.put_settings({"backup.folder": str(folder), "backup.last_good": ""})
+        self.store.put_settings({"backup.folder": str(folder), "backup.last_good": "", "backup.chosen_at": repr(when)})
         self.folder, self.last_good, self.failed_at, self.error = folder, None, None, ""
+        self.chosen_at = when
 
     def due(self, now: float) -> bool:
         return self.folder is not None and due(self.last_good, self.failed_at, now)
 
     def overdue(self, now: float) -> bool:
-        return overdue(self.folder is not None, self.last_good, now)
+        since = self.chosen_at if self.last_good is None else self.last_good
+        return overdue(None if self.folder is None else since, now)
 
     def job(self, now: float) -> Callable[[], None]:
         """The work of one backup, which touches nothing that the screen thread does."""

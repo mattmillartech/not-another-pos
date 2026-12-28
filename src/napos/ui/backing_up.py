@@ -83,13 +83,7 @@ class BackingUp:
         kept = self.till.backups
         if kept is None or self.till.needs_setup or not kept.overdue(self.now()):
             return ""
-        if kept.folder is None:
-            return "NO BACKUP SET UP"
-        since = self._copying.get(kept.folder)
-        first = kept.last_good is None and not kept.error  # a new folder, with its first copy under way
-        if first and since is not None and 0 <= self.now() - since < backups.RETRY_EVERY:
-            return ""
-        return "BACKUP OVERDUE"
+        return "NO BACKUP SET UP" if kept.folder is None else "BACKUP OVERDUE"
 
     @Slot()
     def tickBackups(self) -> None:
@@ -268,7 +262,7 @@ class BackingUp:
                 if not problem:
                     try:
                         with writing():
-                            kept.chosen(folder)
+                            kept.chosen(folder, self.now())
                     except SaveFailed as failed:
                         problem = f"Not saved: {failed}"
                 if problem:

@@ -803,10 +803,10 @@ def _check_log_of_closed_till(path: Path, key: bytes) -> Iterator[None]:
             " again, close the till first."
         ) from error
     except OSError as error:
+        what = f"{log.name} beside {path}" if logged else str(path)
         unchecked = f" Do not delete {log.name}: it may hold sales." if logged else ""
         raise UncheckedLog(
-            f"The backup was not made: {log.name} beside {path} could not be checked, because {error}. Nothing was"
-            f" changed.{unchecked}"
+            f"The backup was not made: {what} could not be checked, because {error}. Nothing was changed.{unchecked}"
         ) from error
     if lock is None:
         yield
@@ -997,8 +997,11 @@ def backup(
     """Write a consistent, encrypted copy and check that it reads back.
 
     The copy is made on a connection of its own, so a failure cannot leave the
-    till's connection with a half-written database attached to it. A path can
-    be used for a closed or running till without creating or migrating the source.
+    till's connection with a half-written database attached to it. A path is what
+    the automatic copies pass while the till runs, and what the runbook's manual
+    command passes for a closed one. The source is never created or migrated. A
+    closed till is held until the export has been read, so one started meanwhile
+    is refused.
 
     The database is exported to a file beside itself and that file is then copied,
     so a destination that stops answering never holds a read of the database, which

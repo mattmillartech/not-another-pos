@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import errno
 import io
+import os
 import shutil
 from pathlib import Path
 from typing import Any
@@ -182,25 +182,6 @@ def test_a_wrong_recovery_key_writes_no_key(shop: tuple[Path, Path, bytes, dict[
     assert contents(clean) == {}
 
 
-def test_a_failure_part_way_puts_the_files_back(
-    shop: tuple[Path, Path, bytes, dict[str, Any]], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    folder, copy, _, _ = shop
-    (folder / "till.db-wal").write_bytes(b"")
-    before = contents(folder)
-    real = Path.rename
-
-    def fail(path: Path, target: Path) -> Path:
-        if path.name == "till.db-wal" and path.parent == folder:
-            raise OSError("the disk is failing")
-        return real(path, target)
-
-    monkeypatch.setattr(Path, "rename", fail)
-    with pytest.raises(OSError, match="failing"):
-        restore.restore(copy, folder, never_asked)
-    assert contents(folder) == before
-
-
 def test_the_command_restores_reading_the_key_from_its_input(
     shop: tuple[Path, Path, bytes, dict[str, Any]],
     tmp_path: Path,
@@ -255,145 +236,6 @@ def test_the_recovery_key_is_asked_when_the_key_there_does_not_open_the_backup(
     assert not list(folder.glob("*.restore-*"))
 
 
-def fail_the_rename_into_place(monkeypatch: pytest.MonkeyPatch, folder: Path, error: BaseException) -> None:
-    for how in ("rename", "replace"):
-        real = getattr(Path, how)
-
-        def fail(path: Path, target: Path, real: Any = real) -> Any:
-            if path.name.startswith("till.db.restore-") and Path(target) == folder / "till.db":
-                raise error
-            return real(path, target)
-
-        monkeypatch.setattr(Path, how, fail)
-
-
-def test_a_failure_after_the_key_was_changed_puts_the_old_key_back(
-    shop: tuple[Path, Path, bytes, dict[str, Any]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _, copy, key, _ = shop
-    folder = new_computer(tmp_path)
-    before = contents(folder)
-    fail_the_rename_into_place(monkeypatch, folder, OSError("the disk is failing"))
-    with pytest.raises(OSError, match="failing"):
-        restore.restore(copy, folder, lambda: recovery_text(key))
-    assert contents(folder) == before
-    assert not list(folder.glob("replaced-*"))
-
-
-def test_a_cut_after_the_key_was_changed_refuses_to_start_and_can_be_run_again(
-    shop: tuple[Path, Path, bytes, dict[str, Any]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _, copy, key, taken = shop
-    folder = new_computer(tmp_path)
-    with monkeypatch.context() as cut:
-        fail_the_rename_into_place(cut, folder, KeyboardInterrupt())
-        cut.setattr(restore, "_put_back", lambda *arguments: None)  # a power cut undoes nothing
-        with pytest.raises(KeyboardInterrupt):
-            restore.restore(copy, folder, lambda: recovery_text(key))
-    assert read_key(folder / "till.key") == key  # never without one, which would start a new ledger
-    with pytest.raises(FileNotFoundError):
-        open_trial(folder, [], demo.TAX)
-    restore.restore(copy, folder, never_asked)
-    assert read_totals(folder) == taken
-
-
-# ----- failures late in a restore -----
-
-
-def test_a_failure_once_the_backup_is_in_place_says_that_it_is(
-    shop: tuple[Path, Path, bytes, dict[str, Any]], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    folder, copy, _, taken = shop
-    real = restore.sync_folder
-
-    def fail(path: Path) -> None:
-        if path == folder and (folder / "till.db").exists():
-            raise OSError("the disk did not answer")
-        real(path)
-
-    with monkeypatch.context() as failing:
-        failing.setattr(restore, "sync_folder", fail)
-        assert main(["--restore", str(copy), "--trial", str(folder)]) == 1
-    said = capsys.readouterr()
-    (kept,) = folder.glob("replaced-*")
-    assert "Nothing was restored" not in said.err
-    assert "is in place" in said.err and kept.name in said.err and "did not answer" in said.err
-    assert read_totals(folder) == taken
-
-
-def test_a_cleanup_that_fails_does_not_undo_the_report(
-    shop: tuple[Path, Path, bytes, dict[str, Any]], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    folder, copy, _, _ = shop
-    real = Path.unlink
-
-    def fail(path: Path, missing_ok: bool = False) -> None:
-        if ".restore-" in path.name and (folder / "till.db").exists() and list(folder.glob("replaced-*")):
-            raise OSError("read-only file system")
-        real(path, missing_ok)
-
-    monkeypatch.setattr(Path, "unlink", fail)
-    assert restore.restore(copy, folder, never_asked).sales == 2
-
-
-@pytest.mark.parametrize("at", ["moving aside", "into place"])
-def test_files_that_cannot_be_put_back_are_reported(
-    shop: tuple[Path, Path, bytes, dict[str, Any]],
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    at: str,
-) -> None:
-    folder, copy, _, _ = shop
-    (folder / "till.db-wal").write_bytes(b"")
-    real = Path.rename
-
-    def fail(path: Path, target: Path) -> Path:
-        aside = at == "moving aside" and path == folder / "till.db-wal"
-        place = at == "into place" and ".restore-" in path.name and Path(target) == folder / "till.db"
-        back = path.name == "till.db" and path.parent != folder and Path(target) == folder / "till.db"
-        if aside or place or back:
-            raise OSError("the disk is failing")
-        return real(path, target)
-
-    monkeypatch.setattr(Path, "rename", fail)
-    assert main(["--restore", str(copy), "--trial", str(folder)]) == 1
-    said = capsys.readouterr().err
-    (kept,) = folder.glob("replaced-*")
-    assert (kept / "till.db").exists()
-    assert "Nothing was restored" not in said
-    assert "could not be put back" in said and kept.name in said
-
-
-def test_files_left_by_a_restore_that_was_cut_off_are_removed_under_the_lock(
-    shop: tuple[Path, Path, bytes, dict[str, Any]],
-) -> None:
-    folder, copy, _, taken = shop
-    stale = [
-        folder / name
-        for name in ("till.db.restore-0123abcd", "till.db.restore-0123abcd-wal", "till.key.restore-0123abcd")
-    ]
-    for path in stale:
-        path.write_bytes(b"half a copy")
-    till, _ = open_past_setup(folder)
-    with pytest.raises(TillInUse):
-        restore.restore(copy, folder, never_asked)
-    assert all(path.exists() for path in stale)  # they may be another restore's, so not without the lock
-    till.close()
-    restore.restore(copy, folder, never_asked)
-    assert not any(path.exists() for path in stale)
-    assert read_totals(folder) == taken
-
-
-def test_a_leftover_chosen_as_the_backup_is_not_removed_first(
-    shop: tuple[Path, Path, bytes, dict[str, Any]],
-) -> None:
-    folder, copy, _, taken = shop
-    left = folder / "till.db.restore-0123abcd"
-    shutil.copyfile(copy, left)
-    restore.restore(left, folder, never_asked)
-    assert read_totals(folder) == taken
-
-
 # ----- what the restore reports -----
 
 
@@ -421,81 +263,6 @@ def test_the_figures_show_what_was_refunded_by_method(
     said = capsys.readouterr().out
     for way, cents in given.items():
         assert f"Refunded by {way}: ${cents / 100:,.2f}" in said
-
-
-# ----- a restore that fails leaves no key behind -----
-
-
-@pytest.mark.parametrize("there", ["a database", "nothing"])
-def test_a_failed_restore_takes_back_the_key_it_wrote(
-    shop: tuple[Path, Path, bytes, dict[str, Any]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, there: str
-) -> None:
-    folder, copy, key, _ = shop
-    if there == "a database":
-        (folder / "till.key").unlink()
-    else:
-        folder = tmp_path / "clean"
-        folder.mkdir()
-    before = contents(folder)
-    fail_the_rename_into_place(monkeypatch, folder, OSError("the disk is failing"))
-    with pytest.raises(OSError, match="failing"):
-        restore.restore(copy, folder, lambda: recovery_text(key))
-    assert contents(folder) == before
-
-
-@pytest.mark.parametrize("cut", ["moving the log", "into place", "putting back", "writing the key"])
-def test_a_till_folder_without_its_key_never_loses_its_database(
-    shop: tuple[Path, Path, bytes, dict[str, Any]], monkeypatch: pytest.MonkeyPatch, cut: str
-) -> None:
-    """With neither a key nor a database, the next start would begin a new ledger."""
-    folder, copy, key, taken = shop
-    (folder / "till.key").unlink()
-    (folder / "till.db-wal").write_bytes(b"left by a crash")
-    with monkeypatch.context() as stopping:
-        for how in ("rename", "replace"):
-            real = getattr(Path, how)
-
-            def fail(path: Path, target: Path, real: Any = real) -> Any:
-                log = path == folder / "till.db-wal"
-                place = path.name.startswith("till.db.restore-") and Path(target) == folder / "till.db"
-                back = path.name == "till.db-wal" and Path(target) == folder / "till.db-wal"
-                key_in = Path(target) == folder / "till.key"
-                if (cut == "moving the log" and log) or (cut in ("into place", "putting back") and place):
-                    raise KeyboardInterrupt
-                if (cut == "putting back" and back) or (cut == "writing the key" and key_in):
-                    raise KeyboardInterrupt
-                return real(path, target)
-
-            stopping.setattr(Path, how, fail)
-        with pytest.raises(KeyboardInterrupt):
-            restore.restore(copy, folder, lambda: recovery_text(key))
-    assert (folder / "till.db").stat().st_size
-    with pytest.raises(FileNotFoundError):
-        open_trial(folder, [], demo.TAX)
-    restore.restore(copy, folder, lambda: recovery_text(key))
-    assert read_totals(folder) == taken
-
-
-def test_a_key_that_cannot_be_written_leaves_the_backup_in_place_and_says_so(
-    shop: tuple[Path, Path, bytes, dict[str, Any]], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    folder, copy, key, taken = shop
-    (folder / "till.key").unlink()
-    old = (folder / "till.db").read_bytes()
-    real = Path.rename
-
-    def fail(path: Path, target: Path) -> Path:
-        if Path(target) == folder / "till.key":
-            raise OSError("the disk is failing")
-        return real(path, target)
-
-    with monkeypatch.context() as failing:
-        failing.setattr(Path, "rename", fail)
-        done = restore.restore(copy, folder, lambda: recovery_text(key))
-    assert "till.key could not be written" in done.unconfirmed and "again" in done.unconfirmed
-    assert done.kept is not None and (done.kept / "till.db").read_bytes() == old
-    restore.restore(copy, folder, lambda: recovery_text(key))
-    assert read_totals(folder) == taken
 
 
 # ----- whose files they are -----
@@ -615,25 +382,6 @@ def test_a_backup_from_before_invoices_could_be_paid_restores(
     assert done.invoices == () and done.sales == 2
 
 
-def test_a_key_that_was_written_but_not_confirmed_is_taken_back(
-    shop: tuple[Path, Path, bytes, dict[str, Any]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _, copy, key, _ = shop
-    folder = tmp_path / "clean"
-    folder.mkdir()
-    real = keys.sync_folder
-
-    def fail(path: Path) -> None:
-        if path == folder and list(folder.glob("till.key*")):
-            raise OSError("the disk did not answer")
-        real(path)
-
-    monkeypatch.setattr(keys, "sync_folder", fail)
-    with pytest.raises(OSError, match="did not answer"):
-        restore.restore(copy, folder, lambda: recovery_text(key))
-    assert contents(folder) == {}
-
-
 def test_a_backup_without_a_column_the_figures_need_is_not_blamed_on_the_disk(
     shop: tuple[Path, Path, bytes, dict[str, Any]],
 ) -> None:
@@ -649,38 +397,6 @@ def test_a_backup_without_a_column_the_figures_need_is_not_blamed_on_the_disk(
         restore.restore(copy, folder, never_asked)
     assert "disk" not in str(refused.value).replace(str(copy), "")
     assert contents(folder) == before
-
-
-def test_a_key_link_that_leads_nowhere_is_left_alone(
-    shop: tuple[Path, Path, bytes, dict[str, Any]], tmp_path: Path
-) -> None:
-    folder, copy, key, _ = shop
-    (folder / "till.key").unlink()
-    (folder / "till.key").symlink_to(tmp_path / "on a drive that is not plugged in")
-    with pytest.raises(restore.RestoreError, match="link"):
-        restore.restore(copy, folder, lambda: recovery_text(key))
-    assert (folder / "till.key").is_symlink()
-
-
-def test_a_database_that_cannot_be_copied_aside_leaves_nothing_behind(
-    shop: tuple[Path, Path, bytes, dict[str, Any]], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    folder, copy, key, _ = shop
-    (folder / "till.key").unlink()
-    before = contents(folder)
-    real = shutil.copyfileobj
-
-    def no_room(incoming: Any, outgoing: Any, *arguments: Any) -> None:
-        if any(folder.glob("replaced-*/till.db")):
-            outgoing.write(incoming.read(100))
-            raise OSError(errno.ENOSPC, "No space left on device")
-        real(incoming, outgoing, *arguments)
-
-    monkeypatch.setattr(shutil, "copyfileobj", no_room)
-    with pytest.raises(OSError, match="No space"):
-        restore.restore(copy, folder, lambda: recovery_text(key))
-    assert contents(folder) == before
-    assert not list(folder.glob("replaced-*"))
 
 
 def test_the_figures_name_the_ways_of_paying(
@@ -699,41 +415,6 @@ def test_the_figures_name_the_ways_of_paying(
     said = capsys.readouterr().out
     assert "Market token: $" in said and "other-3fa91c22" not in said
     assert "other-gone: $" in said  # nothing better to call it
-
-
-@pytest.mark.parametrize("key_put_back_by_hand", [False, True])
-def test_a_till_without_its_key_does_not_open_after_a_restore_was_cut_off(
-    shop: tuple[Path, Path, bytes, dict[str, Any]], monkeypatch: pytest.MonkeyPatch, key_put_back_by_hand: bool
-) -> None:
-    """Its log is aside by then, and the sales in it would be left out."""
-    folder, copy, key, taken = shop
-    (folder / "till.key").unlink()
-    (folder / "till.db-wal").write_bytes(b"sales not yet in the database")
-    with monkeypatch.context() as cut:
-        fail_the_rename_into_place(cut, folder, KeyboardInterrupt())
-        cut.setattr(restore, "_put_back", lambda *arguments: None)  # a power cut undoes nothing
-        with pytest.raises(KeyboardInterrupt):
-            restore.restore(copy, folder, lambda: recovery_text(key))
-    assert not (folder / "till.db-wal").exists() and (folder / "till.db").exists()
-    if key_put_back_by_hand:  # what startup would otherwise ask for
-        (folder / "till.key").write_bytes(key)
-    with pytest.raises(FileNotFoundError, match="restore .* did not finish"):
-        open_trial(folder, [], demo.TAX)
-    restore.restore(copy, folder, lambda: recovery_text(key))
-    assert read_totals(folder) == taken
-
-
-def test_a_restore_that_fails_leaves_the_till_free_to_open(
-    shop: tuple[Path, Path, bytes, dict[str, Any]], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    folder, copy, key, _ = shop
-    (folder / "till.key").unlink()
-    before = contents(folder)
-    with monkeypatch.context() as failing:
-        fail_the_rename_into_place(failing, folder, OSError("the disk is failing"))
-        with pytest.raises(OSError, match="failing"):
-            restore.restore(copy, folder, lambda: recovery_text(key))
-    assert contents(folder) == before
 
 
 @pytest.mark.parametrize("pressed", [EOFError, KeyboardInterrupt])
@@ -758,3 +439,178 @@ def test_leaving_the_recovery_key_prompt_is_not_a_crash(
     assert status == 1
     assert "Nothing was restored. No recovery key was given." in capsys.readouterr().err
     assert contents(tmp_path / "clean") == {}
+
+
+# ----- stopped anywhere -----
+
+OLD = ("till.db", "till.db-wal", "till.db-shm", "till.key")
+
+
+class Faults:
+    """Count every change a restore makes under `folder`, and fail the one numbered `at`."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, folder: Path, at: int, error: type[BaseException]) -> None:
+        self.folder, self.at, self.error, self.count = folder, at, error, 0
+        for how in ("rename", "replace", "mkdir", "unlink", "rmdir"):
+            self.watch(monkeypatch, Path, how, under=True)
+        self.watch(monkeypatch, os, "fsync")
+        self.watch(monkeypatch, restore, "sync_folder")
+        self.watch(monkeypatch, keys, "sync_folder")
+
+    @property
+    def fired(self) -> bool:
+        return self.count > self.at
+
+    def watch(self, monkeypatch: pytest.MonkeyPatch, owner: Any, name: str, under: bool = False) -> None:
+        real = getattr(owner, name)
+
+        def call(*arguments: Any, **options: Any) -> Any:
+            if not under or str(arguments[0]).startswith(str(self.folder)):
+                number, self.count = self.count, self.count + 1
+                if number == self.at:
+                    raise self.error("stopped here")
+            return real(*arguments, **options)
+
+        monkeypatch.setattr(owner, name, call)
+
+
+def starting_point(state: str, tmp_path: Path, shop_folder: Path) -> Path:
+    """The folder a restore is run on."""
+    start = tmp_path / "start"
+    if state == "empty":
+        start.mkdir()
+    elif state == "another key":
+        new_computer(tmp_path).rename(start)
+    else:  # a till that stopped with sales still in its log
+        running, _ = open_past_setup(shop_folder)
+        sell(running, 3, "coffee")
+        start.mkdir()
+        for name in OLD:
+            shutil.copyfile(shop_folder / name, start / name)
+        running.close()
+        assert (start / "till.db-wal").stat().st_size
+        if state == "no key":
+            (start / "till.key").unlink()
+    return start
+
+
+def opened(folder: Path, scratch: Path) -> dict[str, Any]:
+    """What a till started on a copy of `folder` holds, leaving `folder` as it is."""
+    shutil.rmtree(scratch, ignore_errors=True)
+    shutil.copytree(folder, scratch)
+    return read_totals(scratch)
+
+
+@pytest.mark.parametrize("error", [OSError, KeyboardInterrupt])
+@pytest.mark.parametrize("state", ["same key", "another key", "no key", "empty"])
+def test_a_restore_stopped_anywhere_changes_nothing_or_is_finished_by_running_it_again(
+    shop: tuple[Path, Path, bytes, dict[str, Any]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    state: str,
+    error: type[BaseException],
+) -> None:
+    shop_folder, copy, key, taken = shop
+    start = starting_point(state, tmp_path, shop_folder)
+    before = contents(start)
+    starts = state in ("same key", "another key")  # a till could be started on it beforehand
+    was = opened(start, tmp_path / "scratch") if starts else None
+    old = {name: data for name, data in before.items() if name in OLD}
+    if state == "same key":
+        del old["till.key"]  # the key stays where it is
+    stopped_after_the_commit = stopped_before_it = 0
+    for at in range(200):
+        folder = tmp_path / f"run-{at}"
+        shutil.copytree(start, folder)
+        raised: BaseException | None = None
+        with monkeypatch.context() as patch:
+            faults = Faults(patch, folder, at, error)
+            try:
+                restore.restore(copy, folder, lambda: recovery_text(key))
+            except (OSError, KeyboardInterrupt, restore.RestoreError, restore.Unfinished) as caught:
+                raised = caught
+        if not faults.fired:
+            assert raised is None and read_totals(folder) == taken
+            break
+        assert raised is not None, f"the failure at {at} was swallowed"
+        if not (folder / "till.restoring").exists():
+            stopped_before_it += 1
+            assert contents(folder) == before, at
+            if starts:
+                assert opened(folder, tmp_path / "scratch") == was, at
+        else:
+            stopped_after_the_commit += 1
+            assert isinstance(raised, restore.Unfinished), at
+            assert "not finished" in str(raised) and "Do not move or delete" in str(raised)
+            with pytest.raises(FileNotFoundError, match="did not finish"):
+                open_trial(folder, [], demo.TAX)
+            done = restore.restore(tmp_path / "unplugged", folder, never_asked)  # the backup is not needed now
+            assert done.resumed and read_totals(folder) == taken, at
+            assert read_key(folder / "till.key") == key
+            asides = list(folder.glob("replaced-*"))
+            assert len(asides) == (1 if old else 0), (at, asides)
+            if old:
+                assert done.kept in (None, asides[0])
+                assert all((asides[0] / name).read_bytes() == data for name, data in old.items()), at
+            assert not (folder / "till.restoring").exists()
+        shutil.rmtree(folder)
+    else:
+        pytest.fail("the restore never ran to its end")
+    assert stopped_before_it and stopped_after_the_commit
+
+
+def test_files_left_by_a_restore_that_never_committed_are_cleared_under_the_lock(
+    shop: tuple[Path, Path, bytes, dict[str, Any]],
+) -> None:
+    folder, copy, _, taken = shop
+    part = folder / "till.restoring.part"
+    part.mkdir()
+    (part / "till.db").write_bytes(b"half a copy")
+    till, _ = open_past_setup(folder)  # it never committed, so the till opens
+    with pytest.raises(TillInUse):
+        restore.restore(copy, folder, never_asked)
+    assert (part / "till.db").exists()
+    till.close()
+    with pytest.raises(restore.RestoreError, match="restore's own"):
+        restore.restore(part / "till.db", folder, never_asked)
+    restore.restore(copy, folder, never_asked)
+    assert not part.exists() and read_totals(folder) == taken
+
+
+@pytest.mark.skipif(os.name == "nt", reason="making a link needs a privilege on Windows")
+def test_a_key_link_that_leads_nowhere_is_moved_aside_not_removed(
+    shop: tuple[Path, Path, bytes, dict[str, Any]], tmp_path: Path
+) -> None:
+    folder, copy, key, taken = shop
+    (folder / "till.key").unlink()
+    (folder / "till.key").symlink_to(tmp_path / "on a drive that is not plugged in")
+    done = restore.restore(copy, folder, lambda: recovery_text(key))
+    assert done.kept is not None and (done.kept / "till.key").is_symlink()
+    assert read_totals(folder) == taken
+
+
+def test_the_command_finishes_an_earlier_restore_first_and_says_so(
+    shop: tuple[Path, Path, bytes, dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    folder, copy, _, taken = shop
+    with monkeypatch.context() as patch:
+        real = Path.rename
+
+        def stop(path: Path, target: Path) -> Path:
+            if Path(target) == folder / "till.db":
+                raise KeyboardInterrupt
+            return real(path, target)
+
+        patch.setattr(Path, "rename", stop)
+        try:
+            status = main(["--restore", str(copy), "--trial", str(folder)])
+        except KeyboardInterrupt:  # would stop the whole test run
+            pytest.fail("the interrupt was not caught")
+        assert status == 1
+    said = capsys.readouterr().err
+    assert "not finished" in said and "Nothing was restored" not in said
+    assert main(["--restore", str(copy), "--trial", str(folder)]) == 0
+    assert "had not finished" in capsys.readouterr().out
+    assert read_totals(folder) == taken

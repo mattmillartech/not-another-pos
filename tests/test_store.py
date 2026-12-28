@@ -1968,3 +1968,19 @@ def test_an_export_left_over_is_removed_before_an_upgrade_makes_another(
     monkeypatch.setattr(database, "backup", upgrading)
     open_trial(folder, [BREAD], TaxSettings()).close()
     assert there and not there[0]
+
+
+def test_a_closed_till_with_no_log_that_cannot_be_locked_is_not_told_of_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "till"
+    open_trial(folder, [BREAD], TaxSettings()).close()
+    (folder / "till.db-wal").unlink(missing_ok=True)
+
+    def unsupported(handle: int) -> None:
+        raise OSError(errno.ENOLCK, "locks are not supported here")
+
+    monkeypatch.setattr(lock, "_lock", unsupported)
+    with pytest.raises(UncheckedLog, match="backup was not made.*locks are not supported") as refused:
+        backup(folder / "till.db", tmp_path / "copy.db", read_key(folder / "till.key"))
+    assert "till.db-wal" not in str(refused.value)
