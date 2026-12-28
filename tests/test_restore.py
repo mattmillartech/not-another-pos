@@ -10,13 +10,14 @@ from typing import Any
 import pytest
 from trial import open_past_setup
 
+from napos import demo
 from napos.__main__ import main
 from napos.data.database import MIGRATIONS, backup
 from napos.data.keys import read_key, recovery_text
 from napos.data.lock import TillInUse
 from napos.domain.sale import Sale
 from napos.services import restore
-from napos.services.till import Till
+from napos.services.till import Till, open_trial
 
 
 def sell(till: Till, number: int, *products: str, card: bool = False) -> None:
@@ -106,6 +107,25 @@ def test_an_open_till_is_not_restored_over(shop: tuple[Path, Path, bytes, dict[s
         restore.restore(copy, folder, never_asked)
     assert totals(till)["sales"][0] == 3
     till.close()
+
+
+@pytest.mark.parametrize("moved", [1, 2, 3])
+def test_a_restore_cut_off_part_way_refuses_to_start_and_can_be_run_again(
+    shop: tuple[Path, Path, bytes, dict[str, Any]], moved: int
+) -> None:
+    """A power cut between the renames, with nothing to undo them."""
+    folder, copy, _, taken = shop
+    for name in ("till.db-wal", "till.db-shm"):
+        (folder / name).write_bytes(b"left by a crash")
+    kept = folder / "replaced-cut-off"
+    kept.mkdir()
+    for name in ("till.db", "till.db-wal", "till.db-shm")[:moved]:
+        (folder / name).rename(kept / name)
+    with pytest.raises(FileNotFoundError):
+        open_trial(folder, [], demo.TAX)
+    assert not (folder / "till.db").exists()
+    restore.restore(copy, folder, never_asked)
+    assert read_totals(folder) == taken
 
 
 def contents(folder: Path) -> dict[str, bytes]:

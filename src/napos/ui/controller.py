@@ -495,7 +495,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         *,
         executor: ThreadPoolExecutor | None = None,
     ) -> None:
-        """Run file I/O, CSV parsing, validation or Argon2id off the Qt UI thread. Never the database."""
+        """Run file I/O, CSV parsing, validation or Argon2id off the Qt UI thread. Never on the till's own connection."""
         self._bg_seq += 1
         job_id = self._bg_seq
         self._bg_callbacks[job_id] = on_done

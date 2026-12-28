@@ -89,7 +89,7 @@ The documentation will say plainly what each choice protects against.
 
 ## Backups
 
-- Verified encrypted database export (`backup()` in `src/napos/data/database.py`) is built and used automatically before schema migrations and for manual backups while the till is closed.
+- Verified encrypted database export (`backup()` in `src/napos/data/database.py`) is built and used before schema migrations, for the automatic backups below and for manual ones while the till is closed.
 - Automatic encrypted snapshots to a folder the admin chooses, normally on removable storage: every 30 minutes while the till is on, through the night if it is left on. Old ones are rotated away, keeping the last of each day for a month.
 - A warning on screen when no backup is set up or the last good one is too old.
 - `napos --restore` puts one back, checking the very bytes it puts in place and keeping what was there.
