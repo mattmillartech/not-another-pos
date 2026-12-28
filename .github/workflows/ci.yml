@@ -8,8 +8,11 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
+env:
+  UV_VERSION: "0.14.0"
 jobs:
   test:
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -19,6 +22,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: astral-sh/setup-uv@v10.4.2
         with:
+          version: ${{ env.UV_VERSION }}
           python-version: "3.15"
           enable-cache: true
           cache-dependency-glob: "uv.lock"
@@ -48,7 +52,9 @@ jobs:
 
   arch:
     name: test (arch)
+    timeout-minutes: 20
     runs-on: ubuntu-24.04
+    # Arch Linux is intentionally tested as a rolling release (see README.md).
     container: archlinux:latest
     steps:
       - name: Display libraries
@@ -56,6 +62,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: astral-sh/setup-uv@v10.4.2
         with:
+          version: ${{ env.UV_VERSION }}
           python-version: "3.15"
           enable-cache: true
           cache-dependency-glob: "uv.lock"
@@ -79,15 +86,20 @@ jobs:
 
   fedora:
     name: test (fedora)
+    timeout-minutes: 20
     runs-on: ubuntu-24.04
-    container: fedora:latest
+    container: fedora:45
     steps:
       - name: Display libraries
         run: dnf install -y git libglvnd-egl libglvnd-glx libxkbcommon libxkbcommon-x11 fontconfig dbus-libs glib2 libxcb xcb-util xcb-util-cursor xcb-util-image xcb-util-keysyms xcb-util-renderutil xcb-util-wm
       - uses: actions/checkout@v7.0.1
       - uses: astral-sh/setup-uv@v10.4.2
         with:
+          version: ${{ env.UV_VERSION }}
           python-version: "3.15"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+          cache-suffix: "fedora"
       - run: uv sync --locked --extra agent
       - name: Check XCB plugin dependencies
         run: |
