@@ -291,21 +291,31 @@ def test_device_discovery_and_teardown_run_off_the_main_thread(tmp_path: Path, a
         controller.till.close()
 
 
-def test_devices_navigation_and_toggles_keep_main_thread_latency_below_20ms(
+def test_devices_navigation_and_toggles_return_without_waiting_for_slow_hardware(
     tmp_path: Path, app: QCoreApplication
 ) -> None:
-    class SlowScale(Scale):
+    probe_started = threading.Event()
+    probe_release = threading.Event()
+    close_started = threading.Event()
+    close_release = threading.Event()
+    drawer_started = threading.Event()
+    drawer_release = threading.Event()
+    close_release.set()
+
+    class BlockingScale(Scale):
         def close(self) -> None:
-            time.sleep(0.15)
+            close_started.set()
+            assert close_release.wait(5.0)
             super().close()
 
-    class SlowHardware(MadeUp):
+    class BlockingHardware(MadeUp):
         def printers(self) -> list[str]:
-            time.sleep(0.15)
+            probe_started.set()
+            assert probe_release.wait(5.0)
             return super().printers()
 
         def ports(self) -> list[str]:
-            time.sleep(0.15)
+            assert probe_release.wait(5.0)
             return super().ports()
 
         def open(self, settings: DeviceSettings) -> Devices:
@@ -313,53 +323,62 @@ def test_devices_navigation_and_toggles_keep_main_thread_latency_below_20ms(
             drawer = PrinterDrawer(self.sink) if printer and settings.drawer else None
             scale = None
             if settings.scale_port:
-                scale = SlowScale()
+                scale = BlockingScale()
                 self.scales.append(scale)
             return Devices(printer, drawer, scale)  # type: ignore[arg-type]
 
-    hardware = SlowHardware()
+    hardware = BlockingHardware()
     controller = open_app(tmp_path, hardware)
     try:
         admin(controller, "admin")
 
-        t0 = time.perf_counter()
+        # go("devices") returns on the main thread while printers()/ports() remain blocked.
         controller.go("devices")
-        go_ms = (time.perf_counter() - t0) * 1000
-        assert go_ms < 20.0, f"go('devices') stalled main thread for {go_ms:.1f} ms"
+        assert probe_started.wait(2.0)
+        assert controller._found_printers == [] and controller._found_ports == []
+        probe_release.set()
         until(lambda: controller._found_printers == ["Counter printer"] and controller._found_ports == ["COM7"])
 
         controller.nextPrinter()
         controller.nextScalePort()
         until(lambda: controller.printer is not None and controller.scale is not None)
 
-        t0 = time.perf_counter()
+        # togglePaper() returns on the main thread while scale.close() remains blocked.
+        close_started.clear()
+        close_release.clear()
         controller.togglePaper()
-        paper_ms = (time.perf_counter() - t0) * 1000
-        assert paper_ms < 20.0, f"togglePaper() stalled main thread for {paper_ms:.1f} ms"
+        assert close_started.wait(2.0)
+        close_release.set()
         until(lambda: controller.printer is not None and controller.scale is not None)
 
-        # Queue a slow drawer job on _drawer_executor before toggling drawer setting.
-        drawer_started = threading.Event()
-
+        # toggleDrawerPluggedIn() returns on the main thread while a drawer job and scale.close() remain blocked.
         def slow_drawer() -> None:
             drawer_started.set()
-            time.sleep(0.15)
+            assert drawer_release.wait(5.0)
 
         controller._drawer_executor.submit(slow_drawer)
         assert drawer_started.wait(2.0)
 
-        t0 = time.perf_counter()
+        close_started.clear()
+        close_release.clear()
         controller.toggleDrawerPluggedIn()
-        drawer_ms = (time.perf_counter() - t0) * 1000
-        assert drawer_ms < 20.0, f"toggleDrawerPluggedIn() stalled main thread for {drawer_ms:.1f} ms"
+        assert not close_started.is_set()
+        drawer_release.set()
+        assert close_started.wait(2.0)
+        close_release.set()
         until(lambda: controller.till.has_drawer and controller.scale is not None)
 
-        t0 = time.perf_counter()
+        # nextScaleSpeed() returns on the main thread while scale.close() remains blocked.
+        close_started.clear()
+        close_release.clear()
         controller.nextScaleSpeed()
-        speed_ms = (time.perf_counter() - t0) * 1000
-        assert speed_ms < 20.0, f"nextScaleSpeed() stalled main thread for {speed_ms:.1f} ms"
+        assert close_started.wait(2.0)
+        close_release.set()
         until(lambda: controller.scale is not None)
     finally:
+        probe_release.set()
+        drawer_release.set()
+        close_release.set()
         controller.close()
         controller.till.close()
     assert all(scale.closed for scale in hardware.scales)
