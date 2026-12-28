@@ -13,13 +13,13 @@ Rectangle {
     property real bannerRight: navRow.visible && navRow.width > 0 ? navRow.x - 8 : width - 16
     width: 1024
     height: 56
-    color: admin ? "#6b2d0f" : "#1f3b57"
+    color: admin ? Theme.adminHeader : Theme.selected
     Label {
         x: 16
         width: Math.max(0, banner.x - 32)
         anchors.verticalCenter: parent.verticalCenter
-        color: "white"
-        font.pixelSize: 22
+        color: Theme.textOnDark
+        font.pixelSize: Theme.fontTitle
         fontSizeMode: Text.HorizontalFit
         minimumPixelSize: 16
         font.bold: true
@@ -39,21 +39,21 @@ Rectangle {
             horizontalAlignment: Text.AlignHCenter
             fontSizeMode: Text.HorizontalFit
             minimumPixelSize: 12
-            color: "#ffd76a"
+            color: Theme.bannerHighlight
             text: header.app.view.banner
         }
         Rectangle {
             visible: banner.warning !== ""
             width: banner.width
             height: warningText.implicitHeight
-            radius: 4
-            color: "#a3261b"
+            radius: Theme.radiusSm
+            color: Theme.danger
             Label {
                 id: warningText
                 anchors.centerIn: parent
-                font.pixelSize: 16
+                font.pixelSize: Theme.fontMd
                 font.bold: true
-                color: "white"
+                color: Theme.textOnDark
                 text: banner.warning
             }
         }

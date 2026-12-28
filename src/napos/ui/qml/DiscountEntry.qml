@@ -27,7 +27,7 @@ Item {
     }
     Label {
         y: 64
-        font.pixelSize: 48
+        font.pixelSize: Theme.fontDisplayLg
         text: !root.enteringValue
             ? (root.entry || "-")
             : root.kind === "override"
@@ -36,5 +36,5 @@ Item {
                     ? "$" + (root.entry || "0")
                     : (root.entry || "0") + "%"
     }
-    Keypad { app: root.app; y: root.keypadY }
+    Keypad { app: root.app; y: root.keypadY; allowDecimal: root.enteringValue }
 }

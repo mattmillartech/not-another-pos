@@ -12,19 +12,19 @@ Item {
         y: 80
         width: 556
         spacing: 16
-        Label { font.pixelSize: 28; font.bold: true; text: "Write down your recovery key" }
+        Label { font.pixelSize: Theme.fontH2; font.bold: true; text: "Write down your recovery key" }
         Label {
             width: 556
             wrapMode: Text.WordWrap
-            color: "#4a545e"
+            color: Theme.textMuted
             text: "It is shown only now, and nothing keeps a copy you can read. Keep it away from this computer. Without it, a lost key file means that the sales cannot be opened again."
         }
         Rectangle {
             width: 556
             height: 168
-            radius: 8
-            color: "white"
-            border.color: "#1f3b57"
+            radius: Theme.radiusMd
+            color: Theme.surface
+            border.color: Theme.selected
             border.width: 2
             Label {
                 anchors.fill: parent
@@ -32,7 +32,7 @@ Item {
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
                 font.features: ({ "tnum": 1 })
-                font.pixelSize: 26
+                font.pixelSize: Theme.fontHeading
                 font.bold: true
                 text: setup.s.recoveryKey || ""
             }
@@ -48,14 +48,14 @@ Item {
         Column {
             width: 556
             spacing: 10
-            Label { font.pixelSize: 18; font.bold: true; text: "Shop name & cash rounding" }
+            Label { font.pixelSize: Theme.fontBody; font.bold: true; text: "Shop name & cash rounding" }
             Rectangle {
                 width: 556
                 height: 56
-                radius: 8
-                color: setupShopArea.pressed ? "#d5dbe1" : "#ffffff"
-                border.color: "#8b949e"
-                Label { x: 16; width: 140; anchors.verticalCenter: parent.verticalCenter; color: "#4a545e"; text: "Shop name" }
+                radius: Theme.radiusMd
+                color: setupShopArea.pressed ? Theme.surfacePressed : Theme.surface
+                border.color: Theme.border
+                Label { x: 16; width: 140; anchors.verticalCenter: parent.verticalCenter; color: Theme.textMuted; text: "Shop name" }
                 Label {
                     x: 164
                     width: 376
@@ -63,7 +63,7 @@ Item {
                     horizontalAlignment: Text.AlignRight
                     elide: Text.ElideRight
                     font.bold: !!setup.s.shopName
-                    color: setup.s.shopName ? "#16202a" : "#606060"
+                    color: setup.s.shopName ? Theme.textPrimary : Theme.textDisabled
                     text: setup.s.shopName || "Tap to set"
                 }
                 MouseArea { id: setupShopArea; anchors.fill: parent; onClicked: setup.app.setupEditShopName() }
@@ -77,8 +77,8 @@ Item {
             Label {
                 width: 556
                 wrapMode: Text.WordWrap
-                font.pixelSize: 14
-                color: "#4a545e"
+                font.pixelSize: Theme.fontSm
+                color: Theme.textMuted
                 text: "Confirm the recovery key, set your shop details if you wish, then choose the admin passcode on the right."
             }
         }
@@ -92,7 +92,7 @@ Item {
         Label {
             width: 360
             horizontalAlignment: Text.AlignHCenter
-            font.pixelSize: 24
+            font.pixelSize: Theme.fontHeading
             font.bold: true
             wrapMode: Text.WordWrap
             text: setup.s.prompt || "Choose an admin passcode"
@@ -101,7 +101,7 @@ Item {
             width: 360
             height: 44
             horizontalAlignment: Text.AlignHCenter
-            font.pixelSize: 32
+            font.pixelSize: Theme.fontH1
             text: setup.s.dots || ""
         }
         Keypad { app: setup.app;
@@ -116,7 +116,7 @@ Item {
             width: 360
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.WordWrap
-            color: "#a3261b"
+            color: Theme.danger
             font.bold: true
             text: setup.s.message || ""
         }

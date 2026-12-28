@@ -11,7 +11,7 @@ Status: early implementation, not ready for real selling yet. The screens can be
 
 ## Features
 
-- Products with sizes or other variations, each with its own price.
+- Groups: products that share one tile on Sell, such as sizes or other variations, each with its own price.
 - Custom amounts: ring up a one-off amount on the sales screen as an immutable checkout line with an optional label and tax choice, without adding or editing a catalogue product. Each one needs the admin passcode unless the owner switches that off in the settings, and is at most $1,000.00.
 - Products can be added and changed from a CSV file, and exported to one. A preview shows every change first, and a file is saved whole or not at all.
 - Optional stock counts per product or size: they fall with each sale, and are received and corrected in admin.
@@ -44,7 +44,7 @@ Status: early implementation, not ready for real selling yet. The screens can be
 Qt 6 with QML screens, and Python (PySide6) for the logic.
 
 - Pricing, rounding, refunds and reports live in plain Python modules that do not import Qt, so they can be tested alone.
-- Scale, printer, drawer and database work runs off the screen thread.
+- The till's database connection stays on the screen thread. Scale, printer and drawer work, passcode hashing, CSV and report files, the search for pictures and automatic backups, which use a connection of their own, run off it.
 - Linux is the first target, on Ubuntu 24.04 LTS, Arch Linux and Fedora. Windows 10 and Windows 11 are targets too.
 - The main alternative considered was C# with Avalonia. It checks more at compile time, but Qt is the stronger fit for a Linux-first touch till.
 - Qt Virtual Keyboard is offered under GPL-3.0, which suits this project's licence.
@@ -81,8 +81,8 @@ Rules for the data:
 
 The till has to start without anyone typing a long key.
 
-- Where the computer has a working TPM 2.0, the database key is sealed to it.
-- Where it does not, the key sits in a file that only the till's account can read. That protects backups and a removed copy of the database, but not a stolen computer. On Windows the file is only as private as the folder it is in, so keep it in the till account's own folder.
+- Planned (not yet built): where the computer has a working TPM 2.0, seal the database key to it.
+- Currently, the till always stores the database key in an account-only `till.key` file that only the till's account can read. That protects backups and a removed copy of the database, but not a stolen computer. On Windows the file is only as private as the folder it is in, so keep it in the till account's own folder.
 - A recovery key is shown once, at setup, to be written down and kept somewhere else.
 
 The documentation will say plainly what each choice protects against.
