@@ -719,6 +719,10 @@ MIGRATIONS = (
         WHERE first.group_name = product.group_name COLLATE NOCASE ORDER BY first.rowid LIMIT 1
     ) WHERE group_name <> '';
     """,
+    # 33: optional cash denomination breakdown recorded when closing the day
+    """
+    ALTER TABLE day_close ADD COLUMN denominations TEXT;
+    """,
 )
 
 
