@@ -48,7 +48,6 @@ QtObject {
     readonly property color textSubtle: "#5b6670"
     readonly property color textDisabled: "#4f5862"
     readonly property color textOnDark: "#ffffff"
-    readonly property color textOnSelectedMuted: "#cbd5e1"
 
     // Borders and dividers
     readonly property color border: "#6b7580"
@@ -56,8 +55,6 @@ QtObject {
     readonly property color divider: "#d8dee4"
 
     // Overlay scrims
-    readonly property real scrimModalOpacity: 0.6
-    readonly property real scrimBusyOpacity: 0.4
     readonly property color scrimModal: "#99000000"
     readonly property color scrimBusy: "#66000000"
 
@@ -89,6 +86,4 @@ QtObject {
     readonly property int spaceSm: 8
     readonly property int spaceMd: 12
     readonly property int spaceLg: 16
-    readonly property int spaceXl: 24
-    readonly property int space2xl: 32
 }

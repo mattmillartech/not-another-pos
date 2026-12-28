@@ -1,10 +1,13 @@
+import ast
 import errno
+import logging
 import os
 import secrets
 import shutil
 import sqlite3
 import stat
 import subprocess
+import threading
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -16,7 +19,20 @@ import pytest
 from sqlcipher3 import dbapi2 as sqlcipher
 
 from napos.data import database, keys, lock, permissions
-from napos.data.database import MIGRATIONS, DamagedLog, StaleLog, UncheckedLog, WrongKey, backup, connect
+from napos.data.database import (
+    BUSY_TIMEOUT_MS,
+    JOURNAL_SIZE_LIMIT,
+    MIGRATIONS,
+    DamagedDatabase,
+    DamagedLog,
+    StaleLog,
+    UncheckedLog,
+    WrongKey,
+    backup,
+    check_copy,
+    connect,
+    open_encrypted,
+)
 from napos.data.keys import create_key, key_from_recovery, read_key, recovery_text, restore_key
 from napos.data.lock import FolderLock, TillInUse
 from napos.data.permissions import restrict_dir, restrict_file, try_to_restrict
@@ -83,6 +99,100 @@ def test_key_file_is_private_and_never_overwritten(tmp_path: Path, key: bytes) -
     assert read_key(path) == key == key_from_recovery(recovery_text(key))
     with pytest.raises(FileExistsError):
         create_key(path)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits are not enforced on Windows")
+@pytest.mark.parametrize("mode", [0o644, 0o640])
+def test_read_key_tightens_owned_group_or_world_accessible_posix_modes(tmp_path: Path, key: bytes, mode: int) -> None:
+    path = tmp_path / "till.key"
+    os.chmod(path, mode)
+    assert read_key(path) == key
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits are not enforced on Windows")
+@pytest.mark.parametrize("mode", [0o644, 0o640])
+def test_read_key_refuses_unsafe_posix_modes_when_tightening_fails(
+    tmp_path: Path, key: bytes, mode: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "till.key"
+    os.chmod(path, mode)
+
+    def fail_fchmod(_handle: int, _mode: int) -> None:
+        raise OSError(errno.EPERM, "operation not permitted")
+
+    monkeypatch.setattr(keys.os, "fchmod", fail_fchmod)
+    with pytest.raises(PermissionError, match="0600"):
+        read_key(path)
+    assert stat.S_IMODE(path.stat().st_mode) == mode
+
+    monkeypatch.setattr(keys.os, "fchmod", lambda _handle, _mode: None)
+    with pytest.raises(PermissionError, match="0600"):
+        read_key(path)
+    assert stat.S_IMODE(path.stat().st_mode) == mode
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits are not enforced on Windows")
+def test_read_key_refuses_unsafe_posix_modes_when_not_owned_by_current_user(
+    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "till.key"
+    os.chmod(path, 0o644)
+    called: list[tuple[int, int]] = []
+    monkeypatch.setattr(keys.os, "geteuid", lambda: path.stat().st_uid + 1)
+    monkeypatch.setattr(keys.os, "fchmod", lambda handle, mode: called.append((handle, mode)))
+    with pytest.raises(PermissionError, match="0600"):
+        read_key(path)
+    assert called == []
+    assert stat.S_IMODE(path.stat().st_mode) == 0o644
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need extra rights on Windows")
+def test_read_key_rejects_symlinks_on_posix_and_simulated_windows(
+    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "till.key"
+    link = tmp_path / "link.key"
+    link.symlink_to(target)
+
+    with pytest.raises(OSError) as posix_error:
+        read_key(link)
+    assert posix_error.value.errno == errno.ELOOP
+
+    monkeypatch.setattr(keys.os, "name", "nt")
+    with pytest.raises(OSError, match="is a link"):
+        read_key(link)
+
+
+def test_read_key_accepts_regular_file_on_simulated_windows(
+    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "till.key"
+    if os.name != "nt":
+        os.chmod(path, 0o644)
+    monkeypatch.setattr(keys.os, "name", "nt")
+    assert read_key(path) == key
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory open and mkfifo semantics")
+def test_read_key_rejects_non_regular_files(tmp_path: Path) -> None:
+    folder = tmp_path / "keydir"
+    folder.mkdir(mode=0o700)
+    with pytest.raises(ValueError, match="not a regular file"):
+        read_key(folder)
+
+    fifo = tmp_path / "key.fifo"
+    os.mkfifo(fifo, 0o600)
+    with pytest.raises(ValueError, match="not a regular file"):
+        read_key(fifo)
+
+
+@pytest.mark.parametrize("payload", [b"", b"short", b"x" * (keys.LENGTH - 1), b"x" * (keys.LENGTH + 1)])
+def test_read_key_rejects_wrong_length_files(tmp_path: Path, key: bytes, payload: bytes) -> None:
+    path = tmp_path / "till.key"
+    path.write_bytes(payload)
+    with pytest.raises(ValueError, match="not a database key"):
+        read_key(path)
 
 
 def test_the_file_on_disk_is_encrypted(tmp_path: Path, store: Store, key: bytes) -> None:
@@ -378,6 +488,40 @@ def test_a_link_is_not_followed(tmp_path: Path) -> None:
     with pytest.raises(OSError, match="is a link"):
         restrict_file(link)
     assert stat.S_IMODE(target.stat().st_mode) == 0o644
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need extra rights on Windows")
+def test_a_directory_link_is_not_followed(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    target = tmp_path / "somebody"
+    target.mkdir()
+    os.chmod(target, 0o755)
+    link = tmp_path / "till-link"
+    link.symlink_to(target, target_is_directory=True)
+    with pytest.raises(OSError, match="is a link"):
+        restrict_dir(link)
+    assert stat.S_IMODE(target.stat().st_mode) == 0o755
+
+    with caplog.at_level("WARNING"):
+        try_to_restrict(link)
+    assert "is a link" in caplog.text
+    assert stat.S_IMODE(target.stat().st_mode) == 0o755
+
+
+def test_a_junction_is_not_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    target = tmp_path / "junction-target"
+    target.mkdir()
+    if os.name != "nt":
+        os.chmod(target, 0o755)
+    monkeypatch.setattr(Path, "is_junction", lambda self: self == target)
+    with pytest.raises(OSError, match="is a link"):
+        restrict_dir(target)
+    with caplog.at_level("WARNING"):
+        try_to_restrict(target)
+    assert "is a link" in caplog.text
+    if os.name != "nt":
+        assert stat.S_IMODE(target.stat().st_mode) == 0o755
 
 
 def refuse(path: Path) -> None:
@@ -2092,3 +2236,234 @@ def test_a_closed_till_with_no_log_that_cannot_be_locked_is_not_told_of_one(
     with pytest.raises(UncheckedLog, match=r"backup was not made.*locks are not supported") as refused:
         backup(folder / "till.db", tmp_path / "copy.db", read_key(folder / "till.key"))
     assert "till.db-wal" not in str(refused.value)
+
+
+def test_all_sqlcipher_connections_route_through_open_encrypted() -> None:
+    """Static check: every sqlcipher.connect() in src/napos/ lives in open_encrypted()."""
+    root = Path(__file__).resolve().parent.parent / "src" / "napos"
+    raw_connect_sites: list[tuple[str, str | None]] = []
+    helper_callers: set[tuple[str, str]] = set()
+
+    for path in sorted(root.rglob("*.py")):
+        rel = path.relative_to(root).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for child in ast.walk(node):
+                    if not isinstance(child, ast.Call):
+                        continue
+                    func = child.func
+                    if (
+                        isinstance(func, ast.Attribute)
+                        and func.attr == "connect"
+                        and isinstance(func.value, ast.Name)
+                        and func.value.id == "sqlcipher"
+                    ):
+                        raw_connect_sites.append((rel, node.name))
+                    if isinstance(func, ast.Name) and func.id == "open_encrypted":
+                        helper_callers.add((rel, node.name))
+
+    assert raw_connect_sites == [("data/database.py", "open_encrypted")] * len(raw_connect_sites)
+    assert len(raw_connect_sites) >= 1
+    assert helper_callers >= {
+        ("data/database.py", "_read_copy"),
+        ("data/database.py", "connect"),
+        ("data/database.py", "check_copy"),
+        ("data/database.py", "_export"),
+        ("services/restore.py", "_figures"),
+    }
+
+
+def test_connect_sets_expected_pragmas_on_new_database(tmp_path: Path, key: bytes) -> None:
+    db = connect(tmp_path / "till.db", key)
+    try:
+        assert db.execute("PRAGMA temp_store").fetchone()[0] == 2  # MEMORY
+        assert db.execute("PRAGMA busy_timeout").fetchone()[0] == BUSY_TIMEOUT_MS == 5000
+        assert db.execute("PRAGMA journal_size_limit").fetchone()[0] == JOURNAL_SIZE_LIMIT == 67108864
+        assert db.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+        assert db.execute("PRAGMA synchronous").fetchone()[0] == 2  # FULL
+        assert db.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+    finally:
+        db.close()
+
+
+def test_connect_detects_corrupted_page_via_quick_check_without_wal(tmp_path: Path, key: bytes) -> None:
+    path = tmp_path / "till.db"
+    db = connect(path, key)
+    db.execute("CREATE TABLE filler (id INTEGER PRIMARY KEY, body TEXT)")
+    for _ in range(80):
+        db.execute("INSERT INTO filler (body) VALUES (?)", ("x" * 900,))
+    database.close_database(db)
+
+    wal = path.with_name(f"{path.name}-wal")
+    assert not wal.exists() or wal.stat().st_size == 0
+
+    raw = bytearray(path.read_bytes())
+    assert len(raw) >= 4 * 4096
+    raw[2 * 4096 + 100] ^= 0xFF  # corrupt page 3 (non-header page so sqlite_master still decrypts)
+    path.write_bytes(raw)
+
+    with pytest.raises(DamagedDatabase, match="failed integrity check"):
+        connect(path, key)
+
+
+def test_connect_raises_damaged_database_when_quick_check_is_not_ok(
+    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "till.db"
+    database.close_database(connect(path, key))
+    real_open = database.open_encrypted
+
+    class QuickCheckFailProxy:
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+
+        def execute(self, sql: str, *args: Any, **kwargs: Any) -> Any:
+            if sql == "PRAGMA quick_check":
+
+                class FakeCursor:
+                    def fetchall(self) -> list[tuple[str]]:
+                        return [("row 1 missing from index idx_sale",)]
+
+                return FakeCursor()
+            return self._inner.execute(sql, *args, **kwargs)
+
+        def close(self) -> None:
+            self._inner.close()
+
+    monkeypatch.setattr(
+        database, "open_encrypted", lambda target, k, **kw: QuickCheckFailProxy(real_open(target, k, **kw))
+    )
+    with pytest.raises(DamagedDatabase, match="row 1 missing from index idx_sale"):
+        connect(path, key)
+
+
+def test_till_close_runs_optimize_and_truncates_wal(tmp_path: Path) -> None:
+    folder = tmp_path / "till"
+    till = open_trial(folder, [BREAD, SOAP], TaxSettings())
+    till.store.move_stock("bread", "received", 8000)
+    till.store.save_sale("c1", "Alex", paid_sale())
+
+    wal = folder / "till.db-wal"
+    assert wal.is_file() and wal.stat().st_size > 0
+
+    seen_sql: list[str] = []
+    wal_size_after_checkpoint: list[int] = []
+    real_db = till.store.db
+
+    class SpyConnection:
+        def execute(self, sql: str, *args: Any, **kwargs: Any) -> Any:
+            seen_sql.append(sql)
+            cursor = real_db.execute(sql, *args, **kwargs)
+            if sql == "PRAGMA wal_checkpoint(TRUNCATE)" and wal.exists():
+                wal_size_after_checkpoint.append(wal.stat().st_size)
+            return cursor
+
+        def close(self) -> None:
+            real_db.close()
+
+    till.store.db = SpyConnection()
+    till.close()
+
+    assert "PRAGMA optimize" in seen_sql
+    assert "PRAGMA wal_checkpoint(TRUNCATE)" in seen_sql
+    assert wal_size_after_checkpoint == [0]
+    assert not wal.exists() or wal.stat().st_size == 0
+
+
+def test_till_close_does_not_block_or_fail_when_reader_holds_wal_snapshot(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    folder = tmp_path / "till"
+    till = open_trial(folder, [BREAD, SOAP], TaxSettings())
+    key = read_key(folder / "till.key")
+    till.store.move_stock("bread", "received", 8000)
+    till.store.save_sale("c1", "Alex", paid_sale())
+
+    # Hold an active read snapshot on a separate connection so TRUNCATE checkpoint cannot complete.
+    reader = open_encrypted(folder / "till.db", key, mode="rw")
+    try:
+        reader.execute("BEGIN")
+        reader.execute("SELECT count(*) FROM sale").fetchone()
+        till.store.save_sale("c2", "Alex", paid_sale())
+        with caplog.at_level(logging.WARNING, logger="napos.data.database"):
+            till.close()
+    finally:
+        if reader.in_transaction:
+            reader.execute("ROLLBACK")
+        reader.close()
+
+    assert any("WAL checkpoint did not complete" in record.message for record in caplog.records)
+    # Folder lock was released cleanly despite the busy checkpoint.
+    FolderLock(folder).release()
+
+
+def test_export_reads_metadata_and_rows_from_single_wal_snapshot(
+    tmp_path: Path, store: Store, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store.save_sale("c1", "Alex", paid_sale())
+    store.save_sale("c2", "Alex", paid_sale())
+
+    db_path = tmp_path / "till.db"
+    exported = tmp_path / "snapshot.db"
+    real_sales_in = database._sales_in
+    writer_error: list[BaseException] = []
+
+    def write_concurrently_after_count(connection: Any) -> int:
+        count = real_sales_in(connection)
+        # Commit a new sale on the live till after _sales_in() but before sqlcipher_export('copy').
+        done = threading.Event()
+
+        def insert_extra_sale() -> None:
+            try:
+                other = open_encrypted(db_path, key, mode="rw")
+                try:
+                    other.execute(
+                        "INSERT INTO sale (checkout, at, clerk, total, rounding)"
+                        " VALUES ('c3', '2026-03-14T12:00:00+00:00', 'Alex', 650, 0)"
+                    )
+                finally:
+                    other.close()
+            except BaseException as error:  # noqa: BLE001
+                writer_error.append(error)
+            finally:
+                done.set()
+
+        thread = threading.Thread(target=insert_extra_sale, daemon=True)
+        thread.start()
+        assert done.wait(timeout=5.0)
+        return count
+
+    monkeypatch.setattr(database, "_sales_in", write_concurrently_after_count)
+    version, sales = database._export(str(db_path), exported, key)
+
+    assert not writer_error
+    assert sales == 2
+    assert store.db.execute("SELECT count(*) FROM sale").fetchone()[0] == 3
+    assert check_copy(exported, key) == (version, sales)
+
+
+def test_check_copy_reads_readonly_backup_and_fails_cleanly_when_missing(
+    tmp_path: Path, store: Store, key: bytes
+) -> None:
+    store.save_sale("c1", "Alex", paid_sale())
+    copy = tmp_path / "copy.db"
+    backup(store.db, copy, key)
+    before = copy.read_bytes()
+
+    if os.name != "nt":
+        os.chmod(copy, 0o400)
+    try:
+        version, sales = check_copy(copy, key)
+        assert version == len(MIGRATIONS) and sales == 1
+        assert copy.read_bytes() == before
+        assert not copy.with_name(f"{copy.name}-wal").exists()
+        assert not copy.with_name(f"{copy.name}-shm").exists()
+    finally:
+        if os.name != "nt":
+            os.chmod(copy, 0o600)
+
+    missing = tmp_path / "missing.db"
+    with pytest.raises(sqlcipher.OperationalError):
+        check_copy(missing, key)
+    assert not missing.exists()

@@ -653,3 +653,50 @@ def test_a_day_close_from_before_denominations_survives_the_upgrade(
                 db.execute(change)
     finally:
         db.close()
+
+
+def test_admin_home_last_close_and_lazy_closes_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app, _ = _trial_controller(tmp_path)
+    try:
+        # Admin Home should not call ReportStore.close_history() when rendering.
+        def forbid_full_history(self, *args, **kwargs):
+            raise AssertionError("Admin Home must use last_close_at(), not close_history()")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ReportStore, "close_history", forbid_full_history)
+            _admin(app, "admin_home")
+            assert app.view["adminHome"]["reports"] == "Not closed yet"
+
+        # Record a close and verify Admin Home updates using last_close_at().
+        _admin(app, "close")
+        _type_and_save_count(app, "0.00")
+        app.finishDay()
+        app.closeDone()
+
+        app.start("Alex")
+        with monkeypatch.context() as patch:
+            patch.setattr(ReportStore, "close_history", forbid_full_history)
+            _admin(app, "admin_home")
+            assert app.view["adminHome"]["reports"] == "Last close Dec 27"
+
+        # In Reports -> Sales setup mode, can_export is False so reportExport() does nothing.
+        _admin(app, "reports")
+        assert app._reports.table is None
+        assert app._reports.can_export is False
+        app.reportExport()
+        assert app.view["reports"]["mode"] == "setup"
+
+        # In Reports -> Day closes, table stays None while can_export is True and export works.
+        app.reportTab("closes")
+        assert app._reports.table is None
+        assert app._reports.can_export is True
+        export_dir = tmp_path / "exports"
+        export_dir.mkdir()
+        app.set_import_folder(export_dir)
+        app.reportExport()
+        assert app.view["reports"]["mode"] == "files"
+        app.reportSaveHere()
+        _wait_bg(lambda: not app._report_busy and app.view["reports"]["mode"] == "closes")
+        assert len(list(export_dir.glob("day-closes-*.csv"))) == 1
+    finally:
+        app.till.close()

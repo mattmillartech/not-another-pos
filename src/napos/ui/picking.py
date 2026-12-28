@@ -76,6 +76,13 @@ class Choosing(ControllerHost):
     def _group_names(self) -> list[str]:
         return alphabetical(p.group_name for p in self.products.values())
 
+    def _groups_by_key(self) -> dict[str, list[Product]]:
+        groups: dict[str, list[Product]] = {}
+        for product in self.products.values():
+            if product.group_name:
+                groups.setdefault(product.group_name.casefold(), []).append(product)
+        return groups
+
     def _members(self, group: str) -> list[Product]:
         folded = group.casefold()
         return [p for p in self.products.values() if folded and p.group_name.casefold() == folded]
@@ -92,7 +99,11 @@ class Choosing(ControllerHost):
         elif picking.purpose == "supplier":
             found = [(name, name, "") for name in alphabetical(self._supplier_names())]
         else:
-            found = [(name, name, counted(len(self._members(name)))) for name in self._group_names()]
+            groups = self._groups_by_key()
+            found = [
+                (groups[key][0].group_name, groups[key][0].group_name, counted(len(groups[key])))
+                for key in sorted(groups)
+            ]
             if picking.purpose == "filter_group":
                 found.insert(0, (UNGROUPED, "Not grouped", ""))
         query = picking.query.casefold()

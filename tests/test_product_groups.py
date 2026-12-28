@@ -411,3 +411,81 @@ def test_size_picker_and_admin_group_controls_fit_without_overlap(qt_app: QGuiAp
         check_no_overlap(view)
     finally:
         view.close()
+
+
+def test_sell_view_and_turn_page_index_groups_without_members_scans(monkeypatch: pytest.MonkeyPatch) -> None:
+    products: list[Product] = [
+        Product("lat-s", "Latte", 400, "Drinks", favourite=True, group_name="Latte", size_label="Oat Small"),
+        Product("lat-m", "Latte", 450, "Drinks", favourite=True, group_name="latte", size_label="Oat Medium"),
+        Product("lat-l", "Latte", 500, "Drinks", group_name="LATTE", size_label="Dairy Large"),
+        Product("lat-h", "Latte", 550, "Drinks", hidden=True, group_name="Latte", size_label="Oat Secret"),
+    ]
+    for i in range(1, 18):
+        products.extend(
+            [
+                Product(
+                    f"g{i:02d}-a", f"Blend {i:02d}", 300, "Drinks", group_name=f"Blend {i:02d}", size_label="Small"
+                ),
+                Product(
+                    f"g{i:02d}-b", f"Blend {i:02d}", 350, "Drinks", group_name=f"Blend {i:02d}", size_label="Large"
+                ),
+                Product(
+                    f"g{i:02d}-h",
+                    f"Blend {i:02d}",
+                    400,
+                    "Drinks",
+                    hidden=True,
+                    group_name=f"Blend {i:02d}",
+                    size_label="Hidden",
+                ),
+            ]
+        )
+
+    app = _controller(products)
+    calls = 0
+
+    def forbid_members(group: str) -> list[Product]:
+        nonlocal calls
+        calls += 1
+        raise AssertionError(f"Unexpected _members({group!r}) scan")
+
+    monkeypatch.setattr(app, "_members", forbid_members)
+
+    # Category browsing: page 1 and page 2
+    app.category("Drinks")
+    page1 = app.view
+    assert page1["pages"] == 2
+    assert len(page1["tiles"]) == 16
+    assert page1["tiles"][0]["name"] == "Latte"
+    assert page1["tiles"][0]["price"] == "3 choices"
+    assert page1["tiles"][0]["grouped"] is True
+    assert [t["name"] for t in page1["tiles"][1:4]] == ["Blend 01", "Blend 02", "Blend 03"]
+    assert all(t["price"] == "2 choices" for t in page1["tiles"][1:])
+
+    app.turnPage(1)
+    page2 = app.view
+    assert page2["page"] == 1
+    assert [t["name"] for t in page2["tiles"]] == ["Blend 16", "Blend 17"]
+    assert all(t["price"] == "2 choices" for t in page2["tiles"])
+
+    # Favourites filtering: 2 of 3 visible Latte variants pinned -> tile still shows 3 choices
+    app.category("Favourites")
+    fav_tiles = app.view["tiles"]
+    assert len(fav_tiles) == 1
+    assert fav_tiles[0]["name"] == "Latte"
+    assert fav_tiles[0]["price"] == "3 choices"
+    assert fav_tiles[0]["grouped"] is True
+
+    # Search filtering: matching 2 of 3 visible Latte variants -> tile still shows 3 choices
+    app.category("Drinks")
+    app.openSearch()
+    for ch in "oat":
+        app.nameKey(ch)
+    app.nameOk()
+    search_tiles = app.view["tiles"]
+    assert len(search_tiles) == 1
+    assert search_tiles[0]["name"] == "Latte"
+    assert search_tiles[0]["price"] == "3 choices"
+    assert search_tiles[0]["grouped"] is True
+
+    assert calls == 0
