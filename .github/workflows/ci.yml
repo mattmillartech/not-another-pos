@@ -53,7 +53,47 @@ jobs:
           done
       - run: uv run --locked ruff check .
       - run: uv run --locked ruff format --check .
-      - run: uv run --locked --extra agent mypy src/napos scripts
+      - run: uv run --locked --extra agent mypy src/napos scripts packaging/ci/check_installed.py
+      - name: Lint packaging shell scripts
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y shellcheck
+          fi
+          mapfile -d '' -t scripts < <(find packaging -type f -name '*.sh' -print0 | sort -z)
+          test "${#scripts[@]}" -gt 0
+          for script in "${scripts[@]}"; do
+            sh -n "$script"
+          done
+          shellcheck "${scripts[@]}"
+      - name: Lint packaging PowerShell scripts
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scripts = @(Get-ChildItem -Path packaging -Recurse -Filter '*.ps1' | Sort-Object FullName)
+          if ($scripts.Count -eq 0) {
+            throw 'No PowerShell scripts found under packaging/.'
+          }
+          foreach ($script in $scripts) {
+            $tokens = $null
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$tokens, [ref]$errors)
+            if ($errors.Count -gt 0) {
+              $errors | Format-Table Extent, Message -AutoSize | Out-String | Write-Output
+              exit 1
+            }
+          }
+          if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer)) {
+            Install-Module -Name PSScriptAnalyzer -Scope CurrentUser -Force -Repository PSGallery
+          }
+          $findings = @(Invoke-ScriptAnalyzer -Path packaging -Recurse -Severity Error, Warning)
+          if ($findings.Count -gt 0) {
+            $findings | Format-Table -AutoSize
+            exit 1
+          }
       - run: uv run --locked --extra agent pytest -n auto
         env:
           QT_QPA_PLATFORM: offscreen
