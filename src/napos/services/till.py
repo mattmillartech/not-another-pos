@@ -31,6 +31,7 @@ from ..data.store import (
     PastSale,
     Quote,
     SavedReceipt,
+    SavedRefundReceipt,
     Store,
     check_drawer_event,
 )
@@ -873,6 +874,15 @@ class Till:
 
     def sale_receipt(self, number: int) -> SavedReceipt:
         return self.store.sale_receipt(number)
+
+    def refund_id_for_request(self, request: str) -> int | None:
+        return self.store.refund_id_for_request(request)
+
+    def sale_refund_ids(self, number: int) -> tuple[int, ...]:
+        return self.store.sale_refund_ids(number)
+
+    def refund_receipt(self, refund_id: int) -> SavedRefundReceipt:
+        return self.store.refund_receipt(refund_id)
 
     def past_sale(self, number: int) -> PastSale:
         return self.store.past_sale(number)

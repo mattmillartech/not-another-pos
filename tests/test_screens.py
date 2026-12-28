@@ -4708,3 +4708,25 @@ def test_refund_from_sell_screen_records_signed_in_clerk(app) -> None:
         assert [(entry.clerk, -entry.total) for entry in returned_entries] == [("Morgan", 650)]
     finally:
         till.store.db.close()
+
+
+@pytest.mark.parametrize(("price", "rounding", "cash"), [(2003, "$0.02", "$20.05"), (2002, "-$0.02", "$20.00")])
+def test_a_refund_receipt_shows_what_the_coins_added_or_took_off(app, price: int, rounding: str, cash: str) -> None:
+    people = [Person("Alex"), Person("Jordan", admin=True, passcode=hash_passcode("1234"))]
+    till = open_demo([Product("mug", "Ceramic Mug", price, "Home", tax="none")], TaxSettings(), [], people)
+    till.set_shop_profile(replace(till.shop_profile, cash_step=5))
+    controller = Controller(till)
+    try:
+        controller.start("Alex")
+        sell(controller, "mug", new_sale=True)
+        admin(controller, "refund")
+        controller.refundOpen(1)
+        controller.refundAll(True)
+        controller.refundReason("Changed their mind")
+        controller.refundReview()
+        controller.refundConfirm()
+        receipt = controller._refund_receipt_for_saved(till.refund_receipt(1))
+        assert f"Cash rounding  {rounding}" in receipt
+        assert f"Cash  {cash}" in receipt
+    finally:
+        controller.close()
