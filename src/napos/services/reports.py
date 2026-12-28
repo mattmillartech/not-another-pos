@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import calendar
 import re
 from collections.abc import Callable
 from dataclasses import replace
@@ -10,11 +11,12 @@ from typing import Any
 
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
-from ..data.reports import Reach, ReportStore, local
+from ..data.reports import CloseRecord, Reach, ReportStore, local
 from ..domain.money import money
 from ..domain.payouts import NAME_LENGTH, tidy
 from ..domain.reports import (
     BY_METHOD,
+    CLOSES,
     COLUMNS,
     DATES,
     GROUPS,
@@ -27,6 +29,7 @@ from ..domain.reports import (
     Layout,
     Table,
     calendar_period,
+    closes_table,
     columns_for,
     dates,
     export_csv,
@@ -40,6 +43,7 @@ from .day_close import DEMO_PAYOUTS, DEMO_SALES
 from .till import Till, writing
 
 ROWS = 9  # report rows on one page
+CLOSES_ROWS = 8  # day-close history rows on one page
 LINES = 8  # amounts under the total at once
 LAYOUTS = 5  # saved layouts on one page
 EARLIEST = date(2000, 1, 1)
@@ -63,6 +67,8 @@ class ReportDesk:
         self.columns = set(COLUMNS)
         self.period = "today"
         self.first = self.last = self.now().date()
+        self.calendar_which = ""  # "", "first" or "last" while the inline month grid is open
+        self.calendar_month = date(self.first.year, self.first.month, 1)
         self.back = 0  # with "since the last close": how many closed days before that
         self.picked = 0  # the saved layout this started from
         self.removing = False
@@ -70,18 +76,49 @@ class ReportDesk:
         self.line_page = 0
         self.layout_page = 0
         self.table: Table | None = None  # the report on screen, once it is made
+        self.close_records: list[CloseRecord] = []  # recorded closes when report == CLOSES
         self.label = ""
         self.file_name = ""  # for the report on screen, before a number is added to keep apart from another
 
     # ----- choosing -----
 
     def choose_report(self, report: str) -> None:
-        if report in GROUPS:
+        if report == CLOSES:
+            self.report = CLOSES
+            self.picked, self.removing = 0, False
+            self.page, self.line_page = 0, 0
+            self.refresh_closes()
+        elif report in GROUPS:
             self._new(report)
+
+    def refresh_closes(self) -> None:
+        """Load the day_close history newest first into the closes table."""
+        self.close_records = self.book.close_history()
+        raw = [
+            (
+                r.id,
+                r.at,
+                r.closed_by,
+                r.opening_float,
+                r.cash_sales,
+                r.cash_refunds,
+                r.top_ups,
+                r.drops,
+                r.payouts,
+                r.invoice_cash,
+                r.expected,
+                r.counted,
+            )
+            for r in self.close_records
+        ]
+        self.table = closes_table(raw, local)
+        self.label = "All recorded day closes, newest first"
+        self.file_name = f"day-closes-{self.now():%Y-%m-%d}.csv"
+        self.page = min(self.page, _pages(len(self.close_records), CLOSES_ROWS) - 1)
 
     def choose_period(self, name: str) -> None:
         if name in PERIODS and self.table is None:
-            self.period, self.back, self.removing = name, 0, False
+            self.period, self.back, self.removing, self.calendar_which = name, 0, False, ""
 
     def step(self, which: str, unit: str, by: int) -> None:
         """Move the first or the last picked day. The other one follows where it has to."""
@@ -95,6 +132,52 @@ class ReportDesk:
         else:
             self.first, self.last = min(self.first, moved), moved
         self.removing = False
+
+    def open_calendar(self, which: str) -> None:
+        """Open the inline month grid for picking either the first or last custom date."""
+        if self.period != DATES or self.table is not None or which not in ("first", "last"):
+            return
+        target = self.first if which == "first" else self.last
+        self.calendar_which = which
+        self.calendar_month = date(target.year, target.month, 1)
+        self.removing = False
+
+    def close_calendar(self) -> None:
+        self.calendar_which = ""
+
+    def calendar_step_month(self, by: int) -> None:
+        """Move the displayed calendar month, clamped between EARLIEST and today's month."""
+        if self.period != DATES or self.table is not None or not self.calendar_which:
+            return
+        today = self.now().date()
+        earliest_month = date(EARLIEST.year, EARLIEST.month, 1)
+        latest_month = date(today.year, today.month, 1)
+        moved = step_date(self.calendar_month, "month", by)
+        self.calendar_month = max(earliest_month, min(date(moved.year, moved.month, 1), latest_month))
+
+    def pick_date(self, chosen: date | str) -> None:
+        """Pick one day from the calendar grid, clamping the opposite bound if crossed."""
+        if self.period != DATES or self.table is not None or not self.calendar_which:
+            return
+        if isinstance(chosen, str):
+            try:
+                day = date.fromisoformat(chosen)
+            except ValueError:
+                return
+        else:
+            day = chosen
+        today = self.now().date()
+        if day < EARLIEST or day > today:
+            return
+        if self.calendar_which == "first":
+            self.first, self.last = day, max(day, self.last)
+        else:
+            self.first, self.last = min(self.first, day), day
+        self.calendar_which, self.removing = "", False
+
+    def pick_today(self) -> None:
+        """One-tap shortcut to pick today for the active calendar bound."""
+        self.pick_date(self.now().date())
 
     def look_back(self, by: int) -> None:
         """Go through the days that were closed, one close at a time."""
@@ -145,7 +228,7 @@ class ReportDesk:
             return
         self.group, self.columns, self.period, self.back = saved.group, set(saved.columns), saved.period, 0
         self.first, self.last = saved.first or self.first, saved.last or self.last
-        self.picked, self.removing = saved.id, False
+        self.picked, self.removing, self.calendar_which = saved.id, False, ""
 
     def save_as(self, name: str) -> str:
         """Save what is chosen as a new layout. Says what is wrong with the name, if anything."""
@@ -219,7 +302,7 @@ class ReportDesk:
             table = voucher_table(self.book.vouchers(reach), self.method_name)
         else:
             table = payout_table(self.group, self.book.payouts(reach), local)
-        self.table, self.page, self.line_page, self.removing = table, 0, 0, False
+        self.table, self.page, self.line_page, self.removing, self.calendar_which = table, 0, 0, False, ""
         self.file_name = f"{re.sub(r'[^a-z]+', '-', table.title.lower())}-{when}.csv"
 
     def change(self) -> None:
@@ -227,7 +310,9 @@ class ReportDesk:
         self.table = None
 
     def turn(self, by: int) -> None:
-        if self.table is None:
+        if self.report == CLOSES:
+            self.page = max(0, min(self.page + by, _pages(len(self.close_records), CLOSES_ROWS) - 1))
+        elif self.table is None:
             self.layout_page = max(0, min(self.layout_page + by, _pages(len(self._mine()), LAYOUTS) - 1))
         else:
             self.page = max(0, min(self.page + by, _pages(len(self.table.rows), ROWS) - 1))
@@ -262,8 +347,36 @@ class ReportDesk:
     # ----- what the screen reads -----
 
     def view(self) -> dict[str, Any]:
+        if self.report == CLOSES:
+            return {"report": CLOSES, "mode": "closes"} | self._closes_view()
         view: dict[str, Any] = {"report": self.report, "mode": "setup" if self.table is None else "table"}
         return view | (self._setup_view() if self.table is None else self._table_view(self.table))
+
+    def _closes_view(self) -> dict[str, Any]:
+        start = self.page * CLOSES_ROWS
+        visible = self.close_records[start : start + CLOSES_ROWS]
+        net_variance = sum(r.difference for r in self.close_records)
+        count = len(self.close_records)
+        return {
+            "rows": [
+                {
+                    "id": r.id,
+                    "when": _moment(r.at),
+                    "admin": r.closed_by,
+                    "expected": money(r.expected),
+                    "counted": money(r.counted),
+                    "difference": shown(r.difference, "variance"),
+                    "hasVariance": r.difference != 0,
+                }
+                for r in visible
+            ],
+            "totalCount": count,
+            "totalLabel": f"{count} close" if count == 1 else f"{count} closes",
+            "totalDifference": shown(net_variance, "variance"),
+            "hasTotalVariance": net_variance != 0,
+            "page": self.page,
+            "pages": _pages(count, CLOSES_ROWS),
+        }
 
     def _setup_view(self) -> dict[str, Any]:
         mine = self._mine()
@@ -276,6 +389,7 @@ class ReportDesk:
             "dates": self.period == DATES,
             "first": shown(self.first, "date"),
             "last": shown(self.last, "date"),
+            "calendar": self._calendar_view(),
             "closes": self.period == SINCE_CLOSE,
             "canBack": self.period == SINCE_CLOSE and self.back < self.book.closes(),
             "canForward": self.back > 0,
@@ -296,6 +410,39 @@ class ReportDesk:
             "layout": picked.name if picked else "",
             "changed": self.changed,
             "removing": self.removing,
+        }
+
+    def _calendar_view(self) -> dict[str, Any]:
+        if self.period != DATES or not self.calendar_which:
+            return {}
+        today = self.now().date()
+        earliest_month = date(EARLIEST.year, EARLIEST.month, 1)
+        latest_month = date(today.year, today.month, 1)
+        month = max(earliest_month, min(self.calendar_month, latest_month))
+        selected_day = self.first if self.calendar_which == "first" else self.last
+        cells: list[dict[str, Any]] = []
+        for week in calendar.monthcalendar(month.year, month.month):
+            for day_num in week:
+                if day_num == 0:
+                    cells.append({"day": 0, "iso": "", "enabled": False, "selected": False, "today": False})
+                else:
+                    day = date(month.year, month.month, day_num)
+                    cells.append(
+                        {
+                            "day": day_num,
+                            "iso": day.isoformat(),
+                            "enabled": EARLIEST <= day <= today,
+                            "selected": day == selected_day,
+                            "today": day == today,
+                        }
+                    )
+        return {
+            "which": self.calendar_which,
+            "monthLabel": f"{month:%B} {month.year}",
+            "canPrev": month > earliest_month,
+            "canNext": month < latest_month,
+            "weekdays": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+            "cells": cells,
         }
 
     def _table_view(self, table: Table) -> dict[str, Any]:

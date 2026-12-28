@@ -1,10 +1,12 @@
 import QtQuick
 
 Rectangle {
-    property var l: app.view.lock
+    id: componentRoot
+    required property var app
+    property var l: componentRoot.app.view.lock
     color: "#eef1f4"
     MouseArea { anchors.fill: parent }  // nothing underneath can be touched
-    Header { title: "Locked" }
+    Header { app: componentRoot.app; title: "Locked" }
     Column {
         anchors.horizontalCenter: parent.horizontalCenter
         y: 80
@@ -12,22 +14,13 @@ Rectangle {
         Label { width: 328; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 28; wrapMode: Text.WordWrap; text: l.title || "" }
         Label { width: 328; horizontalAlignment: Text.AlignHCenter; color: "#5b6670"; text: l.hint || "" }
         Label { width: 328; height: 44; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 32; text: l.dots || "" }
-        Grid {
-            columns: 3
-            spacing: 8
-            Repeater {
-                model: ["7", "8", "9", "4", "5", "6", "1", "2", "3", "back", "0", "OK"]
-                Btn {
-                    width: 104
-                    height: 72
-                    size: 26
-                    primary: modelData === "OK"
-                    text: modelData === "back" ? "\u232b" : modelData
-                    onTapped: modelData === "back" ? app.lockBack() : modelData === "OK" ? app.lockOk() : app.lockKey(modelData)
-                }
-            }
+        Keypad { app: componentRoot.app;
+            bottomLeftKey: "back"
+            bottomRightKey: "OK"
+            bottomRightPrimary: true
+            keyHandler: function(k) { k === "back" ? componentRoot.app.lockBack() : k === "OK" ? componentRoot.app.lockOk() : componentRoot.app.lockKey(k) }
         }
-        Btn { width: 328; height: 64; text: l.cancel || "Cancel"; onTapped: app.lockCancel() }
-        Label { width: 328; horizontalAlignment: Text.AlignHCenter; color: "#a3261b"; font.bold: true; wrapMode: Text.WordWrap; text: l.message || app.view.message }
+        Btn { width: 328; height: 64; text: l.cancel || "Cancel"; onTapped: componentRoot.app.lockCancel() }
+        Label { width: 328; horizontalAlignment: Text.AlignHCenter; color: "#a3261b"; font.bold: true; wrapMode: Text.WordWrap; text: l.message || componentRoot.app.view.message }
     }
 }

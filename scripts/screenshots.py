@@ -140,6 +140,7 @@ class Shop:
         for digit in demo.ADMIN_PASSCODE:
             self.app.lockKey(digit)
         self.app.lockOk()
+        self.wait(lambda: not (self.app._lock and self.app._lock.busy))
 
     def admin(self, screen: str = "admin") -> None:
         self.app.go(screen)
@@ -148,6 +149,7 @@ class Shop:
 
     def weigh(self, key: str, weight: str) -> None:
         self.app.tap(key)
+        self.app.useManualWeight()
         self.type(weight)
         self.app.acceptEntry()
 
@@ -193,6 +195,7 @@ def setting_up_and_unfinished(folder: Path) -> None:
                 for digit in demo.ADMIN_PASSCODE:
                     app.setupKey(digit)
                 app.setupOk()
+            shop.wait(lambda: not app._setup_busy)
             app.start("Alex")
             for key in ("bread", "pie", "coffee"):
                 app.tap(key)
@@ -214,6 +217,7 @@ def devices(folder: Path) -> None:
             for digit in demo.ADMIN_PASSCODE:
                 app.setupKey(digit)
             app.setupOk()
+        shop.wait(lambda: not app._setup_busy)
         app.start("Alex")
         shop.admin("settings")
         app.go("devices")
@@ -322,6 +326,7 @@ def selling(folder: Path) -> None:
         shop.picture("05-search-results")
         app.clearSearch()
         app.tap("nuts")
+        app.useManualWeight()
         app.startTypeTare()
         shop.type("0.05")
         app.acceptTare()
@@ -452,6 +457,9 @@ def other_ways(folder: Path) -> None:
                 shop.picture("57-voucher-value")
                 app.methodSaveFace()
                 app.methodToggle("restricted")
+                app.methodOpenMarking()
+                app.methodToggleProduct("jam")
+                app.methodCloseMarking()
             app.methodToggle("active")
         shop.picture("58-payment-method-rules")
         app.go("admin")
