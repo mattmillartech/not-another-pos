@@ -1,26 +1,21 @@
 """The till stops while a sale is being paid: what the clerk finds when it starts again."""
 
-import os
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ.setdefault("QT_QUICK_BACKEND", "software")
-
-from PySide6.QtCore import QPoint, Qt, qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
-from trial import open_past_setup, wait_for_passcode
+from trial import open_past_setup
+from ui_helpers import enter as enter_passcode
+from ui_helpers import tap as click_view
+from ui_helpers import visible_labels
 
 from napos import demo
 from napos.services.access import hash_passcode
 from napos.services.till import Till
 from napos.ui.controller import Controller
 from napos.ui.window import make_view
-
-MESSAGES: list[str] = []
 
 
 def fail(till: Till, table: str, event: str = "INSERT") -> None:
@@ -57,10 +52,7 @@ class Shop:
         return self.open()
 
     def enter(self, code: str) -> None:
-        for digit in code:
-            self.controller.lockKey(digit)
-        self.controller.lockOk()
-        wait_for_passcode(self.controller)
+        enter_passcode(self.controller, code)
 
     def alex(self) -> Controller:
         self.controller.start("Alex")
@@ -408,25 +400,12 @@ def test_cancelling_a_locked_admin_screen_goes_back_to_the_payment(shop: Shop) -
 # ----- on the real screens -----
 
 
-def labels(item, found=None) -> list:
-    """Every visible text on screen, as (text, left, top, right, bottom) of its painted part."""
-    found = [] if found is None else found
-    if not item.isVisible():
-        return found
-    text = item.property("text")
-    if item.property("contentWidth") is not None and text and item.property("truncated") is not None:
-        painted = item.mapRectToScene(item.boundingRect())
-        found.append(
-            (text, painted.left(), painted.top(), painted.right(), painted.bottom(), item.property("truncated"))
-        )
-    for child in item.childItems():
-        labels(child, found)
-    return found
-
-
 def check(view) -> str:
     QTest.qWait(60)
-    shown = labels(view.rootObject())
+    shown = [
+        (text, rect.left(), rect.top(), rect.right(), rect.bottom(), cut)
+        for text, rect, cut in visible_labels(view.rootObject())
+    ]
     for i, (text, left, top, right, bottom, cut) in enumerate(shown):
         assert right <= 1024.5 and bottom <= 768.5 and not cut, text
         for other, l2, t2, r2, b2, _ in shown[i + 1 :]:
@@ -434,10 +413,8 @@ def check(view) -> str:
     return "\n".join(row[0] for row in shown)
 
 
-def test_the_unfinished_checkout_by_touch(shop: Shop) -> None:
-    MESSAGES.clear()
-    qInstallMessageHandler(lambda kind, context, text: MESSAGES.append(text))
-    app = QGuiApplication.instance() or QGuiApplication([])
+def test_the_unfinished_checkout_by_touch(shop: Shop, qt_app: QGuiApplication, qt_messages: list[str]) -> None:
+    qt_messages.clear()
     controller = shop.alex()
     controller.tap("juice")
     controller.tap("pie")
@@ -456,8 +433,7 @@ def test_the_unfinished_checkout_by_touch(shop: Shop) -> None:
     view.show()
 
     def tap(x: int, y: int) -> None:
-        QTest.mouseClick(view, Qt.MouseButton.LeftButton, pos=QPoint(x, y))
-        QTest.qWait(30)
+        click_view(view, x, y)
 
     assert "Unfinished checkout by Alex" in check(view)
     tap(712, 268)  # the second clerk, who is off
@@ -472,4 +448,4 @@ def test_the_unfinished_checkout_by_touch(shop: Shop) -> None:
     assert controller.view["lock"]["title"] == "Admin passcode"
     controller.lockCancel()
     view.close()
-    assert app and not [m for m in MESSAGES if ".qml" in m]
+    assert qt_app and not [m for m in qt_messages if ".qml" in m]
