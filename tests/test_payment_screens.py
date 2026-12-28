@@ -274,7 +274,8 @@ def test_the_owner_adds_a_voucher_marks_goods_and_takes_and_refunds_it(trial: Ca
     app.pick("bread")
     QTest.qWait(30)
     assert app.view["admin"]["marksText"] == "Harbour token: no"
-    shop.tap((648, 343))  # and the button itself changes it
+    marks_at = shop.read("Harbour token: no").at.center().toPoint()
+    shop.tap((marks_at.x(), marks_at.y()))  # and the button itself changes it
     assert app.products["bread"].eligible == {method.key}
 
     app.go("sell")
