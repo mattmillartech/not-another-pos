@@ -522,7 +522,7 @@ def read_failed_after_an_error() -> serial.SerialException:
         raise OSError(errno.EIO, "Input/output error")
     except OSError as error:
         try:
-            raise serial.SerialException(f"read failed: {error}")  # noqa: B904
+            raise serial.SerialException(f"read failed: {error}")
         except serial.SerialException as raised:
             return raised
 
@@ -532,8 +532,7 @@ UNPLUGGED = [
     (
         "linux",
         serial.SerialException(
-            "device reports readiness to read but returned no data "
-            "(device disconnected or multiple access on port?)"
+            "device reports readiness to read but returned no data (device disconnected or multiple access on port?)"
         ),
     ),
     ("linux", read_failed_after_an_error()),
