@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import ast
-from dataclasses import replace
+import re
+from dataclasses import fields, replace
 from pathlib import Path
 
 import pytest
@@ -128,6 +129,80 @@ def test_favourites_filter_orders_pinned_products_and_falls_back_when_none_visib
         Product("old", "Old Tea", 300, "Drinks", hidden=True, favourite=True, favourite_order=1),
     ]
     assert [p.key for p in filter_products(only_hidden_pinned, "", favourites_only=True)] == ["bread", "coffee"]
+
+
+def test_product_display_name_and_search_fields_cache_and_invalidate_on_replace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from napos.domain import sale as sale_module
+
+    original_search = re.search
+    original_escape = re.escape
+    search_calls = 0
+    escape_calls = 0
+
+    def counting_search(pattern: str, string: str, flags: int = 0) -> re.Match[str] | None:
+        nonlocal search_calls
+        search_calls += 1
+        return original_search(pattern, string, flags)
+
+    def counting_escape(pattern: str) -> str:
+        nonlocal escape_calls
+        escape_calls += 1
+        return original_escape(pattern)
+
+    monkeypatch.setattr(sale_module.re, "search", counting_search)
+    monkeypatch.setattr(sale_module.re, "escape", counting_escape)
+
+    # Empty size_label returns name immediately without invoking regex escaping or matching.
+    unsized = Product("bread", "Bread", 650, "Food", barcode="5001", code="BR")
+    assert unsized.display_name == "Bread"
+    assert unsized.search_fields == ("bread", "5001", "br")
+    assert search_calls == 0 and escape_calls == 0
+
+    # Sized products compute display_name with re.search at most once across repeated searches.
+    sized = [
+        Product("cof-s", "Coffee", 275, "Drinks", group_name="Coffee", size_label="Small", barcode="9001", code="CS"),
+        Product("cof-l", "Coffee", 425, "Drinks", group_name="Coffee", size_label="Large", barcode="9003", code="CL"),
+        unsized,
+    ]
+    for query in ("coffee", "large", "9001", "nomatch", "coffee (small)"):
+        filter_products(sized, query)
+    assert search_calls == 2
+    assert sized[0].display_name == "Coffee (Small)"
+    assert sized[0].search_fields == ("coffee", "small", "coffee (small)", "9001", "cs")
+    assert search_calls == 2
+
+    # Equality, hashing, repr, and dataclasses.fields are unaffected by cached_property values.
+    fresh = Product(
+        "cof-s", "Coffee", 275, "Drinks", group_name="Coffee", size_label="Small", barcode="9001", code="CS"
+    )
+    assert sized[0] == fresh
+    assert hash(sized[0]) == hash(fresh)
+    assert repr(sized[0]) == repr(fresh)
+    assert [f.name for f in fields(sized[0])] == [f.name for f in fields(fresh)]
+
+    # dataclasses.replace() creates a fresh instance that recomputes display_name and search_fields.
+    renamed = replace(sized[0], name="Espresso", size_label="Double", barcode="9999", code="ED")
+    assert renamed.display_name == "Espresso (Double)"
+    assert renamed.search_fields == ("espresso", "coffee", "double", "espresso (double)", "9999", "ed")
+    assert sized[0].display_name == "Coffee (Small)"
+    assert sized[0].search_fields == ("coffee", "small", "coffee (small)", "9001", "cs")
+
+    sold = sale_module._as_sold(sized[0])
+    assert sold.display_name == "Coffee (Small)"
+    assert sold.search_fields == ("coffee", "small", "coffee (small)")
+
+
+def test_filter_products_does_not_false_match_across_field_boundaries() -> None:
+    products = [
+        Product("apple", "Apple", 200, "Produce", group_name="Fruit", size_label="Large", barcode="1234", code="APL"),
+    ]
+    for query in ("apple fruit", "fruit large", "large 1234", "1234 apl", "apple1234", "apple apl"):
+        assert filter_products(products, query) == []
+    # Matches within individual fields (including display_name) still work.
+    for query in ("apple", "fruit", "large", "apple (large)", "1234", "apl"):
+        assert [p.key for p in filter_products(products, query)] == ["apple"]
 
 
 # ----- closing the day -----

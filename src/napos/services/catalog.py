@@ -22,23 +22,17 @@ def filter_products(
     Hidden products are excluded unless requested.
     """
     wanted = " ".join(query.split()).casefold()
-    visible = [product for product in products if include_hidden or not product.hidden]
     if wanted:
-        return [
-            product
-            for product in visible
-            if any(
-                wanted in text.casefold()
-                for text in (
-                    product.name,
-                    product.group_name,
-                    product.size_label,
-                    product.display_name,
-                    product.barcode,
-                    product.code,
-                )
-            )
-        ]
+        found: list[Product] = []
+        for product in products:
+            if not include_hidden and product.hidden:
+                continue
+            for text in product.search_fields:
+                if wanted in text:
+                    found.append(product)
+                    break
+        return found
+    visible = [product for product in products if include_hidden or not product.hidden]
     if favourites_only:
         pinned = [product for product in visible if product.favourite]
         return sorted(pinned, key=lambda product: product.favourite_order) if pinned else visible

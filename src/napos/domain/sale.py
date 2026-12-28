@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 
 from .discount import PERCENT_POINTS, STAFF, Discount, admin_discount_label, code_in, shares
 from .methods import FREE_CHANGE, MAX_CHANGE
@@ -61,13 +62,33 @@ class Product:
         if self.tare > 0 and not self.weighed:
             raise ValueError("only weighed products can have a default tare weight")
 
-    @property
+    @cached_property
     def display_name(self) -> str:
         """Product name with its size label when set and not already part of the name, as words of its own."""
+        if not self.size_label:
+            return self.name
         size = re.escape(self.size_label.casefold())
-        if self.size_label and not re.search(rf"(?<![^\s(\[]){size}(?![^\s)\],])", self.name.casefold()):
+        if not re.search(rf"(?<![^\s(\[]){size}(?![^\s)\],])", self.name.casefold()):
             return f"{self.name} ({self.size_label})"
         return self.name
+
+    @cached_property
+    def search_fields(self) -> tuple[str, ...]:
+        """Non-empty, deduplicated, casefolded text fields matched by catalogue search."""
+        return tuple(
+            dict.fromkeys(
+                text.casefold()
+                for text in (
+                    self.name,
+                    self.group_name,
+                    self.size_label,
+                    self.display_name,
+                    self.barcode,
+                    self.code,
+                )
+                if text
+            )
+        )
 
     def counted_like(self, weighed: bool, unit: str) -> bool:
         """Whether a quantity sold that way, by piece or by a unit of weight, can go against this product's count."""
