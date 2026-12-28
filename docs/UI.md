@@ -94,7 +94,7 @@ While an invoice is owed, a refund takes its part off the invoice. Once it is pa
 
 - Cash, Debit, Credit and the owner's own methods for any amount with no other rule can be corrected to one another. A whole payment is corrected: one cannot be split.
 - Refused: a sale with a refund; an invoice, to or from (use **Invoices**); vouchers and methods for marked products, refunded in their own form or giving change, to or from, since no rule has been decided for them; to a way the sale already holds under other rules. The other payments on a sale that took one can still be corrected.
-- Only cash is rounded. The last payment on a sale is the rounded one: corrected to cash it is rounded with the sale's own step, and corrected from cash it loses that rounding. Any other payment keeps its amount.
+- Only cash is rounded. The last payment on a sale is the rounded one: corrected to cash it is rounded with the sale's own step, and corrected from cash it loses that rounding. Any other payment keeps its amount, so it can be corrected to cash only when it can be paid in coins; the screen says why Cash is missing.
 - Nothing is charged, refunded or opened. Check the card terminal's slip.
 - For a sale of the open day, expected cash in the drawer follows the correction. A closed day stays as it was recorded. Its drawer was counted then, so a later correction shows in the payment totals of the day it is made and leaves expected cash alone.
 

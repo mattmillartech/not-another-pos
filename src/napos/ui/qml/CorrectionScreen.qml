@@ -57,6 +57,7 @@ Item {
                     Btn { width: 125; height: 48; size: 16; selected: modelData.on; text: modelData.name; onTapped: screen.app.correctionMethod(modelData.key) }
                 }
             }
+            Label { width: 392; visible: !!screen.c.cashNote; wrapMode: Text.WordWrap; font.pixelSize: 15; color: "#4a545e"; text: screen.c.cashNote || "" }
             Label { font.pixelSize: 18; font.bold: true; text: "Why?" }
             Repeater {
                 model: screen.c.reasons || []

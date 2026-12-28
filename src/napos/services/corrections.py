@@ -113,12 +113,22 @@ class CorrectionDesk:
             return []
         rules = self.till.methods
         held = self.book.standing(self.number)
+        last = bool(held) and payment.position == held[-1].position
+        step = self.book.cash_step(self.number)
         keys = dict.fromkeys([CASH, *CARDS, *(m.key for m in self.till.others.values() if m.active)])
         return [
             (key, self._name(key))
             for key in keys
-            if key != payment.method and not refused_target(key, rules.get(key), self._name(key), held)
+            if key != payment.method
+            and not refused_target(key, rules.get(key), self._name(key), held, payment, last, step)
         ]
+
+    def _cash_missing(self, payment: Standing) -> str:
+        """Why Cash is not among the choices for a payment that could otherwise be corrected."""
+        offered = [key for key, _ in self._targets(payment)]
+        if payment.method == CASH or CASH in offered or not offered:
+            return ""
+        return "Not cash: this amount cannot be paid in coins, and only the last payment is rounded."
 
     def _cash_note(self, old: str, old_amount: int, new: str, new_amount: int) -> str:
         change = (new_amount if new == CASH else 0) - (old_amount if old == CASH else 0)
@@ -200,6 +210,7 @@ class CorrectionDesk:
             "preview": preview,
             "notes": " ".join(notes),
             "problem": problem,
+            "cashNote": self._cash_missing(shown) if shown and not problem else "",
             "history": [self._line(made) for made in reversed(history[-HISTORY:])],
             "earlier": max(len(history) - HISTORY, 0),
             "ready": bool(self.question()),
