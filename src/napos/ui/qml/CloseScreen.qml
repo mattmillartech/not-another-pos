@@ -54,6 +54,7 @@ Item {
             onTurned: function(delta) { screen.app.closeTurnMethods(delta) }
         }
         Label { visible: !!c.invoicesPaid; width: 560; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: "Besides that, invoices paid: " + (c.invoicesPaid || "") }
+        Label { visible: !!c.storedValue; width: 560; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontBodySm; color: Theme.primary; text: c.storedValue || "" }
 
         Rectangle { width: 560; height: 1; color: Theme.borderSubtle }
 

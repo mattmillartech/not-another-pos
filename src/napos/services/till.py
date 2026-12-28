@@ -45,6 +45,7 @@ from ..domain.refunds import CARDS, Method
 from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale, StockMovement
 from ..domain.scale import WeighSettings
 from ..domain.shop import ShopProfile
+from ..domain.stored_value import CardSummary, StoredValueCard, StoredValueEntry
 from ..domain.tax import TaxSettings
 from .access import Attempt, check, hash_passcode
 from .backups import Backups
@@ -932,8 +933,22 @@ class Till:
     def past_sale(self, number: int) -> PastSale:
         return self.store.past_sale(number)
 
-    def quotes(self, number: int, quantities: list[int], cash_instead: bool) -> list[Quote]:
-        return self.store.quotes(number, quantities, cash_instead)
+    def quotes(
+        self,
+        number: int,
+        quantities: list[int],
+        cash_instead: bool,
+        *,
+        to_store_credit: bool = False,
+        store_credit_code: str = "",
+    ) -> list[Quote]:
+        return self.store.quotes(
+            number,
+            quantities,
+            cash_instead,
+            to_store_credit=to_store_credit,
+            store_credit_code=store_credit_code,
+        )
 
     def line_amounts(self, number: int, quantities: list[int]) -> tuple[int, ...]:
         return tuple(self.store.plan(number, quantities).line_amounts)
@@ -947,9 +962,22 @@ class Till:
         confirmed: Quote,
         restock: frozenset[int],
         cash_instead: bool,
+        *,
+        to_store_credit: bool = False,
+        store_credit_code: str = "",
     ) -> Handover:
         with writing():
-            handover = self.store.save_refund(request, number, clerk, reason, confirmed, restock, cash_instead)
+            handover = self.store.save_refund(
+                request,
+                number,
+                clerk,
+                reason,
+                confirmed,
+                restock,
+                cash_instead,
+                to_store_credit=to_store_credit,
+                store_credit_code=store_credit_code,
+            )
         self._day_stale = True
         if restock:
             try:
@@ -967,6 +995,47 @@ class Till:
                 ]
                 self._reload(restocked)
         return handover
+
+    # ----- stored value (gift cards & store credit) -----
+
+    def gift_card_summary(self, code: str) -> CardSummary | None:
+        return self.store.stored_value.summary(code)
+
+    def gift_card_balance(self, code: str) -> int:
+        return self.store.stored_value.balance(code)
+
+    def gift_cards(self, query: str = "", limit: int = 50, offset: int = 0) -> list[tuple[StoredValueCard, int]]:
+        return self.store.stored_value.list_cards(query, limit, offset)
+
+    def gift_card_count(self, query: str = "") -> int:
+        return self.store.stored_value.card_count(query)
+
+    def gift_card_liability(self) -> int:
+        return self.store.stored_value.total_liability()
+
+    def generate_gift_card_code(self, prefix: str = "GC") -> str:
+        return self.store.stored_value.generate_unique_code(prefix)
+
+    def adjust_gift_card(
+        self,
+        request: str,
+        code: str,
+        delta: int,
+        clerk: str,
+        reason: str,
+        passcode: str,
+        now: float,
+        *,
+        verified: tuple[Attempt, str] | None = None,
+    ) -> tuple[StoredValueEntry | None, Attempt, str]:
+        """Record an admin-approved stored-value balance adjustment."""
+        attempt, problem = verified if verified is not None else self.try_passcode(self.admins(), passcode, now)
+        if attempt.person is None:
+            return None, attempt, problem
+        with writing():
+            entry = self.store.stored_value.adjust(request, code, delta, clerk, attempt.person.name, reason)
+        self._day_stale = True
+        return entry, attempt, problem
 
 
 def open_demo(

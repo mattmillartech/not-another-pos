@@ -27,6 +27,7 @@ Rectangle {
     Component { id: taxScreenComponent; TaxScreen { app: componentRoot.app } }
     Component { id: shopScreenComponent; ShopScreen { app: componentRoot.app } }
     Component { id: devicesScreenComponent; DevicesScreen { app: componentRoot.app } }
+    Component { id: giftCardScreenComponent; GiftCardScreen { app: componentRoot.app } }
     Component { id: sellScreenComponent; SellScreen { app: componentRoot.app } }
     Component { id: drawerScreenComponent; DrawerScreen { app: componentRoot.app } }
     Component { id: receiptPreviewModalComponent; ReceiptPreviewModal { app: componentRoot.app } }
@@ -85,6 +86,7 @@ Rectangle {
                 case "shop": return shopScreenComponent
                 case "devices": return devicesScreenComponent
                 case "backups": return backupScreenComponent
+                case "gift_cards": return giftCardScreenComponent
                 default: return sellScreenComponent
                 }
             }
