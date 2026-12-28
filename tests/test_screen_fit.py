@@ -26,7 +26,7 @@ from napos.devices.hardware import Hardware
 from napos.domain.invoices import CUSTOMER_LENGTH, WAYS
 from napos.domain.methods import OtherMethod
 from napos.domain.payouts import Payee, PayeeKind, Rate
-from napos.domain.sale import Product
+from napos.domain.sale import Product, Sale
 from napos.services.invoices import InvoiceService
 from napos.services.till import Till
 from napos.ui.controller import Controller, demo_till
@@ -840,3 +840,48 @@ def test_price_audit_keeps_admin_after_editing_clerk_passcode(shop: Shop) -> Non
     app.savePrice()
     (actor,) = app.till.store.db.execute("SELECT actor FROM catalog_audit").fetchone()
     assert actor == "Admin"
+
+
+def test_a_long_supplier_fits_the_product_screen_and_its_report(shop: Shop) -> None:
+    app = shop.app
+    supplier = "Wetherby Hollow Growers Cooperative Ltd"  # about as long as one can be typed
+    # The fullest product screen: a two-line name, weighed, counted, with a tare and pinned.
+    pie = app.products["pie"]
+    app.till.put_product(
+        replace(pie, weighed=True, unit="kg", stock=12000, tare=150, favourite=True, favourite_order=1)
+    )
+    app.till.put_product(replace(app.products["bread"], supplier=supplier))
+    shop.admin("admin")
+    app.pick("pie")
+    shop.tap("Supplier: none")
+    shop.write(supplier.lower())
+    assert app.products["pie"].supplier == supplier  # spelled as the one already in use
+    shop.read(f"Supplier: {supplier}")
+    shop.read("In stock: 12")
+    shop.clear()
+
+    def area(text: str) -> QRectF:
+        button = shop.button(text)
+        return button.mapRectToScene(QRectF(0, 0, button.width(), button.height()))
+
+    assert area("Correct count").bottom() <= area("Import CSV").top()
+    shop.tap(f"Supplier: {supplier}")
+    for _ in supplier:
+        app.nameBack()
+    app.nameOk()
+    shop.read("Supplier: none")
+
+    shop.admin("reports")
+    shop.tap("Supplier")
+    for group in ("Product", "Category", "Way of paying", "Day", "Clerk"):
+        shop.read(group)
+    shop.clear()
+    sale = Sale(cash_step=5, tax=app.till.tax, methods=app.till.methods)
+    sale.add(app.products["bread"])
+    sale.add(app.products["coffee"])
+    sale.pay_exact("Cash", sale.due)
+    app.till.complete("supplied", "Alex", sale)
+    app.reportShow()
+    shop.read("Sales by supplier")
+    shop.read("No supplier")
+    shop.clear()

@@ -1957,6 +1957,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             "barcode": p.barcode,
             "groupName": p.group_name,
             "sizeLabel": p.size_label,
+            "supplier": p.supplier,
             "receiving": self._receiving,
             "correcting": self._correcting,
             "correctionReason": self._correction_reason,
@@ -4295,6 +4296,18 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             self._emit()
 
     @Slot()
+    def editSupplier(self) -> None:
+        if self._elevated and self._screen == "admin" and self._admin in self.products:
+            p = self.products[self._admin]
+            self._naming = Naming(
+                "supplier",
+                p.supplier,
+                title=f"Supplier of {p.display_name}",
+                hint="Where this product comes from. Leave blank for none.",
+            )
+            self._emit()
+
+    @Slot()
     def editTare(self) -> None:
         if self._elevated and self._admin in self.products and self.products[self._admin].weighed:
             self._editing_tare, self._pricing, self._receiving, self._correcting = True, False, False, False
@@ -4495,6 +4508,17 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             return
         if naming.purpose == "size":
             changed = replace(self.products[self._admin], size_label=name)
+            if self._save(lambda: self.till.put_product(changed)):
+                self._naming = None
+            else:
+                naming.message = self._message
+            self._emit()
+            return
+        if naming.purpose == "supplier":
+            # One already used keeps its spelling, unless only this product has it.
+            others = (p.supplier for p in self.products.values() if p.key != self._admin)
+            supplier = next((s for s in others if s.casefold() == name.casefold()), name)
+            changed = replace(self.products[self._admin], supplier=supplier)
             if self._save(lambda: self.till.put_product(changed)):
                 self._naming = None
             else:

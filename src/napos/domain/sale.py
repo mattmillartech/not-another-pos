@@ -38,6 +38,7 @@ class Product:
     favourite_order: int = 0  # position among pinned favourites; lower comes first
     group_name: str = ""  # optional parent group name for multi-size sell tiles
     size_label: str = ""  # optional size or variant label shown in the size picker and cart
+    supplier: str = ""  # optional: where the shop got it
 
     def __post_init__(self) -> None:
         if len(self.picture) > MAX_PICTURE_BYTES:

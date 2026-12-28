@@ -8,6 +8,8 @@ Item {
     property var r: v.reports || ({})
     property var cal: r.calendar || ({})
     property bool pickingDate: !!cal.which
+    // As many buttons as there are fit left of the saved layouts.
+    property int groupWidth: Math.min(113, Math.floor(600 / Math.max((r.groups || []).length, 1)) - 8)
 
     Label { x: 8; y: 126; font.bold: true; text: "Which days" }
     Grid {
@@ -81,7 +83,7 @@ Item {
         visible: !screen.pickingDate && (screen.r.groups || []).length > 1
         Repeater {
             model: screen.r.groups || []
-            Btn { width: 113; size: 17; selected: modelData.on; text: modelData.name; onTapped: screen.app.reportGroup(modelData.key) }
+            Btn { width: screen.groupWidth; size: 17; selected: modelData.on; text: modelData.name; onTapped: screen.app.reportGroup(modelData.key) }
         }
     }
     Label { x: 8; y: 546; visible: !screen.pickingDate && screen.r.report === "sales"; font.bold: true; text: "Columns" }

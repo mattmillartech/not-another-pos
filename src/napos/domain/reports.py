@@ -46,7 +46,14 @@ _CALENDAR = {
 
 BY_METHOD = "method"
 GROUPS = {
-    SALES: {"product": "Product", "category": "Category", BY_METHOD: "Way of paying", "day": "Day", "clerk": "Clerk"},
+    SALES: {
+        "product": "Product",
+        "category": "Category",
+        "supplier": "Supplier",
+        BY_METHOD: "Way of paying",
+        "day": "Day",
+        "clerk": "Clerk",
+    },
     VOUCHERS: {"payment": "Every payment"},
     PAYOUTS: {"payee": "Payee", "payout": "Every payout"},
 }
@@ -63,6 +70,7 @@ COLUMNS = {
 METHOD_COLUMNS = {"quantity": "Payments", "gross": "Taken", "refunds": "Given back", "net": "Kept"}
 CUSTOM_GROUP = "Custom amounts"
 NO_CATEGORY = "No category"
+NO_SUPPLIER = "No supplier"
 
 
 # ----- which days -----
@@ -142,6 +150,7 @@ class Entry(NamedTuple):
     discounts: int
     refunds: int
     tax: int  # below zero when it came back
+    supplier: str = ""  # as it was when sold; empty for none
 
     @property
     def net(self) -> int:
@@ -166,13 +175,15 @@ def sold(
     tax: int,
     points: int,
     included: bool,
+    supplier: str = "",
 ) -> Entry:
     """A line as sold. `shelf` is its price before any discount; `paid` is what the customer owed for it.
 
     The discount is the rest, so gross less discounts plus tax is always exactly `paid`.
     """
     gross = shelf - tax_on(shelf, points, True) if included else shelf
-    return Entry(day, clerk, key, name, category, unit, typed, quantity, gross, gross - (paid - tax), 0, tax)
+    discounts = gross - (paid - tax)
+    return Entry(day, clerk, key, name, category, unit, typed, quantity, gross, discounts, 0, tax, supplier)
 
 
 def returned(
@@ -186,9 +197,10 @@ def returned(
     quantity: int,
     amount: int,
     tax: int,
+    supplier: str = "",
 ) -> Entry:
     """Goods that came back, on the day and under the clerk of the refund. `amount` includes the tax."""
-    return Entry(day, clerk, key, name, category, unit, typed, -quantity, 0, 0, amount - tax, -tax)
+    return Entry(day, clerk, key, name, category, unit, typed, -quantity, 0, 0, amount - tax, -tax, supplier)
 
 
 # ----- what was paid -----
@@ -360,9 +372,16 @@ def _grouping(group: str) -> Callable[[Entry], tuple[Any, Any]]:
             return (True, ""), CUSTOM_GROUP
         return (False, entry.category), entry.category or NO_CATEGORY
 
+    def supplier(entry: Entry) -> tuple[Any, Any]:
+        if not entry.key:  # not a product, so it is not said to be one without a supplier
+            return (True, False, ""), CUSTOM_GROUP
+        # Spellings that differ only in capitals are one supplier.
+        return (False, bool(entry.supplier), entry.supplier.casefold()), entry.supplier or NO_SUPPLIER
+
     rules: dict[str, Callable[[Entry], tuple[Any, Any]]] = {
         "product": product,
         "category": category,
+        "supplier": supplier,
         "day": lambda entry: (entry.day, entry.day),
         "clerk": lambda entry: (entry.clerk, entry.clerk),
     }
