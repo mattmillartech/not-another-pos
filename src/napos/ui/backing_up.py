@@ -60,7 +60,8 @@ class BackingUp:
         self._preparing = False
         self._backup_picker: FolderPicker | None = None
         self._last_copied = False
-        self._told: tuple[str, dict[str, Any]] = ("", {})  # as the screens last read it
+        self._told: tuple[str, dict[str, Any]] = ("", {})  # as the screens were last told
+        self.changed.connect(self._note_told)
         self._backup_timer = QTimer(cast(QObject, self))
         self._backup_timer.setInterval(CHECK_EVERY)
         self._backup_timer.timeout.connect(self.tickBackups)
@@ -94,10 +95,12 @@ class BackingUp:
     def _backup_state(self) -> tuple[str, dict[str, Any]]:
         return self._backup_warning(), self._backups_view() if self._screen == "backups" else {}
 
-    def _backup_view(self) -> dict[str, Any]:
-        """What the screens are told, remembered so that a tick redraws them only when it would differ."""
+    def _note_told(self) -> None:
+        """Remember what a redraw shows. Only `changed` makes every binding read again; a read alone does not."""
         self._told = self._backup_state()
-        warning, shown = self._told
+
+    def _backup_view(self) -> dict[str, Any]:
+        warning, shown = self._backup_state()
         return {"backupWarning": warning, "canBackUp": self.till.backups is not None, "backups": shown}
 
     def _tell_backups(self) -> None:
@@ -240,6 +243,8 @@ class BackingUp:
                     picker.error = problem
                     if here:
                         self._emit(problem)
+                    else:  # the picker goes when the admin comes back, so keep it where the screen looks
+                        kept.error = f"That folder was not chosen: {problem}"
                     return
                 self._backup_picker = None
                 if here:

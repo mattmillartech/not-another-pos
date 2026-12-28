@@ -522,6 +522,9 @@ def test_a_folder_chosen_after_leaving_the_screen_says_nothing_there(
     assert screens.view["screen"] == "admin" and screens.view["message"] == "Something else."
     assert screens.app.till.backups is not None
     assert (screens.app.till.backups.folder is None) == bool(problem)
+    screens.app.go("backups")
+    assert problem in screens.view["backups"]["error"]  # still to be seen by whoever comes back
+    assert bool(screens.view["backups"]["error"]) == bool(problem)
 
 
 def test_retries_redraw_nothing_until_the_warning_changes(screens: Screens, tmp_path: Path) -> None:
@@ -539,6 +542,21 @@ def test_retries_redraw_nothing_until_the_warning_changes(screens: Screens, tmp_
     screens.tick(after=backups.OVERDUE_AFTER)
     screens.tick(after=backups.RETRY_EVERY)
     screens.tick(after=backups.RETRY_EVERY)
+    assert redraws == ["BACKUP OVERDUE"]
+
+
+def test_a_redraw_for_something_else_does_not_swallow_the_overdue_warning(screens: Screens, tmp_path: Path) -> None:
+    """Any binding may read the view again by itself, which tells the header nothing."""
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    screens.choose(usb)
+    screens.app.go("admin")
+    screens.clock += backups.OVERDUE_AFTER
+    assert screens.view["backupWarning"] == "BACKUP OVERDUE"
+    redraws: list[str] = []
+    screens.app.changed.connect(lambda: redraws.append(screens.view["backupWarning"]))
+    usb.rename(tmp_path / "pulled-out")
+    screens.tick()
     assert redraws == ["BACKUP OVERDUE"]
 
 
