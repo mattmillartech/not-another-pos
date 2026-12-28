@@ -9,7 +9,22 @@ concurrency:
 permissions:
   contents: read
 jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.15"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+      - run: uv sync --locked --extra agent
+      - run: uv run --locked ruff check .
+      - run: uv run --locked ruff format --check .
+      - run: uv run --locked --extra agent mypy src/napos
+
   test:
+    needs: lint
     strategy:
       fail-fast: false
       matrix:
@@ -39,15 +54,13 @@ jobs:
               exit 1
               ;;
           esac
-      - run: uv run --locked ruff check .
-      - run: uv run --locked ruff format --check .
-      - run: uv run --locked --extra agent mypy src/napos
-      - run: uv run --locked --extra agent pytest
+      - run: uv run --locked --extra agent pytest -n auto
         env:
           QT_QPA_PLATFORM: offscreen
 
   arch:
     name: test (arch)
+    needs: lint
     runs-on: ubuntu-24.04
     container: archlinux:latest
     steps:
@@ -73,12 +86,13 @@ jobs:
               exit 1
               ;;
           esac
-      - run: uv run --locked --extra agent pytest
+      - run: uv run --locked --extra agent pytest -n auto
         env:
           QT_QPA_PLATFORM: offscreen
 
   fedora:
     name: test (fedora)
+    needs: lint
     runs-on: ubuntu-24.04
     container: fedora:latest
     steps:
@@ -101,6 +115,6 @@ jobs:
               exit 1
               ;;
           esac
-      - run: uv run --locked --extra agent pytest
+      - run: uv run --locked --extra agent pytest -n auto
         env:
           QT_QPA_PLATFORM: offscreen

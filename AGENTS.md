@@ -9,7 +9,7 @@ uv sync --locked --extra agent
 uv run --locked ruff check .
 uv run --locked ruff format --check .
 uv run --locked --extra agent mypy src/napos
-QT_QPA_PLATFORM=offscreen uv run --locked --extra agent pytest
+QT_QPA_PLATFORM=offscreen uv run --locked --extra agent pytest -n auto
 ```
 
 To auto-format Python files with Ruff:
