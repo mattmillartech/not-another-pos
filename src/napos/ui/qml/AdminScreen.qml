@@ -11,6 +11,9 @@ Item {
     property bool removingPicture: false  // "Remove picture" was tapped and waits for an answer
     readonly property string shownKey: a.key || ""
     onShownKeyChanged: removingPicture = false
+    // So does anything that takes the buttons away: the question must not be waiting when they come back.
+    readonly property bool away: detail.busy || picturing || exporting || !!a.groupEdit.open || !!v.naming.title
+    onAwayChanged: if (away) removingPicture = false
     readonly property string backTarget: topBar.backText
     Header {
         id: topBar
