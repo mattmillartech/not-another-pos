@@ -159,9 +159,14 @@ def _apply_windows_acl(path: Path, grant: str) -> None:
         logging.getLogger(__name__).warning("others may still have access to %s: %s", path, error)
 
 
+def is_link(path: Path) -> bool:
+    """Whether `path` is a symlink or a Windows NTFS directory junction."""
+    return path.is_symlink() or bool(getattr(path, "is_junction", lambda: False)())
+
+
 def restrict_file(path: Path) -> None:
     """Make a file readable and writable only by the current user."""
-    if path.is_symlink():
+    if is_link(path):
         raise OSError(f"{path} is a link; its target is left alone")
     try:
         if os.name == "nt":
@@ -177,6 +182,8 @@ def restrict_dir(path: Path) -> None:
 
     Only for a folder the till made or found empty: anyone else using it is shut out.
     """
+    if is_link(path):
+        raise OSError(f"{path} is a link; its target is left alone")
     try:
         if os.name == "nt":
             _apply_windows_acl(path, "(OI)(CI)(F)")
@@ -192,6 +199,8 @@ def try_to_restrict(path: Path) -> None:
     USB sticks and some shared folders cannot hold permissions at all.
     """
     try:
+        if is_link(path):
+            raise OSError(f"{path} is a link; its target is left alone")
         if path.is_dir():
             restrict_dir(path)
         else:

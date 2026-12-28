@@ -22,9 +22,12 @@ from napos.devices import (
     UNPLUGGED_SCANNER_HINT,
     BarcodeScannerSimulator,
     CashDrawerSimulator,
+    DeviceError,
     KeyboardScanner,
     ReceiptPrinterSimulator,
 )
+from napos.devices.drawer import PrinterDrawer
+from napos.devices.escpos import KICK_DRAWER
 from napos.domain.discount import Discount
 from napos.domain.scale import ScaleSimulator
 from napos.services.access import hash_passcode
@@ -1098,3 +1101,261 @@ def test_disconnected_drawer_commits_and_surfaces_alerts_across_all_cash_workflo
     settled(controller)
     assert "Cash drawer is unplugged" in controller.view["invoices"]["done"]["drawer"]
     assert drawer.pulses == 0
+
+
+class FlakyTransport:
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
+        self.sent: list[bytes] = []
+
+    def send(self, data: bytes, *, deadline: float | None = None) -> None:
+        if self.fail:
+            raise DeviceError("Printer offline.", code="printer_offline")
+        self.sent.append(data)
+
+
+def test_reconnected_printer_drawer_clears_fault_without_key_warning(app: QGuiApplication) -> None:
+    transport = FlakyTransport()
+    drawer = PrinterDrawer(transport)
+    controller = Controller(demo_till(drawer))
+    controller.start("Alex")
+
+    def break_drawer() -> None:
+        transport.fail = True
+        with pytest.raises(DeviceError):
+            drawer.open()
+        assert not drawer.connected
+        assert not controller.till.opens_drawer
+        assert controller.till.has_drawer
+
+    def run_no_sale() -> None:
+        controller.openDrawer("no_sale")
+        controller.drawerReason("Make change")
+        controller.drawerConfirm()
+        unlock(controller)
+        settled(controller)
+
+    def run_cash_drop() -> None:
+        controller.openDrawer("cash_drop")
+        for digit in "10":
+            controller.key(digit)
+        controller.drawerReason("Safe drop")
+        controller.drawerConfirm()
+        unlock(controller)
+        settled(controller)
+
+    def create_invoice(name: str) -> int:
+        controller.go("sell")
+        controller.tap("bread")
+        controller.go("pay")
+        controller.payInvoice()
+        controller.invoiceTypeCustomer()
+        for ch in name:
+            controller.nameKey(ch)
+        controller.nameOk()
+        controller.acceptInvoice()
+        number = int(controller.view["saved"]["receipt"])
+        controller.newSale()
+        return number
+
+    def pay_cash_payout() -> int:
+        sam_id = next(p.id for p in controller._payout_service.payees.values() if p.name == "Sam")
+        controller.payoutPayee(sam_id)
+        controller.payoutRate(0)
+        for digit in "10":
+            controller.key(digit)
+        controller.payoutFrom("cash")
+        controller.payoutReview()
+        controller.payoutConfirm()
+        unlock(controller)
+        settled(controller)
+        assert controller._payouts.done is not None
+        return controller._payouts.done.id
+
+    # 1. No-Sale: broken transport surfaces error; reconnected transport clears fault with no key warning.
+    transport.fail = True
+    run_no_sale()
+    assert not drawer.connected
+    assert "Printer offline." in controller.view["drawer"]["message"]
+    assert "Open the drawer with its key." not in controller.view["drawer"]["message"]
+    assert transport.sent == []
+    controller.drawerCancel()
+
+    transport.fail = False
+    run_no_sale()
+    assert drawer.connected
+    assert controller.view["drawer"]["message"] == ""
+    assert transport.sent == [KICK_DRAWER]
+    controller.drawerCancel()
+
+    # 2. Cash Drop: broken transport surfaces error; reconnected transport clears fault with no key warning.
+    transport.fail = True
+    run_cash_drop()
+    assert not drawer.connected
+    assert "Printer offline." in controller.view["drawer"]["message"]
+    assert "Open the drawer with its key." not in controller.view["drawer"]["message"]
+    assert len(transport.sent) == 1
+    controller.drawerCancel()
+
+    transport.fail = False
+    run_cash_drop()
+    assert drawer.connected
+    assert controller.view["drawer"]["message"] == ""
+    assert len(transport.sent) == 2
+    controller.drawerCancel()
+
+    # 3. Cash invoice payment & undo: broken transport surfaces error; reconnected clears fault cleanly.
+    invoice_number = create_invoice("claire")
+    controller.go("invoices")
+    if controller.view["lock"]:
+        unlock(controller)
+    controller.invoiceLook(invoice_number)
+
+    transport.fail = True
+    controller.invoicePay()
+    controller.invoiceWay("Cash")
+    controller.invoiceConfirm()
+    unlock(controller)
+    settled(controller)
+    assert not drawer.connected
+    assert "Printer offline." in controller.view["invoices"]["done"]["drawer"]
+    assert len(transport.sent) == 2
+    controller.invoiceDone()
+
+    transport.fail = False
+    controller.invoiceUndo()
+    controller.invoiceReason("Wrong invoice")
+    controller.invoiceConfirm()
+    unlock(controller)
+    settled(controller)
+    assert drawer.connected
+    assert controller.view["invoices"]["done"]["drawer"] == ""
+    assert len(transport.sent) == 3
+    controller.invoiceDone()
+
+    break_drawer()
+    transport.fail = False
+    controller.invoicePay()
+    controller.invoiceWay("Cash")
+    controller.invoiceConfirm()
+    unlock(controller)
+    settled(controller)
+    assert drawer.connected
+    assert controller.view["invoices"]["done"]["drawer"] == ""
+    assert len(transport.sent) == 4
+    controller.invoiceDone()
+
+    # 4. Cash payout & reversal: broken transport surfaces error; reconnected clears fault cleanly.
+    controller.go("payouts")
+    if controller.view["lock"]:
+        unlock(controller)
+
+    transport.fail = True
+    payout_id = pay_cash_payout()
+    done = controller.view["payouts"]["done"]
+    assert not drawer.connected
+    assert done["failed"] and "Printer offline." in done["drawer"]
+    assert len(transport.sent) == 4
+    controller.payoutDone()
+
+    transport.fail = False
+    controller.payoutTab("history")
+    controller.payoutLook(payout_id)
+    controller.payoutReverse()
+    controller.payoutReason("Wrong amount")
+    controller.payoutConfirm()
+    unlock(controller)
+    settled(controller)
+    rev_done = controller.view["payouts"]["done"]
+    assert drawer.connected
+    assert not rev_done["failed"] and rev_done["drawer"] == ""
+    assert len(transport.sent) == 5
+    controller.payoutDone()
+
+    break_drawer()
+    transport.fail = False
+    controller.payoutTab("pay")
+    pay_cash_payout()
+    done = controller.view["payouts"]["done"]
+    assert drawer.connected
+    assert not done["failed"] and done["drawer"] == ""
+    assert transport.sent == [KICK_DRAWER] * 6
+    controller.payoutDone()
+
+
+@pytest.mark.parametrize(
+    ("drawer_kind", "expected"),
+    [
+        ("none", "Open the drawer with its key."),
+        ("simulated", "The demo has a simulated drawer, so nothing opened."),
+    ],
+)
+def test_drawer_guidance_without_drawer_and_with_simulated_drawer(
+    app: QGuiApplication, drawer_kind: str, expected: str
+) -> None:
+    till = demo_till(CashDrawerSimulator())
+    if drawer_kind == "none":
+        till.use_drawer(None)
+    controller = Controller(till)
+    controller.start("Alex")
+
+    # No-Sale
+    controller.openDrawer("no_sale")
+    controller.drawerReason("Make change")
+    controller.drawerConfirm()
+    unlock(controller)
+    settled(controller)
+    assert controller.view["drawer"]["message"] == expected
+    controller.drawerCancel()
+
+    # Cash Drop
+    controller.openDrawer("cash_drop")
+    for digit in "10":
+        controller.key(digit)
+    controller.drawerReason("Safe drop")
+    controller.drawerConfirm()
+    unlock(controller)
+    settled(controller)
+    assert controller.view["drawer"]["message"] == expected
+    controller.drawerCancel()
+
+    # Cash invoice payment
+    controller.tap("bread")
+    controller.go("pay")
+    controller.payInvoice()
+    controller.invoiceTypeCustomer()
+    for ch in "dana":
+        controller.nameKey(ch)
+    controller.nameOk()
+    controller.acceptInvoice()
+    invoice_number = int(controller.view["saved"]["receipt"])
+    controller.newSale()
+    controller.go("invoices")
+    if controller.view["lock"]:
+        unlock(controller)
+    controller.invoiceLook(invoice_number)
+    controller.invoicePay()
+    controller.invoiceWay("Cash")
+    controller.invoiceConfirm()
+    unlock(controller)
+    settled(controller)
+    assert controller.view["invoices"]["done"]["drawer"] == expected
+    controller.invoiceDone()
+
+    # Cash payout
+    controller.go("payouts")
+    if controller.view["lock"]:
+        unlock(controller)
+    sam_id = next(p.id for p in controller._payout_service.payees.values() if p.name == "Sam")
+    controller.payoutPayee(sam_id)
+    controller.payoutRate(0)
+    for digit in "10":
+        controller.key(digit)
+    controller.payoutFrom("cash")
+    controller.payoutReview()
+    controller.payoutConfirm()
+    unlock(controller)
+    settled(controller)
+    done = controller.view["payouts"]["done"]
+    assert not done["failed"] and done["drawer"] == expected
+    controller.payoutDone()

@@ -770,7 +770,7 @@ class PayoutDesk:
         if cash and not what:
             if till.drawer_simulated:
                 what = "The demo has a simulated drawer, so nothing opened."
-            elif not till.opens_drawer:
+            elif not till.has_drawer:
                 what = "Open the drawer with its key."
         amount = money(abs(made.paid))
         if made.reverses:

@@ -10,11 +10,11 @@ here=$(cd "$(dirname "$0")" && pwd)
 case "$format" in
     deb)
         prefix=/opt/napos
-        run_python="/opt/napos/python/bin/python3 -I"
+        python_bin=/opt/napos/python/bin/python3
         ;;
     arch | fedora)
         prefix=/usr/lib/napos-runtime
-        run_python="env PYTHONPATH=$prefix /usr/bin/python3 -P"
+        python_bin=/usr/bin/python3
         ;;
     *)
         echo "unknown format: $format" >&2
@@ -29,6 +29,19 @@ cp "$here/check_installed.py" "$work/"
 cd "$work"
 useradd -m tilltest
 as_till() { runuser -u tilltest -- "$@"; }
+run_check_installed() {
+    case "$format" in
+        deb)
+            as_till env QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+                "$python_bin" -I "$work/check_installed.py" "$prefix" "$@"
+            ;;
+        arch | fedora)
+            as_till env QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+                "$python_bin" -I -c 'import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name="__main__")' \
+                "$prefix" "$work/check_installed.py" "$prefix" "$@"
+            ;;
+    esac
+}
 
 test -x /usr/bin/napos
 test -x /usr/bin/napos-gui
@@ -38,8 +51,25 @@ test -f /usr/lib/systemd/user/napos-kiosk.service
 test ! -L /etc/systemd/user/graphical-session.target.wants/napos-kiosk.service
 as_till /usr/bin/napos --help
 
-# shellcheck disable=SC2086  # run_python is a command with its arguments
-as_till env QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software $run_python "$work/check_installed.py" "$prefix" driver
+# Launchers must ignore user site-packages (PYTHONUSERBASE) and PYTHONPATH.
+poison="$work/poison"
+user_site=$(PYTHONUSERBASE="$poison/userbase" "$python_bin" -c 'import site; print(site.getusersitepackages())')
+mkdir -p "$user_site" "$poison/pythonpath/napos"
+cat > "$user_site/usercustomize.py" <<'POISON'
+raise SystemExit("FAILED: launcher loaded usercustomize.py from PYTHONUSERBASE")
+POISON
+cat > "$poison/pythonpath/napos/__init__.py" <<'POISON'
+raise SystemExit("FAILED: launcher imported napos from PYTHONPATH")
+POISON
+cat > "$poison/pythonpath/napos/__main__.py" <<'POISON'
+raise SystemExit("FAILED: launcher executed napos.__main__ from PYTHONPATH")
+POISON
+chmod -R a+rX "$poison"
+for launcher in /usr/bin/napos /usr/bin/napos-gui; do
+    as_till env PYTHONUSERBASE="$poison/userbase" PYTHONPATH="$poison/pythonpath" "$launcher" --help >/dev/null
+done
+
+run_check_installed driver
 
 # The window system plugins are what a till uses, and offscreen never loads them.
 for spec in \
@@ -104,6 +134,5 @@ if grep -E 'Traceback|\.qml:[0-9]+' "$home/napos.log"; then
     echo "The installed till reported errors" >&2
     exit 1
 fi
-# shellcheck disable=SC2086
-as_till $run_python "$work/check_installed.py" "$prefix" till "$home/till"
+run_check_installed till "$home/till"
 echo "ok: $format package verified"
