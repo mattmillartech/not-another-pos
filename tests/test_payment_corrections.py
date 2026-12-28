@@ -461,7 +461,9 @@ def test_no_drawer_change_is_not_said_as_nothing_going_down(till: Till) -> None:
     number = sell(till, ("Debit", None))
     desk = CorrectionDesk(till)
     desk.open(number)
-    assert desk._cash_note("Debit", 2, CASH, 0) == "Expected cash in the drawer does not change. The drawer is not opened."
+    assert (
+        desk._cash_note("Debit", 2, CASH, 0) == "Expected cash in the drawer does not change. The drawer is not opened."
+    )
 
 
 def test_an_unfinished_checkout_is_not_a_sale_to_correct(till: Till) -> None:

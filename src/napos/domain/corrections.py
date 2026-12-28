@@ -57,9 +57,7 @@ def refused_target(method: str, rules: Method | None, name: str, held: Iterable[
     if _own_rules(rules.denomination, rules.restricted, rules.same_form, rules.change):
         return f"Nothing can be corrected to {name}: no rule has been decided for vouchers and methods like it."
     # One sale cannot hold one method under two sets of rules.
-    if any(
-        p.method == method and _own_rules(p.denomination, p.restricted, p.same_form, p.gives_change) for p in held
-    ):
+    if any(p.method == method and _own_rules(p.denomination, p.restricted, p.same_form, p.gives_change) for p in held):
         return f"This sale already holds {name} under other rules, so nothing more can be corrected to it."
     return ""
 
