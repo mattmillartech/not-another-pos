@@ -7,7 +7,6 @@ import threading
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from time import monotonic
 
 import pytest
 
@@ -70,6 +69,12 @@ def settled(controller: Controller) -> None:
         if not controller._bg_callbacks:
             return
     raise AssertionError("background work never reported back")
+
+
+HELD = 30  # seconds a held device waits to be let go, so that a blocked screen fails and does not hang
+LONGER_THAN_HELD = 2 * HELD  # a wait the till cannot give up within while the device is held
+# Either the till is still waiting when the device answers, or it gives up on one that never does.
+ANSWERS = pytest.mark.parametrize("gives_up", [False, True], ids=["fails late", "never answers"])
 
 
 def _unmount(view) -> None:
@@ -284,11 +289,20 @@ def test_a_till_without_a_scanner_is_not_told_that_one_is_unplugged(app: QGuiApp
         _unmount(view)
 
 
-def test_a_printer_that_hangs_leaves_the_till_selling(app: QGuiApplication, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("napos.ui.controller.PRINTER_WAIT", 0.2)
-    stuck = threading.Event()
+@ANSWERS
+def test_a_printer_that_hangs_leaves_the_till_selling(
+    app: QGuiApplication, monkeypatch: pytest.MonkeyPatch, gives_up: bool
+) -> None:
+    monkeypatch.setattr("napos.ui.controller.PRINTER_WAIT", 0.2 if gives_up else LONGER_THAN_HELD)
+    stuck, answered = threading.Event(), threading.Event()
+
+    def print_receipt(lines: tuple[str, ...], reprint: bool = False) -> None:
+        stuck.wait(HELD)
+        answered.set()
+        raise OSError("no paper")
+
     printer = ReceiptPrinterSimulator()
-    monkeypatch.setattr(printer, "print_receipt", lambda lines, reprint=False: stuck.wait(10))
+    monkeypatch.setattr(printer, "print_receipt", print_receipt)
     controller = Controller(printer=printer)
     view = _mount(controller)
     try:
@@ -296,17 +310,19 @@ def test_a_printer_that_hangs_leaves_the_till_selling(app: QGuiApplication, monk
         controller.tap("bread")
         controller.go("pay")
         controller.quickCash(1000)
-        began = monotonic()
         controller.acceptCash()
-        assert monotonic() - began < 0.2
+        assert not answered.is_set()  # the screen did not wait for the printer
         assert controller.view["screen"] == "saved" and controller.view["saved"]["printing"]
         controller.newSale()
         controller.tap("coffee")  # and the clerk still hears of it
+        if not gives_up:
+            stuck.set()
         for _ in range(300):
             QTest.qWait(10)
             if controller.view["message"]:
                 break
         assert "sale 1 did not print" in controller.view["message"] and controller.till.sale_count() == 1
+        assert answered.is_set() != gives_up
         assert basket(controller) == [("coffee", 1000)]
     finally:
         stuck.set()
@@ -624,13 +640,15 @@ class BlockingDrawer(CashDrawerSimulator):
 def test_drawer_pulses_run_off_the_qt_thread_across_all_cash_workflows(
     app: QGuiApplication, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("napos.services.till.DRAWER_WAIT", 0.5)
+    monkeypatch.setattr("napos.services.till.DRAWER_WAIT", LONGER_THAN_HELD)
     gate = threading.Event()
     pulse_threads: list[threading.Thread] = []
+    answered: list[threading.Thread] = []
 
     def slow_drawer() -> None:
         pulse_threads.append(threading.current_thread())
-        gate.wait(5)
+        gate.wait(HELD)
+        answered.append(threading.current_thread())
 
     controller = Controller(demo_till(BlockingDrawer(slow_drawer)))
     controller.start("Alex")
@@ -638,10 +656,11 @@ def test_drawer_pulses_run_off_the_qt_thread_across_all_cash_workflows(
     def run_and_release(label: str, action) -> None:
         gate.clear()
         before = len(pulse_threads)
-        began = monotonic()
         action()
-        elapsed = monotonic() - began
-        assert elapsed < 0.2, f"{label} blocked the Qt thread for {elapsed:.3f}s"
+        # A passcode is checked first, so the pulse may not have started yet.
+        while len(pulse_threads) == before and controller._bg_callbacks:
+            QTest.qWait(10)
+        assert len(answered) == before, f"{label} made the Qt thread wait for the drawer"
         gate.set()
         settled(controller)
         assert len(pulse_threads) == before + 1, f"{label} did not pulse the drawer"
@@ -745,31 +764,40 @@ def test_drawer_pulses_run_off_the_qt_thread_across_all_cash_workflows(
     run_and_release("invoice cash undo", controller.lockOk)
 
 
+@ANSWERS
 def test_stalled_drawer_new_sale_preserves_state_and_surfaces_fallback_alert(
-    app: QGuiApplication, monkeypatch: pytest.MonkeyPatch
+    app: QGuiApplication, monkeypatch: pytest.MonkeyPatch, gives_up: bool
 ) -> None:
-    monkeypatch.setattr("napos.services.till.DRAWER_WAIT", 0.15)
-    stuck = threading.Event()
-    controller = Controller(demo_till(BlockingDrawer(lambda: stuck.wait(10))))
+    monkeypatch.setattr("napos.services.till.DRAWER_WAIT", 0.15 if gives_up else LONGER_THAN_HELD)
+    stuck, answered = threading.Event(), threading.Event()
+
+    def stalled() -> None:
+        stuck.wait(HELD)
+        answered.set()
+        raise OSError("jammed")
+
+    controller = Controller(demo_till(BlockingDrawer(stalled)))
     view = _mount(controller)
     try:
         controller.start("Alex")
         controller.tap("bread")
         controller.go("pay")
         controller.quickCash(1000)
-        began = monotonic()
         controller.acceptCash()
-        assert monotonic() - began < 0.1
+        assert not answered.is_set()  # the screen did not wait for the drawer
         assert controller.view["screen"] == "saved"
         assert controller.till.sale_count() == 1
 
         controller.newSale()
         controller.tap("coffee")
+        if not gives_up:
+            stuck.set()
         settled(controller)
 
         assert controller.view["screen"] == "sell"
         assert basket(controller) == [("coffee", 1000)]
         assert "did not open" in controller.view["message"]
+        assert answered.is_set() != gives_up
     finally:
         stuck.set()
         _unmount(view)
