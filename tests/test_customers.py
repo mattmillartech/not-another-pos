@@ -32,18 +32,18 @@ def shop(app: QGuiApplication, qt_messages: list[str]) -> Iterator[ScreenHarness
     harness.close()
 
 
-# ----- Migration #33 & invoice immutability -----
+# ----- Migration #34 & invoice immutability -----
 
 
-def test_migration_33_backfills_invoice_customers_and_keeps_invoice_triggers(tmp_path: Path) -> None:
-    """Upgrading from schema v32 backfills customer directory and sale links without touching immutable invoices."""
+def test_migration_34_backfills_invoice_customers_and_keeps_invoice_triggers(tmp_path: Path) -> None:
+    """Upgrading from schema v33 backfills customer directory and sale links without touching immutable invoices."""
     db_path = tmp_path / "upgrade.db"
     key = bytes(range(32))
     conn = sqlcipher.connect(str(db_path))
     conn.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
     conn.execute("PRAGMA foreign_keys = ON")
-    # Apply migrations 1..32 manually
-    for version, sql in enumerate(MIGRATIONS[:32], start=1):
+    # Apply migrations 1..33 manually
+    for version, sql in enumerate(MIGRATIONS[:33], start=1):
         conn.executescript(sql)
         conn.execute(f"PRAGMA user_version = {version}")
     # Insert two historical sales with invoices (differing only in case for the same customer)
@@ -60,7 +60,7 @@ def test_migration_33_backfills_invoice_customers_and_keeps_invoice_triggers(tmp
     conn.commit()
     conn.close()
 
-    # Open through connect() to run migration #33 on the encrypted SQLCipher DB
+    # Open through connect() to run migration #34 on the encrypted SQLCipher DB
     upgraded = connect(db_path, key)
     try:
         assert upgraded.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS)
