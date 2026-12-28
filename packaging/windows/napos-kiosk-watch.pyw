@@ -40,7 +40,7 @@ def _run_windows_tool(tool: str, *arguments: str) -> str:
         timeout=30,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
-    return completed.stdout.decode(errors="replace")
+    return (completed.stdout or b"").decode(errors="replace")
 
 
 def _fallback_windows_acl(path: Path, grant: str) -> None:

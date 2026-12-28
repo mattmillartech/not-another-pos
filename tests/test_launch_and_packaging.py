@@ -280,7 +280,9 @@ def test_windows_kiosk_supervisor_clean_exit_does_not_restart(monkeypatch: pytes
     commands: list[list[str]] = []
     sleeps: list[float] = []
 
-    def fake_run(command: list[str], *, check: bool = False) -> subprocess.CompletedProcess[bytes]:
+    def fake_run(command: list[str], *, check: bool = False, **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        if kwargs.get("capture_output"):
+            return subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
         assert check is False
         commands.append(command)
         return subprocess.CompletedProcess(command, 0)
@@ -297,14 +299,16 @@ def test_windows_kiosk_supervisor_clean_exit_does_not_restart(monkeypatch: pytes
     assert sleeps == []
 
 
-def test_windows_kiosk_supervisor_restarts_after_nonzero_exit(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_windows_kiosk_supervisor_restarts_after_nonzero_exit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     supervisor = _load_windows_supervisor()
 
     return_codes = iter([4294967295, 3221225477, 0])  # killed, then an access violation
     commands: list[list[str]] = []
     sleeps: list[float] = []
 
-    def fake_run(command: list[str], *, check: bool = False) -> subprocess.CompletedProcess[bytes]:
+    def fake_run(command: list[str], *, check: bool = False, **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        if kwargs.get("capture_output"):
+            return subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
         assert check is False
         commands.append(command)
         return subprocess.CompletedProcess(command, next(return_codes))
@@ -315,6 +319,7 @@ def test_windows_kiosk_supervisor_restarts_after_nonzero_exit(monkeypatch: pytes
     code = supervisor.supervise(
         ["--trial", r"C:\till", "--fullscreen"],
         executable=r"C:\Program\napos-runtime\pythonw.exe",
+        log_dir=tmp_path / "logs",
     )
 
     assert code == 0
@@ -332,7 +337,9 @@ def test_windows_kiosk_supervisor_does_not_restart_a_till_that_could_not_start(
     commands: list[list[str]] = []
     sleeps: list[float] = []
 
-    def fake_run(command: list[str], *, check: bool = False) -> subprocess.CompletedProcess[bytes]:
+    def fake_run(command: list[str], *, check: bool = False, **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        if kwargs.get("capture_output"):
+            return subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
         commands.append(command)
         return subprocess.CompletedProcess(command, 3)
 
@@ -344,7 +351,7 @@ def test_windows_kiosk_supervisor_does_not_restart_a_till_that_could_not_start(
 
 
 def test_windows_kiosk_supervisor_gives_up_on_a_till_that_dies_at_every_start(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     supervisor = _load_windows_supervisor()
     sleeps: list[float] = []
@@ -353,7 +360,7 @@ def test_windows_kiosk_supervisor_gives_up_on_a_till_that_dies_at_every_start(
     monkeypatch.setattr(supervisor.time, "sleep", sleeps.append)
     monkeypatch.setattr(supervisor, "give_up", lambda: gave_up.append(True))
 
-    assert supervisor.supervise(["--trial", r"C:\till"]) == 1
+    assert supervisor.supervise(["--trial", r"C:\till"], log_dir=tmp_path / "logs") == 1
     assert gave_up == [True] and len(sleeps) == supervisor.MAX_QUICK_RUNS - 1
 
 
@@ -407,7 +414,11 @@ def test_windows_kiosk_supervisor_logs_crash_exits_and_not_final_exits(
         monkeypatch.setattr(
             supervisor.subprocess,
             "run",
-            lambda command, *, check=False, code=final_code: subprocess.CompletedProcess(command, code),
+            lambda command, *, check=False, code=final_code, **kwargs: (
+                subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
+                if kwargs.get("capture_output")
+                else subprocess.CompletedProcess(command, code)
+            ),
         )
         assert supervisor.supervise(["--trial", str(tmp_path / "trial")], log_dir=log_dir) == final_code
     assert not (log_dir / "supervisor.log").exists()
@@ -415,11 +426,15 @@ def test_windows_kiosk_supervisor_logs_crash_exits_and_not_final_exits(
     # Non-0 and non-3 exits append crash-exit records with UTC timestamp, exit code, duration, and quick count.
     return_codes = iter([1, 3221225477, 0])
     sleeps: list[float] = []
-    monkeypatch.setattr(
-        supervisor.subprocess,
-        "run",
-        lambda command, *, check=False: subprocess.CompletedProcess(command, next(return_codes)),
-    )
+
+    def fake_crash_run(
+        command: list[str], *, check: bool = False, **kwargs: object
+    ) -> subprocess.CompletedProcess[bytes]:
+        if kwargs.get("capture_output"):
+            return subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
+        return subprocess.CompletedProcess(command, next(return_codes))
+
+    monkeypatch.setattr(supervisor.subprocess, "run", fake_crash_run)
     monkeypatch.setattr(supervisor.time, "sleep", sleeps.append)
 
     code = supervisor.supervise(["--trial", str(tmp_path / "trial")], log_dir=log_dir)
@@ -466,7 +481,11 @@ def test_windows_kiosk_supervisor_rotates_bounded_log_and_give_up_mentions_log_d
     monkeypatch.setattr(
         supervisor.subprocess,
         "run",
-        lambda command, *, check=False: subprocess.CompletedProcess(command, 2),
+        lambda command, *, check=False, **kwargs: (
+            subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
+            if kwargs.get("capture_output")
+            else subprocess.CompletedProcess(command, 2)
+        ),
     )
     monkeypatch.setattr(supervisor.time, "sleep", sleeps.append)
     shown: list[str] = []
@@ -477,6 +496,19 @@ def test_windows_kiosk_supervisor_rotates_bounded_log_and_give_up_mentions_log_d
     assert str(log_dir) in shown[0]
     lines = (log_dir / "supervisor.log").read_text(encoding="utf-8").splitlines()
     assert lines[-1].endswith("quick_restarts=5/5 action=give_up")
+
+
+def test_windows_kiosk_supervisor_handles_missing_captured_stdout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from napos.data import permissions
+
+    supervisor = _load_windows_supervisor()
+    monkeypatch.setattr(supervisor.subprocess, "run", lambda command, **_: subprocess.CompletedProcess(command, 0))
+
+    assert supervisor._run_windows_tool("whoami.exe", "/user", "/fo", "csv", "/nh") == ""
+    supervisor._fallback_windows_acl(tmp_path / "logs", "(OI)(CI)(F)")
+    assert permissions._run("whoami.exe", "/user", "/fo", "csv", "/nh") == ""
 
 
 def test_linux_install_runtime_and_verify_scripts_use_python_isolated_mode() -> None:

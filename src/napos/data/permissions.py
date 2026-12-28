@@ -44,7 +44,7 @@ def _run(tool: str, *arguments: str) -> str:
     except subprocess.TimeoutExpired as error:
         raise OSError(f"{tool} did not answer") from error
     # The console's own code page, not UTF-8: a name with an accent must not be an error.
-    return done.stdout.decode(errors="replace")
+    return (done.stdout or b"").decode(errors="replace")
 
 
 @lru_cache(maxsize=1)
