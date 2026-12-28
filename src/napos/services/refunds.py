@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime, timedelta
-from datetime import time as dt_time
+from datetime import date, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
 from ..data.store import Handover, PastSale, Quote, SalesFilter
 from ..domain.invoices import WAYS
 from ..domain.money import ONE, money, parse_decimal, quantity_text
+from ..domain.payouts import Period
 from ..domain.receipt import format_weight_breakdown
 from ..domain.refunds import CARDS, CASH, INVOICE
 from .till import SaveFailed, Till
@@ -19,25 +19,45 @@ SALES = 8  # past sales on one page
 LINES = 4  # sale lines on one page
 READ_BACK = 12  # returned lines on one page of the review
 REASONS = ("Changed their mind", "Damaged or spoiled", "Rang up wrong", "Something else")
-DATE_PRESETS = ("today", "yesterday", "last7", "all")
+DATE_PRESETS = ("today", "yesterday", "last7", "week", "all")
 KEYPAD_MODES = ("receipt", "amount")
 CLERK_PAGE_SIZE = 2
 METHOD_PAGE_SIZE = 2
 
 
+def date_preset_bounds(preset: str, today: date) -> tuple[int, int] | None:
+    """Epoch-second bounds for a list date preset, or None for all dates."""
+    if preset == "today":
+        return Period(today, today, "").bounds()
+    if preset == "yesterday":
+        day = today - timedelta(days=1)
+        return Period(day, day, "").bounds()
+    if preset in ("week", "last7"):
+        return Period(today - timedelta(days=6), today, "").bounds()
+    return None
+
+
 class RefundDesk:
     """One visit to the Sales / Refund screen. Nothing is written until `confirm`."""
 
-    def __init__(self, till: Till, cash_step: int, now: Callable[[], datetime] | None = None) -> None:
+    def __init__(
+        self,
+        till: Till,
+        cash_step: int | None = None,
+        now: Callable[[], datetime] | None = None,
+        today: Callable[[], date] | None = None,
+    ) -> None:
         self.till = till
-        self.cash_step = cash_step
+        self.cash_step = till.cash_step if cash_step is None else cash_step
         self.now: Callable[[], datetime] = now or (lambda: datetime.now().astimezone())
+        self.today: Callable[[], date] = today or (lambda: self.now().astimezone().date())
         self.page = 0
         self.date_preset = "all"
         self.clerk_filter = ""
         self.method_filter = ""
         self.item_filter = ""
         self.amount_filter: int | None = None
+        self.query = ""
         self.keypad_mode = "receipt"
         self.clerk_page = 0
         self.method_page = 0
@@ -69,26 +89,22 @@ class RefundDesk:
             or bool(self.method_filter)
             or bool(self.item_filter)
             or self.amount_filter is not None
+            or bool(self.query)
         )
 
-    def _date_bounds(self) -> tuple[int | None, int | None]:
-        if self.date_preset == "all":
-            return None, None
-        today = self.now().astimezone().date()
-        today_start = datetime.combine(today, dt_time.min).astimezone()
-        tomorrow_start = datetime.combine(today + timedelta(days=1), dt_time.min).astimezone()
-        if self.date_preset == "today":
-            return int(today_start.timestamp()), int(tomorrow_start.timestamp())
-        if self.date_preset == "yesterday":
-            yesterday_start = datetime.combine(today - timedelta(days=1), dt_time.min).astimezone()
-            return int(yesterday_start.timestamp()), int(today_start.timestamp())
-        if self.date_preset == "last7":
-            week_start = datetime.combine(today - timedelta(days=6), dt_time.min).astimezone()
-            return int(week_start.timestamp()), int(tomorrow_start.timestamp())
-        return None, None
+    def _bounds(self) -> tuple[int, int] | None:
+        return date_preset_bounds(self.date_preset, self.today())
+
+    def _matched_methods(self) -> tuple[str, ...]:
+        cleaned = self.query.strip().casefold()
+        if not cleaned:
+            return ()
+        keys = [CASH, *CARDS, INVOICE, *self.till.others]
+        return tuple(key for key in keys if cleaned in self.till.method_name(key).casefold())
 
     def _filters(self) -> SalesFilter:
-        start_epoch, end_epoch = self._date_bounds()
+        bounds = self._bounds()
+        start_epoch, end_epoch = bounds if bounds is not None else (None, None)
         return SalesFilter(
             start_epoch=start_epoch,
             end_epoch=end_epoch,
@@ -96,10 +112,12 @@ class RefundDesk:
             method=self.method_filter,
             item=self.item_filter,
             amount_cents=self.amount_filter,
+            query=self.query,
+            method_keys=self._matched_methods(),
         )
 
     def set_date_preset(self, preset: str) -> None:
-        if preset in DATE_PRESETS and self.date_preset != preset:
+        if self.number is None and preset in DATE_PRESETS and self.date_preset != preset:
             self.date_preset = preset
             self.page = 0
 
@@ -124,6 +142,10 @@ class RefundDesk:
             self.amount_filter = cents
             self.page = 0
 
+    def set_query(self, query: str) -> None:
+        if self.number is None:
+            self.query, self.page = " ".join(query.split()), 0
+
     def set_keypad_mode(self, mode: str) -> None:
         if mode in KEYPAD_MODES:
             self.keypad_mode = mode
@@ -134,9 +156,14 @@ class RefundDesk:
         self.method_filter = ""
         self.item_filter = ""
         self.amount_filter = None
+        self.query = ""
         self.page = 0
         self.clerk_page = 0
         self.method_page = 0
+
+    def reset_filters(self) -> None:
+        if self.number is None:
+            self.clear_filters()
 
     def _clerk_options(self) -> list[str]:
         options = list(dict.fromkeys([*self.till.clerks(), *self.till.sale_clerks()]))
@@ -278,7 +305,6 @@ class RefundDesk:
                 self.reason,
                 quote,
                 frozenset(self.restock),
-                self.cash_step,
                 self.cash_instead,
             )
             self._made = quote
@@ -292,7 +318,7 @@ class RefundDesk:
         if self.number is None or not any(self.back):
             return [], ""
         try:
-            return self.till.quotes(self.number, self.back, self.cash_step, self.cash_instead), ""
+            return self.till.quotes(self.number, self.back, self.cash_instead), ""
         except ValueError as error:  # includes RefundBlocked: the rules allow no way to do it
             return [], str(error)
 
@@ -375,7 +401,7 @@ class RefundDesk:
             filters = self._filters()
             match_count = self.till.search_sales_count(filters)
             pages = max((match_count - 1) // SALES + 1, 1)
-            self.page = min(self.page, pages - 1)
+            self.page = max(0, min(self.page, pages - 1))
             sales = [
                 {
                     "number": row.number,
@@ -420,8 +446,10 @@ class RefundDesk:
                 "methodFilter": self.method_filter,
                 "itemFilter": self.item_filter,
                 "amountFilter": money(self.amount_filter) if self.amount_filter is not None else "",
+                "query": self.query,
                 "keypadMode": self.keypad_mode,
                 "hasFilters": self.has_filters,
+                "filtered": self.has_filters,
                 "clerks": shown_clerks,
                 "allClerks": all_clerks,
                 "moreClerks": more_clerks,

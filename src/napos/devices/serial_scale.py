@@ -7,12 +7,14 @@ characters of weight, two of unit, a check byte (the XOR of status through unit)
 
 from __future__ import annotations
 
+import errno
 import logging
 import threading
 from collections.abc import Callable
 from decimal import Decimal, InvalidOperation
 from functools import reduce
 from operator import xor
+from sys import platform
 from time import time
 from typing import Protocol
 
@@ -77,6 +79,32 @@ def open_port(port: str, baud: int) -> Link:
     return serial.Serial(port, baud, timeout=READ_WAIT)  # 8 data bits, no parity, 1 stop bit
 
 
+def _port_fault(port: str, error: BaseException) -> str:
+    cause = error.__cause__
+    code = getattr(error, "errno", None)
+    if code is None and cause is not None:
+        code = getattr(cause, "errno", None)
+    # pyserial's Windows backend embeds WinError's repr in SerialException.
+    detail = str(error) if isinstance(error, serial.SerialException) else ""
+    if (
+        isinstance(error, PermissionError)
+        or isinstance(cause, PermissionError)
+        or code == errno.EACCES
+        or ": PermissionError(" in detail
+    ):
+        if platform == "win32":
+            return f"Access denied on {port}. Close any other program using the port and try again."
+        return f"Permission denied on {port}. Check access or join the dialout or uucp group."
+    if (
+        isinstance(error, FileNotFoundError)
+        or isinstance(cause, FileNotFoundError)
+        or code in (errno.ENOENT, errno.ENODEV, errno.EIO)
+        or ": FileNotFoundError(" in detail
+    ):
+        return f"{port} was not found or the scale was unplugged."
+    return f"{port} cannot be read. Another program may be using it."
+
+
 class SerialScale:
     """Listens on a thread of its own, so that asking for the weight never waits for the port."""
 
@@ -113,7 +141,7 @@ class SerialScale:
             except (serial.SerialException, OSError, ValueError) as error:
                 if not self._fault:
                     logging.getLogger(__name__).warning("the scale port failed: %s", type(error).__name__)
-                self._fault = f"{self.port} cannot be read. Another program may be using it."
+                self._fault = _port_fault(self.port, error)
                 self._reading = None
                 self._stop.wait(RETRY_WAIT)
 
@@ -137,8 +165,8 @@ class SerialScale:
 
 
 def list_serial_ports() -> list[str]:
-    def number(name: str) -> tuple[str, int]:
+    def number(name: str) -> tuple[str, int, str]:
         head = name.rstrip("0123456789")
-        return head, int(name[len(head) :] or 0)
+        return head, int(name[len(head) :] or 0), name
 
-    return sorted((port.device for port in list_ports.comports()), key=number)
+    return sorted({port.device for port in list_ports.comports(include_links=True)}, key=number)

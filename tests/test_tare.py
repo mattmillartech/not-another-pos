@@ -16,6 +16,7 @@ from napos.domain.discount import Discount
 from napos.domain.receipt import ReceiptLine, format_receipt_line
 from napos.domain.sale import Product, Sale
 from napos.domain.scale import (
+    MAX_READING_AGE,
     TARE_MANUAL,
     TARE_PRESET,
     TARE_SCALE,
@@ -122,6 +123,30 @@ def test_scale_reading_validation() -> None:
     assert sim.read() is None
 
 
+def test_scale_simulator_live_mode_refreshes_timestamp() -> None:
+    clock = [1000.0]
+    live_sim = ScaleSimulator(clock=lambda: clock[0], live=True)
+    static_sim = ScaleSimulator(clock=lambda: clock[0])
+    live_sim.set_reading(350, unit="kg", stable=True)
+    static_sim.set_reading(350, unit="kg", stable=True)
+
+    clock[0] += MAX_READING_AGE + 1.0
+
+    live_reading = live_sim.read()
+    assert live_reading == ScaleReading(350, "kg", True, clock[0])
+    assert check_reading(live_reading, "kg", clock[0]) == (350, "")
+
+    static_reading = static_sim.read()
+    assert static_reading == ScaleReading(350, "kg", True, 1000.0)
+    assert check_reading(static_reading, "kg", clock[0]) == (None, "Scale reading is stale.")
+
+    live_sim.clear()
+    assert live_sim.read() is None
+    live_sim.set_reading(350, unit="kg", stable=True)
+    live_sim.set_connected(False)
+    assert live_sim.read() is None
+
+
 def test_migration_from_v4_preserves_catalog_and_sales(tmp_path: Path) -> None:
     key = create_key(tmp_path / "till.key")
     db_path = tmp_path / "till.db"
@@ -158,7 +183,7 @@ def test_migration_from_v4_preserves_catalog_and_sales(tmp_path: Path) -> None:
 
     store = Store(migrated)
     products = {p.key: p for p in store.products()}
-    assert products["cheese"].tare == 0
+    assert products["cheese"].tare == 0 and products["cheese"].picture == b""
     assert products["cheese"].price == 1899
 
     past = store.past_sale(1)
@@ -196,7 +221,7 @@ def test_line_features_are_saved_and_refunded_together(tmp_path: Path) -> None:
     rows = store.db.execute(
         "SELECT quantity, net, discount_cents, discount_label, gross_weight, tare_weight FROM sale_line ORDER BY position"
     ).fetchall()
-    assert rows == [(1000, 810, 100, "Code 555", 0, 0), (500, 450, 100, "Admin", 525, 25)]
+    assert rows == [(1000, 810, 100, "Discount code", 0, 0), (500, 450, 100, "Admin", 525, 25)]
     assert store.stock("strawberries") == 4500  # the container is not stock
     quote = store.quotes(number, [1000, 500])[0]
     assert quote.handover.other[0].amount == 1260

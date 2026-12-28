@@ -10,6 +10,8 @@ are removed from the folder.
 
 from __future__ import annotations
 
+import base64
+import gc
 import os
 import sys
 import tempfile
@@ -23,12 +25,13 @@ if __name__ == "__main__":  # before Qt is loaded
     os.environ["QT_QUICK_BACKEND"] = "software"
     os.environ["QT_SCALE_FACTOR"] = "1"
 
-from PySide6.QtCore import QCoreApplication, QThread, QUrl
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import QCoreApplication, Qt, QThread, QUrl
+from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter
 from PySide6.QtQuick import QQuickView
 
 from napos import demo
 from napos.__main__ import controller_for
+from napos.agent.server import Connector
 from napos.data.keys import recovery_text
 from napos.devices import KeyboardScanner
 from napos.devices.hardware import Devices, Hardware
@@ -36,6 +39,7 @@ from napos.devices.printer import EscposPrinter
 from napos.domain.devices import DeviceSettings
 from napos.domain.scale import ScaleReading
 from napos.services.till import Till, open_trial
+from napos.ui import controller as controller_module
 from napos.ui import importing
 from napos.ui.controller import Controller
 from napos.ui.window import make_view
@@ -98,6 +102,7 @@ class Shop:
     def close(self) -> None:
         self.view.setSource(QUrl())
         self.view.close()
+        self.app.close()
         self.app.till.close()
 
     def wait(self, done: Callable[[], bool] = lambda: True) -> None:
@@ -135,6 +140,7 @@ class Shop:
         for digit in demo.ADMIN_PASSCODE:
             self.app.lockKey(digit)
         self.app.lockOk()
+        self.wait(lambda: not (self.app._lock and self.app._lock.busy))
 
     def admin(self, screen: str = "admin") -> None:
         self.app.go(screen)
@@ -143,6 +149,7 @@ class Shop:
 
     def weigh(self, key: str, weight: str) -> None:
         self.app.tap(key)
+        self.app.useManualWeight()
         self.type(weight)
         self.app.acceptEntry()
 
@@ -188,6 +195,7 @@ def setting_up_and_unfinished(folder: Path) -> None:
                 for digit in demo.ADMIN_PASSCODE:
                     app.setupKey(digit)
                 app.setupOk()
+            shop.wait(lambda: not app._setup_busy)
             app.start("Alex")
             for key in ("bread", "pie", "coffee"):
                 app.tap(key)
@@ -209,6 +217,7 @@ def devices(folder: Path) -> None:
             for digit in demo.ADMIN_PASSCODE:
                 app.setupKey(digit)
             app.setupOk()
+        shop.wait(lambda: not app._setup_busy)
         app.start("Alex")
         shop.admin("settings")
         app.go("devices")
@@ -217,6 +226,81 @@ def devices(folder: Path) -> None:
         app.nextScalePort()
         app.toggleWeightUnit()
         shop.picture("70-devices")
+
+
+def agent_proposals(folder: Path) -> None:
+    """Show a review using a generated fixture image and the real file exchange."""
+    with tempfile.TemporaryDirectory() as data:
+        root = Path(data)
+        till = controller_module.demo_till()
+        exchange = root / "exchange"
+        till.agent_dir = exchange
+        shop = Shop(folder, till)
+        try:
+            app = shop.app
+            app.start("Alex")
+            shop.admin("agent")
+            app.toggleAgent()
+            app.askAgentPictures()
+            image = QImage(480, 360, QImage.Format.Format_RGB32)
+            image.fill(QColor("#f4f1ea"))
+            painter = QPainter(image)
+            painter.setBrush(QColor("#b58b5b"))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawEllipse(100, 75, 280, 210)
+            painter.end()
+            path = root / "sample.png"
+            if not image.save(str(path)):
+                raise RuntimeError("Could not make the sample proposal picture")
+            connector = Connector(exchange)
+            connector.propose(
+                "picture",
+                "pie",
+                "Sample picture for the catalogue.",
+                {"image_base64": base64.b64encode(path.read_bytes()).decode("ascii")},
+                request_id=str(connector.get_request()["id"]),
+            )
+            app.pollAgent()
+
+            def preview_ready() -> bool:
+                pixel = shop.view.grabWindow().pixelColor(390, 380)
+                return pixel.isValid() and pixel.red() > pixel.blue() + 40  # the centre of the brown fixture
+
+            shop.wait(preview_ready)
+            shop.picture("75-agent-proposal")
+        finally:
+            shop.close()
+
+
+def product_pictures(folder: Path) -> None:
+    """Product pictures, made up here from plain shapes."""
+    with tempfile.TemporaryDirectory() as data, demo_shop(folder) as shop:
+        app = shop.app
+        for number, colour in enumerate(("#c0392b", "#27ae60", "#f39c12", "#8e44ad", "#2980b9"), 1):
+            image = QImage(480, 360, QImage.Format.Format_RGB32)
+            image.fill(QColor("#f4f1ea"))
+            painter = QPainter(image)
+            painter.setBrush(QColor(colour))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawEllipse(110, 50, 260, 260)
+            painter.end()
+            path = Path(data) / f"picture-{number}.png"
+            image.save(str(path))
+            os.utime(path, ns=(number * 10**9, number * 10**9))
+        found = controller_module.picture_roots
+        controller_module.picture_roots = lambda: [Path(data)]
+        try:
+            app.start("Alex")
+            shop.admin()
+            app.openPictures()
+            shop.wait(lambda: bool(app.view["admin"]["pictures"]["choices"]))
+            shop.picture("72-picture-picker")
+            app.choosePicture(0)
+            shop.picture("73-product-with-picture")
+            app.go("sell")
+            shop.picture("74-sell-with-picture")
+        finally:
+            controller_module.picture_roots = found
 
 
 def selling(folder: Path) -> None:
@@ -242,6 +326,7 @@ def selling(folder: Path) -> None:
         shop.picture("05-search-results")
         app.clearSearch()
         app.tap("nuts")
+        app.useManualWeight()
         app.startTypeTare()
         shop.type("0.05")
         app.acceptTare()
@@ -267,6 +352,9 @@ def selling(folder: Path) -> None:
         shop.picture("09-line-discount")
         app.applyDiscount()
         app.openDiscount()
+        shop.type("10")
+        shop.picture("71-staff-discount")
+        app.discountCode()
         shop.type(demo.DISCOUNT_CODE)
         shop.picture("10-sale-discount")
         app.applyCode()
@@ -369,6 +457,9 @@ def other_ways(folder: Path) -> None:
                 shop.picture("57-voucher-value")
                 app.methodSaveFace()
                 app.methodToggle("restricted")
+                app.methodOpenMarking()
+                app.methodToggleProduct("jam")
+                app.methodCloseMarking()
             app.methodToggle("active")
         shop.picture("58-payment-method-rules")
         app.go("admin")
@@ -673,6 +764,8 @@ def make(folder: Path) -> list[str]:
                 setting_up_and_unfinished,
                 devices,
                 selling,
+                product_pictures,
+                agent_proposals,
                 paying,
                 administration,
                 paying_out,
@@ -680,6 +773,7 @@ def make(folder: Path) -> list[str]:
                 other_ways,
             ):
                 scenes(Path(new))
+                gc.collect()  # a later scene's background thread must not destroy this one's window
             pictures = sorted(Path(new).glob("*.png"))
             for old in folder.glob("*.png"):
                 if old.name not in {picture.name for picture in pictures}:

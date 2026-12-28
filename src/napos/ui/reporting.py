@@ -12,9 +12,7 @@ from PySide6.QtCore import Slot
 from ..services.reports import ReportDesk
 from ..services.till import SaveFailed, Till
 from .importing import CatalogImportDesk, FolderPicker, write_report_file
-
-if TYPE_CHECKING:
-    from .controller import Naming
+from .state import Good
 
 
 class Reporting:
@@ -25,12 +23,31 @@ class Reporting:
         now: Callable[[], float]
         _screen: str
         _elevated: bool
-        _naming: Naming | None
         _importer: CatalogImportDesk
 
         def _emit(self, message: str = "") -> None: ...
+        def _open_naming(
+            self,
+            purpose: str,
+            text: str = "",
+            *,
+            title: str = "",
+            hint: str = "",
+            done: Callable[[str], str] | None = None,
+        ) -> None: ...
+        def _run_action(
+            self,
+            screen: str,
+            act: Callable[[], str | None],
+            *,
+            allow: bool = True,
+            save_prefix: str = "Not saved: ",
+            before: Callable[[], None] | None = None,
+            after: Callable[[], None] | None = None,
+        ) -> None: ...
         def _unfinished(self) -> bool: ...
         def _method_name(self, method: str) -> str: ...
+        def _open_close_history(self, close_id: int) -> str: ...
         def _run_off_thread(
             self, work: Callable[[], Any], on_done: Callable[[Any, Exception | None], None]
         ) -> None: ...
@@ -58,17 +75,11 @@ class Reporting:
 
         `saving`: it belongs to choosing a folder, when nothing else on the screen can be touched.
         """
-        if not self._elevated or self._screen != "reports" or self._report_busy:
-            return
-        if saving != (self._saving_to is not None):
-            return
-        try:
-            problem = act() or ""
-        except SaveFailed as error:
-            problem = f"Not saved: {error}"
-        except ValueError as error:
-            problem = str(error)
-        self._emit(problem)
+        self._run_action(
+            "reports",
+            act,
+            allow=not self._report_busy and saving == (self._saving_to is not None),
+        )
 
     # ----- what to show -----
 
@@ -83,6 +94,26 @@ class Reporting:
     @Slot(str, str, int)
     def reportStep(self, which: str, unit: str, by: int) -> None:
         self._report_does(lambda: self._reports.step(which, unit, by))
+
+    @Slot(str)
+    def reportOpenCalendar(self, which: str) -> None:
+        self._report_does(lambda: self._reports.open_calendar(which))
+
+    @Slot()
+    def reportCloseCalendar(self) -> None:
+        self._report_does(self._reports.close_calendar)
+
+    @Slot(int)
+    def reportCalendarMonth(self, by: int) -> None:
+        self._report_does(lambda: self._reports.calendar_step_month(by))
+
+    @Slot(str)
+    def reportPickDate(self, iso: str) -> None:
+        self._report_does(lambda: self._reports.pick_date(iso))
+
+    @Slot()
+    def reportPickToday(self) -> None:
+        self._report_does(self._reports.pick_today)
 
     @Slot(int)
     def reportBack(self, by: int) -> None:
@@ -104,7 +135,8 @@ class Reporting:
 
     @Slot()
     def reportSaveAs(self) -> None:
-        from .controller import Naming
+        if not self._elevated or self._screen != "reports" or self._report_busy or self._saving_to is not None:
+            return
 
         def take(name: str) -> str:
             try:
@@ -112,10 +144,7 @@ class Reporting:
             except SaveFailed as error:
                 return f"Not saved: {error}"
 
-        def ask() -> None:
-            self._naming = Naming("report", title="Name of this report layout", done=take)
-
-        self._report_does(ask)
+        self._open_naming("report", title="Name of this report layout", done=take)
 
     @Slot()
     def reportSaveChanges(self) -> None:
@@ -150,6 +179,10 @@ class Reporting:
     @Slot()
     def reportMoreLines(self) -> None:
         self._report_does(self._reports.more_lines)
+
+    @Slot(int)
+    def reportOpenClose(self, close_id: int) -> None:
+        self._report_does(lambda: self._open_close_history(close_id))
 
     # ----- exporting it -----
 
@@ -197,8 +230,6 @@ class Reporting:
             picker.busy, picker.busy_text, picker.error = True, "Saving the report...", ""
 
             def done(result: Any, error: Exception | None) -> None:
-                from .controller import Good
-
                 picker.busy = False
                 if error is not None:
                     picker.error = f"Not saved: {error}"

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
-from .money import money, quantity_text
+from .money import ONE, money, quantity_text, round_cash
 from .scale import tare_source_label
+from .shop import ShopProfile
 
 
 @dataclass(frozen=True)
@@ -101,3 +103,67 @@ def build_receipt(data: ReceiptData) -> tuple[str, ...]:
     if data.change_cents:
         receipt.append(f"Change  {money(data.change_cents)}")
     return tuple(receipt)
+
+
+def format_receipt(
+    shop: ShopProfile,
+    *,
+    number: int,
+    clerk: str,
+    when: str,
+    lines: Sequence[str],
+    total: int,
+    payments: Sequence[tuple[str, int, str]],
+    discounts: int = 0,
+    tax_total: int = 0,
+    rounding: int = 0,
+    change: int = 0,
+    prefix: Sequence[str] = (),
+) -> tuple[str, ...]:
+    """Format a complete plain-text receipt from shop identity, sale lines, totals, and payments."""
+    clean = shop.normalized()
+    receipt: list[str] = [line for line in prefix if line]
+    if clean.name:
+        receipt.append(clean.name)
+    receipt.extend(clean.header_lines)
+    receipt.extend((f"Receipt #{number}  \u00b7  {clerk}", when, *lines))
+    if discounts > 0:
+        receipt.append(f"Discounts, taken off above  {money(discounts)}")
+    receipt.append(f"Total  {money(total)}")
+    if tax_total:
+        receipt.append(f"Tax, included above  {money(tax_total)}")
+    if rounding:
+        receipt.append(f"Cash rounding  {money(rounding)}")
+    for label, amount_cents, note in payments:
+        receipt.append(f"{label}  {money(amount_cents)}")
+        if note:
+            receipt.append(note)
+    if change:
+        receipt.append(f"Change  {money(change)}")
+    if clean.receipt_footer:
+        receipt.append(clean.receipt_footer)
+    return tuple(receipt)
+
+
+def sample_receipt(shop: ShopProfile, *, when: str = "2026-12-27 14:20", clerk: str = "Alex") -> tuple[str, ...]:
+    """Format a sample receipt for live preview and test printing."""
+    items = (
+        ReceiptLine("Bread loaf", "", ONE, 0, 0, "", False, 650),
+        ReceiptLine("Coffee", "", ONE, 0, 0, "", False, 275),
+    )
+    total = sum(item.total_cents for item in items)
+    rounded = round_cash(total, shop.cash_step)
+    rounding = rounded - total
+    tendered = 1000
+    change = tendered - rounded
+    return format_receipt(
+        shop,
+        number=104,
+        clerk=clerk,
+        when=when,
+        lines=[format_receipt_line(item) for item in items],
+        total=total,
+        rounding=rounding,
+        payments=(("Cash", tendered, ""),),
+        change=change,
+    )

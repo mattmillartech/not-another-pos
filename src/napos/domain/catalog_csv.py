@@ -10,7 +10,7 @@ import csv
 import io
 import re
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
@@ -34,6 +34,9 @@ CANONICAL_HEADERS: tuple[str, ...] = (
     "barcode",
     "code",
     "tare",
+    "picture",
+    "group_name",
+    "size_label",
 )
 
 FIELD_LABELS: dict[str, str] = {
@@ -50,6 +53,9 @@ FIELD_LABELS: dict[str, str] = {
     "barcode": "Barcode",
     "code": "Short code",
     "tare": "Container weight",
+    "picture": "Picture file",
+    "group_name": "Group name",
+    "size_label": "Size label",
 }
 
 PRESET_LABELS: dict[str, str] = {
@@ -162,7 +168,11 @@ def _names(eligible: frozenset[str], methods: Mapping[str, str]) -> str:
     return "; ".join(name for key, name in methods.items() if key in eligible)
 
 
-def export_catalog_csv(products: Iterable[Product], methods: Mapping[str, str] | None = None) -> str:
+def export_catalog_csv(
+    products: Iterable[Product],
+    methods: Mapping[str, str] | None = None,
+    picture_files: Mapping[str, str] | None = None,
+) -> str:
     """Export products in the canonical UTF-8 CSV format.
 
     `methods` names the ways of paying that are for marked products only, by key. A product is
@@ -187,6 +197,9 @@ def export_catalog_csv(products: Iterable[Product], methods: Mapping[str, str] |
                 sanitize_csv_cell(p.barcode),
                 sanitize_csv_cell(p.code),
                 quantity_text(p.tare) if p.tare else "",
+                sanitize_csv_cell((picture_files or {}).get(p.key, "")),
+                sanitize_csv_cell(p.group_name),
+                sanitize_csv_cell(p.size_label),
             ]
         )
     return buf.getvalue()
@@ -329,6 +342,9 @@ def build_mapping(headers: tuple[str, ...], preset: PresetName) -> dict[str, str
             "barcode": _find_header(headers, ("gtin", "barcode", "upc", "ean")),
             "code": code_col,
             "tare": _find_header(headers, ("tare", "container weight")),
+            "picture": _find_header(headers, ("picture", "picture file")),
+            "group_name": _find_header(headers, ("group name", "group_name", "group")),
+            "size_label": _find_header(headers, ("size label", "size_label", "size")),
         }
 
     if preset == "shopify":
@@ -347,6 +363,9 @@ def build_mapping(headers: tuple[str, ...], preset: PresetName) -> dict[str, str
             "barcode": _find_header(headers, ("variant barcode", "barcode", "gtin", "upc")),
             "code": _find_header(headers, ("code", "short code")),  # one handle covers every variant
             "tare": _find_header(headers, ("tare", "container weight")),
+            "picture": _find_header(headers, ("picture", "picture file")),
+            "group_name": _find_header(headers, ("group name", "group_name", "group")),
+            "size_label": _find_header(headers, ("size label", "size_label", "size")),
         }
 
     # Native or custom: match canonical names and common aliases.
@@ -366,6 +385,9 @@ def build_mapping(headers: tuple[str, ...], preset: PresetName) -> dict[str, str
         "barcode": _find_header(headers, ("barcode", "gtin", "upc", "ean", "variant barcode")),
         "code": _find_header(headers, ("code", "short code", "lookup code", "plu")),
         "tare": _find_header(headers, ("tare", "container weight")),
+        "picture": _find_header(headers, ("picture", "picture file")),
+        "group_name": _find_header(headers, ("group name", "group_name", "group", "parent")),
+        "size_label": _find_header(headers, ("size label", "size_label", "size", "variant", "option")),
     }
 
 
@@ -466,6 +488,8 @@ class _Row:
     cells: dict[str, str]
     key: str
     name: str
+    group_name: str = ""
+    size_label: str = ""
     product: Product | None = None
     barcode: str = ""
     code: str = ""
@@ -522,10 +546,13 @@ def _source_rows(parsed: ParsedCsv, mapping: Mapping[str, str], source: PresetNa
         else:
             key = ""
         if chosen and name and _norm(name_col) in ("title", "item name"):
-            name = f"{name} - {' / '.join(' '.join(value.split()) for value in chosen)}"
+            group_name = name
+            size_label = " / ".join(" ".join(value.split()) for value in chosen)
+        else:
+            group_name, size_label = "", ""
         if not key_col:
-            key = _slugify(name)
-        rows.append(_Row(parsed.number(index), row, key, name))
+            key = _slugify(f"{name}-{size_label}" if size_label else name)
+        rows.append(_Row(parsed.number(index), row, key, name, group_name, size_label))
     return rows, skipped
 
 
@@ -535,6 +562,7 @@ def _read_row(
     base: Product | None,
     tax_keys: frozenset[str],
     methods: Mapping[str, str],
+    picture_loader: Callable[[str], bytes] | None,
 ) -> None:
     """Work out the product a row describes, starting from the one the till has.
 
@@ -583,8 +611,18 @@ def _read_row(
             if "decimal" in str(error)
             else "Enter 0 or a positive price, such as 6.50.",
         )
-    if cell("category"):
+    if cell("category").casefold() == "favourites" and not (base and base.category.casefold() == "favourites"):
+        row.fail("category", "Favourites is the till's own tab.", "Give the product another category.")
+    elif cell("category"):
         values["category"] = cell("category")
+    if mapping.get("group_name"):
+        values["group_name"] = " ".join(cell("group_name").split())
+    elif row.group_name:
+        values["group_name"] = row.group_name
+    if mapping.get("size_label"):
+        values["size_label"] = " ".join(cell("size_label").split())
+    elif row.size_label:
+        values["size_label"] = row.size_label
     if (hidden := flag("hidden")) is not None:
         values["hidden"] = hidden
     if cell("voucher_ok"):
@@ -651,6 +689,13 @@ def _read_row(
                 f"'{text}' has lost digits: a spreadsheet turned it into a number.",
                 "Format the column as text in the spreadsheet and enter it again.",
             )
+    if not row.errors and (picture := cell("picture")):
+        try:
+            if picture_loader is None:
+                raise ValueError("Picture files need a CSV folder.")
+            values["picture"] = picture_loader(picture)
+        except ValueError as error:
+            row.fail("picture", str(error), "Use a JPEG, PNG or WebP file inside the CSV folder.")
     if not row.errors:
         row.product = (
             replace(base, **values) if base else Product(**{"category": _DEFAULT_CATEGORY, **values, "key": row.key})
@@ -707,8 +752,14 @@ def _changes(old: Product, new: Product, methods: Mapping[str, str]) -> str:
         changes.append(f"container {quantity_text(old.tare)} -> {quantity_text(new.tare)}")
     if old.eligible != new.eligible:
         changes.append(f"eligible for {_names(new.eligible, methods) or 'no voucher'}")
+    if old.picture != new.picture:
+        changes.append("picture changed" if old.picture else "picture added")
     if old.hidden != new.hidden:
         changes.append("hidden" if new.hidden else "no longer hidden")
+    if old.group_name != new.group_name:
+        changes.append(f"group {said(old.group_name)} -> {said(new.group_name)}")
+    if old.size_label != new.size_label:
+        changes.append(f"size {said(old.size_label)} -> {said(new.size_label)}")
     return ", ".join(changes)
 
 
@@ -720,6 +771,7 @@ def validate_import(
     mode: ImportMode = "upsert",
     source: PresetName | None = None,
     methods: Mapping[str, str] | None = None,
+    picture_loader: Callable[[str], bytes] | None = None,
 ) -> DryRunResult:
     """Validate every CSV row without touching the database.
 
@@ -771,7 +823,7 @@ def validate_import(
                 f"Product key '{row.key}' already exists.",
                 "Switch to 'Update and add' mode or use a new key.",
             )
-        _read_row(row, mapping, base, tax_keys, methods or {})
+        _read_row(row, mapping, base, tax_keys, methods or {}, picture_loader)
     _check_unique([row for row in rows if row.number not in parsed.too_long], existing_products)
 
     new_products: list[Product] = []
@@ -801,16 +853,18 @@ def validate_import(
             detail = f"New · {product.category}"
             if product.stock is not None:
                 detail += f" · stock {quantity_text(product.stock)}"
-            preview_rows.append(PreviewRow(row.number, "add", row.key, row.name, price, detail))
+            if product.picture:
+                detail += " · with picture"
+            preview_rows.append(PreviewRow(row.number, "add", row.key, product.display_name, price, detail))
         elif base == product:
             unchanged_count += 1
-            preview_rows.append(PreviewRow(row.number, "unchanged", row.key, row.name, price, "No changes"))
+            preview_rows.append(PreviewRow(row.number, "unchanged", row.key, product.display_name, price, "No changes"))
         else:
             updated_products.append(product)
             if base.stock is not None and product.stock is not None and base.stock != product.stock:
                 stock_counts[row.key] = product.stock
             detail = "Update · " + _changes(base, product, methods or {})
-            preview_rows.append(PreviewRow(row.number, "update", row.key, row.name, price, detail))
+            preview_rows.append(PreviewRow(row.number, "update", row.key, product.display_name, price, detail))
 
     return DryRunResult(
         tuple(new_products),

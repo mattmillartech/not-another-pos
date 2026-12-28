@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import getpass
 import os
 import sys
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from ..domain.catalog_csv import (
     CANONICAL_HEADERS,
@@ -27,17 +29,32 @@ FILE_ROWS = 6  # folders and CSV files per page
 MAP_ROWS = 6  # product fields per page
 PREVIEW_ROWS = 6  # dry-run preview rows per page
 
+_MEDIA_ROOTS = (Path("/media"), Path("/run/media"))
+_MNT_ROOTS = (Path("/mnt"),)
+
 
 def _usb_roots() -> list[tuple[str, Path]]:
     roots: list[tuple[str, Path]] = []
-    candidates = [Path("/media"), Path("/run/media"), Path("/mnt")]
-    user = os.environ.get("USER", "")
-    if user:
-        candidates = [Path("/media") / user, Path("/run/media") / user, *candidates]
     if sys.platform == "win32":  # a USB stick is a drive letter of its own there
+        home_drive = Path.home().anchor.casefold()
         for drive in os.listdrives():
-            if drive != Path.home().anchor and len(roots) < 2 and os.path.isdir(drive):
+            if drive.casefold() != home_drive and len(roots) < 2 and os.path.isdir(drive):
                 roots.append((f"Drive {drive[:2]}", Path(drive)))
+        return roots
+    user = os.environ.get("USER", "")
+    if not user:
+        try:
+            user = getpass.getuser()
+        except (OSError, KeyError):
+            user = ""
+    user_dirs = [base / user for base in _MEDIA_ROOTS] if user else []
+    candidates = [*user_dirs, *_MEDIA_ROOTS, *_MNT_ROOTS]
+    skip: set[Path] = set()
+    for user_dir in user_dirs:
+        try:
+            skip.add(user_dir.resolve())
+        except (OSError, RuntimeError):
+            pass
     seen: set[Path] = set()
     for base in candidates:
         if not base.is_dir():
@@ -47,8 +64,11 @@ def _usb_roots() -> list[tuple[str, Path]]:
         except OSError:
             continue
         for child in children:
-            resolved = child.resolve()
-            if resolved not in seen:
+            try:
+                resolved = child.resolve()
+            except (OSError, RuntimeError):
+                continue
+            if resolved not in skip and resolved not in seen:
                 seen.add(resolved)
                 roots.append((f"USB: {child.name[:12]}", child))
                 if len(roots) >= 2:
@@ -116,15 +136,29 @@ class FolderPicker:
         last = max((len(self._entries_cache) - 1) // FILE_ROWS, 0)
         self.file_page = max(0, min(self.file_page + by, last))
 
+    def _folder_label(self, usb_roots: list[tuple[str, Path]]) -> str:
+        candidates = [(label, path.resolve()) for label, path in usb_roots]
+        candidates.append(("Home", self.default_folder))
+        candidates.sort(key=lambda item: len(item[1].parts), reverse=True)
+        for label, root in candidates:
+            try:
+                rel = self.folder.relative_to(root)
+            except ValueError:
+                continue
+            return " / ".join((label, *rel.parts)) if rel.parts else label
+        return str(self.folder)
+
     def folder_view(self) -> dict[str, Any]:
+        usb_roots = _usb_roots()
         roots = [{"label": "Home", "path": str(self.default_folder)}]
-        for label, path in _usb_roots():
+        for label, path in usb_roots:
             roots.append({"label": label, "path": str(path)})
         start = self.file_page * FILE_ROWS
         return {
             "busy": self.busy,
             "busyText": self.busy_text,
             "folder": str(self.folder),
+            "folderLabel": self._folder_label(usb_roots),
             "canUp": self.folder.parent != self.folder,
             "roots": roots,
             "entries": self._entries_cache[start : start + FILE_ROWS],
@@ -154,6 +188,7 @@ class CatalogImportDesk(FolderPicker):
         self.done_added: int = 0
         self.done_updated: int = 0
         self.done_unchanged: int = 0
+        self.done_notice: str = ""
 
     def reset(self, folder: Path | None = None) -> None:
         if folder is not None:
@@ -173,6 +208,7 @@ class CatalogImportDesk(FolderPicker):
         self.done_added = 0
         self.done_updated = 0
         self.done_unchanged = 0
+        self.done_notice = ""
         self.notice = ""
         self.error = ""
         self.refresh_entries()
@@ -230,6 +266,7 @@ class CatalogImportDesk(FolderPicker):
         self.done_added = added
         self.done_updated = updated
         self.done_unchanged = self.dry_run.unchanged_count if self.dry_run else 0
+        self.done_notice = ""
         self.step = "done"
         self.error = ""
         self.notice = ""
@@ -341,6 +378,7 @@ class CatalogImportDesk(FolderPicker):
             "doneAdded": self.done_added,
             "doneUpdated": self.done_updated,
             "doneUnchanged": self.done_unchanged,
+            "doneNotice": self.done_notice,
         }
 
 
@@ -351,9 +389,29 @@ def write_template_file(folder: Path) -> Path:
 
 
 def write_catalog_file(folder: Path, products: list[Product], methods: dict[str, str]) -> Path:
-    dest = folder / "napos-catalogue-export.csv"
-    dest.write_text(export_catalog_csv(products, methods), encoding="utf-8")
-    return dest
+    pictures = [product for product in products if product.picture]
+    if not pictures:
+        return write_report_file(folder, "napos-catalogue-export.csv", export_catalog_csv(products, methods))
+
+    sidecars = folder / f"napos-pictures-{uuid4().hex}"
+    sidecars.mkdir()
+    written: list[Path] = []
+    files: dict[str, str] = {}
+    try:
+        for index, product in enumerate(pictures, start=1):
+            dest = sidecars / f"{index}.jpg"
+            written.append(dest)
+            with dest.open("xb") as file:
+                file.write(product.picture)
+                file.flush()
+                os.fsync(file.fileno())
+            files[product.key] = dest.relative_to(folder).as_posix()
+        return write_report_file(folder, "napos-catalogue-export.csv", export_catalog_csv(products, methods, files))
+    except BaseException:
+        for dest in written:
+            dest.unlink(missing_ok=True)
+        sidecars.rmdir()
+        raise
 
 
 def write_errors_file(folder: Path, dry_run: DryRunResult) -> Path:

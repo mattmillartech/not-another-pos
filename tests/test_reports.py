@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import csv
 import io
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from random import Random
+from typing import overload
 
 import pytest
 from trial import open_past_setup
@@ -22,7 +23,7 @@ from napos.data.store import Handover, Store
 from napos.domain.discount import Discount
 from napos.domain.invoices import WAYS
 from napos.domain.methods import OtherMethod
-from napos.domain.payouts import CASH, OTHER, Order, Payee, PayeeKind, Rate
+from napos.domain.payouts import CASH, OTHER, Order, Payee, PayeeKind, Payout, Rate
 from napos.domain.refunds import RefundBlocked
 from napos.domain.reports import (
     COLUMNS,
@@ -34,6 +35,7 @@ from napos.domain.reports import (
     Way,
     dates,
     export_csv,
+    payout_table,
     quantities_text,
     returned,
     sales_table,
@@ -102,8 +104,8 @@ def pay_with(sale: Sale, method: str, amount: int) -> None:
 def give_back(
     till: Till, request: str, number: int, back: list[int], cash_instead: bool = False, way: int = 0
 ) -> Handover:
-    quote = till.quotes(number, back, 5, cash_instead)[way]
-    return till.refund(request, number, "Riley", "Changed their mind", quote, frozenset(), 5, cash_instead)
+    quote = till.quotes(number, back, cash_instead)[way]
+    return till.refund(request, number, "Riley", "Changed their mind", quote, frozenset(), cash_instead)
 
 
 def made(desk: ReportDesk, group: str, period: str = "close", back: int = 0, only: str = "") -> Table:
@@ -324,6 +326,109 @@ def test_payouts_are_reported_by_payee_and_one_by_one(till: Till, desk: ReportDe
     assert rows[3]["Quantity"] == ""  # that one had none
 
 
+def _payout(
+    entry_id: int,
+    payee_id: int,
+    payee: str,
+    kind: str,
+    amount: int,
+    source: str = CASH,
+    paid: int | None = None,
+    reverses: int | None = None,
+) -> Payout:
+    return Payout(
+        id=entry_id,
+        at="2026-03-11T12:00:00Z",
+        payee_id=payee_id,
+        payee=payee,
+        kind=kind,
+        rate=None,
+        unit="",
+        quantity=None,
+        amount=amount,
+        paid=amount if paid is None else paid,
+        source=source,
+        note="",
+        clerk="Alex",
+        authorised_by="Alex",
+        reverses=reverses,
+    )
+
+
+def test_payout_table_by_payee_handles_empty_renames_ties_and_zero_net() -> None:
+    empty = payout_table("payee", (), lambda _: NOON)
+    assert empty.rows == ()
+    assert empty.total == ("Total", None, 0, 0, 0)
+    assert empty.lines == ()
+
+    # Distinct payees sharing the same casefolded (name, kind) keep first-appearance order,
+    # renamed payees take their latest (name, kind), and zero-net reversals stay in rows.
+    payouts = [
+        _payout(1, 20, "sam", "Pickers", 1000, CASH),
+        _payout(2, 10, "Alex Old", "Crew", 1003, CASH, paid=1005),
+        _payout(3, 30, "SAM", "pickers", 500, OTHER),
+        _payout(4, 40, "Zeroed", "Suppliers", 750, CASH),
+        _payout(5, 40, "Zeroed", "Suppliers", -750, CASH, reverses=4),
+        _payout(6, 10, "Alex New", "Leads", 2000, OTHER),
+        _payout(7, 20, "sam", "Pickers", 250, OTHER),
+    ]
+    table = payout_table("payee", payouts, lambda _: NOON)
+    assert table.rows == (
+        ("Alex New", "Leads", 1005, 2000, 3005),
+        ("sam", "Pickers", 1000, 250, 1250),
+        ("SAM", "pickers", 0, 500, 500),
+        ("Zeroed", "Suppliers", 0, 0, 0),
+    )
+    assert table.total == ("Total", None, 2005, 2750, 4755)
+    assert table.lines == (("Before cash rounding", 4753), ("Cash rounding", 2))
+
+
+def test_payout_table_by_payee_scans_payouts_in_a_single_pass() -> None:
+    class CountingPayouts(Sequence[Payout]):
+        def __init__(self, items: list[Payout]) -> None:
+            self._items = items
+            self.passes = 0
+            self.yielded = 0
+
+        def __len__(self) -> int:
+            return len(self._items)
+
+        @overload
+        def __getitem__(self, index: int) -> Payout: ...
+
+        @overload
+        def __getitem__(self, index: slice) -> Sequence[Payout]: ...
+
+        def __getitem__(self, index: int | slice) -> Payout | Sequence[Payout]:
+            return self._items[index]
+
+        def __iter__(self) -> Iterator[Payout]:
+            self.passes += 1
+            for item in self._items:
+                self.yielded += 1
+                yield item
+
+    payees = 200
+    total_payouts = 2_000
+    items = [
+        _payout(
+            i + 1,
+            (i % payees) + 1,
+            f"Payee {(i % payees) + 1:04d}",
+            "Pickers" if i % 2 == 0 else "Suppliers",
+            1000 if i % 2 == 0 else 2500,
+            CASH if i % 2 == 0 else OTHER,
+        )
+        for i in range(total_payouts)
+    ]
+    counted = CountingPayouts(items)
+    table = payout_table("payee", counted, lambda _: NOON)
+    assert counted.passes == 1
+    assert counted.yielded == total_payouts
+    assert len(table.rows) == payees
+    assert table.total == ("Total", None, 1_000_000, 2_500_000, 3_500_000)
+
+
 def test_the_file_is_safe_in_a_spreadsheet_and_replaces_nothing(tmp_path: Path) -> None:
     day = date(2026, 3, 11)
     entries = [
@@ -348,7 +453,9 @@ def test_the_file_is_safe_in_a_spreadsheet_and_replaces_nothing(tmp_path: Path) 
     first = write_report_file(tmp_path, "sales.csv", text)
     second = write_report_file(tmp_path, "sales.csv", text)
     assert (first.name, second.name) == ("sales.csv", "sales-2.csv")
-    assert first.read_bytes().startswith(b"\xef\xbb\xbf") and first.read_text(encoding="utf-8-sig", newline="") == text
+    saved = first.read_bytes()
+    assert saved.startswith(b"\xef\xbb\xbf")
+    assert saved.decode("utf-8-sig") == text
     with pytest.raises(OSError):
         write_report_file(tmp_path / "gone", "sales.csv", text)
 
@@ -541,7 +648,7 @@ def test_random_days_add_up_to_what_the_day_close_counted(
                 continue
             instead = chance.random() < 0.3
             try:
-                ways = len(till.quotes(number, back, 5, instead))
+                ways = len(till.quotes(number, back, instead))
             except RefundBlocked:
                 continue
             in_drawer -= give_back(till, f"r{step}", number, back, instead, chance.randrange(ways)).cash
@@ -622,3 +729,205 @@ def test_random_days_add_up_to_what_the_day_close_counted(
                 assert desk.table and [found[:8] for found in desk.table.rows] == [row[:8]]
         desk.change()
     assert paid_out == till.store.db.execute("SELECT coalesce(sum(paid), 0) FROM payout").fetchone()[0]
+
+
+class _PlanSpy:
+    """Record EXPLAIN QUERY PLAN output for every SELECT executed through a store."""
+
+    def __init__(self, db: database.Connection) -> None:
+        self._db = db
+        self.plans: list[tuple[str, list[str]]] = []
+
+    def execute(self, sql: str, params: tuple[object, ...] = ()) -> object:
+        if sql.lstrip().upper().startswith("SELECT"):
+            rows = self._db.execute(f"EXPLAIN QUERY PLAN {sql}", params).fetchall()
+            self.plans.append((sql, [row[3] for row in rows]))
+        return self._db.execute(sql, params)
+
+
+def test_report_queries_use_epoch_indexes_and_scope_voucher_payments(till: Till, clock: Clock) -> None:
+    sale = new_sale(till, "bread", "bread")
+    sale.pay_other("Voucher", 1000)
+    sale.pay_cash(sale.cash_due)
+    first = ring(till, "s1", sale)
+    give_back(till, "r1", first, [1000])
+
+    spy = _PlanSpy(till.store.db)
+    reports = ReportStore(till.store)
+    reports.db = spy
+
+    start = int(NOON.replace(hour=0, minute=0, second=0).timestamp())
+    reach = Reach(seconds=(start, start + 86400))
+    reports.entries(reach)
+    reports.payments(reach)
+    voucher_start = len(spy.plans)
+    reports.vouchers(reach)
+    reports.vouchers(Reach())
+    voucher_plans = [line for _, lines in spy.plans[voucher_start:] for line in lines]
+    reports.payouts(reach)
+
+    all_lines = [line for _, lines in spy.plans for line in lines]
+    joined = "\n".join(all_lines)
+    for index in (
+        "sale_by_epoch",
+        "refund_by_epoch",
+        "payout_by_epoch",
+        "invoice_payment_by_epoch",
+        "payment_reversal_by_epoch",
+    ):
+        assert any("SEARCH " in line and index in line for line in all_lines), (index, joined)
+    assert not any(line.startswith("SCAN ") for line in all_lines), joined
+    assert not any("CO-ROUTINE" in line or "SCAN payment" in line for line in voucher_plans), "\n".join(voucher_plans)
+
+
+def test_vouchers_scopes_restricted_and_mixed_offset_refunds(till: Till) -> None:
+    from datetime import timezone
+
+    meal = OtherMethod("meal", "Meal card", restricted=True, same_form=True)
+    gift = OtherMethod("gift", "Gift certificate", same_form=True, change=True)
+    till.put_method(meal)
+    till.put_method(gift)
+    till.put_product(replace(till.products["bread"], eligible=frozenset({"Voucher", "meal"})))
+
+    tz_west = timezone(timedelta(hours=-5))
+    tz_east = timezone(timedelta(hours=5, minutes=30))
+    moment = datetime(2026, 3, 11, 14, 0, tzinfo=UTC)
+
+    till.store.clock = lambda: moment.astimezone(tz_west).isoformat(timespec="seconds")
+    sale1 = new_sale(till, "bread")
+    sale1.pay_other("meal", 650)
+    n1 = ring(till, "m1", sale1)
+
+    till.store.clock = lambda: (moment + timedelta(minutes=5)).astimezone(tz_east).isoformat(timespec="seconds")
+    sale2 = new_sale(till, "bread")
+    sale2.pay_other("gift", 650)
+    n2 = ring(till, "g1", sale2)
+
+    till.store.clock = lambda: (moment + timedelta(minutes=10)).astimezone(tz_east).isoformat(timespec="seconds")
+    give_back(till, "rm1", n1, [1000])
+    give_back(till, "rg1", n2, [1000])
+
+    start = int(moment.timestamp()) - 60
+    end = int(moment.timestamp()) + 3600
+    found = ReportStore(till.store).vouchers(Reach(seconds=(start, end)))
+    assert [(e.method, e.receipt, e.back, e.face, e.used) for e in found] == [
+        ("meal", n1, False, 650, 650),
+        ("meal", n1, True, -650, -650),
+    ]
+
+
+def test_epoch_indexes_upgrade_existing_database_and_pass_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key = create_key(tmp_path / "till.key")
+    with monkeypatch.context() as old:
+        before_epoch_indexes = 21  # Catalogue pictures and invoice-payment indexes already exist.
+        old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:before_epoch_indexes])
+        db = database.connect(tmp_path / "till.db", key)
+        db.execute(
+            "INSERT INTO product (key, name, price, category, counted) VALUES ('bread', 'Bread', 650, 'Food', 1)"
+        )
+        db.execute(
+            "INSERT INTO sale (id, checkout, at, clerk, total, rounding)"
+            " VALUES (1, 'c1', '2026-03-11T12:00:00-05:00', 'Alex', 650, 0)"
+        )
+        db.execute("INSERT INTO payment VALUES (1, 0, 'Invoice', 650, 650, 0, 0, 0, 0, 0)")
+        db.execute(
+            "INSERT INTO refund (id, request, sale_id, at, clerk, reason, money, money_paid, handover)"
+            " VALUES (1, 'r1', 1, '2026-03-11T13:00:00+05:30', 'Alex', 'Damaged', 650, 650, 'cash')"
+        )
+        db.execute(
+            "INSERT INTO payment_reversal"
+            " VALUES (1, 'v1', 0, 'c2', '2026-03-11T12:30:00+00:00', 'Alex', 'Cash', 100, 100, 'Admin')"
+        )
+        db.execute("INSERT INTO invoice VALUES (1, 'Maple Hall', '', 650)")
+        db.execute(
+            "INSERT INTO invoice_payment"
+            " VALUES (1, 'ip1', '2026-03-11T14:00:00-04:00', 1, 'Cash', 650, 650, '', 'Alex', 'Admin', NULL)"
+        )
+        db.execute("INSERT INTO payee_kind VALUES (1, 'Staff', 0, 1)")
+        db.execute("INSERT INTO payee VALUES (1, 1, 'Robin', 1)")
+        db.execute(
+            "INSERT INTO payout VALUES (1, 'p1', '2026-03-11T15:00:00+02:00', 1, 'Robin', 'Staff',"
+            " NULL, '', NULL, 500, 500, 'cash', '', 'Alex', 'Admin', NULL)"
+        )
+        db.execute(
+            "INSERT INTO stock_movement VALUES (1, 'bread', '2026-03-11T09:00:00+00:00', 'received', 5000, NULL, '')"
+        )
+        db.close()
+
+    db = database.connect(tmp_path / "till.db", key)
+    try:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == len(database.MIGRATIONS)
+        indexes = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'index'").fetchall()}
+        expected = {
+            "sale_by_epoch",
+            "refund_by_epoch",
+            "payout_by_epoch",
+            "invoice_payment_by_epoch",
+            "payment_reversal_by_epoch",
+            "stock_by_kind_id",
+        }
+        assert expected <= indexes
+
+        copy_path = tmp_path / "copy.db"
+        database.backup(db, copy_path, key)
+        copy = database.connect(copy_path, key)
+        try:
+            copy_indexes = {
+                row[0] for row in copy.execute("SELECT name FROM sqlite_master WHERE type = 'index'").fetchall()
+            }
+            assert expected <= copy_indexes
+            assert copy.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+            assert copy.execute("PRAGMA foreign_key_check").fetchall() == []
+        finally:
+            copy.close()
+    finally:
+        db.close()
+
+
+def test_calendar_date_selection_bounds_and_clamping(till: Till) -> None:
+    today = date(2026, 3, 11)
+    desk = ReportDesk(till, lambda: datetime(2026, 3, 11, 12, 0))
+    desk.choose_period("dates")
+    assert desk.view()["calendar"] == {}
+
+    desk.open_calendar("first")
+    cal = desk.view()["calendar"]
+    assert (cal["which"], cal["monthLabel"], cal["canPrev"], cal["canNext"]) == ("first", "March 2026", True, False)
+    by_day = {cell["day"]: cell for cell in cal["cells"] if cell["day"]}
+    assert by_day[11]["enabled"] and by_day[11]["selected"] and by_day[11]["today"]
+    assert not by_day[12]["enabled"]  # future dates are disabled
+
+    # Picking a future date is ignored.
+    desk.pick_date("2026-03-12")
+    assert desk.first == today and desk.view()["calendar"]["which"] == "first"
+
+    # Stepping to prior month enables month > and lets the owner pick a past date in one tap.
+    desk.calendar_step_month(-1)
+    cal = desk.view()["calendar"]
+    assert (cal["monthLabel"], cal["canNext"]) == ("February 2026", True)
+    desk.pick_date("2026-02-20")
+    assert (desk.first, desk.last) == (date(2026, 2, 20), today)
+    assert desk.view()["calendar"] == {}
+
+    # Picking a `last` date earlier than `first` clamps `first` down to match.
+    desk.open_calendar("last")
+    desk.calendar_step_month(-1)
+    desk.pick_date("2026-02-10")
+    assert (desk.first, desk.last) == (date(2026, 2, 10), date(2026, 2, 10))
+
+    # Picking a `first` date later than `last` clamps `last` up to match, and Today jumps to today.
+    desk.open_calendar("first")
+    desk.pick_today()
+    assert (desk.first, desk.last) == (today, today)
+
+    # Dates before EARLIEST are disabled and ignored.
+    desk.open_calendar("first")
+    desk.calendar_step_month(-400)
+    cal = desk.view()["calendar"]
+    assert (cal["monthLabel"], cal["canPrev"]) == ("January 2000", False)
+    desk.pick_date("1999-12-31")
+    assert desk.first == today and desk.view()["calendar"]["which"] == "first"
+    desk.close_calendar()
+    assert desk.view()["calendar"] == {}

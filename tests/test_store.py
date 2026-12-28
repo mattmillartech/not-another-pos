@@ -15,17 +15,20 @@ from sqlcipher3 import dbapi2 as sqlcipher
 
 from napos.data import keys, permissions
 from napos.data.database import MIGRATIONS, WrongKey, backup, connect
-from napos.data.keys import create_key, key_from_recovery, read_key, recovery_text
+from napos.data.keys import create_key, key_from_recovery, read_key, recovery_text, restore_key
 from napos.data.permissions import restrict_dir, restrict_file, try_to_restrict
 from napos.data.store import (
     MAX_DRAWER_CASH,
     Back,
     CashDrawerEvent,
+    DrawerCount,
     Handover,
+    LedgerPosition,
     Quote,
     RefundChanged,
     Store,
 )
+from napos.devices import CashDrawer, DeviceStatus
 from napos.domain.access import Person
 from napos.domain.discount import Discount
 from napos.domain.refunds import Choice, Method
@@ -120,10 +123,10 @@ def test_an_unpaid_sale_is_not_saved(store: Store) -> None:
 
 def test_refund_restocks_only_when_asked_and_cannot_be_repeated(store: Store) -> None:
     number = store.save_sale("c1", "Alex", paid_sale())
-    paid = refund(store, "r1", number, [1000, 0], cash_step=5)
-    assert refund(store, "r1", number, [1000, 0], cash_step=5) == paid
+    paid = refund(store, "r1", number, [1000, 0])
+    assert refund(store, "r1", number, [1000, 0]) == paid
     assert store.stock("bread") == 6000
-    refund(store, "r2", number, [1000, 0], restock=frozenset({0}), cash_step=5)
+    refund(store, "r2", number, [1000, 0], restock=frozenset({0}))
     assert store.stock("bread") == 7000
     with pytest.raises(ValueError):
         refund(store, "r3", number, [1000, 0])
@@ -133,8 +136,31 @@ def test_refund_restocks_only_when_asked_and_cannot_be_repeated(store: Store) ->
 
 def test_returning_everything_gives_everything_back(store: Store) -> None:
     number = store.save_sale("c1", "Alex", paid_sale())
-    back = refund(store, "r1", number, [2000, 1000], cash_step=5)
+    back = refund(store, "r1", number, [2000, 1000])
     assert (back.cash, back.vouchers, back.other) == (1400, 1, ())  # 18.99 less one 5.00 voucher, rounded
+
+
+def test_backup_from_missing_path_does_not_create_a_database(tmp_path: Path, key: bytes) -> None:
+    source = tmp_path / "till.db"
+    destination = tmp_path / "backup.db"
+    with pytest.raises(sqlcipher.OperationalError, match="unable to open database file"):
+        backup(source, destination, key)
+    assert not source.exists()
+    assert not destination.exists()
+
+
+def test_backup_leaves_the_wal_of_an_empty_source_alone(tmp_path: Path, key: bytes) -> None:
+    source = tmp_path / "till.db"
+    source.touch()
+    wal = tmp_path / "till.db-wal"
+    wal.write_bytes(b"unrecovered data")
+    destination = tmp_path / "backup.db"
+
+    with pytest.raises(FileNotFoundError, match="is empty"):
+        backup(source, destination, key)
+    assert source.stat().st_size == 0
+    assert wal.read_bytes() == b"unrecovered data"
+    assert not destination.exists()
 
 
 def test_backup_reads_back_with_its_schema_version(tmp_path: Path, store: Store, key: bytes) -> None:
@@ -256,6 +282,75 @@ def test_a_key_that_cannot_be_made_private_is_not_left_behind(tmp_path: Path, mo
     assert not (tmp_path / "till.key").exists()
 
 
+def test_restore_key_restricts_before_writing_and_reopens_database(
+    tmp_path: Path, store: Store, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store.save_sale("c1", "Alex", paid_sale())
+    store.db.close()
+    key_path = tmp_path / "till.key"
+    recovery = recovery_text(key)
+    key_path.unlink()
+
+    sizes_at_restrict: list[int] = []
+    real_restrict = keys.restrict_file
+
+    def track_restrict(path: Path) -> None:
+        sizes_at_restrict.append(path.stat().st_size)
+        real_restrict(path)
+
+    monkeypatch.setattr(keys, "restrict_file", track_restrict)
+
+    restored = restore_key(key_path, recovery)
+
+    assert restored == key
+    assert sizes_at_restrict == [0]
+    assert read_key(key_path) == key
+    if os.name != "nt":
+        assert stat.S_IMODE(key_path.stat().st_mode) == 0o600
+
+    reopened = connect(tmp_path / "till.db", read_key(key_path))
+    try:
+        assert reopened.execute("SELECT count(*) FROM sale").fetchone()[0] == 1
+    finally:
+        reopened.close()
+
+
+def test_restore_key_applies_windows_acls_before_writing(tmp_path: Path, windows_tools: list[list[str]]) -> None:
+    key = bytes(range(32))
+    key_path = tmp_path / "till.key"
+
+    restored = restore_key(key_path, recovery_text(key))
+
+    assert restored == key
+    assert read_key(key_path) == key
+    who = ("*S-1-5-21-1-2-3-1001", "*S-1-5-18", "*S-1-5-32-544")
+    assert windows_tools == [[str(key_path), "/inheritance:r", "/grant:r", *(f"{account}:(F)" for account in who)]]
+
+
+def test_restore_key_refuses_to_overwrite_existing_file(tmp_path: Path, key: bytes) -> None:
+    key_path = tmp_path / "till.key"
+    other = bytes(range(32))
+    with pytest.raises(FileExistsError):
+        restore_key(key_path, recovery_text(other))
+    assert read_key(key_path) == key
+
+
+def test_restore_key_unlinks_file_when_restrict_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    key_path = tmp_path / "till.key"
+    monkeypatch.setattr(keys, "restrict_file", refuse)
+    with pytest.raises(OSError):
+        restore_key(key_path, recovery_text(bytes(range(32))))
+    assert not key_path.exists()
+
+
+@pytest.mark.parametrize("bad_text", ["", "not-hex", "AA BB CC", "00" * 31, "00" * 33])
+def test_restore_key_rejects_invalid_recovery_text(tmp_path: Path, bad_text: str) -> None:
+    key_path = tmp_path / "till.key"
+    with pytest.raises(ValueError):
+        restore_key(key_path, bad_text)
+    assert not key_path.exists()
+
+
 def test_a_backup_to_a_disk_without_permissions_is_still_made(
     tmp_path: Path, store: Store, key: bytes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -361,13 +456,13 @@ def debit_sale(store: Store, price: int, count: int = 1) -> int:
 
 def test_a_card_refund_is_not_rounded(store: Store) -> None:
     number = debit_sale(store, 597)
-    back = refund(store, "r1", number, [1000], cash_step=5)
+    back = refund(store, "r1", number, [1000])
     assert (back.cash, back.other) == (0, (Back("Debit", 597, 0, 597),))
 
 
 def test_cash_instead_of_a_card_is_rounded(store: Store) -> None:
     number = debit_sale(store, 597)
-    back = refund(store, "r1", number, [1000], cash_step=5, cash_instead_of_card=True)
+    back = refund(store, "r1", number, [1000], cash_instead_of_card=True)
     assert (back.cash, back.other) == (595, ())
 
 
@@ -376,7 +471,7 @@ def test_returning_one_at_a_time_never_pays_out_more_than_was_taken(store: Store
     sale.add(replace(SOAP, price=33), 4000)  # 1.32, taken as 1.30
     sale.pay_cash(130)
     number = store.save_sale("c1", "Alex", sale)
-    paid = [refund(store, f"r{i}", number, [1000], cash_step=5).cash for i in range(4)]
+    paid = [refund(store, f"r{i}", number, [1000]).cash for i in range(4)]
     assert sum(paid) == 130 and all(amount in (30, 35) for amount in paid)
 
 
@@ -417,10 +512,10 @@ def test_the_cash_shown_is_the_cash_handed_over(store: Store) -> None:
     sale.pay_cash(130)
     number = store.save_sale("c1", "Alex", sale)
     for index in range(4):
-        shown = store.quotes(number, [1000], cash_step=5)[0]
-        back = store.save_refund(f"r{index}", number, "Alex", "returned", shown, cash_step=5)
+        shown = store.quotes(number, [1000])[0]
+        back = store.save_refund(f"r{index}", number, "Alex", "returned", shown)
         assert back == shown.handover
-        assert store.save_refund(f"r{index}", number, "Alex", "returned", shown, cash_step=5) == back
+        assert store.save_refund(f"r{index}", number, "Alex", "returned", shown) == back
 
 
 def test_goods_already_returned_by_someone_else_say_the_sale_changed(store: Store) -> None:
@@ -572,7 +667,7 @@ def test_line_discounts_snapshot_in_sqlcipher_and_reverse_discounted_net_and_tax
     ).fetchall()
     assert rows == [
         (650, 1100, 100, "override", 500, 300, "Admin"),
-        (599, 550, 50, "amount", 99, 99, "Code 777"),
+        (599, 550, 50, "amount", 99, 99, "Discount code"),  # the code is not kept
     ]
 
     # Partial then full return reverses exact discounted net and tax
@@ -652,7 +747,7 @@ def test_a_day_runs_from_one_close_to_the_next_whatever_the_clock_says(store: St
     store.save_sale("second", "Alex", paid_sale())
     store.clock = lambda: "2020-01-01T00:00:00+00:00"
     event(store, "drop", "cash_drop", 700)
-    refund(store, "r", first, [1000], cash_step=5)
+    refund(store, "r", first, [1000])
     day = store.day_totals()
     assert day.sales_by_method == (("Voucher", 500), ("Cash", 1400)) and (day.cash_refunds, day.drops) == (600, 700)
 
@@ -704,7 +799,7 @@ def test_the_day_shows_refunds_by_the_way_they_were_given_back(store: Store) -> 
     assert dict(day.refunds_by_method) == sold and day.cash_refunds == day.cash_sales
 
 
-def drawer_till(store: Store, drawer: Callable[[], None] | None = None) -> Till:
+def drawer_till(store: Store, drawer: CashDrawer | None = None) -> Till:
     store.put_people([Person("Admin", admin=True, passcode=hash_passcode("4321")), Person("Alex")])
     return Till(store, drawer=drawer)
 
@@ -719,8 +814,19 @@ def test_the_till_checks_the_passcode_for_each_drawer_event(store: Store, monkey
         recorded.append(store.day_totals().events)
         return saved
 
+    class RecordingDrawer:
+        @property
+        def connected(self) -> bool:
+            return True
+
+        def status(self) -> DeviceStatus:
+            return DeviceStatus("Cash drawer", connected=True, simulated=False)
+
+        def open(self) -> None:
+            pulses.append(len(recorded))
+
     monkeypatch.setattr(store, "save_drawer_event", saving)
-    till = drawer_till(store, lambda: pulses.append(len(recorded)))
+    till = drawer_till(store, RecordingDrawer())
     assert till.drawer_passcode  # until the owner switches it off
     for code in ("", "0000"):
         saved, attempt, _ = till.record_drawer_event("a", "cash_drop", 1000, "Alex", "Safe drop", code, 100.0)
@@ -747,13 +853,23 @@ def test_the_till_checks_the_passcode_for_each_drawer_event(store: Store, monkey
 def test_a_drawer_event_that_is_not_saved_opens_nothing_and_a_fault_keeps_the_record(store: Store) -> None:
     calls: list[str] = []
 
-    def stuck() -> None:
-        calls.append("pulse")
-        raise OSError("cable unplugged")
+    class StuckDrawer:
+        @property
+        def connected(self) -> bool:
+            return True
 
-    till = drawer_till(store, stuck)
-    store.db.execute("CREATE TRIGGER fail BEFORE INSERT ON cash_drawer_event BEGIN SELECT RAISE(ABORT, 'disk'); END")
-    with pytest.raises(SaveFailed, match="disk"):
+        def status(self) -> DeviceStatus:
+            return DeviceStatus("Cash drawer", connected=True, simulated=False)
+
+        def open(self) -> None:
+            calls.append("pulse")
+            raise OSError("cable unplugged")
+
+    till = drawer_till(store, StuckDrawer())
+    store.db.execute(
+        "CREATE TRIGGER fail BEFORE INSERT ON cash_drawer_event BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+    )
+    with pytest.raises(SaveFailed, match="The disk is full."):
         till.record_drawer_event("a", "no_sale", 0, "Alex", "Check drawer", "4321", 1.0)
     assert calls == []
     store.db.execute("DROP TRIGGER fail")
@@ -1018,7 +1134,7 @@ def test_refund_quoting_and_saving_use_constant_read_queries(store: Store) -> No
     big.pay_cash(((big.due + 100 + 4) // 5) * 5)
     big_number = store.save_sale("q-big", "Alex", big)
     for idx in range(3):
-        refund(store, f"q-prior-{idx}", big_number, [1000 if i == idx else 0 for i in range(10)], cash_step=5)
+        refund(store, f"q-prior-{idx}", big_number, [1000 if i == idx else 0 for i in range(10)])
 
     def trace(fn: Callable[[], object]) -> list[str]:
         statements: list[str] = []
@@ -1029,19 +1145,15 @@ def test_refund_quoting_and_saving_use_constant_read_queries(store: Store) -> No
             store.db.set_trace_callback(None)
         return statements
 
-    small_quote_sql = trace(lambda: store.quotes(small_number, [1000, 0], cash_step=5))
-    big_quote_sql = trace(lambda: store.quotes(big_number, [1000 if i in (3, 4, 5, 6) else 0 for i in range(10)], 5))
+    small_quote_sql = trace(lambda: store.quotes(small_number, [1000, 0]))
+    big_quote_sql = trace(lambda: store.quotes(big_number, [1000 if i in (3, 4, 5, 6) else 0 for i in range(10)]))
     assert len(small_quote_sql) == 5
     assert len(big_quote_sql) == 5
 
-    one_line_quote = store.quotes(big_number, [1000 if i == 3 else 0 for i in range(10)], cash_step=5)[0]
-    save_one_sql = trace(
-        lambda: store.save_refund("q-save-1", big_number, "Alex", "returned", one_line_quote, cash_step=5)
-    )
-    four_line_quote = store.quotes(big_number, [1000 if i in (4, 5, 6, 7) else 0 for i in range(10)], cash_step=5)[0]
-    save_four_sql = trace(
-        lambda: store.save_refund("q-save-4", big_number, "Alex", "returned", four_line_quote, cash_step=5)
-    )
+    one_line_quote = store.quotes(big_number, [1000 if i == 3 else 0 for i in range(10)])[0]
+    save_one_sql = trace(lambda: store.save_refund("q-save-1", big_number, "Alex", "returned", one_line_quote))
+    four_line_quote = store.quotes(big_number, [1000 if i in (4, 5, 6, 7) else 0 for i in range(10)])[0]
+    save_four_sql = trace(lambda: store.save_refund("q-save-4", big_number, "Alex", "returned", four_line_quote))
     one_selects = [s for s in save_one_sql if s.lstrip().upper().startswith("SELECT")]
     four_selects = [s for s in save_four_sql if s.lstrip().upper().startswith("SELECT")]
     assert len(one_selects) == 6
@@ -1058,25 +1170,25 @@ def test_multi_method_prior_refund_does_not_double_count_paid_cash(store: Store)
 
     # First refund returns both loaves: must return 1 voucher + 1.66 cash (rounded to 1.65),
     # writing two refund_method rows for the same refund_id.
-    first = refund(store, "mm-r1", number, [2000, 0], cash_step=5)
+    first = refund(store, "mm-r1", number, [2000, 0])
     assert (first.vouchers, first.cash) == (1, 165)
     assert store.db.execute("SELECT count(*) FROM refund_method").fetchone()[0] == 2
 
     # Subsequent partial refunds of the two soaps must sum with the first to the exact 8.30 cash taken.
-    second = refund(store, "mm-r2", number, [0, 1000], cash_step=5)
-    third = refund(store, "mm-r3", number, [0, 1000], cash_step=5)
+    second = refund(store, "mm-r2", number, [0, 1000])
+    third = refund(store, "mm-r3", number, [0, 1000])
     assert first.cash + second.cash + third.cash == 830
 
 
 def test_a_refund_never_gives_back_more_than_was_paid(store: Store) -> None:
     number = debit_sale(store, 501, 3)  # $15.03 on one card
-    first = refund(store, "r1", number, [1000], cash_step=5, cash_instead_of_card=True)
-    second = refund(store, "r2", number, [2000], cash_step=5)
+    first = refund(store, "r1", number, [1000], cash_instead_of_card=True)
+    second = refund(store, "r2", number, [2000])
     assert first.cash == 500 and [back.amount for back in second.other] == [1002]
 
     number = store.save_sale("c2", "Alex", card_sale(503, 502))
-    first = refund(store, "r3", number, [1000, 0], cash_step=5, cash_instead_of_card=True)
-    second = refund(store, "r4", number, [0, 1000], cash_step=5)
+    first = refund(store, "r3", number, [1000, 0], cash_instead_of_card=True)
+    second = refund(store, "r4", number, [0, 1000])
     assert first.cash == 505  # rounded up, so there is less left for the card
     assert [back.amount for back in second.other] == [500]
     refunds = dict(store.day_totals().refunds_by_method)
@@ -1113,7 +1225,6 @@ def test_no_order_of_refunds_gives_back_more_than_was_paid(store: Store) -> None
                 f"any{trial}-{step}",
                 number,
                 [1000 if at == line else 0 for at in range(3)],
-                cash_step=5,
                 cash_instead_of_card=chance.random() < 0.5,
             )
             given += back.cash + sum(part.amount for part in back.other)
@@ -1163,3 +1274,152 @@ def test_copies_left_by_an_interrupted_upgrade_are_removed(
     connect(tmp_path / "till.db", key).close()
     assert not left.exists() and kept.exists()
     assert (tmp_path / f"till.db.before-{len(MIGRATIONS)}-from-4").exists()
+
+
+def test_migration_20_adds_favourite_columns_and_round_trips(
+    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from napos.data import database
+
+    path = tmp_path / "till.db"
+    with monkeypatch.context() as old:
+        old.setattr(database, "MIGRATIONS", MIGRATIONS[:19])
+        db = connect(path, key)
+        db.execute("INSERT INTO product (key, name, price, category) VALUES ('bread', 'Bread', 650, 'Food')")
+        db.close()
+
+    upgraded = Store(connect(path, key))
+    try:
+        loaded = {p.key: p for p in upgraded.products()}
+        assert loaded["bread"].favourite is False and loaded["bread"].favourite_order == 0
+        upgraded.put_product(replace(loaded["bread"], favourite=True, favourite_order=3))
+        reloaded = {p.key: p for p in upgraded.products()}
+        assert reloaded["bread"].favourite is True and reloaded["bread"].favourite_order == 3
+    finally:
+        upgraded.db.close()
+
+
+def test_drawer_count_persists_with_ledger_position_and_clears_atomically_on_close(store: Store) -> None:
+    assert store.drawer_count() is None
+    with pytest.raises(ValueError, match="negative"):
+        store.put_drawer_count(DrawerCount(-1, LedgerPosition("", 0, 0, 0, 0, 0)))
+
+    totals = store.day_totals()
+    saved = DrawerCount(15000, totals.position)
+    store.put_drawer_count(saved)
+    assert store.drawer_count() == saved
+
+    updated = DrawerCount(17500, LedgerPosition("2026-01-01T00:00:00+00:00", 1, 2, 3, 4, 5))
+    store.put_drawer_count(updated)
+    assert store.drawer_count() == updated
+
+    # A failed close_day must not remove the persisted count.
+    store.save_sale("c1", "Alex", paid_sale())
+    with pytest.raises(ValueError, match="count again"):
+        store.close_day("Admin", totals, 0, 17500)
+    assert store.drawer_count() == updated
+
+    # A successful close_day deletes the persisted count in the same transaction.
+    current = store.day_totals()
+    store.put_drawer_count(DrawerCount(17500, current.position))
+    store.close_day("Admin", current, current.cash_sales, 17500)
+    assert store.drawer_count() is None
+
+
+def test_checkout_reversal_leaves_a_saved_drawer_count_stale(store: Store) -> None:
+    original = store.day_totals()
+    saved = DrawerCount(15000, original.position)
+    store.put_drawer_count(saved)
+    checkout = Sale()
+    checkout.add(BREAD, 2000)
+    checkout.pay_cash(500)
+    store.save_pending("cash-attempt", "Alex", checkout)
+    store.save_reversal("cash-reversal", "cash-attempt", "Alex", "Admin", checkout)
+
+    assert store.drawer_count() == saved
+    assert store.day_totals().position != saved.position
+    with pytest.raises(ValueError, match="count again"):
+        store.close_day("Admin", original, 0, saved.counted)
+
+
+def test_staff_discount_labels_and_partial_refunds_keep_the_allocated_cents(store: Store) -> None:
+    till = Till(store)
+    sale = Sale()
+    sale.add(BREAD, 2000)
+    sale.set_line_discount(0, "percent", 700, "Staff: Alex")
+    sale.set_discount(Discount("Staff: Alex", points=300))
+    assert sale.total == 1173
+    sale.pay_cash(sale.total)
+    number = till.complete("staff", "Alex", sale)
+    assert store.db.execute("SELECT discount, discount_label FROM sale").fetchone() == (36, "Staff: Alex")
+    assert store.db.execute("SELECT discount_cents, discount_label FROM sale_line").fetchone() == (91, "Staff: Alex")
+    first = refund(store, "staff-refund-1", number, [1000])
+    second = refund(store, "staff-refund-2", number, [1000])
+    assert first.cash + second.cash == 1173
+
+
+def test_staff_limit_and_parked_discounts_survive_restart(tmp_path: Path, key: bytes, store: Store) -> None:
+    till = Till(store)
+    assert till.staff_discount_limit == 1000
+    sale = Sale()
+    sale.add(BREAD)
+    sale.set_line_discount(0, "percent", 900, "Staff: Alex")
+    cart = till.park("Alex", sale, "held-staff")
+    till.set_staff_discount_limit(500)
+    till.close()
+
+    reopened = Till(Store(connect(tmp_path / "till.db", key)))
+    assert reopened.staff_discount_limit == 500
+    assert not reopened.resume_needs_admin(cart.id, "Sam")
+    resumed, _, _ = reopened.resume(cart.id, "Sam")
+    assert resumed is not None and resumed.staff_discounts_cleared and not resumed.gone
+    assert resumed.cart.total == BREAD.price
+    reopened.close()
+
+
+def test_pending_checkout_keeps_its_staff_discount_after_restart(tmp_path: Path, key: bytes, store: Store) -> None:
+    till = Till(store)
+    sale = Sale()
+    sale.add(BREAD)
+    sale.set_discount(Discount("Staff: Alex", points=1000))
+    sale.pay_cash(200)
+    till.save_pending("staff-pending", "Alex", sale)
+    with pytest.raises(SaveFailed, match="unfinished checkout"):
+        till.set_staff_discount_limit(0)
+    till.close()
+
+    reopened = Till(Store(connect(tmp_path / "till.db", key)))
+    restored = reopened.restore_pending().sale
+    assert not restored.mismatch and restored.discount == sale.discount
+    assert restored.due == 385
+    restored.pay_cash(restored.due)
+    assert reopened.complete("staff-pending", "Alex", restored) == 1
+    reopened.set_staff_discount_limit(0)
+    assert reopened.complete("staff-pending", "Alex", restored) == 1
+    with pytest.raises(SaveFailed, match="Staff discounts exceed the current limit"):
+        reopened.complete("different-checkout", "Alex", restored)
+    reopened.close()
+
+
+def test_save_sale_records_non_secret_discount_code_label(store: Store) -> None:
+    code_sale = Sale(methods=METHODS)
+    code_sale.add(BREAD)
+    code_sale.set_discount(Discount("Code 555", points=1000))
+    code_sale.pay_exact("Debit", code_sale.due)
+    code_id = store.save_sale("code-label", "Alex", code_sale)
+
+    admin_sale = Sale(methods=METHODS)
+    admin_sale.add(BREAD)
+    admin_sale.set_discount(Discount("Admin", points=1000))
+    admin_sale.pay_exact("Debit", admin_sale.due)
+    admin_id = store.save_sale("admin-label", "Alex", admin_sale)
+
+    plain_sale = paid_sale()
+    plain_id = store.save_sale("plain-label", "Alex", plain_sale)
+
+    labels = dict(
+        store.db.execute(
+            "SELECT id, discount_label FROM sale WHERE id IN (?, ?, ?)", (code_id, admin_id, plain_id)
+        ).fetchall()
+    )
+    assert labels == {code_id: "Discount code", admin_id: "Admin", plain_id: ""}

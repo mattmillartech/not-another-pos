@@ -409,7 +409,7 @@ def test_historical_reprint_after_new_sale_does_not_open_drawer_or_alter_refund_
     assert controller._desk.back == [ONE]  # return quantity untouched
     assert controller._desk.restock == {0}  # restock toggle untouched
     assert controller._desk.reason == "Changed their mind"
-    assert "Receipt #1 reprinted." in controller.view["refund"]["reprintStatus"]
+    assert controller.view["refund"]["reprintStatus"] == "Receipt reprinted."
     assert controller.view["refund"]["printerAlert"] == ""
 
 
@@ -429,7 +429,8 @@ def test_historical_reprint_in_demo_mode_shows_simulated_feedback() -> None:
     controller.refundOpen(1)
     controller.refundReprint()
     _until(lambda: not controller.view["refund"]["printing"])
-    assert "simulated" in controller.view["refund"]["reprintStatus"].lower()
+    assert controller.view["refund"]["reprintStatus"] == "Receipt reprinted."
+    assert "simulated" in controller.view["refund"]["simulated"].lower()
 
 
 def test_printer_failure_during_historical_reprint_shows_inline_alert_without_blocking_refund() -> None:

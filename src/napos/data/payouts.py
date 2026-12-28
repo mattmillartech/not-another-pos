@@ -147,24 +147,94 @@ class PayoutStore:
 
     # ----- looking back -----
 
-    def between(self, bounds: tuple[int, int], limit: int, offset: int = 0) -> list[Payout]:
+    @staticmethod
+    def _like(text: str) -> str:
+        escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        return f"%{escaped}%"
+
+    def _history_where(
+        self,
+        bounds: tuple[int, int],
+        payee: str = "",
+        kind: str = "",
+        source: str = "",
+    ) -> tuple[str, list[object]]:
+        clauses = [IN_PERIOD]
+        params: list[object] = [*bounds]
+        if cleaned := payee.strip():
+            # By the name on the payout, or by the payee's name now, which finds what they were paid under others.
+            clauses.append(
+                "(p.payee LIKE ? ESCAPE '\\' OR p.payee_id IN (SELECT id FROM payee WHERE name LIKE ? ESCAPE '\\'))"
+            )
+            params += [self._like(cleaned)] * 2
+        if kind:
+            clauses.append("p.kind = ?")
+            params.append(kind)
+        if source:
+            clauses.append("p.source = ?")
+            params.append(source)
+        return " AND ".join(clauses), params
+
+    def between(
+        self,
+        bounds: tuple[int, int],
+        limit: int,
+        offset: int = 0,
+        *,
+        payee: str = "",
+        kind: str = "",
+        source: str = "",
+    ) -> list[Payout]:
         """Payouts and reversals made in a period, newest first."""
+        where, params = self._history_where(bounds, payee, kind, source)
         rows = self.db.execute(
-            f"SELECT {COLUMNS} FROM payout p WHERE {IN_PERIOD} ORDER BY p.id DESC LIMIT ? OFFSET ?",
-            (*bounds, limit, offset),
+            f"SELECT {COLUMNS} FROM payout p WHERE {where} ORDER BY p.id DESC LIMIT ? OFFSET ?",
+            (*params, limit, offset),
         ).fetchall()
         return [Payout(*row) for row in rows]
 
-    def count(self, bounds: tuple[int, int]) -> int:
-        return int(self.db.execute(f"SELECT count(*) FROM payout p WHERE {IN_PERIOD}", bounds).fetchone()[0])
+    def all_between(
+        self,
+        bounds: tuple[int, int],
+        *,
+        payee: str = "",
+        kind: str = "",
+        source: str = "",
+    ) -> list[Payout]:
+        """All matching payouts and reversals in a period, oldest first, for CSV export."""
+        where, params = self._history_where(bounds, payee, kind, source)
+        rows = self.db.execute(
+            f"SELECT {COLUMNS} FROM payout p WHERE {where} ORDER BY p.id",
+            params,
+        ).fetchall()
+        return [Payout(*row) for row in rows]
 
-    def totals(self, bounds: tuple[int, int]) -> list[PayeeTotal]:
+    def count(
+        self,
+        bounds: tuple[int, int],
+        *,
+        payee: str = "",
+        kind: str = "",
+        source: str = "",
+    ) -> int:
+        where, params = self._history_where(bounds, payee, kind, source)
+        return int(self.db.execute(f"SELECT count(*) FROM payout p WHERE {where}", params).fetchone()[0])
+
+    def totals(
+        self,
+        bounds: tuple[int, int],
+        *,
+        payee: str = "",
+        kind: str = "",
+        source: str = "",
+    ) -> list[PayeeTotal]:
         """What each payee was paid in a period, under the name of their latest payout in it."""
+        where, params = self._history_where(bounds, payee, kind, source)
         rows = self.db.execute(
             "SELECT p.payee, p.kind, sum(CASE WHEN p.source = ? THEN p.paid ELSE 0 END),"
             " sum(CASE WHEN p.source = ? THEN 0 ELSE p.paid END), max(p.id)"
-            f" FROM payout p WHERE {IN_PERIOD} GROUP BY p.payee_id",
-            (CASH, CASH, *bounds),
+            f" FROM payout p WHERE {where} GROUP BY p.payee_id",
+            (CASH, CASH, *params),
         ).fetchall()
         found = [PayeeTotal(payee, kind, cash, other) for payee, kind, cash, other, _ in rows]
         return sorted(found, key=lambda total: (total.payee.casefold(), total.kind.casefold()))
