@@ -9,7 +9,7 @@ from functools import lru_cache
 from ..domain.money import line_total
 from ..domain.payouts import Payout
 from ..domain.refunds import CASH
-from ..domain.reports import Entry, Layout, Payments, VoucherEntry, Way, returned, sold
+from ..domain.reports import Corrected, Entry, Layout, Payments, VoucherEntry, Way, returned, sold
 from .database import transaction
 from .payouts import COLUMNS as PAYOUT_COLUMNS
 from .store import CHANGE, Store
@@ -30,6 +30,7 @@ class Close:
     refund: int = 0
     payout: int = 0
     invoice_payment: int = 0
+    payment_correction: int = 0
 
 
 @dataclass(frozen=True)
@@ -48,6 +49,7 @@ class CloseRecord:
     invoice_cash: int
     expected: int
     counted: int
+    cash_corrections: int = 0  # corrections of its own sales, which its expected cash took in
 
     @property
     def difference(self) -> int:
@@ -102,7 +104,7 @@ class ReportStore:
         """All recorded day closes, newest first."""
         rows = self.db.execute(
             "SELECT id, at, closed_by, opening_float, cash_sales, cash_refunds, top_ups, drops,"
-            " payouts, invoice_cash, expected, counted FROM day_close ORDER BY id DESC"
+            " payouts, invoice_cash, expected, counted, cash_corrections FROM day_close ORDER BY id DESC"
         ).fetchall()
         return [CloseRecord(*row) for row in rows]
 
@@ -110,7 +112,7 @@ class ReportStore:
         """One recorded day close by id, or None if not found."""
         row = self.db.execute(
             "SELECT id, at, closed_by, opening_float, cash_sales, cash_refunds, top_ups, drops,"
-            " payouts, invoice_cash, expected, counted FROM day_close WHERE id = ?",
+            " payouts, invoice_cash, expected, counted, cash_corrections FROM day_close WHERE id = ?",
             (close_id,),
         ).fetchone()
         return CloseRecord(*row) if row else None
@@ -125,8 +127,8 @@ class ReportStore:
     def between_closes(self, back: int) -> Reach:
         """What came after the last close (0), or in the closed day that many before it."""
         rows = self.db.execute(
-            "SELECT at, last_sale, last_refund, last_payout, last_invoice_payment FROM day_close"
-            " ORDER BY id DESC LIMIT 2 OFFSET ?",
+            "SELECT at, last_sale, last_refund, last_payout, last_invoice_payment, last_payment_correction"
+            " FROM day_close ORDER BY id DESC LIMIT 2 OFFSET ?",
             (max(back - 1, 0),),
         ).fetchall()
         closes = [Close(*row) for row in rows]
@@ -217,13 +219,39 @@ class ReportStore:
             " ORDER BY min(i.id)",
             values,
         ).fetchall()
+        corrections = self.corrections(reach)
+        moved: dict[str, int] = {}
+        for each in corrections:
+            moved[each.old_method] = moved.get(each.old_method, 0) - each.old_amount
+            moved[each.new_method] = moved.get(each.new_method, 0) + each.new_amount
         ways = tuple(
-            Way(method, *took.get(method, (0, 0)), gave.get(method, 0)) for method in dict.fromkeys([*took, *gave])
+            Way(method, *took.get(method, (0, 0)), gave.get(method, 0), moved.get(method, 0))
+            for method in dict.fromkeys([*took, *gave, *moved])
         )
         settled = money + held + forfeited
         return Payments(
-            ways, sales, sale_rounding, goods_back, settled, forfeited, reversals, undone, tuple(map(tuple, invoices))
+            ways,
+            sales,
+            sale_rounding,
+            goods_back,
+            settled,
+            forfeited,
+            reversals,
+            undone,
+            tuple(map(tuple, invoices)),
+            corrections,
         )
+
+    def corrections(self, reach: Reach) -> tuple[Corrected, ...]:
+        """The corrections made in the period, oldest first, whenever their sales were."""
+        where, values = reach.rows("payment_correction", "c")
+        rows = self.db.execute(
+            "SELECT c.sale_id, s.at, c.at, c.old_method, c.old_amount, c.new_method, c.new_amount, c.reason,"
+            " c.clerk, c.authorised_by FROM payment_correction c JOIN sale s ON s.id = c.sale_id"
+            f" WHERE {where} ORDER BY c.id",
+            values,
+        )
+        return tuple(Corrected(sale, local(sold_at), local(at), *rest) for sale, sold_at, at, *rest in rows)
 
     # ----- vouchers -----
 

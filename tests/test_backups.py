@@ -13,9 +13,6 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-
 from PySide6.QtCore import QCoreApplication
 from PySide6.QtGui import QGuiApplication
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
@@ -224,8 +221,11 @@ class Screens:
 
 
 @pytest.fixture
-def screens(till: Till) -> Iterator[Screens]:
-    assert QGuiApplication.instance() or QGuiApplication([])
+def screens(till: Till, qt_app: QGuiApplication, monkeypatch: pytest.MonkeyPatch) -> Iterator[Screens]:
+    assert qt_app
+    # Closing gives a slow drive only so long. A busy test machine can be slower than that, so these
+    # screens wait for the copy; the test of giving up sets its own limit.
+    monkeypatch.setattr(backing_up, "CLOSE_WAIT", None)
     made = Screens(till)
     made.settle()
     yield made
@@ -769,7 +769,8 @@ def test_the_room_a_copy_needs_is_the_size_of_the_copy(
         assert [path.name for path in copies(usb)] == names
     else:
         take(till, usb)
-        assert [path.name for path in copies(usb)] == [*names[1:], backups.name_for(START)]
+        # Both go: the copy needs the room of both, and the first one's counts although the drive has not said so.
+        assert [path.name for path in copies(usb)] == [*names[2:], backups.name_for(START)]
 
 
 # ----- the export is made beside the database, and then copied -----
@@ -1093,3 +1094,31 @@ def test_mid_batch_unlink_failure_stops_early_without_deleting_extra_history(
 
     # names[0] was removed before hitting the stuck file; names[2] and names[3] must be preserved.
     assert [path.name for path in copies(usb)] == names[1:]
+
+
+def test_a_drive_slow_to_report_freed_room_does_not_lose_more_copies_than_needed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    names = older(tmp_path, 5000, 4000, 3000, 2000, 1000)
+    for name in names:
+        (tmp_path / name).write_bytes(bytes(1_000))
+    full_drive = shutil._ntuple_diskusage(5_000, 5_000, 0)  # type: ignore[attr-defined]
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: full_drive)  # says full whatever is removed
+
+    assert backups._make_room(tmp_path / backups.name_for(START), 2_000)
+
+    assert [path.name for path in copies(tmp_path)] == names[2:]
+
+
+def test_a_drive_slow_to_report_freed_room_is_still_given_everything_a_large_copy_needs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    names = older(tmp_path, 5000, 4000, 3000, 2000, 1000)
+    for name in names:
+        (tmp_path / name).write_bytes(bytes(1_000))
+    full_drive = shutil._ntuple_diskusage(5_000, 5_000, 0)  # type: ignore[attr-defined]
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: full_drive)  # says full whatever is removed
+
+    assert backups._make_room(tmp_path / backups.name_for(START), 4_000)
+
+    assert [path.name for path in copies(tmp_path)] == names[4:]

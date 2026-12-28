@@ -126,13 +126,17 @@ def _make_room(made: Path, size: int) -> bool:
             log.warning("an old backup could not be measured: %s", error)
     reclaimable = sum(bytes_ for _, bytes_ in old)
     removed = False
+    # A drive may be slow to report what was freed, so what has been removed counts as room too.
+    at_first, freed = shutil.disk_usage(made.parent).free, 0
     for path, bytes_ in old:
         free = shutil.disk_usage(made.parent).free
-        if removed and free >= size:
+        # Less free than at first means something else is writing: then only what the drive says counts.
+        room = free if free < at_first else max(free, at_first + freed)
+        if removed and room >= size:
             return True
         # Where something else has filled the drive, or what is left will not go, giving up the history
         # would gain nothing. Asked again before each one, without those that could not be removed.
-        if free + reclaimable < size:
+        if room + reclaimable < size:
             break
         reclaimable -= bytes_
         try:
@@ -140,7 +144,7 @@ def _make_room(made: Path, size: int) -> bool:
         except OSError as error:
             log.warning("an old backup could not be removed: %s", error)
         else:
-            removed = True
+            removed, freed = True, freed + bytes_
     return removed
 
 
