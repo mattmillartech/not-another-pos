@@ -110,16 +110,16 @@ Item {
             y: 64
             spacing: 8
             Btn {
-                width: 176
-                height: 42
+                width: 186
+                height: 48
                 size: Theme.fontBodySm
                 selected: c.mode !== "denominations"
                 text: "Lump sum"
                 onTapped: screen.app.setCloseMode("lump_sum")
             }
             Btn {
-                width: 196
-                height: 42
+                width: 186
+                height: 48
                 size: Theme.fontBodySm
                 selected: c.mode === "denominations"
                 text: "Count bills & coins"
@@ -130,21 +130,21 @@ Item {
         // Lump-sum numeric keypad mode
         Item {
             visible: c.mode !== "denominations"
-            Label { x: 620; y: 112; font.pixelSize: Theme.fontMd; text: "Type the counted cash" }
-            Label { x: 620; y: 134; font.pixelSize: Theme.fontDisplaySm; text: "$" + (v.entry || "0") }
+            Label { x: 620; y: 118; font.pixelSize: Theme.fontMd; text: "Type the counted cash" }
+            Label { x: 620; y: 138; font.pixelSize: Theme.fontDisplaySm; text: "$" + (v.entry || "0") }
             Keypad { app: screen.app; x: 620; y: 182; keyHeight: 52 }
         }
 
-        // Bill & coin denomination counter mode
+        // Bill & coin denomination counter mode — tile grid
         Item {
-            visible: c.mode === "denominations"
+            visible: c.mode === "denominations" && !(c.editingDenomination > 0)
 
             // Running total and Clear card
             Rectangle {
                 x: 620
-                y: 112
+                y: 120
                 width: 380
-                height: 58
+                height: 56
                 radius: Theme.radiusMd
                 color: Theme.surface
                 border.color: Theme.borderSubtle
@@ -153,14 +153,14 @@ Item {
                     x: 12
                     y: 4
                     width: 272
-                    height: 28
+                    height: 26
                     font.pixelSize: Theme.fontHeading
                     font.bold: true
                     text: c.denominationTotal || "$0.00"
                 }
                 Label {
                     x: 12
-                    y: 34
+                    y: 32
                     width: 272
                     height: 18
                     font.pixelSize: Theme.fontSm
@@ -169,190 +169,152 @@ Item {
                     text: c.denominationStatus || ""
                 }
                 Btn {
-                    x: 292
-                    y: 8
+                    x: 296
+                    y: 4
                     width: 76
-                    height: 42
+                    height: 48
                     size: Theme.fontBodySm
                     text: "Clear"
                     onTapped: screen.app.clearDenominations()
                 }
             }
 
-            // Two-column 12-denomination touch stepper grid
-            Rectangle {
+            // 3x4 grid of 121x52 tappable denomination tiles (tap a tile to enter count on the keypad)
+            Item {
                 x: 620
-                y: 176
+                y: 184
                 width: 380
-                height: 236
-                radius: Theme.radiusMd
-                color: Theme.surface
-                border.color: Theme.borderSubtle
+                height: 226
 
-                Row {
-                    x: 8
-                    y: 6
-                    spacing: 8
-
-                    // Left column: $100, $50, $20, $10, $5, $2
-                    Column {
-                        width: 178
-                        spacing: 4
-                        Repeater {
-                            model: [0, 1, 2, 3, 4, 5]
-                            Item {
-                                readonly property var row: (c.denominations && c.denominations.length > modelData) ? c.denominations[modelData] : ({ "cents": 0, "label": "", "count": 0, "subtotal": "$0.00" })
-                                width: 178
-                                height: 34
-
-                                Label {
-                                    x: 0
-                                    y: 0
-                                    width: 62
-                                    height: 17
-                                    verticalAlignment: Text.AlignVCenter
-                                    font.pixelSize: Theme.fontSm
-                                    font.bold: true
-                                    text: parent.row.label
-                                }
-                                Label {
-                                    x: 0
-                                    y: 18
-                                    width: 62
-                                    height: 15
-                                    verticalAlignment: Text.AlignVCenter
-                                    elide: Text.ElideRight
-                                    font.pixelSize: Theme.fontXs
-                                    color: Theme.textMuted
-                                    text: parent.row.subtotal
-                                }
-                                Btn {
-                                    x: 64
-                                    y: 1
-                                    width: 36
-                                    height: 32
-                                    size: Theme.fontBody
-                                    text: "-"
-                                    enabled: parent.row.count > 0
-                                    onTapped: screen.app.stepDenomination(parent.row.cents, -1)
-                                }
-                                Label {
-                                    x: 102
-                                    y: 1
-                                    width: 34
-                                    height: 32
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
-                                    font.pixelSize: Theme.fontMd
-                                    font.bold: true
-                                    text: String(parent.row.count)
-                                }
-                                Btn {
-                                    x: 138
-                                    y: 1
-                                    width: 36
-                                    height: 32
-                                    size: Theme.fontBody
-                                    text: "+"
-                                    onTapped: screen.app.stepDenomination(parent.row.cents, 1)
-                                }
-                            }
-                        }
-                    }
-
-                    // Right column: $1, 50c, 25c, 10c, 5c, 1c
-                    Column {
-                        width: 178
-                        spacing: 4
-                        Repeater {
-                            model: [6, 7, 8, 9, 10, 11]
-                            Item {
-                                readonly property var row: (c.denominations && c.denominations.length > modelData) ? c.denominations[modelData] : ({ "cents": 0, "label": "", "count": 0, "subtotal": "$0.00" })
-                                width: 178
-                                height: 34
-
-                                Label {
-                                    x: 0
-                                    y: 0
-                                    width: 62
-                                    height: 17
-                                    verticalAlignment: Text.AlignVCenter
-                                    font.pixelSize: Theme.fontSm
-                                    font.bold: true
-                                    text: parent.row.label
-                                }
-                                Label {
-                                    x: 0
-                                    y: 18
-                                    width: 62
-                                    height: 15
-                                    verticalAlignment: Text.AlignVCenter
-                                    elide: Text.ElideRight
-                                    font.pixelSize: Theme.fontXs
-                                    color: Theme.textMuted
-                                    text: parent.row.subtotal
-                                }
-                                Btn {
-                                    x: 64
-                                    y: 1
-                                    width: 36
-                                    height: 32
-                                    size: Theme.fontBody
-                                    text: "-"
-                                    enabled: parent.row.count > 0
-                                    onTapped: screen.app.stepDenomination(parent.row.cents, -1)
-                                }
-                                Label {
-                                    x: 102
-                                    y: 1
-                                    width: 34
-                                    height: 32
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
-                                    font.pixelSize: Theme.fontMd
-                                    font.bold: true
-                                    text: String(parent.row.count)
-                                }
-                                Btn {
-                                    x: 138
-                                    y: 1
-                                    width: 36
-                                    height: 32
-                                    size: Theme.fontBody
-                                    text: "+"
-                                    onTapped: screen.app.stepDenomination(parent.row.cents, 1)
-                                }
-                            }
-                        }
+                Repeater {
+                    model: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+                    Btn {
+                        readonly property var row: (c.denominations && c.denominations.length > modelData) ? c.denominations[modelData] : ({ "cents": 0, "label": "", "count": 0, "subtotal": "$0.00" })
+                        x: (modelData % 3) * 129
+                        y: Math.floor(modelData / 3) * 58
+                        width: 121
+                        height: 52
+                        size: Theme.fontMd
+                        selected: row.count > 0
+                        text: row.label
+                        rightText: String(row.count)
+                        note: row.count > 0 ? row.subtotal : ""
+                        onTapped: screen.app.selectDenomination(row.cents)
                     }
                 }
             }
         }
 
-        Btn { x: 620; y: 420; width: 380; height: 64; primary: !c.canFinish; text: "Save count"; enabled: !!c.canSave; reason: "Type counted cash"; onTapped: screen.app.saveCount() }
-        Btn { x: 620; y: 496; width: 380; height: 64; primary: !!c.canFinish; text: "Finish day"; enabled: !!c.canFinish; reason: c.stale ? "Count drawer again" : (c.finishReason || "").indexOf("unfinished") !== -1 ? "Finish checkout first" : "Save a count first"; onTapped: screen.app.finishDay() }
-        Column {
-            x: 620
-            y: 572
-            width: 392
-            spacing: 8
-            Label {
-                width: 392
-                wrapMode: Text.WordWrap
-                font.pixelSize: Theme.fontBody
-                font.bold: true
-                color: Theme.danger
-                visible: !c.canFinish && !!c.finishReason && c.finishReason !== staleWarning.text
-                text: c.finishReason || ""
+        // Bill & coin denomination counter mode — integer keypad for the tapped denomination
+        Item {
+            visible: c.mode === "denominations" && c.editingDenomination > 0
+
+            Rectangle {
+                x: 620
+                y: 120
+                width: 380
+                height: 64
+                radius: Theme.radiusMd
+                color: Theme.surface
+                border.color: Theme.borderSubtle
+
+                Label {
+                    x: 12
+                    y: 4
+                    width: 210
+                    height: 20
+                    font.pixelSize: Theme.fontSm
+                    color: Theme.textMuted
+                    text: (c.editingLabel || "") + " count" + (c.editingCurrent > 0 ? " (was " + c.editingCurrent + ")" : "")
+                }
+                Label {
+                    x: 12
+                    y: 24
+                    width: 200
+                    height: 36
+                    font.pixelSize: Theme.fontH1
+                    font.bold: true
+                    text: c.editingCount || "0"
+                }
+                Label {
+                    x: 216
+                    y: 18
+                    width: 152
+                    height: 32
+                    horizontalAlignment: Text.AlignRight
+                    verticalAlignment: Text.AlignVCenter
+                    font.pixelSize: Theme.fontHeading
+                    font.bold: true
+                    color: Theme.textPrimary
+                    text: c.editingSubtotal || "$0.00"
+                }
             }
-            Label {
-                visible: c.parkedCount > 0
+
+            Keypad {
+                app: screen.app
+                x: 620
+                y: 192
+                keyWidth: 121
+                keyHeight: 52
+                allowDecimal: false
+            }
+
+            Btn {
+                x: 620
+                y: 432
+                width: 186
+                height: 64
+                text: "Cancel"
+                onTapped: screen.app.cancelDenomination()
+            }
+            Btn {
+                x: 814
+                y: 432
+                width: 186
+                height: 64
+                primary: true
+                text: "Set"
+                onTapped: screen.app.applyDenomination()
+            }
+        }
+
+        Item {
+            visible: !(c.mode === "denominations" && c.editingDenomination > 0)
+            Btn { x: 620; y: 420; width: 380; height: 64; primary: !c.canFinish; text: "Save count"; enabled: !!c.canSave; reason: "Type counted cash"; onTapped: screen.app.saveCount() }
+            Btn {
+                x: 620
+                y: 496
+                width: 380
+                height: 64
+                primary: !!c.canFinish
+                text: "Finish day"
+                enabled: !!c.canFinish
+                reason: c.stale ? "Count drawer again" : c.unsaved ? "Save updated count first" : (c.finishReason || "").indexOf("unfinished") !== -1 ? "Finish checkout first" : "Save a count first"
+                onTapped: screen.app.finishDay()
+            }
+            Column {
+                x: 620
+                y: 572
                 width: 392
-                wrapMode: Text.WordWrap
-                font.pixelSize: Theme.fontMd
-                font.bold: true
-                color: Theme.danger
-                text: (c.parkedCount === 1 ? "1 parked basket is still open." : c.parkedCount + " parked baskets are still open.") + " Resume or discard first, or finish the day and leave " + (c.parkedCount === 1 ? "it" : "them") + " held."
+                spacing: 8
+                Label {
+                    width: 392
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: Theme.fontBody
+                    font.bold: true
+                    color: Theme.danger
+                    visible: !c.canFinish && !!c.finishReason && c.finishReason !== staleWarning.text
+                    text: c.finishReason || ""
+                }
+                Label {
+                    visible: c.parkedCount > 0
+                    width: 392
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: Theme.fontMd
+                    font.bold: true
+                    color: Theme.danger
+                    text: (c.parkedCount === 1 ? "1 parked basket is still open." : c.parkedCount + " parked baskets are still open.") + " Resume or discard first, or finish the day and leave " + (c.parkedCount === 1 ? "it" : "them") + " held."
+                }
             }
         }
     }
