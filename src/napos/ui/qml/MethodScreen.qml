@@ -19,13 +19,12 @@ Item {
         x: 8; y: 128; spacing: 8
         Repeater {
             model: screen.m.rows || []
-            Rectangle {
-                width: 500; height: 62; radius: Theme.radiusMd
-                color: modelData.on ? Theme.selected : Theme.surface
-                border.color: modelData.on ? color : Theme.border
-                Label { x: 12; y: 8; width: 476; font.pixelSize: Theme.fontLg; font.bold: true; color: modelData.on ? Theme.textOnDark : Theme.textPrimary; text: modelData.name }
-                Label { x: 12; y: 36; width: 476; font.pixelSize: Theme.fontMd; color: modelData.on ? Theme.textOnDark : Theme.textMuted; text: modelData.detail }
-                MouseArea { anchors.fill: parent; onClicked: screen.app.methodPick(modelData.key) }
+            ListRow {
+                width: 500; height: 62
+                selected: !!modelData.on
+                onTapped: screen.app.methodPick(modelData.key)
+                Label { x: 12; y: 8; width: 476; font.pixelSize: Theme.fontLg; font.bold: true; color: Theme.textPrimary; text: modelData.name }
+                Label { x: 12; y: 36; width: 476; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: modelData.detail }
             }
         }
     }

@@ -32,7 +32,7 @@ MIN_BOUNDARY_CONTRAST = 3.0
 # Tracked adjacent surfaces for UI boundaries across QML screens.
 CANVAS_BG = "#eef1f4"
 CARD_BG = "#ffffff"
-DISABLED_BTN_BG = "#e4e4e4"
+DISABLED_BTN_BG = "#dde1e5"
 AMBER_BG = "#fff8eb"
 SELL_HEADER_BG = "#1f3b57"
 ADMIN_HEADER_BG = "#6b2d0f"
@@ -100,6 +100,25 @@ def _top_level_props(block: str) -> dict[str, str]:
     return props
 
 
+def _local_int_props(text: str) -> dict[str, int]:
+    """Parse local integer property declarations (e.g. `readonly property int footerHeight: 72`)."""
+    return {
+        match.group(1): int(match.group(2))
+        for match in re.finditer(r"(?:readonly\s+)?property\s+int\s+(\w+)\s*:\s*(\d+)", text)
+    }
+
+
+def _resolve_dim(raw: str | None, default: int, local_ints: dict[str, int]) -> int | None:
+    if raw is None:
+        return default
+    if raw.isdigit():
+        return int(raw)
+    name = raw.rsplit(".", 1)[-1]
+    if re.fullmatch(r"\w+", name) and name in local_ints:
+        return local_ints[name]
+    return None
+
+
 def test_static_qml_btn_target_sizes_and_primary_heights() -> None:
     """Every Btn must be >= 48x48px, every primary: true Btn >= 64px tall, and no compact Btn (< 64px) may set reason."""
     undersized: list[str] = []
@@ -108,12 +127,13 @@ def test_static_qml_btn_target_sizes_and_primary_heights() -> None:
 
     for path in sorted(QML_DIR.glob("*.qml")):
         text = path.read_text(encoding="utf-8")
+        local_ints = _local_int_props(text)
         for line_no, block in _iter_btn_blocks(text):
             props = _top_level_props(block)
             h_raw = props.get("height")
             w_raw = props.get("width")
-            height = int(h_raw) if h_raw and h_raw.isdigit() else (DEFAULT_BTN_HEIGHT if h_raw is None else None)
-            width = int(w_raw) if w_raw and w_raw.isdigit() else (DEFAULT_BTN_WIDTH if w_raw is None else None)
+            height = _resolve_dim(h_raw, DEFAULT_BTN_HEIGHT, local_ints)
+            width = _resolve_dim(w_raw, DEFAULT_BTN_WIDTH, local_ints)
             loc = f"{path.name}:{line_no}"
 
             if height is not None and height < MIN_TARGET_PX:
