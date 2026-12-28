@@ -15,7 +15,7 @@ Item {
         x: 8
         y: 64
         spacing: 5
-        visible: !v.weigh.name && !v.discount.mode && !v.custom.open && !v.parkedOpen && !v.sizes.open
+        visible: !v.weigh.name && !v.discount.mode && !v.custom.open && !v.parkedOpen && !v.sizes.open && !v.taxExemptPanel.open
         Row {
             spacing: 8
             Rectangle {
@@ -151,7 +151,7 @@ Item {
         y: 64
         width: 600
         height: 696
-        visible: !!s.open && !v.weigh.name && !v.discount.mode && !v.custom.open && !v.parkedOpen
+        visible: !!s.open && !v.weigh.name && !v.discount.mode && !v.custom.open && !v.parkedOpen && !v.taxExemptPanel.open
         Label {
             x: 0
             y: 0
@@ -331,6 +331,18 @@ Item {
             Btn { x: 168; y: 536; width: 160; height: 72; primary: true; text: w.action || "Add"; enabled: !!w.valid; reason: v.entry === "" ? "Enter a quantity" : "Whole number required"; onTapped: componentRoot.app.acceptEntry() }
             Label { y: 624; width: 592; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: v.message || (v.entry ? w.blocked || "" : "") }
             Label { x: 340; y: 212; width: 252; wrapMode: Text.WordWrap; color: Theme.textMuted; visible: !!w.discount; text: "Line discount: " + (w.discount || "") }
+            Btn {
+                x: 340
+                y: 456
+                width: 252
+                height: 72
+                visible: !!w.replacing && (!!w.canToggleTax || !!w.saleTaxExempt)
+                selected: !!w.taxExempt
+                enabled: !!w.canToggleTax
+                reason: w.saleTaxExempt ? "Sale is exempt" : ""
+                text: w.taxExempt ? "Tax exempt: on" : "Tax exempt"
+                onTapped: componentRoot.app.toggleLineTaxExempt()
+            }
             Btn { x: 340; y: 536; width: 252; height: 72; visible: !!w.replacing; text: "Discount item"; onTapped: componentRoot.app.openLineDiscount() }
         }
 
@@ -403,8 +415,29 @@ Item {
             }
 
             Label { y: 188; width: 600; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: w.help || "" }
-            Btn { y: 648; width: 328; height: 48; visible: !!w.replacing; text: "Discount item"; onTapped: componentRoot.app.openLineDiscount() }
-            Label { x: 340; y: 661; width: 260; color: Theme.textMuted; visible: !!w.discount; text: "Line discount: " + (w.discount || "") }
+            Btn { y: 648; width: (w.canToggleTax || w.saleTaxExempt) ? 196 : 328; height: 48; visible: !!w.replacing; text: "Discount item"; onTapped: componentRoot.app.openLineDiscount() }
+            Btn {
+                x: 204
+                y: 648
+                width: 196
+                height: 48
+                visible: !!w.replacing && (!!w.canToggleTax || !!w.saleTaxExempt)
+                selected: !!w.taxExempt
+                enabled: !!w.canToggleTax
+                reason: w.saleTaxExempt ? "Sale is exempt" : ""
+                text: w.taxExempt ? "Tax exempt: on" : "Tax exempt"
+                onTapped: componentRoot.app.toggleLineTaxExempt()
+            }
+            Label {
+                x: (w.canToggleTax || w.saleTaxExempt) ? 408 : 340
+                y: 661
+                width: (w.canToggleTax || w.saleTaxExempt) ? 192 : 260
+                fontSizeMode: Text.HorizontalFit
+                minimumPixelSize: 12
+                color: Theme.textMuted
+                visible: !!w.discount
+                text: "Line discount: " + (w.discount || "")
+            }
 
             // Live scale mode
             Item {
@@ -595,6 +628,154 @@ Item {
         }
         Pager { y: 600; page: v.parkedPage; pages: v.parkedPages; onTurned: function(delta) { componentRoot.app.turnParked(delta) } }
         Message { app: componentRoot.app; y: 664; width: 600; height: 32; wrapMode: Text.NoWrap }
+    }
+
+    Item {
+        id: taxExemptPanel
+        property var te: v.taxExemptPanel
+        x: 8
+        y: 64
+        width: 600
+        height: 696
+        visible: !!te.open
+        Label { width: 600; font.pixelSize: Theme.fontH2; font.bold: true; text: "Tax exemption" }
+        Label { y: 36; width: 600; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: "Remove sales tax for this sale without changing till settings." }
+        Label { y: 74; font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.textMuted; text: "REASON" }
+        Grid {
+            y: 98
+            columns: 2
+            spacing: 8
+            Btn {
+                width: 296
+                height: 58
+                size: Theme.fontMd
+                text: (taxExemptPanel.te.reasons || [])[0] || "Charity / non-profit"
+                rightText: taxExemptPanel.te.reason === text ? "Selected" : ""
+                selected: taxExemptPanel.te.reason === text
+                onTapped: componentRoot.app.selectTaxExemptReason(text)
+            }
+            Btn {
+                width: 296
+                height: 58
+                size: Theme.fontMd
+                text: (taxExemptPanel.te.reasons || [])[1] || "School / government"
+                rightText: taxExemptPanel.te.reason === text ? "Selected" : ""
+                selected: taxExemptPanel.te.reason === text
+                onTapped: componentRoot.app.selectTaxExemptReason(text)
+            }
+            Btn {
+                width: 296
+                height: 58
+                size: Theme.fontMd
+                text: (taxExemptPanel.te.reasons || [])[2] || "Reseller"
+                rightText: taxExemptPanel.te.reason === text ? "Selected" : ""
+                selected: taxExemptPanel.te.reason === text
+                onTapped: componentRoot.app.selectTaxExemptReason(text)
+            }
+            Btn {
+                width: 296
+                height: 58
+                size: Theme.fontMd
+                text: (taxExemptPanel.te.reasons || [])[3] || "Agricultural"
+                rightText: taxExemptPanel.te.reason === text ? "Selected" : ""
+                selected: taxExemptPanel.te.reason === text
+                onTapped: componentRoot.app.selectTaxExemptReason(text)
+            }
+        }
+        Btn {
+            y: 230
+            width: 600
+            height: 58
+            size: Theme.fontMd
+            text: (taxExemptPanel.te.reasons || [])[4] || "Other"
+            rightText: taxExemptPanel.te.reason === text ? "Selected" : ""
+            selected: taxExemptPanel.te.reason === text
+            onTapped: componentRoot.app.selectTaxExemptReason(text)
+        }
+        Label { y: 306; font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.textMuted; text: "CERTIFICATE / ID (optional)" }
+        Row {
+            y: 330
+            spacing: 8
+            Rectangle {
+                width: 452
+                height: 52
+                radius: Theme.radiusMd
+                color: Theme.surface
+                border.color: Theme.border
+                Label {
+                    x: 14
+                    width: 424
+                    anchors.verticalCenter: parent.verticalCenter
+                    font.pixelSize: Theme.fontMd
+                    color: taxExemptPanel.te.ref ? Theme.textPrimary : Theme.textSubtle
+                    text: taxExemptPanel.te.ref || "None"
+                }
+            }
+            Btn {
+                width: 140
+                height: 52
+                size: Theme.fontMd
+                text: "Type ID"
+                onTapped: componentRoot.app.editTaxExemptRef()
+            }
+        }
+        Rectangle {
+            y: 400
+            width: 600
+            height: 84
+            radius: Theme.radiusMd
+            color: Theme.surface
+            border.color: Theme.borderSubtle
+            Row {
+                x: 16
+                y: 16
+                spacing: 6
+                Label {
+                    font.pixelSize: Theme.fontMd
+                    color: Theme.textSecondary
+                    text: "Tax removed:"
+                }
+                Label {
+                    font.pixelSize: Theme.fontMd
+                    font.bold: true
+                    color: taxExemptPanel.te.hasRemoved ? Theme.danger : Theme.textMuted
+                    text: taxExemptPanel.te.removed || "$0.00"
+                }
+            }
+            Label {
+                x: 16
+                y: 46
+                font.pixelSize: Theme.fontSm
+                color: Theme.textMuted
+                text: "Down from " + (taxExemptPanel.te.before || "$0.00")
+            }
+            Label {
+                anchors.right: parent.right
+                anchors.rightMargin: 16
+                y: 14
+                font.pixelSize: Theme.fontXs
+                font.bold: true
+                color: Theme.textMuted
+                text: "NEW TOTAL"
+            }
+            Label {
+                anchors.right: parent.right
+                anchors.rightMargin: 16
+                y: 34
+                font.pixelSize: Theme.fontH2
+                font.bold: true
+                color: Theme.textPrimary
+                text: taxExemptPanel.te.after || "$0.00"
+            }
+        }
+        Label { y: 498; width: 600; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: v.message }
+        Row {
+            y: 620
+            spacing: 8
+            Btn { width: 194; height: 68; text: "Cancel"; onTapped: componentRoot.app.closeTaxExempt() }
+            Btn { width: 196; height: 68; primary: true; text: "Apply tax-exempt"; enabled: !!taxExemptPanel.te.canApply; reason: "Pick a reason"; onTapped: componentRoot.app.applyTaxExempt() }
+            Btn { width: 194; height: 68; danger: true; text: "Restore tax"; enabled: !!taxExemptPanel.te.active; reason: "Not exempt"; onTapped: componentRoot.app.clearTaxExempt() }
+        }
     }
 
     Cart { app: componentRoot.app; x: 616; y: 64 }

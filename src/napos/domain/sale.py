@@ -120,6 +120,7 @@ class Line:
     typed_weight: bool = False
     tax_points: int = 0  # the rate when the line was added
     tax_included: bool = False
+    tax_exempt: bool = False
     off: int = 0  # its share of a discount on the sale
     custom: bool = False  # a one-off amount, not a catalogue product
     discount_kind: str = ""  # "", "amount", "percent", or "override"
@@ -185,11 +186,15 @@ class Line:
 
     @property
     def tax(self) -> int:
+        if self.tax_exempt:
+            return 0
         return tax_on(self.total, self.tax_points, self.tax_included)
 
     @property
     def gross(self) -> int:
         """What the customer pays for this line."""
+        if self.tax_exempt:
+            return self.total - tax_on(self.total, self.tax_points, True) if self.tax_included else self.total
         return self.total if self.tax_included else self.total + self.tax
 
 
@@ -232,6 +237,10 @@ class Sale:
     methods: dict[str, Method] = field(default_factory=dict)  # the till's configured methods
     discount: Discount | None = None
     expected: int | None = None  # the total saved with a restored checkout, while its payments stand
+    tax_exempt: bool = False
+    tax_exempt_reason: str = ""
+    tax_exempt_ref: str = ""
+    tax_exempt_by: str = ""
 
     @property
     def shelf_total(self) -> int:
@@ -259,7 +268,10 @@ class Sale:
             offs = self._staff_sale_shares()
         else:
             offs = shares(self.discount_total, [line.subtotal for line in self.lines])
-        return [replace(line, off=off) for line, off in zip(self.lines, offs, strict=True)]
+        return [
+            replace(line, off=off, tax_exempt=line.tax_exempt or self.tax_exempt)
+            for line, off in zip(self.lines, offs, strict=True)
+        ]
 
     @property
     def total(self) -> int:
@@ -280,6 +292,25 @@ class Sale:
     def set_discount(self, discount: Discount | None) -> None:
         self._editable()
         self.discount = discount
+
+    def set_tax_exempt(self, exempt: bool, reason: str = "", ref: str = "", by: str = "") -> None:
+        """Mark or unmark the whole sale as tax-exempt, recording the reason, certificate/ID, and actor."""
+        self._editable()
+        if exempt:
+            self.tax_exempt = True
+            self.tax_exempt_reason = " ".join(reason.split())
+            self.tax_exempt_ref = " ".join(ref.split())
+            self.tax_exempt_by = " ".join(by.split())
+        else:
+            self.tax_exempt = False
+            self.tax_exempt_reason = ""
+            self.tax_exempt_ref = ""
+            self.tax_exempt_by = ""
+
+    def set_line_tax_exempt(self, index: int, exempt: bool) -> None:
+        """Mark or unmark a single line as tax-exempt while keeping its original tax rate."""
+        self._editable()
+        self.lines[index] = replace(self.lines[index], tax_exempt=exempt)
 
     def set_line_discount(self, index: int, kind: str = "", value: int = 0, label: str = "") -> None:
         """Apply or clear a per-line discount or one-off price override on `self.lines[index]`."""
@@ -510,7 +541,8 @@ class Sale:
                 same = _as_sold(line.product) == _as_sold(product)
                 if (
                     same
-                    and (line.tax_points, line.tax_included) == (new.tax_points, new.tax_included)
+                    and (line.tax_points, line.tax_included, line.tax_exempt)
+                    == (new.tax_points, new.tax_included, new.tax_exempt)
                     and (line.discount_kind, line.discount_value, line.discount_cents)
                     == (new.discount_kind, new.discount_value, new.discount_cents)
                 ):
@@ -747,6 +779,10 @@ class ParkedCart:
     note: str = ""
     checkout: str = ""  # kept, so payments reversed before it was parked still belong to its sale
     resumed: bool = False  # it was on the sale screen, and its sale was never finished
+    tax_exempt: bool = False
+    tax_exempt_reason: str = ""
+    tax_exempt_ref: str = ""
+    tax_exempt_by: str = ""
 
     @property
     def item_count(self) -> int:
@@ -755,7 +791,14 @@ class ParkedCart:
     @property
     def sale(self) -> Sale:
         """The basket as it was priced, for its totals."""
-        return Sale(lines=[replace(line) for line in self.lines], discount=self.discount)
+        return Sale(
+            lines=[replace(line) for line in self.lines],
+            discount=self.discount,
+            tax_exempt=self.tax_exempt,
+            tax_exempt_reason=self.tax_exempt_reason,
+            tax_exempt_ref=self.tax_exempt_ref,
+            tax_exempt_by=self.tax_exempt_by,
+        )
 
     @property
     def total(self) -> int:

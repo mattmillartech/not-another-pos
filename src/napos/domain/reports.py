@@ -145,6 +145,7 @@ class Entry(NamedTuple):
     refunds: int
     tax: int  # below zero when it came back
     supplier: str = ""  # as it was when sold; empty for none
+    tax_exempt: bool = False  # marked tax-exempt at checkout
 
     @property
     def net(self) -> int:
@@ -170,6 +171,7 @@ def sold(
     points: int,
     included: bool,
     supplier: str = "",
+    tax_exempt: bool = False,
 ) -> Entry:
     """A line as sold. `shelf` is its price before any discount; `paid` is what the customer owed for it.
 
@@ -177,7 +179,7 @@ def sold(
     """
     gross = shelf - tax_on(shelf, points, True) if included else shelf
     discounts = gross - (paid - tax)
-    return Entry(day, clerk, key, name, category, unit, typed, quantity, gross, discounts, 0, tax, supplier)
+    return Entry(day, clerk, key, name, category, unit, typed, quantity, gross, discounts, 0, tax, supplier, tax_exempt)
 
 
 def returned(
@@ -192,9 +194,12 @@ def returned(
     amount: int,
     tax: int,
     supplier: str = "",
+    tax_exempt: bool = False,
 ) -> Entry:
     """Goods that came back, on the day and under the clerk of the refund. `amount` includes the tax."""
-    return Entry(day, clerk, key, name, category, unit, typed, -quantity, 0, 0, amount - tax, -tax, supplier)
+    return Entry(
+        day, clerk, key, name, category, unit, typed, -quantity, 0, 0, amount - tax, -tax, supplier, tax_exempt
+    )
 
 
 # ----- what was paid -----

@@ -72,6 +72,9 @@ def format_receipt(
     payments: Sequence[tuple[str, int, str]],
     discounts: int = 0,
     tax_total: int = 0,
+    tax_exempt: bool = False,
+    tax_exempt_reason: str = "",
+    tax_exempt_ref: str = "",
     rounding: int = 0,
     change: int = 0,
     prefix: Sequence[str] = (),
@@ -88,6 +91,17 @@ def format_receipt(
     receipt.append(f"Total  {money(total)}")
     if tax_total:
         receipt.append(f"Tax, included above  {money(tax_total)}")
+    if tax_exempt:
+        reason = " ".join(tax_exempt_reason.split())
+        ref = " ".join(tax_exempt_ref.split())
+        if reason and ref:
+            receipt.append(f"Tax-exempt  {reason} ({ref})")
+        elif reason:
+            receipt.append(f"Tax-exempt  {reason}")
+        elif ref:
+            receipt.append(f"Tax-exempt  ({ref})")
+        else:
+            receipt.append("Tax-exempt")
     if rounding:
         receipt.append(f"Cash rounding  {money(rounding)}")
     for label, amount_cents, note in payments:

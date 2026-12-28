@@ -196,6 +196,7 @@ class DrawerAction:
 NAME_LENGTH = 40
 NAME_KEYS = "abcdefghijklmnopqrstuvwxyz0123456789 -'&().,/#@$%:_+"
 CORRECTION_REASONS = ("Stock count", "Damaged", "Spoiled", "Missing")
+TAX_EXEMPT_REASONS = ("Charity / non-profit", "School / government", "Reseller", "Agricultural", "Other")
 
 
 def demo_till(drawer: CashDrawer | None = None) -> Till:
@@ -349,6 +350,9 @@ class Controller(
         self._bg_callbacks: dict[int, Callable[[Any, Exception | None], None]] = {}
         self._admin_notice = ""  # non-error status message on Admin Products (e.g. export saved)
         self._discounting = ""  # "", "staff", "code" or "admin"
+        self._tax_exempt_open = False
+        self._tax_exempt_reason = TAX_EXEMPT_REASONS[0]
+        self._tax_exempt_ref = ""
         self._editing_staff_limit = False
         self._discount_line: int | None = None  # cart line being discounted, or None for whole sale
         self._admin_actor = ""  # the administrator who unlocked the current admin session
@@ -375,7 +379,7 @@ class Controller(
         self._last_z_report: tuple[str, ...] = ()
         self._close_done_method_page = 0
         self._close_done_from_history = False
-        self._undo: tuple[list[Line], Discount | None] | None = None  # the lines and discount before the last removal
+        self._undo: tuple[list[Line], Discount | None, bool, str, str, str] | None = None
         self._parked_open = False
         self._parked_page = 0
         self._active: int | None = None  # the parked cart that the sale on screen was resumed from
@@ -1094,6 +1098,8 @@ class Controller(
             title = naming.title
         elif naming.purpose == "custom":
             title = "Label for custom amount"
+        elif naming.purpose == "tax_exempt_ref":
+            title = "Certificate / ID"
         elif naming.purpose == "drawer_reason":
             title = "Reason for drawer action"
         elif naming.purpose == "note":
@@ -1119,7 +1125,7 @@ class Controller(
             if naming.purpose == "barcode" and self.scanner is not None
             else naming.hint,
             "message": naming.message,
-            "admin": naming.purpose not in ("custom", "note", "search", "invoice", "setup_shop_name")
+            "admin": naming.purpose not in ("custom", "note", "search", "invoice", "setup_shop_name", "tax_exempt_ref")
             and (naming.purpose != "drawer_reason" or self._elevated),
         }
 
@@ -1376,6 +1382,39 @@ class Controller(
             return {"code": "", "title": "New code, 3 to 8 digits"}
         return {"code": self._new_code, "title": f"Code {self._new_code} takes off", "byAmount": self._by_amount}
 
+    def _tax_exempt_view(self) -> dict[str, Any]:
+        if not self._tax_exempt_open:
+            return {}
+        taxed = replace(
+            self.sale,
+            lines=[replace(line) for line in self.sale.lines],
+            tax_exempt=False,
+            tax_exempt_reason="",
+            tax_exempt_ref="",
+            tax_exempt_by="",
+        )
+        exempt = replace(
+            taxed,
+            lines=[replace(line) for line in taxed.lines],
+            tax_exempt=True,
+            tax_exempt_reason=self._tax_exempt_reason,
+            tax_exempt_ref=self._tax_exempt_ref,
+            tax_exempt_by=self._seller,
+        )
+        removed = max(taxed.total - exempt.total, 0)
+        return {
+            "open": True,
+            "reasons": list(TAX_EXEMPT_REASONS),
+            "reason": self._tax_exempt_reason,
+            "ref": self._tax_exempt_ref,
+            "removed": f"-{money(removed)}" if removed else money(0),
+            "hasRemoved": removed > 0,
+            "before": money(taxed.total),
+            "after": money(exempt.total),
+            "active": self.sale.tax_exempt,
+            "canApply": bool(self._tax_exempt_reason) and bool(self.sale.lines) and not self.sale.frozen,
+        }
+
     @Property("QVariantMap", notify=changed)  # type: ignore[arg-type]  # PySide6 stubs omit str type names
     def view(self) -> dict[str, Any]:
         sale = self.sale
@@ -1442,6 +1481,9 @@ class Controller(
             "taxAdded": money(sale.tax_added),
             "taxIncluded": money(sale.tax_included),
             "taxText": self._tax_text(),
+            "taxExempt": sale.tax_exempt,
+            "taxExemptOpen": self._tax_exempt_open,
+            "taxExemptPanel": self._tax_exempt_view(),
             "confirmClear": self._confirm_clear,
             "taxSettings": self._tax_view(),
             "weighSettings": {
@@ -1659,6 +1701,8 @@ class Controller(
             discounts = []
             if cart.discount and sale.discount_total:
                 discounts.append(f"{money(sale.discount_total)} off the sale ({cart.discount.label})")
+            if cart.tax_exempt:
+                discounts.append(f"Tax-exempt ({cart.tax_exempt_reason})" if cart.tax_exempt_reason else "Tax-exempt")
             marked = [line for line in cart.lines if line.discount_kind]
             if len(marked) == 1:
                 discounts.append(f"{marked[0].product.name}: {self._line_discount_text(marked[0])}")
@@ -1715,8 +1759,15 @@ class Controller(
         line_off = self._line_discount_text(line)
         if line_off:
             parts.append(line_off)
+        if line.tax_exempt and not self.sale.tax_exempt:
+            parts.append("Tax exempt")
         if not line.custom and self._product_removed(line.product.key):
             parts.append("Removed from catalogue")
+        shown_total = (
+            line.subtotal - tax_on(line.subtotal, line.tax_points, True)
+            if line.tax_included and (line.tax_exempt or self.sale.tax_exempt)
+            else line.subtotal
+        )
         return {
             "index": index,
             "name": line.product.display_name,
@@ -1725,7 +1776,8 @@ class Controller(
             "weights": weights,
             "weighed": line.product.weighed,
             "custom": line.custom,
-            "total": money(line.subtotal),
+            "taxExempt": line.tax_exempt or self.sale.tax_exempt,
+            "total": money(shown_total),
         }
 
     def _scale_connected(self) -> bool:
@@ -1808,6 +1860,10 @@ class Controller(
         existing = self.sale.lines[self._line] if self._line is not None else None
         replacing = existing is not None
         discount_text = self._line_discount_text(existing) if existing is not None else ""
+        line_tax_exempt = bool(existing is not None and (existing.tax_exempt or self.sale.tax_exempt))
+        can_toggle_tax = bool(
+            existing is not None and (existing.tax_points > 0 or existing.tax_exempt) and not self.sale.tax_exempt
+        )
 
         def cents(quantity: int, tare: int = 0) -> int:
             """What the line would cost, with any discount it already has."""
@@ -1833,6 +1889,9 @@ class Controller(
                 "valid": whole,
                 "blocked": "" if whole else "Type a whole number above zero.",
                 "discount": discount_text,
+                "taxExempt": line_tax_exempt,
+                "canToggleTax": can_toggle_tax,
+                "saleTaxExempt": self.sale.tax_exempt,
             }
 
         gross, net, mode, blocked, can_tare = self._evaluate_weigh()
@@ -1880,6 +1939,9 @@ class Controller(
             "valid": valid,
             "blocked": "" if valid else blocked,
             "discount": discount_text,
+            "taxExempt": line_tax_exempt,
+            "canToggleTax": can_toggle_tax,
+            "saleTaxExempt": self.sale.tax_exempt,
         }
 
     def _typed_cents(self) -> int | None:
@@ -2250,6 +2312,10 @@ class Controller(
 
     def _tax_text(self) -> str:
         sale = self.sale
+        if sale.tax_exempt:
+            if sale.tax_exempt_reason:
+                return f"Exempt \u00b7 {sale.tax_exempt_reason} ({money(0)})"
+            return f"Exempt ({money(0)})"
         added = sale.tax_added
         included = sale.tax_included
         if added and included:
@@ -2258,6 +2324,8 @@ class Controller(
             return f"+{money(added)} tax added"
         if included:
             return f"Includes {money(included)} tax"
+        if any(line.tax_exempt for line in sale.lines):
+            return f"Exempt ({money(0)})"
         return ""
 
     def _choice_name(self, choice: str) -> str:
@@ -2514,6 +2582,7 @@ class Controller(
         self._drop_new_rate()
         self._ask = None
         self._discounting, self._discount_line, self._new_code = "", None, None
+        self._tax_exempt_open = False
         self._editing_staff_limit = False
         self._naming, self._new_name, self._new_barcode = None, "", ""
         self._attaching, self._attach_picked = "", False
@@ -2677,6 +2746,7 @@ class Controller(
             self._confirm_clear = False
             self._reset_weighing()
             self._size_group, self._size_page = None, 0
+            self._tax_exempt_open = False
             self._start_discount(None)
             self._custom, self._custom_label, self._custom_tax = False, "", ""
             self._parked_open, self._confirm_discard = False, None
@@ -2688,6 +2758,7 @@ class Controller(
             self._confirm_clear = False
             index = self._line
             self._reset_weighing()
+            self._tax_exempt_open = False
             self._start_discount(index)
             self._parked_open, self._confirm_discard = False, None
             self._emit()
@@ -2720,6 +2791,89 @@ class Controller(
     @Slot()
     def closeDiscount(self) -> None:
         self._discounting, self._discount_line, self._entry = "", None, ""
+        self._emit()
+
+    # ----- tax exemption -----
+
+    @Slot()
+    def openTaxExempt(self) -> None:
+        if not self._can_edit() or not self.sale.lines:
+            return
+        if not self.tax.enabled and not self.sale.tax_exempt and not any(line.tax_points for line in self.sale.lines):
+            return
+        self._confirm_clear = False
+        self._reset_weighing()
+        self._size_group, self._size_page = None, 0
+        self._discounting, self._discount_line, self._entry = "", None, ""
+        self._custom, self._custom_label, self._custom_tax = False, "", ""
+        self._parked_open, self._confirm_discard = False, None
+        self._tax_exempt_reason = self.sale.tax_exempt_reason or TAX_EXEMPT_REASONS[0]
+        self._tax_exempt_ref = self.sale.tax_exempt_ref
+        self._tax_exempt_open = True
+        self._emit()
+
+    @Slot()
+    def closeTaxExempt(self) -> None:
+        self._tax_exempt_open = False
+        if self._naming and self._naming.purpose == "tax_exempt_ref":
+            self._naming = None
+        self._emit()
+
+    @Slot(str)
+    def selectTaxExemptReason(self, reason: str) -> None:
+        if self._tax_exempt_open and self._can_edit() and reason in TAX_EXEMPT_REASONS:
+            self._tax_exempt_reason = reason
+            self._emit()
+
+    @Slot()
+    def editTaxExemptRef(self) -> None:
+        if self._tax_exempt_open and self._can_edit():
+            self._naming = Naming("tax_exempt_ref", self._tax_exempt_ref)
+            self._emit()
+
+    @Slot()
+    def applyTaxExempt(self) -> None:
+        if not self._tax_exempt_open or not self._can_edit() or not self.sale.lines:
+            return
+        if not self._tax_exempt_reason:
+            return
+        self._confirm_clear = False
+        self._undo = self._basket()
+        self.sale.set_tax_exempt(True, self._tax_exempt_reason, self._tax_exempt_ref, self._seller)
+        self._tax_exempt_open = False
+        if self._naming and self._naming.purpose == "tax_exempt_ref":
+            self._naming = None
+        self._emit()
+
+    @Slot()
+    def clearTaxExempt(self) -> None:
+        if not self._can_edit():
+            return
+        if not self.sale.tax_exempt:
+            self._tax_exempt_open = False
+            self._emit()
+            return
+        self._confirm_clear = False
+        self._undo = self._basket()
+        self.sale.set_tax_exempt(False)
+        self._tax_exempt_open = False
+        self._tax_exempt_ref = ""
+        if self._naming and self._naming.purpose == "tax_exempt_ref":
+            self._naming = None
+        self._emit()
+
+    @Slot()
+    def toggleLineTaxExempt(self) -> None:
+        if not self._can_edit() or self._line is None or not 0 <= self._line < len(self.sale.lines):
+            return
+        if self.sale.tax_exempt:
+            return
+        line = self.sale.lines[self._line]
+        if not line.tax_points and not line.tax_exempt:
+            return
+        self._confirm_clear = False
+        self._undo = self._basket()
+        self.sale.set_line_tax_exempt(self._line, not line.tax_exempt)
         self._emit()
 
     @Slot()
@@ -2849,6 +3003,7 @@ class Controller(
         self._reset_weighing()
         self._size_group, self._size_page = None, 0
         self._discounting, self._discount_line = "", None
+        self._tax_exempt_open = False
 
     @Slot()
     def openCustomAmount(self) -> None:
@@ -2921,6 +3076,7 @@ class Controller(
             return
         self._confirm_clear = False
         self._custom, self._custom_label, self._custom_tax = False, "", ""
+        self._tax_exempt_open = False
         self._unknown_code = ""
         self._size_group, self._size_page = group, 0
         self._emit()
@@ -3200,6 +3356,7 @@ class Controller(
             self._tare_admin_ok, self._weight_admin_ok = False, False
             self._weigh_by("scale" if line.product.weighed and self._scale_connected() else "manual")
             self._size_group, self._size_page = None, 0
+            self._tax_exempt_open = False
             self._parked_open, self._confirm_discard = False, None
             self._emit()
 
@@ -3280,6 +3437,8 @@ class Controller(
         message = ""
         if not self.sale.lines:  # a discount does not carry over to the next customer
             self.sale.discount, self._discounting = None, ""
+            self.sale.set_tax_exempt(False)
+            self._tax_exempt_open = False
             self._checkout = uuid4().hex
             self._allowed = set()  # nor does the answer to "Sell anyway"
         else:
@@ -3303,25 +3462,45 @@ class Controller(
         self.sale.lines.clear()
         self._checkout = uuid4().hex  # a reversal recorded so far belongs to this customer, not the next
         self.sale.discount, self._discounting, self._discount_line = None, "", None
+        self.sale.set_tax_exempt(False)
+        self._tax_exempt_open = False
         self._allowed = set()
         self._emit()
 
-    def _basket_before_discount(self, index: int) -> tuple[list[Line], Discount | None] | None:
+    def _basket_before_discount(self, index: int) -> tuple[list[Line], Discount | None, bool, str, str, str] | None:
         """What Undo may bring back. Never an admin's price or discount that has been taken off since."""
         return None if self._admins_line_discount(self.sale.lines[index]) else self._basket()
 
-    def _basket(self) -> tuple[list[Line], Discount | None]:
-        return [replace(line) for line in self.sale.lines], self.sale.discount
+    def _basket(self) -> tuple[list[Line], Discount | None, bool, str, str, str]:
+        return (
+            [replace(line) for line in self.sale.lines],
+            self.sale.discount,
+            self.sale.tax_exempt,
+            self.sale.tax_exempt_reason,
+            self.sale.tax_exempt_ref,
+            self.sale.tax_exempt_by,
+        )
 
     @Slot()
     def undo(self) -> None:
         if self._undo is not None and self._can_edit():
             self._confirm_clear = False
-            (self.sale.lines, self.sale.discount), self._undo = self._undo, None
+            (
+                (
+                    self.sale.lines,
+                    self.sale.discount,
+                    self.sale.tax_exempt,
+                    self.sale.tax_exempt_reason,
+                    self.sale.tax_exempt_ref,
+                    self.sale.tax_exempt_by,
+                ),
+                self._undo,
+            ) = self._undo, None
             if self._line is not None:  # its position in the old list means nothing now
                 self._reset_weighing()
             if self._discount_line is not None:
                 self._discounting, self._discount_line, self._entry = "", None, ""
+            self._tax_exempt_open = False
             self._emit()
 
     # ----- parked carts -----
@@ -3346,6 +3525,7 @@ class Controller(
         self._allowed, self._ask, self._undo, self._cart_back = set(), None, None, 0
         self._reset_weighing()
         self._discounting, self._discount_line = "", None
+        self._tax_exempt_open, self._tax_exempt_reason, self._tax_exempt_ref = False, TAX_EXEMPT_REASONS[0], ""
         self._custom, self._custom_label, self._custom_tax = False, "", ""
         self._parked_open, self._confirm_discard = False, None
         self._confirm_clear = False
@@ -3378,6 +3558,7 @@ class Controller(
             self._reset_weighing()
             self._size_group, self._size_page = None, 0
             self._discounting, self._discount_line = "", None
+            self._tax_exempt_open = False
             self._custom, self._custom_label, self._custom_tax = False, "", ""
             self._parked_page = 0
         self._emit()
@@ -3428,6 +3609,10 @@ class Controller(
                 line = replace(line, product=replace(line.product, stock=product.stock, hidden=product.hidden))
             sale.lines.append(line)
         sale.discount = cart.discount
+        sale.tax_exempt = cart.tax_exempt
+        sale.tax_exempt_reason = cart.tax_exempt_reason
+        sale.tax_exempt_ref = cart.tax_exempt_ref
+        sale.tax_exempt_by = cart.tax_exempt_by
         self._show_sale(sale, cart.checkout, cart.id, self._clerk)
         (self._notice, self._short), self._notice_page = self._resume_notes(resumed), 0
         if resumed.held:
@@ -4187,6 +4372,9 @@ class Controller(
             payments=payments,
             discounts=sale.shelf_total - sale.subtotal + sale.discount_total,
             tax_total=sale.tax_total,
+            tax_exempt=sale.tax_exempt,
+            tax_exempt_reason=sale.tax_exempt_reason,
+            tax_exempt_ref=sale.tax_exempt_ref,
             rounding=sale.rounding,
             change=change,
             prefix=prefix,
@@ -4211,6 +4399,9 @@ class Controller(
             payments=payments,
             discounts=saved.discount,
             tax_total=saved.tax_total,
+            tax_exempt=saved.tax_exempt,
+            tax_exempt_reason=saved.tax_exempt_reason,
+            tax_exempt_ref=saved.tax_exempt_ref,
             rounding=saved.rounding,
             change=saved.change,
             prefix=(
@@ -4876,6 +5067,11 @@ class Controller(
             return
         if naming.purpose == "custom":
             self._custom_label = name
+            self._naming = None
+            self._emit()
+            return
+        if naming.purpose == "tax_exempt_ref":
+            self._tax_exempt_ref = name
             self._naming = None
             self._emit()
             return

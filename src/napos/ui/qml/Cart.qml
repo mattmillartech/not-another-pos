@@ -94,7 +94,8 @@ Item {
                     font.pixelSize: Theme.fontBodySm
                     fontSizeMode: Text.HorizontalFit
                     minimumPixelSize: 11
-                    color: Theme.textMuted
+                    font.bold: !!v.taxExempt
+                    color: v.taxExempt ? Theme.selected : Theme.textMuted
                     text: v.taxText
                 }
                 Rectangle {
@@ -138,18 +139,19 @@ Item {
             Row {
                 spacing: 8
                 Btn {
-                    width: 128
+                    width: 94
                     height: 48
                     danger: true
                     selected: v.confirmClear
-                    size: v.confirmClear ? 15 : 18
+                    size: v.confirmClear ? 14 : 18
                     text: v.confirmClear ? "Tap again to clear" : "Clear"
                     enabled: v.count > 0 && !v.frozen
                     reason: v.frozen ? "Payment taken" : "Basket is empty"
                     onTapped: componentRoot.app.clear()
                 }
-                Btn { width: 128; height: 48; text: "Hold"; enabled: v.canHold; reason: v.entering ? "Finish entry first" : v.frozen ? "Payment taken" : "Basket is empty"; onTapped: componentRoot.app.holdCart() }
-                Btn { width: 128; height: 48; text: "Discount"; selected: v.discountText !== ""; enabled: v.screen === "sell" && v.count > 0 && !v.frozen && !v.entering; reason: v.entering ? "Finish entry first" : v.frozen ? "Payment taken" : v.count === 0 ? "Basket is empty" : "Return to Sell"; onTapped: componentRoot.app.openDiscount() }
+                Btn { width: 94; height: 48; text: "Hold"; enabled: v.canHold; reason: v.entering ? "Finish entry first" : v.frozen ? "Payment taken" : "Basket is empty"; onTapped: componentRoot.app.holdCart() }
+                Btn { width: 94; height: 48; text: "Discount"; selected: v.discountText !== ""; enabled: v.screen === "sell" && v.count > 0 && !v.frozen && !v.entering; reason: v.entering ? "Finish entry first" : v.frozen ? "Payment taken" : v.count === 0 ? "Basket is empty" : "Return to Sell"; onTapped: componentRoot.app.openDiscount() }
+                Btn { width: 94; height: 48; text: "Tax"; selected: !!v.taxExemptOpen || !!v.taxExempt; enabled: v.screen === "sell" && v.count > 0 && !v.frozen && !v.entering && (!!v.taxSettings.enabled || !!v.taxExempt); reason: v.entering ? "Finish entry first" : v.frozen ? "Payment taken" : v.count === 0 ? "Basket is empty" : v.screen !== "sell" ? "Return to Sell" : "Tax is off"; onTapped: componentRoot.app.openTaxExempt() }
             }
             Btn {
                 width: 400
