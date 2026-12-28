@@ -2448,8 +2448,8 @@ class Controller(
     def _admin_home_view(self) -> dict[str, str]:
         """The line under each tile: what is waiting there."""
         unpaid = InvoiceStore(self.till.store).counts()[0]
-        closes = ReportStore(self.till.store).close_history()
-        last = datetime.fromisoformat(closes[0].at).astimezone() if closes else None
+        last_at = ReportStore(self.till.store).last_close_at()
+        last = datetime.fromisoformat(last_at).astimezone() if last_at else None
         waiting = len(self._agent.desk.proposals) if self._agent else 0
         active_customers = self._customer_service.count_customers("", active_only=True)
         liability = self.till.gift_card_liability()
