@@ -601,10 +601,55 @@ def test_a_backup_from_before_corrections_restores_migrates_and_can_be_corrected
         db = database.connect(folder / "till.db", key)
         store = Store(db)
         store.initialise(demo.PRODUCTS, demo.TAX)
+        pie = store.products(["pie"])[0]
         sale = Sale(cash_step=5)
-        sale.add(store.products(["pie"])[0])
+        sale.add(pie)
         sale.pay_exact("Debit", sale.due)
-        number = store.save_sale("old", "Alex", sale)
+        line = sale.priced()[0]
+        with db:
+            number = int(
+                db.execute(
+                    "INSERT INTO sale (checkout, at, clerk, total, rounding, discount, discount_label, cash_step)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    ("old", store.clock(), "Alex", sale.total, sale.rounding, 0, "", sale.cash_step),
+                ).lastrowid
+            )
+            db.execute(
+                "INSERT INTO sale_line (sale_id, position, product_key, name, price, unit, quantity, net,"
+                " typed_weight, eligible, tax_points, tax, tax_included, discount, discount_kind, discount_value,"
+                " discount_cents, discount_label, gross_weight, tare_weight, tare_source, category, supplier)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    number,
+                    0,
+                    pie.key,
+                    pie.display_name,
+                    pie.price,
+                    pie.unit,
+                    line.quantity,
+                    line.gross,
+                    line.typed_weight,
+                    "",
+                    line.tax_points,
+                    line.tax,
+                    line.tax_included,
+                    line.off,
+                    line.discount_kind,
+                    line.discount_value,
+                    line.discount_cents,
+                    line.discount_label,
+                    line.gross_weight,
+                    line.tare_weight,
+                    line.tare_source,
+                    pie.category,
+                    pie.supplier,
+                ),
+            )
+            db.execute(
+                "INSERT INTO payment (sale_id, position, method, applied, received, vouchers, denomination,"
+                " restricted, same_form, gives_change) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (number, 0, "Debit", sale.due, sale.due, 0, 0, 0, 0, 0),
+            )
         database.backup(db, saved, key)
         db.close()
     assert main(["--restore", str(saved), "--trial", str(folder)]) == 0
