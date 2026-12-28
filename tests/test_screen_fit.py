@@ -534,7 +534,9 @@ def test_admin_search_filters_and_new_category_fit_the_screen(shop: Shop) -> Non
     app = shop.app
     shop.admin("admin")
     shop.clear()
-    shop.tap("New")
+    shop.tap("Category: " + app.view["admin"]["category"])
+    shop.clear()
+    shop.tap("New category")
     shop.write("artisan sourdough bakery")
     assert app.view["admin"]["category"] == "Artisan sourdough bakery"
     shop.clear()
@@ -770,8 +772,9 @@ def test_a_long_supplier_fits_the_product_screen_and_its_report(shop: Shop) -> N
     shop.admin("admin")
     app.pick("pie")
     shop.tap("Supplier: none")
-    shop.write(supplier.lower())
-    assert app.products["pie"].supplier == supplier  # spelled as the one already in use
+    shop.clear()
+    shop.tap(supplier)  # picked from those in use
+    assert app.products["pie"].supplier == supplier
     shop.read(f"Supplier: {supplier}")
     shop.read("In stock: 12")
     shop.clear()
@@ -782,9 +785,8 @@ def test_a_long_supplier_fits_the_product_screen_and_its_report(shop: Shop) -> N
 
     assert area("Correct count").bottom() <= area("Import CSV").top()
     shop.tap(f"Supplier: {supplier}")
-    for _ in supplier:
-        app.nameBack()
-    app.nameOk()
+    shop.clear()
+    shop.tap("No supplier")
     shop.read("Supplier: none")
 
     shop.admin("reports")
@@ -1072,3 +1074,51 @@ def test_the_corrections_button_and_a_backup_warning_share_the_header(shop: Shop
         shop.view.setSource(QUrl())
         app.close()
         till.close()
+
+
+def test_groups_are_made_and_changed_by_tapping_and_everything_fits(shop: Shop) -> None:
+    app = shop.app
+    long = "Hand poured seasonal candle, large size"
+    app.till.put_product(replace(app.products["bread"], name=long, group_name="Winter gift range for the window"))
+    shop.admin("admin")
+    shop.tap("Groups")
+    shop.clear()
+    shop.tap("Winter gift range for the window")
+    shop.clear()
+    shop.read(long)
+    QTest.qWait(QGuiApplication.styleHints().mouseDoubleClickInterval())  # the editor ignores a double tap's second
+    shop.tap("Coffee")
+    assert app.products["coffee"].group_name == "Winter gift range for the window"
+    shop.clear()
+    shop.tap("Remove group")
+    shop.clear()
+    shop.tap("Keep it")
+    shop.tap("Done")
+    shop.tap("Cancel")
+    app.go("sell")
+    app.tap("__group__:Winter gift range for the window")
+    shop.read(long)  # whole, on its choice
+    shop.clear()
+
+
+def test_a_group_that_cannot_be_saved_is_said_on_the_panel(shop: Shop, monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    app = shop.app
+    app.till.put_product(replace(app.products["bread"], group_name="Gifts"))
+    shop.admin("admin")
+    monkeypatch.setattr(app.till.store, "import_products", refuse)
+    for panel in ("Groups", "Gifts"):
+        shop.tap(panel)
+    QTest.qWait(QGuiApplication.styleHints().mouseDoubleClickInterval())  # the editor ignores a double tap's second
+    shop.tap("Coffee")
+    shop.read(app.view["message"])
+    shop.clear()
+    shop.tap("Done")
+    shop.tap("Cancel")
+    app.pick("coffee")
+    shop.tap("Group: none")
+    shop.tap("Gifts")
+    shop.read(app.view["message"])
+    shop.clear()

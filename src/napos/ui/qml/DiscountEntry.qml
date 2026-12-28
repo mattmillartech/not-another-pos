@@ -40,5 +40,5 @@ Item {
                     ? "$" + (root.entry || "0")
                     : (root.entry || "0") + "%"
     }
-    Keypad { app: root.app; x: Math.round((root.width - 328) / 2); y: root.keypadY }
+    Keypad { app: root.app; x: Math.round((root.width - 328) / 2); y: root.keypadY; allowDecimal: root.enteringValue }
 }

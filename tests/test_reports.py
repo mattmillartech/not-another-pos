@@ -41,7 +41,7 @@ from napos.domain.reports import (
     sales_table,
     shown,
     sold,
-    step_date,
+    step_month,
 )
 from napos.domain.sale import Sale
 from napos.domain.tax import TaxSettings
@@ -152,9 +152,8 @@ def test_dates_are_named_and_stepped() -> None:
     assert dates(date(2026, 3, 1), date(2026, 3, 1)).label == "Sun, Mar 1, 2026"
     with pytest.raises(ValueError):
         dates(date(2026, 3, 2), date(2026, 3, 1))
-    assert step_date(date(2026, 3, 31), "month", -1) == date(2026, 2, 28)
-    assert step_date(date(2026, 12, 31), "month", 2) == date(2027, 2, 28)
-    assert step_date(date(2026, 1, 1), "day", -1) == date(2025, 12, 31)
+    assert step_month(date(2026, 3, 31), -1) == date(2026, 2, 28)
+    assert step_month(date(2026, 12, 31), 2) == date(2027, 2, 28)
 
 
 def test_a_layout_names_only_what_the_till_can_report() -> None:
@@ -269,13 +268,19 @@ def test_periods_take_in_whole_days_and_refunds_count_when_they_are_made(
     desk.change()
     desk.choose_period("dates")
     assert desk.first == desk.last == NOON.date()
-    desk.step("first", "month", -1)
-    desk.step("last", "day", 1)  # there are no sales tomorrow
+    desk.open_calendar("first")
+    desk.pick_date(date(2026, 2, 11))
+    desk.open_calendar("last")
+    desk.pick_date(NOON.date() + timedelta(days=1))  # there are no sales tomorrow
+    desk.close_calendar()
     assert (desk.first, desk.last) == (date(2026, 2, 11), NOON.date())
-    desk.step("last", "month", -2)
+    desk.open_calendar("last")
+    desk.pick_date(date(2026, 1, 11))
     assert desk.first == desk.last == date(2026, 1, 11)
-    desk.step("first", "month", 1)
-    desk.step("last", "day", 17)
+    desk.open_calendar("first")
+    desk.pick_date(date(2026, 2, 11))
+    desk.open_calendar("last")
+    desk.pick_date(date(2026, 2, 28))
     desk.show()
     assert desk.label == "Feb 11 to Feb 28, 2026" and desk.table and len(desk.table.rows) == 1
 
@@ -482,7 +487,8 @@ def test_layouts_are_saved_picked_changed_and_deleted(tmp_path: Path) -> None:
         assert desk.toggle_column(name) == ""
     assert "at least one" in desk.toggle_column("total")
     desk.choose_period("dates")
-    desk.step("first", "day", -3)
+    desk.open_calendar("first")
+    desk.pick_date(NOON.date() - timedelta(days=3))
     assert desk.save_as("  Month   end ") == "" and not desk.changed
     assert "already" in desk.save_as("month END") and desk.save_as("") == "Type a name."
     till.close()
