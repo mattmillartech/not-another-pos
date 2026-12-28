@@ -16,25 +16,26 @@ Item {
     Header {
         id: topBar
         app: screen.app
-        admin: true
+        admin: !screen.v.clerkPayouts
         section: true
+        exitShown: !screen.v.clerkPayouts
         title: "Payouts"
         backText: screen.mode === "done" ? "" : screen.mode === "review" ? "Pay out" : screen.mode === "reverse" ? "Payout"
-            : screen.mode === "export" ? "Payouts" : screen.looking ? "History" : "Admin"
+            : screen.mode === "export" ? "Payouts" : screen.looking ? "History" : screen.v.clerkPayouts ? "Sale" : "Admin"
         navEnabled: !(screen.p.files && screen.p.files.busy)
         onBack: {
             if (screen.mode === "review") screen.app.payoutChange()
             else if (screen.mode === "reverse") screen.app.payoutKeep()
             else if (screen.mode === "export") screen.app.payoutCancelExport()
             else if (screen.looking) screen.app.payoutLook(0)
-            else screen.app.go("admin_home")
+            else screen.app.go(screen.v.clerkPayouts ? "sell" : "admin_home")
         }
     }
     Row {
         x: 8
         y: 64
         spacing: 8
-        visible: screen.mode !== "done" && screen.mode !== "reverse" && screen.mode !== "export"
+        visible: !screen.v.clerkPayouts && screen.mode !== "done" && screen.mode !== "reverse" && screen.mode !== "export"
         Repeater {
             model: [["pay", "Pay out"], ["history", "History"], ["payees", "Payees"], ["kinds", "Kinds"], ["rates", "Rates"]]
             Btn { width: 195; selected: screen.p.tab === modelData[0]; text: modelData[1]; onTapped: screen.app.payoutTab(modelData[0]) }

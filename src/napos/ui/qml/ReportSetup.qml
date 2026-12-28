@@ -88,11 +88,11 @@ Item {
     }
     Label { x: 8; y: 534; visible: !screen.pickingDate && screen.r.report === "sales"; font.bold: true; text: "Columns" }
     Grid {
-        x: 8; y: 560; columns: 5; spacing: 8
+        x: 8; y: 556; columns: 5; spacing: 8
         visible: !screen.pickingDate
         Repeater {
             model: screen.r.columns || []
-            Btn { width: screen.r.byMethod ? 144 : 113; height: 44; size: 15; selected: modelData.on; text: modelData.name; onTapped: screen.app.reportColumn(modelData.key) }
+            Btn { width: screen.r.byMethod ? 144 : 113; height: 48; size: 15; selected: modelData.on; text: modelData.name; onTapped: screen.app.reportColumn(modelData.key) }
         }
     }
     Label {
@@ -102,7 +102,7 @@ Item {
     }
     Label {
         id: warning
-        x: 8; y: screen.r.byMethod ? 616 : 658; width: 600; height: screen.r.byMethod ? 72 : 36; wrapMode: Text.WordWrap; verticalAlignment: Text.AlignVCenter; font.bold: true; color: Theme.danger
+        x: 8; y: screen.r.byMethod ? 616 : 662; width: 600; height: screen.r.byMethod ? 72 : 32; wrapMode: Text.WordWrap; verticalAlignment: Text.AlignVCenter; font.bold: true; color: Theme.danger
         visible: !screen.pickingDate
         text: screen.v.message || screen.r.unfinished || ""
     }

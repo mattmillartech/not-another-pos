@@ -111,6 +111,20 @@ class PayoutService:
         self._read()
         return number
 
+    def delete(self, what: str, number: int) -> None:
+        """Remove a payee, kind or rate that nothing relies on. Payouts keep their own copies of names."""
+        if what == "payees":
+            if self.book.paid(number):
+                raise ValueError(f"{self.payees[number].name} has payouts on record. Switch them off instead.")
+        elif what == "kinds":
+            used: list[Payee | Rate] = [*self.payees.values(), *self.rates.values()]
+            if any(one.kind_id == number for one in used):
+                raise ValueError(f"{self.kinds[number].name} has payees or rates. Delete or move those first.")
+        table = {"payees": "payee", "kinds": "payee_kind", "rates": "payout_rate"}[what]
+        with writing():
+            self.book.delete(table, number)
+        self._read()
+
     # ----- paying -----
 
     def _approve(
@@ -142,6 +156,9 @@ class PayoutService:
         attempt, problem = self._approve(clerk, code, now, verified=verified)
         if attempt.person is None:
             return None, attempt, problem
+        by = attempt.person
+        if not by.admin and (by.name != clerk or order.amount > self.till.clerk_payout_limit):
+            raise ValueError("an admin has to allow this payout")
         with writing():
             payout, new = self.book.save(request, order, paid, clerk, attempt.person.name)
         keys = [key for key, _ in order.received]
@@ -166,6 +183,8 @@ class PayoutService:
         attempt, problem = self._approve(clerk, code, now, verified=verified)
         if attempt.person is None:
             return None, attempt, problem
+        if not attempt.person.admin:
+            raise ValueError("only an admin can reverse a payout")
         with writing():
             entry, new = self.book.reverse(request, number, clerk, reason, attempt.person.name)
         return entry, attempt, f"{problem} {self.till.saved(cash=new and entry.source == CASH)}".strip()
@@ -207,6 +226,8 @@ class PayoutDesk:
         self.reason = ""
         self._undo = uuid4().hex
         self.edited = 0  # the payee, kind or rate picked in the lists the owner edits
+        self.deleting = 0  # the one a first tap of Delete asks about
+        self.clerk_only = False  # a clerk is paying: no history, lists or new payees
         self.pricing = False  # its price is being typed
         self.new_unit = ""  # a new rate waiting for its price
         self._blank()
@@ -272,7 +293,7 @@ class PayoutDesk:
         return self.tab == "pay" and self.done is None and not self.reviewing
 
     def choose_tab(self, tab: str) -> None:
-        if tab not in TABS or tab == self.tab:
+        if tab not in TABS or tab == self.tab or self.clerk_only:
             return
         self.finish()
         if self.tab == "pay":  # what was entered waits there, to be reviewed again
@@ -280,6 +301,7 @@ class PayoutDesk:
                 self.amount_text = self.typed
             self.reviewing, self.counting = False, ""
         self.tab = tab
+        self.deleting = 0
         self.typed = self.amount_text if tab == "pay" and self.stage == "amount" else ""
         self.looking, self.reversing, self.reason = None, False, ""
         self.edited, self.pricing, self.new_unit = 0, False, ""
@@ -419,6 +441,11 @@ class PayoutDesk:
             self.stage = "payee"
             self._go("amount")
 
+    def amount_due(self) -> int:
+        """What the payout under review comes to, or 0 when none is."""
+        order = self._order()[0] if self.reviewing and not self.reversing else None
+        return order.amount if order else 0
+
     def question(self) -> str:
         """What the admin is asked to allow, or nothing when there is nothing to pay or reverse."""
         if self.done is not None:
@@ -554,9 +581,30 @@ class PayoutDesk:
 
     def pick(self, number: int) -> None:
         self.edited, self.pricing, self.new_unit, self.typed = number, False, "", ""
+        self.deleting = 0
+
+    def delete(self) -> str:
+        """The first tap asks, the second deletes."""
+        if not self.edited or self.tab not in ("payees", "kinds", "rates"):
+            return ""
+        if self.deleting != self.edited:
+            self.deleting = self.edited
+            return ""
+        self.deleting = 0
+        try:
+            self.service.delete(self.tab, self.edited)
+        except ValueError as error:
+            return str(error)
+        self.edited = 0
+        if self.payee and self.payee not in self.service.payees:
+            self._blank()
+        self._drop_hidden()
+        return ""
 
     def add(self, name: str) -> str:
         """Add what the open tab lists. A payee added on the pay screen is picked at once."""
+        if self.clerk_only:
+            return "An admin adds payees."
         try:
             if self.tab == "rates":  # its price comes next
                 self.new_unit, self.edited, self.pricing, self.typed = clean_name(name), 0, True, ""
@@ -931,6 +979,8 @@ class PayoutDesk:
         for number, name, detail, active in rows:
             if number == self.edited:
                 view["picked"] = {"name": name, "detail": detail, "active": active}
+                if self.deleting == number:
+                    view["picked"]["deleting"] = True
                 if self.tab == "kinds":
                     view["picked"]["bringsStock"] = service.kinds[number].brings_stock
                 if self.tab == "rates":

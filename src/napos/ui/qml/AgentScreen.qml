@@ -211,7 +211,7 @@ Item {
         color: Theme.surface; border.color: Theme.surfacePressed
         visible: screen.showingBatch
         Item {
-            x: 20; y: 12; width: 952; height: 44
+            x: 20; y: 10; width: 952; height: 48
             Label {
                 anchors.left: parent.left
                 anchors.verticalCenter: parent.verticalCenter
@@ -221,7 +221,7 @@ Item {
             Btn {
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                width: 196; height: 44; size: 16
+                width: 196; height: 48; size: 16
                 text: "Back to single view"
                 onTapped: screen.batchPreview = false
             }
@@ -292,43 +292,43 @@ Item {
     }
 
     Pager {
-        x: 16; y: 700; buttonWidth: 128; labelWidth: 120; barHeight: 56
+        x: 16; y: 696; buttonWidth: 128; labelWidth: 120; barHeight: 64
         page: screen.a.page || 0; pages: screen.a.count || 1
         visible: !!screen.a.enabled && !!screen.proposal.id && !screen.showingBatch
         onTurned: function(delta) { screen.app.turnAgent(delta) }
     }
     Row {
-        x: 632; y: 700; spacing: 12
+        x: 632; y: 696; spacing: 12
         visible: !!screen.a.enabled && !!screen.proposal.id && !screen.showingBatch
         Btn {
             property string pressedTicket
-            width: 182; text: "Reject"; danger: true
+            width: 182; height: 64; text: "Reject"; danger: true
             onPressed: pressedTicket = screen.proposal.ticket || ""
             onTapped: screen.app.reviewAgentProposal(pressedTicket, false)
         }
         Btn {
             property string pressedTicket
-            width: 182; text: "Approve"; primary: true; enabled: !screen.proposal.problem
+            width: 182; height: 64; text: "Approve"; primary: true; enabled: !screen.proposal.problem
             onPressed: pressedTicket = screen.proposal.ticket || ""
             onTapped: screen.app.reviewAgentProposal(pressedTicket, true)
         }
     }
 
     Pager {
-        x: 16; y: 700; buttonWidth: 128; labelWidth: 120; barHeight: 56
+        x: 16; y: 696; buttonWidth: 128; labelWidth: 120; barHeight: 64
         page: screen.shownPage; pages: screen.batchPages
         visible: screen.showingBatch
         onTurned: function(delta) { screen.batchPage = screen.shownPage + delta }
     }
     Row {
-        x: 632; y: 700; spacing: 12
+        x: 632; y: 696; spacing: 12
         visible: screen.showingBatch
         Btn {
-            width: 140; text: "Cancel"
+            width: 140; height: 64; text: "Cancel"
             onTapped: screen.batchPreview = false
         }
         Btn {
-            width: 224; primary: true
+            width: 224; height: 64; primary: true
             text: (screen.a.validPictures || 0) === 1
                 ? "Approve 1 picture"
                 : "Approve " + (screen.a.validPictures || 0) + " pictures"

@@ -32,7 +32,7 @@ Rectangle {
             x: 20
             y: 54
             width: 480
-            height: 486
+            height: 478
             radius: Theme.radiusLg
             color: Theme.surface
             border.color: Theme.border
@@ -62,7 +62,7 @@ Rectangle {
 
         Label {
             x: 20
-            y: 548
+            y: 540
             width: 480
             height: 32
             verticalAlignment: Text.AlignVCenter
@@ -75,19 +75,19 @@ Rectangle {
 
         Row {
             x: 20
-            y: 588
+            y: 580
             spacing: 12
 
             Btn {
                 width: modal.p.canReprint ? 234 : 480
-                height: 56
+                height: 64
                 text: "Close"
                 onTapped: modal.app.closeReceiptPreview()
             }
             Btn {
                 visible: !!(modal.p.canReprint)
                 width: 234
-                height: 56
+                height: 64
                 primary: true
                 enabled: !modal.p.printing
                 text: modal.p.printing ? "Printing" : "Reprint receipt"

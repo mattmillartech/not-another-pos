@@ -1,0 +1,103 @@
+"""Clerks pay out up to the owner's limit, with their own passcode."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+from PySide6.QtTest import QTest
+from ui_helpers import admin, enter
+
+from napos import demo
+from napos.domain.payouts import OTHER, Order, Payee, PayeeKind
+from napos.services.access import Attempt
+from napos.services.payouts import PayoutService
+from napos.services.till import open_trial
+from napos.ui.controller import Controller
+from napos.ui.window import make_view
+
+
+def test_a_clerk_pays_only_up_to_the_limit_and_only_as_themselves(tmp_path: Path) -> None:
+    till = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.people())
+    try:
+        assert till.clerk_payout_limit == 0
+        service = PayoutService(till, till.cash_step)
+        payee = service.put_payee(Payee(0, service.put_kind(PayeeKind(0, "Staff")), "Ash"))
+        clerk = till.people[demo.CLERKS[0]]
+        verified = (Attempt(person=clerk), "")
+
+        def pay(request: str, cents: int, seller: str = clerk.name):
+            return service.pay(request, Order(payee, cents, OTHER, ""), seller, "", 0.0, verified=verified)
+
+        with pytest.raises(ValueError, match="admin"):
+            pay("off", 500)
+        till.set_clerk_payout_limit(2000)
+        with pytest.raises(ValueError, match="admin"):
+            pay("over", 2001)
+        with pytest.raises(ValueError, match="admin"):
+            pay("as-someone-else", 500, demo.CLERKS[1])
+        payout, _, _ = pay("within", 2000)
+        assert payout is not None and payout.authorised_by == clerk.name
+    finally:
+        till.close()
+
+    again = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.people())
+    try:
+        assert again.clerk_payout_limit == 2000
+    finally:
+        again.close()
+
+
+def test_a_clerk_pays_out_from_the_sale_screen(app, qt_messages: list[str]) -> None:
+    controller = Controller()
+    view = make_view(controller)
+    view.show()
+    QTest.qWait(50)
+    controller.start("Alex")
+    admin(controller, "staff")
+    controller.editClerkPayoutLimit()
+    for digit in "50":
+        controller.key(digit)
+    controller.saveClerkPayoutLimit()
+    assert controller.view["payoutLimit"] == "$50.00"
+    shot(view, "staff")
+    controller.choosePasscode("Alex")
+    enter(controller, "2468")
+    enter(controller, "2468")
+
+    controller.go("sell")
+    assert controller.view["offerPayouts"]
+    shot(view, "sell")
+    controller.go("payouts")
+    assert controller.view["screen"] == "payouts" and not controller.view["lock"]
+    assert controller.view["clerkPayouts"]
+    controller.payoutTab("history")
+    assert controller.view["payouts"]["tab"] == "pay"
+    payee = next(p for p in controller._payout_service.payees.values() if p.name == "Ash")
+    controller.payoutKind(payee.kind_id)
+    controller.payoutPayee(payee.id)
+    shot(view, "entry")
+    controller.payoutRate(0)
+    for digit in "12":
+        controller.key(digit)
+    controller.payoutReview()
+    controller.payoutConfirm()
+    assert controller.view["lock"]["title"] == "Alex's passcode"
+    enter(controller, "2468")
+    assert controller.view["payouts"]["mode"] == "done", controller.view["message"]
+    shot(view, "done")
+    assert controller.till.store.db.execute("SELECT clerk, authorised_by FROM payout ORDER BY id DESC").fetchone() == (
+        "Alex",
+        "Alex",
+    )
+    controller.go("sell")
+    assert not controller.view["clerkPayouts"]
+    view.close()
+    assert not [message for message in qt_messages if ".qml" in message]
+
+
+def shot(view, name: str) -> None:
+    QTest.qWait(100)
+    if folder := os.environ.get("NAPOS_SHOTS"):
+        assert view.grabWindow().save(f"{folder}/clerk-{name}.png"), "picture not saved"

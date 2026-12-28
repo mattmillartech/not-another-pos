@@ -1143,7 +1143,7 @@ def test_a_new_product_needs_only_a_name_and_a_price_and_sells_at_once(screen) -
     controller.tap("coffee")
     admin(controller)
     QTest.qWait(50)
-    tap(648, 720)  # New product
+    tap(64, 656)  # New product
     assert controller.view["naming"]["title"] == "Name of the new product"
     type_name(controller, "plum jam")
     type_keys(controller, "8.50")
@@ -3381,7 +3381,7 @@ def test_a_difference_says_over_or_short(screen) -> None:
         controller.saveCount()
         assert controller.view["close"]["difference"] == said
         QTest.qWait(50)
-        assert [item.property("text") for item in shown(view, "Difference")] == [f"Difference   {said}"]
+        assert _item_named(view, "closeDifferenceAmount").property("text") == said
     type_keys(controller, f"{(expected - 5) / 100:.2f}")
     controller.saveCount()
     controller.finishDay()
@@ -3922,11 +3922,11 @@ def test_picture_picker_paging_change_and_removal_on_a_new_product(screen, tmp_p
     controller.pick(key)
     saved = controller.products[key].picture
     for _ in range(2):
-        tap(936, 601)  # Remove picture, then Keep picture in the same place
+        tap(930, 668)  # Remove picture, then Keep picture in the same place
     assert controller.products[key].picture == saved
-    tap(936, 601)
+    tap(930, 668)
     assert controller.products[key].picture == saved  # it asks first
-    tap(648, 601)  # Remove the picture
+    tap(648, 668)  # Remove the picture
     assert controller.products[key].picture == b""
 
 
