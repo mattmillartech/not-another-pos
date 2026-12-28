@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from uuid import uuid4
 
@@ -11,6 +11,8 @@ from ..domain.money import money
 from ..domain.sale import Product
 from ..services.agent import AgentDesk
 from .pictures import decode_picture, picture_source
+
+type _BatchIdentity = tuple[Proposal, str, str, bool]
 
 
 @dataclass
@@ -21,6 +23,7 @@ class AgentReview:
     _ticket: str = ""
     _after: Product | None = None
     _problem: str = ""
+    _batch_cache: dict[str, tuple[_BatchIdentity, dict[str, Any] | None]] = field(default_factory=dict)
 
     def current(self) -> Proposal | None:
         proposals = self.desk.proposals
@@ -30,6 +33,44 @@ class AgentReview:
 
     def _identity(self, item: Proposal) -> tuple[Proposal, str, str]:
         return item, self.desk.till.catalog_revisions.get(item.product_key, ""), self.desk.request
+
+    def _picture_batch(self) -> list[tuple[Proposal, dict[str, Any]]]:
+        proposals = self.desk.proposals
+        next_cache: dict[str, tuple[_BatchIdentity, dict[str, Any] | None]] = {}
+        batch: list[tuple[Proposal, dict[str, Any]]] = []
+        for item in proposals.values():
+            if item.kind != "picture":
+                continue
+            identity: _BatchIdentity = (
+                item,
+                self.desk.till.catalog_revisions.get(item.product_key, ""),
+                self.desk.request,
+                item.product_key in self.desk.requested,
+            )
+            cached = self._batch_cache.get(item.id)
+            if cached is not None and cached[0] == identity:
+                entry = cached[1]
+            else:
+                try:
+                    after = self.desk.prepare(item, decode_picture)
+                except ValueError:
+                    entry = None
+                else:
+                    current = self.desk.till.products.get(item.product_key)
+                    entry = {
+                        "id": item.id,
+                        "name": current.display_name if current else after.display_name,
+                        "proposed": picture_source(after.picture),
+                        "note": item.note,
+                    }
+            next_cache[item.id] = (identity, entry)
+            if entry is not None:
+                batch.append((item, entry))
+        self._batch_cache = next_cache
+        return batch
+
+    def valid_pictures(self) -> list[Proposal]:
+        return [item for item, _ in self._picture_batch()]
 
     def reviewed(self, ticket: str) -> Proposal | None:
         item = self.current()
@@ -47,12 +88,17 @@ class AgentReview:
     def view(self) -> dict[str, Any]:
         proposals = self.desk.proposals
         item = self.current()
+        batch = self._picture_batch()
         view: dict[str, Any] = {
             "enabled": bool(self.desk.epoch),
+            "exchangeFolder": str(self.desk.exchange.folder),
             "missing": len(self.desk.missing()),
             "request": bool(self.desk.request),
+            "requestedCount": len(self.desk.requested) if self.desk.request else 0,
             "count": len(proposals),
             "pictures": sum(p.kind == "picture" for p in proposals.values()),
+            "validPictures": len(batch),
+            "pictureBatch": [entry for _, entry in batch],
             "page": list(proposals).index(item.id) if item else 0,
             "item": {},
         }

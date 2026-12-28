@@ -14,17 +14,17 @@ Item {
         adminNav: true
         actions: Btn { width: 104; height: 48; text: "Settings"; onTapped: screen.app.go("settings") }
     }
-    Label { x: 16; y: 72; width: 480; wrapMode: Text.WordWrap; color: "#4a545e"; text: "Vouchers, certificates and any other payment method. Each is kept apart in the reports." }
+    Label { x: 16; y: 72; width: 480; wrapMode: Text.WordWrap; color: Theme.textMuted; text: "Vouchers, certificates and any other payment method. Each is kept apart in the reports." }
     Column {
         x: 8; y: 128; spacing: 8
         Repeater {
             model: screen.m.rows || []
             Rectangle {
-                width: 500; height: 62; radius: 8
-                color: modelData.on ? "#1f3b57" : "white"
-                border.color: modelData.on ? color : "#8b949e"
-                Label { x: 12; y: 8; width: 476; font.pixelSize: 20; font.bold: true; color: modelData.on ? "white" : "#16202a"; text: modelData.name }
-                Label { x: 12; y: 36; width: 476; font.pixelSize: 16; color: modelData.on ? "white" : "#4a545e"; text: modelData.detail }
+                width: 500; height: 62; radius: Theme.radiusMd
+                color: modelData.on ? Theme.selected : Theme.surface
+                border.color: modelData.on ? color : Theme.border
+                Label { x: 12; y: 8; width: 476; font.pixelSize: Theme.fontLg; font.bold: true; color: modelData.on ? Theme.textOnDark : Theme.textPrimary; text: modelData.name }
+                Label { x: 12; y: 36; width: 476; font.pixelSize: Theme.fontMd; color: modelData.on ? Theme.textOnDark : Theme.textMuted; text: modelData.detail }
                 MouseArea { anchors.fill: parent; onClicked: screen.app.methodPick(modelData.key) }
             }
         }
@@ -42,7 +42,7 @@ Item {
         visible: screen.picked
         Row {
             spacing: 8
-            Label { width: 344; height: 48; verticalAlignment: Text.AlignVCenter; font.pixelSize: 24; font.bold: true; text: screen.one.name || "" }
+            Label { width: 344; height: 48; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontHeading; font.bold: true; text: screen.one.name || "" }
             Btn { width: 128; height: 48; text: "Rename"; onTapped: screen.app.methodRename() }
         }
         Row {
@@ -54,21 +54,21 @@ Item {
         Row {
             spacing: 8
             visible: !!screen.one.restricted
-            Label { width: 296; height: 48; verticalAlignment: Text.AlignVCenter; font.pixelSize: 16; wrapMode: Text.WordWrap; color: "#4a545e"; text: screen.one.marked || "" }
+            Label { width: 296; height: 48; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontMd; wrapMode: Text.WordWrap; color: Theme.textMuted; text: screen.one.marked || "" }
             Btn { width: 176; height: 48; size: 17; text: "Mark products"; onTapped: screen.app.methodOpenMarking() }
         }
         Btn { width: 480; height: 56; enabled: !screen.one.formFixed; selected: !!screen.one.sameForm; text: screen.one.sameForm ? "Refunded only in this method: yes" : "Refunded only in this method: no, as cash"; onTapped: screen.app.methodToggle("same_form") }
-        Label { width: 480; visible: !!screen.one.formFixed; font.pixelSize: 16; wrapMode: Text.WordWrap; color: "#4a545e"; text: screen.one.formFixed || "" }
+        Label { width: 480; visible: !!screen.one.formFixed; font.pixelSize: Theme.fontMd; wrapMode: Text.WordWrap; color: Theme.textMuted; text: screen.one.formFixed || "" }
         Btn { width: 480; height: 56; enabled: !screen.one.changeBarred; selected: !!screen.one.change; text: screen.one.change ? "Gives change in cash: yes" : "Gives change in cash: no"; onTapped: screen.app.methodToggle("change") }
-        Label { width: 480; visible: !!screen.one.changeBarred; font.pixelSize: 16; wrapMode: Text.WordWrap; color: "#4a545e"; text: screen.one.changeBarred || "" }
+        Label { width: 480; visible: !!screen.one.changeBarred; font.pixelSize: Theme.fontMd; wrapMode: Text.WordWrap; color: Theme.textMuted; text: screen.one.changeBarred || "" }
         Btn { width: 480; height: 56; primary: !screen.one.active; text: screen.one.active ? "In use. Tap to switch it off" : "Off. Tap to use it"; onTapped: screen.app.methodToggle("active") }
-        Label { width: 480; font.pixelSize: 16; wrapMode: Text.WordWrap; color: "#4a545e"; text: "Sales already made keep the rules they were made with." }
+        Label { width: 480; font.pixelSize: Theme.fontMd; wrapMode: Text.WordWrap; color: Theme.textMuted; text: "Sales already made keep the rules they were made with." }
     }
     Item {
         x: 532; y: 72
         visible: !!screen.m.pricing
-        Label { width: 480; font.pixelSize: 24; font.bold: true; text: "What one " + (screen.one.name || "") + " is worth" }
-        Label { y: 40; font.pixelSize: 40; text: "$" + (screen.v.entry || "0") }
+        Label { width: 480; font.pixelSize: Theme.fontHeading; font.bold: true; text: "What one " + (screen.one.name || "") + " is worth" }
+        Label { y: 40; font.pixelSize: Theme.fontDisplayMd; text: "$" + (screen.v.entry || "0") }
         Keypad { app: screen.app; y: 100; keyHeight: 64 }
         Btn { y: 396; width: 328; height: 64; primary: true; text: "Save the value"; enabled: screen.v.entry !== ""; onTapped: screen.app.methodSaveFace() }
         Btn { x: 336; y: 396; width: 128; height: 64; text: "Cancel"; onTapped: screen.app.methodPick(screen.v.methods.key) }
@@ -78,13 +78,13 @@ Item {
         visible: !!screen.m.marking
         Row {
             spacing: 8
-            Label { width: 344; height: 48; verticalAlignment: Text.AlignVCenter; font.pixelSize: 22; font.bold: true; elide: Text.ElideRight; text: "Mark products: " + (screen.one.name || "") }
+            Label { width: 344; height: 48; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontTitle; font.bold: true; elide: Text.ElideRight; text: "Mark products: " + (screen.one.name || "") }
             Btn { width: 128; height: 48; primary: true; text: "Done"; onTapped: screen.app.methodCloseMarking() }
         }
-        Label { y: 52; width: 480; height: 22; font.pixelSize: 16; color: "#4a545e"; text: screen.one.marked || "" }
+        Label { y: 52; width: 480; height: 22; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: screen.one.marked || "" }
         Row {
             y: 80; spacing: 8
-            Label { width: (screen.m.catPages || 1) > 1 ? 304 : 480; height: 32; verticalAlignment: Text.AlignVCenter; font.bold: true; font.pixelSize: 16; text: "By category (mark or clear all)" }
+            Label { width: (screen.m.catPages || 1) > 1 ? 304 : 480; height: 32; verticalAlignment: Text.AlignVCenter; font.bold: true; font.pixelSize: Theme.fontMd; text: "By category (mark or clear all)" }
             Btn { width: 80; height: 32; size: 15; visible: (screen.m.catPages || 1) > 1; enabled: (screen.m.catPage || 0) > 0; text: "<"; onTapped: screen.app.methodTurnCategories(-1) }
             Btn { width: 80; height: 32; size: 15; visible: (screen.m.catPages || 1) > 1; enabled: (screen.m.catPage || 0) + 1 < (screen.m.catPages || 1); text: ">"; onTapped: screen.app.methodTurnCategories(1) }
         }
@@ -100,7 +100,7 @@ Item {
                 }
             }
         }
-        Label { y: 236; width: 480; height: 22; font.bold: true; font.pixelSize: 16; text: "Individual products" }
+        Label { y: 236; width: 480; height: 22; font.bold: true; font.pixelSize: Theme.fontMd; text: "Individual products" }
         Column {
             y: 262; spacing: 6
             Repeater {
@@ -120,6 +120,6 @@ Item {
             onTurned: function(delta) { screen.app.methodTurnProducts(delta) }
         }
     }
-    Label { x: 532; y: 632; width: 480; height: 56; verticalAlignment: Text.AlignBottom; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
+    Label { x: 532; y: 632; width: 480; height: 56; verticalAlignment: Text.AlignBottom; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: screen.v.message }
     Btn { x: 532; y: 696; width: 480; height: 64; primary: !screen.picked; visible: !screen.m.pricing && !screen.m.marking; text: "New payment method"; onTapped: screen.app.methodAdd() }
 }

@@ -94,12 +94,8 @@ def calendar_period(name: str, today: date) -> Period:
     return period(unit, today, back)
 
 
-def step_date(day: date, unit: str, by: int) -> date:
-    """The day `by` days or months away. From the 31st it lands on the last day of a shorter month."""
-    if unit == "day":
-        return day + timedelta(days=by)
-    if unit != "month":
-        raise ValueError(unit)
+def step_month(day: date, by: int) -> date:
+    """The day `by` months away. From the 31st it lands on the last day of a shorter month."""
     months = day.year * 12 + day.month - 1 + by
     following = date((months + 1) // 12, (months + 1) % 12 + 1, 1)
     return date(months // 12, months % 12 + 1, min(day.day, (following - timedelta(days=1)).day))
