@@ -21,17 +21,26 @@ from .. import demo
 from ..agent.exchange import ExchangeBusy
 from ..agent.protocol import Proposal
 from ..data.reports import local as local_time
-from ..data.store import MAX_DRAWER_CASH, SavedReceipt
+from ..data.store import MAX_DRAWER_CASH, SavedReceipt, SavedRefundReceipt
 from ..devices import BarcodeScanner, CashDrawer, DeviceError, Patience, ReceiptPrinter
 from ..devices.hardware import Devices, Hardware
 from ..devices.printer import EscposPrinter
 from ..domain.access import Person, usable, wait_after
 from ..domain.catalog_csv import ImportMode, PresetName, parse_csv_bytes, validate_import
+from ..domain.corrections import blocked as correction_blocked
 from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS
 from ..domain.discount import CODE, PERCENT_POINTS, STAFF, Discount, admin_discount_label
+from ..domain.invoices import WAYS
 from ..domain.money import CASH_STEPS, ONE, line_total, money, parse_decimal, quantity_text
-from ..domain.receipt import ReceiptLine, format_receipt, format_receipt_line, sample_receipt
+from ..domain.receipt import (
+    ReceiptLine,
+    format_receipt,
+    format_receipt_line,
+    format_refund_receipt,
+    sample_receipt,
+)
 from ..domain.refunds import CARDS, INVOICE
+from ..domain.reports import Corrected
 from ..domain.sale import CUSTOM_LABEL, MAX_CUSTOM, Line, Payment, Product, Sale, item_count, scanned, supplier_problem
 from ..domain.scale import (
     TARE_MANUAL,
@@ -54,7 +63,7 @@ from ..services.till import Resumed, SaveFailed, Till, open_demo
 from .agent_review import AgentReview
 from .backing_up import BackingUp
 from .correcting import Correcting
-from .devices import TEST_SLIP, after, devices_view, scale_line
+from .devices import TEST_SLIP, after, devices_view, scale_line, scan_summary
 from .importing import CatalogImportDesk, FolderPicker, write_catalog_file, write_errors_file, write_template_file
 from .invoicing import Invoicing
 from .methods import SettingUpMethods
@@ -109,6 +118,7 @@ CLOSE_DONE_METHOD_ROWS = 5  # payment methods on one page of CloseDoneScreen
 AGENT_POLL = 2000  # milliseconds between checks for newly submitted proposals
 SCALE_POLL = 250  # milliseconds between looks at the scale while something is weighed
 PRINTER_FAILED = "The receipt did not print. The sale is saved."
+REFUND_PRINTER_FAILED = "The refund receipt did not print. The refund is saved."
 PRINTER_WAIT = 5.0  # seconds before the clerk is told that the printer does not answer
 RECEIPT_ROWS = 6  # lines listed on the saved screen
 IDLE_SECONDS = 120  # an unattended admin screen locks after this
@@ -228,7 +238,8 @@ class Controller(
             self._open_devices()
         self._simulated = self.till.drawer_simulated or (self.printer is not None and self.printer.status().simulated)
         self._test_print: object | None = None
-        self._printer_call = Patience("printer", PRINTER_WAIT)
+        self._printer_calls: dict[str, Patience] = {}  # by printer name, kept while the till runs
+        self._device_scan: object | None = None
         self.scanner = scanner
         self._last_receipt: tuple[str, ...] = ()
         if self.scanner is not None:
@@ -302,6 +313,7 @@ class Controller(
         self._reset_paying()
         self._saved: dict[str, Any] = {}
         self._past_reprint: dict[str, Any] = {}
+        self._refund_print: dict[str, Any] = {}
         self._message = ""
         self._admin = next(iter(self.products), "")
         self._admin_page = 0
@@ -484,6 +496,8 @@ class Controller(
             message = f"{message} {STAFF_DISCOUNTS_CLEARED}".strip()
         if self._screen not in ("devices", "shop") or not self._elevated:
             self._test_print = None
+        if self._screen != "devices" or not self._elevated:
+            self._device_scan = None
         if self.till.switched_off:
             names, self.till.switched_off = ", ".join(self.till.switched_off), []
             self._sync_methods()
@@ -1028,9 +1042,22 @@ class Controller(
 
     @Slot(str)
     def choosePasscode(self, name: str) -> None:
-        if self._elevated and name in self.till.people:
-            self._lock = Lock("set", name)
-            self._emit()
+        person = self.till.people.get(name)
+        if not self._elevated or person is None:
+            return
+        if person.admin:
+            if self._screen != "settings":
+                return
+            if any(admin.passcode for admin in self.till.admins()):
+
+                def open_set(_by: str) -> None:
+                    if self._elevated and self._screen == "settings" and name in self.till.people:
+                        self._lock = Lock("set", name)
+
+                self._ask_admin("", f"To change {name}'s passcode.", act=open_set)
+                return
+        self._lock = Lock("set", name)
+        self._emit()
 
     @Slot(str)
     def removePasscode(self, name: str) -> None:
@@ -1195,16 +1222,18 @@ class Controller(
             return None
         return self.sale.discount.label if self.sale.discount else None
 
-    def _staff_discount(self) -> tuple[Sale | None, str]:
+    def _staff_discount(self) -> tuple[Sale | None, str, str]:
         if self._discount_line is not None and not 0 <= self._discount_line < len(self.sale.lines):
-            return None, "That line is no longer in the basket."
+            return None, "That line is no longer in the basket.", "Line removed"
         label = self._discount_label()
         if label is not None and admin_discount_label(label):
-            return None, "Ask the admin to change this discount."
+            return None, "Ask the admin to change this discount.", "Admin required"
         limit = self.till.staff_discount_limit
         typed = self._typed_cents()
-        if typed is None or not 0 < typed <= limit:
-            return None, f"Staff limit: {_percent(limit)} per item."
+        if typed is None or typed <= 0:
+            return None, "", ""
+        if typed > limit:
+            return None, f"Over the {_percent(limit)} staff limit. Ask an admin for more.", "Over limit"
         candidate = replace(self.sale, lines=list(self.sale.lines))
         staff = STAFF + self._clerk
         if self._discount_line is None:
@@ -1212,8 +1241,24 @@ class Controller(
         else:
             candidate.set_line_discount(self._discount_line, "percent", typed, staff)
         if not candidate.staff_discounts_fit(limit):
-            return None, "Combined discounts exceed the staff limit on an item."
-        return candidate, ""
+            return None, "Combined discounts exceed the staff limit on an item.", "Combined limit"
+        return candidate, "", ""
+
+    def _line_discount_preview(self, line: Line, changed: Sale, index: int, *, cleared: bool = False) -> str:
+        candidate = changed.lines[index]
+        preview = f"{money(line.subtotal)} becomes {money(candidate.subtotal)}"
+        if self.sale.discount or cleared:
+            preview += f"\nSale total {money(self.sale.total)} becomes {money(changed.total)}"
+            if changed.tax_total:
+                preview += f", {money(changed.tax_total)} tax " + (
+                    "included" if all(x.tax_included for x in changed.lines if x.tax_points) else "in total"
+                )
+        elif candidate.tax_points:
+            if candidate.tax_included:
+                preview += f"\n{money(candidate.tax)} tax included"
+            else:
+                preview += f"\n+ {money(candidate.tax)} tax ({money(candidate.gross)})"
+        return preview
 
     def _admin_discount(self) -> tuple[Sale | None, bool]:
         if self.sale.frozen:
@@ -1236,19 +1281,30 @@ class Controller(
         if not self._discounting:
             return {}
         sale = self.sale
+        label = self._discount_label()
+        removable = label is not None and (self._discounting == "admin" or not admin_discount_label(label))
+        can_use_staff = bool(self.till.staff_discount_limit)
         if self._discounting == "staff":
-            with_staff, hint = self._staff_discount() if not sale.frozen else (None, "")
-            label = self._discount_label()
+            with_staff, error, reason = self._staff_discount() if not sale.frozen else (None, "", "")
             index = self._discount_line
             line = sale.lines[index] if index is not None and 0 <= index < len(sale.lines) else None
+            if with_staff is None:
+                preview = ""
+            elif line is not None and index is not None:
+                preview = self._line_discount_preview(line, with_staff, index)
+            else:
+                preview = f"{money(sale.total)} becomes {money(with_staff.total)}"
             return {
                 "mode": "staff",
                 "title": f"Discount {line.product.name}" if line else "Discount on this sale",
-                "hint": hint or f"Staff limit: {_percent(self.till.staff_discount_limit)} per item.",
+                "hint": f"Staff limit: {_percent(self.till.staff_discount_limit)} per item.",
+                "error": error,
+                "reason": reason,
+                "canUseStaff": can_use_staff,
                 "line": line is not None,
                 "current": self._line_discount_text(line) if line else self._discount_text(),
-                "removable": label is not None and not admin_discount_label(label),
-                "preview": f"{money(sale.total)} becomes {money(with_staff.total)}" if with_staff else "",
+                "removable": removable,
+                "preview": preview,
             }
         changed, cleared = self._admin_discount() if self._discounting == "admin" else (None, False)
         if self._discount_line is not None and 0 <= self._discount_line < len(sale.lines):
@@ -1260,9 +1316,11 @@ class Controller(
                 if self._discounting == "admin"
                 else f"Discount code \u00b7 {line.product.name}",
                 "current": self._line_discount_text(line),
+                "removable": removable,
                 "hint": f"Demo code: {demo.DISCOUNT_CODE}"
                 if not self.till.saves and self._discounting == "code"
                 else "",
+                "canUseStaff": can_use_staff,
                 "kind": self._discount_kind,
                 "byAmount": self._discount_kind != "percent",
                 "unit": f" / {line.product.unit}" if line.product.weighed else " each",
@@ -1270,27 +1328,16 @@ class Controller(
                 "preview": "",
             }
             if changed is not None:
-                candidate = changed.lines[self._discount_line]
-                preview = f"{money(line.subtotal)} becomes {money(candidate.subtotal)}"
-                if sale.discount or cleared:
-                    preview += f"\nSale total {money(sale.total)} becomes {money(changed.total)}"
-                    if changed.tax_total:
-                        preview += f", {money(changed.tax_total)} tax " + (
-                            "included" if all(x.tax_included for x in changed.lines if x.tax_points) else "in total"
-                        )
-                elif candidate.tax_points:
-                    if candidate.tax_included:
-                        preview += f"\n{money(candidate.tax)} tax included"
-                    else:
-                        preview += f"\n+ {money(candidate.tax)} tax ({money(candidate.gross)})"
-                view["preview"] = preview
+                view["preview"] = self._line_discount_preview(line, changed, self._discount_line, cleared=cleared)
             return view
         view = {
             "mode": self._discounting,
             "line": False,
             "title": "Discount on this sale" if self._discounting == "admin" else "Discount code",
             "current": self._discount_text(),
+            "removable": removable,
             "hint": f"Demo code: {demo.DISCOUNT_CODE}" if not self.till.saves and self._discounting == "code" else "",
+            "canUseStaff": can_use_staff,
             "kind": "amount" if self._by_amount else "percent",
             "byAmount": self._by_amount,
             "unit": "",
@@ -1328,7 +1375,6 @@ class Controller(
             "screen": self._screen,
             "setup": self._setup_view(),
             "shop": self.till.shop_profile.name or "Not Another POS",
-            "saves": self.till.saves,
             "banner": "TRIAL: saved on this computer" if self.till.saves else "DEMO: nothing is saved",
             **self._backup_view(),
             "clerk": self._seller,
@@ -1417,7 +1463,16 @@ class Controller(
             "staff": self._staff_view() if self._screen == "staff" else {},
             "shopSettings": self._shop_view() if self._screen == "shop" else {},
             "hasHardware": self.hardware is not None,
-            "devices": devices_view(self.till.devices, self.till.weigh.unit) if self._screen == "devices" else {},
+            "devices": (
+                devices_view(
+                    self.till.devices,
+                    self.till.weigh.unit,
+                    printing=self._test_print is not None and self._screen == "devices",
+                    scanning=self._device_scan is not None and self._screen == "devices",
+                )
+                if self._screen == "devices"
+                else {}
+            ),
         }
 
     def _unfinished_view(self) -> dict[str, Any]:
@@ -1652,7 +1707,6 @@ class Controller(
             "weighed": line.product.weighed,
             "custom": line.custom,
             "total": money(line.subtotal),
-            "discounted": bool(line.discount_kind),
         }
 
     def _scale_connected(self) -> bool:
@@ -2233,7 +2287,11 @@ class Controller(
             "invoiceCash": money(day.totals.invoice_cash) if day.totals.invoice_cash else "",
             "invoicesPaid": ", ".join(f"{way} {money(paid)}" for way, paid in day.totals.invoices_by_way),
             "cashCorrections": money(day.totals.drawer_corrections) if day.totals.drawer_corrections else "",
-            **self._corrections_view(day.totals.corrections, day.totals.drawer_corrections),
+            **self._corrections_view(
+                day.totals.corrections,
+                day.totals.drawer_corrections,
+                self._reports.book.corrections(self._reports.book.between_closes(0)),
+            ),
             "expected": money(day.expected),
             "byMethod": by_method,
             "pagedMethods": paged_methods,
@@ -2254,12 +2312,31 @@ class Controller(
             "parkedCount": len(self.till.parked),
         }
 
-    def _corrections_view(self, corrections: Sequence[tuple[str, int]], drawer_cash: int) -> dict[str, Any]:
+    def _corrections_view(
+        self,
+        corrections: Sequence[tuple[str, int]],
+        drawer_cash: int,
+        entries: Sequence[Corrected] = (),
+    ) -> dict[str, Any]:
         note, ways = corrections_listed(corrections, drawer_cash, self._method_name)
+        items = [
+            {
+                "sale": f"Sale {each.sale}",
+                "when": f"{each.at:%b} {each.at.day}, {each.at:%H:%M}",
+                "change": (
+                    f"{self._method_name(each.old_method)} {money(each.old_amount)}"
+                    f" to {self._method_name(each.new_method)} {money(each.new_amount)}"
+                ),
+                "reason": each.reason,
+                "by": f"By {each.clerk}, allowed by {each.authorised_by}",
+            }
+            for each in reversed(entries)
+        ]
         return {
             "corrections": corrections_text(corrections, drawer_cash, self._method_name),
             "correctionNote": note,
             "correctionWays": [{"way": way, "amount": amount} for way, amount in ways],
+            "correctionEntries": items,
         }
 
     def _close_done_view(self) -> dict[str, Any]:
@@ -2587,6 +2664,12 @@ class Controller(
             self._discounting, self._entry = "code", ""
             self._emit()
 
+    @Slot()
+    def discountStaff(self) -> None:
+        if self._discounting == "code" and self.till.staff_discount_limit and self._can_edit():
+            self._discounting, self._entry = "staff", ""
+            self._emit()
+
     @Slot(int)
     def discountCustom(self, index: int) -> None:
         """A custom amount has no quantity to tap, so its discount opens from the cart."""
@@ -2620,10 +2703,19 @@ class Controller(
         if discount.amount and self.sale.amount_used(discount.label, self._discount_line):
             self._emit(f"{discount.label} is already used on this sale.")
             return
+        index = self._discount_line
+        if (
+            index is not None
+            and 0 <= index < len(self.sale.lines)
+            and self.sale.lines[index].discount_kind == "override"
+        ):
+            self._emit("The admin set this price. A code cannot change it.")
+            return
+        label = self._discount_label()
+        if label is not None and admin_discount_label(label):
+            self._emit("Ask the admin to change this discount.")
+            return
         if self._discount_line is not None and 0 <= self._discount_line < len(self.sale.lines):
-            if self.sale.lines[self._discount_line].discount_kind == "override":
-                self._emit("The admin set this price. A code cannot change it.")
-                return
             self._undo = self._basket_before_discount(self._discount_line)
             kind = "percent" if discount.points else "amount"
             value = discount.points if discount.points else discount.amount
@@ -2652,7 +2744,7 @@ class Controller(
         if not self._can_edit() or self._lock:
             return
         if self._discounting == "staff":
-            candidate, problem = self._staff_discount()
+            candidate, problem, _ = self._staff_discount()
             if candidate is None:
                 self._emit(problem)
                 return
@@ -2675,7 +2767,7 @@ class Controller(
         if not self._discounting or not self._can_edit() or self._lock:
             return
         label = self._discount_label()
-        if self._discounting == "staff" and label is not None and admin_discount_label(label):
+        if self._discounting != "admin" and label is not None and admin_discount_label(label):
             self._emit("Ask the admin to change this discount.")
             return
         if self._discount_line is not None and 0 <= self._discount_line < len(self.sale.lines):
@@ -3650,9 +3742,36 @@ class Controller(
             self._emit()
 
     @Slot()
+    def rescanDevices(self) -> None:
+        hardware = self.hardware
+        if not (self._elevated and self._screen == "devices") or hardware is None or self._device_scan is not None:
+            return
+        request = self._device_scan = object()
+
+        def scan() -> tuple[list[str], list[str]]:
+            return list(hardware.printers()), list(hardware.ports())
+
+        def done(result: Any, error: Exception | None) -> None:
+            if self._device_scan is not request:
+                return
+            self._device_scan = None
+            if not (self._elevated and self._screen == "devices"):
+                return
+            if error is not None:
+                self._emit("Could not scan for devices.")
+                return
+            printers, ports = result
+            self._found_printers = list(printers)
+            self._found_ports = list(ports)
+            self._emit(Good(scan_summary(len(self._found_printers), len(self._found_ports))))
+
+        self._emit()
+        self._run_off_thread(scan, done)
+
+    @Slot()
     def testPrinter(self) -> None:
         printer = self.printer
-        if not (self._elevated and self._screen == "devices") or printer is None:
+        if not (self._elevated and self._screen == "devices") or printer is None or self._test_print is not None:
             return
 
         request = self._test_print = object()
@@ -3666,8 +3785,9 @@ class Controller(
             else:
                 self._emit(str(error) if isinstance(error, DeviceError) else "The test slip did not print.")
 
+        gate = self._printer_gate()
         self._emit()
-        self._run_off_thread(lambda: self._send_receipt(printer, TEST_SLIP), done)
+        self._run_off_thread(lambda: self._send_receipt(printer, gate, TEST_SLIP), done)
 
     # ----- shop & receipts -----
 
@@ -3783,8 +3903,9 @@ class Controller(
             else:
                 self._emit(str(error) if isinstance(error, DeviceError) else "The test receipt did not print.")
 
+        gate = self._printer_gate()
         self._emit()
-        self._run_off_thread(lambda: self._send_receipt(printer, lines), done)
+        self._run_off_thread(lambda: self._send_receipt(printer, gate, lines), done)
 
     # ----- scanner, receipt printer -----
 
@@ -3936,6 +4057,18 @@ class Controller(
             and not self._picture_for
         )
 
+    def scan_not_read(self) -> None:
+        """Say that a scan was lost, wherever one that was read would have said or done something."""
+        message = "Not read. Scan again."
+        if self._naming and self._naming.purpose == "barcode" and self._elevated and not self._lock:
+            self._naming.message = message
+            self._emit()
+        elif self._admin_scan_active():
+            self._admin_notice = message
+            self._emit()
+        elif self._screen in ("sell", "pay", "saved") and not (self._lock or self._naming or self._drawer_action):
+            self._emit(message)
+
     def _on_scan(self, code: str) -> None:
         """Add what was scanned, or say why it was not."""
         if self._naming and self._naming.purpose == "barcode" and self._elevated and not self._lock:
@@ -4045,6 +4178,108 @@ class Controller(
             ),
         )
 
+    def _refund_receipt_for_saved(self, saved: SavedRefundReceipt) -> tuple[str, ...]:
+        """Format a persisted refund receipt with the current shop header and method names."""
+        when = datetime.fromisoformat(saved.at).astimezone().strftime("%Y-%m-%d %H:%M")
+        tenders: list[tuple[str, int, str]] = []
+        # What the coins added or took off: the cash handed over, less what was owed in cash.
+        owed = saved.total - sum(back.amount for back in saved.handover.other) - saved.handover.forfeited
+        rounding = saved.handover.cash - (owed - saved.voucher_amount)
+        if 0 < abs(rounding) < max(CASH_STEPS):
+            tenders.append(("Cash rounding", rounding, ""))
+        if saved.handover.cash:
+            tenders.append(("Cash", saved.handover.cash, ""))
+        for back in saved.handover.other:
+            if back.method == INVOICE:
+                label = "Take off the invoice"
+            elif back.method in CARDS:
+                label = f"Back on {back.method}"
+            elif back.method in WAYS:
+                label = "Back another way" if back.method == WAYS[-1] else f"Back by {back.method.lower()}"
+            else:
+                label = f"Back on {self._method_name(back.method)}"
+            tenders.append((label, back.amount, ""))
+        if saved.handover.vouchers:
+            name = self._method_name(saved.voucher_method) if saved.voucher_method else "voucher"
+            face = saved.handover.vouchers * saved.voucher_denomination
+            note = f"Face value {money(face)}" if face > saved.voucher_amount else ""
+            tenders.append((f"{saved.handover.vouchers} \u00d7 {name}", saved.voucher_amount, note))
+        return format_refund_receipt(
+            self.till.shop_profile,
+            refund_id=saved.refund_id,
+            sale_number=saved.sale_number,
+            clerk=saved.clerk,
+            when=when,
+            lines=[format_receipt_line(line) for line in saved.lines],
+            total=saved.total,
+            tenders=tenders,
+            tax_total=saved.tax_total,
+            forfeited=saved.handover.forfeited,
+            reason=saved.reason,
+            prefix=("TRIAL: not a real sale",) if self.hardware is not None else (),
+        )
+
+    def _clear_refund_print(self) -> None:
+        if not self._refund_print.get("printing"):
+            self._refund_print = {}
+
+    def _showing_refund_print(self, mode: str, sale_number: int, refund_id: int) -> bool:
+        if self._screen != "refund":
+            return False
+        if mode == "done":
+            return self._desk.done is not None and self._desk.done_refund_id == refund_id
+        return self._desk.done is None and not self._desk.reviewing and self._desk.number == sale_number
+
+    def _print_refund_receipt(
+        self,
+        printer: ReceiptPrinter,
+        receipt: tuple[str, ...],
+        refund_id: int,
+        sale_number: int,
+        *,
+        mode: str,
+        reprint: bool,
+        token: object,
+    ) -> None:
+        def done(_: Any, error: Exception | None) -> None:
+            problem = code = ""
+            if error is not None:
+                code = error.code if isinstance(error, DeviceError) else type(error).__name__
+                logging.getLogger(__name__).warning("the refund receipt did not print: %s", code)
+                problem = f"{error} The refund is saved." if isinstance(error, DeviceError) else REFUND_PRINTER_FAILED
+            status = (
+                ""
+                if problem
+                else (
+                    f"Refund receipt {'reprinted' if reprint else 'printed'}"
+                    f"  \u00b7  Refund #{refund_id} for Sale #{sale_number}"
+                )
+            )
+            current = self._refund_print.get("token") is token
+            if code in ("printer_status_unknown", "printer_cancel_unconfirmed"):
+                note = f"Refund receipt #{refund_id} unconfirmed. Check the printer and its queue."
+            else:
+                note = f"The refund receipt #{refund_id} did not print. The refund is saved."
+            if problem and not current:
+                self._emit(f"{self._message} {note}".strip())
+            if current:
+                self._refund_print = {
+                    "token": token,
+                    "mode": mode,
+                    "saleNumber": sale_number,
+                    "refundId": refund_id,
+                    "printing": False,
+                    "printerAlert": problem,
+                    "reprintStatus": status,
+                }
+                message = self._message
+                if problem and not self._showing_refund_print(mode, sale_number, refund_id):
+                    message = f"{message} {note}".strip()
+                self._emit(message)
+
+        gate = self._printer_gate()
+        self._run_off_thread(lambda: self._send_receipt(printer, gate, receipt, reprint=reprint), done)
+
     def _clear_past_reprint(self) -> None:
         if not self._past_reprint.get("printing"):
             self._past_reprint = {}
@@ -4058,7 +4293,7 @@ class Controller(
         return {
             "canReprint": self.printer is not None and number is not None,
             # One at a time, whichever sale it is for.
-            "printing": bool(self._past_reprint.get("printing")),
+            "printing": bool(self._past_reprint.get("printing") or self._refund_print.get("printing")),
             "printerAlert": str(self._past_reprint.get("printerAlert", "")) if same else "",
             "reprintStatus": str(self._past_reprint.get("reprintStatus", "")) if same else "",
         }
@@ -4073,8 +4308,9 @@ class Controller(
     def _reprint_past(self, number: int, screen: str) -> None:
         """Rebuild and reprint a saved sale receipt off-thread. Never opens the drawer or alters records."""
         printer = self.printer
-        if printer is None or self._past_reprint.get("printing"):
+        if printer is None or self._past_reprint.get("printing") or self._refund_print.get("printing"):
             return
+        self._clear_refund_print()
         try:
             saved = self.till.sale_receipt(number)
         except KeyError:
@@ -4115,18 +4351,27 @@ class Controller(
                     message = f"{message} {note}".strip()
                 self._emit(message)
 
+        gate = self._printer_gate()
         self._emit()
-        self._run_off_thread(lambda: self._send_receipt(printer, receipt, reprint=True), done)
+        self._run_off_thread(lambda: self._send_receipt(printer, gate, receipt, reprint=True), done)
 
-    def _send_receipt(self, printer: ReceiptPrinter, lines: tuple[str, ...], *, reprint: bool = False) -> None:
+    def _printer_gate(self) -> Patience:
+        """The wait that belongs to the chosen printer. Take it along with the printer itself.
+
+        A call stuck on one printer does not hold up another, and coming back to it, or changing
+        something else about it, does not send it a second job beside the first.
+        """
+        return self._printer_calls.setdefault(self.till.devices.printer, Patience("printer", PRINTER_WAIT))
+
+    def _send_receipt(
+        self, printer: ReceiptPrinter, gate: Patience, lines: tuple[str, ...], *, reprint: bool = False
+    ) -> None:
         if not isinstance(printer, EscposPrinter):
-            self._printer_call.call(lambda: printer.print_receipt(lines, reprint=reprint))
+            gate.call(lambda: printer.print_receipt(lines, reprint=reprint))
             return
         deadline = monotonic() + PRINTER_WAIT
         try:
-            self._printer_call.call(
-                lambda: printer.print_receipt(lines, reprint=reprint, deadline=deadline), deadline=deadline
-            )
+            gate.call(lambda: printer.print_receipt(lines, reprint=reprint, deadline=deadline), deadline=deadline)
         except DeviceError as error:
             if error.code == "timeout":
                 raise DeviceError(
@@ -4141,9 +4386,11 @@ class Controller(
         if printer is None:
             return
         self._saved = {**self._saved, "printing": True, "printerAlert": "", "reprintStatus": ""}
-        self._print_receipt(printer, receipt, number, reprint=reprint)
+        self._print_receipt(printer, self._printer_gate(), receipt, number, reprint=reprint)
 
-    def _print_receipt(self, printer: ReceiptPrinter, receipt: tuple[str, ...], number: str, *, reprint: bool) -> None:
+    def _print_receipt(
+        self, printer: ReceiptPrinter, gate: Patience, receipt: tuple[str, ...], number: str, *, reprint: bool
+    ) -> None:
         def done(_: Any, error: Exception | None) -> None:
             problem = code = ""
             if error is not None:
@@ -4160,7 +4407,7 @@ class Controller(
                 else:
                     self._emit(f"The receipt for sale {number} did not print. The sale is saved.")
 
-        self._run_off_thread(lambda: self._send_receipt(printer, receipt, reprint=reprint), done)
+        self._run_off_thread(lambda: self._send_receipt(printer, gate, receipt, reprint=reprint), done)
 
     def _finish_or_stay(self, change: int) -> None:
         if not self.sale.complete:
@@ -4181,7 +4428,7 @@ class Controller(
         with self.till.defer_drawer(pulses.append):
             drawer_alert = self.till.open_for_sale(number)
         receipt_no = str(number)
-        printer, receipt = self.printer, self._last_receipt
+        printer, receipt, gate = self.printer, self._last_receipt, self._printer_gate()
         self._saved = {
             "receipt": receipt_no,
             "total": money(self.sale.total),
@@ -4209,7 +4456,9 @@ class Controller(
                 self._emit_drawer_fallback(problem)
 
         start_print = (
-            (lambda: self._print_receipt(printer, receipt, receipt_no, reprint=False)) if printer is not None else None
+            (lambda: self._print_receipt(printer, gate, receipt, receipt_no, reprint=False))
+            if printer is not None
+            else None
         )
         # Pulse the drawer before the receipt prints: the clerk owes change, and a shared transport must not drop it.
         self._dispatch_drawer(pulses, on_sale_drawer_problem, then=start_print)
@@ -4995,11 +5244,63 @@ class Controller(
 
     # ----- past sales and refunds -----
 
+    def _correction_eligibility(self, number: int) -> tuple[bool, str]:
+        """Whether any payment on `number` can be corrected, and a short inline reason when not."""
+        book = self._corrections.book
+        try:
+            book.check(number)
+        except ValueError as error:
+            if book.history(number):
+                return True, ""
+            return False, "Sale has a refund" if "refund" in str(error).lower() else "Cannot be corrected"
+        standing = book.standing(number)
+        if not standing:
+            return False, "Cannot be corrected"
+        if any(not correction_blocked(p, self._method_name(p.method)) for p in standing):
+            return True, ""
+        if all(p.method == INVOICE for p in standing):
+            return False, "Use Invoices screen"
+        return False, "Cannot be corrected"
+
     def _refund_view(self) -> dict[str, Any]:
         view = self._desk.view()
-        number = self._desk.number if view.get("mode") == "sale" else None
-        view.update(self._past_reprint_view("refund", number))
-        view["canCorrect"] = number is not None and bool(self._desk.past and self._desk.past.tenders)
+        mode = view.get("mode")
+        if mode == "done":
+            refund_id = self._desk.done_refund_id
+            same = (
+                refund_id is not None
+                and self._refund_print.get("mode") == "done"
+                and self._refund_print.get("refundId") == refund_id
+            )
+            view.update(
+                {
+                    "canReprint": self.printer is not None and refund_id is not None,
+                    "printing": bool(self._refund_print.get("printing") or self._past_reprint.get("printing")),
+                    "printerAlert": str(self._refund_print.get("printerAlert", "")) if same else "",
+                    "reprintStatus": str(self._refund_print.get("reprintStatus", "")) if same else "",
+                }
+            )
+            return view
+        number = self._desk.number if mode == "sale" else None
+        reprint = self._past_reprint_view("refund", number)
+        if mode == "sale":
+            same_refund = (
+                number is not None
+                and self._refund_print.get("mode") == "sale"
+                and self._refund_print.get("saleNumber") == number
+            )
+            reprint["printing"] = bool(reprint["printing"] or self._refund_print.get("printing"))
+            if same_refund and (self._refund_print.get("printerAlert") or self._refund_print.get("reprintStatus")):
+                reprint["printerAlert"] = str(self._refund_print.get("printerAlert", ""))
+                reprint["reprintStatus"] = str(self._refund_print.get("reprintStatus", ""))
+        view.update(reprint)
+        has_tenders = number is not None and bool(self._desk.past and self._desk.past.tenders)
+        can_correct, correct_reason = (
+            self._correction_eligibility(number) if has_tenders and number is not None else (False, "")
+        )
+        view["showCorrect"] = has_tenders
+        view["canCorrect"] = can_correct
+        view["correctReason"] = correct_reason
         if number is not None and self._corrections.book.history(number):
             view["paid"] += " (corrected)"
         return view
@@ -5042,6 +5343,7 @@ class Controller(
     def refundOpen(self, number: int) -> None:
         self._entry = ""
         self._clear_past_reprint()
+        self._clear_refund_print()
         self._desk_does(lambda: self._desk.open(number))
 
     @Slot()
@@ -5055,6 +5357,55 @@ class Controller(
         ):
             self._reprint_past(self._desk.number, "refund")
 
+    @Slot(int)
+    def refundReprintSlip(self, refund_id: int = 0) -> None:
+        """Rebuild and reprint a saved refund receipt off-thread. Never opens the drawer or alters records."""
+        printer = self.printer
+        if (
+            not self._elevated
+            or self._screen != "refund"
+            or printer is None
+            or self._refund_print.get("printing")
+            or self._past_reprint.get("printing")
+        ):
+            return
+        if self._desk.done is not None:
+            mode = "done"
+            target_id = refund_id if refund_id > 0 else (self._desk.done_refund_id or 0)
+            sale_number = self._desk.number
+        elif self._desk.number is not None and not self._desk.reviewing:
+            mode = "sale"
+            sale_number = self._desk.number
+            sale_refunds = self.till.sale_refund_ids(sale_number)
+            if not sale_refunds:
+                return
+            target_id = refund_id if refund_id > 0 else sale_refunds[0]
+            if target_id not in sale_refunds:
+                return
+        else:
+            return
+        if target_id <= 0 or sale_number is None:
+            return
+        try:
+            saved_refund = self.till.refund_receipt(target_id)
+        except KeyError:
+            self._emit(f"There is no refund {target_id}.")
+            return
+        receipt = self._refund_receipt_for_saved(saved_refund)
+        self._clear_past_reprint()
+        token = object()
+        self._refund_print = {
+            "token": token,
+            "mode": mode,
+            "saleNumber": sale_number,
+            "refundId": target_id,
+            "printing": True,
+            "printerAlert": "",
+            "reprintStatus": "",
+        }
+        self._emit()
+        self._print_refund_receipt(printer, receipt, target_id, sale_number, mode=mode, reprint=True, token=token)
+
     @Slot()
     def refundOpenTyped(self) -> None:
         if self._entry.isdigit():
@@ -5066,6 +5417,7 @@ class Controller(
     def refundBack(self) -> None:
         self._entry = ""
         self._clear_past_reprint()
+        self._clear_refund_print()
         self._desk_does(self._desk.leave_sale)
 
     @Slot(int, int)
@@ -5123,17 +5475,51 @@ class Controller(
     @Slot()
     def refundConfirm(self) -> None:
         pulses: list[Callable[[], str]] = []
+        just_saved: list[tuple[int, int]] = []
 
         def act() -> str:
             saved = self._desk.done
             with self.till.defer_drawer(pulses.append):
                 problem = self._desk.confirm(self._clerk or self._approver or demo.ADMIN)
-            if saved is None and self._desk.done is not None and self._desk.done.cash:
-                self._drawer_activity += 1
+            if saved is None and self._desk.done is not None:
+                if self._desk.done.cash:
+                    self._drawer_activity += 1
+                if self._desk.done_refund_id is not None and self._desk.number is not None:
+                    just_saved.append((self._desk.done_refund_id, self._desk.number))
             return problem
 
         self._desk_does(act)
-        self._dispatch_drawer(pulses, self._emit_drawer_fallback)
+        start_print: Callable[[], None] | None = None
+        if just_saved and self.printer is not None:
+            refund_id, sale_number = just_saved[0]
+            printer = self.printer
+            token = object()
+            self._refund_print = {
+                "token": token,
+                "mode": "done",
+                "saleNumber": sale_number,
+                "refundId": refund_id,
+                "printing": True,
+                "printerAlert": "",
+                "reprintStatus": "",
+            }
+            self._emit(self._message)
+
+            def _start() -> None:
+                try:
+                    receipt = self._refund_receipt_for_saved(self.till.refund_receipt(refund_id))
+                except Exception:
+                    logging.getLogger(__name__).exception("the refund receipt could not be made")
+                    self._refund_print = {**self._refund_print, "printing": False}
+                    self._refund_print["printerAlert"] = REFUND_PRINTER_FAILED
+                    self._emit(self._message)
+                    return
+                self._print_refund_receipt(
+                    printer, receipt, refund_id, sale_number, mode="done", reprint=False, token=token
+                )
+
+            start_print = _start
+        self._dispatch_drawer(pulses, self._emit_drawer_fallback, then=start_print)
 
     # ----- cash drawer actions -----
 
@@ -5338,6 +5724,7 @@ class Controller(
             invoices_paid=invoices_paid,
             cash_corrections=day.totals.drawer_corrections,
             corrections=day.totals.corrections,
+            correction_entries=self._reports.book.corrections(self._reports.book.between_closes(1)),
             parked_count=parked,
             from_history=False,
             reprint=False,
@@ -5376,6 +5763,7 @@ class Controller(
             invoices_paid=invoices_paid,
             cash_corrections=record.cash_corrections,
             corrections=[(way.method, way.corrected) for way in payments.ways if way.corrected],
+            correction_entries=payments.corrections,
             parked_count=0,
             from_history=True,
             reprint=True,
@@ -5403,6 +5791,7 @@ class Controller(
         invoices_paid: str,
         cash_corrections: int,
         corrections: Sequence[tuple[str, int]],
+        correction_entries: Sequence[Corrected] = (),
         parked_count: int,
         from_history: bool,
         reprint: bool,
@@ -5453,7 +5842,7 @@ class Controller(
             "totalRefunds": money(total_refunds),
             "invoicesPaid": invoices_paid,
             "cashCorrections": money(cash_corrections) if cash_corrections else "",
-            **self._corrections_view(corrections, cash_corrections),
+            **self._corrections_view(corrections, cash_corrections, correction_entries),
             "float": money(opening_float),
             "sales": money(cash_sales),
             "invoiceCash": money(invoice_cash) if invoice_cash else "",
@@ -5512,7 +5901,8 @@ class Controller(
                     }
                 self._emit(self._message)
 
-        self._run_off_thread(lambda: self._send_receipt(printer, lines, reprint=reprint), done)
+        gate = self._printer_gate()
+        self._run_off_thread(lambda: self._send_receipt(printer, gate, lines, reprint=reprint), done)
 
     @Slot(int)
     def closeDoneTurnMethods(self, by: int) -> None:

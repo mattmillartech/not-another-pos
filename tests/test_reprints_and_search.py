@@ -8,11 +8,13 @@ import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import pytest
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
 from trial import wait_for_passcode
 from ui_helpers import ScreenHarness
 
+from napos.data.invoices import InvoiceStore
 from napos.devices import CashDrawerSimulator, ReceiptPrinterSimulator
 from napos.devices.printer import REPRINT_MARKER
 from napos.domain.methods import OtherMethod
@@ -259,7 +261,9 @@ def test_sales_list_filters_by_date_preset_and_search_text_and_resets(qt_app: QG
     assert [s["number"] for s in app.view["refund"]["sales"]] == [s_today, s_yest, s_old]
 
 
-def test_checkout_invoice_customer_picker_filters_and_resets(qt_app: QGuiApplication) -> None:
+def test_checkout_invoice_customer_picker_filters_and_resets(
+    qt_app: QGuiApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
     assert qt_app
     app = Controller()
     app.start("Alex")
@@ -274,7 +278,19 @@ def test_checkout_invoice_customer_picker_filters_and_resets(qt_app: QGuiApplica
 
     app.invoiceFilterCustomers()
     _type_name(app, "bak")
+
+    customer_queries: list[str] = []
+    original_customers = InvoiceStore.customers
+
+    def tracked_customers(store: InvoiceStore, query: str = "") -> list[str]:
+        customer_queries.append(query)
+        return original_customers(store, query)
+
+    monkeypatch.setattr(InvoiceStore, "customers", tracked_customers)
     inv = app.view["pay"]["invoice"]
+    assert len(customer_queries) == 1
+    assert customer_queries[0].casefold() == "bak"
+    assert "hasSaved" not in inv
     assert inv["filter"].casefold() == "bak"
     assert [c["name"] for c in inv["saved"]] == ["Oak Bakery"]
 
