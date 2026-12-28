@@ -224,9 +224,12 @@ def test_windows_permissions_go_by_account_number_and_keep_administrators(
     restrict_dir(folder)
     restrict_file(file)
     who = ("*S-1-5-21-1-2-3-1001", "*S-1-5-18", "*S-1-5-32-544")
+    others = ["/remove:g", "*S-1-1-0", "*S-1-5-11", "*S-1-5-32-545"]
     assert windows_tools == [
         [str(folder), "/inheritance:r", "/grant:r", *(f"{account}:(OI)(CI)(F)" for account in who)],
+        [str(folder), *others],
         [str(file), "/inheritance:r", "/grant:r", *(f"{account}:(F)" for account in who)],
+        [str(file), *others],
     ]
 
 
@@ -335,6 +338,40 @@ def test_windows_owner_sid_reads_real_sid(tmp_path: Path) -> None:
     assert sid is not None and sid.startswith("S-1-")
 
 
+@pytest.mark.skipif(os.name != "nt", reason="needs the real icacls")
+def test_what_was_granted_to_everybody_is_taken_away_on_windows(tmp_path: Path) -> None:
+    folder = tmp_path / "shared"
+    folder.mkdir()
+    file = folder / "secret.bin"
+    file.write_bytes(b"data")
+    permissions._run("icacls.exe", str(folder), "/grant", "*S-1-1-0:(OI)(CI)(R)", "*S-1-5-32-545:(OI)(CI)(R)")
+    permissions._run("icacls.exe", str(file), "/grant", "*S-1-1-0:(R)", "*S-1-5-32-545:(R)")
+
+    restrict_dir(folder)
+    restrict_file(file)
+
+    for path in (folder, file):
+        saved = tmp_path / f"{path.name}.acl"
+        permissions._run("icacls.exe", str(path), "/save", str(saved))
+        listed = saved.read_text(encoding="utf-16")
+        assert ";WD)" not in listed and ";BU)" not in listed
+    assert file.read_bytes() == b"data"
+
+
+def test_a_grant_to_everybody_that_cannot_be_removed_does_not_stop_the_till(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def run(tool: str, *arguments: str) -> str:
+        if "/remove:g" in arguments:
+            raise OSError("icacls failed")
+        return ""
+
+    monkeypatch.setattr(permissions, "_run", run)
+    monkeypatch.setattr(permissions, "_windows_account", lambda: "S-1-5-21-1-2-3-1001")
+    permissions._apply_windows_acl(tmp_path, "(F)")
+    assert "may still have access" in caplog.text
+
+
 @pytest.mark.skipif(os.name == "nt", reason="links need extra rights on Windows")
 def test_a_link_is_not_followed(tmp_path: Path) -> None:
     target = tmp_path / "somebody.txt"
@@ -400,7 +437,10 @@ def test_restore_key_applies_windows_acls_before_writing(tmp_path: Path, windows
     assert restored == key
     assert read_key(key_path) == key
     who = ("*S-1-5-21-1-2-3-1001", "*S-1-5-18", "*S-1-5-32-544")
-    assert windows_tools == [[str(key_path), "/inheritance:r", "/grant:r", *(f"{account}:(F)" for account in who)]]
+    assert windows_tools == [
+        [str(key_path), "/inheritance:r", "/grant:r", *(f"{account}:(F)" for account in who)],
+        [str(key_path), "/remove:g", "*S-1-1-0", "*S-1-5-11", "*S-1-5-32-545"],
+    ]
 
 
 def test_restore_key_refuses_to_overwrite_existing_file(tmp_path: Path, key: bytes) -> None:

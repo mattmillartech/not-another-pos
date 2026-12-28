@@ -18,6 +18,7 @@ from pathlib import Path
 
 SYSTEM = "S-1-5-18"
 ADMINISTRATORS = "S-1-5-32-544"
+EVERYBODY = ("S-1-1-0", "S-1-5-11", "S-1-5-32-545")  # Everyone, Authenticated Users, Users
 # How the identifiers of people's accounts begin: of a computer or a domain, and of Entra ID.
 _PEOPLE = ("S-1-5-21-", "S-1-12-1-")
 _DOMAIN_ADMINS = "-512"  # a group, though numbered like an account
@@ -150,6 +151,12 @@ def owned_by_another_windows_user(path: Path) -> bool:
 def _apply_windows_acl(path: Path, grant: str) -> None:
     who = dict.fromkeys((_windows_account(), SYSTEM, ADMINISTRATORS))
     _run("icacls.exe", str(path), "/inheritance:r", "/grant:r", *(f"*{account}:{grant}" for account in who))
+    # That leaves what was granted to others outright. Taken away only after the grant, never by resetting
+    # the list first, so that no failure leaves the file open wider than before or shut to the till.
+    try:
+        _run("icacls.exe", str(path), "/remove:g", *(f"*{group}" for group in EVERYBODY))
+    except OSError as error:
+        logging.getLogger(__name__).warning("others may still have access to %s: %s", path, error)
 
 
 def restrict_file(path: Path) -> None:
