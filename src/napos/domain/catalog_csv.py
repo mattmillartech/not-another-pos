@@ -762,7 +762,7 @@ def _changes(old: Product, new: Product, methods: Mapping[str, str]) -> str:
     if old.eligible != new.eligible:
         changes.append(f"eligible for {_names(new.eligible, methods) or 'no voucher'}")
     if old.picture != new.picture:
-        changes.append("picture changed" if old.picture else "picture added")
+        changes.append("picture changed" if old.has_picture else "picture added")
     if old.hidden != new.hidden:
         changes.append("hidden" if new.hidden else "no longer hidden")
     if old.group_name != new.group_name:
@@ -864,7 +864,7 @@ def validate_import(
             detail = f"New · {product.category}"
             if product.stock is not None:
                 detail += f" · stock {quantity_text(product.stock)}"
-            if product.picture:
+            if product.has_picture:
                 detail += " · with picture"
             preview_rows.append(PreviewRow(row.number, "add", row.key, product.display_name, price, detail))
         elif base == product:

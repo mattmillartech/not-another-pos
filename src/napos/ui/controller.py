@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
@@ -1323,7 +1323,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             "unknownCode": self._unknown_code,
             "page": page,
             "pages": pages,
-            "tiles": [self._tile(entry) for entry in shown[page * PAGE : (page + 1) * PAGE]],
+            "tiles": self._tiles_for(shown[page * PAGE : (page + 1) * PAGE]),
             "sizes": self._sizes_view(),
             "cart": [self._row(i) for i in range(first, end)],
             "cartBefore": first > 0,
@@ -1466,13 +1466,26 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             return ""
         return quantity_text(max(product.stock - self.sale.in_basket(product.key, product), 0)) + " left"
 
-    def _tile(self, entry: list[Product]) -> dict[str, Any]:
+    def _tiles_for(self, visible: list[list[Product]]) -> list[dict[str, Any]]:
+        picture_keys = [
+            chosen.key for entry in visible if (chosen := next((p for p in entry if p.has_picture), None)) is not None
+        ]
+        pictures = self.till.pictures(picture_keys) if picture_keys else {}
+        return [self._tile(entry, pictures) for entry in visible]
+
+    def _tile(self, entry: list[Product], pictures: Mapping[str, bytes] | None = None) -> dict[str, Any]:
         if len(entry) > 1:
             first = entry[0]
             group_key = f"{GROUP_PREFIX}{first.group_name}\0{first.category}"
+            chosen = next((p for p in entry if p.has_picture), None)
+            picture = (
+                (pictures.get(chosen.key, b"") if pictures is not None else self.till.picture(chosen.key))
+                if chosen is not None
+                else b""
+            )
             return {
                 "key": group_key,
-                "picture": picture_source(next((p.picture for p in entry if p.picture), b"")),
+                "picture": picture_source(picture),
                 "name": first.group_name,
                 "price": "Choose size",
                 "left": "",
@@ -1482,9 +1495,12 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             }
         p = entry[0]
         price = money(p.price) + (f" / {p.unit}" if p.weighed else "")
+        picture = (
+            (pictures.get(p.key, b"") if pictures is not None else self.till.picture(p.key)) if p.has_picture else b""
+        )
         return {
             "key": p.key,
-            "picture": picture_source(p.picture),
+            "picture": picture_source(picture),
             "name": p.display_name,
             "price": price,
             "left": self._left(p),
@@ -1988,7 +2004,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             "pages": pages,
             "key": p.key,
             "name": p.name,
-            "picture": picture_source(p.picture),
+            "picture": picture_source(self.till.picture(p.key)),
             "price": money(p.price),
             "pricing": self._pricing,
             "pictures": self._picture_view(),
@@ -2075,8 +2091,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     @Slot()
     def removePicture(self) -> None:
-        if self._elevated and self._screen == "admin" and self.products[self._admin].picture:
-            product = replace(self.products[self._admin], picture=b"")
+        if self._elevated and self._screen == "admin" and self.products[self._admin].has_picture:
+            product = replace(self.products[self._admin], picture=b"", has_picture=False)
             if self._save(lambda: self.till.put_product(product)):
                 self._emit()
 
@@ -5511,7 +5527,18 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         if not self._elevated or self._screen not in ("admin", "import"):
             return
         folder = self._importer.folder
-        snapshot, methods = list(self.products.values()), self.till.for_marked
+        methods = self.till.for_marked
+        picture_keys = [p.key for p in self.products.values() if p.has_picture and not p.picture]
+        try:
+            pictures = self.till.pictures(picture_keys, cache=False) if picture_keys else {}
+        except SaveFailed as error:
+            if self._screen == "import":
+                self._importer.error = f"Could not export catalogue: {error}"
+                self._emit()
+            else:
+                self._emit(f"Could not export catalogue: {error}")
+            return
+        snapshot = [replace(p, picture=pictures[p.key]) if pictures.get(p.key) else p for p in self.products.values()]
         if self._screen == "import":
             self._importer.busy, self._importer.busy_text = True, "Exporting catalogue..."
             self._importer.error, self._importer.notice = "", ""
@@ -5622,6 +5649,19 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         path = self._importer.file_path
         mapping = dict(self._importer.mapping)
         existing = dict(self.products)
+        pic_col = mapping.get("picture", "")
+        if pic_col and any(row.get(pic_col, "").strip() for row in parsed.rows):
+            picture_keys = [key for key, product in existing.items() if product.has_picture and not product.picture]
+            if picture_keys:
+                try:
+                    loaded_pictures = self.till.pictures(picture_keys, cache=False)
+                except SaveFailed as error:
+                    self._importer.error = str(error)
+                    self._emit()
+                    return
+                for key, data in loaded_pictures.items():
+                    if data:
+                        existing[key] = replace(existing[key], picture=data)
         tax_keys = tuple(r.key for r in self.tax.rates)
         mode = self._importer.mode
         source, methods = self._importer.source, self.till.for_marked

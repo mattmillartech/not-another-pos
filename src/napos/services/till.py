@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import secrets
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -53,6 +54,7 @@ KEY = "till.key"
 RESTORING = "till.restoring"  # a folder, there while a restore is not finished
 DRAWER_WAIT = 1.0  # seconds the screen may stand still for a drawer that does not answer
 CODE_QUIET = 8 * 3600  # seconds with no wrong discount code before the count starts again
+PICTURE_CACHE_SIZE = 64  # bounded LRU cache of JPEG BLOBs for active pages
 
 
 class SaveFailed(Exception):
@@ -137,6 +139,7 @@ class Till:
         self.shop_profile = store.shop_profile()
         self.people = {person.name: person for person in store.people()}
         self.products = {product.key: product for product in store.products()}
+        self._pictures: OrderedDict[str, bytes] = OrderedDict()
         self.catalog_revisions = {key: uuid4().hex for key in self.products}
         self._stale: set[str] = set()  # products whose last read failed
         self.switched_off: list[str] = []  # methods just switched off, for the screen to say so
@@ -453,10 +456,77 @@ class Till:
                 self.auto_off.add(key)
                 self.switched_off.append(method.name)
 
+    def _cache_picture(self, key: str, data: bytes) -> None:
+        self._pictures[key] = data
+        self._pictures.move_to_end(key)
+        while len(self._pictures) > PICTURE_CACHE_SIZE:
+            self._pictures.popitem(last=False)
+
+    def picture(self, key: str) -> bytes:
+        """Return the JPEG picture bytes for one product, cached in a bounded LRU."""
+        product = self.products.get(key)
+        if product is None or not product.has_picture:
+            self._pictures.pop(key, None)
+            return b""
+        if product.picture:
+            return product.picture
+        cached = self._pictures.get(key)
+        if cached is not None:
+            self._pictures.move_to_end(key)
+            return cached
+        try:
+            data = self.store.product_picture(key)
+        except sqlcipher.Error:
+            logging.getLogger(__name__).exception("product picture could not be read")
+            return b""
+        self._cache_picture(key, data)
+        return data
+
+    def pictures(self, keys: Iterable[str], *, cache: bool = True) -> dict[str, bytes]:
+        """Return JPEG picture bytes for `keys`, batch-fetching any uncached entries."""
+        result: dict[str, bytes] = {}
+        missing: list[str] = []
+        for key in dict.fromkeys(keys):
+            product = self.products.get(key)
+            if product is None or not product.has_picture:
+                self._pictures.pop(key, None)
+                result[key] = b""
+                continue
+            if product.picture:
+                result[key] = product.picture
+                continue
+            cached = self._pictures.get(key)
+            if cached is not None:
+                if cache:
+                    self._pictures.move_to_end(key)
+                result[key] = cached
+                continue
+            missing.append(key)
+        if missing:
+            if cache:
+                try:
+                    fetched = self.store.product_pictures(missing)
+                except sqlcipher.Error:
+                    logging.getLogger(__name__).exception("product pictures could not be read")
+                    for key in missing:
+                        result[key] = b""
+                    return result
+                for key in missing:
+                    data = fetched.get(key, b"")
+                    self._cache_picture(key, data)
+                    result[key] = data
+            else:
+                with writing():
+                    fetched = self.store.product_pictures(missing)
+                for key in missing:
+                    result[key] = fetched.get(key, b"")
+        return result
+
     def put_product(self, product: Product, *, actor: str = "", proposal: CatalogDecision | None = None) -> None:
         before = self._marked_methods()
         with writing():
             self.store.put_product(product, actor=actor, proposal=proposal)
+        self._pictures.pop(product.key, None)
         self.catalog_revisions[product.key] = uuid4().hex
         self.products[product.key] = product  # still right if the read below fails
         self._reload((product.key,))
@@ -492,6 +562,7 @@ class Till:
         with writing():
             result = self.store.import_products(batch, counts, add_only=add_only)
         for product in batch:
+            self._pictures.pop(product.key, None)
             self.catalog_revisions[product.key] = uuid4().hex
             self.products[product.key] = product  # still right if the read below fails
         self._reload()

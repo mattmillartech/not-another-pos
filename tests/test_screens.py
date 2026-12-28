@@ -3447,7 +3447,8 @@ def test_picture_picker_paging_change_and_removal_on_a_new_product(screen, tmp_p
     tap(517, 706)  # Next page
     assert controller.view["admin"]["pictures"]["choices"][0]["name"] == "cup-00.png"
     tap(100, 195)  # tap the thumbnail to save
-    saved = controller.products[key].picture
+    assert controller.products[key].has_picture
+    saved = controller.till.picture(key)
     resized = QImage.fromData(saved)
     assert (resized.width(), resized.height()) == (320, 160)
     assert not controller.view["admin"]["pictures"]["open"]
@@ -3460,7 +3461,7 @@ def test_picture_picker_paging_change_and_removal_on_a_new_product(screen, tmp_p
     assert controller.view["admin"]["pictures"]["choices"][0]["name"] == "newest.png"
     QTest.qWait(100)  # a slow machine needs a moment to draw the thumbnails before one can be tapped
     tap(100, 195)
-    assert controller.products[key].picture != saved
+    assert controller.till.picture(key) != saved
 
     controller.go("sell")
     controller._search_for("paper cup")
@@ -3470,7 +3471,7 @@ def test_picture_picker_paging_change_and_removal_on_a_new_product(screen, tmp_p
     assert tiles[0]["price"] == "$2.00"
     admin(controller)
     tap(750, 25)  # Remove picture
-    assert controller.products[key].picture == b""
+    assert not controller.products[key].has_picture and controller.till.picture(key) == b""
 
 
 def test_catalogue_picture_files_round_trip_and_stay_inside_the_csv_folder(screen, tmp_path) -> None:
@@ -3491,13 +3492,14 @@ def test_catalogue_picture_files_round_trip_and_stay_inside_the_csv_folder(scree
     assert preview_file(controller, path, good)["canCommit"]
     controller.importCommit()
     wait_idle(controller)
-    assert controller.products["cup"].picture
+    assert controller.products["cup"].has_picture and controller.till.picture("cup")
 
     from napos.domain.catalog_csv import auto_map_headers, parse_csv_bytes, validate_import
     from napos.ui.importing import write_catalog_file
     from napos.ui.pictures import read_csv_picture
 
-    exported = write_catalog_file(tmp_path, [controller.products["cup"]], {})
+    cup = replace(controller.products["cup"], picture=controller.till.picture("cup"))
+    exported = write_catalog_file(tmp_path, [cup], {})
     parsed = parse_csv_bytes(exported.read_bytes())
     _, mapping = auto_map_headers(parsed.headers)
     reference = parsed.rows[0]["picture"]
@@ -3564,7 +3566,8 @@ def test_encrypted_backup_contains_the_catalogue_picture(screen, tmp_path) -> No
 
     assert picture not in destination.read_bytes()
     restored = Store(connect(destination, key))
-    assert restored.products()[0].picture == picture
+    assert restored.products()[0].has_picture
+    assert restored.products(include_pictures=True)[0].picture == picture
     restored.db.close()
 
 

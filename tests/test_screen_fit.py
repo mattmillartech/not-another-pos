@@ -803,14 +803,14 @@ def test_agent_reviews_fit_and_require_a_fresh_passcode(shop: Shop, tmp_path: Pa
 
         shop.tap("Approve")
         app.lockCancel()
-        assert not till.products["pie"].picture
+        assert not till.products["pie"].has_picture
         shop.tap("Approve all pictures")
         for digit in "1234":
             app.lockKey(digit)
         app.lockOk()
         wait_for_passcode(app)
-        assert till.products["pie"].picture
-        stored = QImage.fromData(till.products["pie"].picture, "JPEG")
+        assert till.products["pie"].has_picture
+        stored = QImage.fromData(till.picture("pie"), "JPEG")
         assert max(stored.width(), stored.height()) == 320
         assert not stored.text("Comment")
 

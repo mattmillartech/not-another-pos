@@ -29,7 +29,7 @@ def catalogue(products: Iterable[Product]) -> list[CatalogItem]:
             "weighed": p.weighed,
             "price_cents": p.price,
             "hidden": p.hidden,
-            "has_picture": bool(p.picture),
+            "has_picture": p.has_picture,
             "barcode": p.barcode,
             "short_code": p.code,
         }
@@ -90,7 +90,7 @@ class AgentDesk:
                 raise
 
     def missing(self) -> list[str]:
-        return [p.key for p in self.till.products.values() if not p.hidden and not p.picture]
+        return [p.key for p in self.till.products.values() if not p.hidden and not p.has_picture]
 
     def ask(self) -> None:
         with self.exchange.locked():
@@ -161,7 +161,7 @@ class AgentDesk:
                 or item.product_key not in self.requested
                 or current is None
                 or current.hidden
-                or current.picture
+                or current.has_picture
             ):
                 raise ValueError("The picture request no longer covers this product.")
             return replace(current, picture=decode(decode_image(fields["image_base64"])))

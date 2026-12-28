@@ -52,10 +52,13 @@ class Product:
     group_name: str = ""  # optional parent group name for multi-size sell tiles
     size_label: str = ""  # optional size or variant label shown in the size picker and cart
     supplier: str = ""  # optional: where the shop got it
+    has_picture: bool = False  # whether a picture is stored, even when `picture` bytes are not loaded
 
     def __post_init__(self) -> None:
         if len(self.picture) > MAX_PICTURE_BYTES:
             raise ValueError("the product picture is too large")
+        if self.picture and not self.has_picture:
+            object.__setattr__(self, "has_picture", True)
         if self.tare < 0:
             raise ValueError("tare weight cannot be negative")
         if self.tare > 0 and not self.weighed:
@@ -98,7 +101,15 @@ def scanned(products: Iterable[Product], text: str) -> Product | None:
 def _as_sold(product: Product) -> Product:
     """The product without what a sale line does not depend on."""
     return replace(
-        product, stock=None, hidden=False, barcode="", code="", picture=b"", favourite=False, favourite_order=0
+        product,
+        stock=None,
+        hidden=False,
+        barcode="",
+        code="",
+        picture=b"",
+        has_picture=False,
+        favourite=False,
+        favourite_order=0,
     )
 
 

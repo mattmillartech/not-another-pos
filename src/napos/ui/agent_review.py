@@ -88,7 +88,9 @@ class AgentReview:
             "name": current.display_name if current else str(item.fields.get("name", "Product unavailable")),
             "kind": {"picture": "Picture proposal", "change": "Product change", "product": "New product"}[item.kind],
             "picture": item.kind == "picture",
-            "current": picture_source(current.picture) if current and item.kind == "picture" else "",
+            "current": picture_source(self.desk.till.picture(current.key))
+            if current and item.kind == "picture"
+            else "",
             "proposed": picture_source(after.picture) if after and item.kind == "picture" else "",
             "note": item.note,
             "details": details,

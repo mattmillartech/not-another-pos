@@ -319,7 +319,7 @@ class Store:
                     product.weighed,
                     product.unit,
                     product.hidden,
-                    bool(product.picture),
+                    product.has_picture,
                 )
                 self._catalog_audit(
                     actor, product.key, proposal, "approved", _audit_product(*before) if before else None, after
@@ -490,6 +490,8 @@ class Store:
         known = "SELECT 1 FROM tax_rate WHERE key = ?"
         if product.tax not in ("", "none") and not self.db.execute(known, (product.tax,)).fetchone():
             raise ValueError(f"there is no tax rate called {product.tax!r}")
+        preserve_picture = product.has_picture and not product.picture
+        picture_update = "" if preserve_picture else " picture = excluded.picture,"
         self.db.execute(
             "INSERT INTO product (key, name, price, category, weighed, unit, counted, eligible, tax, hidden, tare,"
             " barcode, code, picture, favourite, favourite_order, group_name, size_label, supplier)"
@@ -498,7 +500,7 @@ class Store:
             " price = excluded.price, category = excluded.category, weighed = excluded.weighed,"
             " unit = excluded.unit, counted = excluded.counted, eligible = excluded.eligible,"
             " tax = excluded.tax, hidden = excluded.hidden, tare = excluded.tare,"
-            " barcode = excluded.barcode, code = excluded.code, picture = excluded.picture,"
+            f" barcode = excluded.barcode, code = excluded.code,{picture_update}"
             " favourite = excluded.favourite, favourite_order = excluded.favourite_order,"
             " group_name = excluded.group_name, size_label = excluded.size_label, supplier = excluded.supplier",
             (
@@ -530,7 +532,7 @@ class Store:
             if opening:
                 self._movement(product.key, "corrected", opening, None, "opening count")
 
-    def products(self, keys: Iterable[str] | None = None) -> list[Product]:
+    def products(self, keys: Iterable[str] | None = None, *, include_pictures: bool = False) -> list[Product]:
         params: tuple[str, ...] = ()
         where = ""
         if keys is not None:
@@ -539,9 +541,10 @@ class Store:
                 return []
             where = f" WHERE p.key IN ({', '.join('?' for _ in wanted)})"
             params = wanted
+        picture_col = "p.picture" if include_pictures else "length(p.picture) > 0"
         rows = self.db.execute(
             "SELECT p.key, p.name, p.price, p.category, p.weighed, p.unit, p.counted, p.eligible, p.tax, p.hidden,"
-            " p.tare, p.barcode, p.code, p.picture, p.favourite, p.favourite_order, p.group_name, p.size_label,"
+            f" p.tare, p.barcode, p.code, {picture_col}, p.favourite, p.favourite_order, p.group_name, p.size_label,"
             " p.supplier,"
             " CASE WHEN p.counted"
             " THEN (SELECT coalesce(sum(quantity), 0) FROM stock_movement m WHERE m.product_key = p.key)"
@@ -564,12 +567,13 @@ class Store:
                 int(tare),
                 barcode,
                 code,
-                picture,
+                bytes(picture) if include_pictures and picture else b"",
                 bool(favourite),
                 int(favourite_order),
                 group_name,
                 size_label,
                 supplier,
+                bool(picture),
             )
             for (
                 key,
@@ -594,6 +598,28 @@ class Store:
                 count,
             ) in rows
         ]
+
+    def product_picture(self, key: str) -> bytes:
+        """Return the stored JPEG picture bytes for one product, or empty bytes if none."""
+        row = self.db.execute("SELECT picture FROM product WHERE key = ?", (key,)).fetchone()
+        return bytes(row[0]) if row and row[0] else b""
+
+    def product_pictures(self, keys: Iterable[str]) -> dict[str, bytes]:
+        """Return stored JPEG picture bytes for the requested product keys."""
+        wanted = tuple(dict.fromkeys(keys))
+        if not wanted:
+            return {}
+        result: dict[str, bytes] = {}
+        for start in range(0, len(wanted), 500):
+            chunk = wanted[start : start + 500]
+            placeholders = ", ".join("?" for _ in chunk)
+            rows = self.db.execute(
+                f"SELECT key, picture FROM product WHERE key IN ({placeholders})",
+                chunk,
+            ).fetchall()
+            for key, picture in rows:
+                result[key] = bytes(picture) if picture else b""
+        return result
 
     # ----- ways of paying the owner sets up -----
 
