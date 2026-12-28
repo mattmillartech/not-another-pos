@@ -108,6 +108,7 @@ class ReportDesk:
                 r.invoice_cash,
                 r.expected,
                 r.counted,
+                r.cash_corrections,
             )
             for r in self.close_records
         ]
