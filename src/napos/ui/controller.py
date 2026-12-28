@@ -1879,7 +1879,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             "cashDue": money(sale.cash_due),
             "cashRounded": rounded,
             "paidTotal": money(sale.paid),
-            "headline": "Cash due" if rounded and cash_view else "Still to pay",
+            "headline": "Cash due (rounded)" if rounded and cash_view else "Still to pay",
             "due": money(sale.cash_due if rounded and cash_view else sale.due),
             "rounded": f"{money(sale.due)} before rounding" if rounded and cash_view else "",
             "received": money(received),

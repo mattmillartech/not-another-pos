@@ -26,7 +26,7 @@ Item {
             Label { x: 20; y: 232; font.pixelSize: 16; color: "#4a545e"; text: "It is kept apart from debit in the reports and at Close day." }
         }
         Btn { y: 292; width: 600; height: 80; size: 22; danger: true; text: "Take " + screen.p.stagedCard.toLowerCase() + " this once"; onTapped: screen.app.takeException() }
-        Btn { x: 164; y: 440; width: 316; height: 72; size: 20; text: "No, another way"; onTapped: screen.app.cancelCard() }
+        Btn { x: 164; y: 444; width: 436; height: 64; size: 20; text: "No, another way"; onTapped: screen.app.cancelCard() }
     }
 
     // ----- which of the methods the owner set up -----
@@ -40,7 +40,7 @@ Item {
                 Btn { width: 296; height: 80; size: 20; text: modelData.name; onTapped: screen.app.payOther(modelData.key) }
             }
         }
-        Btn { y: 440; width: 156; height: 72; text: "Back"; onTapped: screen.app.payMode("others") }
+        Btn { y: 444; width: 156; height: 64; text: "Back"; onTapped: screen.app.payMode("others") }
     }
 
     // ----- vouchers of a fixed value -----
@@ -75,10 +75,10 @@ Item {
         Label { visible: !!screen.o.problem; width: parent.width; wrapMode: Text.WordWrap; font.bold: true; color: "#a3261b"; text: screen.o.problem || "" }
     }
     Row {
-        y: 440; spacing: 8
+        y: 444; spacing: 8
         visible: screen.p.mode === "voucher" || screen.p.mode === "amount"
-        Btn { width: 156; height: 72; text: "Back"; onTapped: screen.app.payMode("others") }
-        Btn { width: 436; height: 72; primary: true; size: 22; text: screen.o.action || ""; enabled: !!screen.o.ready; reason: screen.o.problem ? "Check amount" : (screen.p.mode === "voucher" ? "Add a voucher" : "Enter an amount"); onTapped: screen.app.acceptOther() }
+        Btn { width: 156; height: 64; text: "Back"; onTapped: screen.app.payMode("others") }
+        Btn { width: 436; height: 64; primary: true; size: 22; text: screen.o.action || ""; enabled: !!screen.o.ready; reason: screen.o.problem ? "Check amount" : (screen.p.mode === "voucher" ? "Add a voucher" : "Enter an amount"); onTapped: screen.app.acceptOther() }
     }
 
     // ----- an invoice -----
@@ -124,7 +124,7 @@ Item {
             pages: screen.bill.pages || 1
             onTurned: function(delta) { screen.app.invoiceCustomersTurn(delta) }
         }
-        Btn { y: 440; width: 156; height: 72; text: "Back"; onTapped: screen.app.payMode("others") }
-        Btn { x: 164; y: 440; width: 436; height: 72; primary: true; size: 22; enabled: !!screen.bill.customer; text: screen.bill.customer ? "Record invoice " + screen.bill.amount : "Name the customer first"; onTapped: screen.app.acceptInvoice() }
+        Btn { y: 444; width: 156; height: 64; text: "Back"; onTapped: screen.app.payMode("others") }
+        Btn { x: 164; y: 444; width: 436; height: 64; primary: true; size: 22; enabled: !!screen.bill.customer; text: screen.bill.customer ? "Record invoice " + screen.bill.amount : "Name the customer first"; onTapped: screen.app.acceptInvoice() }
     }
 }
