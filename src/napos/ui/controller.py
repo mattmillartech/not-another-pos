@@ -965,6 +965,8 @@ class Controller(
 
     def _unlocked(self, lock: Lock, by: str, message: str = "") -> None:
         """Do what the passcode was asked for."""
+        if lock.kind == "admin":
+            self._clashes = 0  # the run of refused passcodes ends when an admin proves who they are
         if lock.then in ADMIN_SCREENS and not self._elevated:
             self._admin_actor = by
         if lock.act:

@@ -517,6 +517,14 @@ def test_guessing_at_taken_passcodes_makes_one_wait(screen) -> None:
     enter(controller, "4455")
     enter(controller, "4455")
     assert not controller.view["lock"]
+    controller.go("sell")  # an admin unlocking again starts the count afresh
+    admin(controller, "settings")
+    controller.choosePasscode("Riley")
+    enter(controller, "1234")
+    enter(controller, "1234")
+    enter(controller, "6677")
+    enter(controller, "6677")
+    assert not controller.view["lock"]
 
 
 def test_setting_a_passcode_signs_nobody_in(screen) -> None:
