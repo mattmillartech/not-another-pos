@@ -6,6 +6,13 @@ Item {
     property var v: screen.app.view
     property var a: v.agent
     property var proposal: a.item || ({})
+    property var diffLines: proposal.details || []
+    property int diffPageSize: 4
+    property int diffPage: 0
+    property int diffPages: Math.max(1, Math.ceil(diffLines.length / diffPageSize))
+    readonly property int clampedDiffPage: Math.max(0, Math.min(diffPage, diffPages - 1))
+    readonly property string diffKey: (proposal.id || "") + "\n" + diffLines.join("\n")
+    onDiffKeyChanged: diffPage = 0
     component PicturePreview: Column {
         property string caption
         property url picture
@@ -62,29 +69,32 @@ Item {
             PicturePreview { caption: "Current picture"; picture: proposal.current || "" }
             PicturePreview { caption: "Proposed picture"; picture: proposal.proposed || "" }
         }
-        Flickable {
+        Item {
             id: differences
-            x: 16; y: 86; width: 960; height: 188
+            x: 16; y: 86; width: 960; height: screen.diffPages > 1 ? 150 : 210
             clip: true
             visible: !proposal.picture
-            contentWidth: width
-            contentHeight: details.height
-            boundsBehavior: Flickable.StopAtBounds
-            onVisibleChanged: contentY = 0
             Column {
                 id: details
                 spacing: 8
                 Repeater {
-                    model: proposal.details || []
-                    onModelChanged: differences.contentY = 0
+                    model: screen.diffLines.slice(
+                        screen.clampedDiffPage * screen.diffPageSize,
+                        (screen.clampedDiffPage + 1) * screen.diffPageSize
+                    )
                     Label { width: differences.width; wrapMode: Text.Wrap; text: modelData }
                 }
             }
         }
-        Label {
-            x: 16; y: 282; width: 960
-            text: "Swipe to read the full change"
-            visible: differences.visible && differences.contentHeight > differences.height
+        Pager {
+            id: diffPager
+            x: 16; y: 244; buttonWidth: 160; labelWidth: 136; barHeight: 48
+            prevText: "Earlier fields"; nextText: "More fields"
+            page: screen.clampedDiffPage; pages: screen.diffPages
+            visible: !proposal.picture && screen.diffPages > 1
+            onTurned: function(delta) {
+                screen.diffPage = Math.max(0, Math.min(screen.clampedDiffPage + delta, screen.diffPages - 1))
+            }
         }
         Label {
             x: 16; y: 304; width: 960; maximumLineCount: 2; wrapMode: Text.Wrap
