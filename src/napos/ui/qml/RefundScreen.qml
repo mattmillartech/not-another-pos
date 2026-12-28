@@ -119,17 +119,15 @@ Item {
         Row {
             id: actions
             x: 8; y: 568; spacing: 8
-            property int count: 2 + (screen.r.canReprint ? 1 : 0) + (screen.r.canReprint && screen.hasPastRefunds ? 1 : 0) + (screen.r.showCorrect ? 1 : 0)
+            property int count: 3 + (screen.r.canReprint && screen.hasPastRefunds ? 1 : 0) + (screen.r.showCorrect ? 1 : 0)
             property int each: (600 - 8 * (count - 1)) / count
             Btn { width: actions.each; height: 64; size: actions.count > 4 ? 16 : 18; text: "Everything"; onTapped: screen.app.refundAll(true) }
             Btn { width: actions.each; height: 64; size: actions.count > 4 ? 16 : 18; text: "Clear"; onTapped: screen.app.refundAll(false) }
             Btn {
-                visible: !!(screen.r.canReprint)
                 width: actions.each; height: 64
                 size: 16
-                enabled: !screen.r.printing
-                text: screen.r.printing ? "Printing" : "Reprint receipt"
-                onTapped: screen.app.refundReprint()
+                text: "Receipt"
+                onTapped: screen.app.refundViewReceipt()
             }
             Btn {
                 visible: !!(screen.r.canReprint && screen.hasPastRefunds)
