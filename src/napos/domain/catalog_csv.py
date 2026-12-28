@@ -56,7 +56,7 @@ FIELD_LABELS: dict[str, str] = {
     "tare": "Container weight",
     "picture": "Picture file",
     "group_name": "Group name",
-    "size_label": "Size label",
+    "size_label": "Option label",
     "supplier": "Supplier",
 }
 
@@ -347,7 +347,7 @@ def build_mapping(headers: tuple[str, ...], preset: PresetName) -> dict[str, str
             "tare": _find_header(headers, ("tare", "container weight")),
             "picture": _find_header(headers, ("picture", "picture file")),
             "group_name": _find_header(headers, ("group name", "group_name", "group")),
-            "size_label": _find_header(headers, ("size label", "size_label", "size")),
+            "size_label": _find_header(headers, ("size label", "size_label", "size", "option label")),
             "supplier": _find_header(headers, ("supplier",)),
         }
 
@@ -369,7 +369,7 @@ def build_mapping(headers: tuple[str, ...], preset: PresetName) -> dict[str, str
             "tare": _find_header(headers, ("tare", "container weight")),
             "picture": _find_header(headers, ("picture", "picture file")),
             "group_name": _find_header(headers, ("group name", "group_name", "group")),
-            "size_label": _find_header(headers, ("size label", "size_label", "size")),
+            "size_label": _find_header(headers, ("size label", "size_label", "size", "option label")),
             "supplier": _find_header(headers, ("supplier",)),
         }
 
@@ -392,7 +392,7 @@ def build_mapping(headers: tuple[str, ...], preset: PresetName) -> dict[str, str
         "tare": _find_header(headers, ("tare", "container weight")),
         "picture": _find_header(headers, ("picture", "picture file")),
         "group_name": _find_header(headers, ("group name", "group_name", "group", "parent")),
-        "size_label": _find_header(headers, ("size label", "size_label", "size", "variant", "option")),
+        "size_label": _find_header(headers, ("size label", "size_label", "size", "option label", "variant", "option")),
         "supplier": _find_header(headers, ("supplier",)),
     }
 
@@ -768,10 +768,33 @@ def _changes(old: Product, new: Product, methods: Mapping[str, str]) -> str:
     if old.group_name != new.group_name:
         changes.append(f"group {said(old.group_name)} -> {said(new.group_name)}")
     if old.size_label != new.size_label:
-        changes.append(f"size {said(old.size_label)} -> {said(new.size_label)}")
+        changes.append(f"option {said(old.size_label)} -> {said(new.size_label)}")
     if old.supplier != new.supplier:
         changes.append(f"supplier {said(old.supplier)} -> {said(new.supplier)}")
     return ", ".join(changes)
+
+
+def _one_spelling_per_group(rows: list[_Row], existing: Mapping[str, Product]) -> None:
+    """Give each group in the file the spelling of the products the file leaves alone, or else its first."""
+    in_file = {row.key for row in rows}
+    spellings: dict[str, str] = {}
+    for key, other in existing.items():
+        if key not in in_file:
+            spellings.setdefault(other.group_name.casefold(), other.group_name)
+    changed: list[_Row] = []
+    for row in rows:
+        product = row.product
+        if product is None or not product.group_name:
+            continue
+        base = existing.get(row.key)
+        if base is not None and base.group_name == product.group_name:
+            spellings.setdefault(product.group_name.casefold(), product.group_name)  # left as it is
+        else:
+            changed.append(row)
+    for row in changed:
+        assert row.product is not None
+        group = spellings.setdefault(row.product.group_name.casefold(), row.product.group_name)
+        row.product = replace(row.product, group_name=group)
 
 
 def validate_import(
@@ -836,6 +859,7 @@ def validate_import(
             )
         _read_row(row, mapping, base, tax_keys, methods or {}, picture_loader)
     _check_unique([row for row in rows if row.number not in parsed.too_long], existing_products)
+    _one_spelling_per_group(rows, existing_products)
 
     new_products: list[Product] = []
     updated_products: list[Product] = []
