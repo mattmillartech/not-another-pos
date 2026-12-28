@@ -119,6 +119,7 @@ class SavedReceipt:
     change: int
     corrected: bool = False  # the way it was paid has been put right since
     note: str = ""
+    customer_name: str = ""  # snapshot of customer attached when the sale was saved
 
 
 @dataclass(frozen=True)
@@ -1013,11 +1014,38 @@ class Store:
                 return int(found[0])
             self._check_staff_discounts(sale)
             discount_label = _saved_label(sale.discount.label) if sale.discount and sale.discount_total else ""
+            customer_id = sale.customer_id
+            customer_name = " ".join(sale.customer_name.split())
+            inv_payment = sale.invoice
+            if inv_payment is not None:
+                inv_name = " ".join(inv_payment.customer.split())
+                inv_cid = inv_payment.customer_id
+                if inv_cid is None and inv_name:
+                    existing = self.db.execute(
+                        "SELECT id FROM customer WHERE name = ? COLLATE NOCASE", (inv_name,)
+                    ).fetchone()
+                    if existing:
+                        inv_cid = int(existing[0])
+                    else:
+                        inv_cid = int(
+                            self.db.execute(
+                                "INSERT INTO customer (name, phone, email, note, active, created_at)"
+                                " VALUES (?, '', '', '', 1, ?)",
+                                (inv_name, self.clock()),
+                            ).lastrowid
+                        )
+                if customer_id is None:
+                    customer_id = inv_cid
+                if not customer_name:
+                    customer_name = inv_name
+            else:
+                inv_cid = None
             number = self.db.execute(
-                "INSERT INTO sale (checkout, at, clerk, total, rounding, discount, discount_label, cash_step, note)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO sale (checkout, at, clerk, total, rounding, discount, discount_label, cash_step, note,"
+                " customer_id, customer_name)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (checkout, self.clock(), clerk, sale.total, sale.rounding, sale.discount_total, discount_label,
-                 sale.cash_step, sale.note),
+                 sale.cash_step, sale.note, customer_id, customer_name),
             ).lastrowid  # fmt: skip
             for position, line in enumerate(sale.priced()):
                 p = line.product
@@ -1048,8 +1076,9 @@ class Store:
                 )  # fmt: skip
                 if payment.method == INVOICE:
                     self.db.execute(
-                        "INSERT INTO invoice (sale_id, customer, note, amount, due_at) VALUES (?, ?, ?, ?, ?)",
-                        (number, payment.customer, payment.note, payment.applied, payment.due_at),
+                        "INSERT INTO invoice (sale_id, customer, note, amount, due_at, customer_id)"
+                        " VALUES (?, ?, ?, ?, ?, ?)",
+                        (number, payment.customer, payment.note, payment.applied, payment.due_at, inv_cid),
                     )
         return int(number)
 
@@ -1101,10 +1130,16 @@ class Store:
             or_parts = [
                 "s.clerk LIKE ? ESCAPE '\\'",
                 "CAST(s.id AS TEXT) LIKE ? ESCAPE '\\'",
+                "s.customer_name LIKE ? ESCAPE '\\'",
+                (
+                    "EXISTS (SELECT 1 FROM customer c WHERE c.id = s.customer_id"
+                    " AND (c.name LIKE ? ESCAPE '\\' OR c.phone LIKE ? ESCAPE '\\' OR c.email LIKE ? ESCAPE '\\'))"
+                ),
+                "EXISTS (SELECT 1 FROM invoice v WHERE v.sale_id = s.id AND v.customer LIKE ? ESCAPE '\\')",
                 "EXISTS (SELECT 1 FROM sale_line l WHERE l.sale_id = s.id AND l.name LIKE ? ESCAPE '\\')",
                 "EXISTS (SELECT 1 FROM standing_payment p WHERE p.sale_id = s.id AND p.method LIKE ? ESCAPE '\\')",
             ]
-            params.extend([pattern, pattern, pattern, pattern])
+            params.extend([pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern])
             if method_keys:
                 marks = ", ".join("?" for _ in method_keys)
                 or_parts.append(
@@ -1163,7 +1198,8 @@ class Store:
     def sale_receipt(self, number: int) -> SavedReceipt:
         """Load all persisted fields needed to rebuild a receipt for `number`."""
         sale = self.db.execute(
-            f"SELECT id, at, clerk, total, {ROUNDING}, discount, note FROM sale WHERE id = ?", (number,)
+            f"SELECT id, at, clerk, total, {ROUNDING}, discount, note, customer_name FROM sale WHERE id = ?",
+            (number,),
         ).fetchone()
         if not sale:
             raise KeyError(number)
@@ -1222,6 +1258,7 @@ class Store:
             change=change,
             corrected=corrected is not None,
             note=sale[6],
+            customer_name=str(sale[7]),
         )
 
     def refund_id_for_request(self, request: str) -> int | None:
@@ -1934,10 +1971,11 @@ class Store:
             off = sale.discount
             self.db.execute(
                 "INSERT INTO pending_checkout (checkout, at, clerk, parked_id, total, rounding, cash_step,"
-                " discount_label, discount_points, discount_amount, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " discount_label, discount_points, discount_amount, note, customer_id, customer_name)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (checkout, self.clock(), clerk, parked_id, sale.total if sale.expected is None else sale.expected,
                  sale.rounding, sale.cash_step, off.label if off else "", off.points if off else 0,
-                 off.amount if off else 0, sale.note),
+                 off.amount if off else 0, sale.note, sale.customer_id, sale.customer_name),
             )  # fmt: skip
             self._put_lines("pending_line", "checkout", checkout, sale.lines)
             payments = [(payment, True) for payment in sale.payments]
@@ -1949,11 +1987,11 @@ class Store:
                     raise ValueError("a payment has no method rules")
                 self.db.execute(
                     "INSERT INTO pending_payment (checkout, position, method, applied, received, denomination,"
-                    " restricted, same_form, settled, gives_change, customer, note, due_at)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " restricted, same_form, settled, gives_change, customer, note, due_at, customer_id)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (checkout, position, method.key, payment.applied, payment.received,
                      method.denomination, method.restricted, method.same_form, settled, method.change,
-                     payment.customer, payment.note, payment.due_at),
+                     payment.customer, payment.note, payment.due_at, payment.customer_id),
                 )  # fmt: skip
 
     def _drop_pending(self, checkout: str) -> None:
@@ -1962,9 +2000,22 @@ class Store:
     def pending_checkouts(self) -> list[PendingCheckout]:
         """Checkouts that never finished, oldest first, each with the total it was saved with."""
         found = []
-        for checkout, clerk, parked_id, total, rounding, step, label, points, amount, note in self.db.execute(
+        for (
+            checkout,
+            clerk,
+            parked_id,
+            total,
+            rounding,
+            step,
+            label,
+            points,
+            amount,
+            note,
+            customer_id,
+            customer_name,
+        ) in self.db.execute(
             "SELECT checkout, clerk, parked_id, total, rounding, cash_step, discount_label, discount_points,"
-            " discount_amount, note FROM pending_checkout ORDER BY at, rowid"
+            " discount_amount, note, customer_id, customer_name FROM pending_checkout ORDER BY at, rowid"
         ).fetchall():
             sale = Sale(
                 cash_step=step,
@@ -1973,14 +2024,28 @@ class Store:
                 discount=Discount(label, points, amount) if points or amount else None,
                 expected=total,
                 note=note,
+                customer_id=int(customer_id) if customer_id is not None else None,
+                customer_name=str(customer_name),
             )
-            for method, applied, received, settled, customer, note, due_at, denomination, *flags in self.db.execute(
-                "SELECT method, applied, received, settled, customer, note, due_at, denomination, restricted,"
+            for (
+                method,
+                applied,
+                received,
+                settled,
+                customer,
+                note,
+                due_at,
+                cid,
+                denomination,
+                *flags,
+            ) in self.db.execute(
+                "SELECT method, applied, received, settled, customer, note, due_at, customer_id, denomination,"
+                " restricted,"
                 " same_form, gives_change FROM pending_payment WHERE checkout = ? ORDER BY position",
                 (checkout,),
             ).fetchall():
                 rules = Method(method, denomination, *map(bool, flags))
-                payment = Payment(method, applied, received, rules, customer, note, due_at)
+                payment = Payment(method, applied, received, rules, customer, note, due_at, cid)
                 if settled:
                     sale.payments.append(payment)
                 else:
@@ -1999,18 +2064,18 @@ class Store:
         off = sale.discount
         values = (
             self.clock(), clerk, off.label if off else "", off.points if off else 0,
-            off.amount if off else 0,
+            off.amount if off else 0, sale.customer_id, sale.customer_name,
         )  # fmt: skip
         if parked_id is None:
             parked_id = self.db.execute(
                 "INSERT INTO parked_cart (at, clerk, discount_label, discount_points, discount_amount,"
-                " checkout, sale_note) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                " customer_id, customer_name, checkout, sale_note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (*values, checkout, sale.note),
             ).lastrowid
         else:
             changed = self.db.execute(
                 "UPDATE parked_cart SET at = ?, clerk = ?, discount_label = ?, discount_points = ?,"
-                " discount_amount = ?, sale_note = ?, resumed = 0 WHERE id = ?",
+                " discount_amount = ?, customer_id = ?, customer_name = ?, sale_note = ?, resumed = 0 WHERE id = ?",
                 (*values, sale.note, parked_id),
             ).rowcount
             if not changed:
@@ -2021,16 +2086,29 @@ class Store:
 
     def _parked(self, parked_id: int) -> ParkedCart:
         row = self.db.execute(
-            "SELECT at, clerk, note, checkout, resumed, discount_label, discount_points, discount_amount, sale_note"
+            "SELECT at, clerk, note, checkout, resumed, discount_label, discount_points, discount_amount, sale_note,"
+            " customer_id, customer_name"
             " FROM parked_cart WHERE id = ?",
             (parked_id,),
         ).fetchone()
         if not row:
             raise ValueError("that parked basket is no longer there")
-        at, clerk, note, checkout, resumed, label, points, amount, sale_note = row
+        at, clerk, note, checkout, resumed, label, points, amount, sale_note, customer_id, customer_name = row
         lines = tuple(self._lines("parked_line", "parked_id", parked_id))
         discount = Discount(label, points, amount) if points or amount else None
-        return ParkedCart(parked_id, at, clerk, lines, discount, note, checkout, bool(resumed), sale_note)
+        return ParkedCart(
+            parked_id,
+            at,
+            clerk,
+            lines,
+            discount,
+            note,
+            checkout,
+            bool(resumed),
+            sale_note,
+            int(customer_id) if customer_id is not None else None,
+            str(customer_name),
+        )
 
     def park_cart(self, clerk: str, sale: Sale, checkout: str, parked_id: int | None = None) -> ParkedCart:
         """Set an unpaid basket aside. `parked_id` is the one it was resumed from, if any."""

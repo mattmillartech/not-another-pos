@@ -29,6 +29,17 @@ Item {
                 text: "Payment summary"
             }
 
+            Label {
+                objectName: "summaryCustomerLabel"
+                visible: !!(p.customerName)
+                width: 368
+                font.pixelSize: Theme.fontMd
+                font.bold: true
+                color: Theme.selected
+                elide: Text.ElideRight
+                text: "Customer: " + (p.customerName || "")
+            }
+
             Item {
                 width: 368
                 height: 44

@@ -109,7 +109,7 @@ Item {
         Label {
             y: 200; width: 600; wrapMode: Text.WordWrap
             visible: (screen.bill.saved || []).length === 0
-            text: screen.bill.filter ? "No matching customers." : "Customers who had an invoice are listed here the next time."
+            text: screen.bill.filter ? "No matching customers." : "Customers in the directory are listed here."
         }
         Grid {
             y: 192; columns: 2; spacing: 8

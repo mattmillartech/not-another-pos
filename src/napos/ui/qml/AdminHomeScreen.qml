@@ -14,7 +14,8 @@ Item {
         { to: "invoices", name: "Invoices" },
         { to: "payouts", name: "Payouts" },
         { to: "reports", name: "Reports & close day" },
-        { to: "settings", name: "Settings" }
+        { to: "settings", name: "Settings" },
+        { to: "customers", name: "Customers" }
     ].concat(screen.v.hasAgent ? [{ to: "agent", name: "Agent proposals" }] : [])
 
     readonly property string backTarget: topBar.backText

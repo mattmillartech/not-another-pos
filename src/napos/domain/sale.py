@@ -245,6 +245,7 @@ class Payment:
     customer: str = ""  # who an invoice is for
     note: str = ""  # and what the clerk wrote on it
     due_at: str = ""  # ISO date YYYY-MM-DD when the invoice is due
+    customer_id: int | None = None  # canonical customer directory ID for an invoice
 
     @property
     def gives_change(self) -> bool:
@@ -277,6 +278,8 @@ class Sale:
     discount: Discount | None = None
     expected: int | None = None  # the total saved with a restored checkout, while its payments stand
     note: str = ""  # optional free-text note for the whole sale
+    customer_id: int | None = None  # optional canonical customer attached to this sale
+    customer_name: str = ""  # snapshot of attached customer's name
 
     @property
     def shelf_total(self) -> int:
@@ -336,6 +339,16 @@ class Sale:
         self._editable()
         clean = clean_note(note)
         self.lines[index] = replace(self.lines[index], note=clean)
+
+    def set_customer(self, customer_id: int | None, customer_name: str = "") -> None:
+        """Attach, change, or clear a customer on an editable basket."""
+        self._editable()
+        if customer_id is None:
+            self.customer_id = None
+            self.customer_name = ""
+        else:
+            self.customer_id = customer_id
+            self.customer_name = " ".join(customer_name.split())
 
     def set_line_discount(self, index: int, kind: str = "", value: int = 0, label: str = "") -> None:
         """Apply or clear a per-line discount or one-off price override on `self.lines[index]`."""
@@ -716,20 +729,27 @@ class Sale:
         if not self.frozen:
             self.expected = None  # the basket can change again
 
-    def pay_invoice(self, amount: int, customer: str, note: str = "", due_at: str = "") -> Payment:
+    def pay_invoice(
+        self, amount: int, customer: str, note: str = "", due_at: str = "", customer_id: int | None = None
+    ) -> Payment:
         """Put `amount` on an invoice, for the customer to pay later. A sale has at most one."""
         self._can_take()
         if not customer.strip():
             raise ValueError("an invoice needs a customer")
         if self.invoice:
             raise ValueError("this sale has an invoice already")
+        clean_customer = " ".join(customer.split())
         payment = replace(
             self._exact(INVOICE, amount),
-            customer=" ".join(customer.split()),
+            customer=clean_customer,
             note=" ".join(note.split()),
             due_at=due_at.strip(),
+            customer_id=customer_id,
         )
         self.payments.append(payment)
+        if customer_id is not None or not self.customer_name:
+            self.customer_id = customer_id
+            self.customer_name = clean_customer
         return payment
 
     def offer(self, method: str, received: int) -> Payment:
@@ -808,6 +828,8 @@ class ParkedCart:
     checkout: str = ""  # kept, so payments reversed before it was parked still belong to its sale
     resumed: bool = False  # it was on the sale screen, and its sale was never finished
     sale_note: str = ""  # printed note on the sale itself, separate from the private hold label `note`
+    customer_id: int | None = None
+    customer_name: str = ""
 
     @property
     def item_count(self) -> int:
@@ -816,7 +838,13 @@ class ParkedCart:
     @property
     def sale(self) -> Sale:
         """The basket as it was priced, for its totals."""
-        return Sale(lines=[replace(line) for line in self.lines], discount=self.discount, note=self.sale_note)
+        return Sale(
+            lines=[replace(line) for line in self.lines],
+            discount=self.discount,
+            note=self.sale_note,
+            customer_id=self.customer_id,
+            customer_name=self.customer_name,
+        )
 
     @property
     def total(self) -> int:
