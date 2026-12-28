@@ -3344,6 +3344,64 @@ def test_resuming_after_staff_limit_drops_explains_why_discount_was_cleared(scre
     assert controller.view["notice"]["lines"] == ["Staff discounts cleared because they exceed the limit."]
 
 
+def test_clearing_over_limit_staff_discounts_refreshes_cached_pay_view(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    undiscounted = controller.cartView["total"]
+    controller.openDiscount()
+    for digit in "10":
+        controller.key(digit)
+    controller.applyDiscount()
+    discounted = controller.cartView["total"]
+    assert discounted != undiscounted
+
+    # Prime the payView cache on PayScreen and watch payChanged emissions.
+    controller.go("pay")
+    assert controller.payView["total"] == discounted
+    assert controller.payView["due"] == discounted
+    assert controller.payView["remainingDue"] == discounted
+
+    pay_signals = 0
+
+    def on_pay_changed() -> None:
+        nonlocal pay_signals
+        pay_signals += 1
+
+    controller.payChanged.connect(on_pay_changed)
+    controller.till.set_staff_discount_limit(500)
+    # Trigger _emit without passing "pay" in dirty (e.g. cart paging on PayScreen).
+    controller.turnCart(0)
+
+    assert pay_signals == 1
+    assert controller.payView["total"] == undiscounted
+    assert controller.payView["due"] == undiscounted
+    assert controller.payView["remainingDue"] == undiscounted
+    assert controller.cartView["total"] == undiscounted
+    assert "Staff discounts cleared" in controller.message
+
+    # Also verify cached payView is invalidated without emitting payChanged while on Settings.
+    controller.go("sell")
+    controller.openDiscount()
+    controller.key("5")
+    controller.applyDiscount()
+    discounted_five = controller.cartView["total"]
+    assert discounted_five != undiscounted
+    assert controller.payView["total"] == discounted_five
+
+    admin(controller, "settings")
+    assert controller.payView["total"] == discounted_five
+    pay_signals = 0
+    controller.editStaffDiscountLimit()
+    controller.key("0")
+    controller.saveStaffDiscountLimit()
+
+    assert pay_signals == 0
+    assert controller.payView["total"] == undiscounted
+    assert controller.payView["due"] == undiscounted
+    assert controller.payView["remainingDue"] == undiscounted
+
+
 def test_hidden_product_cannot_be_added_from_a_stale_tile(screen) -> None:
     controller, _, _ = screen
     controller.start("Alex")

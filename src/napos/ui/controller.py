@@ -496,7 +496,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
             dirty_set.add("admin")
         if self.sale.clear_excess_staff_discounts(self.till.staff_discount_limit):
             message = f"{message} {STAFF_DISCOUNTS_CLEARED}".strip()
-            dirty_set.update(("cart", "discount"))
+            dirty_set.update(("cart", "discount", "pay"))
         if self._screen != "devices" or not self._elevated:
             self._test_print = None
         self._message = message
@@ -2585,7 +2585,10 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, QObj
         self._undo = self._basket_before_discount(self._discount_line) if self._discount_line is not None else None
         self.sale.lines, self.sale.discount = candidate.lines, candidate.discount
         self._discounting, self._discount_line, self._entry = "", None, ""
-        self._emit(STAFF_DISCOUNTS_CLEARED if cleared else "", dirty=("discount", "cart"))
+        self._emit(
+            STAFF_DISCOUNTS_CLEARED if cleared else "",
+            dirty=("discount", "cart", "pay") if cleared else ("discount", "cart"),
+        )
 
     @Slot()
     def removeDiscount(self) -> None:
