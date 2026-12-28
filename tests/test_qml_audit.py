@@ -132,17 +132,53 @@ def test_static_qml_btn_target_sizes_and_primary_heights() -> None:
     )
 
 
+def _theme_tokens() -> tuple[dict[str, str], dict[str, int]]:
+    """Parse color and int tokens declared in Theme.qml."""
+    theme_qml = (QML_DIR / "Theme.qml").read_text(encoding="utf-8")
+    colors = {
+        match.group(1): match.group(2).lower()
+        for match in re.finditer(r'readonly\s+property\s+color\s+(\w+)\s*:\s*"(#[0-9a-fA-F]{6})"', theme_qml)
+    }
+    ints = {
+        match.group(1): int(match.group(2))
+        for match in re.finditer(r"readonly\s+property\s+int\s+(\w+)\s*:\s*(\d+)", theme_qml)
+    }
+    return colors, ints
+
+
+def _extract_colors(expr: str, theme_colors: dict[str, str]) -> list[str]:
+    """Return resolved #rrggbb hex colors from literal hex values and Theme.<token> references."""
+    colors = [c.lower() for c in re.findall(r"#[0-9a-fA-F]{6}", expr)]
+    for token in re.findall(r"\bTheme\.(\w+)\b", expr):
+        if token in theme_colors:
+            colors.append(theme_colors[token])
+    return colors
+
+
 def test_static_qml_btn_reason_gating_and_font_floor() -> None:
     """Btn.qml must gate internal reasonLabel on height >= 64 and enforce 14px minimum font sizes."""
+    _, theme_ints = _theme_tokens()
     btn_qml = (QML_DIR / "Btn.qml").read_text(encoding="utf-8")
     assert "height >= 64" in btn_qml
-    assert re.search(r"id:\s*reasonLabel[\s\S]*?font\.pixelSize:\s*14", btn_qml)
-    assert re.search(r"id:\s*reasonLabel[\s\S]*?minimumPixelSize:\s*14", btn_qml)
-    assert re.search(r"id:\s*label[\s\S]*?minimumPixelSize:\s*(?:14|Math\.min\(14,\s*btn\.size\))", btn_qml)
+
+    def _resolve_int(token: str) -> int:
+        if token.isdigit():
+            return int(token)
+        assert token.startswith("Theme."), token
+        return theme_ints[token.removeprefix("Theme.")]
+
+    reason_size = re.search(r"id:\s*reasonLabel[\s\S]*?font\.pixelSize:\s*(\d+|Theme\.\w+)", btn_qml)
+    reason_min = re.search(r"id:\s*reasonLabel[\s\S]*?minimumPixelSize:\s*(\d+|Theme\.\w+)", btn_qml)
+    assert reason_size is not None and _resolve_int(reason_size.group(1)) >= 14
+    assert reason_min is not None and _resolve_int(reason_min.group(1)) >= 14
+    assert re.search(
+        r"id:\s*label[\s\S]*?minimumPixelSize:\s*(?:14|Theme\.fontSm|Math\.min\(14,\s*btn\.size\))", btn_qml
+    )
 
 
 def test_static_qml_border_contrast_meets_wcag_1411() -> None:
     """All tracked UI border colors across QML files must meet >= 3.0:1 contrast against adjacent surfaces."""
+    theme_colors, _ = _theme_tokens()
     failures: list[str] = []
 
     for path in sorted(QML_DIR.glob("*.qml")):
@@ -150,9 +186,8 @@ def test_static_qml_border_contrast_meets_wcag_1411() -> None:
             border_match = re.search(r"border\.color\s*:\s*([^;\n}]+)", line)
             if not border_match:
                 continue
-            hex_colors = re.findall(r"#[0-9a-fA-F]{6}", border_match.group(1))
-            for hex_color in hex_colors:
-                lower = hex_color.lower()
+            hex_colors = _extract_colors(border_match.group(1), theme_colors)
+            for lower in hex_colors:
                 if path.name == "Header.qml":
                     surfaces = (SELL_HEADER_BG, ADMIN_HEADER_BG)
                 elif path.name == "Btn.qml":
@@ -171,15 +206,19 @@ def test_static_qml_border_contrast_meets_wcag_1411() -> None:
 
 def test_static_qml_header_backup_warning_pill_padding_and_contrast() -> None:
     """Header.qml backup warning pill must have vertical padding and >= 3.0:1 contrast on both headers."""
+    theme_colors, _ = _theme_tokens()
     header_qml = (QML_DIR / "Header.qml").read_text(encoding="utf-8")
     assert "warningText.implicitHeight + 8" in header_qml
     pill_match = re.search(r"visible:\s*banner\.warning\s*!==\s*\"\"[\s\S]*?Label\s*\{", header_qml)
     assert pill_match is not None
     pill_block = pill_match.group(0)
-    border_match = re.search(r'border\.color:\s*"(#[0-9a-fA-F]{6})"', pill_block)
-    color_match = re.search(r'(?<!border\.)color:\s*"(#[0-9a-fA-F]{6})"', pill_block)
+    border_match = re.search(r"border\.color:\s*([^\n;]+)", pill_block)
+    color_match = re.search(r"(?<!border\.)color:\s*([^\n;]+)", pill_block)
     assert color_match is not None
-    boundary = border_match.group(1) if border_match else color_match.group(1)
+    border_colors = _extract_colors(border_match.group(1), theme_colors) if border_match else []
+    fill_colors = _extract_colors(color_match.group(1), theme_colors)
+    assert fill_colors
+    boundary = border_colors[0] if border_colors else fill_colors[0]
     for bg in (SELL_HEADER_BG, ADMIN_HEADER_BG):
         assert _contrast_ratio(boundary, bg) >= MIN_BOUNDARY_CONTRAST, (boundary, bg)
 

@@ -8,13 +8,13 @@ Rectangle {
     y: 64
     width: 1024
     height: 704
-    color: "#eef1f4"
+    color: Theme.canvasBg
     // The second tap of a double tap that opened this must not change a member.
     onVisibleChanged: if (visible) justOpened.restart()
     Timer { id: justOpened; interval: Qt.styleHints.mouseDoubleClickInterval }
     MouseArea { anchors.fill: parent }  // nothing under it is reached
 
-    Label { x: 8; width: 664; height: 64; verticalAlignment: Text.AlignVCenter; font.pixelSize: 24; font.bold: true; text: "Group: " + (editor.g.name || "") + "  \u00b7  " + (editor.g.count || "") }
+    Label { x: 8; width: 664; height: 64; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontHeading; font.bold: true; text: "Group: " + (editor.g.name || "") + "  \u00b7  " + (editor.g.count || "") }
     Btn { x: 680; width: 160; height: 64; selected: !!editor.g.query; text: editor.g.query ? "Show all" : "Search"; onTapped: editor.app.searchMembers() }
     Btn { x: 848; width: 168; height: 64; primary: true; text: "Done"; onTapped: editor.app.closeGroup() }
     ChoiceButtons {
@@ -29,8 +29,8 @@ Rectangle {
         width: 1008
         visible: (editor.g.products || []).length === 0
         horizontalAlignment: Text.AlignHCenter
-        color: "#5b6670"
-        font.pixelSize: 22
+        color: Theme.textSubtle
+        font.pixelSize: Theme.fontTitle
         text: "No matching products"
     }
     Pager {
@@ -48,10 +48,10 @@ Rectangle {
         height: 56
         verticalAlignment: Text.AlignVCenter
         wrapMode: Text.WordWrap
-        font.pixelSize: 16
+        font.pixelSize: Theme.fontMd
         maximumLineCount: 3
         font.bold: !!editor.app.view.message
-        color: editor.g.members && !editor.app.view.message ? "#4a545e" : "#a3261b"
+        color: editor.g.members && !editor.app.view.message ? Theme.textMuted : Theme.danger
         text: editor.app.view.message ? editor.app.view.message : editor.g.members ? "Tap a product to put it in or take it out." : "Tap products to add them. A group with none is not kept."
     }
     Btn { x: 8; y: 640; width: 330; visible: !editor.g.removing; text: "Rename group"; onTapped: editor.app.renameGroup() }
@@ -67,9 +67,9 @@ Rectangle {
         visible: !!editor.g.removing
         verticalAlignment: Text.AlignVCenter
         wrapMode: Text.WordWrap
-        font.pixelSize: 16
+        font.pixelSize: Theme.fontMd
         font.bold: true
-        color: "#a3261b"
+        color: Theme.danger
         text: "Its products are kept, each on its own tile."
     }
 }

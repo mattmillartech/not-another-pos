@@ -12,9 +12,9 @@ Item {
         id: summaryCard
         width: 400
         height: cardBody.implicitHeight + 32
-        radius: 8
-        color: "white"
-        border.color: "#76808a"
+        radius: Theme.radiusMd
+        color: Theme.surface
+        border.color: Theme.borderSubtle
 
         Column {
             id: cardBody
@@ -24,7 +24,7 @@ Item {
             spacing: 12
 
             Label {
-                font.pixelSize: 20
+                font.pixelSize: Theme.fontLg
                 font.bold: true
                 text: "Payment summary"
             }
@@ -35,7 +35,7 @@ Item {
                 Label {
                     y: 0
                     width: Math.max(0, 360 - origTotalAmount.width)
-                    font.pixelSize: 18
+                    font.pixelSize: Theme.fontBody
                     fontSizeMode: Text.HorizontalFit
                     minimumPixelSize: 13
                     font.bold: true
@@ -44,8 +44,8 @@ Item {
                 Label {
                     y: 24
                     width: Math.max(0, 360 - origTotalAmount.width)
-                    font.pixelSize: 15
-                    color: "#4a545e"
+                    font.pixelSize: Theme.fontBodySm
+                    color: Theme.textMuted
                     text: p.itemCountText
                 }
                 Label {
@@ -54,7 +54,7 @@ Item {
                     y: 0
                     width: Math.min(implicitWidth, 180)
                     horizontalAlignment: Text.AlignRight
-                    font.pixelSize: 24
+                    font.pixelSize: Theme.fontHeading
                     fontSizeMode: Text.HorizontalFit
                     minimumPixelSize: 16
                     font.bold: true
@@ -62,28 +62,28 @@ Item {
                 }
             }
 
-            Rectangle { width: 368; height: 1; color: "#d8dee4" }
+            Rectangle { width: 368; height: 1; color: Theme.divider }
 
             Column {
                 width: 368
                 spacing: 8
                 Label {
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.fontXs
                     font.bold: true
-                    color: "#4a545e"
+                    color: Theme.textMuted
                     text: "RECORDED PAYMENTS"
                 }
                 Label {
                     visible: p.payments.length === 0 && !p.hasPending
-                    font.pixelSize: 16
-                    color: "#5b6670"
+                    font.pixelSize: Theme.fontMd
+                    color: Theme.textSubtle
                     text: "No payments taken yet"
                 }
                 Label {
                     visible: p.earlier > 0
                     width: 368
-                    font.pixelSize: 16
-                    color: "#4a545e"
+                    font.pixelSize: Theme.fontMd
+                    color: Theme.textMuted
                     text: "and " + p.earlier + " earlier, " + p.earlierTotal
                 }
                 Repeater {
@@ -99,12 +99,12 @@ Item {
                     visible: p.hasPending
                     width: 368
                     height: 24
-                    Label { width: Math.max(0, 360 - pendingAmount.width); color: "#a3261b"; text: p.pendingMethod + " (pending)" }
-                    Label { id: pendingAmount; anchors.right: parent.right; width: Math.min(implicitWidth, 160); horizontalAlignment: Text.AlignRight; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 13; font.bold: true; color: "#a3261b"; text: p.pending }
+                    Label { width: Math.max(0, 360 - pendingAmount.width); color: Theme.danger; text: p.pendingMethod + " (pending)" }
+                    Label { id: pendingAmount; anchors.right: parent.right; width: Math.min(implicitWidth, 160); horizontalAlignment: Text.AlignRight; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 13; font.bold: true; color: Theme.danger; text: p.pending }
                 }
             }
 
-            Rectangle { width: 368; height: 1; color: "#d8dee4" }
+            Rectangle { width: 368; height: 1; color: Theme.divider }
 
             Item {
                 width: 368
@@ -112,7 +112,7 @@ Item {
                 Label {
                     y: 4
                     width: Math.max(0, 360 - remDueAmount.width)
-                    font.pixelSize: 20
+                    font.pixelSize: Theme.fontLg
                     fontSizeMode: Text.HorizontalFit
                     minimumPixelSize: 14
                     font.bold: true
@@ -124,7 +124,7 @@ Item {
                     y: 0
                     width: Math.min(implicitWidth, 184)
                     horizontalAlignment: Text.AlignRight
-                    font.pixelSize: 28
+                    font.pixelSize: Theme.fontH2
                     fontSizeMode: Text.HorizontalFit
                     minimumPixelSize: 16
                     font.bold: true
@@ -134,10 +134,10 @@ Item {
                     visible: p.cashRounded
                     y: 34
                     width: 368
-                    font.pixelSize: 15
+                    font.pixelSize: Theme.fontBodySm
                     fontSizeMode: Text.HorizontalFit
                     minimumPixelSize: 12
-                    color: "#4a545e"
+                    color: Theme.textMuted
                     text: "Cash due: " + p.cashDue
                 }
             }
@@ -150,9 +150,9 @@ Item {
         width: 392
         visible: p.locked
         wrapMode: Text.WordWrap
-        font.pixelSize: 16
+        font.pixelSize: Theme.fontMd
         font.bold: true
-        color: "#a3261b"
+        color: Theme.danger
         text: p.lockReason
     }
 

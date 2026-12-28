@@ -5,16 +5,16 @@ Rectangle {
     id: modal
     required property var app
     property var p: modal.app.view.receiptPreview || ({})
-    color: "#66000000"
+    color: Theme.scrimBusy
     MouseArea { anchors.fill: parent }  // block taps behind the modal
 
     Rectangle {
         anchors.centerIn: parent
         width: 520
         height: 660
-        radius: 12
-        color: "#eef1f4"
-        border.color: "#1f3b57"
+        radius: Theme.radiusLg
+        color: Theme.canvasBg
+        border.color: Theme.selected
         border.width: 2
 
         Label {
@@ -23,7 +23,7 @@ Rectangle {
             width: 480
             height: 28
             verticalAlignment: Text.AlignVCenter
-            font.pixelSize: 22
+            font.pixelSize: Theme.fontTitle
             font.bold: true
             text: modal.p.title || "Receipt"
         }
@@ -33,9 +33,9 @@ Rectangle {
             y: 54
             width: 480
             height: 478
-            radius: 10
-            color: "white"
-            border.color: "#6e7781"
+            radius: Theme.radiusLg
+            color: Theme.surface
+            border.color: Theme.border
             clip: true
 
             Flickable {
@@ -50,9 +50,9 @@ Rectangle {
                     id: receiptText
                     width: parent.width
                     font.family: "monospace"
-                    font.pixelSize: 15
+                    font.pixelSize: Theme.fontBodySm
                     lineHeight: 1.4
-                    color: "#16202a"
+                    color: Theme.textPrimary
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
                     text: modal.p.text || ""
@@ -67,9 +67,9 @@ Rectangle {
             height: 32
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
-            font.pixelSize: 15
+            font.pixelSize: Theme.fontBodySm
             font.bold: true
-            color: modal.p.printerAlert ? "#a3261b" : "#14633f"
+            color: modal.p.printerAlert ? Theme.danger : Theme.primary
             text: modal.p.printerAlert || modal.p.reprintStatus || ""
         }
 

@@ -45,8 +45,8 @@ Item {
         Label {
             visible: t.enabled && t.rates.length >= 5
             width: 560
-            font.pixelSize: 14
-            color: "#4a545e"
+            font.pixelSize: Theme.fontSm
+            color: Theme.textMuted
             text: "Limit of 5 rates"
         }
         Item { width: 1; height: 8; visible: !(t.enabled && t.rates.length >= 5) }
@@ -148,7 +148,7 @@ Item {
         y: 100
         visible: t.enabled && t.editing !== ""
         Label { text: t.editing + ", percent" }
-        Label { y: 28; font.pixelSize: 48; text: (v.entry || "0") + "%" }
+        Label { y: 28; font.pixelSize: Theme.fontDisplayLg; text: (v.entry || "0") + "%" }
         Keypad { app: componentRoot.app; y: 100 }
         Row {
             y: 436
@@ -156,14 +156,14 @@ Item {
             Btn { width: 160; height: 72; text: "Cancel"; onTapped: componentRoot.app.cancelRate() }
             Btn { width: 160; height: 72; primary: true; text: "Save rate"; enabled: !!t.canSaveRate; reason: t.rateHint ? "0% to 100% only" : "Enter a rate"; onTapped: componentRoot.app.saveRate() }
         }
-        Label { y: 520; width: 380; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message || t.rateHint || "" }
+        Label { y: 520; width: 380; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: v.message || t.rateHint || "" }
     }
     Item {
         x: 620
         y: 100
         visible: !!v.editingStaffLimit
         Label { text: "Staff discount limit (0 means admin only)" }
-        Label { y: 28; font.pixelSize: 48; text: (v.entry || "0") + "%" }
+        Label { y: 28; font.pixelSize: Theme.fontDisplayLg; text: (v.entry || "0") + "%" }
         Keypad { app: componentRoot.app; y: 100 }
         Row {
             y: 436
@@ -171,7 +171,7 @@ Item {
             Btn { width: 160; height: 72; text: "Cancel"; onTapped: componentRoot.app.cancelStaffDiscountLimit() }
             Btn { width: 160; height: 72; primary: true; text: "Save limit"; enabled: v.entry !== ""; onTapped: componentRoot.app.saveStaffDiscountLimit() }
         }
-        Label { y: 520; width: 380; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: v.message }
+        Label { y: 520; width: 380; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: v.message }
     }
-    Label { visible: !(t.enabled && t.editing !== "") && !v.editingStaffLimit; x: 16; y: 730; width: 500; color: "#a3261b"; font.bold: true; text: v.message }
+    Label { visible: !(t.enabled && t.editing !== "") && !v.editingStaffLimit; x: 16; y: 730; width: 500; color: Theme.danger; font.bold: true; text: v.message }
 }

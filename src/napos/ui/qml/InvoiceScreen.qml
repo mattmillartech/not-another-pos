@@ -44,7 +44,7 @@ Item {
                 onTapped: screen.app.invoicesResetFilters()
             }
         }
-        Label { x: 624; y: 64; width: 392; height: 48; verticalAlignment: Text.AlignVCenter; horizontalAlignment: Text.AlignRight; font.pixelSize: 22; font.bold: true; text: "Owed in all   " + (screen.i.totalOwed || "") }
+        Label { x: 624; y: 64; width: 392; height: 48; verticalAlignment: Text.AlignVCenter; horizontalAlignment: Text.AlignRight; font.pixelSize: Theme.fontTitle; font.bold: true; text: "Owed in all   " + (screen.i.totalOwed || "") }
         Label {
             x: 16; y: 184
             visible: (screen.i.rows || []).length === 0
@@ -55,13 +55,13 @@ Item {
             Repeater {
                 model: screen.i.rows || []
                 Rectangle {
-                    width: 600; height: 60; radius: 8
-                    color: modelData.on ? "#dce6ef" : "white"
-                    border.color: modelData.on ? "#1f3b57" : "#6e7781"
+                    width: 600; height: 60; radius: Theme.radiusMd
+                    color: modelData.on ? Theme.surfaceSelected : Theme.surface
+                    border.color: modelData.on ? Theme.selected : Theme.border
                     Label { id: who; x: 12; y: lineCount > 1 ? 2 : 7; width: 430; wrapMode: Text.Wrap; maximumLineCount: 2; lineHeight: 0.9; font.bold: true; text: modelData.customer }
-                    Label { x: 12; y: who.lineCount > 1 ? 40 : 34; width: 430; font.pixelSize: who.lineCount > 1 ? 14 : 16; color: "#4a545e"; text: modelData.detail }
-                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 7; font.pixelSize: 20; font.bold: true; text: modelData.amount }
-                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 34; font.pixelSize: 16; color: "#4a545e"; text: modelData.state }
+                    Label { x: 12; y: who.lineCount > 1 ? 40 : 34; width: 430; font.pixelSize: who.lineCount > 1 ? Theme.fontSm : Theme.fontMd; color: Theme.textMuted; text: modelData.detail }
+                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 7; font.pixelSize: Theme.fontLg; font.bold: true; text: modelData.amount }
+                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 34; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: modelData.state }
                     MouseArea { anchors.fill: parent; onClicked: screen.app.invoiceLook(modelData.on ? 0 : modelData.id) }
                 }
             }
@@ -83,18 +83,18 @@ Item {
         width: screen.mode === "list" ? 392 : 560
         spacing: 8
         visible: !!screen.one.title && screen.mode !== "done"
-        Label { width: parent.width; wrapMode: Text.Wrap; maximumLineCount: 2; font.pixelSize: 24; font.bold: true; text: screen.one.title || "" }
-        Label { width: parent.width; font.pixelSize: 40; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 18; font.bold: true; text: (screen.one.amount || "") + "  " + (screen.one.label || "") }
+        Label { width: parent.width; wrapMode: Text.Wrap; maximumLineCount: 2; font.pixelSize: Theme.fontHeading; font.bold: true; text: screen.one.title || "" }
+        Label { width: parent.width; font.pixelSize: Theme.fontDisplayMd; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 18; font.bold: true; text: (screen.one.amount || "") + "  " + (screen.one.label || "") }
         Repeater {
             model: screen.one.rows || []
             Item {
                 width: parent.width
                 height: said.height
-                Label { width: 132; color: "#4a545e"; text: modelData.label }
+                Label { width: 132; color: Theme.textMuted; text: modelData.label }
                 Label { id: said; x: 136; width: parent.width - 136; wrapMode: Text.WordWrap; maximumLineCount: 3; text: modelData.text }
             }
         }
-        Label { width: parent.width; visible: !!screen.one.stands; wrapMode: Text.WordWrap; color: "#4a545e"; text: screen.one.stands || "" }
+        Label { width: parent.width; visible: !!screen.one.stands; wrapMode: Text.WordWrap; color: Theme.textMuted; text: screen.one.stands || "" }
     }
     Row {
         x: 624; y: 552; spacing: 8
@@ -116,7 +116,7 @@ Item {
     Btn { x: 624; y: 616; width: 392; height: 64; visible: screen.mode === "list" && !!screen.one.canPay; primary: true; size: 22; text: "Mark as paid"; onTapped: screen.app.invoicePay() }
     Label {
         x: 624; y: 688; width: 392; visible: screen.mode === "list"; wrapMode: Text.WordWrap; font.bold: true
-        color: (!screen.i.printerAlert && !screen.v.message && !!screen.i.reprintStatus) ? "#1f5c24" : "#a3261b"
+        color: (!screen.i.printerAlert && !screen.v.message && !!screen.i.reprintStatus) ? Theme.successText : Theme.danger
         text: screen.i.printerAlert || screen.v.message || screen.i.reprintStatus || ""
     }
 
@@ -124,7 +124,7 @@ Item {
     Column {
         x: 624; y: 80; spacing: 8
         visible: screen.mode === "pay"
-        Label { font.pixelSize: 22; font.bold: true; text: "How was it paid?" }
+        Label { font.pixelSize: Theme.fontTitle; font.bold: true; text: "How was it paid?" }
         Grid {
             columns: 2; spacing: 8
             Repeater {
@@ -133,15 +133,15 @@ Item {
             }
         }
         Btn { width: 392; selected: !!screen.i.note; text: screen.i.note ? "Note: " + screen.i.note : "Add a note, such as a cheque number"; onTapped: screen.app.invoicePaymentNote() }
-        Label { width: 392; wrapMode: Text.WordWrap; font.pixelSize: 24; font.bold: true; text: screen.i.take || "" }
-        Label { width: 392; wrapMode: Text.WordWrap; color: "#4a545e"; text: "It is marked as paid in full, today. Only cash goes into the drawer." }
+        Label { width: 392; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontHeading; font.bold: true; text: screen.i.take || "" }
+        Label { width: 392; wrapMode: Text.WordWrap; color: Theme.textMuted; text: "It is marked as paid in full, today. Only cash goes into the drawer." }
     }
 
     // ----- why it was not -----
     Column {
         x: 624; y: 80; spacing: 8
         visible: screen.mode === "undo"
-        Label { font.pixelSize: 22; font.bold: true; text: "Why was it not paid?" }
+        Label { font.pixelSize: Theme.fontTitle; font.bold: true; text: "Why was it not paid?" }
         Repeater {
             model: screen.i.reasons || []
             Btn { width: 392; selected: screen.i.reason === modelData; text: modelData; onTapped: screen.app.invoiceReason(modelData) }
@@ -154,7 +154,7 @@ Item {
         }
         Label { width: 392; wrapMode: Text.WordWrap; text: "The payment stays on record, with an entry that undoes it, and the invoice is owed again." }
     }
-    Label { x: 24; y: 624; width: 976; visible: screen.mode === "pay" || screen.mode === "undo"; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
+    Label { x: 24; y: 624; width: 976; visible: screen.mode === "pay" || screen.mode === "undo"; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: screen.v.message }
     // Not where Mark as paid was, so a double tap records nothing.
     Btn { x: 8; y: 688; width: 440; height: 72; visible: screen.mode === "pay" || screen.mode === "undo"; primary: screen.mode === "pay"; danger: screen.mode === "undo"; size: 22; enabled: !!screen.i.ready; text: screen.mode === "undo" ? (screen.i.ready ? "It is still owed" : "Choose a reason") : (screen.i.ready ? "Paid by " + screen.i.way.toLowerCase().replace("another way", "other means") : "Choose how"); onTapped: screen.app.invoiceConfirm() }
     Btn { x: 456; y: 688; width: 160; height: 72; visible: screen.mode === "pay" || screen.mode === "undo"; text: "Cancel"; onTapped: screen.app.invoiceCancel() }
@@ -164,11 +164,11 @@ Item {
         anchors.horizontalCenter: parent.horizontalCenter
         y: 160; spacing: 20
         visible: screen.mode === "done"
-        Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: 36; font.bold: true; text: screen.i.done && screen.i.done.title || "" }
-        Label { width: 800; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap; maximumLineCount: 2; font.pixelSize: 24; text: screen.i.done && screen.i.done.customer || "" }
-        Label { width: 800; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: 28; font.bold: true; text: screen.i.done && screen.i.done["do"] || "" }
-        Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: 20; text: screen.i.done && screen.i.done.drawer || "" }
-        Label { width: 800; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
+        Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: Theme.fontDisplaySm; font.bold: true; text: screen.i.done && screen.i.done.title || "" }
+        Label { width: 800; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap; maximumLineCount: 2; font.pixelSize: Theme.fontHeading; text: screen.i.done && screen.i.done.customer || "" }
+        Label { width: 800; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontH2; font.bold: true; text: screen.i.done && screen.i.done["do"] || "" }
+        Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: Theme.fontLg; text: screen.i.done && screen.i.done.drawer || "" }
+        Label { width: 800; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: screen.v.message }
     }
     Btn { x: 348; y: 560; width: 328; height: 72; visible: screen.mode === "done"; primary: true; size: 22; text: "Done"; onTapped: screen.app.invoiceDone() }
 }

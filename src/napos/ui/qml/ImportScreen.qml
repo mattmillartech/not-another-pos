@@ -31,14 +31,14 @@ Item {
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
                     font.bold: imp.step === modelData.key
-                    color: imp.step === modelData.key ? "#1f3b57" : "#4a545e"
+                    color: imp.step === modelData.key ? Theme.selected : Theme.textMuted
                     text: modelData.label
                 }
                 Rectangle {
                     y: 40
                     width: 246
                     height: imp.step === modelData.key ? 4 : 1
-                    color: imp.step === modelData.key ? "#1f3b57" : "#6e7781"
+                    color: imp.step === modelData.key ? Theme.selected : Theme.border
                 }
             }
         }
@@ -96,7 +96,7 @@ Item {
                 width: 400
                 wrapMode: Text.WordWrap
                 font.bold: true
-                color: imp.error ? "#a3261b" : "#14633f"
+                color: imp.error ? Theme.danger : Theme.primary
                 text: imp.error || imp.notice || ""
             }
 
@@ -135,9 +135,9 @@ Item {
             }
         }
 
-        Label { x: 8; y: 64; width: 252; font.bold: true; color: "#374151"; text: "Product field" }
-        Label { x: 268; y: 64; width: 400; font.bold: true; color: "#374151"; text: "CSV column (< and > to change)" }
-        Label { x: 680; y: 64; width: 336; font.bold: true; color: "#374151"; text: "First row sample" }
+        Label { x: 8; y: 64; width: 252; font.bold: true; color: Theme.textSecondary; text: "Product field" }
+        Label { x: 268; y: 64; width: 400; font.bold: true; color: Theme.textSecondary; text: "CSV column (< and > to change)" }
+        Label { x: 680; y: 64; width: 336; font.bold: true; color: Theme.textSecondary; text: "First row sample" }
 
         Column {
             x: 8; y: 96; spacing: 8
@@ -163,7 +163,7 @@ Item {
                     Label {
                         x: 672; width: 336; height: 64
                         verticalAlignment: Text.AlignVCenter
-                        color: "#374151"
+                        color: Theme.textSecondary
                         text: modelData.sample
                     }
                 }
@@ -172,7 +172,7 @@ Item {
 
         Label {
             x: 8; y: 540; width: 1008
-            color: "#a3261b"
+            color: Theme.danger
             font.bold: true
             text: imp.error || ""
         }
@@ -180,14 +180,15 @@ Item {
         Row {
             x: 8; y: 576; spacing: 8
             Btn { width: 140; height: 64; text: "Back"; enabled: !imp.busy; onTapped: componentRoot.app.importBack() }
-            Btn { width: 140; height: 64; text: "Previous"; enabled: (imp.mapPage || 0) > 0 && !imp.busy; onTapped: componentRoot.app.importTurn(-1) }
-            Label {
-                width: 160; height: 64
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
-                text: "Page " + ((imp.mapPage || 0) + 1) + " of " + (imp.mapPages || 1)
+            Pager {
+                page: imp.mapPage || 0
+                pages: imp.mapPages || 1
+                buttonWidth: 140
+                labelWidth: 160
+                barHeight: 64
+                controlsEnabled: !imp.busy
+                onTurned: function(delta) { componentRoot.app.importTurn(delta) }
             }
-            Btn { width: 140; height: 64; text: "Next"; enabled: (imp.mapPage || 0) + 1 < (imp.mapPages || 1) && !imp.busy; onTapped: componentRoot.app.importTurn(1) }
             Btn { width: 396; height: 64; primary: true; text: "Preview import"; enabled: !imp.busy; onTapped: componentRoot.app.importRunPreview() }
         }
     }
@@ -224,39 +225,39 @@ Item {
                 Rectangle {
                     width: 1008
                     height: 72
-                    radius: 8
-                    color: "#ffffff"
-                    border.color: modelData.action === "error" ? "#a3261b" : "#76808a"
+                    radius: Theme.radiusMd
+                    color: Theme.surface
+                    border.color: modelData.action === "error" ? Theme.danger : Theme.borderSubtle
                     border.width: modelData.action === "error" ? 2 : 1
 
                     Rectangle {
-                        x: 10; y: 16; width: 92; height: 40; radius: 6
-                        color: modelData.action === "add" ? "#14633f" : modelData.action === "update" ? "#1f3b57" : modelData.action === "error" ? "#a3261b" : "#6b7280"
+                        x: 10; y: 16; width: 92; height: 40; radius: Theme.radiusSm
+                        color: modelData.action === "add" ? Theme.primary : modelData.action === "update" ? Theme.selected : modelData.action === "error" ? Theme.danger : Theme.textSubtle
                         Label {
                             anchors.centerIn: parent
-                            font.pixelSize: 15
+                            font.pixelSize: Theme.fontBodySm
                             font.bold: true
-                            color: "#ffffff"
+                            color: Theme.textOnDark
                             text: modelData.badge
                         }
                     }
                     Label {
                         x: 114; y: 8; width: 760
-                        font.pixelSize: 18
+                        font.pixelSize: Theme.fontBody
                         font.bold: true
                         text: modelData.title
                     }
                     Label {
                         x: 880; y: 8; width: 116
                         horizontalAlignment: Text.AlignRight
-                        font.pixelSize: 18
+                        font.pixelSize: Theme.fontBody
                         font.bold: true
                         text: modelData.price
                     }
                     Label {
                         x: 114; y: 38; width: 882
-                        font.pixelSize: 16
-                        color: modelData.action === "error" ? "#a3261b" : "#374151"
+                        font.pixelSize: Theme.fontMd
+                        color: modelData.action === "error" ? Theme.danger : Theme.textSecondary
                         text: modelData.detail
                     }
                 }
@@ -266,9 +267,9 @@ Item {
         Label {
             x: 8; y: 544; width: 1008; height: 26
             verticalAlignment: Text.AlignVCenter
-            font.pixelSize: 17
+            font.pixelSize: Theme.fontMd
             font.bold: true
-            color: (imp.error || ((imp.errorCount || 0) > 0 && !imp.notice)) ? "#a3261b" : "#14633f"
+            color: (imp.error || ((imp.errorCount || 0) > 0 && !imp.notice)) ? Theme.danger : Theme.primary
             text: imp.error || imp.notice || (
                 (imp.errorCount || 0) > 0
                     ? ("Commit blocked: fix " + imp.errorCount + " error(s) in the CSV, or export the error report.")
@@ -281,14 +282,16 @@ Item {
         Row {
             x: 8; y: 576; spacing: 8
             Btn { width: 120; height: 64; text: "Back"; enabled: !imp.busy; onTapped: componentRoot.app.importBack() }
-            Btn { width: 120; height: 64; text: "Previous"; enabled: (imp.previewPage || 0) > 0 && !imp.busy; onTapped: componentRoot.app.importTurn(-1) }
-            Label {
-                width: 116; height: 64
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
-                text: ((imp.previewPage || 0) + 1) + " / " + (imp.previewPages || 1)
+            Pager {
+                page: imp.previewPage || 0
+                pages: imp.previewPages || 1
+                buttonWidth: 120
+                labelWidth: 116
+                barHeight: 64
+                controlsEnabled: !imp.busy
+                pageText: ((imp.previewPage || 0) + 1) + " / " + (imp.previewPages || 1)
+                onTurned: function(delta) { componentRoot.app.importTurn(delta) }
             }
-            Btn { width: 120; height: 64; text: "Next"; enabled: (imp.previewPage || 0) + 1 < (imp.previewPages || 1) && !imp.busy; onTapped: componentRoot.app.importTurn(1) }
             Btn {
                 width: 196; height: 64
                 danger: (imp.errorCount || 0) > 0
@@ -312,22 +315,22 @@ Item {
         x: 0; y: 120; width: 1024; height: 648
 
         Rectangle {
-            x: 162; y: 64; width: 700; height: 340; radius: 12
-            color: "#ffffff"
-            border.color: "#76808a"
+            x: 162; y: 64; width: 700; height: 340; radius: Theme.radiusLg
+            color: Theme.surface
+            border.color: Theme.borderSubtle
             Column {
                 anchors.fill: parent
                 anchors.margins: 32
                 spacing: 18
-                Label { font.pixelSize: 32; font.bold: true; color: "#14633f"; text: "Catalogue import complete" }
+                Label { font.pixelSize: Theme.fontH1; font.bold: true; color: Theme.primary; text: "Catalogue import complete" }
                 Label {
-                    font.pixelSize: 24
+                    font.pixelSize: Theme.fontHeading
                     text: "Added: " + (imp.doneAdded || 0) + "    Updated: " + (imp.doneUpdated || 0) + "    Unchanged: " + (imp.doneUnchanged || 0)
                 }
                 Label {
                     width: 636
                     wrapMode: Text.WordWrap
-                    color: "#374151"
+                    color: Theme.textSecondary
                     text: "Past sales and tax settings were not changed. Each changed stock count was recorded as a correction."
                 }
                 Label {
@@ -336,7 +339,7 @@ Item {
                     visible: text !== ""
                     wrapMode: Text.WordWrap
                     font.bold: true
-                    color: "#a3261b"
+                    color: Theme.danger
                     text: imp.doneNotice || ""
                 }
             }
@@ -350,23 +353,8 @@ Item {
     }
 
     // Busy overlay while off-UI-thread work runs
-    Rectangle {
-        anchors.fill: parent
+    BusyOverlay {
         visible: imp.busy
-        color: "#66000000"
-        MouseArea { anchors.fill: parent }
-        Rectangle {
-            anchors.centerIn: parent
-            width: 420; height: 120; radius: 12
-            color: "#ffffff"
-            border.color: "#1f3b57"
-            border.width: 2
-            Label {
-                anchors.centerIn: parent
-                font.pixelSize: 22
-                font.bold: true
-                text: imp.busyText || "Working..."
-            }
-        }
+        text: imp.busyText || "Working..."
     }
 }

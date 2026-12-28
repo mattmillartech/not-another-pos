@@ -20,7 +20,7 @@ Item {
         width: 560
         spacing: 4
 
-        Label { font.pixelSize: 16; color: "#4a545e"; text: c.since || "" }
+        Label { font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: c.since || "" }
         Column {
             spacing: 0
             Repeater {
@@ -44,11 +44,11 @@ Item {
             pages: c.methodPages || 1
             onTurned: function(delta) { screen.app.closeTurnMethods(delta) }
         }
-        Label { visible: !!c.invoicesPaid; width: 560; wrapMode: Text.WordWrap; font.pixelSize: 15; color: "#4a545e"; text: "Besides that, invoices paid: " + (c.invoicesPaid || "") }
+        Label { visible: !!c.invoicesPaid; width: 560; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: "Besides that, invoices paid: " + (c.invoicesPaid || "") }
 
-        Rectangle { width: 560; height: 1; color: "#76808a" }
+        Rectangle { width: 560; height: 1; color: Theme.borderSubtle }
 
-        Label { font.pixelSize: 18; font.bold: true; color: "#4a545e"; text: "Cash drawer" }
+        Label { font.pixelSize: Theme.fontBody; font.bold: true; color: Theme.textMuted; text: "Cash drawer" }
         Column {
             spacing: 0
             Repeater {
@@ -61,17 +61,17 @@ Item {
                 }
             }
         }
-        Label { font.pixelSize: 24; font.bold: true; text: "Expected in drawer   " + (c.expected || "") }
-        Label { visible: !!c.counted; font.pixelSize: 18; text: c.countedLabel + "   " + c.counted }
-        Label { visible: !!c.difference; font.pixelSize: 18; color: c.hasVariance ? "#a3261b" : "#16202a"; font.bold: !!c.hasVariance; text: "Difference   " + c.difference }
+        Label { font.pixelSize: Theme.fontHeading; font.bold: true; text: "Expected in drawer   " + (c.expected || "") }
+        Label { visible: !!c.counted; font.pixelSize: Theme.fontBody; text: c.countedLabel + "   " + c.counted }
+        Label { visible: !!c.difference; font.pixelSize: Theme.fontBody; color: c.hasVariance ? Theme.danger : Theme.textPrimary; font.bold: !!c.hasVariance; text: "Difference   " + c.difference }
         Label {
             id: staleWarning
             visible: !!c.stale
             width: 560
             wrapMode: Text.WordWrap
-            font.pixelSize: 18
+            font.pixelSize: Theme.fontBody
             font.bold: true
-            color: "#a3261b"
+            color: Theme.danger
             text: "The drawer changed after this count. Count again."
         }
     }
@@ -81,7 +81,7 @@ Item {
         x: 24
         y: 632
         spacing: 6
-        Label { font.pixelSize: 16; color: "#4a545e"; text: "Cash drawer actions" }
+        Label { font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: "Cash drawer actions" }
         Row {
             spacing: 8
             Btn { width: 181; height: 56; text: "No-Sale"; onTapped: screen.app.openDrawer("no_sale") }
@@ -89,14 +89,14 @@ Item {
             Btn { width: 182; height: 56; text: "Float Top-Up"; onTapped: screen.app.openDrawer("float_top_up") }
         }
         // Finishing a stale count answers with the warning that already stands above.
-        Label { width: 560; wrapMode: Text.WordWrap; font.pixelSize: 16; color: "#1f3b57"; font.bold: true; visible: !(c.stale && v.message.endsWith(staleWarning.text)); text: v.message }
+        Label { width: 560; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontMd; color: Theme.selected; font.bold: true; visible: !(c.stale && v.message.endsWith(staleWarning.text)); text: v.message }
     }
 
     // Keypad column (default when not confirming)
     Item {
         visible: !c.confirming && !screen.listing
         Label { x: 620; y: 68; text: "Type the counted cash" }
-        Label { x: 620; y: 96; font.pixelSize: 44; text: "$" + (v.entry || "0") }
+        Label { x: 620; y: 96; font.pixelSize: Theme.fontDisplayMd; text: "$" + (v.entry || "0") }
         Keypad { app: screen.app; x: 620; y: 156; keyHeight: 64 }
         Btn { x: 620; y: 452; width: 328; height: 64; primary: !c.canFinish; text: "Save count"; enabled: !!c.canSave; reason: "Type counted cash"; onTapped: screen.app.saveCount() }
         Btn { x: 620; y: 528; width: 328; height: 64; primary: !!c.canFinish; text: "Finish day"; enabled: !!c.canFinish; reason: c.stale ? "Count drawer again" : (c.finishReason || "").indexOf("unfinished") !== -1 ? "Finish checkout first" : "Save a count first"; onTapped: screen.app.finishDay() }
@@ -108,9 +108,9 @@ Item {
             Label {
                 width: 392
                 wrapMode: Text.WordWrap
-                font.pixelSize: 18
+                font.pixelSize: Theme.fontBody
                 font.bold: true
-                color: "#a3261b"
+                color: Theme.danger
                 visible: !c.canFinish && !!c.finishReason && c.finishReason !== staleWarning.text
                 text: c.finishReason || ""
             }
@@ -118,9 +118,9 @@ Item {
                 visible: c.parkedCount > 0
                 width: 392
                 wrapMode: Text.WordWrap
-                font.pixelSize: 16
+                font.pixelSize: Theme.fontMd
                 font.bold: true
-                color: "#a3261b"
+                color: Theme.danger
                 text: (c.parkedCount === 1 ? "1 parked basket is still open." : c.parkedCount + " parked baskets are still open.") + " Resume or discard first, or finish the day and leave " + (c.parkedCount === 1 ? "it" : "them") + " held."
             }
         }
@@ -135,37 +135,37 @@ Item {
             y: 68
             width: 380
             height: 360
-            radius: 8
-            color: "white"
-            border.color: "#76808a"
+            radius: Theme.radiusMd
+            color: Theme.surface
+            border.color: Theme.borderSubtle
             Column {
                 x: 20
                 y: 20
                 width: 340
                 spacing: 14
-                Label { width: 340; font.pixelSize: 24; font.bold: true; text: "Check before closing" }
+                Label { width: 340; font.pixelSize: Theme.fontHeading; font.bold: true; text: "Check before closing" }
                 Label {
                     width: 340
                     wrapMode: Text.WordWrap
-                    font.pixelSize: 18
+                    font.pixelSize: Theme.fontBody
                     text: "Counted " + (c.counted || "") + " (expected " + (c.expected || "") + ")."
                 }
                 Label {
                     visible: !!c.hasVariance
                     width: 340
                     wrapMode: Text.WordWrap
-                    font.pixelSize: 18
+                    font.pixelSize: Theme.fontBody
                     font.bold: true
-                    color: "#a3261b"
+                    color: Theme.danger
                     text: "Cash drawer difference: " + (c.difference || "") + "."
                 }
                 Label {
                     visible: c.parkedCount > 0
                     width: 340
                     wrapMode: Text.WordWrap
-                    font.pixelSize: 18
+                    font.pixelSize: Theme.fontBody
                     font.bold: true
-                    color: "#a3261b"
+                    color: Theme.danger
                     text: c.parkedCount === 1
                         ? "1 parked basket is still open and will remain held."
                         : c.parkedCount + " parked baskets are still open and will remain held."
@@ -173,8 +173,8 @@ Item {
                 Label {
                     width: 340
                     wrapMode: Text.WordWrap
-                    font.pixelSize: 16
-                    color: "#4a545e"
+                    font.pixelSize: Theme.fontMd
+                    color: Theme.textMuted
                     text: "Closing the day is final and cannot be undone. Next day opens with " + (c.counted || "") + "."
                 }
             }

@@ -41,21 +41,21 @@ Item {
         y: 184
         width: 1008
         height: 26
-        Label { x: 8; width: 224; font.pixelSize: 16; font.bold: true; color: "#1f3b57"; text: "Date" }
-        Label { x: 240; width: 150; font.pixelSize: 16; font.bold: true; color: "#1f3b57"; text: "Admin" }
-        Label { x: 398; width: 136; horizontalAlignment: Text.AlignRight; font.pixelSize: 16; font.bold: true; color: "#1f3b57"; text: "Expected" }
-        Label { x: 542; width: 136; horizontalAlignment: Text.AlignRight; font.pixelSize: 16; font.bold: true; color: "#1f3b57"; text: "Counted" }
-        Label { x: 686; width: 170; horizontalAlignment: Text.AlignRight; font.pixelSize: 16; font.bold: true; color: "#1f3b57"; text: "Over / short" }
-        Label { x: 876; width: 124; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 16; font.bold: true; color: "#1f3b57"; text: "Z-report" }
+        Label { x: 8; width: 224; font.pixelSize: Theme.fontMd; font.bold: true; color: Theme.selected; text: "Date" }
+        Label { x: 240; width: 150; font.pixelSize: Theme.fontMd; font.bold: true; color: Theme.selected; text: "Admin" }
+        Label { x: 398; width: 136; horizontalAlignment: Text.AlignRight; font.pixelSize: Theme.fontMd; font.bold: true; color: Theme.selected; text: "Expected" }
+        Label { x: 542; width: 136; horizontalAlignment: Text.AlignRight; font.pixelSize: Theme.fontMd; font.bold: true; color: Theme.selected; text: "Counted" }
+        Label { x: 686; width: 170; horizontalAlignment: Text.AlignRight; font.pixelSize: Theme.fontMd; font.bold: true; color: Theme.selected; text: "Over / short" }
+        Label { x: 876; width: 124; horizontalAlignment: Text.AlignHCenter; font.pixelSize: Theme.fontMd; font.bold: true; color: Theme.selected; text: "Z-report" }
     }
-    Rectangle { x: 8; y: 212; width: 1008; height: 1; color: "#6e7781" }
+    Rectangle { x: 8; y: 212; width: 1008; height: 1; color: Theme.border }
 
     Label {
         x: 16
         y: 232
         visible: (screen.r.rows || []).length === 0
-        font.pixelSize: 18
-        color: "#4a545e"
+        font.pixelSize: Theme.fontBody
+        color: Theme.textMuted
         text: screen.r.filtered ? "No matching day closes." : "No day closes recorded yet."
     }
 
@@ -67,20 +67,20 @@ Item {
             Rectangle {
                 width: 1008
                 height: 54
-                color: index % 2 ? "#e6eaee" : "transparent"
+                color: index % 2 ? Theme.surfaceRowAlt : "transparent"
                 MouseArea {
                     anchors.fill: parent
                     onClicked: screen.app.reportOpenClose(modelData.id)
                 }
-                Label { x: 8; width: 224; height: 54; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: 18; text: modelData.when }
-                Label { x: 240; width: 150; height: 54; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: 18; text: modelData.admin }
-                Label { x: 398; width: 136; height: 54; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: 18; text: modelData.expected }
-                Label { x: 542; width: 136; height: 54; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: 18; text: modelData.counted }
+                Label { x: 8; width: 224; height: 54; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: Theme.fontBody; text: modelData.when }
+                Label { x: 240; width: 150; height: 54; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: Theme.fontBody; text: modelData.admin }
+                Label { x: 398; width: 136; height: 54; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; text: modelData.expected }
+                Label { x: 542; width: 136; height: 54; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; text: modelData.counted }
                 Label {
                     x: 686; width: 170; height: 54
                     horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter
-                    font.pixelSize: 18; font.bold: !!modelData.hasVariance
-                    color: modelData.hasVariance ? "#a3261b" : "#16202a"
+                    font.pixelSize: Theme.fontBody; font.bold: !!modelData.hasVariance
+                    color: modelData.hasVariance ? Theme.danger : Theme.textPrimary
                     text: modelData.difference
                 }
                 Btn {
@@ -93,7 +93,7 @@ Item {
         }
     }
 
-    Rectangle { x: 8; y: 594; width: 1008; height: 1; color: "#6e7781" }
+    Rectangle { x: 8; y: 594; width: 1008; height: 1; color: Theme.border }
 
     // Summary & status row
     Item {
@@ -101,12 +101,12 @@ Item {
         y: 602
         width: 1008
         height: 40
-        Label { x: 8; width: 380; height: 40; verticalAlignment: Text.AlignVCenter; font.pixelSize: 18; font.bold: true; text: "Total (" + (screen.r.totalLabel || "0 closes") + ")" }
+        Label { x: 8; width: 380; height: 40; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; font.bold: true; text: "Total (" + (screen.r.totalLabel || "0 closes") + ")" }
         Label {
             x: 686; width: 170; height: 40
             horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter
-            font.pixelSize: 18; font.bold: true
-            color: screen.r.hasTotalVariance ? "#a3261b" : "#16202a"
+            font.pixelSize: Theme.fontBody; font.bold: true
+            color: screen.r.hasTotalVariance ? Theme.danger : Theme.textPrimary
             text: screen.r.totalDifference || "$0.00"
         }
     }
@@ -116,9 +116,9 @@ Item {
         width: 992
         height: 36
         verticalAlignment: Text.AlignVCenter
-        font.pixelSize: 16
+        font.pixelSize: Theme.fontMd
         font.bold: !!screen.v.message
-        color: screen.v.message ? (screen.v.messageGood ? "#14633f" : "#a3261b") : "#4a545e"
+        color: screen.v.message ? (screen.v.messageGood ? Theme.primary : Theme.danger) : Theme.textMuted
         text: screen.v.message || screen.r.unfinished || "Tap any close row to view or reprint its Z-report."
     }
 

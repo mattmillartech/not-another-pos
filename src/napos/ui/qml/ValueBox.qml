@@ -3,13 +3,13 @@ import QtQuick
 Rectangle {
     id: box
     property alias text: label.text
-    property int size: 18
+    property int size: Theme.fontBody
     property bool bold: false
     width: 120
     height: 56
-    radius: 8
-    color: "#f4f6f8"
-    border.color: "#76808a"
+    radius: Theme.radiusMd
+    color: Theme.surfaceMuted
+    border.color: Theme.borderSubtle
     Text {
         id: label
         textFormat: Text.PlainText
@@ -21,6 +21,6 @@ Rectangle {
         fontSizeMode: Text.Fit
         minimumPixelSize: 10
         font.bold: box.bold
-        color: "#16202a"
+        color: Theme.textPrimary
     }
 }

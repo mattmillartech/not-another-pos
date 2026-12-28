@@ -5,14 +5,14 @@ Rectangle {
     id: screen
     objectName: "nameScreen"
     property var n: screen.app.view.naming
-    color: "#eef1f4"
+    color: Theme.canvasBg
     MouseArea { anchors.fill: parent }  // nothing underneath can be touched
     Header { app: screen.app; title: screen.n.title || ""; admin: !!screen.n.admin }
     Rectangle {
-        x: 16; y: 80; width: 992; height: 72; radius: 8; color: "white"; border.color: "#6e7781"
-        Label { x: 16; width: 960; elide: Text.ElideLeft; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 32; text: (screen.n.text || "") + "|" }
+        x: 16; y: 80; width: 992; height: 72; radius: Theme.radiusMd; color: Theme.surface; border.color: Theme.border
+        Label { x: 16; width: 960; elide: Text.ElideLeft; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: Theme.fontH1; text: (screen.n.text || "") + "|" }
     }
-    Label { x: 16; y: 168; width: 992; color: screen.n.message ? "#a3261b" : "#4a545e"; font.bold: !!screen.n.message; text: screen.n.message || screen.n.hint || "" }
+    Label { x: 16; y: 168; width: 992; color: screen.n.message ? Theme.danger : Theme.textMuted; font.bold: !!screen.n.message; text: screen.n.message || screen.n.hint || "" }
     Column {
         x: 16; y: 220; width: 992; spacing: 10
         Repeater {
