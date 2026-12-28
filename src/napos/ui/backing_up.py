@@ -10,7 +10,6 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
@@ -21,6 +20,7 @@ from ..services import backups
 from ..services.till import SaveFailed, writing
 from .importing import FolderPicker
 from .state import ControllerHost, Good
+from .workers import DaemonPool
 
 # How often the till looks whether a backup is due or overdue: milliseconds. Looking costs nothing,
 # and ten seconds late is nothing beside the minute between retries.
@@ -146,7 +146,7 @@ class BackingUp(ControllerHost):
         work: Callable[[], Any],
         done: Callable[[Any, Exception | None], None],
         *,
-        executor: ThreadPoolExecutor | None = None,
+        executor: DaemonPool | None = None,
     ) -> None:
         def named() -> Any:
             thread = threading.current_thread()

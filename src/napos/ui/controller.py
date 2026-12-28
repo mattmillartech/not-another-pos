@@ -6,7 +6,6 @@ import logging
 import math
 import threading
 from collections.abc import Callable, Iterable, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -111,6 +110,7 @@ from .pictures import picture_roots as picture_roots  # noqa: PLC0414 - re-expor
 from .reporting import Reporting
 from .staff import ManagingStaff
 from .state import Good, Naming
+from .workers import DaemonPool
 
 PAGE = 16  # product tiles on one page
 CLERK_PAGE = 6  # active clerks on one page of the start screen
@@ -268,8 +268,12 @@ BASKET_FIELDS = (
 )
 
 
-# Bounded worker pool for general UI background tasks (Argon2id, exports, scans, receipt printing).
+# Bounded daemon worker pools for UI background tasks:
+# general I/O (exports, scans, receipt printing, backup folder prep) and dedicated CPU-only passcodes.
 BG_WORKERS = 4
+PASSCODE_WORKERS = 2
+# How long close() waits for background pools to drain after cancelling queued work, in seconds.
+BG_CLOSE_WAIT = 2.0
 
 
 class Controller(
@@ -299,10 +303,11 @@ class Controller(
     ) -> None:
         super().__init__()
         self._closed = False
-        self._bg_executor = ThreadPoolExecutor(max_workers=BG_WORKERS, thread_name_prefix="bg")
-        self._backup_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="backup")
-        self._retired_backup_executors: list[ThreadPoolExecutor] = []
-        self._drawer_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="drawer")
+        self._bg_executor = DaemonPool(max_workers=BG_WORKERS, thread_name_prefix="bg")
+        self._passcode_executor = DaemonPool(max_workers=PASSCODE_WORKERS, thread_name_prefix="passcode")
+        self._backup_executor = DaemonPool(max_workers=1, thread_name_prefix="backup")
+        self._retired_backup_executors: list[DaemonPool] = []
+        self._drawer_executor = DaemonPool(max_workers=1, thread_name_prefix="drawer")
         self.till = till or demo_till()
         self.scale = scale
         self.printer = printer
@@ -639,7 +644,7 @@ class Controller(
         old = self._backup_executor
         self._retired_backup_executors.append(old)
         old.shutdown(wait=False, cancel_futures=True)
-        self._backup_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="backup")
+        self._backup_executor = DaemonPool(max_workers=1, thread_name_prefix="backup")
 
     def _cancel_pending_bg_jobs(self) -> None:
         """Invalidate queued background work and drop all pending UI callbacks."""
@@ -654,7 +659,7 @@ class Controller(
         work: Callable[[], Any],
         on_done: Callable[[Any, Exception | None], None],
         *,
-        executor: ThreadPoolExecutor | None = None,
+        executor: DaemonPool | None = None,
         cancel: threading.Event | None = None,
     ) -> threading.Event | None:
         """Run file I/O, CSV parsing, validation or Argon2id off the Qt UI thread. Never on the till's own connection."""
@@ -892,7 +897,7 @@ class Controller(
             self._screen = "start"
             self._emit()
 
-        self._run_off_thread(lambda: hash_passcode(code), done)
+        self._run_off_thread(lambda: hash_passcode(code), done, executor=self._passcode_executor)
 
     # ----- passcodes -----
 
@@ -1040,7 +1045,11 @@ class Controller(
             else:
                 self._unlocked(lock, lock.name)
 
-        self._run_off_thread(lambda: None if in_use(others, code) else hash_passcode(code), done)
+        self._run_off_thread(
+            lambda: None if in_use(others, code) else hash_passcode(code),
+            done,
+            executor=self._passcode_executor,
+        )
 
     def _try_passcode(self, lock: Lock, code: str) -> None:
         def candidates() -> list[Person]:
@@ -1088,7 +1097,7 @@ class Controller(
             verified = self.till.keep_attempt(updated, attempt)
             self._finish_verified(lock, verified)
 
-        self._run_off_thread(work, done)
+        self._run_off_thread(work, done, executor=self._passcode_executor)
 
     def _finish_verified(self, lock: Lock, verified: tuple[Attempt, str]) -> None:
         result, unsaved = verified
@@ -4372,12 +4381,20 @@ class Controller(
                 self._agent.desk.reset(wait=True)  # gives up after a while, so the till can still close
             except (OSError, ValueError) as error:
                 logging.getLogger(__name__).warning("Could not clear the agent exchange: %s", error)
-        self._bg_executor.shutdown(wait=True, cancel_futures=True)
-        self._backup_executor.shutdown(wait=not self._backup_timed_out, cancel_futures=True)
+        # Signal every pool to stop accepting work and cancel queued cancellable futures immediately.
+        self._bg_executor.shutdown(wait=False, cancel_futures=True)
+        self._passcode_executor.shutdown(wait=False, cancel_futures=True)
+        self._backup_executor.shutdown(wait=False, cancel_futures=True)
         for retired in self._retired_backup_executors:
             retired.shutdown(wait=False, cancel_futures=True)
         self._retired_backup_executors.clear()
-        self._drawer_executor.shutdown(wait=True, cancel_futures=False)
+        self._drawer_executor.shutdown(wait=False, cancel_futures=False)
+        # Wait with bounded timeouts so healthy pulses/jobs drain cleanly while hung I/O is given up on.
+        self._drawer_executor.shutdown(wait=True, timeout=BG_CLOSE_WAIT)
+        self._passcode_executor.shutdown(wait=True, timeout=BG_CLOSE_WAIT)
+        self._bg_executor.shutdown(wait=True, timeout=BG_CLOSE_WAIT)
+        if not self._backup_timed_out:
+            self._backup_executor.shutdown(wait=True, timeout=BG_CLOSE_WAIT)
         self._copying.clear()
         self._backup_picker = None
         self._close_devices()

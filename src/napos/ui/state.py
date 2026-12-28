@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     import threading
-    from concurrent.futures import ThreadPoolExecutor
     from typing import Any
 
     from ..domain.sale import Product, Sale
@@ -18,6 +17,7 @@ if TYPE_CHECKING:
     from ..services.till import Till
     from .importing import CatalogImportDesk
     from .picking import Picking
+    from .workers import DaemonPool
 
 
 class Good(str):
@@ -80,8 +80,9 @@ class ControllerHost:
         _admin_page: int
         _known_categories: list[str]
         _choosing: Picking | None
-        _bg_executor: ThreadPoolExecutor
-        _backup_executor: ThreadPoolExecutor
+        _bg_executor: DaemonPool
+        _passcode_executor: DaemonPool
+        _backup_executor: DaemonPool
         _backup_timed_out: bool
 
         @property
@@ -129,7 +130,7 @@ class ControllerHost:
             work: Callable[[], Any],
             on_done: Callable[[Any, Exception | None], None],
             *,
-            executor: ThreadPoolExecutor | None = None,
+            executor: DaemonPool | None = None,
             cancel: threading.Event | None = None,
         ) -> threading.Event | None: ...
         def _clear_past_reprint(self) -> None: ...

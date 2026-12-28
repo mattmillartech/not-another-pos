@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import ast
+import os
+import subprocess
+import sys
+import textwrap
 import threading
 import time
 from pathlib import Path
@@ -11,12 +15,14 @@ from typing import Any
 import pytest
 from PySide6.QtCore import QCoreApplication, QUrl
 from PySide6.QtGui import QGuiApplication
-from trial import open_past_setup
+from trial import open_past_setup, wait_for_passcode
 
 from napos import __main__ as start
+from napos import demo
 from napos.domain.scale import ScaleSimulator
 from napos.services import backups
 from napos.ui import backing_up
+from napos.ui import controller as controller_mod
 from napos.ui.controller import BG_WORKERS, Controller, demo_till
 from napos.ui.window import make_view
 
@@ -31,19 +37,24 @@ def _pump_until(condition: Any, timeout: float = 5.0) -> None:
         time.sleep(0.005)
 
 
-def test_no_raw_threading_thread_in_ui_package() -> None:
-    offenders: list[str] = []
+def test_no_raw_threading_thread_or_thread_pool_executor_in_ui_package() -> None:
+    raw_thread_offenders: list[str] = []
+    pool_offenders: list[str] = []
     for path in sorted(UI_DIR.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
             func = node.func
-            if (isinstance(func, ast.Attribute) and func.attr == "Thread") or (
-                isinstance(func, ast.Name) and func.id == "Thread"
-            ):
-                offenders.append(f"{path.name}:{node.lineno}")
-    assert offenders == [], f"Raw threading.Thread usage found in src/napos/ui/: {offenders}"
+            name = func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else ""
+            if name == "Thread" and path.name != "workers.py":
+                raw_thread_offenders.append(f"{path.name}:{node.lineno}")
+            if name == "ThreadPoolExecutor":
+                pool_offenders.append(f"{path.name}:{node.lineno}")
+    assert raw_thread_offenders == [], (
+        f"Raw threading.Thread usage found outside workers.py in src/napos/ui/: {raw_thread_offenders}"
+    )
+    assert pool_offenders == [], f"ThreadPoolExecutor usage found in src/napos/ui/: {pool_offenders}"
 
 
 def test_bg_executor_bounds_concurrent_workers(qt_app: QGuiApplication) -> None:
@@ -199,7 +210,12 @@ def test_controller_close_stops_all_timers_shuts_down_executors_and_is_idempoten
         assert controller._bg_jobs == {}
 
         # All managed executors have been shut down.
-        for executor in (controller._bg_executor, controller._backup_executor, controller._drawer_executor):
+        for executor in (
+            controller._bg_executor,
+            controller._passcode_executor,
+            controller._backup_executor,
+            controller._drawer_executor,
+        ):
             with pytest.raises(RuntimeError):
                 executor.submit(lambda: None)
 
@@ -330,3 +346,136 @@ def test_main_closes_controller_then_till_and_releases_folder_lock(
     reopened = real_open_till(start.LaunchOptions(mode="trial", trial_dir=trial_dir))
     assert reopened is not None
     reopened.close()
+
+
+def test_passcode_sign_in_does_not_stall_when_bg_pool_is_saturated_and_close_is_bounded(
+    qt_app: QGuiApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert qt_app
+    monkeypatch.setattr(controller_mod, "BG_CLOSE_WAIT", 0.05)
+    controller = Controller(demo_till())
+    release = threading.Event()
+    started_lock = threading.Lock()
+    started_count = 0
+    all_stuck = threading.Event()
+
+    def stuck_work() -> None:
+        nonlocal started_count
+        with started_lock:
+            started_count += 1
+            if started_count >= BG_WORKERS:
+                all_stuck.set()
+        release.wait(10.0)
+
+    try:
+        for _ in range(BG_WORKERS):
+            controller._run_off_thread(stuck_work, lambda _r, _e: None)
+        assert all_stuck.wait(5.0)
+
+        # Even with all BG_WORKERS slots occupied by stuck jobs, passcode sign-in completes promptly.
+        controller.start("Alex")
+        controller.go("admin")
+        for digit in demo.ADMIN_PASSCODE:
+            controller.lockKey(digit)
+        controller.lockOk()
+        wait_for_passcode(controller)
+        assert controller._elevated is True
+        assert controller.view["screen"] == "admin"
+
+        # Closing while all BG_WORKERS jobs remain stuck is bounded by BG_CLOSE_WAIT.
+        before = time.monotonic()
+        controller.close()
+        elapsed = time.monotonic() - before
+        assert elapsed < 2.0
+    finally:
+        release.set()
+        controller.close()
+
+
+@pytest.mark.parametrize("kind", ["bg", "backup"])
+def test_subprocess_exits_in_time_with_hung_job_that_never_returns(tmp_path: Path, kind: str) -> None:
+    if kind == "bg":
+        script = textwrap.dedent(
+            """
+            import threading
+            from PySide6.QtGui import QGuiApplication
+            from napos.ui import controller as controller_mod
+            from napos.ui.controller import Controller, demo_till
+
+            app = QGuiApplication(["napos-test"])
+            controller_mod.BG_CLOSE_WAIT = 0.05
+            controller = Controller(demo_till())
+            started = threading.Event()
+            never = threading.Event()
+
+            def stuck() -> None:
+                started.set()
+                never.wait()
+
+            controller._run_off_thread(stuck, lambda _r, _e: None)
+            assert started.wait(5.0)
+            controller.close()
+            """
+        )
+    else:
+        till_dir = tmp_path / "till"
+        usb_dir = tmp_path / "usb"
+        script = textwrap.dedent(
+            f"""
+            import threading
+            from pathlib import Path
+            from PySide6.QtGui import QGuiApplication
+            from napos import demo
+            from napos.services import backups
+            from napos.services.till import open_trial
+            from napos.ui import backing_up
+            from napos.ui import controller as controller_mod
+            from napos.ui.controller import Controller
+
+            app = QGuiApplication(["napos-test"])
+            till_dir = Path({str(till_dir)!r})
+            usb_dir = Path({str(usb_dir)!r})
+            usb_dir.mkdir(parents=True, exist_ok=True)
+            till = open_trial(till_dir, demo.PRODUCTS, demo.TAX, demo.people())
+            till.complete_setup("1234")
+            assert till.backups is not None
+            folder = backups.prepare(usb_dir, till.backups.till_folder, till.backups.till_id())
+            till.backups.chosen(folder, 1_000.0)
+
+            started = threading.Event()
+            never = threading.Event()
+
+            def hung_snapshot(database: Path, key: bytes, target: Path, when: float) -> None:
+                started.set()
+                never.wait()
+
+            backups.snapshot = hung_snapshot  # type: ignore[assignment]
+            backing_up.CLOSE_WAIT = 0.05
+            controller_mod.BG_CLOSE_WAIT = 0.05
+
+            controller = Controller(till)
+            controller.now = lambda: 2_000.0
+            assert started.wait(5.0)
+            controller.now = lambda: 2_060.0
+            controller.close()
+            assert controller._backup_timed_out is True
+            till.close()
+            """
+        )
+
+    env = {**os.environ, "QT_QPA_PLATFORM": "offscreen"}
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10.0,
+        check=False,
+    )
+    assert result.returncode == 0, f"subprocess failed:\nstdout={result.stdout}\nstderr={result.stderr}"
+
+    if kind == "backup":
+        # FolderLock was released cleanly even though the hung backup thread never returned.
+        reopened = start.open_till(start.LaunchOptions(mode="trial", trial_dir=tmp_path / "till"))
+        assert reopened is not None
+        reopened.close()
