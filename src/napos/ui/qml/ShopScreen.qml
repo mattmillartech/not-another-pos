@@ -1,6 +1,6 @@
 import QtQuick
 
-// Shop identity, receipt header/footer text, cash rounding, and live receipt preview.
+// Shop identity, receipt header/footer text, cash rounding, invoice terms, and live receipt preview.
 Item {
     required property var app
     id: screen
@@ -121,6 +121,16 @@ Item {
             font.pixelSize: Theme.fontSm
             color: Theme.textMuted
             text: "Applies to new sales, refunds, invoices, and payouts. Active checkouts keep their original rule."
+        }
+
+        Label { font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: "Default invoice payment terms" }
+
+        Row {
+            spacing: 8
+            Repeater {
+                model: screen.s.terms || []
+                Btn { width: 133; height: 56; selected: modelData.on; text: modelData.label; onTapped: screen.app.setDefaultInvoiceTerm(modelData.key) }
+            }
         }
     }
 

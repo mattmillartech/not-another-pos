@@ -119,10 +119,21 @@ Item {
             }
         }
         Pager {
-            y: 370; visible: screen.bill.pages > 1
+            y: 308; barHeight: 48; visible: screen.bill.pages > 1
             page: screen.bill.page || 0
             pages: screen.bill.pages || 1
             onTurned: function(delta) { screen.app.invoiceCustomersTurn(delta) }
+        }
+        Label {
+            y: 360; width: 600; font.pixelSize: Theme.fontSm; color: Theme.textMuted
+            text: "Payment terms" + (screen.bill.dueText ? "  \u00b7  " + screen.bill.dueText : "")
+        }
+        Row {
+            y: 382; spacing: 8
+            Repeater {
+                model: screen.bill.terms || []
+                Btn { width: 144; height: 48; size: 16; selected: modelData.on; text: modelData.label; onTapped: screen.app.invoiceTerm(modelData.key) }
+            }
         }
         Btn { y: 444; width: 156; height: 64; text: "Back"; onTapped: screen.app.payMode("others") }
         Btn { x: 164; y: 444; width: 436; height: 64; primary: true; size: 22; enabled: !!screen.bill.customer; text: screen.bill.customer ? "Record invoice " + screen.bill.amount : "Name the customer first"; onTapped: screen.app.acceptInvoice() }
