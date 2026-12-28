@@ -253,6 +253,142 @@ def test_device_file_waits_for_the_final_transfer_or_closes_it_on_timeout(
     assert events == ["wait", "submit", "wait", *(["complete"] if finishes else []), "close"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the Linux driver accepts USB writes asynchronously")
+@pytest.mark.parametrize("after_submit", [False, True])
+def test_device_file_sleeps_on_blocking_io_error_until_deadline(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, after_submit: bool
+) -> None:
+    path = tmp_path / "lp0"
+    path.touch()
+    close_device = transport.os.close
+    now = 10.0
+    sleeps: list[float] = []
+    writes = 0
+    closed = False
+
+    def fake_monotonic() -> float:
+        return now
+
+    def fake_sleep(seconds: float) -> None:
+        nonlocal now
+        sleeps.append(seconds)
+        now += seconds
+
+    def fake_select(read: list[int], write: list[int], error: list[int], timeout: float) -> tuple:
+        return [], write, []
+
+    def fake_write(number: int, data: bytes) -> int:
+        nonlocal writes
+        writes += 1
+        assert writes < 1000, "writing again and again without waiting"  # fail, not hang: the clock is made up
+        if after_submit and writes == 1:
+            return len(data)
+        raise BlockingIOError(errno.EAGAIN, "Resource temporarily unavailable")
+
+    def fake_close(number: int) -> None:
+        nonlocal closed
+        closed = True
+        close_device(number)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(transport, "monotonic", fake_monotonic)
+        patch.setattr(transport, "sleep", fake_sleep)
+        patch.setattr(transport.select, "select", fake_select)
+        patch.setattr(transport.os, "write", fake_write)
+        patch.setattr(transport.os, "close", fake_close)
+        with pytest.raises(DeviceError) as failure:
+            DeviceFile(str(path)).send(b"receipt")
+
+    assert closed
+    expected_code = "printer_status_unknown" if after_submit else "printer_busy"
+    assert failure.value.code == expected_code
+    assert len(sleeps) <= int(transport.SEND_WAIT / transport.LOOK_EVERY) + 1
+    assert all(0 < delay <= transport.LOOK_EVERY for delay in sleeps)
+    assert sum(sleeps) == pytest.approx(transport.SEND_WAIT)
+    assert now == pytest.approx(10.0 + transport.SEND_WAIT)
+    assert writes == len(sleeps) + (1 if after_submit else 0)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the Linux driver accepts USB writes asynchronously")
+def test_device_file_clamps_blocking_io_sleep_and_recovers_after_transient_errors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    path = tmp_path / "lp0"
+    path.touch()
+    close_device = transport.os.close
+
+    # Clamps final sleep to remaining time when less than LOOK_EVERY remains.
+    now = 5.0
+    sleeps: list[float] = []
+    closed = False
+
+    def fake_monotonic() -> float:
+        return now
+
+    def fake_sleep(seconds: float) -> None:
+        nonlocal now
+        sleeps.append(seconds)
+        now += seconds
+
+    def fake_select(read: list[int], write: list[int], error: list[int], timeout: float) -> tuple:
+        return [], write, []
+
+    tries = 0
+
+    def always_block(number: int, data: bytes) -> int:
+        nonlocal tries
+        tries += 1
+        assert tries < 1000, "writing again and again without waiting"
+        raise BlockingIOError(errno.EAGAIN, "Resource temporarily unavailable")
+
+    def fake_close(number: int) -> None:
+        nonlocal closed
+        closed = True
+        close_device(number)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(transport, "monotonic", fake_monotonic)
+        patch.setattr(transport, "sleep", fake_sleep)
+        patch.setattr(transport.select, "select", fake_select)
+        patch.setattr(transport.os, "write", always_block)
+        patch.setattr(transport.os, "close", fake_close)
+        with pytest.raises(DeviceError) as failure:
+            DeviceFile(str(path), wait=0.12).send(b"receipt")
+
+    assert closed
+    assert failure.value.code == "printer_busy"
+    assert sleeps == pytest.approx([0.05, 0.05, 0.02])
+    assert now == pytest.approx(5.12)
+
+    # Recovers cleanly when BlockingIOError is transient before and after submission.
+    now = 20.0
+    sleeps = []
+    closed = False
+    events: list[str] = []
+    attempts = 0
+
+    def transient_write(number: int, data: bytes) -> int:
+        nonlocal attempts
+        attempts += 1
+        if attempts in (1, 2, 4):
+            events.append("blocked")
+            raise BlockingIOError(errno.EAGAIN, "Resource temporarily unavailable")
+        events.append("submit" if data else "complete")
+        return len(data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(transport, "monotonic", fake_monotonic)
+        patch.setattr(transport, "sleep", fake_sleep)
+        patch.setattr(transport.select, "select", fake_select)
+        patch.setattr(transport.os, "write", transient_write)
+        patch.setattr(transport.os, "close", fake_close)
+        DeviceFile(str(path)).send(b"receipt")
+
+    assert closed
+    assert events == ["blocked", "blocked", "submit", "blocked", "complete"]
+    assert sleeps == [transport.LOOK_EVERY, transport.LOOK_EVERY, transport.LOOK_EVERY]
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="a device file stands for a shared printer")
 def test_the_till_drops_a_drawer_pulse_waiting_behind_a_receipt(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
