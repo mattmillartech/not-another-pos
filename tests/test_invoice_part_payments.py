@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -669,3 +670,24 @@ def test_a_refund_of_an_invoice_paid_every_way_is_all_read_before_and_after(tmp_
         shop.view.grabWindow().save(str(tmp_path / "done.png"))
     finally:
         shop.close()
+
+
+def test_returned_goods_of_a_part_paid_invoice_split_the_money_and_take_their_cost_back(tmp_path: Path) -> None:
+    till, _ = _make_till(tmp_path, cash_step=1)
+    till.put_product(replace(till.products["beans"], cost=1500, stock=10_000))
+    number = _invoiced_sale(till, "beans", "beans", "beans")  # $120.00, three that cost $15.00 each
+    _pay_parts(till, InvoiceService(till, cash_step=1), number, (CASH, 5000), ("Debit", 3000))  # $40.00 still owed
+    stock = till.products["beans"].stock
+    assert stock is not None
+
+    quote = till.quotes(number, [2000], False)[0]
+    done = till.refund("part-paid", number, "Alex", "Returned", quote, frozenset({0}), False)
+
+    assert done.cash == 1000  # beyond what was owed: the card first, then cash
+    assert {back.method: back.amount for back in done.other} == {INVOICE: 4000, "Debit": 3000}
+    assert till.products["beans"].stock == stock + 2000
+    saved = till.store.db.execute("SELECT quantity, restocked, cost_back FROM refund_line").fetchall()
+    assert saved == [(2000, 1, 3000)]
+    assert [e.cogs for e in ReportStore(till.store).entries(Reach())] == [4500, -3000]
+    invoice = InvoiceStore(till.store).invoice(number)
+    assert (invoice.returned, invoice.owed) == (8000, 0)
