@@ -18,7 +18,7 @@ from .money import money, quantity_text
 from .payouts import CASH as FROM_DRAWER
 from .payouts import Payout, Period, period
 from .refunds import CARDS, CASH, INVOICE
-from .sale import CUSTOM_LABEL
+from .sale import CUSTOM_GROUP, CUSTOM_LABEL, NO_SUPPLIER
 from .tax import tax_on
 
 SALES, VOUCHERS, PAYOUTS, CLOSES = "sales", "vouchers", "payouts", "closes"
@@ -68,9 +68,7 @@ COLUMNS = {
 }
 # By way of paying there is only the money: a sale paid two ways has no discount or tax of its own for each.
 METHOD_COLUMNS = {"quantity": "Payments", "gross": "Taken", "refunds": "Given back", "net": "Kept"}
-CUSTOM_GROUP = "Custom amounts"
 NO_CATEGORY = "No category"
-NO_SUPPLIER = "No supplier"
 
 
 # ----- which days -----
@@ -395,7 +393,7 @@ def sales_table(
     paid: Payments,
     method_name: Callable[[str], str] = str,
 ) -> Table:
-    """The sales report. Entries are oldest first: a renamed product is under its latest name."""
+    """The sales report. Entries are sales, oldest first, then refunds: a row is named as its latest sale has it."""
     check = reconcile(entries, paid)
     notes = []
     if paid.reversals:
@@ -436,7 +434,8 @@ def sales_table(
         key, label = group_of(entry)
         if key not in found:
             found[key] = _Sums()
-        found[key].label = label
+        if entry.quantity > 0 or not found[key].label:  # a refund of an old sale does not bring back an old name
+            found[key].label = label
         found[key].add(entry)
         whole.add(entry)
     in_a_row = sorted(

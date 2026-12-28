@@ -31,7 +31,7 @@ from ..domain.discount import CODE, PERCENT_POINTS, STAFF, Discount, admin_disco
 from ..domain.money import CASH_STEPS, ONE, line_total, money, parse_decimal, quantity_text
 from ..domain.receipt import ReceiptLine, format_receipt, format_receipt_line, sample_receipt
 from ..domain.refunds import CARDS, INVOICE
-from ..domain.sale import CUSTOM_LABEL, MAX_CUSTOM, Line, Payment, Product, Sale, item_count, scanned
+from ..domain.sale import CUSTOM_LABEL, MAX_CUSTOM, Line, Payment, Product, Sale, item_count, scanned, supplier_problem
 from ..domain.scale import (
     TARE_MANUAL,
     TARE_NONE,
@@ -4515,9 +4515,16 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             self._emit()
             return
         if naming.purpose == "supplier":
-            # One already used keeps its spelling, unless only this product has it.
-            others = (p.supplier for p in self.products.values() if p.key != self._admin)
-            supplier = next((s for s in others if s.casefold() == name.casefold()), name)
+            if problem := supplier_problem(name):
+                naming.message = problem
+                self._emit()
+                return
+            # One already used keeps its spelling. Retyping this product's own in other capitals corrects it.
+            supplier = name
+            if name.casefold() != self.products[self._admin].supplier.casefold():
+                supplier = next(
+                    (p.supplier for p in self.products.values() if p.supplier.casefold() == name.casefold()), name
+                )
             changed = replace(self.products[self._admin], supplier=supplier)
             if self._save(lambda: self.till.put_product(changed)):
                 self._naming = None

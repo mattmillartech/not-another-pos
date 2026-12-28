@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+from trial import wait_for_passcode
 
 from napos import demo
 from napos.agent.server import Connector
@@ -23,6 +24,7 @@ from napos.services.access import hash_passcode
 from napos.services.agent import AgentDesk
 from napos.services.reports import ReportDesk
 from napos.services.till import Till, open_demo
+from napos.ui.controller import Controller
 
 FARM = "Example Orchard Co"
 DAIRY = "Sample Dairy"
@@ -232,3 +234,82 @@ def test_the_schema_before_suppliers_upgrades_without_loss(tmp_path: Path, monke
         assert store.products()[0].supplier == FARM
     finally:
         upgraded.close()
+
+
+def preview(text: str) -> tuple[dict[str, str], list[str]]:
+    parsed = parse_csv_bytes(text.encode())
+    _, mapping = auto_map_headers(parsed.headers)
+    result = validate_import(parsed, mapping, {}, ())
+    return {p.key: p.supplier for p in result.commit_products}, [error.column for error in result.errors]
+
+
+def test_shopify_variants_take_the_supplier_of_the_first_row() -> None:
+    header = "Handle,Title,Option1 Value,Variant SKU,Variant Price"
+    rows = ["mug,Mug,Small,mug-s,5.00", "mug,,Large,mug-l,7.00", "mug,,Huge,mug-h,9.00"]
+
+    found, errors = preview("\n".join([f"{header},supplier", f"{rows[0]},{FARM}", f"{rows[1]},", f"{rows[2]},{DAIRY}"]))
+    assert not errors
+    assert found == {"mug-s": FARM, "mug-l": FARM, "mug-h": DAIRY}
+
+    # The same when another column was matched by hand.
+    parsed = parse_csv_bytes("\n".join([f"{header},Vendor", f"{rows[0]},{FARM}", f"{rows[1]},"]).encode())
+    preset, mapping = auto_map_headers(parsed.headers)
+    result = validate_import(parsed, {**mapping, "supplier": "Vendor"}, {}, (), source=preset)
+    assert [p.supplier for p in result.commit_products] == [FARM, FARM]
+
+
+@pytest.mark.parametrize("name", ["No supplier", "  no   SUPPLIER ", "Custom Amounts", "x" * 41])
+def test_a_file_cannot_give_a_supplier_the_screen_would_refuse(name: str) -> None:
+    assert preview(f"key,name,price,supplier\ntea,Tea tin,9.99,{name}\n") == ({}, ["supplier"])
+
+
+def test_a_file_takes_a_supplier_as_long_as_can_be_typed() -> None:
+    assert preview(f"key,name,price,supplier\ntea,Tea tin,9.99,{'x' * 40}\n") == ({"tea": "x" * 40}, [])
+
+
+def type_supplier(app: Controller, key: str, name: str) -> None:
+    app.pick(key)
+    app.editSupplier()
+    app.nameClear()
+    for letter in name:
+        app.nameKey(letter)
+    app.nameOk()
+
+
+def test_the_product_screen_corrects_capitals_and_refuses_the_report_rows(till: Till) -> None:
+    supply(till, "bread", "sample dairy")
+    supply(till, "pie", "sample dairy")
+    app = Controller(till)
+    app.start("Alex")
+    app.go("admin")
+    for digit in "1234":
+        app.lockKey(digit)
+    app.lockOk()
+    wait_for_passcode(app)
+
+    type_supplier(app, "bread", DAIRY)  # only the capitals differ from its own: taken as typed
+    assert app.products["bread"].supplier == DAIRY
+    type_supplier(app, "coffee", DAIRY.upper())  # new to this product: spelled as one already used
+    assert app.products["coffee"].supplier in (DAIRY, "sample dairy")
+
+    for reserved in ("no supplier", "Custom amounts"):
+        type_supplier(app, "tea", reserved)
+        assert "Reports use" in app.view["naming"]["message"]
+        assert app.products["tea"].supplier == ""
+        app.nameCancel()
+
+
+def test_a_row_is_named_as_its_latest_sale_has_it_not_as_a_refund_does(till: Till) -> None:
+    supply(till, "bread", "sample dairy")
+    number = sell(till, "one", basket(till, "bread"))
+    supply(till, "bread", DAIRY)
+    till.put_product(replace(till.products["bread"], name="Rye loaf"))
+    sell(till, "two", basket(till, "bread"))
+    refund_first_line(till, number, 1)
+
+    assert net_by_name(report(till)) == {DAIRY: 650}
+    desk = report(till)
+    desk.change()
+    desk.choose_group("product")
+    desk.show()
+    assert net_by_name(desk) == {"Rye loaf": 650}

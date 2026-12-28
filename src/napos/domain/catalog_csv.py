@@ -15,7 +15,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 from .money import ONE, money, parse_decimal, quantity_text
-from .sale import Product
+from .sale import Product, supplier_problem
 from .tax import NO_TAX
 
 MAX_CSV_BYTES = 5 * 1024 * 1024  # 5 MiB limit for offline till safety
@@ -523,6 +523,8 @@ def _source_rows(parsed: ParsedCsv, mapping: Mapping[str, str], source: PresetNa
     shared = [
         h for h in (_find_header(headers, (alias,)) for alias in ("title", "type", "product category", "status")) if h
     ]
+    if supplier := mapping.get("supplier"):  # filled on the first row only, like the title
+        shared.append(supplier)
     options = [h for h in (_find_header(headers, (f"option{n} value",)) for n in (1, 2, 3)) if h]
     own = [h for h in (_find_header(headers, (alias,)) for alias in ("title", "variant sku", "variant price")) if h]
     first: dict[str, dict[str, str]] = {}  # the first row of each Shopify product
@@ -631,6 +633,8 @@ def _read_row(
         values["size_label"] = row.size_label
     if mapping.get("supplier"):  # a file without the column leaves each product's supplier alone
         values["supplier"] = " ".join(cell("supplier").split())
+        if problem := supplier_problem(values["supplier"]):
+            row.fail("supplier", f"'{values['supplier']}' cannot be a supplier.", problem)
     if (hidden := flag("hidden")) is not None:
         values["hidden"] = hidden
     if cell("voucher_ok"):
