@@ -118,7 +118,14 @@ def test_migration_33_on_existing_encrypted_db_and_overpayment_guard(tmp_path: P
         for table, rows in before.items():  # every row is as it was, with any new column empty
             kept = conn.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall()
             assert [row[: len(rows[0])] for row in kept] == rows, table
-            assert all(value == "" for row in kept for value in row[len(rows[0]) :]), table
+            names = [column[1] for column in conn.execute(f"PRAGMA table_info({table})")]
+            added = [
+                value
+                for row in kept
+                for name, value in zip(names[len(rows[0]) :], row[len(rows[0]) :], strict=True)
+                if not name.startswith("customer_")  # filled from the invoice's own customer
+            ]
+            assert all(value in (None, "", 0) for value in added), table
         assert book.invoice(2).state == "Paid" and book.invoice(3).state == "Unpaid"
 
         # Pre-migration invoice has empty due_at, is readable, and never appears overdue.

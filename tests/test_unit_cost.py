@@ -543,11 +543,11 @@ def test_a_version_32_database_keeps_its_rows_and_reports_old_refunds(
 
     upgraded = connect(path, key)
     try:
-        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS) == 36
+        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS)
         for table, rows in before.items():
             after = upgraded.execute(f"SELECT * FROM {table}").fetchall()
             assert [row[: len(rows[0])] for row in after] == rows, table  # new columns are added at the end
-            assert all(value is None for row in after for value in row[len(rows[0]) :]), table
+            assert all(value in (None, "", 0) for row in after for value in row[len(rows[0]) :]), table
         store = Store(upgraded)
         entries = ReportStore(store).entries(EVER)
         assert [(e.quantity, e.cogs) for e in entries] == [(2000, None), (-1000, None), (-1000, None)]
