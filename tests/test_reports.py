@@ -1057,46 +1057,7 @@ def _insert_day_close(
     return int(cursor.lastrowid)
 
 
-def test_day_close_epoch_index_upgrade_and_backup_roundtrip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    key = create_key(tmp_path / "till.key")
-    before_index = len(database.MIGRATIONS) - 1
-    with monkeypatch.context() as old:
-        old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:before_index])
-        db = database.connect(tmp_path / "till.db", key)
-        db.execute(
-            "INSERT INTO day_close (at, closed_by, opening_float, cash_sales, cash_refunds, top_ups, drops,"
-            " expected, counted, last_sale, last_refund, last_event)"
-            " VALUES ('2026-03-11T18:00:00-05:00', 'Admin', 100, 250, 0, 0, 0, 350, 340, 0, 0, 0)"
-        )
-        db.commit()
-        db.close()
-
-    db = database.connect(tmp_path / "till.db", key)
-    try:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == len(database.MIGRATIONS)
-        indexes = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'index'").fetchall()}
-        assert "day_close_by_epoch" in indexes
-
-        copy_path = tmp_path / "copy.db"
-        database.backup(db, copy_path, key)
-        copy = database.connect(copy_path, key)
-        try:
-            copy_indexes = {
-                row[0] for row in copy.execute("SELECT name FROM sqlite_master WHERE type = 'index'").fetchall()
-            }
-            assert "day_close_by_epoch" in copy_indexes
-            assert copy.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-            assert copy.execute("PRAGMA foreign_key_check").fetchall() == []
-            assert ReportStore(Store(copy)).last_close_at() == "2026-03-11T18:00:00-05:00"
-        finally:
-            copy.close()
-    finally:
-        db.close()
-
-
-def test_day_close_bounded_queries_and_query_plan(till: Till) -> None:
-    from napos.domain.reports import dates
-
+def test_day_close_bounded_queries(till: Till) -> None:
     reports = ReportStore(till.store)
     assert reports.last_close_at() is None
     assert reports.close_summary() == (0, 0)
@@ -1154,29 +1115,6 @@ def test_day_close_bounded_queries_and_query_plan(till: Till) -> None:
                 )
                 paged.extend(r.id for r in chunk)
             assert paged == [r.id for r in expected_rows]
-
-    # Verify bounded date-range queries use day_close_by_epoch index.
-    bounds_7d = dates(today - timedelta(days=6), today).bounds()
-    for sql, params in (
-        (
-            (
-                "EXPLAIN QUERY PLAN SELECT count(*), coalesce(sum(counted - expected), 0) FROM day_close"
-                " WHERE CAST(strftime('%s', day_close.at) AS INTEGER) >= ?"
-                " AND CAST(strftime('%s', day_close.at) AS INTEGER) < ?"
-            ),
-            bounds_7d,
-        ),
-        (
-            (
-                "EXPLAIN QUERY PLAN SELECT id, at FROM day_close"
-                " WHERE CAST(strftime('%s', day_close.at) AS INTEGER) >= ?"
-                " AND CAST(strftime('%s', day_close.at) AS INTEGER) < ? ORDER BY id DESC LIMIT 7 OFFSET 0"
-            ),
-            bounds_7d,
-        ),
-    ):
-        plan = "\n".join(str(row[-1]) for row in till.store.db.execute(sql, params).fetchall())
-        assert "SEARCH day_close USING INDEX day_close_by_epoch" in plan, plan
 
 
 def test_report_desk_closes_pagination_lazy_export_and_setup_guards(till: Till) -> None:

@@ -922,10 +922,6 @@ MIGRATIONS = (
         FROM payment p LEFT JOIN payment_correction c ON c.sale_id = p.sale_id AND c.position = p.position
             AND NOT EXISTS (SELECT 1 FROM payment_correction n WHERE n.previous = c.id);
     """,
-    # 42: epoch-second expression index on day_close for bounded date-preset queries.
-    """
-    CREATE INDEX day_close_by_epoch ON day_close(CAST(strftime('%s', at) AS INTEGER));
-    """,
 )
 
 
