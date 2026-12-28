@@ -389,9 +389,7 @@ class CatalogImportDesk(FolderPicker):
 
 
 def write_template_file(folder: Path) -> Path:
-    dest = folder / "napos-catalogue-template.csv"
-    dest.write_text(starter_template_csv(), encoding="utf-8")
-    return dest
+    return write_report_file(folder, "napos-catalogue-template.csv", starter_template_csv())
 
 
 def write_catalog_file(folder: Path, products: list[Product], methods: dict[str, str]) -> Path:
@@ -421,9 +419,7 @@ def write_catalog_file(folder: Path, products: list[Product], methods: dict[str,
 
 
 def write_errors_file(folder: Path, dry_run: DryRunResult) -> Path:
-    dest = folder / "napos-import-errors.csv"
-    dest.write_text(export_errors_csv(dry_run.errors), encoding="utf-8")
-    return dest
+    return write_report_file(folder, "napos-import-errors.csv", export_errors_csv(dry_run.errors))
 
 
 def write_report_file(folder: Path, name: str, text: str) -> Path:
@@ -431,6 +427,10 @@ def write_report_file(folder: Path, name: str, text: str) -> Path:
     stem, number = name.removesuffix(".csv"), 1
     while True:
         dest = folder / (f"{stem}.csv" if number == 1 else f"{stem}-{number}.csv")
+        # Windows creates a link's missing target through "x", so a link counts as a name taken.
+        if os.path.lexists(dest):
+            number += 1
+            continue
         try:
             file = dest.open("x", encoding="utf-8-sig", newline="")  # the mark tells Excel that it is UTF-8
         except FileExistsError:

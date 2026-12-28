@@ -9,9 +9,9 @@ Item {
     readonly property int rowHeight: c.cashCorrections ? 21 : 24
     readonly property int rowSize: c.cashCorrections ? 17 : 18
     property bool listing: false
-    Header { app: screen.app; title: "ADMIN  \u00b7  Close day"; admin: true; adminNav: true; bannerRight: c.corrections && !screen.listing ? 480 : 688 }
-    Btn { x: 488; y: 4; width: 200; height: 48; size: 15; visible: !!c.corrections && !screen.listing; text: c.correctionNote ? "Payments corrected\nincl. closed days" : "Payments corrected"; onTapped: screen.listing = true }
-    CorrectionsList { visible: screen.listing; ways: c.correctionWays || []; note: c.correctionNote || ""; onDone: screen.listing = false }
+    Header { app: screen.app; title: "ADMIN  \u00b7  Close day"; admin: true; adminNav: true; bannerRight: (c.corrections || (c.correctionEntries || []).length > 0) && !screen.listing ? 480 : 688 }
+    Btn { x: 488; y: 4; width: 200; height: 48; size: 15; visible: (!!c.corrections || (c.correctionEntries || []).length > 0) && !screen.listing; text: c.correctionNote ? "Payments corrected\nincl. closed days" : "Payments corrected"; onTapped: screen.listing = true }
+    CorrectionsList { visible: screen.listing; ways: c.correctionWays || []; entries: c.correctionEntries || []; note: c.correctionNote || ""; onDone: screen.listing = false }
 
     Column {
         visible: !screen.listing
