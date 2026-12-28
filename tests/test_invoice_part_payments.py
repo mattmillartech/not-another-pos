@@ -690,4 +690,4 @@ def test_returned_goods_of_a_part_paid_invoice_split_the_money_and_take_their_co
     assert saved == [(2000, 1, 3000)]
     assert [e.cogs for e in ReportStore(till.store).entries(Reach())] == [4500, -3000]
     invoice = InvoiceStore(till.store).invoice(number)
-    assert (invoice.returned, invoice.owed) == (8000, 0)
+    assert (invoice.returned, invoice.owed) == (4000, 0)  # only what came off the debt
