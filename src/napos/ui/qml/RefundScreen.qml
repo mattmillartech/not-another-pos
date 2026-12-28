@@ -85,7 +85,7 @@ Item {
         }
         Label { x: 652; y: 120; text: "Or type the receipt number" }
         Label { x: 652; y: 148; font.pixelSize: 40; text: screen.v.entry || "-" }
-        Keypad { app: screen.app; x: 652; y: 204 }
+        Keypad { app: screen.app; x: 652; y: 204; allowDecimal: false }
         Btn { x: 652; y: 532; width: 328; height: 68; primary: true; text: "Open that sale"; enabled: screen.v.entry !== ""; reason: "Enter receipt number"; onTapped: screen.app.refundOpenTyped() }
         Label { x: 652; y: 612; width: 360; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
     }
@@ -153,7 +153,7 @@ Item {
         Label { x: 16; y: 120; width: 580; elide: Text.ElideRight; font.pixelSize: 28; font.bold: true; text: screen.typing ? screen.r.typing.name : "" }
         Label { x: 16; y: 160; text: screen.typing ? screen.r.typing.ask : "" }
         Label { x: 16; y: 192; font.pixelSize: 44; text: screen.v.entry || "0" }
-        Keypad { app: screen.app; x: 16; y: 256; keyHeight: 64 }
+        Keypad { app: screen.app; x: 16; y: 256; keyHeight: 64; allowDecimal: !!(screen.typing && screen.r.typing.allowDecimal) }
         Btn { x: 16; y: 552; width: 160; height: 64; text: "Cancel"; onTapped: screen.app.refundTypeCancel() }
         Btn { x: 184; y: 552; width: 160; height: 64; primary: true; text: "Set"; enabled: screen.v.entry !== ""; reason: "Enter a quantity"; onTapped: screen.app.refundTyped() }
         Label { x: 16; y: 628; width: 580; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
