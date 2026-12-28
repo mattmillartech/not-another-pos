@@ -11,7 +11,7 @@ from ..domain.access import Person
 from ..domain.devices import DeviceSettings
 from ..domain.discount import CODE, DEFAULT_STAFF_LIMIT, PERCENT_POINTS, Discount, code_in
 from ..domain.methods import OtherMethod
-from ..domain.money import CASH_STEPS, ONE, round_cash
+from ..domain.money import CASH_STEPS, ONE, line_total, round_cash
 from ..domain.receipt import ReceiptLine
 from ..domain.refunds import CARDS, INVOICE, Choice, Method, MethodReturn, Plan, Refunded, SoldLine, Tender, plan_refund
 from ..domain.refunds import CASH as CASH_KEY
@@ -312,6 +312,7 @@ def _audit_product(
     unit: str,
     hidden: int,
     has_picture: int,
+    cost: int | None,
 ) -> str:
     return json.dumps(
         {
@@ -322,6 +323,7 @@ def _audit_product(
             "unit": unit,
             "hidden": bool(hidden),
             "has_picture": bool(has_picture),
+            "cost_cents": cost,
         }
     )
 
@@ -339,7 +341,7 @@ class Store:
             before = None
             if actor:
                 before = self.db.execute(
-                    "SELECT name, price, category, weighed, unit, hidden, length(picture) > 0"
+                    "SELECT name, price, category, weighed, unit, hidden, length(picture) > 0, cost"
                     " FROM product WHERE key = ?",
                     (product.key,),
                 ).fetchone()
@@ -353,10 +355,13 @@ class Store:
                     product.unit,
                     product.hidden,
                     bool(product.picture),
+                    product.cost,
                 )
-                self._catalog_audit(
-                    actor, product.key, proposal, "approved", _audit_product(*before) if before else None, after
-                )
+                was = _audit_product(*before) if before else None
+                # A save that changes nothing is not an event. A decided proposal always is: its row is what
+                # says it was decided.
+                if proposal or was != after:
+                    self._catalog_audit(actor, product.key, proposal, "approved", was, after)
 
     def reject_product_proposal(self, actor: str, proposal: CatalogDecision) -> None:
         with transaction(self.db):
@@ -1592,6 +1597,26 @@ class Store:
                 cash = max(left, 0)
         return Handover(cash, tuple(other), choice.vouchers, choice.forfeited)
 
+    def _cost_back(self, number: int, position: int, quantity: int, restocked: bool) -> int | None:
+        """The cost, in cents, that comes back with this much of a sale line. None if its cost is unknown.
+
+        Only goods put back into stock bring their cost back. It is worked out on all of the line put back so
+        far, less what came back before, so that part returns never leave a cent behind.
+        """
+        (cost,) = self.db.execute(
+            "SELECT cost FROM sale_line WHERE sale_id = ? AND position = ?", (number, position)
+        ).fetchone()
+        if cost is None:
+            return None
+        if not restocked:
+            return 0
+        (before,) = self.db.execute(
+            "SELECT coalesce(sum(b.quantity), 0) FROM refund r JOIN refund_line b ON b.refund_id = r.id"
+            " WHERE r.sale_id = ? AND b.position = ? AND b.restocked",
+            (number, position),
+        ).fetchone()
+        return line_total(cost, before + quantity) - line_total(cost, before)
+
     def save_refund(
         self,
         request: str,
@@ -1652,11 +1677,15 @@ class Store:
                 tax = self._tax_back(
                     context.line_tax[position], context.tax_returned[position], past.lines[position], quantity
                 )
-                self.db.execute(
-                    "INSERT INTO refund_line VALUES (?, ?, ?, ?, ?)", (refund_id, position, quantity, amount, tax)
-                )
                 key = past.keys[position]
-                if position in restock and self._moves(key, past.weighed(position), past.units[position]):
+                restocked = position in restock and self._moves(key, past.weighed(position), past.units[position])
+                cost_back = self._cost_back(number, position, quantity, restocked)
+                self.db.execute(
+                    "INSERT INTO refund_line (refund_id, position, quantity, amount, tax, restocked, cost_back)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (refund_id, position, quantity, amount, tax, restocked, cost_back),
+                )
+                if restocked:
                     self._movement(key, "returned", quantity, number)
             to_cards = self._to_cards(context, confirmed.choice, cash_instead_of_card)
             rows = [(part, 1, part.key) for part in confirmed.choice.methods]

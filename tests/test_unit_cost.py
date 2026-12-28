@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import os
+import re
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
@@ -19,8 +22,10 @@ os.environ.setdefault("QT_QUICK_BACKEND", "software")
 from PySide6.QtCore import QRectF, qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication
 from trial import wait_for_passcode
+from ui_helpers import ScreenHarness, admin
 
 from napos import demo
+from napos.agent.server import Connector
 from napos.data import database
 from napos.data.database import MIGRATIONS, connect
 from napos.data.reports import Reach, ReportStore
@@ -47,6 +52,7 @@ from napos.domain.reports import (
 )
 from napos.domain.sale import Product, Sale
 from napos.services.access import hash_passcode
+from napos.services.agent import AgentDesk
 from napos.services.reports import ReportDesk
 from napos.services.till import Till, open_demo
 from napos.ui.controller import Controller
@@ -95,7 +101,7 @@ def test_product_rejects_negative_cost_and_allows_zero_or_none() -> None:
         Product("a", "A", 500, "Food", cost=-1)
 
 
-def test_migration_33_adds_nullable_non_negative_cost_columns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_migration_34_adds_nullable_non_negative_cost_columns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path, key = tmp_path / "till.db", bytes(range(32))
     with monkeypatch.context() as old:
         old.setattr(database, "MIGRATIONS", MIGRATIONS[:32])
@@ -131,6 +137,7 @@ def test_migration_33_adds_nullable_non_negative_cost_columns(tmp_path: Path, mo
 def test_sale_snapshots_cost_and_preserves_through_parked_pending_and_refunds(till: Till) -> None:
     set_cost(till, "bread", 310, supplier="Valley Bakery")
     set_cost(till, "cheese", 1200, supplier="Greenfield Dairy")
+    till.put_product(replace(till.products["cheese"], stock=5000))
 
     # Parked basket keeps original cost snapshot even if product cost changes later.
     parked_sale = make_sale(till, "bread")
@@ -165,7 +172,7 @@ def test_sale_snapshots_cost_and_preserves_through_parked_pending_and_refunds(ti
 
     # Partial refund of 1 bread and 0.25 kg cheese reduces COGS proportionally.
     quote = till.quotes(number, [1000, 250, 0, 0], False)[0]
-    till.refund("ref-1", number, "Alex", "Returned", quote, frozenset(), False)
+    till.refund("ref-1", number, "Alex", "Returned", quote, frozenset({0, 1}), False)
 
     entries = ReportStore(till.store).entries(EVER)
     # 4 sold + 2 returned
@@ -212,7 +219,7 @@ def test_sales_report_cogs_gross_profit_margin_and_uncosted_handling() -> None:
 
     # Total excludes uncosted lines from gross profit and margin % (costed net = 212450, cogs = 108040, profit = 104410).
     assert table.total[2:] == (total_net, 108040, 212450 - 108040, 491)
-    assert "2 lines have no unit cost and are excluded from COGS and Margin %." in table.notes
+    assert "2 lines have no unit cost and are excluded from COGS, Gross profit and Margin %." in table.notes
     lines_map = dict(table.lines)
     assert lines_map["Costed net sales"] == 212450
     assert lines_map["Uncosted net sales"] == 11400
@@ -422,3 +429,258 @@ def test_admin_cost_editor_and_reports_ui_fit_1024x768() -> None:
     finally:
         view.close()
         qInstallMessageHandler(before)
+
+
+# ----- what a refund does to cost -----
+
+
+def refund(till: Till, number: int, quantities: list[int], restock: set[int] | None = None) -> None:
+    quote = till.quotes(number, quantities, False)[0]
+    till.refund(uuid4().hex, number, "Alex", "Returned", quote, frozenset(restock or ()), False)
+
+
+def cogs(till: Till, reach: Reach = EVER) -> list[int | None]:
+    return [entry.cogs for entry in ReportStore(till.store).entries(reach)]
+
+
+def sell_weighed_cheese(till: Till) -> int:
+    """A kilogram of cheese that cost $1.00, so that three part returns cannot each be a third of a cent short."""
+    cheese = till.products["cheese"]
+    till.put_product(replace(cheese, cost=100, stock=5000))
+    sale = Sale(cash_step=5, tax=till.tax, methods=till.methods)
+    sale.add_weighed(till.products["cheese"], 1000)
+    return sell(till, "cheese-sale", sale)
+
+
+def test_goods_not_put_back_keep_their_cost(till: Till) -> None:
+    set_cost(till, "bread", 310)
+    number = sell(till, "s", make_sale(till, "bread"))
+    refund(till, number, [1000])  # "Put back in stock?" is off unless chosen
+    assert cogs(till) == [310, 0]
+    table = sales_table("product", ("net", "cogs", "gross_profit"), ReportStore(till.store).entries(EVER), Payments())
+    assert table.total[1:] == (0, 310, -310)
+
+
+def test_goods_put_back_take_their_cost_back_and_uncounted_goods_never_do(till: Till) -> None:
+    set_cost(till, "bread", 310)  # counted
+    set_cost(till, "coffee", 90)  # not counted: there is no stock for it to go back into
+    number = sell(till, "s", make_sale(till, "bread", "coffee"))
+    refund(till, number, [1000, 1000], {0, 1})
+    assert cogs(till) == [310, 90, -310, 0]
+    assert till.store.db.execute("SELECT restocked, cost_back FROM refund_line ORDER BY position").fetchall() == [
+        (1, 310),
+        (0, 0),
+    ]
+    # What was chosen at the time stands, however the product is counted afterwards.
+    till.put_product(replace(till.products["coffee"], stock=0))
+    till.put_product(replace(till.products["bread"], stock=None))
+    assert cogs(till) == [310, 90, -310, 0]
+
+
+def test_part_returns_of_a_weighed_line_leave_no_cent_behind(till: Till) -> None:
+    number = sell_weighed_cheese(till)
+    days = ["2026-03-10T12:00:00+00:00", "2026-03-11T12:00:00+00:00", "2026-03-12T12:00:00+00:00"]
+    for at, quantity in zip(days, (333, 333, 334), strict=True):
+        till.store.clock = lambda at=at: at
+        refund(till, number, [quantity], {0})
+    assert cogs(till) == [100, -33, -34, -33]
+    assert sum(c for c in cogs(till) if c is not None) == 0
+    # A period holding only the last return counts what came back in it, earlier returns allowed for.
+    last = int(datetime.fromisoformat(days[2]).timestamp())
+    where = Reach((last, last + 1))
+    assert [e.cogs for e in ReportStore(till.store).entries(where) if e.quantity < 0] == [-33]
+
+
+def test_only_the_part_put_back_takes_cost_back(till: Till) -> None:
+    number = sell_weighed_cheese(till)
+    refund(till, number, [333], {0})
+    refund(till, number, [333])
+    refund(till, number, [334], {0})
+    assert cogs(till) == [100, -33, 0, -34]  # 0.667 kg came back: 67 cents, and 33 stay with the sale
+
+
+def test_a_refund_of_a_line_without_cost_stays_unknown(till: Till) -> None:
+    number = sell(till, "s", make_sale(till, "bread"))
+    set_cost(till, "bread", 310)
+    refund(till, number, [1000], {0})
+    assert cogs(till) == [None, None]
+
+
+def test_a_version_32_database_keeps_its_rows_and_reports_old_refunds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path, key = tmp_path / "till.db", bytes(range(32))
+    with monkeypatch.context() as old:
+        old.setattr(database, "MIGRATIONS", MIGRATIONS[:32])
+        db = connect(path, key)
+        with database.transaction(db):
+            db.execute(
+                "INSERT INTO product (key, name, price, category, counted) VALUES ('pie', 'Pie', 500, 'Food', 1)"
+            )
+            db.execute(
+                "INSERT INTO sale (id, checkout, at, clerk, total, rounding, cash_step)"
+                " VALUES (1, 'c1', '2026-03-11T12:00:00+00:00', 'Alex', 1000, 0, 5)"
+            )
+            db.execute(
+                "INSERT INTO sale_line (sale_id, position, product_key, name, price, unit, quantity, net,"
+                " typed_weight, tax_points, tax, tax_included, category)"
+                " VALUES (1, 0, 'pie', 'Pie', 500, '', 2000, 1000, 0, 0, 0, 0, 'Food')"
+            )
+            for number in (1, 2):  # one pie went back into stock, the other was spoiled
+                db.execute(
+                    "INSERT INTO refund (id, request, sale_id, at, clerk, reason, money, money_paid, handover)"
+                    " VALUES (?, ?, 1, '2026-03-12T12:00:00+00:00', 'Alex', 'Returned', 500, 500, '')",
+                    (number, f"old-{number}"),
+                )
+                db.execute("INSERT INTO refund_line VALUES (?, 0, 1000, 500, 0)", (number,))
+            db.execute(
+                "INSERT INTO stock_movement (product_key, at, kind, quantity, sale_id)"
+                " VALUES ('pie', '2026-03-12T12:00:00+00:00', 'returned', 1000, 1)"
+            )
+        tables = ("product", "sale", "sale_line", "refund", "refund_line", "stock_movement")
+        before = {t: db.execute(f"SELECT * FROM {t}").fetchall() for t in tables}
+        db.close()
+
+    upgraded = connect(path, key)
+    try:
+        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS) == 35
+        for table, rows in before.items():
+            after = upgraded.execute(f"SELECT * FROM {table}").fetchall()
+            assert [row[: len(rows[0])] for row in after] == rows, table  # new columns are added at the end
+            assert all(value is None for row in after for value in row[len(rows[0]) :]), table
+        store = Store(upgraded)
+        entries = ReportStore(store).entries(EVER)
+        assert [(e.quantity, e.cogs) for e in entries] == [(2000, None), (-1000, None), (-1000, None)]
+        assert sales_table("product", ("net", "cogs", "gross_profit", "margin"), entries, Payments()).rows == (
+            ("Pie", 0, None, None, None),
+        )
+        # A refund row without the choice, against a line with a cost, reverses nothing.
+        upgraded.execute("UPDATE sale_line SET cost = 200")
+        assert [e.cogs for e in ReportStore(store).entries(EVER)] == [400, 0, 0]
+    finally:
+        upgraded.close()
+
+
+# ----- audit, import and what others are told -----
+
+
+def audit(till: Till) -> list[tuple[str, str]]:
+    return till.store.db.execute("SELECT before, after FROM catalog_audit ORDER BY id").fetchall()
+
+
+def test_a_save_that_changes_nothing_is_not_audited(till: Till) -> None:
+    bread = till.products["bread"]
+    till.put_product(bread, actor="Alex")
+    assert audit(till) == []
+    till.put_product(replace(bread, cost=310), actor="Alex")
+    till.put_product(replace(bread, cost=310), actor="Alex")
+    ((before, after),) = audit(till)
+    assert (json.loads(before)["cost_cents"], json.loads(after)["cost_cents"]) == (None, 310)
+    till.put_product(replace(bread, cost=0), actor="Alex")
+    till.put_product(replace(bread, cost=None), actor="Alex")  # no cost is not a cost of nothing
+    assert len(audit(till)) == 3
+
+
+def test_shopify_costs_with_more_places_are_rounded_to_the_cent() -> None:
+    header = "Handle,Title,Type,Variant SKU,Variant Price,Cost per item,Status\n"
+    rows = "a,A,Food,a-1,7.50,3.255,active\nb,B,Food,b-1,7.50,3.2549,active\nc,C,Food,c-1,7.50,2,active\n"
+    parsed = parse_csv_bytes((header + rows).encode())
+    preset, mapping = auto_map_headers(parsed.headers)
+    assert preset == "shopify"
+    result = validate_import(parsed, mapping, {}, ())
+    assert not result.errors
+    assert [p.cost for p in result.new_products] == [326, 325, 200]
+
+    bad = "d,D,Food,d-1,7.50,-3.255,active\ne,E,Food,e-1,7.50,3.2.5,active\n"
+    parsed = parse_csv_bytes((header + bad).encode())
+    result = validate_import(parsed, mapping, {}, ())
+    assert [e.column for e in result.errors] == ["cost", "cost"]
+
+
+def test_the_agent_connector_is_told_no_cost_or_margin(tmp_path: Path, till: Till) -> None:
+    set_cost(till, "bread", 731)
+    desk = AgentDesk(till, tmp_path / "agent")
+    desk.enable()
+    connector = Connector(desk.exchange.folder)
+    rows = connector.list_products(False)
+    assert rows
+
+    def told() -> str:
+        said = [path.read_text(errors="replace") for path in desk.exchange.folder.glob("**/*") if path.is_file()]
+        assert said
+        return "\n".join([*said, json.dumps(connector.list_products(False)), json.dumps(connector.list_proposals())])
+
+    def assert_nothing_of_cost(text: str) -> None:
+        assert not re.search(r"cost|cogs|margin|(?<![0-9a-f])731(?![0-9a-f])|7\.31", text, re.IGNORECASE), text
+
+    assert_nothing_of_cost(told())
+    connector.propose("change", "bread", "", {"price_cents": 800})
+    desk.refresh()
+    assert_nothing_of_cost(told())
+    assert desk.decide(list(desk.proposals.values()), True, "Alex", bytes) == (1, [])
+    desk.refresh()
+    assert_nothing_of_cost(told())
+
+
+def test_cost_is_shown_to_nobody_without_the_admin_passcode() -> None:
+    ctrl = Controller()
+
+    def assert_hidden() -> None:
+        shown_now = json.dumps(ctrl.view, default=str)
+        assert "7.31" not in shown_now and "Unit cost" not in shown_now
+
+    try:
+        ctrl.till.put_product(replace(ctrl.products["bread"], cost=731))
+        ctrl.start("Alex")
+        ctrl.category("Food")
+        ctrl.tap("bread")
+        assert_hidden()
+        for screen in ("admin", "reports"):
+            ctrl.go(screen)
+            assert ctrl.view["lock"]
+            assert_hidden()
+            ctrl.go("sell")
+        admin(ctrl)
+        ctrl.pick("bread")
+        assert "7.31" in json.dumps(ctrl.view, default=str)  # the admin is told
+        ctrl.go("sell")
+        assert_hidden()
+        ctrl.go("pay")
+        assert_hidden()
+    finally:
+        ctrl.close()
+        ctrl.till.close()
+
+
+def test_every_report_heading_stays_in_its_column_with_all_columns(
+    qt_app: QGuiApplication, qt_messages: list[str]
+) -> None:
+    assert qt_app
+    screen = ScreenHarness(messages=qt_messages, start_clerk="Alex")
+    try:
+        screen.app.till.put_product(replace(screen.app.products["bread"], cost=310))
+        screen.app.tap("bread")
+        screen.app.go("pay")
+        screen.app.quickCash(0)
+        screen.app.acceptCash()
+        screen.app.newSale()
+        screen.admin("reports")
+        for column in COST_COLUMNS:
+            screen.app.reportColumn(column)
+        screen.app.reportShow()
+        names = screen.app.view["reports"]["heads"][1:]
+        assert len(names) == 10
+        # ReportTable.qml gives ten columns 70 pixels each, after 300 for the name, with 6 between them.
+        heads = {w.text: w for w in screen.words() if w.at.top() >= 112 and w.at.bottom() <= 154 and w.at.left() > 290}
+        for number, name in enumerate(names):
+            left = 8 + 300 + number * 70
+            words = heads[name]
+            assert not words.cut, name
+            assert words.at.left() >= left - 0.5 and words.at.right() <= left + 64 + 0.5, (name, words.at)
+        # Two words in a narrow column take two lines, not smaller type than one long word beside them.
+        assert heads["Gross profit"].size >= heads["Discounts"].size, (heads["Gross profit"], heads["Discounts"])
+        screen.view.grabWindow().save(os.environ.get("NAPOS_SHOT", os.devnull), "PNG")
+    finally:
+        screen.close(clear_source=True)
+        screen.app.close()
+        screen.app.till.close()

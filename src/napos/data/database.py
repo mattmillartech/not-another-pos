@@ -732,6 +732,13 @@ MIGRATIONS = (
     ALTER TABLE parked_line ADD COLUMN cost INTEGER DEFAULT NULL CHECK (cost IS NULL OR cost >= 0);
     ALTER TABLE pending_line ADD COLUMN cost INTEGER DEFAULT NULL CHECK (cost IS NULL OR cost >= 0);
     """,
+    # 35: whether each returned line went back into stock, and the cost that came back with it, in cents. Only
+    # goods put back take their cost back. A refund saved before this has neither: what was chosen is not on
+    # the row, and nothing is reversed for it.
+    """
+    ALTER TABLE refund_line ADD COLUMN restocked INTEGER CHECK (restocked IN (0, 1));
+    ALTER TABLE refund_line ADD COLUMN cost_back INTEGER CHECK (cost_back IS NULL OR cost_back >= 0);
+    """,
 )
 
 

@@ -483,7 +483,8 @@ def _parse_price(raw: str) -> int:
     return cents
 
 
-def _parse_cost(raw: str) -> int | None:
+def _parse_cost(raw: str, *, rounded: bool = False) -> int | None:
+    """Unit cost in cents, or None for blank. `rounded` takes more decimal places, to the nearest cent."""
     text = raw.strip()
     if not text:
         return None
@@ -491,8 +492,10 @@ def _parse_cost(raw: str) -> int | None:
         text = text[1:].strip()
     if text.startswith("-"):
         raise ValueError(f"Negative unit cost '{raw.strip()}'")
+    places = max(len(text.partition(".")[2]), 2) if rounded else 2
     try:
-        cents = parse_decimal(text, 2)
+        step = int(10 ** (places - 2))
+        cents = (parse_decimal(text, places) + step // 2) // step  # halves up
     except ValueError as error:
         if "too many decimal places" in str(error):
             raise ValueError(f"Too many decimal places in unit cost '{raw.strip()}'") from error
@@ -637,6 +640,7 @@ def _read_row(
     tax_keys: frozenset[str],
     methods: Mapping[str, str],
     picture_loader: Callable[[str], bytes] | None,
+    source: PresetName,
 ) -> None:
     """Work out the product a row describes, starting from the one the till has.
 
@@ -687,7 +691,8 @@ def _read_row(
         )
     if mapping.get("cost"):  # a file without the column leaves each product's cost alone
         try:
-            values["cost"] = _parse_cost(cell("cost"))
+            # Shopify keeps costs to more places than money has, such as 3.255.
+            values["cost"] = _parse_cost(cell("cost"), rounded=source == "shopify")
         except ValueError as error:
             row.fail(
                 "cost",
@@ -921,7 +926,8 @@ def validate_import(
         return DryRunResult((), (), 0, tuple(unmapped), ())
 
     tax_keys = frozenset(valid_tax_keys)
-    rows, skipped = _source_rows(parsed, mapping, source or detect_preset(parsed.headers))
+    source = source or detect_preset(parsed.headers)
+    rows, skipped = _source_rows(parsed, mapping, source)
     seen_keys: dict[str, int] = {}
     for row in rows:
         if row.number in parsed.too_long:
@@ -956,7 +962,7 @@ def validate_import(
                 f"Product key '{row.key}' already exists.",
                 "Switch to 'Update and add' mode or use a new key.",
             )
-        _read_row(row, mapping, base, tax_keys, methods or {}, picture_loader)
+        _read_row(row, mapping, base, tax_keys, methods or {}, picture_loader, source)
     _check_unique([row for row in rows if row.number not in parsed.too_long], existing_products)
     _one_spelling_per_group(rows, existing_products)
 

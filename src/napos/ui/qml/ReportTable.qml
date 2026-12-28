@@ -43,9 +43,11 @@ Item {
         model: screen.heads
         Label {
             x: index === 0 ? 12 : 8 + screen.nameWidth + (index - 1) * screen.cellWidth
-            y: 126; width: index === 0 ? screen.nameWidth - 12 : screen.cellWidth - 6
-            horizontalAlignment: index === 0 ? Text.AlignLeft : Text.AlignRight
-            font.pixelSize: Theme.fontMd; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 11; font.bold: true; color: Theme.selected; text: modelData
+            y: 120; width: index === 0 ? screen.nameWidth - 12 : screen.cellWidth - 6; height: 30
+            horizontalAlignment: index === 0 ? Text.AlignLeft : Text.AlignRight; verticalAlignment: Text.AlignVCenter
+            // Two lines when the column is too narrow for both words of a heading.
+            wrapMode: Text.WordWrap; maximumLineCount: 2; lineHeight: 0.85
+            font.pixelSize: Theme.fontMd; fontSizeMode: Text.Fit; minimumPixelSize: 11; font.bold: true; color: Theme.selected; text: modelData
         }
     }
     Rectangle { x: 8; y: 150; width: 1008; height: 1; color: Theme.border }

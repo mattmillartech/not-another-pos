@@ -2249,7 +2249,8 @@ class Controller(
             "picture": picture_source(p.picture),
             "price": money(p.price),
             "pricing": self._pricing,
-            "cost": "" if p.cost is None else money(p.cost),
+            # The screens' data is built whoever is at the till, so the cost goes in only for an admin.
+            "cost": money(p.cost) if self._elevated and p.cost is not None else "",
             "editingCost": self._editing_cost,
             "canSaveCost": self._editing_cost and cost_typed is not None and cost_typed >= 0,
             "costHint": "Unit cost must be $0.00 or more." if cost_invalid else "",
