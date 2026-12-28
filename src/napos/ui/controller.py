@@ -1322,7 +1322,6 @@ class Controller(
             "screen": self._screen,
             "setup": self._setup_view(),
             "shop": self.till.shop_profile.name or "Not Another POS",
-            "saves": self.till.saves,
             "banner": "TRIAL: saved on this computer" if self.till.saves else "DEMO: nothing is saved",
             **self._backup_view(),
             "clerk": self._seller,
@@ -1647,7 +1646,6 @@ class Controller(
             "weighed": line.product.weighed,
             "custom": line.custom,
             "total": money(line.subtotal),
-            "discounted": bool(line.discount_kind),
         }
 
     def _scale_connected(self) -> bool:
