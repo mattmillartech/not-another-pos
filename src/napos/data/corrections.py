@@ -73,6 +73,11 @@ class CorrectionStore:
         row = self.db.execute("SELECT coalesce(max(last_sale), 0) FROM day_close").fetchone()
         return number <= int(row[0])
 
+    def cash_step(self, number: int) -> int:
+        """The smallest coin in use when this sale was made."""
+        row = self.db.execute("SELECT cash_step FROM sale WHERE id = ?", (number,)).fetchone()
+        return int(row[0]) if row else 1
+
     def _name(self, method: str) -> str:
         row = self.db.execute("SELECT name FROM payment_method WHERE key = ?", (method,)).fetchone()
         return str(row[0]) if row else method
@@ -82,13 +87,14 @@ class CorrectionStore:
         self.check(number)
         if problem := blocked(payment, self._name(payment.method)):
             raise ValueError(problem)
+        held = self.standing(number)
+        rounding, step = self.db.execute(f"SELECT {ROUNDING}, cash_step FROM sale WHERE id = ?", (number,)).fetchone()
+        last = bool(held) and payment.position == held[-1].position
         rules = next((m.rules for m in self.store.methods() if m.key == method and m.active), None)
-        if problem := refused_target(method, rules, self._name(method), self.standing(number)):
+        if problem := refused_target(method, rules, self._name(method), held, payment, last, step):
             raise ValueError(problem)
         if method == payment.method:
             raise ValueError("That payment is already recorded that way.")
-        rounding, step = self.db.execute(f"SELECT {ROUNDING}, cash_step FROM sale WHERE id = ?", (number,)).fetchone()
-        last = payment.position == self.standing(number)[-1].position
         return corrected_amount(payment.amount, method, last, rounding, step)
 
     def correct(

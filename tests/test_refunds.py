@@ -174,3 +174,267 @@ def test_a_held_method_that_gave_change_gets_back_what_it_paid(seed: int) -> Non
                 for line, q, amount in zip(lines, back, plan.line_amounts, strict=True)
             ]
         assert (gift, cash) == (paid, first)
+
+
+def test_format_refund_receipt_includes_all_fields() -> None:
+    from napos.domain.receipt import ReceiptLine, format_receipt_line, format_refund_receipt
+    from napos.domain.shop import ShopProfile
+
+    shop = ShopProfile(
+        name="Corner Bakery",
+        receipt_header="12 High St",
+        receipt_footer="Keep for your records",
+    )
+    lines = [
+        format_receipt_line(ReceiptLine("Sourdough loaf", "", ONE, 0, 0, "", False, 650)),
+        format_receipt_line(ReceiptLine("Apples", "lb", 1500, 1500, 0, "", False, 450)),
+    ]
+    receipt = format_refund_receipt(
+        shop,
+        refund_id=18,
+        sale_number=104,
+        clerk="Alex",
+        when="2026-12-27 14:20",
+        lines=lines,
+        total=1100,
+        tax_total=100,
+        tenders=(("Back on Visa", 1000, ""), ("Cash", 100, "")),
+        forfeited=50,
+        reason="Damaged or spoiled",
+    )
+    text = "\n".join(receipt)
+    assert receipt[0] == "Corner Bakery"
+    assert "12 High St" in receipt
+    assert "REFUND RECEIPT" in receipt
+    assert "Refund #18  \u00b7  Alex" in receipt
+    assert "Original sale #104" in receipt
+    assert "2026-12-27 14:20" in receipt
+    assert "Sourdough loaf  \u00d7 1  $6.50" in receipt
+    assert "Apples  1.5 lb  $4.50" in receipt
+    assert "Refund total  $11.00" in receipt
+    assert "Tax returned, included above  $1.00" in receipt
+    assert "Back on Visa  $10.00" in receipt
+    assert "Cash  $1.00" in receipt
+    assert "Forfeited  $0.50" in receipt
+    assert "Reason: Damaged or spoiled" in receipt
+    assert receipt[-1] == "Keep for your records"
+    assert text
+
+
+def _wait_until(predicate, timeout_ms: int = 3000) -> None:
+    from PySide6.QtTest import QTest
+
+    elapsed = 0
+    while not predicate() and elapsed < timeout_ms:
+        QTest.qWait(20)
+        elapsed += 20
+    assert predicate()
+
+
+def _unlock_refund(app) -> None:
+    from trial import wait_for_passcode
+
+    app.go("refund")
+    if app.view["lock"]:
+        for digit in "1234":
+            app.lockKey(digit)
+        app.lockOk()
+        wait_for_passcode(app)
+
+
+def test_refund_confirm_auto_prints_after_drawer_and_reprints_without_drawer() -> None:
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    os.environ.setdefault("QT_QUICK_BACKEND", "software")
+
+    from PySide6.QtGui import QGuiApplication
+
+    from napos.devices import CashDrawerSimulator, ReceiptPrinterSimulator
+    from napos.devices.printer import REPRINT_MARKER
+    from napos.ui.controller import Controller
+
+    qt = QGuiApplication.instance() or QGuiApplication([])
+    assert qt
+    events: list[str] = []
+
+    class OrderedDrawer(CashDrawerSimulator):
+        def open(self) -> None:
+            events.append("drawer")
+            super().open()
+
+    class OrderedPrinter(ReceiptPrinterSimulator):
+        def print_receipt(self, lines, *, reprint: bool = False) -> None:  # type: ignore[override]
+            events.append("reprint" if reprint else "print")
+            super().print_receipt(lines, reprint=reprint)
+
+    printer = OrderedPrinter()
+    drawer = OrderedDrawer()
+    app = Controller(printer=printer)
+    app.till.use_drawer(drawer)
+    app.start("Alex")
+
+    # Complete a cash sale.
+    app.tap("bread")
+    app.go("pay")
+    app.quickCash(0)
+    app.acceptCash()
+    _wait_until(lambda: not app.view["saved"].get("printing"))
+    sale_number = int(app.view["saved"]["receipt"])
+    app.newSale()
+
+    events.clear()
+    printed_before = len(printer.printed)
+    pulses_before = drawer.pulses
+
+    # Refund the sale and verify drawer pulses before refund receipt prints.
+    _unlock_refund(app)
+    app.refundOpen(sale_number)
+    app.refundAll(True)
+    app.refundReason("Damaged or spoiled")
+    app.refundReview()
+    app.refundConfirm()
+    _wait_until(lambda: len(printer.printed) == printed_before + 1 and not app.view["refund"]["printing"])
+
+    assert events == ["drawer", "print"]
+    assert drawer.pulses == pulses_before + 1
+    refund_view = app.view["refund"]
+    assert refund_view["mode"] == "done"
+    refund_id = refund_view["refundId"]
+    assert refund_id is not None
+    assert refund_view["canReprint"] is True
+    assert refund_view["printerAlert"] == ""
+    assert (
+        f"Refund receipt printed  \u00b7  Refund #{refund_id} for Sale #{sale_number}" == refund_view["reprintStatus"]
+    )
+    assert refund_view["doneLines"]
+    assert "Reason: Damaged or spoiled" in refund_view["doneSummary"]
+
+    slip = printer.printed[-1]
+    assert slip.reprint is False
+    assert "REFUND RECEIPT" in slip.lines
+    assert f"Refund #{refund_id}  \u00b7  Alex" in slip.lines
+    assert f"Original sale #{sale_number}" in slip.lines
+    assert "Reason: Damaged or spoiled" in slip.lines
+
+    # Reprinting from the done screen marks REPRINT and never pulses the drawer.
+    app.refundReprintSlip(refund_id)
+    _wait_until(lambda: len(printer.printed) == printed_before + 2 and not app.view["refund"]["printing"])
+    assert drawer.pulses == pulses_before + 1
+    reprint_slip = printer.printed[-1]
+    assert reprint_slip.reprint is True
+    assert reprint_slip.lines[0] == REPRINT_MARKER
+    assert "REFUND RECEIPT" in reprint_slip.lines
+    assert (
+        f"Refund receipt reprinted  \u00b7  Refund #{refund_id} for Sale #{sale_number}"
+        == app.view["refund"]["reprintStatus"]
+    )
+
+    # Reopening the past sale exposes the saved refund and allows historical refund reprinting.
+    app.refundBack()
+    app.refundOpen(sale_number)
+    sale_view = app.view["refund"]
+    assert sale_view["mode"] == "sale"
+    assert sale_view["pastRefunds"] == [{"id": refund_id}]
+    app.refundReprintSlip(refund_id)
+    _wait_until(lambda: len(printer.printed) == printed_before + 3 and not app.view["refund"]["printing"])
+    assert drawer.pulses == pulses_before + 1
+    hist_slip = printer.printed[-1]
+    assert hist_slip.reprint is True
+    assert hist_slip.lines[0] == REPRINT_MARKER
+    assert f"Refund #{refund_id}  \u00b7  Alex" in hist_slip.lines
+
+
+def test_refund_receipt_printer_error_keeps_refund_and_allows_retry() -> None:
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    os.environ.setdefault("QT_QUICK_BACKEND", "software")
+
+    from PySide6.QtGui import QGuiApplication
+
+    from napos.devices import CashDrawerSimulator, ReceiptPrinterSimulator
+    from napos.devices.printer import REPRINT_MARKER
+    from napos.ui.controller import Controller
+
+    qt = QGuiApplication.instance() or QGuiApplication([])
+    assert qt
+    printer = ReceiptPrinterSimulator()
+    drawer = CashDrawerSimulator()
+    app = Controller(printer=printer)
+    app.till.use_drawer(drawer)
+    app.start("Alex")
+
+    app.tap("bread")
+    app.go("pay")
+    app.quickCash(0)
+    app.acceptCash()
+    _wait_until(lambda: not app.view["saved"].get("printing"))
+    sale_number = int(app.view["saved"]["receipt"])
+    app.newSale()
+
+    # Disconnect printer before confirming refund.
+    printer.set_connected(False)
+    pulses_before = drawer.pulses
+    _unlock_refund(app)
+    app.refundOpen(sale_number)
+    app.refundAll(True)
+    app.refundReason("Rang up wrong")
+    app.refundReview()
+    app.refundConfirm()
+    _wait_until(lambda: not app.view["refund"]["printing"] and bool(app.view["refund"]["printerAlert"]))
+
+    assert app.view["refund"]["mode"] == "done"
+    assert "unplugged" in app.view["refund"]["printerAlert"].lower()
+    assert "refund is saved" in app.view["refund"]["printerAlert"].lower()
+    assert app.view["refund"]["reprintStatus"] == ""
+    assert drawer.pulses == pulses_before + 1
+    assert app.till.sale_refund_ids(sale_number) == (app.view["refund"]["refundId"],)
+
+    # Reconnect printer and retry without pulsing the drawer again.
+    printer.set_connected(True)
+    printed_before = len(printer.printed)
+    app.refundReprintSlip(app.view["refund"]["refundId"])
+    _wait_until(lambda: len(printer.printed) == printed_before + 1 and not app.view["refund"]["printing"])
+    assert drawer.pulses == pulses_before + 1
+    assert app.view["refund"]["printerAlert"] == ""
+    assert "Refund receipt reprinted" in app.view["refund"]["reprintStatus"]
+    assert printer.printed[-1].lines[0] == REPRINT_MARKER
+
+
+def test_refund_receipt_no_printer_fallback() -> None:
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    os.environ.setdefault("QT_QUICK_BACKEND", "software")
+
+    from PySide6.QtGui import QGuiApplication
+
+    from napos.ui.controller import Controller
+
+    qt = QGuiApplication.instance() or QGuiApplication([])
+    assert qt
+    app = Controller(printer=None)
+    app.start("Alex")
+
+    app.tap("bread")
+    app.go("pay")
+    app.quickCash(0)
+    app.acceptCash()
+    sale_number = int(app.view["saved"]["receipt"])
+    app.newSale()
+
+    _unlock_refund(app)
+    app.refundOpen(sale_number)
+    app.refundAll(True)
+    app.refundReason("Changed their mind")
+    app.refundReview()
+    app.refundConfirm()
+
+    refund_view = app.view["refund"]
+    assert refund_view["mode"] == "done"
+    assert refund_view["canReprint"] is False
+    assert refund_view["printing"] is False
+    assert refund_view["printerAlert"] == ""
+    assert refund_view["reprintStatus"] == ""
+    app.refundReprintSlip(refund_view["refundId"] or 0)  # no-op
