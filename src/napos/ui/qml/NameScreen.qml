@@ -9,9 +9,29 @@ Rectangle {
     MouseArea { anchors.fill: parent }  // nothing underneath can be touched
     Header { app: screen.app; title: screen.n.title || ""; admin: !!screen.n.admin }
     Rectangle {
-        x: 16; y: 80; width: 992; height: 72; radius: Theme.radiusMd; color: Theme.surface; border.color: Theme.border
-        Label { x: 16; width: 960; elide: Text.ElideLeft; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: Theme.fontH1; text: (screen.n.text || "") + "|" }
+        x: 16; y: 80; width: 816; height: 72; radius: Theme.radiusMd; color: Theme.surface; border.color: Theme.border
+        TextInput {
+            id: typed
+            objectName: "typedText"
+            property int at: screen.n.cursor || 0
+            function place() { cursorPosition = at }
+            x: 16; width: 784; anchors.verticalCenter: parent.verticalCenter
+            readOnly: true; clip: true; font.pixelSize: Theme.fontH1; color: Theme.textPrimary
+            text: screen.n.text || ""
+            onAtChanged: place()
+            onTextChanged: place()
+            Component.onCompleted: place()
+        }
+        Rectangle {  // a read-only field draws no cursor of its own
+            x: typed.x + typed.cursorRectangle.x; y: typed.y; width: 3; height: typed.height; color: Theme.textPrimary
+        }
+        MouseArea {
+            anchors.fill: parent
+            onPressed: function(mouse) { screen.app.nameCursor(typed.positionAt(mouse.x - typed.x, typed.height / 2)) }
+        }
     }
+    Btn { x: 840; y: 80; width: 80; height: 72; size: 30; text: "\u2190"; enabled: (screen.n.cursor || 0) > 0; onTapped: screen.app.nameStep(-1) }
+    Btn { x: 928; y: 80; width: 80; height: 72; size: 30; text: "\u2192"; enabled: (screen.n.cursor || 0) < (screen.n.text || "").length; onTapped: screen.app.nameStep(1) }
     Label { x: 16; y: 168; width: 992; color: screen.n.message ? Theme.danger : Theme.textMuted; font.bold: !!screen.n.message; text: screen.n.message || screen.n.hint || "" }
     Column {
         x: 16; y: 220; width: 992; spacing: 10

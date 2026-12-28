@@ -34,6 +34,14 @@ class Naming:
     title: str = ""
     hint: str = ""  # an example, or what else helps, under what is typed
     done: Callable[[str], str] | None = None  # takes the text on OK, and says what is wrong with it, if anything
+    after: int = 0  # characters to the right of the cursor, so text put in whole leaves it at the end
+
+    @property
+    def cursor(self) -> int:
+        return max(0, len(self.text) - self.after)
+
+    def move_to(self, position: int) -> None:
+        self.after = len(self.text) - min(max(position, 0), len(self.text))
 
 
 class ControllerHost:

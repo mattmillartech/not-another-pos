@@ -1191,9 +1191,12 @@ class Controller(
         return {
             "title": title,
             "text": naming.text,
+            "cursor": naming.cursor,
             # A capital starts each name; Shift gives one anywhere else.
             "upper": naming.shift
-            or (not naming.text and naming.purpose not in ("search", "admin_search", "pick_search", "barcode", "unit")),
+            or (
+                not naming.cursor and naming.purpose not in ("search", "admin_search", "pick_search", "barcode", "unit")
+            ),
             "shift": naming.shift,
             "hint": "Scan it, or type it here."
             if naming.purpose == "barcode" and self.scanner is not None
@@ -5219,21 +5222,35 @@ class Controller(
         naming = self._naming
         if naming and len(key) == 1 and key.lower() in NAME_KEYS and len(naming.text) < NAME_LENGTH:
             char = key if key.isupper() else (key.upper() if self._naming_view()["upper"] else key)
-            naming.text += char
+            at = naming.cursor
+            naming.text = naming.text[:at] + char + naming.text[at:]
             naming.shift, naming.message = False, ""
             self._emit()
 
     @Slot()
     def nameBack(self) -> None:
-        if self._naming:
-            self._naming.text, self._naming.message = self._naming.text[:-1], ""
+        naming = self._naming
+        if naming:
+            at = naming.cursor
+            naming.text, naming.message = naming.text[: max(at - 1, 0)] + naming.text[at:], ""
             self._emit()
 
     @Slot()
     def nameClear(self) -> None:
         if self._naming:
-            self._naming.text, self._naming.message = "", ""
+            self._naming.text, self._naming.message, self._naming.after = "", "", 0
             self._emit()
+
+    @Slot(int)
+    def nameCursor(self, position: int) -> None:
+        if self._naming:
+            self._naming.move_to(position)
+            self._emit()
+
+    @Slot(int)
+    def nameStep(self, by: int) -> None:
+        if self._naming:
+            self.nameCursor(self._naming.cursor + by)
 
     @Slot()
     def nameShift(self) -> None:
