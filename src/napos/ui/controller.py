@@ -1959,8 +1959,7 @@ class Controller(
                 return self._picture_choices[index][1]
         return b""
 
-    @Property(dict, notify=navigationChanged)
-    def navigation(self) -> dict[str, Any]:
+    def _navigation_view(self) -> dict[str, Any]:
         return {
             "screen": self._screen,
             "adminScreen": self._screen in ADMIN_SCREENS,
@@ -1974,15 +1973,13 @@ class Controller(
             "canBackUp": self.till.backups is not None,
         }
 
-    @Property(dict, notify=statusChanged)
-    def status(self) -> dict[str, Any]:
+    def _status_view(self) -> dict[str, Any]:
         return {
             "message": str(self._message),
             "messageGood": isinstance(self._message, Good),
         }
 
-    @Property(dict, notify=cartChanged)
-    def cart(self) -> dict[str, Any]:
+    def _cart_view(self) -> dict[str, Any]:
         sale = self.sale
         count = len(sale.lines)
         end = max(count - self._cart_back, min(ROWS, count))
@@ -2009,12 +2006,11 @@ class Controller(
             "canHold": self._can_hold(),
         }
 
-    @Property(dict, notify=sellChanged)
-    def sell(self) -> dict[str, Any]:
+    def _sell_view(self) -> dict[str, Any]:
         visible_groups = self._visible_groups()
         shown = self._shown(visible_groups)
         pages = self._pages(shown)
-        page = min(self._page, pages - 1)
+        page = min(self._page, pages - 1)  # products can be hidden or moved away
         return {
             "shop": self.till.shop_profile.name or "Not Another POS",
             "clerk": self._seller,
@@ -2046,9 +2042,24 @@ class Controller(
             "notice": self._notice_view(),
             "ask": self.products[self._ask[0]].display_name if self._ask else "",
             "entry": "" if self._discounting == "code" else self._entry,
-            "message": str(self._message),
-            "messageGood": isinstance(self._message, Good),
+            **self._status_view(),
         }
+
+    @Property(dict, notify=navigationChanged)
+    def navigation(self) -> dict[str, Any]:
+        return self._navigation_view()
+
+    @Property(dict, notify=statusChanged)
+    def status(self) -> dict[str, Any]:
+        return self._status_view()
+
+    @Property(dict, notify=cartChanged)
+    def cart(self) -> dict[str, Any]:
+        return self._cart_view()
+
+    @Property(dict, notify=sellChanged)
+    def sell(self) -> dict[str, Any]:
+        return self._sell_view()
 
     @Property(dict, notify=adminChanged)
     def admin(self) -> dict[str, Any]:
@@ -2057,56 +2068,24 @@ class Controller(
     @Property(dict, notify=changed)
     def view(self) -> dict[str, Any]:
         sale = self.sale
-        visible_groups = self._visible_groups()
-        shown = self._shown(visible_groups)
-        pages = self._pages(shown)
-        page = min(self._page, pages - 1)  # products can be hidden or moved away
         clerks = self.till.clerks()
         clerk_pages = max((len(clerks) - 1) // CLERK_PAGE + 1, 1)
         clerk_page = min(self._clerk_page, clerk_pages - 1)
-        count = len(sale.lines)
-        end = max(count - self._cart_back, min(ROWS, count))
-        first = max(end - ROWS, 0)
         return {
-            "screen": self._screen,
-            "adminScreen": self._screen in ADMIN_SCREENS,
+            **self._navigation_view(),
+            **self._status_view(),
+            **self._cart_view(),
+            **self._sell_view(),
             "setup": self._setup_view(),
-            "shop": self.till.shop_profile.name or "Not Another POS",
-            "banner": "TRIAL: saved on this computer" if self.till.saves else "DEMO: nothing is saved",
             **self._backups.view(),
-            "clerk": self._seller,
             "unfinished": self._unfinished_view(),
             "clerks": clerks,
             "clerkRows": clerks[clerk_page * CLERK_PAGE : (clerk_page + 1) * CLERK_PAGE],
             "clerkPage": clerk_page,
             "clerkPages": clerk_pages,
-            "lock": self._lock_view(),
-            "naming": self._naming_view(),
-            "drawer": self._drawer_view(),
-            "receiptPreview": self._receipt_preview_view(),
             "drawerPasscode": self.till.drawer_passcode,
             "people": [{"name": p.name, "set": bool(p.passcode), "admin": p.admin} for p in self.till.people.values()],
-            "message": str(self._message),
-            "messageGood": isinstance(self._message, Good),
             "adminNotice": self._admin_notice,
-            "categories": self._tabs_shown(),
-            "moreCategories": f"More ({self._tab_page_now() + 1}/{self._tab_pages()})" if self._tab_pages() > 1 else "",
-            "category": self._tab,
-            "search": self._query,
-            "unknownCode": self._unknown_code,
-            "page": page,
-            "pages": pages,
-            "tiles": [self._tile(entry, visible_groups) for entry in shown[page * PAGE : (page + 1) * PAGE]],
-            "sizes": self._sizes_view(),
-            "cart": [self._row(i) for i in range(first, end)],
-            "cartBefore": first > 0,
-            "cartAfter": end < count,
-            "canUndo": self._undo is not None and self._can_edit(),
-            "count": len(sale.lines),
-            "lines": f"Lines {first + 1}-{end} of {count}" if count > ROWS else "",
-            "entering": bool(self._weigh) or self._line is not None or self._custom or self._gc_sell_open,
-            "custom": self._custom_view(),
-            "giftCardSell": self._gc_sell_view(),
             "giftCards": self._gift_cards_view(),
             "customPasscode": self.till.custom_passcode,
             "cashStep": self.till.cash_step,
@@ -2117,35 +2096,14 @@ class Controller(
             "payoutPanel": self._payout_panel,
             "payoutLimitTyped": money(self._typed_cents() or 0) if self._editing_payout_limit else "",
             "clerkPayouts": self._clerk_payouts,
-            "offerPayouts": bool(self._clerk and self.till.clerk_limits(self._clerk)[0]),
-            "canHold": self._can_hold(),
-            "parkedOpen": self._parked_open,
-            "parkedCount": len(self.till.parked),
-            "parked": self._parked_view() if self._parked_open else [],
-            "notice": self._notice_view(),
-            "parkedPage": min(self._parked_page, self._parked_pages() - 1),
-            "parkedPages": self._parked_pages(),
             "customerId": sale.customer_id or 0,
-            "customerName": sale.customer_name,
-            "sellCustomer": self._sell_customer_view(),
-            "subtotal": money(self._shown_subtotal()),
-            "total": money(sale.total),
-            "saleNote": sale.note,
             "taxAdded": money(sale.tax_added),
             "taxIncluded": money(sale.tax_included),
-            "taxText": self._tax_text(),
-            "taxExempt": sale.tax_exempt,
-            "taxExemptOpen": self._tax_exempt_open,
-            "taxExemptPanel": self._tax_exempt_view(),
-            "confirmClear": self._confirm_clear,
             "taxSettings": self._tax_view(),
             "weighSettings": {
                 "manualWeightAdmin": self.till.weigh.manual_weight_admin,
                 "manualTareAdmin": self.till.weigh.manual_tare_admin,
             },
-            "frozen": not self._can_edit(),
-            "discount": self._discount_view(),
-            "discountText": self._discount_text(),
             "codes": [
                 {"code": code, "off": money(d.amount) if d.amount else _percent(d.points)}
                 for code, d in self.till.codes.items()
@@ -2153,16 +2111,11 @@ class Controller(
             if self._elevated and self._screen == "settings"
             else [],
             "newCode": self._new_code_view(),
-            "entry": "" if self._discounting == "code" else self._entry,
-            "weigh": self._entry_view(),
-            "ask": self.products[self._ask[0]].display_name if self._ask else "",
             "pay": self._pay_view(),
             "saved": self._saved,
-            "scannerProblem": self._scanner_problem(),
             "admin": self._admin_view() if self._screen == "admin" else {},
             "adminHome": self._admin_home_view() if self._screen == "admin_home" and self._elevated else {},
             "hasAgent": self._agent is not None,
-            "agentPending": len(self._agent.desk.proposals) if self._agent else 0,
             "agentError": self._agent_error,
             "agent": self._agent.view() if self._screen == "agent" and self._elevated and self._agent else {},
             "importing": self._importer.view() if self._screen == "import" else {},

@@ -350,3 +350,50 @@ def test_wave1_subcontrollers_are_composed_qobjects_without_controller_host(tmp_
         assert sale.pending is not None and sale.pending.method == "Debit"
     finally:
         till2.close()
+
+
+def test_scoped_properties_match_controller_view_for_all_shared_keys() -> None:
+    QGuiApplication.instance() or QGuiApplication([])
+    till = demo_till()
+    try:
+        controller = Controller(till)
+        try:
+
+            def assert_parity() -> None:
+                full = controller.view
+                for name, scoped in (
+                    ("navigation", controller.navigation),
+                    ("status", controller.status),
+                    ("cart", controller.cart),
+                    ("sell", controller.sell),
+                ):
+                    for key, value in scoped.items():
+                        assert key in full, f"{name}.{key} missing from Controller.view"
+                        if name == "cart" and key == "taxSettings":
+                            # Cart only carries the minimal tax flag; view carries full tax settings.
+                            assert value == {"enabled": full["taxSettings"]["enabled"]}
+                        else:
+                            assert value == full[key], f"{name}.{key} diverged from Controller.view"
+                assert controller.admin == full["admin"]
+
+            # Start screen
+            assert_parity()
+
+            # Active sale with cart items, discount, and note
+            controller.start("Alex")
+            controller.tap("bread")
+            controller.tap("coffee")
+            controller.step(0, 1)
+            assert_parity()
+
+            # Pay screen
+            controller.go("pay")
+            assert_parity()
+
+            # Admin Products screen
+            admin(controller)
+            assert_parity()
+        finally:
+            controller.close()
+    finally:
+        till.close()
