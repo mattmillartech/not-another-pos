@@ -1181,3 +1181,94 @@ def test_the_corrections_button_and_a_backup_warning_share_the_header(shop: Shop
         shop.view.setSource(QUrl())
         app.close()
         till.close()
+
+
+def test_backup_header_shortcuts_chooser_busy_and_error_message(
+    shop: Shop, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+    from typing import Any
+
+    from napos.services import backups
+    from napos.ui.state import Good
+
+    till, _ = open_past_setup(tmp_path / "till")
+    shop.view.setSource(QUrl())
+    shop.view.close()
+    shop.app = app = Controller(till)
+    shop.view = make_view(app)
+    shop.view.show()
+    assert till.backups is not None
+    try:
+        # 1. Tapping NO BACKUP SET UP while locked prompts for admin passcode and opens backups.
+        app.start("Alex")
+        shop.tap("NO BACKUP SET UP")
+        assert app.view["lock"]["title"]
+        while app.view["lock"]:
+            for digit in "1234":
+                app.lockKey(digit)
+            app.lockOk()
+            wait_for_passcode(app)
+        assert app.view["screen"] == "backups"
+
+        # 2. BackupScreen header shows Admin, Settings, Back to sales without overlap, and Settings goes to settings.
+        header = [words for words in shop.words() if words.at.bottom() <= 56]
+        for number, one in enumerate(header):
+            assert not one.cut and one.size >= 15, one
+            assert not any(one.at.intersects(other.at) for other in header[number + 1 :]), one
+        shop.read("Admin")
+        shop.read("Settings")
+        shop.read("Back to sales")
+        shop.tap("Settings")
+        assert app.view["screen"] == "settings"
+
+        # 3. Tapping NO BACKUP SET UP while already elevated jumps straight to backups.
+        shop.tap("NO BACKUP SET UP")
+        assert app.view["screen"] == "backups" and not app.view["lock"]
+
+        # 4. Chooser shows Look again, Checking folder... while busy, and keeps Cancel enabled.
+        released = threading.Event()
+        real_prepare = backups.prepare
+
+        def slow_prepare(*arguments: Any) -> Path:
+            released.wait()  # rule20-signal: set in finally
+            return real_prepare(*arguments)
+
+        monkeypatch.setattr(backups, "prepare", slow_prepare)
+        shop.tap("Choose folder")
+        shop.read("Use this folder")
+        shop.read("Look again")
+        shop.read("Cancel")
+        shop.clear()
+        try:
+            shop.tap("Use this folder")
+            shop.read("Checking folder...")
+            assert shop.button("Cancel").isEnabled()
+            shop.tap("Cancel")
+            assert app.view["screen"] == "backups"
+            assert not app.view["backups"]["choosing"]
+        finally:
+            released.set()
+
+        # 5. Positive v.message is hidden when screen.b.error is non-empty.
+        app._backup_timer.stop()
+        till.backups.error = "The backup drive is not connected."
+        app._emit(Good("Backup folder chosen."))
+        shop.read("Last error: The backup drive is not connected.")
+        assert not any(w.text == "Backup folder chosen." for w in shop.words())
+
+        # 6. Pending-sale guard blocks header warning tap during card payment.
+        app.go("sell")
+        app.tap("coffee")
+        app.go("pay")
+        app.payMode("others")
+        app.stageCard("Debit")
+        app.startCard()
+        assert app.sale.pending
+        shop.tap("NO BACKUP SET UP")
+        assert app.view["screen"] == "pay"
+        assert app.view["message"] == "Settle the card payment first."
+    finally:
+        shop.view.setSource(QUrl())
+        app.close()
+        till.close()

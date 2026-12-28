@@ -999,3 +999,116 @@ def test_the_newest_good_copy_is_not_given_up_even_where_that_would_make_room(
     with pytest.raises(OSError, match="No space"):
         take(till, usb)
     assert [path.name for path in copies(usb)] == names
+
+
+def test_backup_choose_opens_at_existing_backup_folder_parent(screens: Screens, tmp_path: Path) -> None:
+    other = tmp_path / "csv-imports"
+    usb = tmp_path / "usb"
+    other.mkdir()
+    usb.mkdir()
+    screens.app._importer.browse(other)
+    admin(screens.app, "backups")
+    screens.app.backupChoose()
+    assert Path(screens.view["backups"]["files"]["folder"]) == screens.app._importer.default_folder
+    screens.app.backupCancelChoose()
+
+    screens.choose(usb)
+    screens.app.backupChoose()
+    assert Path(screens.view["backups"]["files"]["folder"]) == usb.resolve()
+    screens.app.backupCancelChoose()
+
+    usb.rename(tmp_path / "usb-removed")
+    screens.app.backupChoose()
+    assert Path(screens.view["backups"]["files"]["folder"]) == screens.app._importer.default_folder
+
+
+def test_backup_refresh_chooser_rescans_usb_roots_and_entries(
+    screens: Screens, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    roots: list[tuple[str, Path]] = []
+    monkeypatch.setattr(importing, "_usb_roots", lambda: list(roots))
+    admin(screens.app, "backups")
+    screens.app.backupChoose()
+    screens.app.backupBrowse(str(tmp_path))
+    assert all(r["label"] != "USB: BACKUPS" for r in screens.view["backups"]["files"]["roots"])
+
+    roots.append(("USB: BACKUPS", usb))
+    new_dir = tmp_path / "newly-created"
+    new_dir.mkdir()
+    screens.app.backupRefreshChooser()
+    files = screens.view["backups"]["files"]
+    assert screens.view["backups"]["choosing"]
+    assert any(r["label"] == "USB: BACKUPS" and r["path"] == str(usb) for r in files["roots"])
+    assert any(e["name"] == "newly-created/" for e in files["entries"])
+
+
+def test_backup_cancel_choose_while_busy_ignores_stale_callback(
+    screens: Screens, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real, released = backups.prepare, threading.Event()
+
+    def slow(*arguments: Any) -> Path:
+        released.wait()  # rule20-signal: an event the test sets in its finally block; the thread is a daemon
+        return real(*arguments)
+
+    monkeypatch.setattr(backups, "prepare", slow)
+    admin(screens.app, "backups")
+    screens.app.backupChoose()
+    screens.app.backupBrowse(str(tmp_path))
+    try:
+        screens.app.backupUseHere()
+        assert screens.view["backups"]["files"]["busy"]
+        screens.app.backupCancelChoose()
+        assert screens.view["screen"] == "backups"
+        assert not screens.view["backups"]["choosing"]
+        assert not screens.view["backups"]["busy"]
+    finally:
+        released.set()
+    pump(screens, 0)
+    assert screens.view["screen"] == "backups"
+    assert screens.view["message"] != "Backup folder chosen."
+    assert screens.app.till.backups is not None and screens.app.till.backups.folder is None
+
+
+def test_manual_backup_now_emits_green_confirmation_and_ticks_stay_quiet(screens: Screens, tmp_path: Path) -> None:
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    screens.choose(usb)
+
+    screens.app.backupNow()
+    screens.settle()
+    assert screens.view["message"] == "Backup saved."
+    assert screens.view["messageGood"] is True
+
+    # Running a second manual backup in the same minute still emits confirmation.
+    screens.app.backupNow()
+    screens.settle()
+    assert screens.view["message"] == "Backup saved."
+    assert screens.view["messageGood"] is True
+
+    # Scheduled background tick on another screen must not call _emit or overwrite its message.
+    screens.app.go("admin")
+    screens.app._emit("Keep this message.")
+    screens.tick(after=backups.SNAPSHOT_EVERY)
+    assert screens.view["message"] == "Keep this message."
+
+
+def test_failed_initial_backup_clears_stale_folder_chosen_message(
+    screens: Screens, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    usb = tmp_path / "usb"
+    usb.mkdir()
+
+    def fail(*arguments: Any, **options: Any) -> None:
+        raise OSError("drive disconnected")
+
+    monkeypatch.setattr(backups, "backup", fail)
+    admin(screens.app, "backups")
+    screens.app.backupChoose()
+    screens.app.backupBrowse(str(usb))
+    screens.app.backupUseHere()
+    screens.settle()
+    assert screens.view["backups"]["error"]
+    assert screens.view["message"] == ""
