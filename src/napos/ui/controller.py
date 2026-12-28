@@ -59,7 +59,17 @@ from ..domain.tax import NO_TAX, TaxRate, TaxSettings, tax_on
 from ..services.access import Attempt, check, hash_passcode, in_use
 from ..services.agent import AgentDesk
 from ..services.catalog import filter_products
-from ..services.day_close import DayCloseService, DaySummary, corrections_listed, corrections_text, format_z_report
+from ..services.day_close import (
+    DENOMINATIONS,
+    DayCloseService,
+    DaySummary,
+    corrections_listed,
+    corrections_text,
+    denomination_label,
+    denomination_lines,
+    denomination_total,
+    format_z_report,
+)
 from ..services.names import unique
 from ..services.refunds import RefundDesk
 from ..services.till import Resumed, SaveFailed, Till, open_demo
@@ -119,6 +129,7 @@ ADMIN_SCREENS = (
     "backups",
 )
 CLOSE_METHOD_ROWS = 4  # payment methods on one page of CloseScreen
+MOST_OF_A_DENOMINATION = 9999  # notes or coins of one kind in a drawer count
 CLOSE_DONE_METHOD_ROWS = 5  # payment methods on one page of CloseDoneScreen
 AGENT_POLL = 2000  # milliseconds between checks for newly submitted proposals
 SCALE_POLL = 250  # milliseconds between looks at the scale while something is weighed
@@ -370,6 +381,14 @@ class Controller(
         self._drawer_activity = 0  # goes up with every change to the drawer, so a count can go stale
         self._drawer_action: DrawerAction | None = None
         self._day_close = DayCloseService(self.till)
+        saved_denoms = self._day_close.denominations
+        self._close_mode = "denominations" if saved_denoms is not None else "lump_sum"
+        self._close_denominations: dict[int, int] = {
+            denom: (saved_denoms.get(denom, 0) if saved_denoms is not None else 0) for denom in DENOMINATIONS
+        }
+        self._close_saved_counts = dict(self._close_denominations)  # as they were at the last Save count
+        self._close_typing = 0  # the denomination whose count is being typed, or 0
+        self._close_typing_fresh = False  # the next digit replaces the count
         self._close_method_page = 0
         self._confirming_close = False
         self._close_done: dict[str, Any] = {}
@@ -2309,7 +2328,7 @@ class Controller(
         day, close = self._day(), self._day_close
         counted = close.counted
         stale = close.is_stale(self._drawer_activity)
-        blocked = close.blocked(self._drawer_activity, self._unfinished())
+        blocked = self._close_blocked()
         refunds = dict(day.totals.refunds_by_method)
         methods = dict.fromkeys([*dict(day.sales_by_method), *refunds])
         by_method = [
@@ -2325,6 +2344,24 @@ class Controller(
         paged_methods = by_method[method_page * CLOSE_METHOD_ROWS : (method_page + 1) * CLOSE_METHOD_ROWS]
         diff = 0 if counted is None or stale else counted - day.expected
         since = day.totals.since and datetime.fromisoformat(day.totals.since).astimezone()
+        denom_total = denomination_total(self._close_denominations)
+        denom_diff = denom_total - day.expected
+        denom_status = (
+            "Matches expected"
+            if denom_diff == 0
+            else f"Over by {money(denom_diff)}"
+            if denom_diff > 0
+            else f"Short by {money(abs(denom_diff))}"
+        )
+        denom_rows = [
+            {
+                "cents": denom,
+                "label": denomination_label(denom),
+                "count": self._close_denominations[denom],
+                "subtotal": money(denom * self._close_denominations[denom]),
+            }
+            for denom in DENOMINATIONS
+        ]
         return {
             "since": f"Since the last close, {since:%b} {since.day}, {since:%H:%M}" if since else "Not closed before",
             "float": money(day.opening_float),
@@ -2354,7 +2391,16 @@ class Controller(
             "difference": "" if counted is None or stale else _over_short(diff),
             "hasVariance": diff != 0,
             "stale": stale,
-            "canSave": self._typed_cents() is not None,
+            "mode": self._close_mode,
+            "denominations": denom_rows,
+            "denominationTotal": money(denom_total),
+            "denominationStatus": denom_status,
+            "denominationDiff": denom_diff,
+            "typing": self._close_typing,
+            "typingLabel": denomination_label(self._close_typing) if self._close_typing else "",
+            "typingCount": self._close_denominations.get(self._close_typing, 0),
+            "unsaved": self._close_unsaved(),
+            "canSave": True if self._close_mode == "denominations" else self._typed_cents() is not None,
             "canFinish": not blocked,
             "finishReason": blocked,
             "confirming": self._confirming_close and not blocked,
@@ -2536,6 +2582,7 @@ class Controller(
         self._drawer_action = None
         self._receipt_preview = {}
         self._confirming_close = False
+        self._close_typing = 0
         if screen == "close" and self._screen != "close":
             self._close_method_page = 0
         if screen != "close_done":
@@ -5741,6 +5788,7 @@ class Controller(
         self._discounting, self._discount_line = "", None
         self._custom, self._custom_label, self._custom_tax = False, "", ""
         self._confirming_close = False
+        self._close_typing = 0
         self._drawer_action = DrawerAction(kind)
         self._emit()
 
@@ -5842,12 +5890,99 @@ class Controller(
         self._dispatch_drawer(pulses, on_drawer_problem)
         return attempt, ""
 
+    @Slot(str)
+    def setCloseMode(self, mode: str) -> None:
+        if not self._elevated or self._screen != "close" or mode not in ("lump_sum", "denominations"):
+            return
+        if self._close_mode != mode:
+            self._close_mode = mode
+            self._close_typing, self._entry = 0, ""  # nothing half typed stays out of sight
+            self._emit()
+
+    def _set_denomination(self, cents: int, count: int) -> None:
+        self._close_denominations[cents] = count
+        self._confirming_close = False
+
+    @Slot(int, int)
+    def stepDenomination(self, cents: int, delta: int) -> None:
+        if not self._elevated or self._screen != "close" or cents not in self._close_denominations:
+            return
+        updated = max(0, min(self._close_denominations[cents] + delta, MOST_OF_A_DENOMINATION))
+        if updated != self._close_denominations[cents]:
+            self._set_denomination(cents, updated)
+            self._close_typing_fresh = True
+            self._emit()
+
+    @Slot(int)
+    def typeDenomination(self, cents: int) -> None:
+        """Type how many there are of one denomination on the keypad."""
+        if not self._elevated or self._screen != "close" or cents not in self._close_denominations:
+            return
+        self._close_typing, self._close_typing_fresh = cents, True
+        self._emit()
+
+    @Slot(str)
+    def denominationKey(self, pressed: str) -> None:
+        cents = self._close_typing
+        if not self._elevated or self._screen != "close" or not cents:
+            return
+        count = self._close_denominations[cents]
+        if pressed == "OK":
+            self._close_typing = 0
+        elif pressed == "back":
+            self._set_denomination(cents, count // 10)
+            self._close_typing_fresh = False
+        elif pressed.isascii() and pressed.isdigit() and len(pressed) == 1:
+            typed = int(pressed) + (0 if self._close_typing_fresh else count * 10)
+            if typed > MOST_OF_A_DENOMINATION:
+                return
+            self._set_denomination(cents, typed)
+            self._close_typing_fresh = False
+        else:
+            return
+        self._emit()
+
+    @Slot()
+    def clearDenominations(self) -> None:
+        if not self._elevated or self._screen != "close":
+            return
+        if any(self._close_denominations.values()):
+            self._close_denominations = dict.fromkeys(DENOMINATIONS, 0)
+            self._close_typing, self._confirming_close = 0, False
+            self._emit()
+
+    def _close_unsaved(self) -> bool:
+        """Whether something was counted or typed since the saved count, which finishing would not use."""
+        if self._day_close.counted is None:
+            return False
+        typed = self._drawer_action is None and bool(self._entry)
+        return typed or self._close_denominations != self._close_saved_counts
+
+    def _close_blocked(self) -> str:
+        """Why the day cannot be finished from this screen, or nothing when it can."""
+        problem = self._day_close.blocked(self._drawer_activity, self._unfinished())
+        if not problem and self._close_unsaved():
+            problem = "The count changed after Save count. Save it again."
+        return problem
+
     @Slot()
     def saveCount(self) -> None:
-        typed = self._typed_cents()
-        if typed is None or not self._elevated or self._screen != "close":
+        if not self._elevated or self._screen != "close":
             return
-        if self._save(lambda: self._day_close.save_count(typed, self._drawer_activity)):
+        if self._close_mode == "denominations":
+            total = denomination_total(self._close_denominations)
+            counts = {denom: qty for denom, qty in self._close_denominations.items() if qty > 0}
+            if self._save(lambda: self._day_close.save_count(total, self._drawer_activity, counts)):
+                self._close_saved_counts = dict(self._close_denominations)
+                self._close_typing, self._entry = 0, ""
+                self._confirming_close = False
+                self._emit()
+            return
+        typed = self._typed_cents()
+        if typed is None:
+            return
+        if self._save(lambda: self._day_close.save_count(typed, self._drawer_activity, None)):
+            self._close_saved_counts = dict(self._close_denominations)
             self._confirming_close = False
             self._entry = ""
             self._emit()
@@ -5866,7 +6001,7 @@ class Controller(
     def finishDay(self) -> None:
         if not self._elevated or self._screen != "close":
             return
-        problem = self._day_close.blocked(self._drawer_activity, self._unfinished())
+        problem = self._close_blocked()
         if problem or self._day_close.counted is None:
             self._emit(f"Not closed: {problem}")
             return
@@ -5889,6 +6024,9 @@ class Controller(
         if not self._elevated or self._screen != "close" or not self._confirming_close:
             return
         self._confirming_close = False
+        if problem := self._close_blocked():
+            self._emit(f"Not closed: {problem}")
+            return
         self._commit_close()
 
     def _commit_close(self) -> None:
@@ -5919,6 +6057,7 @@ class Controller(
             drops=day.totals.drops,
             expected=closed.expected,
             counted=closed.counted,
+            denominations=closed.denominations,
             invoices_paid=invoices_paid,
             cash_corrections=day.totals.drawer_corrections,
             corrections=day.totals.corrections,
@@ -5927,6 +6066,9 @@ class Controller(
             from_history=False,
             reprint=False,
         )
+        self._close_denominations = dict.fromkeys(DENOMINATIONS, 0)
+        self._close_saved_counts = dict(self._close_denominations)
+        self._close_mode, self._close_typing = "lump_sum", 0
         self._screen = "close_done"
         self._emit()
 
@@ -5958,6 +6100,7 @@ class Controller(
             drops=record.drops,
             expected=record.expected,
             counted=record.counted,
+            denominations=record.denominations,
             invoices_paid=invoices_paid,
             cash_corrections=record.cash_corrections,
             corrections=[(way.method, way.corrected) for way in payments.ways if way.corrected],
@@ -5986,6 +6129,7 @@ class Controller(
         drops: int,
         expected: int,
         counted: int,
+        denominations: dict[int, int] | None = None,
         invoices_paid: str,
         cash_corrections: int,
         corrections: Sequence[tuple[str, int]],
@@ -6015,6 +6159,7 @@ class Controller(
             drops=drops,
             expected=expected,
             counted=counted,
+            denominations=denominations,
             invoices_paid=invoices_paid,
             cash_corrections=cash_corrections,
             corrections=corrections_text(corrections, cash_corrections, self._method_name),
@@ -6023,6 +6168,7 @@ class Controller(
         )
         self._close_done_method_page = 0
         self._close_done_from_history = from_history
+        denom_lines = denomination_lines(denominations)
         self._close_done = {
             "token": uuid4().hex,
             "when": when,
@@ -6033,6 +6179,10 @@ class Controller(
             "differenceText": diff_text,
             "hasVariance": diff != 0,
             "nextFloat": money(counted),
+            "denominations": [
+                {"label": label, "count": qty, "subtotal": money(subtotal)} for label, qty, subtotal in denom_lines
+            ],
+            "denominationSummary": ", ".join(f"{label} \u00d7 {qty}" for label, qty, _ in denom_lines),
             "byMethod": [
                 {"method": name, "sales": money(sales), "refunds": money(refunds)} for name, sales, refunds in by_method
             ],

@@ -719,7 +719,11 @@ MIGRATIONS = (
         WHERE first.group_name = product.group_name COLLATE NOCASE ORDER BY first.rowid LIMIT 1
     ) WHERE group_name <> '';
     """,
-    # 33: optional unit cost in whole cents (NULL when unset). Sale, parked, and pending lines keep a
+    # 33: optional cash denomination breakdown recorded when closing the day
+    """
+    ALTER TABLE day_close ADD COLUMN denominations TEXT;
+    """,
+    # 34: optional unit cost in whole cents (NULL when unset). Sale, parked, and pending lines keep a
     # snapshot of the unit cost as it was when sold; lines saved before this stay NULL (unknown).
     # Refund lines record whether goods went back into stock and how many cents of COGS were reversed.
     """

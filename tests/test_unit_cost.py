@@ -95,10 +95,10 @@ def test_product_rejects_negative_cost_and_allows_zero_or_none() -> None:
         Product("a", "A", 500, "Food", cost=-1)
 
 
-def test_migration_33_adds_nullable_non_negative_cost_columns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_migration_34_adds_nullable_non_negative_cost_columns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path, key = tmp_path / "till.db", bytes(range(32))
     with monkeypatch.context() as old:
-        old.setattr(database, "MIGRATIONS", MIGRATIONS[:32])
+        old.setattr(database, "MIGRATIONS", MIGRATIONS[:33])
         db = connect(path, key)
         with database.transaction(db):
             db.execute("INSERT INTO product (key, name, price, category) VALUES ('coffee', 'Coffee', 350, 'Drinks')")
