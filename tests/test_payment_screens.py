@@ -13,6 +13,7 @@ from ui_helpers import ScreenHarness
 from napos import demo
 from napos.devices import CashDrawerSimulator, ReceiptPrinterSimulator
 from napos.domain.methods import OtherMethod
+from napos.domain.sale import Product
 from napos.services.till import open_trial
 from napos.ui.controller import Controller, demo_till
 
@@ -238,7 +239,7 @@ def test_the_owner_adds_a_voucher_marks_goods_and_takes_and_refunds_it(trial: Ca
     app.payMode("cash")
     app.go("sell")
     shop.admin("settings")
-    shop.tap((740, 28))  # Other payment methods
+    shop.tap((385, 192))  # Other payment methods
     assert app.view["screen"] == "methods" and app.view["methods"]["rows"] == []
     shop.tap((770, 728))  # New way of paying
     app.nameOk()
@@ -469,3 +470,208 @@ def test_bulk_marking_syncs_open_cart_and_voucher_can_less_guard(shop: Shop) -> 
     shop.tap((64, 328))  # minus is now enabled and decrements back to 1
     other = shop.see()["other"]
     assert (other["count"], other["canLess"]) == (1, False)
+
+
+def test_payment_action_bars_amber_pending_and_rounded_totals(shop: Shop) -> None:
+    from PySide6.QtCore import QRectF
+    from PySide6.QtGui import QColor
+    from PySide6.QtQuick import QQuickItem
+
+    app = shop.app
+
+    def named(obj_name: str) -> QQuickItem:
+        QTest.qWait(40)
+        found = shop.view.rootObject().findChild(QQuickItem, obj_name)
+        assert found is not None, obj_name
+        return found
+
+    def visible_bottom_buttons() -> list[tuple[str, QRectF]]:
+        QTest.qWait(40)
+        found: list[tuple[str, QRectF]] = []
+
+        def walk(item: QQuickItem) -> None:
+            if not item.isVisible():
+                return
+            if item.metaObject().className().startswith("Btn_"):
+                rect = item.mapRectToScene(QRectF(0, 0, item.width(), item.height()))
+                if rect.top() >= 680:
+                    found.append((str(item.property("text")), rect))
+            for child in item.childItems():
+                walk(child)
+
+        walk(shop.view.rootObject())
+        return found
+
+    # Ring up $5.99 (rounds to $6.00 in cash) + $1.00 = $6.99? Use soap ($5.99) -> rounds to $6.00.
+    app.tap("soap")
+    app.go("pay")
+
+    # 1. Cash mode: shared y=692 (local y=628), height=64, Accept cash flush at x=600 (scene 608).
+    cash_buttons = dict(visible_bottom_buttons())
+    assert set(cash_buttons) == {"Other payment methods", "Accept cash", "Back to the sale"}
+    for label, rect in cash_buttons.items():
+        assert (rect.top(), rect.height()) == (692.0, 64.0), (label, rect)
+    assert cash_buttons["Accept cash"].right() == 608.0
+
+    # Cash mode rounded totals: headline and primary summary both highlight Cash due (rounded).
+    assert app.view["pay"]["headline"] == "Cash due (rounded)"
+    assert named("summaryPrimaryDueLabel").property("text") == "Cash due (rounded)"
+    assert named("summaryPrimaryDueAmount").property("text") == "$6.00"
+    assert named("summarySecondaryDueLabel").property("text") == "Balance due: $5.99"
+
+    # 2. Split-card mode (unstaged -> staged): Back to cash is replaced by Cancel (only one exit control).
+    app.payMode("others")
+    unstaged_buttons = dict(visible_bottom_buttons())
+    assert set(unstaged_buttons) == {"Back to cash", "Back to the sale"}
+    for label, rect in unstaged_buttons.items():
+        assert (rect.top(), rect.height()) == (692.0, 64.0), (label, rect)
+    # Non-cash mode summary prioritizes Balance due, with Cash due (rounded) muted below.
+    assert named("summaryPrimaryDueLabel").property("text") == "Balance due"
+    assert named("summaryPrimaryDueAmount").property("text") == "$5.99"
+    assert named("summarySecondaryDueLabel").property("text") == "Cash due (rounded): $6.00"
+
+    shop.press("3")
+    app.stageCard("Debit")
+    staged_buttons = dict(visible_bottom_buttons())
+    assert set(staged_buttons) == {"Cancel", "Start Debit $3.00", "Back to the sale"}
+    assert "Back to cash" not in staged_buttons
+    for label, rect in staged_buttons.items():
+        assert (rect.top(), rect.height()) == (692.0, 64.0), (label, rect)
+    assert staged_buttons["Start Debit $3.00"].right() == 608.0
+
+    # Exception mode bottom bar aligns at y=692, height=64.
+    app.stageCard("Credit")
+    app.startCard()
+    exc_buttons = dict(visible_bottom_buttons())
+    assert set(exc_buttons) == {"No, another way", "Back to the sale"}
+    for label, rect in exc_buttons.items():
+        assert (rect.top(), rect.height()) == (692.0, 64.0), (label, rect)
+    app.cancelCard()
+
+    # Voucher and invoice subviews align at y=692, height=64.
+    app.payOther("Voucher")
+    voucher_buttons = dict(visible_bottom_buttons())
+    assert "Back" in voucher_buttons and "Back to the sale" in voucher_buttons
+    for label, rect in voucher_buttons.items():
+        assert (rect.top(), rect.height()) == (692.0, 64.0), (label, rect)
+    app.payMode("others")
+
+    app.payInvoice()
+    invoice_buttons = dict(visible_bottom_buttons())
+    assert "Back" in invoice_buttons and "Back to the sale" in invoice_buttons
+    for label, rect in invoice_buttons.items():
+        assert (rect.top(), rect.height()) == (692.0, 64.0), (label, rect)
+    app.payMode("others")
+
+    # 3. Card-pending mode: amber pill (#fff8eb bg, #8a4b08 text) while lock warning stays #a3261b.
+    shop.press("3")
+    app.stageCard("Debit")
+    app.startCard()
+    pending_row = named("pendingPaymentRow")
+    pending_label = named("pendingPaymentLabel")
+    pending_amount = named("pendingPaymentAmount")
+    assert pending_row.isVisible()
+    assert QColor(pending_row.property("color")) == QColor("#fff8eb")
+    assert QColor(pending_label.property("color")) == QColor("#8a4b08")
+    assert QColor(pending_amount.property("color")) == QColor("#8a4b08")
+    assert pending_label.property("text") == "Debit (pending)"
+    assert pending_amount.property("text") == "$3.00"
+    pending_buttons = dict(visible_bottom_buttons())
+    assert set(pending_buttons) == {"Back to the sale"}
+    assert (pending_buttons["Back to the sale"].top(), pending_buttons["Back to the sale"].height()) == (692.0, 64.0)
+
+    # 4. Reversal mode: Confirm reversal aligns with Back to the sale at y=692, height=64.
+    app.cardResult("approved")
+    app.startReverse()
+    rev_buttons = dict(visible_bottom_buttons())
+    assert set(rev_buttons) == {"Confirm reversal", "Back to the sale"}
+    for label, rect in rev_buttons.items():
+        assert (rect.top(), rect.height()) == (692.0, 64.0), (label, rect)
+
+
+def test_rounded_voucher_settlement_previews_zero_remaining(shop: Shop) -> None:
+    app = shop.app
+    app.till.put_method(OtherMethod("market", "Market voucher", 500, change=True))
+    app.till.put_method(OtherMethod("gift", "Gift certificate", change=True))
+    app.sale.methods = app.till.methods
+    assert app.sale.cash_step == 5
+
+    # $3.02 sale with 5-cent cash rounding and a $5.00 change-giving voucher or amount
+    app.sale.add(Product("bun", "Cinnamon bun", 302, "Food"))
+    app.go("pay")
+    app.payOther("market")
+    other = shop.see()["other"]
+    assert (other["applied"], other["change"], other["remaining"], other["ready"]) == ("$3.00", "$2.00", "$0.00", True)
+
+    app.payOther("gift")
+    shop.press("5")
+    other = shop.see()["other"]
+    assert (other["applied"], other["change"], other["remaining"], other["ready"]) == ("$3.00", "$2.00", "$0.00", True)
+
+    app.payOther("market")
+    app.acceptOther()
+    assert app.view["screen"] == "saved"
+    assert app.view["saved"]["change"] == "$2.00"
+    assert app.sale.due == 0
+    assert app.sale.rounding == -2
+
+    # Positive cash rounding ($3.03 sale -> $1.95 change, $3.05 applied) also previews $0.00 remaining
+    app.newSale()
+    app.sale.add(Product("scone", "Cheese scone", 303, "Food"))
+    app.go("pay")
+    app.payOther("market")
+    other = shop.see()["other"]
+    assert (other["applied"], other["change"], other["remaining"], other["ready"]) == ("$3.05", "$1.95", "$0.00", True)
+    app.acceptOther()
+    assert app.view["screen"] == "saved"
+    assert app.sale.due == 0
+    assert app.sale.rounding == 2
+
+
+def test_other_payment_remaining_preview_for_partial_no_change_and_invalid_offers(shop: Shop) -> None:
+    app = shop.app
+    app.till.put_method(OtherMethod("small", "Small voucher", 200, change=True))
+    app.till.put_method(OtherMethod("nochange", "Fixed voucher", 200, change=False))
+    app.till.put_method(OtherMethod("gift", "Gift certificate", change=True))
+    app.till.put_method(OtherMethod("link", "Pay link", change=False))
+    app.sale.methods = app.till.methods
+    assert app.sale.cash_step == 5
+
+    app.sale.add(Product("bun", "Cinnamon bun", 302, "Food"))
+    app.go("pay")
+
+    # Partial payment with change-giving voucher
+    app.payOther("small")
+    other = shop.see()["other"]
+    assert (other["applied"], other["change"], other["remaining"], other["ready"]) == ("$2.00", "$0.00", "$1.02", True)
+
+    # Partial payment with change-giving amount method
+    app.payOther("gift")
+    shop.press("1.50")
+    other = shop.see()["other"]
+    assert (other["applied"], other["change"], other["remaining"], other["ready"]) == ("$1.50", "$0.00", "$1.52", True)
+
+    # Partial payment with no-change voucher
+    app.payOther("nochange")
+    other = shop.see()["other"]
+    assert (other["applied"], other["change"], other["remaining"], other["ready"]) == ("$2.00", "$0.00", "$1.02", True)
+
+    # Admin-gated change (> FREE_CHANGE) still settles the sale and previews $0.00 remaining
+    app.payOther("gift")
+    shop.press("150")
+    other = shop.see()["other"]
+    assert (other["ready"], other["remaining"]) == (True, "$0.00")
+    assert "admin passcode" in other["problem"]
+
+    # Invalid offer (change exceeds MAX_CHANGE): remaining stays full unpaid balance
+    app.payOther("gift")
+    shop.press("10005")
+    other = shop.see()["other"]
+    assert (other["ready"], other["remaining"]) == (False, "$3.02")
+    assert "in change at most" in other["problem"]
+
+    # Invalid offer (no-change amount exceeds due): remaining stays full unpaid balance
+    app.payOther("link")
+    shop.press("5")
+    other = shop.see()["other"]
+    assert (other["ready"], other["remaining"]) == (False, "$3.02")

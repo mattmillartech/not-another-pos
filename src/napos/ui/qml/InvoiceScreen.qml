@@ -8,7 +8,16 @@ Item {
     property var i: v.invoices
     property string mode: i.mode || ""
     property var one: i.one || ({})
-    Header { app: screen.app; title: "ADMIN  \u00b7  Invoices"; admin: true; adminNav: true }
+    readonly property string backTarget: topBar.backText
+    Header {
+        id: topBar
+        app: screen.app
+        admin: true
+        section: true
+        title: "Invoices"
+        backText: screen.mode === "done" ? "" : screen.mode === "pay" || screen.mode === "undo" ? "Invoices" : "Admin"
+        onBack: screen.mode === "pay" || screen.mode === "undo" ? screen.app.invoiceCancel() : screen.app.go("admin_home")
+    }
 
     // ----- the lists -----
     Item {
@@ -54,15 +63,14 @@ Item {
             x: 8; y: 176; spacing: 5
             Repeater {
                 model: screen.i.rows || []
-                Rectangle {
-                    width: 600; height: 60; radius: Theme.radiusMd
-                    color: modelData.on ? Theme.surfaceSelected : Theme.surface
-                    border.color: modelData.on ? Theme.selected : Theme.border
+                ListRow {
+                    width: 600; height: 60
+                    selected: !!modelData.on
+                    onTapped: screen.app.invoiceLook(modelData.on ? 0 : modelData.id)
                     Label { id: who; x: 12; y: lineCount > 1 ? 2 : 7; width: 430; wrapMode: Text.Wrap; maximumLineCount: 2; lineHeight: 0.9; font.bold: true; text: modelData.customer }
                     Label { x: 12; y: who.lineCount > 1 ? 40 : 34; width: 430; font.pixelSize: who.lineCount > 1 ? Theme.fontSm : Theme.fontMd; color: Theme.textMuted; text: modelData.detail }
                     Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 7; font.pixelSize: Theme.fontLg; font.bold: true; text: modelData.amount }
                     Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 34; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: modelData.state }
-                    MouseArea { anchors.fill: parent; onClicked: screen.app.invoiceLook(modelData.on ? 0 : modelData.id) }
                 }
             }
         }

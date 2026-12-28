@@ -73,11 +73,11 @@ def screen(app, qt_messages: list[str], monkeypatch, tmp_path):
 def test_a_report_is_made_saved_and_exported_by_touch(screen, tmp_path) -> None:
     controller, tap = screen
     sell(controller, "bread", "bread", "soap", cheese="0.5")
-    controller.go("admin")
+    controller.go("admin_home")
     enter(controller)
-    tap(714, 92)  # Reports, beside Payouts
+    tap(512, 324)  # the Reports tile
     assert controller.view["screen"] == "reports" and reports(controller)["mode"] == "setup"
-    tap(185, 510)  # Category
+    tap(131, 510)  # Category
     tap(133, 600)  # without Gross
     tap(384, 244)  # Since last close
     tap(820, 656)  # Save as a new layout
@@ -117,7 +117,7 @@ def test_a_report_is_made_saved_and_exported_by_touch(screen, tmp_path) -> None:
     rows = list(csv.reader(made.read_text(encoding="utf-8-sig").splitlines()))
     assert rows[1][0] == "By weight" and ["Taken less given back", kept.lstrip("$")] in rows
     assert ["Layout", "Books"] in rows
-    tap(550, 728)  # Change report
+    tap(96, 28)  # Back to the report setup
     tap(892, 92)  # Close day
     assert controller.view["screen"] == "close"
     assert controller.view["close"]["sales"] == "$454.85"  # what the demo opens with, and this sale
@@ -177,7 +177,7 @@ def test_claim_sheet_and_payouts_have_their_own_tabs_and_pages(screen) -> None:
     assert r["total"]["cells"] == ["", "11", "", "$55.00", "$55.00", "$0.00"]
     tap(410, 728)  # Next
     assert [row["cells"][0] for row in reports(controller)["rows"]] == ["10", "11"]
-    tap(550, 728)
+    tap(96, 28)  # Back to the report setup
     tap(511, 92)  # Payouts
     tap(185, 510)  # Every payout
     tap(300, 728)
@@ -270,3 +270,33 @@ def test_a_trial_keeps_its_layouts_and_reports_after_a_restart(app, tmp_path: Pa
         r = reports(controller)
         assert r["rows"][0]["cells"][0] == str(start + 1) and not r["notes"]
         till.close()
+
+
+def test_sales_by_hour_is_chosen_and_shown_by_touch(screen) -> None:
+    controller, tap = screen
+    sell(controller, "bread")
+    controller.go("reports")
+    enter(controller)
+    assert [g["key"] for g in reports(controller)["groups"]] == [
+        "product",
+        "category",
+        "supplier",
+        "method",
+        "day",
+        "hour",
+        "clerk",
+    ]
+    tap(471, 510)  # Hour
+    assert next(g["key"] for g in reports(controller)["groups"] if g["on"]) == "hour"
+    tap(300, 728)  # Show report
+    r = reports(controller)
+    hour = controller._reports.now().hour
+    assert (r["mode"], r["title"]) == ("table", "Sales by hour")
+    assert r["heads"][0] == "Hour"
+    assert r["rows"] == [
+        {
+            "name": f"{hour:02d}:00 - {hour + 1:02d}:00",
+            "cells": ["1", "$6.50", "$0.00", "$0.00", "$6.50", "$0.00", "$6.50"],
+            "below": "",
+        }
+    ]

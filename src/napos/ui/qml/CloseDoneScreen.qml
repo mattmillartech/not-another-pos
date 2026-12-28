@@ -5,12 +5,20 @@ Item {
     id: screen
     property var v: screen.app.view
     property var d: v.closeDone || ({})
-    Header { app: screen.app; title: d.fromHistory ? (d.corrections ? "ADMIN  \u00b7  Z-report" : "ADMIN  \u00b7  Day close Z-report") : "ADMIN  \u00b7  Close day"; admin: true; bannerRight: (d.corrections || (d.correctionEntries || []).length > 0) && !screen.listing ? 480 : 688 }
+    readonly property string backTarget: topBar.backText
+    // A fresh close has neither Back nor Exit: Done is the way out, and it signs the clerk out.
+    Header {
+        id: topBar
+        app: screen.app
+        admin: true
+        section: true
+        title: screen.d.fromHistory ? "Day close Z-report" : "Close day"
+        backText: screen.listing ? "Summary" : screen.d.fromHistory ? "Day closes" : ""
+        exitShown: !!screen.d.fromHistory
+        onBack: screen.listing ? screen.listing = false : screen.app.closeDone()
+    }
     property bool listing: false
-    Btn { x: 488; y: 4; width: 200; height: 48; size: 15; visible: (!!d.corrections || (d.correctionEntries || []).length > 0) && !screen.listing; text: d.correctionNote ? "Payments corrected\nincl. closed days" : "Payments corrected"; onTapped: screen.listing = true }
     CorrectionsList { visible: screen.listing; ways: d.correctionWays || []; entries: d.correctionEntries || []; note: d.correctionNote || ""; onDone: screen.listing = false }
-    Btn { x: 696; y: 4; width: 144; height: 48; text: "Admin"; onTapped: screen.app.go("admin") }
-    Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: screen.app.go("sell") }
 
     // Centered headline block
     Column {
@@ -174,7 +182,10 @@ Item {
             Label { font.pixelSize: Theme.fontBody; font.bold: true; text: "Cash drawer" }
 
             // Closer together when there are rows that most days lack, so that all stay in the card.
-            property int rowHeight: (d.invoiceCash ? 1 : 0) + (d.cashCorrections ? 1 : 0) > 0 ? 36 : 44
+            readonly property int extraRows: (d.invoiceCash ? 1 : 0) + (d.cashCorrections ? 1 : 0)
+            readonly property bool hasBreakdown: !!(d.denominationSummary)
+            property int rowHeight: hasBreakdown ? (extraRows > 0 ? 30 : 35) : (extraRows > 0 ? 36 : 44)
+            readonly property int expectedHeight: hasBreakdown ? 38 : 46
 
             id: drawer
             Column {
@@ -190,17 +201,40 @@ Item {
                     Item {
                         width: 400
                         height: drawer.rowHeight
-                        Label { width: 250; height: drawer.rowHeight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; text: modelData[0] }
-                        Label { x: 250; width: 150; height: drawer.rowHeight; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; text: modelData[1] || "" }
+                        Label { width: 250; height: drawer.rowHeight; verticalAlignment: Text.AlignVCenter; font.pixelSize: drawer.hasBreakdown && drawer.extraRows > 0 ? Theme.fontMd : Theme.fontBody; text: modelData[0] }
+                        Label { x: 250; width: 150; height: drawer.rowHeight; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: drawer.hasBreakdown && drawer.extraRows > 0 ? Theme.fontMd : Theme.fontBody; text: modelData[1] || "" }
                         Rectangle { y: drawer.rowHeight - 1; width: 400; height: 1; color: Theme.surfaceRowAlt }
                     }
                 }
                 Rectangle { width: 400; height: 1; color: Theme.borderSubtle }
                 Item {
                     width: 400
-                    height: 46
-                    Label { width: 250; height: 46; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; font.bold: true; text: "Expected in drawer" }
-                    Label { x: 250; width: 150; height: 46; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; font.bold: true; text: d.expected || "" }
+                    height: drawer.expectedHeight
+                    Label { width: 250; height: drawer.expectedHeight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; font.bold: true; text: "Expected in drawer" }
+                    Label { x: 250; width: 150; height: drawer.expectedHeight; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; font.bold: true; text: d.expected || "" }
+                }
+                Rectangle { visible: drawer.hasBreakdown; width: 400; height: 1; color: Theme.surfaceRowAlt }
+                Column {
+                    visible: drawer.hasBreakdown
+                    width: 400
+                    topPadding: 6
+                    spacing: 2
+                    Label {
+                        width: 400
+                        font.pixelSize: Theme.fontSm
+                        font.bold: true
+                        color: Theme.textMuted
+                        text: "Cash breakdown"
+                    }
+                    Label {
+                        width: 400
+                        wrapMode: Text.WordWrap
+                        maximumLineCount: 3
+                        elide: Text.ElideRight
+                        font.pixelSize: Theme.fontSm
+                        color: Theme.textPrimary
+                        text: d.denominationSummary || ""
+                    }
                 }
             }
         }
@@ -223,8 +257,17 @@ Item {
         Btn {
             width: 240
             height: 64
+            size: Theme.fontMd
+            visible: !!d.corrections || (d.correctionEntries || []).length > 0
+            text: d.correctionNote ? "Payments corrected\nincl. closed days" : "Payments corrected"
+            onTapped: screen.listing = true
+        }
+        Btn {
+            width: 240
+            height: 64
             primary: true
-            text: d.fromHistory ? "Back to reports" : "Done"
+            visible: !d.fromHistory
+            text: "Done"
             onTapped: screen.app.closeDone()
         }
     }

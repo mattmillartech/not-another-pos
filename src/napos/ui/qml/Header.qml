@@ -5,16 +5,31 @@ Rectangle {
     id: header
     property string title: ""
     property bool admin: false
-    property bool adminNav: false
-    property bool showAdmin: true
-    property bool navEnabled: true
-    property alias actions: extraActions.data
-    property real bannerCenter: width / 2
-    property real bannerRight: navRow.visible && navRow.width > 0 ? navRow.x - 8 : width - 16
+    // An admin section: Back at the left, Exit admin at the right, and nothing else.
+    property bool section: false
+    property string backText: ""  // where Back leads; empty for no Back
+    property bool exitShown: true
+    property bool navEnabled: true  // off while a file is read or written
+    signal back()
+    // Where the demo note and the backup warning may stand.
+    property real bannerLeft: section ? 544 : 200
+    property real bannerRight: section ? 848 : width - 16
+    property real bannerCenter: section ? (bannerLeft + bannerRight) / 2 : width / 2
+    // A passcode, keyboard or cash drawer panel has its own Cancel.
+    readonly property bool covered: !!(app.view.lock.title || app.view.naming.title || app.view.drawer.kind)
+    // Only where leaving is free: Pay has its own way back, and a fresh day close ends with Done.
+    readonly property bool warningTappable: (header.app.view.backupWarning || "") !== ""
+        && header.navEnabled
+        && !header.covered
+        && !!header.app.view.canBackUp
+        && header.app.view.screen !== "backups"
+        && (header.section ? header.exitShown : ["start", "sell"].indexOf(header.app.view.screen) >= 0)
+        && !(header.app.view.receiptPreview && header.app.view.receiptPreview.open)
     width: 1024
     height: 56
     color: admin ? Theme.adminHeader : Theme.selected
     Label {
+        visible: !header.section
         x: 16
         width: Math.max(0, banner.x - 32)
         anchors.verticalCenter: parent.verticalCenter
@@ -23,14 +38,44 @@ Rectangle {
         fontSizeMode: Text.HorizontalFit
         minimumPixelSize: 16
         font.bold: true
-        text: parent.title
+        text: header.title
+    }
+    Btn {
+        x: 8; y: 4; width: 176; height: 48
+        size: Theme.fontMd
+        visible: header.section && header.backText !== "" && !header.covered
+        enabled: header.navEnabled
+        text: "\u2039 " + header.backText
+        onTapped: header.back()
+    }
+    Column {
+        visible: header.section
+        x: 196
+        width: 340
+        anchors.verticalCenter: parent.verticalCenter
+        Label {
+            visible: header.title !== ""
+            width: parent.width
+            color: Theme.textOnDark
+            font.pixelSize: Theme.fontBodySm
+            text: "ADMIN"
+        }
+        Label {
+            width: parent.width
+            color: Theme.textOnDark
+            font.pixelSize: Theme.fontTitle
+            fontSizeMode: Text.HorizontalFit
+            minimumPixelSize: Theme.fontMd
+            font.bold: true
+            text: header.title || "ADMIN"
+        }
     }
     Column {
         id: banner
-        readonly property real maxWidth: Math.max(0, parent.bannerRight - 200)
+        readonly property real maxWidth: Math.max(0, header.bannerRight - header.bannerLeft)
         readonly property string warning: header.app.view.backupWarning
-        width: Math.min(Math.max(note.implicitWidth, warning ? warningText.implicitWidth + 16 : 0), maxWidth)
-        x: Math.min(Math.round(parent.bannerCenter - width / 2), parent.bannerRight - width)
+        width: Math.min(Math.max(note.implicitWidth, warning ? warningRow.implicitWidth + 16 : 0), maxWidth)
+        x: Math.max(header.bannerLeft, Math.min(Math.round(header.bannerCenter - width / 2), header.bannerRight - width))
         anchors.verticalCenter: parent.verticalCenter
         spacing: 2
         Label {
@@ -38,7 +83,7 @@ Rectangle {
             width: banner.width
             horizontalAlignment: Text.AlignHCenter
             fontSizeMode: Text.HorizontalFit
-            minimumPixelSize: 12
+            minimumPixelSize: Theme.fontSm
             color: Theme.bannerHighlight
             text: header.app.view.banner
         }
@@ -47,43 +92,49 @@ Rectangle {
             width: banner.width
             height: warningText.implicitHeight
             radius: Theme.radiusSm
-            color: Theme.danger
-            Label {
-                id: warningText
+            color: warningArea.pressed ? Theme.dangerPressed : Theme.danger
+            border.width: header.warningTappable ? 1 : 0
+            border.color: Theme.dangerBorder
+            Row {
+                id: warningRow
                 anchors.centerIn: parent
-                font.pixelSize: Theme.fontMd
-                font.bold: true
-                color: Theme.textOnDark
-                text: banner.warning
+                spacing: Theme.spaceXs
+                Label {
+                    id: warningText
+                    font.pixelSize: Theme.fontMd
+                    font.bold: true
+                    color: Theme.textOnDark
+                    width: Math.min(implicitWidth, banner.width - 24)
+                    fontSizeMode: Text.HorizontalFit
+                    minimumPixelSize: Theme.fontSm
+                    text: banner.warning
+                }
+                Label {
+                    visible: header.warningTappable
+                    font.pixelSize: Theme.fontMd
+                    font.bold: true
+                    color: Theme.textOnDark
+                    text: "\u203a"
+                }
             }
         }
     }
-    Row {
-        id: navRow
-        visible: header.adminNav
-        anchors.right: parent.right
-        anchors.rightMargin: 8
+    MouseArea {
+        id: warningArea
+        visible: header.warningTappable
+        enabled: header.warningTappable
+        x: banner.x
+        width: banner.width
+        height: 48
         anchors.verticalCenter: parent.verticalCenter
-        spacing: 8
-        Btn {
-            width: extraActions.children.length > 0 ? 88 : 144
-            height: 48
-            visible: header.showAdmin
-            enabled: header.navEnabled
-            text: "Admin"
-            onTapped: header.app.go("admin")
-        }
-        Row {
-            id: extraActions
-            visible: children.length > 0
-            spacing: 8
-        }
-        Btn {
-            width: 168
-            height: 48
-            enabled: header.navEnabled
-            text: "Back to sales"
-            onTapped: header.app.go("sell")
-        }
+        onClicked: header.app.go("backups")
+    }
+    Btn {
+        x: 864; y: 4; width: 152; height: 48
+        size: Theme.fontMd
+        visible: header.section && header.exitShown && !header.covered
+        enabled: header.navEnabled
+        text: "Exit admin"
+        onTapped: header.app.go("sell")
     }
 }

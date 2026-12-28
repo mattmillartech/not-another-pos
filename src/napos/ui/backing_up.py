@@ -12,14 +12,14 @@ import threading
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 
 from PySide6.QtCore import QCoreApplication, QObject, QTimer, Slot
 
 from ..services import backups
-from ..services.till import SaveFailed, Till, writing
-from .importing import CatalogImportDesk, FolderPicker
-from .state import Good
+from ..services.till import SaveFailed, writing
+from .importing import FolderPicker
+from .state import ControllerHost, Good
 
 # How often the till looks whether a backup is due or overdue: milliseconds. Looking costs nothing,
 # and ten seconds late is nothing beside the minute between retries.
@@ -29,31 +29,8 @@ CHECK_EVERY = 10_000
 CLOSE_WAIT = 15.0
 
 
-class BackingUp:
+class BackingUp(ControllerHost):
     """The part of the controller behind BackupScreen.qml and the warning in the header."""
-
-    if TYPE_CHECKING:  # what the controller has
-        till: Till
-        now: Callable[[], float]
-        changed: Any
-        _screen: str
-        _elevated: bool
-        _importer: CatalogImportDesk
-
-        def _emit(self, message: str = "") -> None: ...
-        def _run_action(
-            self,
-            screen: str,
-            act: Callable[[], str | None],
-            *,
-            allow: bool = True,
-            save_prefix: str = "Not saved: ",
-            before: Callable[[], None] | None = None,
-            after: Callable[[], None] | None = None,
-        ) -> None: ...
-        def _run_off_thread(
-            self, work: Callable[[], Any], on_done: Callable[[Any, Exception | None], None]
-        ) -> None: ...
 
     def _new_backups(self) -> None:
         # When the copy now being made to each folder began: one each, so a drive that hangs holds up itself only.
@@ -153,7 +130,7 @@ class BackingUp:
 
         self._run_off_thread(named, done)
 
-    def _back_up(self) -> None:
+    def _back_up(self, *, manual: bool = False) -> None:
         kept = self.till.backups
         assert kept is not None
         started, folder = self.now(), kept.folder
@@ -163,9 +140,15 @@ class BackingUp:
 
         def done(result: Any, error: Exception | None) -> None:
             self._copying.discard(folder)
-            if kept.folder == folder:  # not if the admin has chosen another since
+            same_folder = kept.folder == folder
+            if same_folder:  # not if the admin has chosen another since
                 kept.finished(started, error, self.now())
-            self._tell_backups()
+                if error is not None and self._screen == "backups" and isinstance(self._message, Good):
+                    self._message = ""
+            if manual and error is None and same_folder and self._screen == "backups" and self._elevated:
+                self._emit(Good("Backup saved."))
+            else:
+                self._tell_backups()
 
         self._off_thread(job, done)
         self._tell_backups()
@@ -215,11 +198,22 @@ class BackingUp:
     @Slot()
     def backupChoose(self) -> None:
         def ask() -> None:
+            kept = self.till.backups
+            start = kept.folder.parent if kept is not None and kept.folder is not None else None
             self._backup_picker = FolderPicker(self._importer.default_folder)
-            self._backup_picker.browse(self._importer.folder)
+            if start is not None and start.is_dir():
+                self._backup_picker.browse(start)
             self._picker_files = self._backup_picker.folder_view()
 
         self._backup_does(ask)
+
+    @Slot()
+    def backupRefreshChooser(self) -> None:
+        def refresh(picker: FolderPicker) -> None:
+            picker.error = ""
+            picker.refresh_entries()
+
+        self._picking(refresh)
 
     @Slot(str)
     def backupBrowse(self, folder: str) -> None:
@@ -238,7 +232,7 @@ class BackingUp:
         def cancel() -> None:
             self._backup_picker = None
 
-        self._backup_does(cancel)
+        self._run_action("backups", cancel, allow=self.till.backups is not None)
 
     @Slot()
     def backupUseHere(self) -> None:
@@ -283,6 +277,6 @@ class BackingUp:
             kept = self.till.backups
             assert kept is not None
             if kept.folder is not None and kept.folder not in self._copying:
-                self._back_up()
+                self._back_up(manual=True)
 
         self._backup_does(now)
