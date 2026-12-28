@@ -2833,8 +2833,8 @@ class Controller(
 
         self._clerk = ""
         self._ask_admin("", f"An admin allowed {owner} {what} on the basket here.", allowed)
-        assert self._lock
-        self._lock.instead, self._lock.cancel = hold, f"Hold {owner}'s basket instead"
+        if self._lock is not None:
+            self._lock.instead, self._lock.cancel = hold, f"Hold {owner}'s basket instead"
 
     @Slot()
     def settleUnfinished(self) -> None:
@@ -3357,6 +3357,10 @@ class Controller(
     ) -> None:
         """Ask for the admin passcode, or on first set-up have one chosen."""
         admins = self.till.admins()
+        if not admins:
+            self._lock = None
+            self._emit("No active account can authorize this action.")
+            return
         if any(person.passcode for person in admins):
             self._lock = Lock("admin", then=then, message=message, act=act, record=record)
         else:
