@@ -104,3 +104,27 @@ jobs:
       - run: uv run --locked --extra agent pytest
         env:
           QT_QPA_PLATFORM: offscreen
+
+  package-deb:
+    name: package-deb (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+          cache-suffix: "deb"
+      - name: Build Ubuntu 24.04 .deb package
+        run: packaging/build-deb.sh --output-dir dist
+      - name: Install .deb package
+        run: sudo apt-get update && sudo apt-get install -y ./dist/*.deb
+      - name: Verify installed .deb and SQLCipher driver
+        run: packaging/verify-deb.sh
+      - name: Upload PR .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: not-another-pos-deb-ubuntu-24.04-${{ github.run_id }}-${{ github.run_attempt }}
+          path: dist/*.deb
+          if-no-files-found: error
+          retention-days: 7
