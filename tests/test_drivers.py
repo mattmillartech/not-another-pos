@@ -197,6 +197,43 @@ def test_non_finite_frames_do_not_prevent_later_readings() -> None:
         assert reading is not None and reading.weight == 750
 
 
+@pytest.mark.parametrize(
+    ("weight", "sign"),
+    [
+        ("  1e20", " "),
+        (" 1E+05", " "),
+        ("-1.500", " "),
+        ("-1.500", "-"),
+        ("+1.500", " "),
+        ("+1.500", "-"),
+        (" 1_000", " "),
+        ("      ", " "),
+        ("     .", " "),
+        ("\t1.250", " "),
+    ],
+)
+def test_malformed_digit_frames_are_rejected_and_skipped(weight: str, sign: str) -> None:
+    bad = frame(weight, sign=sign)
+    assert reading_of(bad, 0) is None
+    reading, _ = take_frames(bad + frame("00.750"), 0)
+    assert reading is not None and reading.weight == 750
+
+
+@pytest.mark.parametrize(
+    ("weight", "expected"),
+    [
+        ("  1250", 1_250_000),
+        (" 1250 ", 1_250_000),
+        (" 1.250", 1_250),
+        ("1.250 ", 1_250),
+        ("00.010", 10),
+    ],
+)
+def test_space_padded_fixed_point_frames_still_parse(weight: str, expected: int) -> None:
+    reading = reading_of(frame(weight), 0)
+    assert reading is not None and reading.weight == expected
+
+
 def test_hardware_reuses_transport_for_a_printer_across_settings_changes(monkeypatch: pytest.MonkeyPatch) -> None:
     made: list[Sink] = []
 
