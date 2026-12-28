@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from collections.abc import Callable
+from datetime import date, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
 from ..data.store import Handover, PastSale, Quote
 from ..domain.invoices import WAYS
 from ..domain.money import ONE, money, parse_decimal, quantity_text
+from ..domain.payouts import Period
 from ..domain.receipt import format_weight_breakdown
 from ..domain.refunds import CARDS, CASH, INVOICE
 from .till import SaveFailed, Till
@@ -17,15 +19,30 @@ SALES = 8  # past sales on one page
 LINES = 4  # sale lines on one page
 READ_BACK = 12  # returned lines on one page of the review
 REASONS = ("Changed their mind", "Damaged or spoiled", "Rang up wrong", "Something else")
+DATE_PRESETS = ("all", "today", "yesterday", "week")
+
+
+def date_preset_bounds(preset: str, today: date) -> tuple[int, int] | None:
+    """Epoch-second bounds for a list date preset, or None for all dates."""
+    if preset == "today":
+        return Period(today, today, "").bounds()
+    if preset == "yesterday":
+        day = today - timedelta(days=1)
+        return Period(day, day, "").bounds()
+    if preset == "week":
+        return Period(today - timedelta(days=6), today, "").bounds()
+    return None
 
 
 class RefundDesk:
     """One visit to the Sales / Refund screen. Nothing is written until `confirm`."""
 
-    def __init__(self, till: Till, cash_step: int) -> None:
+    def __init__(self, till: Till, today: Callable[[], date] = date.today) -> None:
         self.till = till
-        self.cash_step = cash_step
+        self.today = today
         self.page = 0
+        self.date_preset = "all"
+        self.query = ""
         self.number: int | None = None
         self.past: PastSale | None = None
         self.done: Handover | None = None
@@ -46,9 +63,32 @@ class RefundDesk:
 
     # ----- what the clerk does -----
 
+    def _bounds(self) -> tuple[int, int] | None:
+        return date_preset_bounds(self.date_preset, self.today())
+
+    def _matched_methods(self) -> tuple[str, ...]:
+        cleaned = self.query.strip().casefold()
+        if not cleaned:
+            return ()
+        keys = [CASH, *CARDS, INVOICE, *self.till.others]
+        return tuple(key for key in keys if cleaned in self.till.method_name(key).casefold())
+
+    def set_date_preset(self, preset: str) -> None:
+        if self.number is None and preset in DATE_PRESETS:
+            self.date_preset, self.page = preset, 0
+
+    def set_query(self, query: str) -> None:
+        if self.number is None:
+            self.query, self.page = " ".join(query.split()), 0
+
+    def reset_filters(self) -> None:
+        if self.number is None:
+            self.date_preset, self.query, self.page = "all", "", 0
+
     def turn(self, by: int) -> None:
         if self.number is None:
-            last = max((self.till.sale_count() - 1) // SALES, 0)
+            count = self.till.sale_count(bounds=self._bounds(), query=self.query, method_keys=self._matched_methods())
+            last = max((count - 1) // SALES, 0)
             self.page = max(0, min(self.page + by, last))
         elif self.reviewing:
             last = max((sum(map(bool, self.back)) - 1) // READ_BACK, 0)
@@ -159,7 +199,6 @@ class RefundDesk:
                 self.reason,
                 quote,
                 frozenset(self.restock),
-                self.cash_step,
                 self.cash_instead,
             )
             self._made = quote
@@ -173,7 +212,7 @@ class RefundDesk:
         if self.number is None or not any(self.back):
             return [], ""
         try:
-            return self.till.quotes(self.number, self.back, self.cash_step, self.cash_instead), ""
+            return self.till.quotes(self.number, self.back, self.cash_instead), ""
         except ValueError as error:  # includes RefundBlocked: the rules allow no way to do it
             return [], str(error)
 
@@ -253,6 +292,11 @@ class RefundDesk:
 
     def view(self) -> dict[str, Any]:
         if self.past is None or self.number is None:
+            bounds = self._bounds()
+            method_keys = self._matched_methods()
+            count = self.till.sale_count(bounds=bounds, query=self.query, method_keys=method_keys)
+            pages = max((count - 1) // SALES + 1, 1)
+            self.page = max(0, min(self.page, pages - 1))
             sales = [
                 {
                     "number": number,
@@ -261,10 +305,20 @@ class RefundDesk:
                     "total": money(total),
                     "refunded": bool(refunds),
                 }
-                for number, at, clerk, total, refunds in self.till.recent_sales(SALES, self.page * SALES)
+                for number, at, clerk, total, refunds in self.till.recent_sales(
+                    SALES, self.page * SALES, bounds=bounds, query=self.query, method_keys=method_keys
+                )
             ]
-            pages = max((self.till.sale_count() - 1) // SALES + 1, 1)
-            return {"mode": "list", "title": "Sales", "sales": sales, "page": self.page, "pages": pages}
+            return {
+                "mode": "list",
+                "title": "Sales",
+                "sales": sales,
+                "page": self.page,
+                "pages": pages,
+                "datePreset": self.date_preset,
+                "query": self.query,
+                "filtered": self.date_preset != "all" or bool(self.query),
+            }
         title = f"Refund  \u00b7  sale {self.number}"
         if self.done is not None:
             return {

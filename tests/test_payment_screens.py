@@ -14,6 +14,7 @@ os.environ.setdefault("QT_QUICK_BACKEND", "software")
 from PySide6.QtCore import QPoint, Qt, qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
+from trial import wait_for_passcode
 
 from napos import demo
 from napos.devices import CashDrawerSimulator, ReceiptPrinterSimulator
@@ -65,6 +66,7 @@ class Shop:
         for digit in code:
             self.app.lockKey(digit)
         self.app.lockOk()
+        wait_for_passcode(self.app)
 
     def admin(self, screen: str) -> dict:
         self.app.go(screen)
@@ -205,7 +207,7 @@ def test_a_part_goes_on_an_invoice_and_it_is_paid_in_cash_later(shop: Shop) -> N
     app.saveCount()
     before = close["expected"]
     app.go("invoices")
-    shop.tap((300, 160))
+    shop.tap((300, 206))
     shop.twice((820, 648))  # Mark as paid
     assert app.view["invoices"]["mode"] == "pay" and not app.view["invoices"]["ready"]
     shop.tap((220, 724))

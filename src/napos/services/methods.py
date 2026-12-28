@@ -189,7 +189,7 @@ class MethodDesk:
                 )
         prod_rows = (
             [
-                {"key": p.key, "name": p.name, "on": one.key in p.eligible}
+                {"key": p.key, "name": p.display_name, "on": one.key in p.eligible}
                 for p in products[mark_page * MARK_PRODUCTS : (mark_page + 1) * MARK_PRODUCTS]
             ]
             if marking and one is not None

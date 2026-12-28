@@ -318,10 +318,10 @@ def test_shopify_variants_take_what_only_the_first_row_says() -> None:
         {},
     )
     assert not result.errors and result.skipped == 1
-    assert [(p.key, p.name, p.category, p.hidden) for p in result.new_products] == [
-        ("tee-small", "Farm Tee - Small", "Gifts", True),
-        ("tee-l", "Farm Tee - Large", "Gifts", True),
-        ("mug", "Mug", "Gifts", False),
+    assert [(p.key, p.name, p.group_name, p.size_label, p.category, p.hidden) for p in result.new_products] == [
+        ("tee-small", "Farm Tee", "Farm Tee", "Small", "Gifts", True),
+        ("tee-l", "Farm Tee", "Farm Tee", "Large", "Gifts", True),
+        ("mug", "Mug", "", "", "Gifts", False),
     ]
     assert result.new_products[0].barcode == "0501"
     # A title with no price is a mistake, not a picture.
@@ -339,10 +339,10 @@ def test_square_rows_get_their_variation_and_fall_back_to_the_token() -> None:
         "T1,Coffee,Regular,,2.50\nT2,Coffee,Large,cof-l,3.50\nT3,Scone,Regular,scone,3.00\n",
         {},
     )
-    assert [(p.key, p.name) for p in result.new_products] == [
-        ("T1", "Coffee - Regular"),
-        ("cof-l", "Coffee - Large"),
-        ("scone", "Scone"),
+    assert [(p.key, p.name, p.group_name, p.size_label) for p in result.new_products] == [
+        ("T1", "Coffee", "Coffee", "Regular"),
+        ("cof-l", "Coffee", "Coffee", "Large"),
+        ("scone", "Scone", "", ""),
     ]
 
 
@@ -350,3 +350,8 @@ def test_mapping_a_column_by_hand_keeps_the_rules_of_the_file() -> None:
     text = SHOPIFY + "tee,Farm Tee,Gifts,Size,Small,,20.00,true,,,active\ntee,,,,Large,,22.00,true,,,\n"
     result = dry_run(text, {}, mapping={"category": ""}, source="shopify")
     assert [p.key for p in result.new_products] == ["tee-small", "tee-large"]
+
+
+def test_favourites_is_refused_as_a_category() -> None:
+    result = dry_run("key,name,price,category\nk1,Item,5.00,FAVOURITES\n", {})
+    assert not result.can_commit

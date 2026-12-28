@@ -14,7 +14,7 @@ os.environ.setdefault("QT_QUICK_BACKEND", "software")
 from PySide6.QtCore import QPoint, Qt, qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
-from trial import open_past_setup
+from trial import open_past_setup, wait_for_passcode
 
 from napos.services.access import hash_passcode
 from napos.ui import importing
@@ -34,6 +34,7 @@ def enter(controller: Controller, code: str = "1234") -> None:
     for digit in code:
         controller.lockKey(digit)
     controller.lockOk()
+    wait_for_passcode(controller)
 
 
 def sell(controller: Controller, *keys: str, vouchers: int = 0, cheese: str = "") -> None:
@@ -165,6 +166,8 @@ def test_a_report_agrees_with_the_day_close_before_and_after_it(screen) -> None:
         controller.key(pressed)
     controller.saveCount()
     controller.finishDay()
+    controller.confirmClose()
+    controller.closeDone()
     controller.start("Alex")
     sell(controller, "tea")
     controller.go("reports")
@@ -197,7 +200,7 @@ def test_claim_sheet_and_payouts_have_their_own_tabs_and_pages(screen) -> None:
     tap(410, 728)  # Next
     assert [row["cells"][0] for row in reports(controller)["rows"]] == ["10", "11"]
     tap(550, 728)
-    tap(638, 92)  # Payouts
+    tap(511, 92)  # Payouts
     tap(185, 510)  # Every payout
     tap(300, 728)
     assert reports(controller)["title"] == "Every payout" and reports(controller)["rows"] == []

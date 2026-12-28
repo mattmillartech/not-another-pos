@@ -1,7 +1,9 @@
 import QtQuick
 
 Item {
-    property var v: app.view
+    id: screen
+    required property var app
+    property var v: screen.app.view
     property var a: v.agent
     property var proposal: a.item || ({})
     component PicturePreview: Column {
@@ -21,25 +23,25 @@ Item {
         }
     }
 
-    Header { title: "ADMIN  ·  Agent proposals"; admin: true }
-    Btn { x: 836; y: 4; width: 180; height: 48; text: "Back to products"; onTapped: app.go("admin") }
+    Header { app: screen.app; title: "ADMIN  ·  Agent proposals"; admin: true }
+    Btn { x: 836; y: 4; width: 180; height: 48; text: "Back to products"; onTapped: screen.app.go("admin") }
 
     Row {
         x: 16; y: 72; spacing: 12
         Btn {
             width: 208; selected: !!a.enabled
             text: a.enabled ? "Agent access: on" : "Agent access: off"
-            onTapped: app.toggleAgent()
+            onTapped: screen.app.toggleAgent()
         }
         Btn {
             width: 250; enabled: !!a.enabled && a.missing > 0
             text: "Ask for pictures (" + (a.missing || 0) + ")"
-            onTapped: app.askAgentPictures()
+            onTapped: screen.app.askAgentPictures()
         }
         Btn {
             width: 240; enabled: !!a.enabled && a.pictures > 0
             text: "Approve all pictures"
-            onTapped: app.approveAgentPictures()
+            onTapped: screen.app.approveAgentPictures()
         }
     }
 
@@ -106,7 +108,7 @@ Item {
     Pager {
         x: 16; y: 696; buttonWidth: 128; labelWidth: 120; barHeight: 56
         page: a.page || 0; pages: a.count || 1; visible: !!proposal.id
-        onTurned: function(delta) { app.turnAgent(delta) }
+        onTurned: function(delta) { screen.app.turnAgent(delta) }
     }
     Row {
         x: 632; y: 696; spacing: 12; visible: !!proposal.id
@@ -114,13 +116,13 @@ Item {
             property string pressedTicket
             width: 182; text: "Reject"; danger: true
             onPressed: pressedTicket = proposal.ticket || ""
-            onTapped: app.reviewAgentProposal(pressedTicket, false)
+            onTapped: screen.app.reviewAgentProposal(pressedTicket, false)
         }
         Btn {
             property string pressedTicket
             width: 182; text: "Approve"; primary: true; enabled: !proposal.problem
             onPressed: pressedTicket = proposal.ticket || ""
-            onTapped: app.reviewAgentProposal(pressedTicket, true)
+            onTapped: screen.app.reviewAgentProposal(pressedTicket, true)
         }
     }
 }
