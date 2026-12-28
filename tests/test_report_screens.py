@@ -3,38 +3,18 @@
 from __future__ import annotations
 
 import csv
-import os
 from pathlib import Path
 
 import pytest
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ.setdefault("QT_QUICK_BACKEND", "software")
-
-from PySide6.QtCore import QPoint, Qt, qInstallMessageHandler
-from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
-from trial import open_past_setup, wait_for_passcode
+from trial import open_past_setup
+from ui_helpers import enter
+from ui_helpers import tap as click_view
 
 from napos.services.access import hash_passcode
 from napos.ui import importing
 from napos.ui.controller import Controller
 from napos.ui.window import make_view
-
-MESSAGES: list[str] = []
-
-
-@pytest.fixture(scope="module")
-def app() -> QGuiApplication:
-    qInstallMessageHandler(lambda kind, context, text: MESSAGES.append(text))
-    return QGuiApplication.instance() or QGuiApplication([])
-
-
-def enter(controller: Controller, code: str = "1234") -> None:
-    for digit in code:
-        controller.lockKey(digit)
-    controller.lockOk()
-    wait_for_passcode(controller)
 
 
 def sell(controller: Controller, *keys: str, vouchers: int = 0, cheese: str = "") -> None:
@@ -71,24 +51,22 @@ def wait(controller: Controller) -> None:
 
 
 @pytest.fixture
-def screen(app, monkeypatch, tmp_path):
+def screen(app, qt_messages: list[str], monkeypatch, tmp_path):
     monkeypatch.setattr(importing, "_usb_roots", list)
     controller = Controller()
-    MESSAGES.clear()
+    qt_messages.clear()
     view = make_view(controller)
     view.show()
 
     def tap(x: int, y: int) -> None:
-        QTest.qWait(30)  # let what was just changed be laid out
-        QTest.mouseClick(view, Qt.MouseButton.LeftButton, pos=QPoint(x, y))
-        QTest.qWait(30)
+        click_view(view, x, y, before_ms=30)  # let what was just changed be laid out
 
     (tmp_path / "Books").mkdir()
     controller.set_import_folder(tmp_path)
     controller.start("Alex")
     yield controller, tap
     view.close()
-    errors = [m for m in MESSAGES if ".qml" in m]
+    errors = [m for m in qt_messages if ".qml" in m]
     assert not errors, errors
 
 

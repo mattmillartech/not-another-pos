@@ -6,7 +6,7 @@ from ctypes import wintypes
 from pathlib import Path
 from unittest.mock import MagicMock, call
 
-from napos.ui.pictures import _windows_removable_roots
+from napos.ui.drives import windows_removable_roots
 
 
 def test_windows_picture_roots_include_usb_fixed_drives_but_skip_the_system_volume() -> None:
@@ -31,7 +31,7 @@ def test_windows_picture_roots_include_usb_fixed_drives_but_skip_the_system_volu
         return True
 
     kernel.DeviceIoControl.side_effect = query
-    assert list(_windows_removable_roots(kernel, drives)) == [Path("E:\\"), Path("F:\\")]
+    assert list(windows_removable_roots(kernel, drives)) == [Path("E:\\"), Path("F:\\")]
     assert kernel.GetDriveTypeW.call_args_list == [call(drive) for drive in drives[1:]]
     assert [args[0] for args, _ in kernel.CreateFileW.call_args_list] == [
         r"\\.\F:",
@@ -47,5 +47,5 @@ def test_windows_picture_roots_include_usb_fixed_drives_but_skip_the_system_volu
 def test_windows_picture_search_skips_volumes_if_system_drive_is_unknown() -> None:
     kernel = MagicMock()
     kernel.GetSystemWindowsDirectoryW.return_value = 0
-    assert list(_windows_removable_roots(kernel, ("E:\\",))) == []
+    assert list(windows_removable_roots(kernel, ("E:\\",))) == []
     kernel.GetDriveTypeW.assert_not_called()

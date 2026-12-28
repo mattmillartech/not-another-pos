@@ -101,7 +101,15 @@ def scanned(products: Iterable[Product], text: str) -> Product | None:
 def _as_sold(product: Product) -> Product:
     """The product without what a sale line does not depend on."""
     return replace(
-        product, stock=None, hidden=False, barcode="", code="", picture=b"", favourite=False, favourite_order=0
+        product,
+        stock=None,
+        hidden=False,
+        barcode="",
+        code="",
+        picture=b"",
+        favourite=False,
+        favourite_order=0,
+        group_name="",
     )
 
 
