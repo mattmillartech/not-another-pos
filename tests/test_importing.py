@@ -175,6 +175,20 @@ def test_linux_default_mount_bases_match_media_run_media_and_mnt(
     ]
 
 
+def test_linux_usb_stick_comes_before_disks_mounted_earlier_under_mnt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    lines = [
+        _mountinfo_line("/mnt/data", source="/dev/sda3"),
+        _mountinfo_line("/mnt/windows", source="/dev/sda4"),
+        _mountinfo_line("/media/till/STICK", source="/dev/sdb1"),
+    ]
+    _patch_linux_mountinfo(monkeypatch, tmp_path, lines, use_tmp_roots=False)
+    monkeypatch.setattr(importing.os.path, "isdir", lambda p: True)
+
+    assert importing._usb_roots() == [("USB: STICK", Path("/media/till/STICK")), ("USB: data", Path("/mnt/data"))]
+
+
 def test_linux_deduplicates_duplicate_mounts_and_symlinks(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     media = tmp_path / "media"
     mnt = tmp_path / "mnt"

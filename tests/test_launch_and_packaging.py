@@ -317,13 +317,27 @@ def test_windows_kiosk_supervisor_does_not_restart_a_till_that_could_not_start(
 
     def fake_run(command: list[str], *, check: bool = False) -> subprocess.CompletedProcess[bytes]:
         commands.append(command)
-        return subprocess.CompletedProcess(command, 1)
+        return subprocess.CompletedProcess(command, 3)
 
     monkeypatch.setattr(supervisor.subprocess, "run", fake_run)
     monkeypatch.setattr(supervisor.time, "sleep", sleeps.append)
 
-    assert supervisor.supervise(["--trial", r"C:\till"]) == 1
+    assert supervisor.supervise(["--trial", r"C:\till"]) == 3
     assert len(commands) == 1 and sleeps == []
+
+
+def test_windows_kiosk_supervisor_gives_up_on_a_till_that_dies_at_every_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    supervisor = _load_windows_supervisor()
+    sleeps: list[float] = []
+    gave_up: list[bool] = []
+    monkeypatch.setattr(supervisor.subprocess, "run", lambda command, **_: subprocess.CompletedProcess(command, 1))
+    monkeypatch.setattr(supervisor.time, "sleep", sleeps.append)
+    monkeypatch.setattr(supervisor, "give_up", lambda: gave_up.append(True))
+
+    assert supervisor.supervise(["--trial", r"C:\till"]) == 1
+    assert gave_up == [True] and len(sleeps) == supervisor.MAX_QUICK_RUNS - 1
 
 
 def test_windows_installer_supervisor_and_cli_wrapper_packaging() -> None:

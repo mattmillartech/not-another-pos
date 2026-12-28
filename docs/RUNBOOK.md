@@ -81,7 +81,7 @@ Enter the spaced 64-hex recovery key at the prompt and press Enter. This calls `
 
 - Source checkout (from the repository root): `uv run --locked napos --trial DIR`
 - Packaged Ubuntu 24.04 LTS, Arch Linux and Fedora: `napos --trial DIR`
-- Packaged Windows 10 and Windows 11 (Command Prompt): `"%LOCALAPPDATA%\Programs\Not Another POS\napos-runtime\python.exe" -I -m napos --trial DIR` (or the Start Menu shortcut for the default `%LOCALAPPDATA%\napos\till` folder)
+- Packaged Windows 10 and Windows 11 (Command Prompt): `napos --trial DIR` (or the Start Menu shortcut for the default `%LOCALAPPDATA%\napos\till` folder)
 
 ### Automatic backups
 
@@ -108,7 +108,7 @@ Close the till, then run the restore command for your install (the packaged kios
 - Packaged Windows 10 and Windows 11 (Command Prompt):
 
   ```
-  "%LOCALAPPDATA%\Programs\Not Another POS\napos-runtime\python.exe" -I -m napos --restore BACKUP.db --trial DIR
+  napos --restore BACKUP.db --trial DIR
   ```
 
 It refuses while a till has `DIR` open. It first makes everything it will put in place in `DIR/till.restoring.part` and checks the database there: it opens with the key, SQLCipher's page check and SQLite's integrity and foreign key checks pass, and this version of the till knows its schema. A backup that fails a check, or a restore stopped up to this point, changes none of the till's files. A check that the disk stops is reported as not made, not as a bad backup. A backup opens only with the key of the till that made it. That key is `DIR/till.key`. Where there is none, or it does not open the backup, as on a new computer whose till was already started once, the command asks for the recovery key of the till that made the backup, without showing it.

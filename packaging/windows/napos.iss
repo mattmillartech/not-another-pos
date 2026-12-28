@@ -89,7 +89,11 @@ var
   Sep: Integer;
 begin
   if not RegQueryStringValue(HKEY_CURRENT_USER, 'Environment', 'Path', OrigPath) then
+  begin
+    if RegValueExists(HKEY_CURRENT_USER, 'Environment', 'Path') then
+      exit;  { there but not readable as text: better no entry than a PATH written over }
     OrigPath := '';
+  end;
   Target := NormalizePathEntry(Dir);
   Remaining := OrigPath;
   while Remaining <> '' do

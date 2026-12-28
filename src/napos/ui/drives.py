@@ -100,6 +100,7 @@ def removable_roots() -> Iterable[Path]:
         yield from windows_removable_roots(windll.kernel32, os.listdrives())
         return
 
+    mounted: list[Path] = []  # fixed disks under /mnt, held back so that they do not take a stick's button
     # Linux desktop automounters use /media or /run/media. Consult the mount list
     # rather than walking those directories or probing every device.
     try:
@@ -115,7 +116,10 @@ def removable_roots() -> Iterable[Path]:
                 mount = mount_parts[4]
                 target = Path(re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), mount))
                 automounted = any(target != base and target.is_relative_to(base) for base in _MEDIA_ROOTS)
-                if automounted or target.parent in _MNT_ROOTS:
+                if automounted:
                     yield target
+                elif target.parent in _MNT_ROOTS:
+                    mounted.append(target)
     except OSError:
         return
+    yield from mounted
