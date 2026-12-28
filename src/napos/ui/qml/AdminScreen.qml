@@ -172,7 +172,7 @@ Item {
             y: 64
             width: 480
             height: 696
-            property bool busy: a.pricing || !!a.editingCost || a.receiving || a.correcting || !!a.editingTare || !!a.editingThreshold || !!a.viewingHistory || !!a.attaching || !!a.marking || !!a.picker.open
+            property bool busy: a.pricing || !!a.editingCost || a.receiving || a.correcting || !!a.editingTare || !!a.editingThreshold || !!a.editingSelling || !!a.viewingHistory || !!a.attaching || !!a.marking || !!a.picker.open
             id: detail
             Label {
                 visible: !a.viewingHistory
@@ -226,8 +226,9 @@ Item {
                         }
                         Row {
                             spacing: 8
-                            Btn { width: 226; height: 48; size: 16; text: "Category: " + a.category; onTapped: componentRoot.app.openPicker("category") }
-                            Btn { width: 226; height: 48; selected: a.weighed; text: a.weighed ? "Sold by weight: yes" : "Sold by weight: no"; onTapped: componentRoot.app.toggleWeighed() }
+                            Btn { width: a.weighed ? 226 : 148; height: 48; size: 16; text: "Category: " + a.category; onTapped: componentRoot.app.openPicker("category") }
+                            Btn { width: a.weighed ? 226 : 148; height: 48; size: a.weighed ? 18 : 16; selected: a.weighed; text: a.weighed ? "Sold by weight: yes" : "Sold by weight: no"; onTapped: componentRoot.app.toggleWeighed() }
+                            Btn { objectName: "sellingBtn"; visible: !a.weighed; width: 148; height: 48; size: 16; selected: a.hasPack || a.decimals; text: a.sellingText || ""; onTapped: componentRoot.app.editSelling() }
                         }
                         Row {
                             spacing: 8
@@ -334,7 +335,7 @@ Item {
                 y: 64
                 width: 480
                 height: 560
-                visible: detail.busy && !a.correcting && !a.attaching && !a.marking && !a.viewingHistory && !a.picker.open
+                visible: detail.busy && !a.correcting && !a.attaching && !a.marking && !a.viewingHistory && !a.editingSelling && !a.picker.open
                 Label {
                     font.pixelSize: Theme.fontH2
                     text: a.editingThreshold
@@ -389,6 +390,41 @@ Item {
                     onTapped: componentRoot.app.pick(a.key)
                 }
                 Label { y: 424; width: 464; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: v.message || (a.pricing ? (a.priceHint || "") : a.editingCost ? (a.costHint || "") : "") }
+            }
+
+            Item {
+                objectName: "sellingPanel"
+                y: 64
+                width: 480
+                height: 572
+                visible: !!a.editingSelling
+                Label { width: 480; font.bold: true; text: "Quantities sold by the piece" }
+                Row {
+                    y: 28
+                    spacing: 8
+                    Btn { width: 236; height: 56; selected: !a.decimals; text: "Whole numbers"; onTapped: componentRoot.app.setDecimals(false) }
+                    Btn { width: 236; height: 56; selected: !!a.decimals; enabled: !a.hasPack; reason: "Remove the pack first"; text: "Up to 2 decimals"; onTapped: componentRoot.app.setDecimals(true) }
+                }
+                Label { y: 96; width: 480; font.bold: true; text: "A pack at its own price" }
+                Row {
+                    y: 124
+                    spacing: 8
+                    enabled: !a.decimals
+                    Btn { width: 156; height: 56; size: 16; text: "Name: " + (a.packName || "none"); onTapped: componentRoot.app.editPackName() }
+                    Btn { width: 156; height: 56; size: 16; selected: a.packField === "size"; text: "Pieces: " + (a.packSize || "none"); onTapped: componentRoot.app.pickPackField("size") }
+                    Btn { width: 152; height: 56; size: 16; selected: a.packField === "price"; text: "Price: $" + (a.packPrice || "0"); onTapped: componentRoot.app.pickPackField("price") }
+                }
+                Keypad { app: componentRoot.app; y: 188; keyHeight: 54; allowDecimal: a.packField === "price" }
+                Column {
+                    x: 344
+                    y: 188
+                    spacing: 8
+                    Btn { width: 136; height: 64; primary: true; text: "Save pack"; enabled: !a.decimals; reason: "Whole numbers only"; onTapped: componentRoot.app.savePack() }
+                    Btn { width: 136; height: 64; text: "Remove pack"; enabled: !!a.hasPack; onTapped: componentRoot.app.removePack() }
+                    Btn { width: 136; height: 64; text: "Done"; onTapped: componentRoot.app.pick(a.key) }
+                }
+                Label { y: 444; width: 480; wrapMode: Text.WordWrap; color: Theme.textMuted; font.pixelSize: Theme.fontSm; text: "A line with at least this many pieces is charged the pack's price per piece." }
+                Label { y: 492; width: 480; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: v.message }
             }
 
             Item {
@@ -586,24 +622,9 @@ Item {
     }
 
     // Busy overlay while off-UI-thread work runs
-    Rectangle {
-        anchors.fill: parent
+    BusyOverlay {
         z: 3
         visible: componentRoot.exportBusy
-        color: Theme.scrimBusy
-        MouseArea { anchors.fill: parent }
-        Rectangle {
-            anchors.centerIn: parent
-            width: 420; height: 120; radius: Theme.radiusLg
-            color: Theme.surface
-            border.color: Theme.selected
-            border.width: 2
-            Label {
-                anchors.centerIn: parent
-                font.pixelSize: Theme.fontTitle
-                font.bold: true
-                text: (a.exportFiles && a.exportFiles.busyText) || "Working..."
-            }
-        }
+        text: (a.exportFiles && a.exportFiles.busyText) || "Working..."
     }
 }

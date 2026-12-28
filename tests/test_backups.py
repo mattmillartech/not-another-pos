@@ -5,12 +5,13 @@ from __future__ import annotations
 import errno
 import os
 import shutil
+import stat
 import threading
 import time
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 import pytest
 from PySide6.QtCore import QCoreApplication
@@ -31,6 +32,12 @@ from napos.ui.controller import Controller, demo_till
 START = datetime(2026, 3, 14, 10, 0).timestamp()
 # rule20-cite: the pause trial.wait_for_passcode already takes between two rounds of Qt events
 PUMP = 0.005
+
+
+class _DiskUsage(NamedTuple):
+    total: int
+    used: int
+    free: int
 
 
 def sell(till: Till, number: int, product: str = "bread") -> None:
@@ -171,6 +178,48 @@ def test_the_tills_own_folder_is_refused(till: Till, tmp_path: Path) -> None:
         folder.mkdir(exist_ok=True)
         with pytest.raises(ValueError, match="other than the till's own"):
             backups.prepare(folder, till.backups.till_folder, "abc123")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need extra rights on Windows")
+def test_a_linked_backup_subfolder_is_refused(till: Till, tmp_path: Path) -> None:
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    subfolder = usb / "napos-backups-abc123"
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    os.chmod(outside, 0o755)
+    subfolder.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ValueError, match="cannot be a link"):
+        backups.prepare(usb, till.backups.till_folder, "abc123")
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o755
+
+    subfolder.unlink()
+    subfolder.symlink_to(till.backups.till_folder, target_is_directory=True)
+    with pytest.raises(ValueError, match="cannot be a link"):
+        backups.prepare(usb, till.backups.till_folder, "abc123")
+
+    subfolder.unlink()
+    subfolder.symlink_to(tmp_path / "missing-target", target_is_directory=True)
+    with pytest.raises(ValueError, match="cannot be a link"):
+        backups.prepare(usb, till.backups.till_folder, "abc123")
+
+
+def test_a_junction_backup_subfolder_is_refused(till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    subfolder = usb / "napos-backups-abc123"
+    subfolder.mkdir()
+    if os.name != "nt":
+        os.chmod(subfolder, 0o755)
+    resolved_subfolder = subfolder.resolve()
+    monkeypatch.setattr(Path, "is_junction", lambda self: self == resolved_subfolder)
+    with pytest.raises(ValueError, match="cannot be a link"):
+        backups.prepare(usb, till.backups.till_folder, "abc123")
+    if os.name != "nt":
+        assert stat.S_IMODE(subfolder.stat().st_mode) == 0o755
 
 
 def test_a_half_copy_left_by_a_power_cut_is_removed(till: Till, tmp_path: Path) -> None:
@@ -398,7 +447,7 @@ def test_nothing_is_removed_when_removing_could_not_make_room(
     usb.mkdir()
     names = older(usb, 3000, 2000, 1000)
     room_for(monkeypatch, 0, "system")
-    monkeypatch.setattr(shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(10, 10, 0))  # type: ignore
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: _DiskUsage(10, 10, 0))
     with pytest.raises(OSError, match="No space"):
         take(till, usb)
     assert [path.name for path in copies(usb)] == names
@@ -761,7 +810,7 @@ def test_the_room_a_copy_needs_is_the_size_of_the_copy(
     names = older(usb, 3000, 2000, 1000)
     freed = sum((usb / name).stat().st_size for name in names[:2])
     free = size - freed - short
-    monkeypatch.setattr(shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(free, 0, free))  # type: ignore
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: _DiskUsage(free, 0, free))
     room_for(monkeypatch, 3, "system")
     if short:
         with pytest.raises(OSError, match="No space"):
@@ -982,7 +1031,7 @@ def test_a_copy_that_will_not_go_is_not_counted_as_room(
     (usb / names[0]).write_bytes(bytes(20_000_000))  # far more than a copy needs, and it will not go
     stuck(monkeypatch, names[0])
     room_for(monkeypatch, 0, "system")
-    monkeypatch.setattr(shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(0, 0, 0))  # type: ignore
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: _DiskUsage(0, 0, 0))
     with pytest.raises(OSError, match="No space"):
         take(till, usb)
     assert [path.name for path in copies(usb)] == names
@@ -996,7 +1045,7 @@ def test_the_newest_good_copy_is_not_given_up_even_where_that_would_make_room(
     names = older(usb, 2000, 1000)
     (usb / names[-1]).write_bytes(bytes(20_000_000))  # removing it, and only it, would be enough
     room_for(monkeypatch, 0, "system")
-    monkeypatch.setattr(shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(0, 0, 0))  # type: ignore
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: _DiskUsage(0, 0, 0))
     with pytest.raises(OSError, match="No space"):
         take(till, usb)
     assert [path.name for path in copies(usb)] == names
@@ -1019,7 +1068,7 @@ def _capacity_limited(monkeypatch: pytest.MonkeyPatch, usb: Path, capacity: int)
     def limited_disk_usage(path: Any) -> Any:
         if Path(path) == usb:
             used = used_bytes()
-            return shutil._ntuple_diskusage(capacity, used, max(0, capacity - used))  # type: ignore[attr-defined]
+            return _DiskUsage(capacity, used, max(0, capacity - used))
         return real_disk_usage(path)
 
     def limited_deliver(local: Path, destination: Path, key: bytes, expected: tuple[int, int]) -> None:
@@ -1102,7 +1151,7 @@ def test_a_drive_slow_to_report_freed_room_does_not_lose_more_copies_than_needed
     names = older(tmp_path, 5000, 4000, 3000, 2000, 1000)
     for name in names:
         (tmp_path / name).write_bytes(bytes(1_000))
-    full_drive = shutil._ntuple_diskusage(5_000, 5_000, 0)  # type: ignore[attr-defined]
+    full_drive = _DiskUsage(5_000, 5_000, 0)
     monkeypatch.setattr(shutil, "disk_usage", lambda path: full_drive)  # says full whatever is removed
 
     assert backups._make_room(tmp_path / backups.name_for(START), 2_000)
@@ -1116,7 +1165,7 @@ def test_a_drive_slow_to_report_freed_room_is_still_given_everything_a_large_cop
     names = older(tmp_path, 5000, 4000, 3000, 2000, 1000)
     for name in names:
         (tmp_path / name).write_bytes(bytes(1_000))
-    full_drive = shutil._ntuple_diskusage(5_000, 5_000, 0)  # type: ignore[attr-defined]
+    full_drive = _DiskUsage(5_000, 5_000, 0)
     monkeypatch.setattr(shutil, "disk_usage", lambda path: full_drive)  # says full whatever is removed
 
     assert backups._make_room(tmp_path / backups.name_for(START), 4_000)

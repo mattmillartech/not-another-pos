@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from functools import lru_cache
 
-from ..domain.money import line_total
+from ..domain.money import shelf_total
 from ..domain.payouts import Payout
 from ..domain.refunds import CASH
 from ..domain.reports import Corrected, Entry, Layout, Payments, VoucherEntry, Way, returned, sold
@@ -111,12 +111,58 @@ class ReportStore:
     def closes(self) -> int:
         return int(self.db.execute("SELECT count(*) FROM day_close").fetchone()[0])
 
-    def close_history(self) -> list[CloseRecord]:
-        """All recorded day closes, newest first."""
-        rows = self.db.execute(
+    def last_close_at(self) -> str | None:
+        """The timestamp of the newest recorded day close, or None if none exist."""
+        row = self.db.execute("SELECT at FROM day_close ORDER BY id DESC LIMIT 1").fetchone()
+        return str(row[0]) if row else None
+
+    @staticmethod
+    def _close_where(seconds: tuple[int, int] | None, variance_only: bool) -> tuple[str, tuple[int, ...]]:
+        clauses: list[str] = []
+        params: list[int] = []
+        if seconds is not None:
+            clauses.append(_between("day_close"))
+            params.extend(seconds)
+        if variance_only:
+            clauses.append("counted <> expected")
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        return where, tuple(params)
+
+    def close_summary(
+        self,
+        seconds: tuple[int, int] | None = None,
+        variance_only: bool = False,
+    ) -> tuple[int, int]:
+        """Return (count, net_variance) for recorded day closes matching the filters."""
+        where, params = self._close_where(seconds, variance_only)
+        row = self.db.execute(
+            f"SELECT count(*), coalesce(sum(counted - expected), 0) FROM day_close{where}",
+            params,
+        ).fetchone()
+        return int(row[0]), int(row[1])
+
+    def close_history(
+        self,
+        seconds: tuple[int, int] | None = None,
+        variance_only: bool = False,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[CloseRecord]:
+        """Recorded day closes matching the filters, newest first."""
+        where, params = self._close_where(seconds, variance_only)
+        sql = (
             "SELECT id, at, closed_by, opening_float, cash_sales, cash_refunds, top_ups, drops,"
-            " payouts, invoice_cash, expected, counted, cash_corrections, denominations FROM day_close ORDER BY id DESC"
-        ).fetchall()
+            " payouts, invoice_cash, expected, counted, cash_corrections, denominations"
+            f" FROM day_close{where} ORDER BY id DESC"
+        )
+        query_params: list[int] = list(params)
+        if limit is not None:
+            sql += " LIMIT ? OFFSET ?"
+            query_params.extend((limit, offset))
+        elif offset:
+            sql += " LIMIT -1 OFFSET ?"
+            query_params.append(offset)
+        rows = self.db.execute(sql, tuple(query_params)).fetchall()
         return [self._close_record(row) for row in rows]
 
     def close_record(self, close_id: int) -> CloseRecord | None:
@@ -196,12 +242,13 @@ class ReportStore:
         found = [
             sold(
                 (when := local(at)).date(), clerk, key, name, category, unit, bool(typed), quantity,
-                line_total(price, quantity), net, tax, points, bool(included), supplier, cost,
+                shelf_total(price, quantity, size, pack), net, tax, points, bool(included), supplier, cost,
                 hour=when.hour, tax_exempt=bool(exempt),
             )
-            for at, clerk, key, name, category, unit, typed, supplier, exempt, cost, quantity, price, net, tax, points, included
+            for at, clerk, key, name, category, unit, typed, supplier, exempt, cost, quantity, price, net, tax, points, included, size, pack
             in self.db.execute(
-                f"SELECT s.at, s.clerk, {line}, l.cost, l.quantity, l.price, l.net, l.tax, l.tax_points, l.tax_included"
+                f"SELECT s.at, s.clerk, {line}, l.cost, l.quantity, l.price, l.net, l.tax, l.tax_points, l.tax_included,"
+                " l.pack_size, l.pack_price"
                 f" FROM sale s JOIN sale_line l ON l.sale_id = s.id WHERE {where} AND l.gift_card_code = '' ORDER BY s.id, l.position",
                 values,
             )

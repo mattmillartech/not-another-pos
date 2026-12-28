@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import logging
 import sys
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TextIO
@@ -28,13 +30,14 @@ from . import demo
 from .data.lock import TillInUse
 from .devices import CashDrawerSimulator, KeyboardScanner, ReceiptPrinterSimulator
 from .devices.hardware import Hardware
+from .diagnostics import bootstrap_diagnostics
 from .domain.money import money
 from .domain.scale import ScaleSimulator
 from .services.restore import Finished, RestoreError, Unfinished, restore
 from .services.till import Till, open_trial
 from .ui.controller import Controller, demo_till
 from .ui.paying_out import add_sample_payouts, demo_payouts
-from .ui.window import make_view
+from .ui.window import make_view, use_bundled_font
 
 RunMode = Literal["demo", "trial"]
 
@@ -121,6 +124,8 @@ def show_problem(message: str) -> None:
     if sys.stderr is not None:
         print(message, file=sys.stderr, flush=True)
     app = QApplication(sys.argv[:1])
+    with suppress(RuntimeError):
+        use_bundled_font()
     QMessageBox.critical(None, "Not Another POS", message)
     del app
 
@@ -194,44 +199,55 @@ def main(argv: list[str] | None = None) -> int:
     options = parse_args(sys.argv[1:] if argv is None else argv)
     if options.restore is not None and options.trial_dir is not None:
         return put_back(options.restore, options.trial_dir)
+    diagnostics = bootstrap_diagnostics(trial_dir=options.trial_dir)
+    log = logging.getLogger(__name__)
     try:
-        till = open_till(options)
-    except TillInUse as error:  # nothing is wrong, so no trace of the program either
-        if in_terminal(sys.stderr):
-            print(error, file=sys.stderr)
-        else:
-            show_problem(str(error))
-        return COULD_NOT_START
-    except Exception as error:
-        if in_terminal(sys.stderr):
-            raise
-        show_problem(str(error))
-        return COULD_NOT_START
-    if options.sample_payouts and till is not None:
         try:
-            print(add_sample_payouts(till))
+            till = open_till(options)
+        except TillInUse as error:  # nothing is wrong, so no trace of the program either
+            log.warning("could not start till: %s", error)
+            if in_terminal(sys.stderr):
+                print(error, file=sys.stderr)
+            else:
+                show_problem(str(error))
+            return COULD_NOT_START
+        except Exception as error:
+            log.exception("could not start till")
+            if in_terminal(sys.stderr):
+                raise
+            show_problem(str(error))
+            return COULD_NOT_START
+        if options.sample_payouts and till is not None:
+            try:
+                print(add_sample_payouts(till))
+            finally:
+                till.close()
+            return 0
+        diagnostics.install_qt_handler()
+        controller: Controller | None = None
+        view: QQuickView | None = None
+        try:
+            app = QGuiApplication(sys.argv[:1])
+            controller = controller_for(till)
+            app.aboutToQuit.connect(controller.close)
+            view = make_view(controller, mode=options.mode)
+            if options.fullscreen:
+                view.showFullScreen()
+            else:
+                view.showMaximized()  # a till's own screen is no bigger than 1024x768, and the pictures scale to fit
+            return app.exec()
+        except Exception:
+            log.exception("till failed during startup or execution")
+            raise
         finally:
-            till.close()
-        return 0
-    controller: Controller | None = None
-    view: QQuickView | None = None
-    try:
-        app = QGuiApplication(sys.argv[:1])
-        controller = controller_for(till)
-        app.aboutToQuit.connect(controller.close)
-        view = make_view(controller, mode=options.mode)
-        if options.fullscreen:
-            view.showFullScreen()
-        else:
-            view.showMaximized()  # a till's own screen is no bigger than 1024x768, and the pictures scale to fit
-        return app.exec()
+            if view is not None:
+                view.setSource(QUrl())  # take the screens down while what they read still exists
+            if controller is not None:
+                controller.close()
+            if till is not None:
+                till.close()
     finally:
-        if view is not None:
-            view.setSource(QUrl())  # take the screens down while what they read still exists
-        if controller is not None:
-            controller.close()
-        if till is not None:
-            till.close()
+        diagnostics.close()
 
 
 if __name__ == "__main__":

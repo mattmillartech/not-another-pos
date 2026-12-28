@@ -7,7 +7,6 @@ Rectangle {
     id: screen
     property var v: screen.app.view
     property var d: v.drawer
-    readonly property bool customReason: !!screen.d.reason && (screen.d.reasons || []).indexOf(screen.d.reason) === -1
     readonly property int footerY: 668
     readonly property int footerHeight: 72
     color: Theme.canvasBg
@@ -33,16 +32,13 @@ Rectangle {
             y: 152
             spacing: 8
             Label { font.pixelSize: Theme.fontTitle; font.bold: true; text: "Reason" }
-            Repeater {
-                model: screen.d.reasons || []
-                Btn { width: 556; selected: screen.d.reason === modelData; text: modelData; onTapped: screen.app.drawerReason(modelData) }
-            }
-            Btn {
-                objectName: "drawerCustomReasonBtn"
-                width: 556
-                selected: screen.customReason
-                text: screen.customReason ? screen.d.reason : "Type another reason"
-                onTapped: screen.app.drawerTypeReason()
+            ReasonPicker {
+                reasons: screen.d.reasons
+                reason: screen.d.reason || ""
+                buttonWidth: 556
+                customObjectName: "drawerCustomReasonBtn"
+                onReasonPicked: function(value) { screen.app.drawerReason(value) }
+                onCustomTapped: screen.app.drawerTypeReason()
             }
         }
 

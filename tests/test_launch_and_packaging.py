@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
+import configparser
 import importlib.machinery
 import importlib.util
+import json
+import os
+import shutil
+import site
+import stat
 import subprocess
 import sys
 import tomllib
@@ -212,6 +218,17 @@ def test_starter_packaging_templates_exist_and_match_pyproject() -> None:
         assert "till.key" not in unit
         assert "PRAGMA key" not in unit
 
+        parser = configparser.ConfigParser(interpolation=None)
+        parser.optionxform = str  # type: ignore[assignment]
+        parser.read_string(unit)
+        assert parser["Unit"]["StartLimitIntervalSec"] == "60"
+        assert parser["Unit"]["StartLimitBurst"] == "5"
+        assert "StartLimitIntervalSec" not in parser["Service"]
+        assert "StartLimitBurst" not in parser["Service"]
+        assert parser["Service"]["Restart"] == "on-failure"
+        assert parser["Service"]["RestartSec"] == "3"
+        assert parser["Service"]["RestartPreventExitStatus"] == "3"
+
     # Verify Debian starter metadata
     deb_control = (ROOT / "packaging" / "debian" / "control").read_text(encoding="utf-8")
     assert f"Source: {name}" in deb_control
@@ -263,7 +280,9 @@ def test_windows_kiosk_supervisor_clean_exit_does_not_restart(monkeypatch: pytes
     commands: list[list[str]] = []
     sleeps: list[float] = []
 
-    def fake_run(command: list[str], *, check: bool = False) -> subprocess.CompletedProcess[bytes]:
+    def fake_run(command: list[str], *, check: bool = False, **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        if kwargs.get("capture_output"):
+            return subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
         assert check is False
         commands.append(command)
         return subprocess.CompletedProcess(command, 0)
@@ -280,14 +299,16 @@ def test_windows_kiosk_supervisor_clean_exit_does_not_restart(monkeypatch: pytes
     assert sleeps == []
 
 
-def test_windows_kiosk_supervisor_restarts_after_nonzero_exit(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_windows_kiosk_supervisor_restarts_after_nonzero_exit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     supervisor = _load_windows_supervisor()
 
     return_codes = iter([4294967295, 3221225477, 0])  # killed, then an access violation
     commands: list[list[str]] = []
     sleeps: list[float] = []
 
-    def fake_run(command: list[str], *, check: bool = False) -> subprocess.CompletedProcess[bytes]:
+    def fake_run(command: list[str], *, check: bool = False, **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        if kwargs.get("capture_output"):
+            return subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
         assert check is False
         commands.append(command)
         return subprocess.CompletedProcess(command, next(return_codes))
@@ -298,6 +319,7 @@ def test_windows_kiosk_supervisor_restarts_after_nonzero_exit(monkeypatch: pytes
     code = supervisor.supervise(
         ["--trial", r"C:\till", "--fullscreen"],
         executable=r"C:\Program\napos-runtime\pythonw.exe",
+        log_dir=tmp_path / "logs",
     )
 
     assert code == 0
@@ -315,7 +337,9 @@ def test_windows_kiosk_supervisor_does_not_restart_a_till_that_could_not_start(
     commands: list[list[str]] = []
     sleeps: list[float] = []
 
-    def fake_run(command: list[str], *, check: bool = False) -> subprocess.CompletedProcess[bytes]:
+    def fake_run(command: list[str], *, check: bool = False, **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        if kwargs.get("capture_output"):
+            return subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
         commands.append(command)
         return subprocess.CompletedProcess(command, 3)
 
@@ -327,7 +351,7 @@ def test_windows_kiosk_supervisor_does_not_restart_a_till_that_could_not_start(
 
 
 def test_windows_kiosk_supervisor_gives_up_on_a_till_that_dies_at_every_start(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     supervisor = _load_windows_supervisor()
     sleeps: list[float] = []
@@ -336,7 +360,7 @@ def test_windows_kiosk_supervisor_gives_up_on_a_till_that_dies_at_every_start(
     monkeypatch.setattr(supervisor.time, "sleep", sleeps.append)
     monkeypatch.setattr(supervisor, "give_up", lambda: gave_up.append(True))
 
-    assert supervisor.supervise(["--trial", r"C:\till"]) == 1
+    assert supervisor.supervise(["--trial", r"C:\till"], log_dir=tmp_path / "logs") == 1
     assert gave_up == [True] and len(sleeps) == supervisor.MAX_QUICK_RUNS - 1
 
 
@@ -377,3 +401,232 @@ def test_windows_installer_supervisor_and_cli_wrapper_packaging() -> None:
     build_ps1 = (ROOT / "packaging" / "ci" / "build-windows.ps1").read_text(encoding="utf-8")
     assert 'Copy-Item "$root\\packaging\\windows\\napos-kiosk-watch.pyw" $payload' in build_ps1
     assert 'Copy-Item "$root\\packaging\\windows\\napos.cmd" $payload' in build_ps1
+
+
+def test_windows_kiosk_supervisor_logs_crash_exits_and_not_final_exits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    supervisor = _load_windows_supervisor()
+    log_dir = tmp_path / "trial" / "logs"
+
+    # Clean exit (0) and could-not-start (3) must not write crash-exit records.
+    for final_code in (0, 3):
+        monkeypatch.setattr(
+            supervisor.subprocess,
+            "run",
+            lambda command, *, check=False, code=final_code, **kwargs: (
+                subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
+                if kwargs.get("capture_output")
+                else subprocess.CompletedProcess(command, code)
+            ),
+        )
+        assert supervisor.supervise(["--trial", str(tmp_path / "trial")], log_dir=log_dir) == final_code
+    assert not (log_dir / "supervisor.log").exists()
+
+    # Non-0 and non-3 exits append crash-exit records with UTC timestamp, exit code, duration, and quick count.
+    return_codes = iter([1, 3221225477, 0])
+    sleeps: list[float] = []
+
+    def fake_crash_run(
+        command: list[str], *, check: bool = False, **kwargs: object
+    ) -> subprocess.CompletedProcess[bytes]:
+        if kwargs.get("capture_output"):
+            return subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
+        return subprocess.CompletedProcess(command, next(return_codes))
+
+    monkeypatch.setattr(supervisor.subprocess, "run", fake_crash_run)
+    monkeypatch.setattr(supervisor.time, "sleep", sleeps.append)
+
+    code = supervisor.supervise(["--trial", str(tmp_path / "trial")], log_dir=log_dir)
+    assert code == 0
+    assert sleeps == [supervisor.RESTART_DELAY_SECONDS, supervisor.RESTART_DELAY_SECONDS]
+
+    log_file = log_dir / "supervisor.log"
+    lines = log_file.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+    assert "exit_code=1 " in lines[0]
+    assert "quick_restarts=1/5 action=restart" in lines[0]
+    assert "exit_code=3221225477 " in lines[1]
+    assert "quick_restarts=2/5 action=restart" in lines[1]
+
+
+def test_windows_kiosk_supervisor_rotates_bounded_log_and_give_up_mentions_log_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    supervisor = _load_windows_supervisor()
+    log_dir = tmp_path / "trial" / "logs"
+
+    for index in range(8):
+        supervisor.record_crash_exit(
+            log_dir,
+            exit_code=1,
+            run_seconds=1.5,
+            quick_restarts=index + 1,
+            action="restart",
+            max_bytes=120,
+            backup_count=2,
+        )
+
+    assert (log_dir / "supervisor.log").is_file()
+    assert (log_dir / "supervisor.log.1").is_file()
+    assert (log_dir / "supervisor.log.2").is_file()
+    assert not (log_dir / "supervisor.log.3").exists()
+    if os.name != "nt":
+        assert stat.S_IMODE(log_dir.stat().st_mode) == 0o700
+        assert stat.S_IMODE((log_dir / "supervisor.log").stat().st_mode) == 0o600
+        assert stat.S_IMODE((log_dir / "supervisor.log.1").stat().st_mode) == 0o600
+
+    # After MAX_QUICK_RUNS crashes, give_up() message points to the log folder.
+    sleeps: list[float] = []
+    monkeypatch.setattr(
+        supervisor.subprocess,
+        "run",
+        lambda command, *, check=False, **kwargs: (
+            subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
+            if kwargs.get("capture_output")
+            else subprocess.CompletedProcess(command, 2)
+        ),
+    )
+    monkeypatch.setattr(supervisor.time, "sleep", sleeps.append)
+    shown: list[str] = []
+    monkeypatch.setattr(supervisor, "give_up", lambda: shown.append(supervisor.give_up_message()))
+
+    assert supervisor.supervise(["--trial", str(tmp_path / "trial")]) == 2
+    assert len(shown) == 1
+    assert str(log_dir) in shown[0]
+    lines = (log_dir / "supervisor.log").read_text(encoding="utf-8").splitlines()
+    assert lines[-1].endswith("quick_restarts=5/5 action=give_up")
+
+
+def test_windows_kiosk_supervisor_handles_missing_captured_stdout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from napos.data import permissions
+
+    supervisor = _load_windows_supervisor()
+    monkeypatch.setattr(supervisor.subprocess, "run", lambda command, **_: subprocess.CompletedProcess(command, 0))
+
+    assert supervisor._run_windows_tool("whoami.exe", "/user", "/fo", "csv", "/nh") == ""
+    supervisor._fallback_windows_acl(tmp_path / "logs", "(OI)(CI)(F)")
+    assert permissions._run("whoami.exe", "/user", "/fo", "csv", "/nh") == ""
+
+
+def test_linux_install_runtime_and_verify_scripts_use_python_isolated_mode() -> None:
+    install_runtime = (ROOT / "packaging" / "linux" / "install-runtime.sh").read_text(encoding="utf-8")
+    assert "exec /usr/bin/python3 -I -c" in install_runtime
+    assert 'runpy.run_module("napos", run_name="__main__", alter_sys=True)' in install_runtime
+    assert "PYTHONPATH" not in install_runtime
+    assert " -P " not in install_runtime
+
+    verify_linux = (ROOT / "packaging" / "ci" / "verify-linux.sh").read_text(encoding="utf-8")
+    assert " -P" not in verify_linux
+    assert "usercustomize.py" in verify_linux
+    assert "PYTHONUSERBASE=" in verify_linux
+    assert "PYTHONPATH=" in verify_linux
+    assert "/usr/bin/napos-gui" in verify_linux
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell launcher")
+def test_linux_install_runtime_generated_launchers_isolate_env_and_forward_args(tmp_path: Path) -> None:
+    staging_root = tmp_path / "staging"
+    wheelhouse = tmp_path / "wheelhouse"
+    wheelhouse.mkdir()
+    (wheelhouse / "requirements.txt").write_text("", encoding="utf-8")
+    app_wheel = tmp_path / "not_another_pos-0.0.1-py3-none-any.whl"
+    app_wheel.write_bytes(b"")
+
+    true_bin = shutil.which("true")
+    assert true_bin is not None
+    result = subprocess.run(
+        [
+            "sh",
+            str(ROOT / "packaging" / "linux" / "install-runtime.sh"),
+            true_bin,
+            str(staging_root),
+            str(wheelhouse),
+            str(app_wheel),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+
+    fake_runtime = tmp_path / "runtime"
+    (fake_runtime / "napos").mkdir(parents=True)
+    (fake_runtime / "napos" / "__init__.py").write_text("", encoding="utf-8")
+    (fake_runtime / "napos" / "__main__.py").write_text(
+        "import json, sys\nprint(json.dumps({'argv': sys.argv, 'path': sys.path, 'isolated': sys.flags.isolated}))\n",
+        encoding="utf-8",
+    )
+
+    # Prefer the base interpreter outside any virtualenv so PYTHONUSERBASE would be loaded without -I.
+    base_python = Path(sys.base_prefix) / "bin" / "python3"
+    python_bin = str(base_python) if base_python.is_file() else sys.executable
+
+    poison_userbase = tmp_path / "poison-userbase"
+    user_site_out = subprocess.run(
+        [python_bin, "-c", "import site; print(site.getusersitepackages())"],
+        env={**os.environ, "PYTHONUSERBASE": str(poison_userbase)},
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    user_site = Path(user_site_out)
+    user_site.mkdir(parents=True, exist_ok=True)
+    (user_site / "usercustomize.py").write_text(
+        'raise SystemExit("usercustomize.py should not run under -I")\n',
+        encoding="utf-8",
+    )
+
+    poison_pythonpath = tmp_path / "poison-pythonpath"
+    (poison_pythonpath / "napos").mkdir(parents=True)
+    (poison_pythonpath / "napos" / "__init__.py").write_text(
+        'raise SystemExit("PYTHONPATH napos should not import under -I")\n',
+        encoding="utf-8",
+    )
+    (poison_pythonpath / "napos" / "__main__.py").write_text(
+        'raise SystemExit("PYTHONPATH napos.__main__ should not run under -I")\n',
+        encoding="utf-8",
+    )
+
+    cli_flags = ["--trial", str(tmp_path / "till"), "--fullscreen"]
+    for name in ("napos", "napos-gui"):
+        launcher = staging_root / "usr" / "bin" / name
+        assert launcher.is_file()
+        assert stat.S_IMODE(launcher.stat().st_mode) == 0o755
+
+        script = launcher.read_text(encoding="utf-8")
+        assert "/usr/bin/python3 -I" in script
+        assert "PYTHONPATH" not in script
+        assert " -P " not in script
+
+        # Point the generated wrapper at the test interpreter and fake runtime to verify runtime behavior.
+        executable_copy = tmp_path / f"test-{name}"
+        executable_copy.write_text(
+            script.replace("/usr/bin/python3", python_bin).replace("/usr/lib/napos-runtime", str(fake_runtime)),
+            encoding="utf-8",
+        )
+        executable_copy.chmod(0o755)
+
+        env = {
+            **os.environ,
+            "PYTHONUSERBASE": str(poison_userbase),
+            "PYTHONPATH": str(poison_pythonpath),
+        }
+        run = subprocess.run(
+            [str(executable_copy), *cli_flags],
+            env=env,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        assert run.returncode == 0, run.stderr
+        payload = json.loads(run.stdout)
+        assert payload["isolated"] == 1
+        assert payload["argv"][0] == str(fake_runtime / "napos" / "__main__.py")
+        assert payload["argv"][1:] == cli_flags
+        assert payload["path"][0] == str(fake_runtime)
+        assert str(poison_pythonpath) not in payload["path"]
+        assert str(user_site) not in payload["path"]
+        assert site.getusersitepackages() not in payload["path"]
