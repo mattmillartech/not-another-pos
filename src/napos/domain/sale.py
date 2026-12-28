@@ -16,9 +16,18 @@ from .tax import TaxSettings, tax_on
 
 CUSTOM_LABEL = "Custom amount"
 MAX_CUSTOM = 100_000  # cents: the most one custom amount may be
+MAX_NOTE = 240  # characters: the most a line or sale note may be
 MAX_PICTURE_BYTES = 64 * 1024  # enough for a 320-pixel catalogue picture
 NO_SUPPLIER = "No supplier"  # what a report calls the products that have none
 CUSTOM_GROUP = "Custom amounts"  # and the lines that are not products
+
+
+def clean_note(note: str) -> str:
+    """Normalize whitespace in a line or sale note and enforce the maximum length."""
+    clean = " ".join(note.split())
+    if len(clean) > MAX_NOTE:
+        raise ValueError(f"Use {MAX_NOTE} characters or fewer.")
+    return clean
 
 
 def supplier_problem(name: str) -> str:
@@ -162,6 +171,7 @@ class Line:
 
     tare_weight: int = 0  # thousandths, already taken off `quantity`
     tare_source: str = ""  # "", "preset", "scale", or "manual"
+    note: str = ""  # optional free-text note for this line
 
     def __post_init__(self) -> None:
         if self.tare_weight < 0:
@@ -266,6 +276,7 @@ class Sale:
     methods: dict[str, Method] = field(default_factory=dict)  # the till's configured methods
     discount: Discount | None = None
     expected: int | None = None  # the total saved with a restored checkout, while its payments stand
+    note: str = ""  # optional free-text note for the whole sale
 
     @property
     def shelf_total(self) -> int:
@@ -314,6 +325,17 @@ class Sale:
     def set_discount(self, discount: Discount | None) -> None:
         self._editable()
         self.discount = discount
+
+    def set_note(self, note: str) -> None:
+        """Set or clear the free-text note on the whole sale."""
+        self._editable()
+        self.note = clean_note(note)
+
+    def set_line_note(self, index: int, note: str) -> None:
+        """Set or clear the free-text note on `self.lines[index]`."""
+        self._editable()
+        clean = clean_note(note)
+        self.lines[index] = replace(self.lines[index], note=clean)
 
     def set_line_discount(self, index: int, kind: str = "", value: int = 0, label: str = "") -> None:
         """Apply or clear a per-line discount or one-off price override on `self.lines[index]`."""
@@ -547,6 +569,7 @@ class Sale:
                     and (line.tax_points, line.tax_included) == (new.tax_points, new.tax_included)
                     and (line.discount_kind, line.discount_value, line.discount_cents)
                     == (new.discount_kind, new.discount_value, new.discount_cents)
+                    and line.note == new.note
                 ):
                     line.quantity += quantity
                     return
@@ -784,6 +807,7 @@ class ParkedCart:
     note: str = ""
     checkout: str = ""  # kept, so payments reversed before it was parked still belong to its sale
     resumed: bool = False  # it was on the sale screen, and its sale was never finished
+    sale_note: str = ""  # printed note on the sale itself, separate from the private hold label `note`
 
     @property
     def item_count(self) -> int:
@@ -792,7 +816,7 @@ class ParkedCart:
     @property
     def sale(self) -> Sale:
         """The basket as it was priced, for its totals."""
-        return Sale(lines=[replace(line) for line in self.lines], discount=self.discount)
+        return Sale(lines=[replace(line) for line in self.lines], discount=self.discount, note=self.sale_note)
 
     @property
     def total(self) -> int:

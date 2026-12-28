@@ -95,7 +95,7 @@ Item {
                 Rectangle {
                     width: 600; height: 116; radius: Theme.radiusMd; color: Theme.surface; border.color: Theme.borderSubtle
                     Label { x: 12; y: 8; width: 440; elide: Text.ElideRight; font.bold: true; text: modelData.name }
-                    Label { x: 12; y: 35; width: 576; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: modelData.sold }
+                    Label { x: 12; y: 35; width: 576; elide: Text.ElideRight; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: modelData.note ? modelData.sold + " \u00b7 Note: " + modelData.note : modelData.sold }
                     Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 10; font.pixelSize: Theme.fontHeading; text: modelData.amount }
                     Btn { x: 12; y: 60; width: 220; height: 48; visible: modelData.counted; selected: modelData.restock; text: modelData.restock ? "Back into stock: yes" : "Back into stock: no"; onTapped: screen.app.refundRestock(modelData.row) }
                     Row {
@@ -193,6 +193,7 @@ Item {
         x: 624; y: 64; spacing: 8
         visible: (screen.mode === "sale" && !screen.typing) || screen.mode === "review"
         Label { width: 392; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight; color: Theme.textMuted; text: screen.r.paid || "" }
+        Label { visible: !!screen.r.saleNote; width: 392; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: screen.r.saleNote ? "Note: " + screen.r.saleNote : "" }
         Label { font.pixelSize: Theme.fontHeading; text: "Give back" }
         Label { visible: !screen.r.gives || screen.r.gives.length === 0; font.pixelSize: Theme.fontDisplayLg; font.bold: true; text: "$0.00" }
         Repeater {
