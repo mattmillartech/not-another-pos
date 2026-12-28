@@ -25,7 +25,7 @@ Item {
         anchors.horizontalCenter: parent.horizontalCenter
         y: 164
         font.pixelSize: Theme.fontDisplaySm
-        text: "Who is selling?"
+        text: "Sign in"
     }
     Grid {
         anchors.horizontalCenter: parent.horizontalCenter
