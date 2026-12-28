@@ -136,15 +136,11 @@ Item {
         x: 624; y: 80; spacing: 8
         visible: screen.reversing
         Label { font.pixelSize: Theme.fontTitle; font.bold: true; text: "Why is it reversed?" }
-        Repeater {
-            model: screen.p.reasons || []
-            Btn { width: 392; selected: screen.p.reason === modelData; text: modelData; onTapped: screen.app.payoutReason(modelData) }
-        }
-        Btn {
-            property bool typed: !!screen.p.reason && screen.p.reasons.indexOf(screen.p.reason) < 0
-            width: 392; selected: typed
-            text: typed ? screen.p.reason : "Type another reason"
-            onTapped: screen.app.payoutTypeReason()
+        ReasonPicker {
+            reasons: screen.p.reasons
+            reason: screen.p.reason || ""
+            onReasonPicked: function(value) { screen.app.payoutReason(value) }
+            onCustomTapped: screen.app.payoutTypeReason()
         }
         Label {
             width: 392; wrapMode: Text.WordWrap

@@ -255,15 +255,11 @@ Item {
         visible: screen.mode === "undo"
         Label { font.pixelSize: Theme.fontTitle; font.bold: true; text: "Why undo this payment?" }
         Label { width: 392; visible: !!(screen.i.undoSummary); wrapMode: Text.WordWrap; font.pixelSize: Theme.fontBodySm; font.bold: true; color: Theme.selected; text: screen.i.undoSummary || "" }
-        Repeater {
-            model: screen.i.reasons || []
-            Btn { width: 392; selected: screen.i.reason === modelData; text: modelData; onTapped: screen.app.invoiceReason(modelData) }
-        }
-        Btn {
-            property bool typed: !!screen.i.reason && screen.i.reasons.indexOf(screen.i.reason) < 0
-            width: 392; selected: typed
-            text: typed ? screen.i.reason : "Type another reason"
-            onTapped: screen.app.invoiceTypeReason()
+        ReasonPicker {
+            reasons: screen.i.reasons
+            reason: screen.i.reason || ""
+            onReasonPicked: function(value) { screen.app.invoiceReason(value) }
+            onCustomTapped: screen.app.invoiceTypeReason()
         }
         Label { width: 392; wrapMode: Text.WordWrap; text: "The payment stays on record, with an entry that undoes it, and its amount is owed again." }
     }
