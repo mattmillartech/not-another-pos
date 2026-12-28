@@ -15,15 +15,15 @@ Item {
     Item {
         visible: screen.p.mode === "exception"
         Rectangle {
-            width: 600; height: 268; radius: 8; color: "#fdf0ee"; border.color: "#a3261b"; border.width: 3
-            Label { x: 20; y: 16; font.pixelSize: 30; font.bold: true; color: "#a3261b"; text: "Exception: " + screen.p.stagedCard }
+            width: 600; height: 268; radius: Theme.radiusMd; color: Theme.dangerSurface; border.color: Theme.danger; border.width: 3
+            Label { x: 20; y: 16; font.pixelSize: Theme.fontH2; font.bold: true; color: Theme.danger; text: "Exception: " + screen.p.stagedCard }
             Label {
-                x: 20; y: 64; width: 560; wrapMode: Text.WordWrap; font.pixelSize: 20
+                x: 20; y: 64; width: 560; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontLg
                 text: screen.p.stagedCard + " is not a usual way of paying here. Ask for debit or cash first."
             }
-            Label { x: 20; y: 132; font.pixelSize: 18; text: "To take on the terminal" }
-            Label { x: 20; y: 156; font.pixelSize: 56; font.bold: true; text: screen.p.splitAmount }
-            Label { x: 20; y: 232; font.pixelSize: 16; color: "#4a545e"; text: "It is kept apart from debit in the reports and at Close day." }
+            Label { x: 20; y: 132; font.pixelSize: Theme.fontBody; text: "To take on the terminal" }
+            Label { x: 20; y: 156; font.pixelSize: Theme.fontDisplayXl; font.bold: true; text: screen.p.splitAmount }
+            Label { x: 20; y: 232; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: "It is kept apart from debit in the reports and at Close day." }
         }
         Btn { y: 292; width: 600; height: 80; size: 22; danger: true; text: "Take " + screen.p.stagedCard.toLowerCase() + " this once"; onTapped: screen.app.takeException() }
         Btn { x: 164; y: 440; width: 316; height: 72; size: 20; text: "No, another way"; onTapped: screen.app.cancelCard() }
@@ -32,7 +32,7 @@ Item {
     // ----- which of the methods the owner set up -----
     Item {
         visible: screen.p.mode === "pick"
-        Label { font.pixelSize: 24; font.bold: true; text: "Which payment method?" }
+        Label { font.pixelSize: Theme.fontHeading; font.bold: true; text: "Which payment method?" }
         Grid {
             y: 44; columns: 2; spacing: 8
             Repeater {
@@ -46,7 +46,7 @@ Item {
     // ----- vouchers of a fixed value -----
     Item {
         visible: screen.p.mode === "voucher"
-        Label { width: 600; font.pixelSize: 24; font.bold: true; text: (screen.o.name || "") + ", " + (screen.o.value || "") + " each" }
+        Label { width: 600; font.pixelSize: Theme.fontHeading; font.bold: true; text: (screen.o.name || "") + ", " + (screen.o.value || "") + " each" }
         Row {
             y: 44; spacing: 8
             Btn { width: 88; height: 72; size: 28; text: "\u2212"; enabled: !!screen.o.canLess; onTapped: screen.app.voucherStep(-1) }
@@ -58,9 +58,9 @@ Item {
     // ----- any amount in another method -----
     Item {
         visible: screen.p.mode === "amount"
-        Label { width: 600; font.pixelSize: 24; font.bold: true; text: screen.o.name || "" }
+        Label { width: 600; font.pixelSize: Theme.fontHeading; font.bold: true; text: screen.o.name || "" }
         Label { y: 44; text: "Amount taken" }
-        Label { y: 68; width: 256; font.pixelSize: 44; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 18; font.bold: true; text: screen.o.typed || "" }
+        Label { y: 68; width: 256; font.pixelSize: Theme.fontDisplayMd; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 18; font.bold: true; text: screen.o.typed || "" }
         Keypad { app: screen.app; x: 272; y: 44 }
     }
     Column {
@@ -71,8 +71,8 @@ Item {
         Label { text: "Pays: " + (screen.o.applied || "") }
         Label { visible: !screen.o.givesChange && screen.p.mode === "voucher"; text: "Given up, no change: " + (screen.o.unused || "") }
         Label { visible: !!screen.o.givesChange; font.bold: true; text: "Change in cash: " + (screen.o.change || "") }
-        Label { width: parent.width; wrapMode: Text.WordWrap; font.bold: true; font.pixelSize: screen.p.mode === "amount" ? 24 : 32; text: (screen.o.remaining || "") + " remaining" }
-        Label { visible: !!screen.o.problem; width: parent.width; wrapMode: Text.WordWrap; font.bold: true; color: "#a3261b"; text: screen.o.problem || "" }
+        Label { width: parent.width; wrapMode: Text.WordWrap; font.bold: true; font.pixelSize: screen.p.mode === "amount" ? Theme.fontHeading : Theme.fontH1; text: (screen.o.remaining || "") + " remaining" }
+        Label { visible: !!screen.o.problem; width: parent.width; wrapMode: Text.WordWrap; font.bold: true; color: Theme.danger; text: screen.o.problem || "" }
     }
     Row {
         y: 440; spacing: 8
@@ -84,8 +84,8 @@ Item {
     // ----- an invoice -----
     Item {
         visible: screen.p.mode === "invoice"
-        Label { width: 600; font.pixelSize: 24; font.bold: true; text: "Invoice for " + (screen.bill.amount || "") }
-        Label { y: 32; width: 600; font.pixelSize: 16; color: "#4a545e"; text: "Owed until the admin marks it as paid." + (screen.bill.remaining ? " " + screen.bill.remaining + " is left to pay now." : "") }
+        Label { width: 600; font.pixelSize: Theme.fontHeading; font.bold: true; text: "Invoice for " + (screen.bill.amount || "") }
+        Label { y: 32; width: 600; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: "Owed until the admin marks it as paid." + (screen.bill.remaining ? " " + screen.bill.remaining + " is left to pay now." : "") }
         Row {
             y: 64; spacing: 8
             Btn { width: 392; height: 64; size: 20; selected: !!screen.bill.customer; text: screen.bill.customer ? "For " + screen.bill.customer : "Type the customer's name"; onTapped: screen.app.invoiceTypeCustomer() }
@@ -125,7 +125,7 @@ Item {
             onTurned: function(delta) { screen.app.invoiceCustomersTurn(delta) }
         }
         Label {
-            y: 360; width: 600; font.pixelSize: 14; color: "#4a545e"
+            y: 360; width: 600; font.pixelSize: Theme.fontSm; color: Theme.textMuted
             text: "Payment terms" + (screen.bill.dueText ? "  \u00b7  " + screen.bill.dueText : "")
         }
         Row {

@@ -9,10 +9,10 @@ Rectangle {
     y: 64
     width: 1024
     height: 704
-    color: "#eef1f4"
+    color: Theme.canvasBg
     MouseArea { anchors.fill: parent }  // nothing under it is reached
 
-    Label { x: 8; width: 664; height: 56; verticalAlignment: Text.AlignVCenter; font.pixelSize: 24; font.bold: true; text: picker.p.title || "" }
+    Label { x: 8; width: 664; height: 56; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontHeading; font.bold: true; text: picker.p.title || "" }
     Btn { x: 680; width: 160; selected: !!picker.p.query; text: picker.p.query ? "Show all" : "Search"; onTapped: picker.app.searchPicker() }
     Btn { x: 848; width: 168; text: "Cancel"; onTapped: picker.app.closePicker() }
     ChoiceButtons {
@@ -27,8 +27,8 @@ Rectangle {
         width: 1008
         visible: (picker.p.choices || []).length === 0
         horizontalAlignment: Text.AlignHCenter
-        color: "#5b6670"
-        font.pixelSize: 22
+        color: Theme.textSubtle
+        font.pixelSize: Theme.fontTitle
         text: picker.p.empty || ""
     }
     Pager {
@@ -45,7 +45,7 @@ Rectangle {
         wrapMode: Text.WordWrap
         maximumLineCount: 3
         font.bold: true
-        color: "#a3261b"
+        color: Theme.danger
         text: picker.app.view.message
     }
     Btn {

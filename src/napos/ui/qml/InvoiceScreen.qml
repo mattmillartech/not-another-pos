@@ -50,13 +50,13 @@ Item {
             }
         }
         Rectangle {
-            x: 624; y: 64; width: 392; height: 64; radius: 8
-            color: "white"
-            border.color: "#8b949e"
+            x: 624; y: 64; width: 392; height: 64; radius: Theme.radiusMd
+            color: Theme.surface
+            border.color: Theme.border
             Label { x: 14; y: 8; font.pixelSize: 17; font.bold: true; text: "Owed in all" }
-            Label { anchors.right: parent.right; anchors.rightMargin: 14; y: 5; font.pixelSize: 22; font.bold: true; text: screen.i.totalOwed || "" }
-            Label { x: 14; y: 38; font.pixelSize: 14; font.bold: true; color: screen.i.hasOverdue ? "#a3261b" : "#4a545e"; text: "Overdue" }
-            Label { anchors.right: parent.right; anchors.rightMargin: 14; y: 37; font.pixelSize: 15; font.bold: true; color: screen.i.hasOverdue ? "#a3261b" : "#4a545e"; text: screen.i.totalOverdue || "$0.00" }
+            Label { anchors.right: parent.right; anchors.rightMargin: 14; y: 5; font.pixelSize: Theme.fontTitle; font.bold: true; text: screen.i.totalOwed || "" }
+            Label { x: 14; y: 38; font.pixelSize: Theme.fontSm; font.bold: true; color: screen.i.hasOverdue ? Theme.danger : Theme.textMuted; text: "Overdue" }
+            Label { anchors.right: parent.right; anchors.rightMargin: 14; y: 37; font.pixelSize: Theme.fontBodySm; font.bold: true; color: screen.i.hasOverdue ? Theme.danger : Theme.textMuted; text: screen.i.totalOverdue || "$0.00" }
         }
         Label {
             x: 16; y: 184
@@ -68,21 +68,21 @@ Item {
             Repeater {
                 model: screen.i.rows || []
                 Rectangle {
-                    width: 600; height: 80; radius: 8; clip: true
-                    color: modelData.on ? "#dce6ef" : "white"
-                    border.color: modelData.on ? "#1f3b57" : "#8b949e"
+                    width: 600; height: 80; radius: Theme.radiusMd; clip: true
+                    color: modelData.on ? Theme.surfaceSelected : Theme.surface
+                    border.color: modelData.on ? Theme.selected : Theme.border
                     border.width: modelData.on ? 2 : 1
                     Label { id: who; x: 12; y: 6; width: 416; wrapMode: Text.Wrap; maximumLineCount: 2; lineHeight: 0.92; font.pixelSize: 17; font.bold: true; text: modelData.customer }
-                    Label { x: 12; y: who.lineCount > 1 ? 42 : 30; width: 416; elide: Text.ElideRight; font.pixelSize: 14; color: "#4a545e"; text: modelData.detail }
+                    Label { x: 12; y: who.lineCount > 1 ? 42 : 30; width: 416; elide: Text.ElideRight; font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: modelData.detail }
                     Label {
                         visible: !!modelData.dueText
                         x: 12; y: who.lineCount > 1 ? 60 : 52; width: 416; elide: Text.ElideRight
-                        font.pixelSize: 14; font.bold: !!modelData.overdue
-                        color: modelData.overdue ? "#a3261b" : "#4a545e"
+                        font.pixelSize: Theme.fontSm; font.bold: !!modelData.overdue
+                        color: modelData.overdue ? Theme.danger : Theme.textMuted
                         text: modelData.dueText || ""
                     }
-                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 12; font.pixelSize: 20; font.bold: true; text: modelData.amount }
-                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 42; font.pixelSize: 14; color: "#4a545e"; text: modelData.state }
+                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 12; font.pixelSize: Theme.fontLg; font.bold: true; text: modelData.amount }
+                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 42; font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: modelData.state }
                     MouseArea { anchors.fill: parent; onClicked: screen.app.invoiceLook(modelData.on ? 0 : modelData.id) }
                 }
             }
@@ -104,14 +104,14 @@ Item {
         width: screen.mode === "list" ? 392 : 560
         spacing: 6
         visible: !!screen.one.title && screen.mode !== "done"
-        Label { width: parent.width; wrapMode: Text.Wrap; maximumLineCount: 2; font.pixelSize: 22; font.bold: true; text: screen.one.title || "" }
-        Label { width: parent.width; font.pixelSize: 36; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 18; font.bold: true; text: (screen.one.amount || "") + "  " + (screen.one.label || "") }
+        Label { width: parent.width; wrapMode: Text.Wrap; maximumLineCount: 2; font.pixelSize: Theme.fontTitle; font.bold: true; text: screen.one.title || "" }
+        Label { width: parent.width; font.pixelSize: Theme.fontDisplaySm; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 18; font.bold: true; text: (screen.one.amount || "") + "  " + (screen.one.label || "") }
         Label {
             width: parent.width
             visible: !!(screen.one.subtitle)
-            wrapMode: Text.WordWrap; maximumLineCount: 2; font.pixelSize: 14
+            wrapMode: Text.WordWrap; maximumLineCount: 2; font.pixelSize: Theme.fontSm
             font.bold: !!(screen.one.overdue)
-            color: screen.one.overdue ? "#a3261b" : "#4a545e"
+            color: screen.one.overdue ? Theme.danger : Theme.textMuted
             text: screen.one.subtitle || ""
         }
         Repeater {
@@ -119,14 +119,14 @@ Item {
             Item {
                 width: parent.width
                 height: said.height
-                Label { width: 112; font.pixelSize: 15; color: "#4a545e"; text: modelData.label }
-                Label { id: said; x: 116; width: parent.width - 116; font.pixelSize: 15; wrapMode: Text.WordWrap; maximumLineCount: 2; text: modelData.text }
+                Label { width: 112; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: modelData.label }
+                Label { id: said; x: 116; width: parent.width - 116; font.pixelSize: Theme.fontBodySm; wrapMode: Text.WordWrap; maximumLineCount: 2; text: modelData.text }
             }
         }
         Label {
             width: parent.width
             visible: (screen.one.paymentCount || 0) > 0 && !(screen.mode === "pay" && !!screen.i.customAmount)
-            font.pixelSize: 15; font.bold: true
+            font.pixelSize: Theme.fontBodySm; font.bold: true
             text: "Payments received (" + (screen.one.paymentCount || 0) + ")"
         }
         Flickable {
@@ -144,7 +144,7 @@ Item {
                     model: screen.one.payments || []
                     Rectangle {
                         width: paymentsCol.width; height: 50; radius: 6
-                        color: "#f4f6f8"; border.color: "#c3cad1"
+                        color: Theme.surfaceMuted; border.color: Theme.borderSubtle
                         Label {
                             x: 10; anchors.verticalCenter: parent.verticalCenter
                             width: parent.width - (screen.mode === "list" && modelData.canUndo ? 92 : 20)
@@ -162,7 +162,7 @@ Item {
                 }
             }
         }
-        Label { width: parent.width; visible: !!screen.one.stands; wrapMode: Text.WordWrap; font.pixelSize: 14; color: "#4a545e"; text: screen.one.stands || "" }
+        Label { width: parent.width; visible: !!screen.one.stands; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: screen.one.stands || "" }
     }
     Row {
         x: 624; y: 552; spacing: 8
@@ -184,7 +184,7 @@ Item {
     Btn { x: 624; y: 616; width: 392; height: 64; visible: screen.mode === "list" && !!screen.one.canPay; primary: true; size: 22; text: "Record payment"; onTapped: screen.app.invoicePay() }
     Label {
         x: 624; y: 688; width: 392; visible: screen.mode === "list"; wrapMode: Text.WordWrap; font.bold: true
-        color: (!screen.i.printerAlert && !screen.v.message && !!screen.i.reprintStatus) ? "#1f5c24" : "#a3261b"
+        color: (!screen.i.printerAlert && !screen.v.message && !!screen.i.reprintStatus) ? Theme.successText : Theme.danger
         text: screen.i.printerAlert || screen.v.message || screen.i.reprintStatus || ""
     }
 
@@ -201,7 +201,7 @@ Item {
     Column {
         x: 624; y: 72; spacing: 8
         visible: screen.mode === "pay"
-        Label { font.pixelSize: 20; font.bold: true; text: "How was it paid?" }
+        Label { font.pixelSize: Theme.fontLg; font.bold: true; text: "How was it paid?" }
         Grid {
             columns: 2; spacing: 8
             Repeater {
@@ -209,7 +209,7 @@ Item {
                 Btn { width: 192; height: 60; size: 19; selected: modelData.on; text: modelData.name; onTapped: screen.app.invoiceWay(modelData.name) }
             }
         }
-        Label { font.pixelSize: 16; font.bold: true; text: "Payment amount" }
+        Label { font.pixelSize: Theme.fontMd; font.bold: true; text: "Payment amount" }
         ValueBox { width: 392; height: 48; size: 26; bold: true; text: screen.i.amount || "$0.00" }
         Row {
             spacing: 8
@@ -219,19 +219,19 @@ Item {
         }
         Btn { width: 392; height: 48; size: 16; selected: !!screen.i.note; text: screen.i.note ? "Note: " + screen.i.note : "Add a note, such as a cheque number"; onTapped: screen.app.invoicePaymentNote() }
         Label {
-            width: 392; wrapMode: Text.WordWrap; font.pixelSize: 22; font.bold: true
-            color: screen.i.amountProblem ? "#a3261b" : "#16202a"
+            width: 392; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontTitle; font.bold: true
+            color: screen.i.amountProblem ? Theme.danger : Theme.textPrimary
             text: screen.i.amountProblem || screen.i.take || ""
         }
-        Label { width: 392; wrapMode: Text.WordWrap; font.pixelSize: 14; color: "#4a545e"; text: "Partial payments stay open until the balance reaches $0.00. Only cash goes into the drawer." }
+        Label { width: 392; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: "Partial payments stay open until the balance reaches $0.00. Only cash goes into the drawer." }
     }
 
     // ----- why it was not -----
     Column {
         x: 624; y: 80; spacing: 8
         visible: screen.mode === "undo"
-        Label { font.pixelSize: 22; font.bold: true; text: "Why undo this payment?" }
-        Label { width: 392; visible: !!(screen.i.undoSummary); wrapMode: Text.WordWrap; font.pixelSize: 15; font.bold: true; color: "#1f3b57"; text: screen.i.undoSummary || "" }
+        Label { font.pixelSize: Theme.fontTitle; font.bold: true; text: "Why undo this payment?" }
+        Label { width: 392; visible: !!(screen.i.undoSummary); wrapMode: Text.WordWrap; font.pixelSize: Theme.fontBodySm; font.bold: true; color: Theme.selected; text: screen.i.undoSummary || "" }
         Repeater {
             model: screen.i.reasons || []
             Btn { width: 392; selected: screen.i.reason === modelData; text: modelData; onTapped: screen.app.invoiceReason(modelData) }
@@ -244,7 +244,7 @@ Item {
         }
         Label { width: 392; wrapMode: Text.WordWrap; text: "The payment stays on record, with an entry that undoes it, and its amount is owed again." }
     }
-    Label { x: 24; y: 624; width: 976; visible: screen.mode === "pay" || screen.mode === "undo"; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
+    Label { x: 24; y: 624; width: 976; visible: screen.mode === "pay" || screen.mode === "undo"; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: screen.v.message }
     // Not where Record payment was, so a double tap records nothing.
     Btn { x: 8; y: 688; width: 440; height: 72; visible: screen.mode === "pay" || screen.mode === "undo"; primary: screen.mode === "pay"; danger: screen.mode === "undo"; size: 22; enabled: !!screen.i.ready; text: screen.mode === "undo" ? (screen.i.ready ? "Undo payment" : "Choose a reason") : (screen.i.ready ? "Record " + (screen.i.amount || "") + " by " + screen.i.way.toLowerCase().replace("another way", "other means") : (!screen.i.way ? "Choose how" : "Enter a valid amount")); onTapped: screen.app.invoiceConfirm() }
     Btn { x: 456; y: 688; width: 160; height: 72; visible: screen.mode === "pay" || screen.mode === "undo"; text: "Cancel"; onTapped: screen.app.invoiceCancel() }
@@ -254,11 +254,11 @@ Item {
         anchors.horizontalCenter: parent.horizontalCenter
         y: 160; spacing: 20
         visible: screen.mode === "done"
-        Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: 36; font.bold: true; text: screen.i.done && screen.i.done.title || "" }
-        Label { width: 800; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap; maximumLineCount: 2; font.pixelSize: 24; text: screen.i.done && screen.i.done.customer || "" }
-        Label { width: 800; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: 28; font.bold: true; text: screen.i.done && screen.i.done["do"] || "" }
-        Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: 20; text: screen.i.done && screen.i.done.drawer || "" }
-        Label { width: 800; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
+        Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: Theme.fontDisplaySm; font.bold: true; text: screen.i.done && screen.i.done.title || "" }
+        Label { width: 800; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap; maximumLineCount: 2; font.pixelSize: Theme.fontHeading; text: screen.i.done && screen.i.done.customer || "" }
+        Label { width: 800; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontH2; font.bold: true; text: screen.i.done && screen.i.done["do"] || "" }
+        Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: Theme.fontLg; text: screen.i.done && screen.i.done.drawer || "" }
+        Label { width: 800; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: screen.v.message }
     }
     Btn { x: 348; y: 560; width: 328; height: 72; visible: screen.mode === "done"; primary: true; size: 22; text: "Done"; onTapped: screen.app.invoiceDone() }
 }
