@@ -966,7 +966,8 @@ class PayoutDesk:
         for number, name, detail, active in rows:
             if number == self.edited:
                 view["picked"] = {"name": name, "detail": detail, "active": active}
-                view["picked"]["deleting"] = self.deleting == number
+                if self.deleting == number:
+                    view["picked"]["deleting"] = True
                 if self.tab == "kinds":
                     view["picked"]["bringsStock"] = service.kinds[number].brings_stock
                 if self.tab == "rates":
