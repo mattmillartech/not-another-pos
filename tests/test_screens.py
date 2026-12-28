@@ -501,6 +501,24 @@ def test_no_two_people_share_a_passcode(screen, taken: str) -> None:
     assert not controller.view["lock"]
 
 
+def test_guessing_at_taken_passcodes_makes_one_wait(screen) -> None:
+    controller, _, _ = screen
+    now = [1000.0]
+    controller.now = lambda: now[0]
+    controller.start("Alex")
+    admin(controller, "settings")
+    controller.choosePasscode("Riley")
+    for _attempt in range(5):
+        enter(controller, "1234")
+        enter(controller, "1234")
+    enter(controller, "4455")
+    assert controller.view["lock"]["message"] == "Wait 30 seconds."
+    now[0] += 31
+    enter(controller, "4455")
+    enter(controller, "4455")
+    assert not controller.view["lock"]
+
+
 def test_setting_a_passcode_signs_nobody_in(screen) -> None:
     controller, _, _ = screen
     controller.start("Alex")
