@@ -174,6 +174,39 @@ def test_change_always_settles_the_sale_and_is_never_more_than_was_handed_over(s
             assert abs(sale.rounding) < step
 
 
+@pytest.mark.parametrize(
+    ("denomination", "received"),
+    [(0, 500), (0, 300), (100, 100)],
+    ids=["above-due", "between-eligible-and-due", "voucher"],
+)
+def test_sale_refuses_restricted_method_that_gives_change(denomination: int, received: int) -> None:
+    bad = Method("bad", denomination=denomination, restricted=True, same_form=True, change=True)
+    sale = Sale(cash_step=5, methods={"bad": bad, "gift": GIFT.rules, "coupon": COUPON.rules})
+    sale.add(Product("marked", "Marked", 3, "", eligible=frozenset({"bad"})))
+    sale.add(Product("plain", "Plain", 490, ""))
+    assert sale.due == 493 and sale.due_for("bad") == 3
+
+    assert sale.refuses("bad") == "Change would be cash for something other than marked products."
+    with pytest.raises(ValueError, match="Change would be cash for something other than marked products"):
+        sale.offer("bad", received)
+    with pytest.raises(ValueError, match="Change would be cash for something other than marked products"):
+        sale.pay_other("bad", received)
+    if not denomination:
+        with pytest.raises(ValueError, match="Change would be cash for something other than marked products"):
+            sale.pay_exact("bad", 3)
+    assert sale.payments == [] and sale.rounding == 0 and sale.due == 493
+
+    gift_sale = Sale(cash_step=5, methods={"gift": GIFT.rules})
+    gift_sale.add(Product("item", "Item", 493, ""))
+    gift_paid = gift_sale.pay_other("gift", 500)
+    assert (gift_paid.change, gift_paid.applied, gift_sale.rounding, gift_sale.due) == (5, 495, 2, 0)
+
+    coupon_sale = Sale(cash_step=5, methods={"coupon": COUPON.rules})
+    coupon_sale.add(Product("item", "Item", 493, ""))
+    coupon_paid = coupon_sale.pay_other("coupon", 600)
+    assert (coupon_paid.change, coupon_paid.applied, coupon_sale.rounding, coupon_sale.due) == (105, 495, 2, 0)
+
+
 def test_a_sale_keeps_the_rules_of_what_has_paid_for_part_of_it(till: Till) -> None:
     sale = basket(till, "bread", "jam")
     sale.pay_other("Voucher", 500)
