@@ -457,6 +457,13 @@ def test_a_method_the_sale_holds_under_other_rules_is_not_corrected_to(till: Til
     correct(till, other, "link", position=1)  # held as it is set up now
 
 
+def test_no_drawer_change_is_not_said_as_nothing_going_down(till: Till) -> None:
+    number = sell(till, ("Debit", None))
+    desk = CorrectionDesk(till)
+    desk.open(number)
+    assert desk._cash_note("Debit", 2, CASH, 0) == "Expected cash in the drawer does not change. The drawer is not opened."
+
+
 def test_an_unfinished_checkout_is_not_a_sale_to_correct(till: Till) -> None:
     sale = basket(till, "pie")
     sale.pay_exact("Debit", 100)

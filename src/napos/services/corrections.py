@@ -129,6 +129,8 @@ class CorrectionDesk:
                 "That day is closed and its drawer was counted as it was. This shows in today's payment totals"
                 " and leaves the expected cash alone."
             )
+        if not change:
+            return "Expected cash in the drawer does not change. The drawer is not opened."
         way = "up" if change > 0 else "down"
         return f"Expected cash in the drawer goes {way} by {money(abs(change))}. The drawer is not opened."
 
