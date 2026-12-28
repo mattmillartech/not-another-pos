@@ -75,10 +75,13 @@ class Invoicing:
         """Run one action on the Invoices screen, which needs the admin passcode."""
         self._run_action("invoices", act, save_prefix="")
 
-    @Slot(bool)
-    def invoicesShow(self, owed: bool) -> None:
+    @Slot(str)
+    def invoicesTab(self, tab: str) -> None:
         self._clear_past_reprint()
-        self._invoice_does(lambda: self._invoices.show(owed))
+        self._invoice_does(lambda: self._invoices.show(tab))
+
+    def invoicesShow(self, owed: bool) -> None:
+        self.invoicesTab("unpaid" if owed else "paid")
 
     @Slot(str)
     def invoicesDatePreset(self, preset: str) -> None:
@@ -116,6 +119,18 @@ class Invoicing:
     @Slot()
     def invoiceUndo(self) -> None:
         self._invoice_does(self._invoices.start_undoing)
+
+    @Slot(int)
+    def invoiceUndoPayment(self, payment_id: int) -> None:
+        self._invoice_does(lambda: self._invoices.start_undoing(payment_id))
+
+    @Slot(str)
+    def invoiceAmountPreset(self, preset: str) -> None:
+        self._invoice_does(lambda: self._invoices.choose_amount_preset(preset))
+
+    @Slot(str)
+    def invoiceAmountKey(self, pressed: str) -> None:
+        self._invoice_does(lambda: self._invoices.type_amount_key(pressed))
 
     @Slot()
     def invoiceCancel(self) -> None:

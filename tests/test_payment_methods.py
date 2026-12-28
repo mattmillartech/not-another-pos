@@ -531,7 +531,7 @@ def test_invoice_desk_view_runs_counts_only_once(till: Till) -> None:
         till.store.db.set_trace_callback(None)
 
     assert len(queries) == 2
-    assert view["tabs"] == ["Unpaid (1)", "Paid (2)"]
+    assert view["tabs"] == ["Unpaid (1)", "Overdue (0)", "Paid (2)"]
     assert view["pages"] == 1
     assert [row["id"] for row in view["rows"]] == [unpaid]
 

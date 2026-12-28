@@ -317,12 +317,12 @@ def test_invoice_ledger_filters_unpaid_and_paid_and_keeps_total_owed_accurate() 
 
     _unlock(app, "invoices")
     assert app.view["invoices"]["totalOwed"] == "$9.25"
-    assert app.view["invoices"]["tabs"] == ["Unpaid (2)", "Paid (1)"]
+    assert app.view["invoices"]["tabs"] == ["Unpaid (2)", "Overdue (0)", "Paid (1)"]
 
     # Filter by customer "Ada" -> Unpaid (1) $2.75, Paid (1)
     app.invoicesSearch()
     _type_name(app, "Ada")
-    assert app.view["invoices"]["tabs"] == ["Unpaid (1)", "Paid (1)"]
+    assert app.view["invoices"]["tabs"] == ["Unpaid (1)", "Overdue (0)", "Paid (1)"]
     assert app.view["invoices"]["totalOwed"] == "$9.25"  # "in all", whatever is filtered
     assert [r["id"] for r in app.view["invoices"]["rows"]] == [n1]
 
@@ -341,7 +341,7 @@ def test_invoice_ledger_filters_unpaid_and_paid_and_keeps_total_owed_accurate() 
     # Filter by date preset "today"
     app.invoicesResetFilters()
     app.invoicesDatePreset("today")
-    assert app.view["invoices"]["tabs"] == ["Unpaid (1)", "Paid (1)"]
+    assert app.view["invoices"]["tabs"] == ["Unpaid (1)", "Overdue (0)", "Paid (1)"]
     assert app.view["invoices"]["totalOwed"] == "$9.25"  # "in all", whatever is filtered
 
     # Filter by receipt number
@@ -353,7 +353,7 @@ def test_invoice_ledger_filters_unpaid_and_paid_and_keeps_total_owed_accurate() 
     # Reset restores full totals
     app.invoicesResetFilters()
     assert app.view["invoices"]["totalOwed"] == "$9.25"
-    assert app.view["invoices"]["tabs"] == ["Unpaid (2)", "Paid (1)"]
+    assert app.view["invoices"]["tabs"] == ["Unpaid (2)", "Overdue (0)", "Paid (1)"]
 
 
 def test_payout_history_filters_totals_and_inline_csv_export(tmp_path: Path) -> None:

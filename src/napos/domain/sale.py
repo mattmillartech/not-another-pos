@@ -193,6 +193,7 @@ class Payment:
     rules: Method | None = None  # the method's rules when the payment was taken
     customer: str = ""  # who an invoice is for
     note: str = ""  # and what the clerk wrote on it
+    due_at: str = ""  # ISO date YYYY-MM-DD when the invoice is due
 
     @property
     def gives_change(self) -> bool:
@@ -648,7 +649,7 @@ class Sale:
         if not self.frozen:
             self.expected = None  # the basket can change again
 
-    def pay_invoice(self, amount: int, customer: str, note: str = "") -> Payment:
+    def pay_invoice(self, amount: int, customer: str, note: str = "", due_at: str = "") -> Payment:
         """Put `amount` on an invoice, for the customer to pay later. A sale has at most one."""
         self._can_take()
         if not customer.strip():
@@ -656,7 +657,10 @@ class Sale:
         if self.invoice:
             raise ValueError("this sale has an invoice already")
         payment = replace(
-            self._exact(INVOICE, amount), customer=" ".join(customer.split()), note=" ".join(note.split())
+            self._exact(INVOICE, amount),
+            customer=" ".join(customer.split()),
+            note=" ".join(note.split()),
+            due_at=due_at.strip(),
         )
         self.payments.append(payment)
         return payment
