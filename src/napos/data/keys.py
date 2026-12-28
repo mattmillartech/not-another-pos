@@ -9,6 +9,7 @@ from __future__ import annotations
 import errno
 import os
 import secrets
+import stat
 from pathlib import Path
 
 from .permissions import restrict_file
@@ -59,10 +60,30 @@ def restore_key(path: Path, text: str) -> bytes:
 
 
 def read_key(path: Path) -> bytes:
-    key = path.read_bytes()
-    if len(key) != LENGTH:
-        raise ValueError(f"{path} is not a database key")
-    return key
+    """Read a private database key file without following links or reading unbounded data."""
+    if os.name == "nt" and path.is_symlink():
+        raise OSError(f"{path} is a link; its target is left alone")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    if os.name != "nt":
+        flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    handle = os.open(path, flags)
+    try:
+        info = os.fstat(handle)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"{path} is not a regular file")
+        if os.name != "nt" and stat.S_IMODE(info.st_mode) & 0o077:
+            mode = stat.S_IMODE(info.st_mode)
+            raise PermissionError(f"{path} has unsafe permissions ({mode:04o}); restrict it to 0600 before continuing")
+        if info.st_size != LENGTH:
+            raise ValueError(f"{path} is not a database key")
+    except BaseException:
+        os.close(handle)
+        raise
+    with os.fdopen(handle, "rb") as file:
+        key = file.read(LENGTH + 1)
+        if len(key) != LENGTH:
+            raise ValueError(f"{path} is not a database key")
+        return key
 
 
 def recovery_text(key: bytes) -> str:

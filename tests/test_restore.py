@@ -92,14 +92,14 @@ def test_a_restore_over_a_leftover_log_replays_none_of_it(
     crashed = tmp_path / "crashed"  # the files as a power cut would leave them, the sale still in the log
     crashed.mkdir()
     for name in ("till.db", "till.db-wal", "till.db-shm", "till.key"):
-        shutil.copyfile(folder / name, crashed / name)
+        shutil.copy2(folder / name, crashed / name)
     till.close()
     assert (crashed / "till.db-wal").stat().st_size
     done = restore.restore(copy, crashed, never_asked)
     assert read_totals(crashed) == taken
     assert done.kept is not None and done.kept.parent == crashed
     assert {path.name for path in done.kept.iterdir()} == {"till.db", "till.db-wal", "till.db-shm"}
-    shutil.copyfile(crashed / "till.key", done.kept / "till.key")
+    shutil.copy2(crashed / "till.key", done.kept / "till.key")
     assert read_totals(done.kept) == later  # nothing was lost
 
 
@@ -583,7 +583,7 @@ def starting_point(state: str, tmp_path: Path, shop_folder: Path) -> Path:
         sell(running, 3, "coffee")
         start.mkdir()
         for name in OLD:
-            shutil.copyfile(shop_folder / name, start / name)
+            shutil.copy2(shop_folder / name, start / name)
         running.close()
         assert (start / "till.db-wal").stat().st_size
         if state == "no key":

@@ -90,6 +90,63 @@ def test_key_file_is_private_and_never_overwritten(tmp_path: Path, key: bytes) -
         create_key(path)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits are not enforced on Windows")
+@pytest.mark.parametrize("mode", [0o644, 0o640])
+def test_read_key_rejects_group_or_world_accessible_posix_modes(tmp_path: Path, key: bytes, mode: int) -> None:
+    path = tmp_path / "till.key"
+    os.chmod(path, mode)
+    with pytest.raises(PermissionError, match="0600"):
+        read_key(path)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need extra rights on Windows")
+def test_read_key_rejects_symlinks_on_posix_and_simulated_windows(
+    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "till.key"
+    link = tmp_path / "link.key"
+    link.symlink_to(target)
+
+    with pytest.raises(OSError) as posix_error:
+        read_key(link)
+    assert posix_error.value.errno == errno.ELOOP
+
+    monkeypatch.setattr(keys.os, "name", "nt")
+    with pytest.raises(OSError, match="is a link"):
+        read_key(link)
+
+
+def test_read_key_accepts_regular_file_on_simulated_windows(
+    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "till.key"
+    if os.name != "nt":
+        os.chmod(path, 0o644)
+    monkeypatch.setattr(keys.os, "name", "nt")
+    assert read_key(path) == key
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory open and mkfifo semantics")
+def test_read_key_rejects_non_regular_files(tmp_path: Path) -> None:
+    folder = tmp_path / "keydir"
+    folder.mkdir(mode=0o700)
+    with pytest.raises(ValueError, match="not a regular file"):
+        read_key(folder)
+
+    fifo = tmp_path / "key.fifo"
+    os.mkfifo(fifo, 0o600)
+    with pytest.raises(ValueError, match="not a regular file"):
+        read_key(fifo)
+
+
+@pytest.mark.parametrize("payload", [b"", b"short", b"x" * (keys.LENGTH - 1), b"x" * (keys.LENGTH + 1)])
+def test_read_key_rejects_wrong_length_files(tmp_path: Path, key: bytes, payload: bytes) -> None:
+    path = tmp_path / "till.key"
+    path.write_bytes(payload)
+    with pytest.raises(ValueError, match="not a database key"):
+        read_key(path)
+
+
 def test_the_file_on_disk_is_encrypted(tmp_path: Path, store: Store, key: bytes) -> None:
     store.save_sale("c1", "Alex", paid_sale())
     store.db.close()
@@ -1910,7 +1967,7 @@ def test_a_till_does_not_say_it_is_open_before_it_has_checked_its_log(
     tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _, stopped = till_stopped_mid_day(tmp_path, key)
-    (stopped / "till.key").write_bytes(key)
+    keys.write_key(stopped / "till.key", key)
     refused: list[bool] = []
 
     def back_up_meanwhile(path: Path, key: bytes, with_log: bool) -> str:
@@ -2068,7 +2125,7 @@ def test_an_export_left_over_is_removed_before_an_upgrade_makes_another(
     with monkeypatch.context() as old:
         old.setattr(database, "MIGRATIONS", MIGRATIONS[:4])
         connect(folder / "till.db", key).close()
-    (folder / "till.key").write_bytes(key)
+    keys.write_key(folder / "till.key", key)
     left = folder / "till.db.export.partial-0123abcd"
     left.write_bytes(b"half a copy")
     real, there = database.backup, []
