@@ -61,7 +61,7 @@ Item {
         }
         Label { x: 272; y: 128; width: 336; text: screen.p.asks || "Pick a rate, or type an amount" }
         Label { x: 272; y: 156; width: 336; visible: !!screen.p.chosen; font.pixelSize: Theme.fontDisplaySm; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 18; text: screen.p.shown || "" }
-        Keypad { app: screen.app; x: 272; y: 216; visible: !!screen.p.chosen }
+        Keypad { app: screen.app; x: 272; y: 216; visible: !!screen.p.chosen; bottomLeftKey: screen.p.timeKey ? ":" : "." }
     }
 
     // ----- the stock that came with it -----

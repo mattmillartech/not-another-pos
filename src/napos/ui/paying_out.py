@@ -10,8 +10,8 @@ from typing import Any
 from PySide6.QtCore import Slot
 
 from .. import demo
-from ..domain.money import line_total, money
-from ..domain.payouts import CASH, OTHER, Order, Payee, PayeeKind, Rate, check_order
+from ..domain.money import money
+from ..domain.payouts import CASH, OTHER, Order, Payee, PayeeKind, Rate, check_order, pay_for
 from ..services.access import Attempt
 from ..services.payouts import PayoutDesk, PayoutService
 from ..services.till import SaveFailed, Till
@@ -45,7 +45,7 @@ def demo_payouts(till: Till) -> None:
     rates = {unit: cents for unit, cents, _ in demo.RATES}  # its own figures, whatever the till charges
     for number, (name, unit, figure) in enumerate(demo.PAYOUTS):
         if unit:
-            amount = line_total(rates[unit], figure)
+            amount = pay_for(rates[unit], unit, figure)
             order = Order(who[name], amount, OTHER, "Sample", rates[unit], unit, figure)
         else:
             order = Order(who[name], figure, OTHER, "Sample")

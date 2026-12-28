@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from ..data.payouts import PayoutStore, Receipt
 from ..data.reports import local
-from ..domain.money import line_total, money, parse_decimal, quantity_text
+from ..domain.money import money, parse_decimal, quantity_text
 from ..domain.payouts import (
     CASH,
     MAX_RATE,
@@ -26,10 +26,15 @@ from ..domain.payouts import (
     Payout,
     Period,
     Rate,
+    by_time,
     check_order,
+    clock_minutes,
+    hours_of,
     paid_out,
+    pay_for,
     period,
     tidy,
+    time_text,
 )
 from ..domain.reports import export_csv, payout_table
 from ..domain.sale import Product, part_of_a_piece
@@ -218,7 +223,8 @@ def _pages(count: int, size: int) -> int:
 def _worked_out(rate: int | None, unit: str, quantity: int | None) -> str:
     if rate is None or quantity is None:
         return ""
-    return f"{quantity_text(quantity)} \u00d7 {money(rate)} per {unit}"
+    amount = time_text(quantity) if by_time(unit) else quantity_text(quantity)
+    return f"{amount} \u00d7 {money(rate)} per {unit}"
 
 
 class PayoutDesk:
@@ -302,6 +308,14 @@ class PayoutDesk:
     def wants_quantity(self) -> bool:
         """Whether the keypad is for a quantity, with up to three decimals, and not for money."""
         return self.tab == "pay" and (self.stage == "stock" or (self.stage == "amount" and self.rate is not None))
+
+    @property
+    def wants_time(self) -> bool:
+        """Whether the keypad is for hours and minutes."""
+        if self.tab != "pay" or self.stage != "amount" or self.rate is None:
+            return False
+        rate = self.service.rates.get(self.rate)
+        return rate is not None and by_time(rate.unit)
 
     def _go(self, stage: str) -> None:
         if self.stage == "amount":
@@ -421,14 +435,19 @@ class PayoutDesk:
             return None, "Pick a rate, or type an amount."
         text = self._amount_text()
         try:
-            number = parse_decimal(text, 3 if rate else 2)
+            if rate and by_time(rate.unit):
+                number = hours_of(clock_minutes(text))
+            else:
+                number = parse_decimal(text, 3 if rate else 2)
         except ValueError:
             number = 0
         if not number:
+            if rate and by_time(rate.unit):
+                return None, "Type the hours, then : and the minutes."
             return None, f"Type the number of units ({rate.unit})." if rate else "Type an amount above zero."
         order = Order(
             self.payee,
-            line_total(rate.cents, number) if rate else number,
+            pay_for(rate.cents, rate.unit, number) if rate else number,
             self.source,
             self.note,
             rate.cents if rate else None,
@@ -815,8 +834,15 @@ class PayoutDesk:
             "ratePages": _pages(len(rates), RATES),
             "byHand": self.by_hand,
             "chosen": rate is not None or self.by_hand,
+            "timeKey": self.wants_time,
             "shown": f"{text} \u00d7 {money(rate.cents)}" if rate else f"${text}",
-            "asks": f"Number of units ({rate.unit})" if rate else "Amount" if self.by_hand else "",
+            "asks": "Hours, or hours:minutes"
+            if rate and by_time(rate.unit)
+            else f"Number of units ({rate.unit})"
+            if rate
+            else "Amount"
+            if self.by_hand
+            else "",
             "sum": _worked_out(order.rate, order.unit, order.quantity) if order else "",
             "paid": money(paid),
             "paidCents": paid,

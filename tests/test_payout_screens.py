@@ -81,10 +81,11 @@ def test_hours_are_paid_by_touch_and_only_once(app, qt_messages: list[str]) -> N
     assert payouts(controller)["payee"] == "Sam"
     tap(130, 164)  # per hour
     tap(324, 252)  # 7
-    tap(324, 492)  # .
-    tap(436, 332)  # 5
+    tap(324, 492)  # :
+    tap(548, 412)  # 3
+    tap(436, 492)  # 0
     p = payouts(controller)
-    assert (p["shown"], p["paid"], p["exact"]) == ("7.5 \u00d7 $17.25", "$129.40", "$129.38 before rounding")
+    assert (p["shown"], p["paid"], p["exact"]) == ("7:30 \u00d7 $17.25", "$129.40", "$129.38 before rounding")
     tap(820, 724)  # Review
     tap(820, 724)  # and again: nothing is there now
     assert payouts(controller)["mode"] == "review" and not controller.view["lock"]
@@ -375,3 +376,14 @@ def test_the_window_is_named_after_the_mode_it_runs_in(app, qt_messages: list[st
     controller = Controller(open_past_setup(tmp_path)[0]) if mode == "trial" else Controller()
     view, _ = shown(controller, qt_messages)
     assert view.title() == f"Not Another POS ({mode})"
+
+
+def test_the_keypad_takes_hours_and_minutes(screen) -> None:
+    controller, _ = screen
+    controller.payoutPayee(next(p.id for p in controller._payout_service.payees.values() if p.name == "Sam"))
+    controller.payoutRate(next(r.id for r in controller._payout_service.rates.values() if r.unit == "hour"))
+    press(controller, "7:205")  # no third digit of minutes
+    shown = payouts(controller)
+    assert shown["timeKey"] is True
+    assert shown["shown"].startswith("7:20 ")
+    assert shown["sum"].startswith("7 h 20 min ")
