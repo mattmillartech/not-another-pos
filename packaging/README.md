@@ -1,33 +1,61 @@
-# OS Packaging and Kiosk Startup Templates
+# OS Packaging and Kiosk Startup
 
-Minimal, documented starter templates for packaging Not Another POS and auto-starting it in fullscreen kiosk mode on the four target operating systems listed in `docs/design.md`:
+Packages for Not Another POS and fullscreen kiosk startup on the target operating systems listed in `docs/design.md`. None of them is released yet, and none is for real selling.
 
-- **Ubuntu 24.04 LTS (`.deb`)**: `packaging/debian/` (`control`, `rules`, `napos-kiosk.service`)
-- **Arch Linux (`PKGBUILD`)**: `packaging/arch/PKGBUILD`
-- **Fedora (`.rpm`)**: `packaging/fedora/not-another-pos.spec`
-- **Windows 10/11**: `packaging/windows/install-kiosk.ps1` and `packaging/windows/napos-kiosk-startup.cmd`
-- **Shared Linux `systemd` user unit**: `packaging/linux/napos-kiosk.service`
+| Package | Files | Python it runs on | Installed to |
+| --- | --- | --- | --- |
+| Ubuntu 24.04 LTS `.deb` (amd64), self-contained | `debian/` | Its own Python 3.15 | `/opt/napos` |
+| Arch Linux (x86_64) | `arch/PKGBUILD` | Arch's `python` | `/usr/lib/napos-runtime` |
+| Fedora `.rpm` (x86_64) | `fedora/not-another-pos.spec` | Fedora's `python3` | `/usr/lib/napos-runtime` |
+| Windows 10/11 installer (x64), per user | `windows/napos.iss` | Its own Python 3.15 | `%LOCALAPPDATA%\Programs\Not Another POS` |
 
-`pyproject.toml` is the single source of truth for package metadata (`name = "not-another-pos"`, `version = "0.0.1"`, `GPL-3.0-or-later`, Python `>= 3.12`, and console entry point `napos = "napos.__main__:main"`). Update package versions here when cutting a release.
+All of them carry the runtime dependencies from `uv.lock`, checked against its hashes, and install `napos` or a shortcut for it. The optional agent connector (`napos-mcp`, the `agent` extra) is not packaged. The Arch and Fedora packages must be rebuilt after the distribution moves to a new Python minor version.
 
-## Preparing the Linux package runtime
+`pyproject.toml` is the single source of truth for the version. When cutting a release, update it, `pkgver` in the PKGBUILD, `Version` and `%changelog` in the spec and `debian/changelog`.
 
-Prepare the offline wheelhouse on the target distribution and architecture with its system Python. Include it in the source archive for the Arch, Ubuntu or Fedora build. The package build verifies the lockfile hashes and fails if a compatible wheel is absent.
+## Building
+
+The scripts in `ci/` are what CI runs. Each builds the committed source (`HEAD`) into `build/packages/`, needs [uv](https://docs.astral.sh/uv/) and the network, and is meant for a throwaway machine or container of the target system:
 
 ```bash
-mkdir -p packaging/wheelhouse
-uv export --locked --no-dev --no-emit-project -o packaging/wheelhouse/requirements.txt
-/usr/bin/python3 -m pip download --only-binary=:all: --require-hashes \
-  -r packaging/wheelhouse/requirements.txt -d packaging/wheelhouse
+sh packaging/ci/build-deb.sh     # Ubuntu 24.04: git build-essential debhelper
+sh packaging/ci/build-arch.sh    # Arch, as root (it adds a "builder" user for makepkg): git base-devel python-build python-hatchling python-pip
+sh packaging/ci/build-rpm.sh     # Fedora: git rpm-build python3-devel python3-hatchling python3-pip systemd-rpm-macros
 ```
 
-The Linux templates install the application runtime dependencies and their transitive requirements into the package. Rebuild the package with a compatible wheelhouse after upgrading the system Python minor version. On a clean target, run `/usr/bin/napos --help` before enabling the kiosk service.
+```powershell
+./packaging/ci/build-windows.ps1   # Windows with Inno Setup 6
+```
 
-## Kiosk Boot Startup
+The wheels and, for the `.deb`, the Python are fetched first (`prepare-wheelhouse.sh`); the package build itself installs them offline. The `ci/verify-*` scripts are for throwaway machines only: they add users and tools, or install and uninstall.
+
+## What CI verifies
+
+For each of the four packages, one job builds it and a second job installs it on a fresh runner or container and runs the installed program from outside the checkout:
+
+- The installed Python, `napos`, `sqlcipher3` and PySide6 are the packaged ones.
+- The packaged driver reports a cipher version, opens a fixture with the right key, and refuses a schema read with a wrong key or with plain SQLite.
+- The installed screens load.
+- The installed launcher (Linux) or Startup shortcut (Windows) opens the till's window in fullscreen trial mode, and the database it makes passes the same key checks.
+- Linux: the X11 window plugin finds all its libraries, checked before any display server is installed, and installing does not enable the kiosk for every account (the `.deb` is the one that would).
+- Windows: uninstalling removes the program and its shortcuts and keeps the till's data.
+
+## Still to check on a real machine
+
+- Windows 10 and Windows 11 themselves (CI is Windows Server 2025), including a computer with no Visual C++ runtime installed, and the SmartScreen warning for the unsigned installer.
+- Kiosk startup in a real desktop session after a reboot, including restart after a crash.
+- Real touch, the on-screen text keyboard, Wayland, and screens and graphics drivers (CI uses software rendering on a virtual X server).
+- Printer, drawer, scale and scanner.
+- Speed on low-end hardware.
+- Updating over an installed version, and rollback.
+
+The packages are not signed.
+
+## Installing and Kiosk Startup
 
 ### Linux (`systemd` user service)
 
-The `napos-kiosk.service` unit starts the till in fullscreen mode inside the graphical session of a dedicated unprivileged till user and restarts automatically on failure (`Restart=on-failure`).
+Install with the distribution's package manager, for example `sudo apt-get install ./not-another-pos_0.0.1-1_amd64.deb`, `sudo pacman -U` or `sudo dnf install`. The `napos-kiosk.service` unit starts the till in fullscreen mode inside the graphical session of a dedicated unprivileged till user and restarts automatically on failure (`Restart=on-failure`).
 
 1. From a graphical session, enable the unit as the till user:
    ```bash
@@ -44,7 +72,9 @@ The `napos-kiosk.service` unit starts the till in fullscreen mode inside the gra
 
 ### Windows 10/11
 
-Run `packaging/windows/install-kiosk.ps1` as the till user to install the package into a private virtual environment and create a Windows Startup shortcut launching `napos-gui --trial <dir> --fullscreen`, or copy `packaging/windows/napos-kiosk-startup.cmd` into `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\`.
+Run the installer as the till user. It adds a Start menu entry, and ticking "Start the till fullscreen when this account signs in" adds a Startup shortcut. No separate Python is needed.
+
+To run from source instead, `windows/install-kiosk.ps1` installs into a private virtual environment (it needs Python 3.12 or newer and does not use `uv.lock`), and `windows/napos-kiosk-startup.cmd` is a Startup launcher for that environment. Do not use either alongside the installer.
 
 ## Security Rules
 

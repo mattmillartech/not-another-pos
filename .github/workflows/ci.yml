@@ -104,3 +104,149 @@ jobs:
       - run: uv run --locked --extra agent pytest
         env:
           QT_QPA_PLATFORM: offscreen
+
+  # Each format is built in one job, then installed and run in a second, clean one, so a
+  # dependency the package forgot to name is not already there from the build.
+  package-deb:
+    name: package (deb)
+    runs-on: ubuntu-24.04
+    container: ubuntu:24.04
+    steps:
+      - name: Build tools
+        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates git build-essential debhelper
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.15"
+          enable-cache: false
+      - name: Build the .deb
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          sh packaging/ci/build-deb.sh
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: package-deb
+          path: build/packages/*.deb
+          if-no-files-found: error
+
+  install-deb:
+    name: install (deb)
+    needs: package-deb
+    runs-on: ubuntu-24.04
+    container: ubuntu:24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: package-deb
+          path: download
+      - name: Install the package
+        run: apt-get update && apt-get install -y --no-install-recommends ./download/*.deb
+      - name: Verify the installed till
+        run: sh packaging/ci/verify-linux.sh deb
+
+  package-arch:
+    name: package (arch)
+    runs-on: ubuntu-24.04
+    container: archlinux:latest
+    steps:
+      - name: Build tools
+        run: pacman -Syu --noconfirm --needed base-devel git python python-build python-hatchling python-pip
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.15"
+          enable-cache: false
+      - name: Build the package from the PKGBUILD
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          sh packaging/ci/build-arch.sh
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: package-arch
+          path: build/packages/*.pkg.tar.*
+          if-no-files-found: error
+
+  install-arch:
+    name: install (arch)
+    needs: package-arch
+    runs-on: ubuntu-24.04
+    container: archlinux:latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: package-arch
+          path: download
+      - name: Install the package
+        run: pacman -Syu --noconfirm && pacman -U --noconfirm ./download/*.pkg.tar.*
+      - name: Verify the installed till
+        run: sh packaging/ci/verify-linux.sh arch
+
+  package-rpm:
+    name: package (rpm)
+    runs-on: ubuntu-24.04
+    container: fedora:latest
+    steps:
+      - name: Build tools
+        run: dnf install -y git rpm-build python3-devel python3-hatchling python3-pip systemd-rpm-macros
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.15"
+          enable-cache: false
+      - name: Build the .rpm
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          sh packaging/ci/build-rpm.sh
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: package-rpm
+          path: build/packages/*.rpm
+          if-no-files-found: error
+
+  install-rpm:
+    name: install (rpm)
+    needs: package-rpm
+    runs-on: ubuntu-24.04
+    container: fedora:latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: package-rpm
+          path: download
+      - name: Install the package
+        run: dnf install -y --setopt=install_weak_deps=False findutils gawk shadow-utils util-linux ./download/*.rpm
+      - name: Verify the installed till
+        run: sh packaging/ci/verify-linux.sh fedora
+
+  package-windows:
+    name: package (windows)
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.15"
+          enable-cache: false
+      - name: Build the installer
+        run: ./packaging/ci/build-windows.ps1
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: package-windows
+          path: build/packages/*.exe
+          if-no-files-found: error
+
+  install-windows:
+    name: install (windows)
+    needs: package-windows
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: package-windows
+          path: download
+      - name: Install and verify
+        run: ./packaging/ci/verify-windows.ps1 -Installer (Get-Item download/*.exe).FullName

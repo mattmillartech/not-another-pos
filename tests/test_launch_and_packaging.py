@@ -1,4 +1,4 @@
-"""Tests for --fullscreen CLI launch, mode-aware window titles, and starter packaging templates."""
+"""Tests for --fullscreen CLI launch, mode-aware window titles, and packaging files."""
 
 from __future__ import annotations
 
@@ -219,6 +219,8 @@ def test_starter_packaging_templates_exist_and_match_pyproject() -> None:
     deb_control = (ROOT / "packaging" / "debian" / "control").read_text(encoding="utf-8")
     assert f"Source: {name}" in deb_control
     assert f"Package: {name}" in deb_control
+    deb_changelog = (ROOT / "packaging" / "debian" / "changelog").read_text(encoding="utf-8")
+    assert deb_changelog.startswith(f"{name} ({version}-")
     deb_rules = (ROOT / "packaging" / "debian" / "rules").read_text(encoding="utf-8")
     assert "napos-kiosk.service" in deb_rules
 
