@@ -11,46 +11,46 @@ Item {
     property bool picked: !!one.name && !p.pricing
     property string thing: tab === "payees" ? "payee" : tab === "kinds" ? "kind" : "rate"
     Column {
-        x: 8; y: 128; spacing: 8
+        x: 8; y: 174; spacing: 6
         Repeater {
             model: screen.p.rows || []
-            Btn { width: 500; height: 62; selected: modelData.on; text: modelData.name + (modelData.detail ? "   " + modelData.detail : ""); onTapped: screen.app.payoutPick(modelData.id) }
+            Btn { width: 500; height: 58; selected: modelData.on; text: modelData.name + (modelData.detail ? "   " + modelData.detail : ""); onTapped: screen.app.payoutPick(modelData.id) }
         }
     }
     Label {
-        x: 16; y: 144; width: 480; wrapMode: Text.WordWrap
+        x: 16; y: 188; width: 480; wrapMode: Text.WordWrap
         visible: (screen.p.rows || []).length === 0
         text: screen.tab === "kinds" ? "No kinds of payee yet. Pickers, staff and suppliers are kinds."
             : screen.tab === "payees" ? (screen.p.canAdd ? "Nobody to pay yet." : "Add a kind of payee first, under Kinds.")
             : "No rates yet. A rate is what one hour, quart or load pays."
     }
     Pager {
-        x: 8; y: 696; buttonWidth: 160; labelWidth: 164; barHeight: 64
+        x: 8; y: 696; buttonWidth: 160; labelWidth: 164; barHeight: 60
         page: screen.p.page || 0
         pages: screen.p.pages || 1
         onTurned: function(delta) { screen.app.payoutTurn(screen.tab, delta) }
     }
 
     Column {
-        x: 532; y: 128; width: 480; spacing: 8
+        x: 532; y: 174; width: 480; spacing: 6
         visible: screen.picked
-        Label { width: 480; height: 40; font.pixelSize: 24; font.bold: true; text: screen.one.name || "" }
-        Btn { width: 480; height: 64; visible: screen.tab === "rates"; size: 20; text: "Change the price"; onTapped: screen.app.payoutPrice() }
-        Btn { width: 480; height: 64; text: screen.tab === "rates" ? "Pays for: " + (screen.one.unit || "") : "Rename"; onTapped: screen.app.payoutRename() }
-        Btn { width: 480; height: 64; visible: screen.tab !== "kinds"; text: (screen.tab === "rates" ? "For: " : "Kind: ") + (screen.one.detail || ""); onTapped: screen.app.payoutNextKind() }
-        Btn { width: 480; height: 64; visible: screen.tab === "kinds"; selected: !!screen.one.bringsStock; text: screen.one.bringsStock ? "Brings stock: yes" : "Brings stock: no"; onTapped: screen.app.payoutBringsStock() }
-        Btn { width: 480; height: 64; selected: !screen.one.active; text: screen.one.active ? "In use" : "Off: not offered when paying"; onTapped: screen.app.payoutActive() }
+        Label { width: 480; height: 36; font.pixelSize: 24; font.bold: true; text: screen.one.name || "" }
+        Btn { width: 480; height: 56; visible: screen.tab === "rates"; size: 20; text: "Change the price"; onTapped: screen.app.payoutPrice() }
+        Btn { width: 480; height: 56; text: screen.tab === "rates" ? "Pays for: " + (screen.one.unit || "") : "Rename"; onTapped: screen.app.payoutRename() }
+        Btn { width: 480; height: 56; visible: screen.tab !== "kinds"; text: (screen.tab === "rates" ? "For: " : "Kind: ") + (screen.one.detail || ""); onTapped: screen.app.payoutNextKind() }
+        Btn { width: 480; height: 56; visible: screen.tab === "kinds"; selected: !!screen.one.bringsStock; text: screen.one.bringsStock ? "Brings stock: yes" : "Brings stock: no"; onTapped: screen.app.payoutBringsStock() }
+        Btn { width: 480; height: 56; selected: !screen.one.active; text: screen.one.active ? "In use" : "Off: not offered when paying"; onTapped: screen.app.payoutActive() }
         Label { width: 480; wrapMode: Text.WordWrap; color: "#4a545e"; text: "Payouts already made keep the names and rates they were made with." }
     }
     Item {
-        x: 532; y: 128
+        x: 532; y: 174
         visible: !!screen.p.pricing
         Label { width: 480; font.pixelSize: 24; font.bold: true; text: "What one " + (screen.p.newUnit || screen.one.unit || "") + " pays" }
-        Label { y: 40; font.pixelSize: 40; text: "$" + (screen.v.entry || "0") }
-        Keypad { app: screen.app; y: 100; keyHeight: 64 }
-        Btn { y: 396; width: 328; height: 64; primary: true; text: "Save rate"; enabled: screen.v.entry !== ""; onTapped: screen.app.payoutSavePrice() }
-        Btn { x: 336; y: 396; width: 128; height: 64; text: "Cancel"; onTapped: screen.app.payoutPick(0) }
+        Label { y: 36; font.pixelSize: 40; text: "$" + (screen.v.entry || "0") }
+        Keypad { app: screen.app; y: 92; keyHeight: 60 }
+        Btn { y: 372; width: 328; height: 60; primary: true; text: "Save rate"; enabled: screen.v.entry !== ""; onTapped: screen.app.payoutSavePrice() }
+        Btn { x: 336; y: 372; width: 128; height: 60; text: "Cancel"; onTapped: screen.app.payoutPick(0) }
     }
     Label { x: 532; y: 620; width: 480; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
-    Btn { x: 532; y: 696; width: 480; height: 64; primary: true; visible: !screen.p.pricing; enabled: !!screen.p.canAdd; text: "New " + screen.thing; onTapped: screen.app.payoutAdd() }
+    Btn { x: 532; y: 696; width: 480; height: 60; primary: true; visible: !screen.p.pricing; enabled: !!screen.p.canAdd; text: "New " + screen.thing; onTapped: screen.app.payoutAdd() }
 }

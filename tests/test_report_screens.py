@@ -99,17 +99,17 @@ def test_a_report_is_made_saved_and_exported_by_touch(screen, tmp_path) -> None:
     enter(controller)
     tap(714, 92)  # Reports, beside Payouts
     assert controller.view["screen"] == "reports" and reports(controller)["mode"] == "setup"
-    tap(185, 510)  # Category
-    tap(133, 600)  # without Gross
-    tap(384, 244)  # Since last close
+    tap(185, 466)  # Category
+    tap(133, 554)  # without Gross
+    tap(384, 276)  # Since last close
     tap(820, 656)  # Save as a new layout
     for letter in "books":
         controller.nameKey(letter)
     controller.nameOk()
     assert [layout["name"] for layout in reports(controller)["layouts"]] == ["Books"]
-    tap(80, 180)  # Today
+    tap(80, 222)  # Today
     assert reports(controller)["changed"]
-    tap(820, 180)  # the layout again
+    tap(820, 222)  # the layout again
     assert not reports(controller)["changed"]
     tap(300, 728)  # Show report
     tap(300, 728)
@@ -140,7 +140,7 @@ def test_a_report_is_made_saved_and_exported_by_touch(screen, tmp_path) -> None:
     assert rows[1][0] == "By weight" and ["Taken less given back", kept.lstrip("$")] in rows
     assert ["Layout", "Books"] in rows
     tap(550, 728)  # Change report
-    tap(892, 92)  # Close day
+    tap(892, 142)  # Close day
     assert controller.view["screen"] == "close"
     assert controller.view["close"]["sales"] == "$454.85"  # what the demo opens with, and this sale
     assert kept == "$28.50"
@@ -192,7 +192,7 @@ def test_claim_sheet_and_payouts_have_their_own_tabs_and_pages(screen) -> None:
         sell(controller, "jam", vouchers=1)
     controller.go("reports")
     enter(controller)
-    tap(384, 92)  # Voucher claim
+    tap(384, 142)  # Voucher claim
     tap(300, 728)
     r = reports(controller)
     assert (r["title"], len(r["rows"]), r["pages"]) == ("Voucher claim sheet", 9, 2)
@@ -200,8 +200,8 @@ def test_claim_sheet_and_payouts_have_their_own_tabs_and_pages(screen) -> None:
     tap(410, 728)  # Next
     assert [row["cells"][0] for row in reports(controller)["rows"]] == ["10", "11"]
     tap(550, 728)
-    tap(511, 92)  # Payouts
-    tap(185, 510)  # Every payout
+    tap(511, 142)  # Payouts
+    tap(185, 466)  # Every payout
     tap(300, 728)
     assert reports(controller)["title"] == "Every payout" and reports(controller)["rows"] == []
 
@@ -210,20 +210,20 @@ def test_dates_are_stepped_and_a_layout_is_deleted_only_after_asking(screen) -> 
     controller, tap = screen
     controller.go("reports")
     enter(controller)
-    tap(536, 244)  # Choose dates
+    tap(536, 276)  # Choose dates
     last = reports(controller)["last"]
     tap(156, 360)  # From date button opens inline calendar
     cal = reports(controller)["calendar"]
     assert cal["which"] == "first" and cal["canPrev"] and not cal["canNext"]
     assert any(c["day"] > 0 and not c["enabled"] for c in cal["cells"]) or controller._reports.now().date().day >= 28
-    tap(66, 360)  # < month
+    tap(66, 384)  # < month
     assert reports(controller)["calendar"]["canNext"]
     first_enabled = next(c for c in reports(controller)["calendar"]["cells"] if c["enabled"])
     controller.reportPickDate(first_enabled["iso"])
     assert reports(controller)["first"] != last == reports(controller)["last"]
     assert reports(controller)["calendar"] == {}
     tap(156, 360)  # reopen From
-    tap(426, 360)  # Today shortcut
+    tap(426, 384)  # Today shortcut
     assert reports(controller)["first"] == last and reports(controller)["calendar"] == {}
     for number in range(6):
         controller.reportSaveAs()

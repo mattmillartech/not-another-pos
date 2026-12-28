@@ -10,8 +10,12 @@ Item {
     Rectangle { anchors.fill: parent; color: "#eef1f4" }
     MouseArea { anchors.fill: parent } // keep taps on the picker until Back or a choice
 
-    Header { app: picker.app; title: "ADMIN  ·  Product picture"; admin: true; bannerRight: 840 }
-    Btn { x: 848; y: 4; width: 168; height: 48; text: "Back"; onTapped: picker.app.closePictures() }
+    Header {
+        app: picker.app
+        title: "ADMIN  \u00b7  Product picture"
+        admin: true
+        actions: Btn { width: 168; height: 48; text: "Back"; onTapped: picker.app.closePictures() }
+    }
     Label {
         x: 16; y: 72; width: 990
         text: "Choose a picture for " + picker.productName

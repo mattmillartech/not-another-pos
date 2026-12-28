@@ -9,19 +9,20 @@ Item {
     property string mode: i.mode || ""
     property var one: i.one || ({})
     Header { app: screen.app; title: "ADMIN  \u00b7  Invoices"; admin: true; adminNav: true }
+    AdminNavBar { app: screen.app; active: "invoices" }
 
     // ----- the lists -----
     Item {
         visible: screen.mode === "list"
         Row {
-            x: 8; y: 64; spacing: 8
+            x: 8; y: 120; spacing: 8
             Repeater {
                 model: screen.i.tabs || []
                 Btn { width: 296; height: 48; selected: screen.i.owed === (index === 0); text: modelData; onTapped: screen.app.invoicesShow(index === 0) }
             }
         }
         Row {
-            x: 8; y: 120; spacing: 8
+            x: 8; y: 174; spacing: 8
             Repeater {
                 model: [["all", "All", 64], ["today", "Today", 84], ["yesterday", "Yesterday", 116], ["week", "7 days", 84]]
                 Btn {
@@ -44,30 +45,30 @@ Item {
                 onTapped: screen.app.invoicesResetFilters()
             }
         }
-        Label { x: 624; y: 64; width: 392; height: 48; verticalAlignment: Text.AlignVCenter; horizontalAlignment: Text.AlignRight; font.pixelSize: 22; font.bold: true; text: "Owed in all   " + (screen.i.totalOwed || "") }
+        Label { x: 624; y: 120; width: 392; height: 48; verticalAlignment: Text.AlignVCenter; horizontalAlignment: Text.AlignRight; font.pixelSize: 22; font.bold: true; text: "Owed in all   " + (screen.i.totalOwed || "") }
         Label {
-            x: 16; y: 184
+            x: 16; y: 236
             visible: (screen.i.rows || []).length === 0
             text: screen.i.filtered ? "No matching invoices." : (screen.i.owed ? "Nobody owes anything on an invoice." : "No invoice has been paid yet.")
         }
         Column {
-            x: 8; y: 176; spacing: 5
+            x: 8; y: 228; spacing: 5
             Repeater {
                 model: screen.i.rows || []
                 Rectangle {
-                    width: 600; height: 60; radius: 8
+                    width: 600; height: 53; radius: 8
                     color: modelData.on ? "#dce6ef" : "white"
                     border.color: modelData.on ? "#1f3b57" : "#8b949e"
-                    Label { id: who; x: 12; y: lineCount > 1 ? 2 : 7; width: 430; wrapMode: Text.Wrap; maximumLineCount: 2; lineHeight: 0.9; font.bold: true; text: modelData.customer }
-                    Label { x: 12; y: who.lineCount > 1 ? 40 : 34; width: 430; font.pixelSize: who.lineCount > 1 ? 14 : 16; color: "#4a545e"; text: modelData.detail }
-                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 7; font.pixelSize: 20; font.bold: true; text: modelData.amount }
-                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 34; font.pixelSize: 16; color: "#4a545e"; text: modelData.state }
+                    Label { x: 12; y: 4; width: 430; height: 24; verticalAlignment: Text.AlignVCenter; font.pixelSize: 18; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 12; font.bold: true; text: modelData.customer }
+                    Label { x: 12; y: 29; width: 430; height: 20; verticalAlignment: Text.AlignVCenter; font.pixelSize: 15; color: "#4a545e"; text: modelData.detail }
+                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 5; font.pixelSize: 19; font.bold: true; text: modelData.amount }
+                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 29; font.pixelSize: 15; color: "#4a545e"; text: modelData.state }
                     MouseArea { anchors.fill: parent; onClicked: screen.app.invoiceLook(modelData.on ? 0 : modelData.id) }
                 }
             }
         }
         Pager {
-            x: 8; y: 696; barHeight: 64
+            x: 8; y: 696; barHeight: 60
             prevText: "Newer"
             nextText: "Older"
             page: screen.i.page || 0
@@ -79,7 +80,7 @@ Item {
     // ----- one invoice -----
     Column {
         x: screen.mode === "list" ? 624 : 24
-        y: screen.mode === "list" ? 140 : 80
+        y: screen.mode === "list" ? 176 : 120
         width: screen.mode === "list" ? 392 : 560
         spacing: 8
         visible: !!screen.one.title && screen.mode !== "done"
@@ -113,7 +114,7 @@ Item {
 
     // ----- how it was paid -----
     Column {
-        x: 624; y: 80; spacing: 8
+        x: 624; y: 120; spacing: 8
         visible: screen.mode === "pay"
         Label { font.pixelSize: 22; font.bold: true; text: "How was it paid?" }
         Grid {
@@ -130,7 +131,7 @@ Item {
 
     // ----- why it was not -----
     Column {
-        x: 624; y: 80; spacing: 8
+        x: 624; y: 120; spacing: 8
         visible: screen.mode === "undo"
         Label { font.pixelSize: 22; font.bold: true; text: "Why was it not paid?" }
         Repeater {

@@ -10,9 +10,9 @@ Item {
     // Column headers
     Item {
         x: 8
-        y: 128
+        y: 174
         width: 1008
-        height: 26
+        height: 24
         Label { x: 8; width: 224; font.pixelSize: 16; font.bold: true; color: "#1f3b57"; text: "Date" }
         Label { x: 240; width: 150; font.pixelSize: 16; font.bold: true; color: "#1f3b57"; text: "Admin" }
         Label { x: 398; width: 136; horizontalAlignment: Text.AlignRight; font.pixelSize: 16; font.bold: true; color: "#1f3b57"; text: "Expected" }
@@ -20,11 +20,11 @@ Item {
         Label { x: 686; width: 170; horizontalAlignment: Text.AlignRight; font.pixelSize: 16; font.bold: true; color: "#1f3b57"; text: "Over / short" }
         Label { x: 876; width: 124; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 16; font.bold: true; color: "#1f3b57"; text: "Z-report" }
     }
-    Rectangle { x: 8; y: 156; width: 1008; height: 1; color: "#8b949e" }
+    Rectangle { x: 8; y: 200; width: 1008; height: 1; color: "#8b949e" }
 
     Label {
         x: 16
-        y: 176
+        y: 216
         visible: (screen.r.rows || []).length === 0
         font.pixelSize: 18
         color: "#4a545e"
@@ -33,30 +33,30 @@ Item {
 
     Column {
         x: 8
-        y: 158
+        y: 202
         Repeater {
             model: screen.r.rows || []
             Rectangle {
                 width: 1008
-                height: 54
+                height: 50
                 color: index % 2 ? "#e6eaee" : "transparent"
                 MouseArea {
                     anchors.fill: parent
                     onClicked: screen.app.reportOpenClose(modelData.id)
                 }
-                Label { x: 8; width: 224; height: 54; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: 18; text: modelData.when }
-                Label { x: 240; width: 150; height: 54; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: 18; text: modelData.admin }
-                Label { x: 398; width: 136; height: 54; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: 18; text: modelData.expected }
-                Label { x: 542; width: 136; height: 54; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: 18; text: modelData.counted }
+                Label { x: 8; width: 224; height: 50; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: 18; text: modelData.when }
+                Label { x: 240; width: 150; height: 50; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: 18; text: modelData.admin }
+                Label { x: 398; width: 136; height: 50; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: 18; text: modelData.expected }
+                Label { x: 542; width: 136; height: 50; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: 18; text: modelData.counted }
                 Label {
-                    x: 686; width: 170; height: 54
+                    x: 686; width: 170; height: 50
                     horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter
                     font.pixelSize: 18; font.bold: !!modelData.hasVariance
                     color: modelData.hasVariance ? "#a3261b" : "#16202a"
                     text: modelData.difference
                 }
                 Btn {
-                    x: 876; y: 3; width: 124; height: 48
+                    x: 876; y: 1; width: 124; height: 48
                     size: 16
                     text: "Z-report"
                     onTapped: screen.app.reportOpenClose(modelData.id)
@@ -65,17 +65,17 @@ Item {
         }
     }
 
-    Rectangle { x: 8; y: 594; width: 1008; height: 1; color: "#8b949e" }
+    Rectangle { x: 8; y: 604; width: 1008; height: 1; color: "#8b949e" }
 
     // Summary & status row
     Item {
         x: 8
-        y: 602
+        y: 608
         width: 1008
-        height: 40
-        Label { x: 8; width: 380; height: 40; verticalAlignment: Text.AlignVCenter; font.pixelSize: 18; font.bold: true; text: "Total (" + (screen.r.totalLabel || "0 closes") + ")" }
+        height: 36
+        Label { x: 8; width: 380; height: 36; verticalAlignment: Text.AlignVCenter; font.pixelSize: 18; font.bold: true; text: "Total (" + (screen.r.totalLabel || "0 closes") + ")" }
         Label {
-            x: 686; width: 170; height: 40
+            x: 686; width: 170; height: 36
             horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter
             font.pixelSize: 18; font.bold: true
             color: screen.r.hasTotalVariance ? "#a3261b" : "#16202a"

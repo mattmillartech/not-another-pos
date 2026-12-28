@@ -29,11 +29,13 @@ Item {
         }
     }
 
+    AdminNavBar { app: screen.app; active: "refund" }
+
     // ----- the list of past sales -----
     Item {
         visible: screen.mode === "list"
         Row {
-            x: 8; y: 64; spacing: 8
+            x: 8; y: 120; spacing: 8
             Repeater {
                 model: [["all", "All", 64], ["today", "Today", 84], ["yesterday", "Yesterday", 116], ["week", "7 days", 84]]
                 Btn {
@@ -57,16 +59,16 @@ Item {
             }
         }
         Label {
-            x: 16; y: 132
+            x: 16; y: 184
             visible: screen.mode === "list" && (screen.r.sales || []).length === 0
             text: screen.r.filtered ? "No matching sales." : "No sales yet."
         }
         Column {
-            x: 8; y: 120; spacing: 6
+            x: 8; y: 174; spacing: 5
             Repeater {
                 model: screen.mode === "list" ? screen.r.sales : []
                 Btn {
-                    width: 600; height: 64
+                    width: 600; height: 58
                     text: "Sale " + modelData.number + "   " + modelData.when + "   " + modelData.clerk + "   " + modelData.total + (modelData.refunded ? "   (has a refund)" : "")
                     onTapped: screen.app.refundOpen(modelData.number)
                 }
@@ -74,35 +76,35 @@ Item {
         }
         Pager {
             x: 8; y: 696
-            barHeight: 64
+            barHeight: 60
             prevText: "Newer"
             nextText: "Older"
             page: screen.r.page || 0
             pages: screen.r.pages || 1
             onTurned: function(delta) { screen.app.refundTurn(delta) }
         }
-        Label { x: 652; y: 80; text: "Or type the receipt number" }
-        Label { x: 652; y: 112; font.pixelSize: 40; text: screen.v.entry || "-" }
-        Keypad { app: screen.app; x: 652; y: 176 }
-        Btn { x: 652; y: 512; width: 328; height: 72; primary: true; text: "Open that sale"; enabled: screen.v.entry !== ""; reason: "Enter receipt number"; onTapped: screen.app.refundOpenTyped() }
-        Label { x: 652; y: 600; width: 360; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
+        Label { x: 652; y: 120; text: "Or type the receipt number" }
+        Label { x: 652; y: 148; font.pixelSize: 40; text: screen.v.entry || "-" }
+        Keypad { app: screen.app; x: 652; y: 204 }
+        Btn { x: 652; y: 532; width: 328; height: 68; primary: true; text: "Open that sale"; enabled: screen.v.entry !== ""; reason: "Enter receipt number"; onTapped: screen.app.refundOpenTyped() }
+        Label { x: 652; y: 612; width: 360; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
     }
 
     // ----- choosing what came back -----
     Item {
         visible: screen.mode === "sale" && !screen.typing
         Column {
-            x: 8; y: 64; spacing: 8
+            x: 8; y: 120; spacing: 6
             Repeater {
                 model: screen.mode === "sale" ? screen.r.rows : []
                 Rectangle {
-                    width: 600; height: 116; radius: 8; color: "white"; border.color: "#c3cad1"
-                    Label { x: 12; y: 8; width: 440; elide: Text.ElideRight; font.bold: true; text: modelData.name }
-                    Label { x: 12; y: 35; width: 576; font.pixelSize: 16; color: "#4a545e"; text: modelData.sold }
-                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 10; font.pixelSize: 24; text: modelData.amount }
-                    Btn { x: 12; y: 60; width: 220; height: 48; visible: modelData.counted; selected: modelData.restock; text: modelData.restock ? "Back into stock: yes" : "Back into stock: no"; onTapped: screen.app.refundRestock(modelData.row) }
+                    width: 600; height: 108; radius: 8; color: "white"; border.color: "#c3cad1"
+                    Label { x: 12; y: 6; width: 440; elide: Text.ElideRight; font.bold: true; text: modelData.name }
+                    Label { x: 12; y: 30; width: 576; font.pixelSize: 15; color: "#4a545e"; text: modelData.sold }
+                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 8; font.pixelSize: 22; text: modelData.amount }
+                    Btn { x: 12; y: 54; width: 220; height: 48; visible: modelData.counted; selected: modelData.restock; text: modelData.restock ? "Back into stock: yes" : "Back into stock: no"; onTapped: screen.app.refundRestock(modelData.row) }
                     Row {
-                        x: 260; y: 60; spacing: 8
+                        x: 260; y: 54; spacing: 8
                         Btn { width: 64; height: 48; size: 26; text: "\u2212"; enabled: modelData.left; onTapped: screen.app.refundStep(modelData.row, -1) }
                         Btn { width: 80; height: 48; size: 22; text: modelData.back; enabled: modelData.left; onTapped: screen.app.refundType(modelData.row) }
                         Btn { width: 64; height: 48; size: 26; text: "+"; enabled: modelData.left; onTapped: screen.app.refundStep(modelData.row, 1) }
@@ -112,19 +114,19 @@ Item {
             }
         }
         Row {
-            x: 8; y: 568; spacing: 8
-            Btn { width: screen.r.canReprint ? 194 : 296; height: 64; text: "Everything"; onTapped: screen.app.refundAll(true) }
-            Btn { width: screen.r.canReprint ? 194 : 296; height: 64; text: "Clear"; onTapped: screen.app.refundAll(false) }
+            x: 8; y: 580; spacing: 8
+            Btn { width: screen.r.canReprint ? 194 : 296; height: 56; text: "Everything"; onTapped: screen.app.refundAll(true) }
+            Btn { width: screen.r.canReprint ? 194 : 296; height: 56; text: "Clear"; onTapped: screen.app.refundAll(false) }
             Btn {
                 visible: !!(screen.r.canReprint)
-                width: 196; height: 64
+                width: 196; height: 56
                 enabled: !screen.r.printing
                 text: screen.r.printing ? "Printing" : "Reprint receipt"
                 onTapped: screen.app.refundReprint()
             }
         }
         Pager {
-            x: 8; y: 640
+            x: 8; y: 644; barHeight: 52
             visible: screen.mode === "sale" && screen.r.pages > 1
             page: screen.r.page || 0
             pages: screen.r.pages || 1
@@ -139,20 +141,20 @@ Item {
 
     Item {
         visible: screen.typing
-        Label { x: 16; y: 72; width: 580; elide: Text.ElideRight; font.pixelSize: 28; font.bold: true; text: screen.typing ? screen.r.typing.name : "" }
-        Label { x: 16; y: 116; text: screen.typing ? screen.r.typing.ask : "" }
-        Label { x: 16; y: 150; font.pixelSize: 48; text: screen.v.entry || "0" }
-        Keypad { app: screen.app; x: 16; y: 224 }
-        Btn { x: 16; y: 560; width: 160; height: 72; text: "Cancel"; onTapped: screen.app.refundTypeCancel() }
-        Btn { x: 184; y: 560; width: 160; height: 72; primary: true; text: "Set"; enabled: screen.v.entry !== ""; reason: "Enter a quantity"; onTapped: screen.app.refundTyped() }
-        Label { x: 16; y: 648; width: 580; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
+        Label { x: 16; y: 120; width: 580; elide: Text.ElideRight; font.pixelSize: 28; font.bold: true; text: screen.typing ? screen.r.typing.name : "" }
+        Label { x: 16; y: 160; text: screen.typing ? screen.r.typing.ask : "" }
+        Label { x: 16; y: 192; font.pixelSize: 44; text: screen.v.entry || "0" }
+        Keypad { app: screen.app; x: 16; y: 256; keyHeight: 64 }
+        Btn { x: 16; y: 552; width: 160; height: 64; text: "Cancel"; onTapped: screen.app.refundTypeCancel() }
+        Btn { x: 184; y: 552; width: 160; height: 64; primary: true; text: "Set"; enabled: screen.v.entry !== ""; reason: "Enter a quantity"; onTapped: screen.app.refundTyped() }
+        Label { x: 16; y: 628; width: 580; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
     }
 
     // ----- the returned goods, to read back before confirming -----
     Item {
         visible: screen.mode === "review"
         Column {
-            x: 16; y: 72; spacing: 10
+            x: 16; y: 120; spacing: 6
             Label { font.pixelSize: 24; font.bold: true; text: "Coming back" }
             Repeater {
                 model: screen.mode === "review" ? screen.r.returned : []
@@ -160,21 +162,21 @@ Item {
             }
         }
         Pager {
-            x: 8; y: 520
+            x: 8; y: 528; barHeight: 48
             visible: screen.mode === "review" && screen.r.reviewPages > 1
             page: screen.r.reviewPage || 0
             pages: screen.r.reviewPages || 1
             onTurned: function(delta) { screen.app.refundTurn(delta) }
         }
-        Label { x: 16; y: 592; width: 580; text: screen.mode === "review" ? "Reason: " + screen.r.reason : "" }
-        Label { x: 16; y: 626; width: 580; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
+        Label { x: 16; y: 588; width: 580; text: screen.mode === "review" ? "Reason: " + screen.r.reason : "" }
+        Label { x: 16; y: 622; width: 580; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
         // Not where Review was, so a double tap cannot save a refund unread.
         Btn { x: 8; y: 688; width: 600; height: 72; primary: true; size: 22; text: "Confirm refund"; onTapped: screen.app.refundConfirm() }
     }
 
     // ----- what goes back to the customer -----
     Column {
-        x: 624; y: 64; spacing: 8
+        x: 624; y: 120; spacing: 6
         visible: (screen.mode === "sale" && !screen.typing) || screen.mode === "review"
         Label { width: 392; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight; color: "#4a545e"; text: screen.r.paid || "" }
         Label { font.pixelSize: 24; text: "Give back" }

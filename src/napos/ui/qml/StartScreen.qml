@@ -4,8 +4,11 @@ Item {
     id: componentRoot
     required property var app
     property var v: componentRoot.app.view
-    Header { app: componentRoot.app; title: v.shop }
-    Btn { x: 896; y: 4; width: 120; height: 48; text: componentRoot.app.view.agentPending ? "Admin (" + componentRoot.app.view.agentPending + ")" : "Admin"; onTapped: componentRoot.app.go("admin") }
+    Header {
+        app: componentRoot.app
+        title: v.shop
+        actions: Btn { width: 120; height: 48; text: componentRoot.app.view.agentPending ? "Admin (" + componentRoot.app.view.agentPending + ")" : "Admin"; onTapped: componentRoot.app.go("admin") }
+    }
     Rectangle {
         x: 112
         y: 64

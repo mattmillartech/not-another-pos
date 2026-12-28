@@ -12,14 +12,15 @@ Item {
     property var p: v.payouts
     property string mode: p.mode || ""
     Header { app: screen.app; title: "ADMIN  \u00b7  Payouts"; admin: true; adminNav: true; navEnabled: !(screen.p.files && screen.p.files.busy) }
+    AdminNavBar { app: screen.app; active: "payouts"; navEnabled: !(screen.p.files && screen.p.files.busy) }
     Row {
         x: 8
-        y: 64
+        y: 118
         spacing: 8
         visible: screen.mode !== "done" && screen.mode !== "reverse" && screen.mode !== "export"
         Repeater {
             model: [["pay", "Pay out"], ["history", "History"], ["payees", "Payees"], ["kinds", "Kinds"], ["rates", "Rates"]]
-            Btn { width: 195; selected: screen.p.tab === modelData[0]; text: modelData[1]; onTapped: screen.app.payoutTab(modelData[0]) }
+            Btn { width: 195; height: 48; selected: screen.p.tab === modelData[0]; text: modelData[1]; onTapped: screen.app.payoutTab(modelData[0]) }
         }
     }
     Loader {
@@ -43,7 +44,6 @@ Item {
     Item {
         y: 120
         visible: screen.mode === "export"
-        Label { x: 16; y: -48; width: 992; font.pixelSize: 22; font.bold: true; text: "Where should the payouts be saved?" }
         FolderList {
             x: 8
             f: screen.p.files || ({})
@@ -56,14 +56,15 @@ Item {
         Column {
             x: 624
             width: 392
-            spacing: 16
+            spacing: 12
+            Label { width: 392; wrapMode: Text.WordWrap; font.pixelSize: 22; font.bold: true; text: "Where should the payouts be saved?" }
             Label { width: 392; font.bold: true; text: "File" }
             Label { width: 392; wrapMode: Text.WrapAnywhere; text: screen.p.fileName || "" }
             Label { width: 392; wrapMode: Text.WordWrap; color: "#4a545e"; text: "If there is one of that name already, this one gets a number and nothing is replaced." }
             Label { width: 392; wrapMode: Text.WordWrap; color: "#4a545e"; text: "The file is not encrypted: anyone who has it can read it." }
             Label { width: 392; wrapMode: Text.WordWrap; font.bold: true; color: "#a3261b"; text: screen.p.files ? screen.p.files.error : "" }
         }
-        Btn { x: 624; y: 392; width: 392; height: 64; text: "Cancel"; enabled: !(screen.p.files && screen.p.files.busy); onTapped: screen.app.payoutCancelExport() }
-        Btn { x: 624; y: 480; width: 392; height: 64; primary: true; text: "Save here"; enabled: !(screen.p.files && screen.p.files.busy); onTapped: screen.app.payoutSaveHere() }
+        Btn { x: 624; y: 448; width: 392; height: 64; text: "Cancel"; enabled: !(screen.p.files && screen.p.files.busy); onTapped: screen.app.payoutCancelExport() }
+        Btn { x: 624; y: 528; width: 392; height: 64; primary: true; text: "Save here"; enabled: !(screen.p.files && screen.p.files.busy); onTapped: screen.app.payoutSaveHere() }
     }
 }

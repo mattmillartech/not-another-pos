@@ -207,7 +207,7 @@ def test_a_part_goes_on_an_invoice_and_it_is_paid_in_cash_later(shop: Shop) -> N
     app.saveCount()
     before = close["expected"]
     app.go("invoices")
-    shop.tap((300, 206))
+    shop.tap((300, 254))
     shop.twice((820, 648))  # Mark as paid
     assert app.view["invoices"]["mode"] == "pay" and not app.view["invoices"]["ready"]
     shop.tap((220, 724))
@@ -282,7 +282,7 @@ def test_the_owner_adds_a_voucher_marks_goods_and_takes_and_refunds_it(trial: Ca
     app.payMode("cash")
     app.go("sell")
     shop.admin("settings")
-    shop.tap((740, 28))  # Other payment methods
+    shop.tap((94, 340))  # Other payment methods
     assert app.view["screen"] == "methods" and app.view["methods"]["rows"] == []
     shop.tap((770, 728))  # New way of paying
     app.nameOk()
@@ -293,10 +293,10 @@ def test_the_owner_adds_a_voucher_marks_goods_and_takes_and_refunds_it(trial: Ca
         app.nameBack()
     shop.write("harbour token")
     assert app.view["methods"]["one"]["active"] is False
-    shop.tap((650, 158))  # Vouchers of one value
+    shop.tap((700, 198))  # Vouchers of one value
     shop.press("2")
-    shop.tap((690, 500))
-    shop.tap((770, 226))  # only for marked products
+    shop.tap((740, 540))
+    shop.tap((770, 255))  # only for marked products
     app.methodToggle("change")
     assert "Change would be cash" in app.view["message"]
     app.methodToggle("active")  # blocked until at least one product is marked

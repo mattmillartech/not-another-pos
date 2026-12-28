@@ -9,13 +9,12 @@ Item {
     property var one: s.one || ({})
     property bool picked: !!one.name
 
-    Header { app: screen.app; title: "ADMIN  \u00b7  Staff"; admin: true; bannerRight: 632 }
-    Btn { x: 640; y: 4; width: 88; height: 48; text: "Admin"; onTapped: screen.app.go("admin") }
-    Btn { x: 736; y: 4; width: 104; height: 48; text: "Settings"; onTapped: screen.app.go("settings") }
-    Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: screen.app.go("sell") }
+    Header { app: screen.app; title: "ADMIN  \u00b7  Staff"; admin: true; adminNav: true }
+    AdminNavBar { app: screen.app; active: "settings" }
+    SettingsNav { app: screen.app; active: "staff" }
 
     Label {
-        x: 16; y: 72; width: 488
+        x: 192; y: 120; width: 400
         wrapMode: Text.WordWrap
         font.pixelSize: 16
         color: "#4a545e"
@@ -23,22 +22,22 @@ Item {
     }
 
     Column {
-        x: 16; y: 124; spacing: 10
+        x: 192; y: 192; spacing: 10
         Repeater {
             model: screen.s.rows || []
             Rectangle {
-                width: 488; height: 68; radius: 8
+                width: 400; height: 68; radius: 8
                 color: modelData.on ? "#1f3b57" : "white"
                 border.color: modelData.on ? color : "#8b949e"
                 Label {
-                    x: 14; y: 10; width: 460
+                    x: 14; y: 10; width: 372
                     font.pixelSize: 18; font.bold: true
                     elide: Text.ElideRight
                     color: modelData.on ? "white" : "#16202a"
                     text: modelData.name
                 }
                 Label {
-                    x: 14; y: 38; width: 460
+                    x: 14; y: 38; width: 372
                     font.pixelSize: 15
                     elide: Text.ElideRight
                     color: modelData.on ? "#cbd5e1" : "#4a545e"
@@ -50,33 +49,33 @@ Item {
     }
 
     Label {
-        x: 16; y: 140; width: 488
+        x: 192; y: 204; width: 400
         visible: (screen.s.rows || []).length === 0
         text: "No cashiers yet."
     }
 
     Pager {
-        x: 16; y: 696
-        buttonWidth: 160; labelWidth: 152; barHeight: 56
+        x: 192; y: 696
+        buttonWidth: 124; labelWidth: 136; barHeight: 56
         page: screen.s.page || 0
         pages: screen.s.pages || 1
         onTurned: function(delta) { screen.app.staffTurn(delta) }
     }
 
     Column {
-        x: 528; y: 72; width: 480; spacing: 20
+        x: 608; y: 120; width: 408; spacing: 20
         visible: screen.picked
 
         Row {
             spacing: 8
             Label {
-                width: 344; height: 48
+                width: 280; height: 48
                 verticalAlignment: Text.AlignVCenter
                 font.pixelSize: 24; font.bold: true
                 elide: Text.ElideRight
                 text: screen.one.name || ""
             }
-            Btn { width: 128; height: 48; text: "Rename"; onTapped: screen.app.staffRename() }
+            Btn { width: 120; height: 48; text: "Rename"; onTapped: screen.app.staffRename() }
         }
 
         Column {
@@ -85,12 +84,12 @@ Item {
             Row {
                 spacing: 12
                 Btn {
-                    width: 234; height: 56
+                    width: 198; height: 56
                     text: screen.one.set ? "Change" : "Set"
                     onTapped: screen.app.choosePasscode(screen.one.name)
                 }
                 Btn {
-                    width: 234; height: 56
+                    width: 198; height: 56
                     text: "Remove"
                     enabled: !!screen.one.set
                     onTapped: screen.app.removePasscode(screen.one.name)
@@ -101,13 +100,13 @@ Item {
         Column {
             spacing: 8
             Btn {
-                width: 480; height: 56
+                width: 408; height: 56
                 primary: !screen.one.active
                 text: screen.one.active ? "Active on till. Tap to deactivate" : "Deactivated. Tap to reactivate"
                 onTapped: screen.app.staffToggleActive()
             }
             Label {
-                width: 480
+                width: 408
                 font.pixelSize: 15
                 wrapMode: Text.WordWrap
                 color: "#4a545e"
@@ -117,7 +116,7 @@ Item {
     }
 
     Label {
-        x: 528; y: 616; width: 480; height: 68
+        x: 608; y: 616; width: 408; height: 68
         verticalAlignment: Text.AlignBottom
         wrapMode: Text.WordWrap
         color: "#a3261b"
@@ -126,7 +125,7 @@ Item {
     }
 
     Btn {
-        x: 788; y: 696; width: 220; height: 56
+        x: 796; y: 696; width: 220; height: 56
         selected: true
         text: "Add staff member"
         onTapped: screen.app.staffAdd()

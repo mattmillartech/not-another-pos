@@ -60,7 +60,7 @@ Rectangle {
     }
     Row {
         id: navRow
-        visible: header.adminNav
+        visible: header.adminNav || extraActions.children.length > 0
         anchors.right: parent.right
         anchors.rightMargin: 8
         anchors.verticalCenter: parent.verticalCenter
@@ -68,7 +68,7 @@ Rectangle {
         Btn {
             width: extraActions.children.length > 0 ? 88 : 144
             height: 48
-            visible: header.showAdmin
+            visible: header.adminNav && header.showAdmin
             enabled: header.navEnabled
             text: "Admin"
             onTapped: header.app.go("admin")
@@ -81,6 +81,7 @@ Rectangle {
         Btn {
             width: 168
             height: 48
+            visible: header.adminNav
             enabled: header.navEnabled
             text: "Back to sales"
             onTapped: header.app.go("sell")

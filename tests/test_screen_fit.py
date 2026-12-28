@@ -818,7 +818,7 @@ def test_agent_reviews_fit_and_require_a_fresh_passcode(shop: Shop, tmp_path: Pa
         shop.read("Product change")
         assert "changed" in app.view["agent"]["item"]["problem"]
         shop.clear()
-        shop.tap("Back to products")
+        shop.tap("Products")
         shop.read("Agent proposals (1)")
     finally:
         shop.view.setSource(QUrl())
@@ -927,3 +927,94 @@ def test_the_backup_warning_and_screen_fit(shop: Shop, tmp_path: Path) -> None:
         shop.view.setSource(QUrl())
         app.close()
         till.close()
+
+
+def test_settings_header_banner_fits_without_clipping(shop: Shop) -> None:
+    app = shop.app
+    shop.admin("settings")
+    banner = shop.read("DEMO: nothing is saved")
+    assert not banner.cut and banner.at.bottom() <= 56
+    header_texts = {words.text for words in shop.words() if words.at.bottom() <= 56}
+    assert header_texts == {"ADMIN  \u00b7  Settings", "DEMO: nothing is saved", "Admin", "Back to sales"}
+    shop.clear()
+    # Switching across Settings sub-screens keeps the banner unclipped.
+    for button, expected_screen in (
+        ("Staff", "staff"),
+        ("Shop & receipts", "shop"),
+        ("Other payment methods", "methods"),
+        ("Tax & discounts", "settings"),
+    ):
+        shop.tap(button)
+        assert app.view["screen"] == expected_screen
+        sub_banner = shop.read("DEMO: nothing is saved")
+        assert not sub_banner.cut and sub_banner.at.bottom() <= 56
+        shop.clear()
+
+
+def test_admin_nav_bar_switches_top_level_screens_in_one_tap(shop: Shop) -> None:
+    app = shop.app
+    shop.admin("admin")
+    shop.clear()
+    for tab, expected_screen in (
+        ("Sales", "refund"),
+        ("Invoices", "invoices"),
+        ("Payouts", "payouts"),
+        ("Reports", "reports"),
+        ("Settings", "settings"),
+        ("Products", "admin"),
+    ):
+        shop.tap(tab)
+        assert app.view["screen"] == expected_screen
+        shop.clear()
+
+
+def test_settings_nav_rail_gates_hardware_and_backups(shop: Shop, tmp_path: Path) -> None:
+    # Demo till has neither hardware nor backups configured.
+    app = shop.app
+    shop.admin("settings")
+    visible_texts = {words.text for words in shop.words()}
+    assert "Tax & discounts" in visible_texts
+    assert "Staff" in visible_texts
+    assert "Shop & receipts" in visible_texts
+    assert "Other payment methods" in visible_texts
+    assert "Printer, drawer and scale" not in visible_texts
+    assert "Backups" not in visible_texts
+    shop.clear()
+
+    # With both hardware and backups configured, all 6 SettingsNav items appear and switch in one tap.
+    till, _ = open_past_setup(tmp_path / "till")
+    shop.view.setSource(QUrl())
+    shop.view.close()
+    shop.app = app = Controller(till)
+    app.hardware = Hardware()
+    shop.view = make_view(app)
+    shop.view.show()
+    try:
+        app.start("Alex")
+        admin(app, "settings")
+        for label, expected_screen in (
+            ("Staff", "staff"),
+            ("Shop & receipts", "shop"),
+            ("Other payment methods", "methods"),
+            ("Printer, drawer and scale", "devices"),
+            ("Backups", "backups"),
+            ("Tax & discounts", "settings"),
+        ):
+            shop.tap(label)
+            assert app.view["screen"] == expected_screen
+            shop.clear()
+    finally:
+        shop.view.setSource(QUrl())
+        app.close()
+        till.close()
+
+
+def test_no_manual_header_overlays_or_hardcoded_banner_right() -> None:
+    import re
+
+    qml_dir = Path(__file__).resolve().parent.parent / "src" / "napos" / "ui" / "qml"
+    for qml_file in sorted(qml_dir.glob("*.qml")):
+        text = qml_file.read_text(encoding="utf-8")
+        if qml_file.name != "Header.qml":
+            assert not re.search(r"\bbannerRight\s*:", text), f"Hardcoded bannerRight in {qml_file.name}"
+            assert not re.search(r"Btn\s*\{[^}]*\by\s*:\s*4\b", text), f"Manual y: 4 header Btn in {qml_file.name}"

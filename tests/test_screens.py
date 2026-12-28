@@ -206,9 +206,9 @@ def test_a_refund_is_reviewed_confirmed_once_and_restocked(screen) -> None:
     admin(controller, "refund")
     QTest.qWait(50)
     assert controller.view["refund"]["sales"][0]["total"] == "$15.75"
-    tap(308, 152)  # the sale in the list
-    tap(564, 148)  # All on the first line
-    tap(130, 148)  # back into stock
+    tap(308, 200)  # the sale in the list
+    tap(548, 198)  # All on the first line
+    tap(130, 198)  # back into stock
     assert controller.view["refund"]["gives"] == [{"label": "Cash", "amount": "$13.00"}]
     tap(820, 724)  # Review is off until there is a reason
     assert controller.view["refund"]["mode"] == "sale"
@@ -2945,12 +2945,12 @@ def test_every_discount_choice_and_its_keypad_answer_to_touch(screen) -> None:
     admin(controller, "settings")
     controller.startCode()
     for _ in range(3):
-        tap(670, 287)
+        tap(712, 320)
     controller.saveCode()
-    tap(868, 140)
-    tap(670, 287)
+    tap(900, 180)
+    tap(712, 320)
     assert controller.view["newCode"]["byAmount"] and controller.view["entry"] == "7"
-    tap(700, 140)
+    tap(740, 180)
     assert not controller.view["newCode"]["byAmount"] and controller.view["entry"] == ""
 
 
@@ -3326,7 +3326,7 @@ def test_staff_limit_setting_clears_an_unpaid_discount_and_zero_requires_admin(s
     assert controller.sale.discount is not None
 
     admin(controller, "settings")
-    tap(405, 94)
+    tap(530, 148)
     assert controller.view["editingStaffLimit"]
     controller.key("0")
     controller.saveStaffDiscountLimit()
@@ -3429,7 +3429,7 @@ def test_picture_picker_paging_change_and_removal_on_a_new_product(screen, tmp_p
     controller.savePrice()
     key = controller.view["admin"]["key"]
     assert controller.products[key].name.casefold() == "paper cup"
-    tap(570, 25)  # Add picture, on the same screen
+    tap(760, 28)  # Add picture, on the same screen
     wait_idle(controller)
     assert controller.view["admin"]["pictures"]["choices"] == []
 
@@ -3455,7 +3455,7 @@ def test_picture_picker_paging_change_and_removal_on_a_new_product(screen, tmp_p
     image.fill(Qt.GlobalColor.blue)
     assert image.save(str(tmp_path / "newest.png"))
     os.utime(tmp_path / "newest.png", ns=(100 * 10**9, 100 * 10**9))  # newer than every cup, by the same clock
-    tap(570, 25)  # Change picture
+    tap(612, 28)  # Change picture
     wait_idle(controller)
     assert controller.view["admin"]["pictures"]["choices"][0]["name"] == "newest.png"
     QTest.qWait(100)  # a slow machine needs a moment to draw the thumbnails before one can be tapped

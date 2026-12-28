@@ -7,30 +7,29 @@ Item {
     property var v: screen.app.view
     property var s: v.shopSettings || ({})
 
-    Header { app: screen.app; title: "ADMIN  \u00b7  Shop & receipts"; admin: true; bannerRight: 632 }
-    Btn { x: 640; y: 4; width: 88; height: 48; text: "Admin"; onTapped: screen.app.go("admin") }
-    Btn { x: 736; y: 4; width: 104; height: 48; text: "Settings"; onTapped: screen.app.go("settings") }
-    Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: screen.app.go("sell") }
+    Header { app: screen.app; title: "ADMIN  \u00b7  Shop & receipts"; admin: true; adminNav: true }
+    AdminNavBar { app: screen.app; active: "settings" }
+    SettingsNav { app: screen.app; active: "shop" }
 
     // Left pane: shop identity, receipt text, and cash rounding.
     Column {
-        x: 20
-        y: 74
-        width: 556
-        spacing: 10
+        x: 192
+        y: 120
+        width: 444
+        spacing: 8
 
         Label { font.pixelSize: 16; color: "#4a545e"; text: "Shop identity & receipt text" }
 
         Rectangle {
-            width: 556
-            height: 60
+            width: 444
+            height: 56
             radius: 10
             color: shopNameArea.pressed ? "#d5dbe1" : "#ffffff"
             border.color: "#8b949e"
-            Label { x: 18; width: 170; anchors.verticalCenter: parent.verticalCenter; color: "#4a545e"; text: "Shop name" }
+            Label { x: 16; width: 156; anchors.verticalCenter: parent.verticalCenter; color: "#4a545e"; text: "Shop name" }
             Label {
-                x: 196
-                width: 342
+                x: 180
+                width: 248
                 anchors.verticalCenter: parent.verticalCenter
                 horizontalAlignment: Text.AlignRight
                 elide: Text.ElideRight
@@ -42,15 +41,15 @@ Item {
         }
 
         Rectangle {
-            width: 556
-            height: 60
+            width: 444
+            height: 56
             radius: 10
             color: header1Area.pressed ? "#d5dbe1" : "#ffffff"
             border.color: "#8b949e"
-            Label { x: 18; width: 170; anchors.verticalCenter: parent.verticalCenter; color: "#4a545e"; text: "Receipt header" }
+            Label { x: 16; width: 156; anchors.verticalCenter: parent.verticalCenter; color: "#4a545e"; text: "Receipt header" }
             Label {
-                x: 196
-                width: 342
+                x: 180
+                width: 248
                 anchors.verticalCenter: parent.verticalCenter
                 horizontalAlignment: Text.AlignRight
                 elide: Text.ElideRight
@@ -61,15 +60,15 @@ Item {
         }
 
         Rectangle {
-            width: 556
+            width: 444
             height: 56
             radius: 10
             color: header2Area.pressed ? "#d5dbe1" : "#ffffff"
             border.color: "#8b949e"
-            Label { x: 18; width: 210; anchors.verticalCenter: parent.verticalCenter; color: "#4a545e"; text: "Receipt header (line 2)" }
+            Label { x: 16; width: 204; anchors.verticalCenter: parent.verticalCenter; color: "#4a545e"; text: "Receipt header (line 2)" }
             Label {
-                x: 236
-                width: 302
+                x: 224
+                width: 204
                 anchors.verticalCenter: parent.verticalCenter
                 horizontalAlignment: Text.AlignRight
                 elide: Text.ElideRight
@@ -80,15 +79,15 @@ Item {
         }
 
         Rectangle {
-            width: 556
-            height: 60
+            width: 444
+            height: 56
             radius: 10
             color: footerArea.pressed ? "#d5dbe1" : "#ffffff"
             border.color: "#8b949e"
-            Label { x: 18; width: 170; anchors.verticalCenter: parent.verticalCenter; color: "#4a545e"; text: "Receipt footer" }
+            Label { x: 16; width: 156; anchors.verticalCenter: parent.verticalCenter; color: "#4a545e"; text: "Receipt footer" }
             Label {
-                x: 196
-                width: 342
+                x: 180
+                width: 248
                 anchors.verticalCenter: parent.verticalCenter
                 horizontalAlignment: Text.AlignRight
                 elide: Text.ElideRight
@@ -98,19 +97,19 @@ Item {
             MouseArea { id: footerArea; anchors.fill: parent; onClicked: screen.app.editReceiptFooter() }
         }
 
-        Item { width: 1; height: 14 }
+        Item { width: 1; height: 10 }
 
         Label { font.pixelSize: 16; color: "#4a545e"; text: "Cash rounding (smallest coin)" }
 
         Row {
-            spacing: 11
-            Btn { width: 178; height: 60; selected: screen.s.cashStep === 1; text: "Off (1\u00a2)"; onTapped: screen.app.setCashStep(1) }
-            Btn { width: 178; height: 60; selected: screen.s.cashStep === 5; text: "5\u00a2"; onTapped: screen.app.setCashStep(5) }
-            Btn { width: 178; height: 60; selected: screen.s.cashStep === 10; text: "10\u00a2"; onTapped: screen.app.setCashStep(10) }
+            spacing: 9
+            Btn { width: 142; height: 56; selected: screen.s.cashStep === 1; text: "Off (1\u00a2)"; onTapped: screen.app.setCashStep(1) }
+            Btn { width: 142; height: 56; selected: screen.s.cashStep === 5; text: "5\u00a2"; onTapped: screen.app.setCashStep(5) }
+            Btn { width: 142; height: 56; selected: screen.s.cashStep === 10; text: "10\u00a2"; onTapped: screen.app.setCashStep(10) }
         }
 
         Label {
-            width: 556
+            width: 444
             wrapMode: Text.WordWrap
             font.pixelSize: 14
             color: "#4a545e"
@@ -120,22 +119,22 @@ Item {
 
     // Right pane: live plain-text receipt preview and test print action.
     Column {
-        x: 604
-        y: 74
-        width: 400
-        spacing: 12
+        x: 652
+        y: 120
+        width: 364
+        spacing: 10
 
         Label { font.pixelSize: 16; color: "#4a545e"; text: "Live receipt preview" }
 
         Rectangle {
-            width: 400
+            width: 364
             height: 348
             radius: 10
             color: "white"
             border.color: "#8b949e"
             Text {
                 anchors.fill: parent
-                anchors.margins: 20
+                anchors.margins: 16
                 font.family: "monospace"
                 font.pixelSize: 15
                 lineHeight: 1.4
@@ -148,8 +147,8 @@ Item {
         }
 
         Btn {
-            width: 400
-            height: 60
+            width: 364
+            height: 56
             primary: true
             size: 18
             enabled: !!screen.s.hasPrinter && !screen.s.printing
@@ -159,7 +158,7 @@ Item {
 
         Label {
             visible: !screen.s.hasPrinter
-            width: 400
+            width: 364
             wrapMode: Text.WordWrap
             font.pixelSize: 14
             color: "#4a545e"
@@ -168,9 +167,9 @@ Item {
     }
 
     Label {
-        x: 20
+        x: 192
         y: 720
-        width: 984
+        width: 824
         wrapMode: Text.WordWrap
         color: v.messageGood ? "#14633f" : "#a3261b"
         font.bold: true

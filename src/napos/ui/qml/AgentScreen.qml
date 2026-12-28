@@ -23,48 +23,48 @@ Item {
         }
     }
 
-    Header { app: screen.app; title: "ADMIN  ·  Agent proposals"; admin: true }
-    Btn { x: 836; y: 4; width: 180; height: 48; text: "Back to products"; onTapped: screen.app.go("admin") }
+    Header { app: screen.app; title: "ADMIN  \u00b7  Agent proposals"; admin: true; adminNav: true }
+    AdminNavBar { app: screen.app; active: "agent" }
 
     Row {
-        x: 16; y: 72; spacing: 12
+        x: 16; y: 120; spacing: 12
         Btn {
-            width: 208; selected: !!a.enabled
+            width: 208; height: 52; selected: !!a.enabled
             text: a.enabled ? "Agent access: on" : "Agent access: off"
             onTapped: screen.app.toggleAgent()
         }
         Btn {
-            width: 250; enabled: !!a.enabled && a.missing > 0
+            width: 250; height: 52; enabled: !!a.enabled && a.missing > 0
             text: "Ask for pictures (" + (a.missing || 0) + ")"
             onTapped: screen.app.askAgentPictures()
         }
         Btn {
-            width: 240; enabled: !!a.enabled && a.pictures > 0
+            width: 240; height: 52; enabled: !!a.enabled && a.pictures > 0
             text: "Approve all pictures"
             onTapped: screen.app.approveAgentPictures()
         }
     }
 
     Label {
-        x: 16; y: 144; width: 992
-        text: a.enabled ? (a.count || 0) + " pending" + (a.request ? "  ·  Picture request open" : "")
+        x: 16; y: 180; width: 992
+        text: a.enabled ? (a.count || 0) + " pending" + (a.request ? "  \u00b7  Picture request open" : "")
                         : "Turn on agent access to share the catalogue and receive proposals."
     }
 
     Rectangle {
-        x: 16; y: 180; width: 992; height: 444; radius: 8
+        x: 16; y: 212; width: 992; height: 416; radius: 8
         color: "white"; border.color: "#d5dbe1"
         visible: !!proposal.id
-        Label { x: 16; y: 12; width: 960; font.bold: true; text: proposal.kind || "" }
-        Label { x: 16; y: 40; width: 960; font.pixelSize: 26; font.bold: true; text: proposal.name || "" }
+        Label { x: 16; y: 10; width: 960; font.bold: true; text: proposal.kind || "" }
+        Label { x: 16; y: 36; width: 960; font.pixelSize: 26; font.bold: true; text: proposal.name || "" }
         Row {
-            x: 16; y: 82; spacing: 24; visible: !!proposal.picture
+            x: 16; y: 74; spacing: 24; visible: !!proposal.picture
             PicturePreview { caption: "Current picture"; picture: proposal.current || "" }
             PicturePreview { caption: "Proposed picture"; picture: proposal.proposed || "" }
         }
         Flickable {
             id: differences
-            x: 16; y: 86; width: 960; height: 188
+            x: 16; y: 78; width: 960; height: 176
             clip: true
             visible: !proposal.picture
             contentWidth: width
@@ -82,22 +82,22 @@ Item {
             }
         }
         Label {
-            x: 16; y: 282; width: 960
+            x: 16; y: 260; width: 960
             text: "Swipe to read the full change"
             visible: differences.visible && differences.contentHeight > differences.height
         }
         Label {
-            x: 16; y: 304; width: 960; maximumLineCount: 2; wrapMode: Text.Wrap
+            x: 16; y: 288; width: 960; maximumLineCount: 2; wrapMode: Text.Wrap
             text: proposal.note ? "Agent note: " + proposal.note : ""
         }
         Label {
-            x: 16; y: 358; width: 960; maximumLineCount: 2; wrapMode: Text.Wrap
+            x: 16; y: 342; width: 960; maximumLineCount: 2; wrapMode: Text.Wrap
             color: "#a3261b"; text: proposal.problem || ""
         }
     }
 
     Label {
-        x: 16; y: 204; visible: !!a.enabled && !proposal.id
+        x: 16; y: 224; visible: !!a.enabled && !proposal.id
         text: "No proposals to review."
     }
     Label {

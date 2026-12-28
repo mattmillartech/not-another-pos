@@ -7,17 +7,19 @@ Item {
     property var v: screen.app.view
     property var b: v.backups || ({})
 
-    Header { app: screen.app; title: "ADMIN  \u00b7  Backups"; admin: true; adminNav: true }
+    Header { app: screen.app; title: "ADMIN  \u00b7  Backups"; admin: true; adminNav: true; navEnabled: !(screen.b.files && screen.b.files.busy) }
+    AdminNavBar { app: screen.app; active: "settings"; navEnabled: !(screen.b.files && screen.b.files.busy) }
+    SettingsNav { app: screen.app; active: "backups"; navEnabled: !(screen.b.files && screen.b.files.busy) }
 
     Column {
-        x: 16
-        y: 68
+        x: 192
+        y: 120
         spacing: 12
         visible: !screen.b.choosing
-        Label { font.pixelSize: 26; font.bold: true; text: "Last good backup: " + (screen.b.lastGood || "") }
+        Label { width: 824; elide: Text.ElideRight; font.pixelSize: 26; font.bold: true; text: "Last good backup: " + (screen.b.lastGood || "") }
         Label {
             visible: !!screen.b.error
-            width: 992
+            width: 824
             wrapMode: Text.Wrap
             maximumLineCount: 3
             elide: Text.ElideRight
@@ -26,7 +28,7 @@ Item {
             text: "Last error: " + (screen.b.error || "")
         }
         Label {
-            width: 992
+            width: 824
             wrapMode: Text.WrapAnywhere
             maximumLineCount: 3
             elide: Text.ElideRight
@@ -46,8 +48,9 @@ Item {
     }
 
     FolderList {
-        x: 16
-        y: 64
+        x: 192
+        y: 120
+        listWidth: 480
         visible: !!screen.b.choosing
         f: screen.b.files || ({})
         onUp: screen.app.backupUp()
@@ -56,15 +59,15 @@ Item {
         onTurned: delta => screen.app.backupFolderTurn(delta)
     }
     Column {
-        x: 640
-        y: 160
+        x: 688
+        y: 176
         spacing: 16
         visible: !!screen.b.choosing
-        Label { width: 360; wrapMode: Text.WordWrap; text: "Choose where the copies go, best on a USB stick. The till makes a folder of its own there." }
-        Btn { width: 360; height: 72; primary: true; text: "Use this folder"; enabled: !(screen.b.files || {}).busy; onTapped: screen.app.backupUseHere() }
-        Btn { width: 360; height: 64; text: "Cancel"; enabled: !(screen.b.files || {}).busy; onTapped: screen.app.backupCancelChoose() }
-        Label { width: 360; wrapMode: Text.Wrap; maximumLineCount: 6; elide: Text.ElideRight; color: "#a3261b"; font.bold: true; text: (screen.b.files || {}).error || "" }
+        Label { width: 328; wrapMode: Text.WordWrap; text: "Choose where the copies go, best on a USB stick. The till makes a folder of its own there." }
+        Btn { width: 328; height: 72; primary: true; text: "Use this folder"; enabled: !(screen.b.files || {}).busy; onTapped: screen.app.backupUseHere() }
+        Btn { width: 328; height: 64; text: "Cancel"; enabled: !(screen.b.files || {}).busy; onTapped: screen.app.backupCancelChoose() }
+        Label { width: 328; wrapMode: Text.Wrap; maximumLineCount: 6; elide: Text.ElideRight; color: "#a3261b"; font.bold: true; text: (screen.b.files || {}).error || "" }
     }
 
-    Label { x: 16; y: 724; width: 992; elide: Text.ElideRight; color: screen.v.messageGood ? "#14633f" : "#a3261b"; font.bold: true; visible: !screen.b.choosing; text: screen.v.message }
+    Label { x: 192; y: 724; width: 824; elide: Text.ElideRight; color: screen.v.messageGood ? "#14633f" : "#a3261b"; font.bold: true; visible: !screen.b.choosing; text: screen.v.message }
 }

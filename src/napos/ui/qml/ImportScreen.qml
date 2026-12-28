@@ -6,8 +6,12 @@ Item {
     property var v: componentRoot.app.view
     property var imp: v.importing
 
-    Header { app: componentRoot.app; title: "ADMIN  \u00b7  Import CSV"; admin: true }
-    Btn { x: 824; y: 4; width: 192; height: 48; text: "Back to products"; enabled: !imp.busy; onTapped: componentRoot.app.go("admin") }
+    Header {
+        app: componentRoot.app
+        title: "ADMIN  \u00b7  Import CSV"
+        admin: true
+        actions: Btn { width: 192; height: 48; text: "Back to products"; enabled: !imp.busy; onTapped: componentRoot.app.go("admin") }
+    }
 
     // Step indicator bar
     Row {

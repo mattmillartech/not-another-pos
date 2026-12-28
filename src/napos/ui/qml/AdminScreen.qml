@@ -5,45 +5,31 @@ Item {
     required property var app
     property var v: componentRoot.app.view
     property var a: v.admin
-    Header { app: componentRoot.app; title: "ADMIN  \u00b7  Products"; admin: true; bannerRight: 444 }
-    Image {
-        x: 452; y: 4; width: 48; height: 48; source: a.picture || ""
-        fillMode: Image.PreserveAspectFit
-        visible: !detail.busy
-    }
-    Btn {
-        x: 508; y: 4; width: 162; height: 48; visible: !detail.busy && !!a.key
-        text: a.picture ? "Change picture" : "Add picture"
-        onTapped: componentRoot.app.openPictures()
-    }
-    Btn {
-        x: 678; y: 4; width: 162; height: 48; visible: !detail.busy && !!a.picture
-        text: "Remove picture"
-        onTapped: componentRoot.app.removePicture()
-    }
-    Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: componentRoot.app.go("sell") }
-    Row {
-        x: 8
-        y: 64
-        spacing: 8
-        Repeater {
-            model: v.hasAgent ? ["Products", "Sales", "Invoices", "Payouts", "Reports", "Settings", "Agent proposals"]
-                              : ["Products", "Sales", "Invoices", "Payouts", "Reports", "Settings"]
+    Header {
+        app: componentRoot.app
+        title: "ADMIN  \u00b7  Products"
+        admin: true
+        adminNav: true
+        showAdmin: false
+        actions: [
+            Image {
+                width: 48; height: 48; source: a.picture || ""
+                fillMode: Image.PreserveAspectFit
+                visible: !detail.busy && !!a.picture
+            },
             Btn {
-                width: v.hasAgent ? 137 : 161
-                text: modelData === "Agent proposals" && v.agentPending ? modelData + " (" + v.agentPending + ")" : modelData
-                selected: modelData === "Products"
-                onTapped: {
-                    if (modelData === "Reports") componentRoot.app.go("reports")
-                    if (modelData === "Sales") componentRoot.app.go("refund")
-                    if (modelData === "Invoices") componentRoot.app.go("invoices")
-                    if (modelData === "Payouts") componentRoot.app.go("payouts")
-                    if (modelData === "Settings") componentRoot.app.go("settings")
-                    if (modelData === "Agent proposals") componentRoot.app.go("agent")
-                }
+                width: 162; height: 48; visible: !detail.busy && !!a.key
+                text: a.picture ? "Change picture" : "Add picture"
+                onTapped: componentRoot.app.openPictures()
+            },
+            Btn {
+                width: 162; height: 48; visible: !detail.busy && !!a.picture
+                text: "Remove picture"
+                onTapped: componentRoot.app.removePicture()
             }
-        }
+        ]
     }
+    AdminNavBar { app: componentRoot.app; active: "admin" }
     Row {
         x: 8
         y: 128

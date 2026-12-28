@@ -5,9 +5,7 @@ Item {
     id: screen
     property var v: screen.app.view
     property var d: v.closeDone || ({})
-    Header { app: screen.app; title: d.fromHistory ? "ADMIN  \u00b7  Day close Z-report" : "ADMIN  \u00b7  Close day"; admin: true; bannerRight: 688 }
-    Btn { x: 696; y: 4; width: 144; height: 48; text: "Admin"; onTapped: screen.app.go("admin") }
-    Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: screen.app.go("sell") }
+    Header { app: screen.app; title: d.fromHistory ? "ADMIN  \u00b7  Day close Z-report" : "ADMIN  \u00b7  Close day"; admin: true; adminNav: true }
 
     // Centered headline block
     Column {

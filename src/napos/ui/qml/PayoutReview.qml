@@ -12,13 +12,13 @@ Item {
     property int linePages: Math.max(1, Math.ceil(lines.length / pageSize))
     onLinesChanged: linePage = 0
     Column {
-        x: 24; y: 132; width: 976; spacing: 8
-        Label { width: 976; font.pixelSize: 32; font.bold: true; text: (screen.p.payee || "") + "  (" + (screen.p.kind || "") + ")" }
-        Label { font.pixelSize: 64; font.bold: true; text: screen.p.paid || "" }
-        Label { visible: text !== ""; font.pixelSize: 24; text: screen.p.sum || "" }
-        Label { visible: text !== ""; font.pixelSize: 20; color: "#4a545e"; text: screen.p.exact || "" }
-        Label { font.pixelSize: 24; text: "Paid from: " + (screen.p.source || "") }
-        Label { visible: !!screen.p.note; width: 976; font.pixelSize: 20; text: "Note: " + (screen.p.note || "") }
+        x: 24; y: 174; width: 976; spacing: 6
+        Label { width: 976; font.pixelSize: 28; font.bold: true; text: (screen.p.payee || "") + "  (" + (screen.p.kind || "") + ")" }
+        Label { font.pixelSize: 52; font.bold: true; text: screen.p.paid || "" }
+        Label { visible: text !== ""; font.pixelSize: 22; text: screen.p.sum || "" }
+        Label { visible: text !== ""; font.pixelSize: 18; color: "#4a545e"; text: screen.p.exact || "" }
+        Label { font.pixelSize: 22; text: "Paid from: " + (screen.p.source || "") }
+        Label { visible: !!screen.p.note; width: 976; font.pixelSize: 18; text: "Note: " + (screen.p.note || "") }
         Column {
             width: 976
             spacing: 4
@@ -29,7 +29,7 @@ Item {
         }
     }
     Pager {
-        x: 24; y: 536; barHeight: 52
+        x: 24; y: 540; barHeight: 48
         visible: screen.lines.length > screen.pageSize
         page: screen.linePage
         pages: screen.linePages

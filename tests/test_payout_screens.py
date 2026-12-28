@@ -98,13 +98,13 @@ def test_hours_are_paid_by_touch_and_only_once(app) -> None:
     QTest.qWait(30)
     tap(595, 92)  # Payouts, after Products, Sales and Invoices
     assert controller.view["screen"] == "payouts" and payouts(controller)["mode"] == "payee"
-    tap(230, 156)  # Staff
-    tap(150, 316)  # Sam
+    tap(230, 198)  # Staff
+    tap(150, 336)  # Sam
     assert payouts(controller)["payee"] == "Sam"
-    tap(130, 164)  # per hour
-    tap(324, 252)  # 7
-    tap(324, 492)  # .
-    tap(436, 332)  # 5
+    tap(130, 204)  # per hour
+    tap(324, 288)  # 7
+    tap(324, 504)  # .
+    tap(436, 360)  # 5
     p = payouts(controller)
     assert (p["shown"], p["paid"], p["exact"]) == ("7.5 \u00d7 $17.25", "$129.40", "$129.38 before rounding")
     tap(820, 724)  # Review
@@ -176,16 +176,16 @@ def test_a_payout_is_reversed_from_the_history(screen) -> None:
     pay(controller, "Kit", "33.33")
     enter(controller)
     controller.payoutDone()
-    tap(308, 92)  # History
+    tap(308, 142)  # History
     p = payouts(controller)
     assert [row["paid"] for row in p["rows"]] == ["$33.35"] and p["all"]["cash"] == "$33.35"
-    tap(300, 268)  # the payout
+    tap(300, 308)  # the payout
     assert payouts(controller)["looking"]["title"] == "Payout 1: Kit"
     tap(820, 648)  # Reverse this payout
     assert payouts(controller)["mode"] == "reverse"
     controller.payoutConfirm()  # no reason yet
     assert not controller.view["lock"]
-    tap(820, 142)  # Wrong amount
+    tap(820, 184)  # Wrong amount
     tap(220, 724)  # Reverse
     assert controller.view["lock"]["message"] == "Reverse $33.35 paid to Kit"
     passcode_by_touch(tap)
