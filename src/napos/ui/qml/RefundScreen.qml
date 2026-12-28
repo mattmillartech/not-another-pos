@@ -8,7 +8,7 @@ Item {
     property string mode: r.mode || ""
     property var given: r.gives || []
     property bool brief: given.length > (r.storeCreditEligible ? 2 : 3)  // on one line each, so that all of them fit
-    property int fits: mode === "sale" ? (r.storeCredit ? 4 : r.storeCreditEligible ? 5 : 7) : 20
+    property int fits: mode === "sale" ? (r.storeCredit ? 4 : 7) : 20
     property bool typing: !!(r.typing && r.typing.name)
     property var pastRefunds: r.pastRefunds || []
     property bool hasPastRefunds: pastRefunds.length > 0

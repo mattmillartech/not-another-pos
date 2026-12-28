@@ -27,13 +27,19 @@ CARDS = ("Debit", "Credit")  # given back on the card; anything else of this kin
 GIFT_CARD = "Gift card"  # tracked stored-value card or store credit
 
 
-def store_credit_eligible(choice: Choice, *, invoice_paid: bool = False) -> int:
+def store_credit_eligible(choice: Choice, *, invoice_paid: bool = False, invoice_unpaid: int = 0) -> int:
     """How much of `choice` may be refunded as store credit without overriding restricted voucher rules.
 
     Held methods (restricted voucher programmes and same-form methods) remain in `choice.methods` and
     are never overridden. Unpaid invoices still reduce what the customer owes rather than issuing credit.
     """
-    return sum(part.amount for part in choice.money_parts if part.key != INVOICE or invoice_paid)
+    total = 0
+    for part in choice.money_parts:
+        if part.key != INVOICE:
+            total += part.amount
+        elif invoice_paid:
+            total += max(0, part.amount - invoice_unpaid)
+    return total
 
 
 @dataclass(frozen=True)
