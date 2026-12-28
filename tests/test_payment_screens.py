@@ -157,7 +157,7 @@ def test_a_part_goes_on_an_invoice_and_it_is_paid_in_cash_later(shop: Shop) -> N
     app.newSale()
 
     invoices = shop.admin("invoices")
-    assert (invoices["tabs"], invoices["totalOwed"]) == (["Unpaid (1)", "Paid (0)"], "$20.00")
+    assert (invoices["tabs"], invoices["totalOwed"]) == (["Unpaid (1)", "Overdue (0)", "Paid (0)"], "$20.00")
     shop.press("1")
     close = shop.admin("close")
     shop.press("1")
@@ -177,7 +177,7 @@ def test_a_part_goes_on_an_invoice_and_it_is_paid_in_cash_later(shop: Shop) -> N
     assert "Put $20.00 in the drawer" in app.view["invoices"]["done"]["do"]
     assert shop.drawer.pulses == pulses + 1  # type: ignore[attr-defined]
     shop.tap((512, 596))
-    assert app.view["invoices"]["tabs"] == ["Unpaid (0)", "Paid (1)"]
+    assert app.view["invoices"]["tabs"] == ["Unpaid (0)", "Overdue (0)", "Paid (1)"]
     close = shop.admin("close")
     cents = [round(float(text.replace("$", "").replace(",", "")) * 100) for text in (before, close["expected"])]
     assert cents[1] - cents[0] == 2000 and close["stale"] and close["invoiceCash"] == "$20.00"

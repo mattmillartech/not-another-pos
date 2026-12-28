@@ -467,8 +467,11 @@ def test_lock_screen_keypad_renders_and_dispatches_taps(shop: Shop) -> None:
     assert len(slots) == 4
     assert all(slot.property("filled") is False for slot in slots)
 
-    for key in ("1", "2", "3", "4", "5", "6", "7", "8"):
+    for boss in app.till.admins():  # a passcode of unknown length, so eight digits can be shown
+        boss.passcode = boss.passcode.partition("#")[0]
+    for key in ("1", "2", "3", "4", "5", "6", "7"):
         shop.tap(key)
+    app.lockKey("8")  # typed, so the screen stays to be measured
     assert app.view["lock"]["digitCount"] == 8
     assert app.view["lock"]["canSubmit"] is True
     assert "12345678" not in str(app.view["lock"])
