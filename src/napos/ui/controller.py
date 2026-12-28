@@ -428,6 +428,7 @@ class Controller(
         lock, naming = self._lock, self._naming
         return (
             self._entry,
+            self._threshold_prefilled,
             self._setup_entry,
             lock,
             lock.entry if lock else "",
@@ -440,8 +441,9 @@ class Controller(
         """Put the fields back as they were: what came since was a barcode, not typing."""
         if snapshot == self.field_snapshot():
             return
-        entry, setup, lock, code, naming, text, shift = snapshot
+        entry, prefilled, setup, lock, code, naming, text, shift = snapshot
         self._entry, self._setup_entry = str(entry), str(setup)
+        self._threshold_prefilled = bool(prefilled)
         if self._lock is not None and self._lock is lock:
             self._lock.entry = str(code)
         if self._naming is not None and self._naming is naming:
