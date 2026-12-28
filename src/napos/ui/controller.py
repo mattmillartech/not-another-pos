@@ -1519,7 +1519,7 @@ class Controller(
             view["preview"] = f"{money(sale.total)} becomes {money(changed.total)}"
         return view
 
-    @Property("QVariantMap", notify=weighingChanged)  # type: ignore[arg-type]  # PySide6 stubs omit str type names
+    @Property(dict, notify=weighingChanged)
     def weighing(self) -> dict[str, Any]:
         """The weighing panel, which also follows the scale between other changes."""
         return self._entry_view()
@@ -1587,7 +1587,7 @@ class Controller(
             "canApply": bool(self._tax_exempt_reason) and bool(self.sale.lines) and not self.sale.frozen,
         }
 
-    @Property("QVariantMap", notify=changed)  # type: ignore[arg-type]  # PySide6 stubs omit str type names
+    @Property(dict, notify=changed)
     def view(self) -> dict[str, Any]:
         sale = self.sale
         shown, pages = self._shown(), self._pages()
