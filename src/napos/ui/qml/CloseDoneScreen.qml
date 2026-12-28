@@ -5,7 +5,7 @@ Item {
     id: screen
     property var v: screen.app.view
     property var d: v.closeDone || ({})
-    Header { app: screen.app; title: d.fromHistory ? (d.corrections ? "ADMIN  \u00b7  Z-report" : "ADMIN  \u00b7  Day close Z-report") : "ADMIN  \u00b7  Close day"; admin: true; bannerRight: d.corrections && !screen.listing ? 480 : 688 }
+    Header { app: screen.app; title: d.fromHistory ? (d.corrections ? "ADMIN  \u00b7  Z-report" : "ADMIN  \u00b7  Day close Z-report") : "ADMIN  \u00b7  Close day"; admin: true; bannerRight: (d.corrections || (d.correctionEntries || []).length > 0) && !screen.listing ? 480 : 688 }
     property bool listing: false
     Btn { x: 488; y: 4; width: 200; height: 48; size: 15; visible: (!!d.corrections || (d.correctionEntries || []).length > 0) && !screen.listing; text: d.correctionNote ? "Payments corrected\nincl. closed days" : "Payments corrected"; onTapped: screen.listing = true }
     CorrectionsList { visible: screen.listing; ways: d.correctionWays || []; entries: d.correctionEntries || []; note: d.correctionNote || ""; onDone: screen.listing = false }

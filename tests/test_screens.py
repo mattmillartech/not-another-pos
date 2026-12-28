@@ -4735,3 +4735,33 @@ def test_a_refund_receipt_shows_what_the_coins_added_or_took_off(app, price: int
         assert f"Cash  {cash}" in receipt
     finally:
         controller.close()
+
+
+def test_a_refund_receipt_counts_a_voucher_for_what_it_settled(app) -> None:
+    people = [Person("Alex"), Person("Jordan", admin=True, passcode=hash_passcode("1234"))]
+    mug = Product("mug", "Ceramic Mug", 700, "Home", tax="none")
+    till = open_demo([mug], TaxSettings(), list(demo.METHODS), people)
+    till.set_eligible(["mug"], "Voucher", True)
+    till.set_shop_profile(replace(till.shop_profile, cash_step=1))
+    controller = Controller(till)
+    try:
+        controller.start("Alex")
+        controller.newSale()
+        controller.tap("mug")
+        controller.go("pay")
+        controller.sale.pay_cash(203)
+        controller.sale.pay_other("Voucher", 500, admin=True)
+        controller._finish_or_stay(0)
+        admin(controller, "refund")
+        controller.refundOpen(1)
+        controller.refundAll(True)
+        controller.refundReason("Changed their mind")
+        controller.refundReview()
+        controller.refundConfirm()
+        receipt = controller._refund_receipt_for_saved(till.refund_receipt(1))
+        assert not any(line.startswith("Cash rounding") for line in receipt)
+        assert "Cash  $2.03" in receipt
+        assert "Face value $5.00" in receipt
+        assert any(line.endswith("$4.97") for line in receipt)
+    finally:
+        controller.close()

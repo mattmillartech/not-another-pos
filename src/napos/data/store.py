@@ -134,6 +134,7 @@ class SavedRefundReceipt:
     handover: Handover
     voucher_method: str = ""
     voucher_denomination: int = 0
+    voucher_amount: int = 0  # what the vouchers settled, which can be less than their face value
 
 
 @dataclass(frozen=True)
@@ -1142,6 +1143,7 @@ class Store:
         handover = _handover_from(row[5])
         voucher_method = ""
         voucher_denomination = 0
+        voucher_amount = 0
         if handover.vouchers:
             method_row = self.db.execute(
                 "SELECT method FROM refund_method WHERE refund_id = ? AND vouchers > 0 LIMIT 1",
@@ -1155,6 +1157,11 @@ class Store:
                 ).fetchone()
                 if denom_row:
                     voucher_denomination = int(denom_row[0])
+            settled = self.db.execute(
+                "SELECT coalesce(sum(amount), 0) FROM refund_method WHERE refund_id = ? AND vouchers > 0",
+                (refund_id,),
+            ).fetchone()
+            voucher_amount = int(settled[0])
         return SavedRefundReceipt(
             refund_id=int(row[0]),
             sale_number=sale_number,
@@ -1167,6 +1174,7 @@ class Store:
             handover=handover,
             voucher_method=voucher_method,
             voucher_denomination=voucher_denomination,
+            voucher_amount=voucher_amount,
         )
 
     def _load_past_sale(self, number: int) -> _RefundContext:

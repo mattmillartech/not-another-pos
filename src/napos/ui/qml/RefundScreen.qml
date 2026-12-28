@@ -12,6 +12,9 @@ Item {
     property bool typing: !!(r.typing && r.typing.name)
     property var pastRefunds: r.pastRefunds || []
     property bool hasPastRefunds: pastRefunds.length > 0
+    property bool choosingSlip: false
+    onModeChanged: choosingSlip = false
+    onVisibleChanged: choosingSlip = false
     Header { app: screen.app;
         title: screen.r.title || "Sales"
         admin: true
@@ -134,7 +137,7 @@ Item {
                 size: 16
                 enabled: !screen.r.printing
                 text: screen.r.printing ? "Printing" : "Reprint refund"
-                onTapped: screen.app.refundReprintSlip(screen.pastRefunds[0].id)
+                onTapped: screen.pastRefunds.length > 1 ? screen.choosingSlip = true : screen.app.refundReprintSlip(screen.pastRefunds[0].id)
             }
             Btn {
                 visible: !!(screen.r.showCorrect)
@@ -347,6 +350,30 @@ Item {
                 text: "Done"
                 onTapped: screen.app.refundBack()
             }
+        }
+    }
+
+    // Which of this sale's refunds to print again, when there is more than one.
+    Rectangle {
+        visible: screen.choosingSlip && screen.mode === "sale"
+        y: 64; width: 1024; height: 704
+        color: "#ffffff"
+        MouseArea { anchors.fill: parent }
+        Column {
+            x: 16; y: 16; spacing: 12
+            Label { font.pixelSize: 22; font.bold: true; text: "Which refund slip?" }
+            Grid {
+                columns: 4; spacing: 8
+                Repeater {
+                    model: screen.choosingSlip ? screen.pastRefunds : []
+                    Btn {
+                        width: 240; height: 64
+                        text: "Refund #" + modelData.id
+                        onTapped: { screen.choosingSlip = false; screen.app.refundReprintSlip(modelData.id) }
+                    }
+                }
+            }
+            Btn { width: 240; height: 64; text: "Cancel"; onTapped: screen.choosingSlip = false }
         }
     }
 }

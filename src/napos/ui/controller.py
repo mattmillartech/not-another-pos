@@ -4164,12 +4164,12 @@ class Controller(
         """Format a persisted refund receipt with the current shop header and method names."""
         when = datetime.fromisoformat(saved.at).astimezone().strftime("%Y-%m-%d %H:%M")
         tenders: list[tuple[str, int, str]] = []
+        # What the coins added or took off: the cash handed over, less what was owed in cash.
+        owed = saved.total - sum(back.amount for back in saved.handover.other) - saved.handover.forfeited
+        rounding = saved.handover.cash - (owed - saved.voucher_amount)
+        if 0 < abs(rounding) < max(CASH_STEPS):
+            tenders.append(("Cash rounding", rounding, ""))
         if saved.handover.cash:
-            # What the coins added or took off: the cash handed over, less what was owed in cash.
-            owed = saved.total - sum(back.amount for back in saved.handover.other) - saved.handover.forfeited
-            rounding = saved.handover.cash - (owed - saved.handover.vouchers * saved.voucher_denomination)
-            if 0 < abs(rounding) < max(CASH_STEPS):
-                tenders.append(("Cash rounding", rounding, ""))
             tenders.append(("Cash", saved.handover.cash, ""))
         for back in saved.handover.other:
             if back.method == INVOICE:
@@ -4183,9 +4183,9 @@ class Controller(
             tenders.append((label, back.amount, ""))
         if saved.handover.vouchers:
             name = self._method_name(saved.voucher_method) if saved.voucher_method else "voucher"
-            tenders.append(
-                (f"{saved.handover.vouchers} \u00d7 {name}", saved.handover.vouchers * saved.voucher_denomination, "")
-            )
+            face = saved.handover.vouchers * saved.voucher_denomination
+            note = f"Face value {money(face)}" if face > saved.voucher_amount else ""
+            tenders.append((f"{saved.handover.vouchers} \u00d7 {name}", saved.voucher_amount, note))
         return format_refund_receipt(
             self.till.shop_profile,
             refund_id=saved.refund_id,
@@ -4237,7 +4237,14 @@ class Controller(
                     f"  \u00b7  Refund #{refund_id} for Sale #{sale_number}"
                 )
             )
-            if self._refund_print.get("token") is token:
+            current = self._refund_print.get("token") is token
+            if code in ("printer_status_unknown", "printer_cancel_unconfirmed"):
+                note = f"Refund receipt #{refund_id} unconfirmed. Check the printer and its queue."
+            else:
+                note = f"The refund receipt #{refund_id} did not print. The refund is saved."
+            if problem and not current:
+                self._emit(f"{self._message} {note}".strip())
+            if current:
                 self._refund_print = {
                     "token": token,
                     "mode": mode,
@@ -4249,10 +4256,6 @@ class Controller(
                 }
                 message = self._message
                 if problem and not self._showing_refund_print(mode, sale_number, refund_id):
-                    if code in ("printer_status_unknown", "printer_cancel_unconfirmed"):
-                        note = f"Refund receipt #{refund_id} unconfirmed. Check the printer and its queue."
-                    else:
-                        note = f"The refund receipt #{refund_id} did not print. The refund is saved."
                     message = f"{message} {note}".strip()
                 self._emit(message)
 
@@ -4272,7 +4275,7 @@ class Controller(
         return {
             "canReprint": self.printer is not None and number is not None,
             # One at a time, whichever sale it is for.
-            "printing": bool(self._past_reprint.get("printing")),
+            "printing": bool(self._past_reprint.get("printing") or self._refund_print.get("printing")),
             "printerAlert": str(self._past_reprint.get("printerAlert", "")) if same else "",
             "reprintStatus": str(self._past_reprint.get("reprintStatus", "")) if same else "",
         }
@@ -5229,6 +5232,8 @@ class Controller(
         try:
             book.check(number)
         except ValueError as error:
+            if book.history(number):
+                return True, ""
             return False, "Sale has a refund" if "refund" in str(error).lower() else "Cannot be corrected"
         standing = book.standing(number)
         if not standing:
