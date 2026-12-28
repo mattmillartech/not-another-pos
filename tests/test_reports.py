@@ -1035,3 +1035,235 @@ def test_saved_hour_layout_persists_across_restarts(tmp_path: Path) -> None:
     desk.pick_layout(saved[0]["id"])
     assert (desk.report, desk.group, desk.period) == (SALES, "hour", "today")
     till.close()
+
+
+def _insert_day_close(
+    till: Till,
+    at: str,
+    *,
+    closed_by: str = "Admin",
+    expected: int = 1000,
+    counted: int = 1000,
+    cash_sales: int = 1000,
+) -> int:
+    cursor = till.store.db.execute(
+        "INSERT INTO day_close (at, closed_by, opening_float, cash_sales, cash_refunds, top_ups, drops,"
+        " payouts, invoice_cash, expected, counted, last_sale, last_refund, last_event)"
+        " VALUES (?, ?, 0, ?, 0, 0, 0, 0, 0, ?, ?, 0, 0, 0)",
+        (at, closed_by, cash_sales, expected, counted),
+    )
+    till.store.db.commit()
+    assert cursor.lastrowid is not None
+    return int(cursor.lastrowid)
+
+
+def test_day_close_epoch_index_upgrade_and_backup_roundtrip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    key = create_key(tmp_path / "till.key")
+    before_index = len(database.MIGRATIONS) - 1
+    with monkeypatch.context() as old:
+        old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:before_index])
+        db = database.connect(tmp_path / "till.db", key)
+        db.execute(
+            "INSERT INTO day_close (at, closed_by, opening_float, cash_sales, cash_refunds, top_ups, drops,"
+            " expected, counted, last_sale, last_refund, last_event)"
+            " VALUES ('2026-03-11T18:00:00-05:00', 'Admin', 100, 250, 0, 0, 0, 350, 340, 0, 0, 0)"
+        )
+        db.commit()
+        db.close()
+
+    db = database.connect(tmp_path / "till.db", key)
+    try:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == len(database.MIGRATIONS)
+        indexes = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'index'").fetchall()}
+        assert "day_close_by_epoch" in indexes
+
+        copy_path = tmp_path / "copy.db"
+        database.backup(db, copy_path, key)
+        copy = database.connect(copy_path, key)
+        try:
+            copy_indexes = {
+                row[0] for row in copy.execute("SELECT name FROM sqlite_master WHERE type = 'index'").fetchall()
+            }
+            assert "day_close_by_epoch" in copy_indexes
+            assert copy.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+            assert copy.execute("PRAGMA foreign_key_check").fetchall() == []
+            assert ReportStore(Store(copy)).last_close_at() == "2026-03-11T18:00:00-05:00"
+        finally:
+            copy.close()
+    finally:
+        db.close()
+
+
+def test_day_close_bounded_queries_and_query_plan(till: Till) -> None:
+    from napos.domain.reports import dates
+
+    reports = ReportStore(till.store)
+    assert reports.last_close_at() is None
+    assert reports.close_summary() == (0, 0)
+    assert reports.close_history() == []
+
+    # Mix of dates across today, 7d, 30d, and older, with balanced and variance closes.
+    today = NOON.date()
+    entries = [
+        (45, 1000, 950),  # -50
+        (30, 1000, 1000),  # 0 (outside 30d window: today - 29 .. today)
+        (29, 1000, 1025),  # +25 (inside 30d)
+        (15, 1000, 1000),  # 0
+        (7, 1000, 900),  # -100 (outside 7d window: today - 6 .. today)
+        (6, 1000, 1040),  # +40 (inside 7d)
+        (3, 1000, 1000),  # 0
+        (1, 1000, 980),  # -20
+        (0, 1000, 1010),  # +10 (today)
+        (0, 1000, 1000),  # 0 (today, newest)
+    ]
+    last_at = ""
+    for days_ago, expected, counted in entries:
+        moment = (NOON - timedelta(days=days_ago)).astimezone()
+        last_at = moment.isoformat(timespec="seconds")
+        _insert_day_close(till, last_at, expected=expected, counted=counted)
+
+    assert reports.last_close_at() == last_at
+    all_records = reports.close_history()
+    assert len(all_records) == len(entries)
+
+    presets: list[tuple[int, int] | None] = [
+        None,
+        dates(today, today).bounds(),
+        dates(today - timedelta(days=6), today).bounds(),
+        dates(today - timedelta(days=29), today).bounds(),
+    ]
+    for bounds in presets:
+        for variance_only in (False, True):
+            expected_rows = [
+                r
+                for r in all_records
+                if (bounds is None or bounds[0] <= int(datetime.fromisoformat(r.at).timestamp()) < bounds[1])
+                and (not variance_only or r.difference != 0)
+            ]
+            assert reports.close_summary(seconds=bounds, variance_only=variance_only) == (
+                len(expected_rows),
+                sum(r.difference for r in expected_rows),
+            )
+            paged: list[int] = []
+            for offset in range(0, len(expected_rows) + 3, 3):
+                chunk = reports.close_history(
+                    seconds=bounds,
+                    variance_only=variance_only,
+                    limit=3,
+                    offset=offset,
+                )
+                paged.extend(r.id for r in chunk)
+            assert paged == [r.id for r in expected_rows]
+
+    # Verify bounded date-range queries use day_close_by_epoch index.
+    bounds_7d = dates(today - timedelta(days=6), today).bounds()
+    for sql, params in (
+        (
+            (
+                "EXPLAIN QUERY PLAN SELECT count(*), coalesce(sum(counted - expected), 0) FROM day_close"
+                " WHERE CAST(strftime('%s', day_close.at) AS INTEGER) >= ?"
+                " AND CAST(strftime('%s', day_close.at) AS INTEGER) < ?"
+            ),
+            bounds_7d,
+        ),
+        (
+            (
+                "EXPLAIN QUERY PLAN SELECT id, at FROM day_close"
+                " WHERE CAST(strftime('%s', day_close.at) AS INTEGER) >= ?"
+                " AND CAST(strftime('%s', day_close.at) AS INTEGER) < ? ORDER BY id DESC LIMIT 7 OFFSET 0"
+            ),
+            bounds_7d,
+        ),
+    ):
+        plan = "\n".join(str(row[-1]) for row in till.store.db.execute(sql, params).fetchall())
+        assert "SEARCH day_close USING INDEX day_close_by_epoch" in plan, plan
+
+
+def test_report_desk_closes_pagination_lazy_export_and_setup_guards(till: Till) -> None:
+    desk = ReportDesk(till, lambda: NOON)
+    assert desk.can_export is False
+    desk.choose_report("closes")
+    assert desk.table is None
+    assert desk.can_export is True
+
+    empty_view = desk.view()
+    assert empty_view["pages"] == 1
+    assert empty_view["page"] == 0
+    assert empty_view["totalLabel"] == "0 closes"
+    assert empty_view["rows"] == []
+
+    # Empty-data CSV export is valid.
+    fname, csv_text = desk.export()
+    assert fname == "day-closes-2026-03-11.csv"
+    empty_csv = list(csv.reader(io.StringIO(csv_text)))
+    assert empty_csv[0][:5] == ["Date", "Admin", "Expected", "Counted", "Over / short"]
+    assert empty_csv[1][0] == "Total (0 closes)"
+
+    # Setup-only methods must not mutate hidden setup state or crash when report == CLOSES.
+    orig_period, orig_group = desk.period, desk.group
+    desk.choose_period("month")
+    desk.open_calendar("first")
+    desk.calendar_step_month(-1)
+    desk.pick_date("2026-03-01")
+    desk.look_back(1)
+    desk.choose_group("product")
+    desk.show()
+    assert desk.report == "closes"
+    assert desk.table is None
+    assert desk.period == orig_period
+    assert desk.group == orig_group
+    assert desk.calendar_which == ""
+    assert desk.back == 0
+
+    # Insert 16 closes: oldest 15 have variance (-10 each), newest (today) is balanced (0).
+    for i in range(15, 0, -1):
+        at = (NOON - timedelta(days=i * 2)).astimezone().isoformat(timespec="seconds")
+        _insert_day_close(till, at, expected=1000, counted=990)
+    _insert_day_close(till, NOON.astimezone().isoformat(timespec="seconds"), expected=1000, counted=1000)
+
+    desk.refresh_closes()
+    assert desk.table is None
+    v0 = desk.view()
+    assert v0["totalLabel"] == "16 closes"
+    assert v0["totalDifference"] == "$1.50 short"
+    assert v0["pages"] == 3
+    assert v0["page"] == 0
+    assert len(v0["rows"]) == 7
+
+    # Page turning loads each 7-row page from SQLite and clamps at ends.
+    desk.turn(1)
+    v1 = desk.view()
+    assert v1["page"] == 1 and len(v1["rows"]) == 7
+    assert {r["id"] for r in v0["rows"]}.isdisjoint({r["id"] for r in v1["rows"]})
+
+    desk.turn(1)
+    v2 = desk.view()
+    assert v2["page"] == 2 and len(v2["rows"]) == 2
+
+    desk.turn(1)  # clamped at last page
+    assert desk.view()["page"] == 2
+
+    # Export on CLOSES builds full CSV for all 16 matching rows regardless of current page.
+    fname, full_csv = desk.export()
+    assert fname == "day-closes-2026-03-11.csv"
+    assert desk.table is None
+    parsed = list(csv.reader(io.StringIO(full_csv)))
+    assert parsed[0][:5] == ["Date", "Admin", "Expected", "Counted", "Over / short"]
+    assert (
+        len([r for r in parsed[1:] if r and not r[0].startswith("Total") and r[0] not in ("Report", "Period", "Made")])
+        == 16
+    )
+    assert any(r and r[0] == "Total (16 closes)" and r[4] == "-1.50" for r in parsed)
+
+    # Filter to today + variance_only -> zero matches, page clamped to 0, export still valid.
+    desk.set_closes_date_preset("today")
+    assert desk.view()["totalLabel"] == "1 close"
+    assert desk.view()["page"] == 0
+    desk.toggle_closes_variance_only()
+    zero_view = desk.view()
+    assert zero_view["totalLabel"] == "0 closes"
+    assert zero_view["pages"] == 1
+    assert zero_view["page"] == 0
+    assert zero_view["rows"] == []
+    _, zero_csv = desk.export()
+    assert "Total (0 closes)" in zero_csv

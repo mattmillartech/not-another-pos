@@ -165,7 +165,7 @@ class Reporting(ControllerHost):
         """Ask for a folder. It starts at the one that the CSV import screen is on."""
 
         def ask() -> None:
-            if self._reports.table is None:
+            if not self._reports.can_export:
                 return
             self._saving_to = FolderPicker(self._importer.default_folder)
             self._saving_to.browse(self._importer.folder)
