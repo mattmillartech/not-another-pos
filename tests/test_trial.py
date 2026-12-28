@@ -641,8 +641,7 @@ def test_a_missing_key_is_reported_in_a_window_when_there_is_no_terminal(
     said: list[str] = []
     monkeypatch.setattr(start, "show_problem", said.append)
     monkeypatch.setattr(sys, "stderr", None)
-    with pytest.raises(FileNotFoundError):
-        start.main(["--trial", str(tmp_path)])
+    assert start.main(["--trial", str(tmp_path)]) == start.COULD_NOT_START
     assert "Restore till.key" in said[0]
 
 
@@ -697,14 +696,13 @@ def test_consoleless_launch_shows_window_for_till_in_use_and_missing_key(
 
     till, _ = open_past_setup(tmp_path)
     try:
-        assert start.main(["--trial", str(tmp_path)]) == 1
+        assert start.main(["--trial", str(tmp_path)]) == start.COULD_NOT_START
         assert len(said) == 1 and "already open" in said[0]
     finally:
         till.close()
 
     (tmp_path / "till.key").unlink()
-    with pytest.raises(FileNotFoundError):
-        start.main(["--trial", str(tmp_path)])
+    assert start.main(["--trial", str(tmp_path)]) == start.COULD_NOT_START
     assert len(said) == 2 and "Restore till.key" in said[1]
 
 
@@ -830,7 +828,7 @@ def test_a_second_copy_says_so_instead_of_starting(tmp_path: Path, monkeypatch: 
     till, _ = open_past_setup(tmp_path)
     said: list[str] = []
     monkeypatch.setattr(start, "show_problem", said.append)
-    assert start.main(["--trial", str(tmp_path)]) == 1
+    assert start.main(["--trial", str(tmp_path)]) == start.COULD_NOT_START
     assert "already open" in said[0]
     till.close()
 

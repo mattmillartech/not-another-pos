@@ -49,6 +49,9 @@ Requires:       xcb-util-image
 Requires:       xcb-util-keysyms
 Requires:       xcb-util-renderutil
 Requires:       xcb-util-wm
+Requires:       libwayland-client
+Requires:       libwayland-cursor
+Requires:       libwayland-egl
 
 %description
 Native Qt 6 touch-screen point-of-sale application for small shops and market

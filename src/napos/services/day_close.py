@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from ..data.store import DayClose, DayTotals, DrawerCount, LedgerPosition
@@ -35,7 +35,7 @@ class DaySummary:
     @property
     def expected(self) -> int:
         day = self.totals
-        came = self.cash_sales + day.invoice_cash + day.top_ups
+        came = self.cash_sales + day.invoice_cash + day.top_ups + day.drawer_corrections
         return self.opening_float + came - day.cash_refunds - self.payouts - day.drops
 
 
@@ -101,6 +101,33 @@ class DayCloseService:
         return closed
 
 
+def corrections_listed(
+    corrections: Sequence[tuple[str, int]], drawer_cash: int, method_name: Callable[[str], str]
+) -> tuple[str, list[tuple[str, str]]]:
+    """What is said of the cash for closed days, and what each way of paying gained or lost."""
+
+    def signed(cents: int) -> str:
+        return f"{'-' if cents < 0 else '+'}{money(abs(cents))}"
+
+    # Cash first, then by name, so that a close reads the same when it is looked at again.
+    ordered = sorted(corrections, key=lambda pair: (pair[0] != CASH, method_name(pair[0]).casefold()))
+    earlier = dict(corrections).get(CASH, 0) - drawer_cash
+    note = f"Cash {signed(earlier)} is for closed days, not in the drawer figures." if earlier else ""
+    return note, [(method_name(way), signed(amount)) for way, amount in ordered]
+
+
+def corrections_text(
+    corrections: Sequence[tuple[str, int]], drawer_cash: int, method_name: Callable[[str], str]
+) -> str:
+    """What the close says of payments put right in the day, or nothing when there were none."""
+    if not corrections and not drawer_cash:
+        return ""
+    note, ways = corrections_listed(corrections, drawer_cash, method_name)
+    listed = ", ".join(f"{way} {amount}" for way, amount in ways)
+    text = "Payments corrected: " + (listed or "no change in the totals by way of paying")
+    return f"{note} {text}" if note else text
+
+
 def format_z_report(
     *,
     shop: str,
@@ -119,6 +146,8 @@ def format_z_report(
     expected: int,
     counted: int,
     invoices_paid: str = "",
+    cash_corrections: int = 0,
+    corrections: str = "",
     parked_count: int = 0,
     trial: bool = False,
 ) -> tuple[str, ...]:
@@ -141,6 +170,8 @@ def format_z_report(
     lines.append(f"Total  Sales {money(total_sales)}  Ref {money(total_refunds)}")
     if invoices_paid:
         lines.append(f"Invoices paid: {invoices_paid}")
+    if corrections:
+        lines.append(corrections)
     lines += [
         "-" * 32,
         "Cash drawer",
@@ -149,6 +180,8 @@ def format_z_report(
     ]
     if invoice_cash:
         lines.append(f"Invoices paid in cash  {money(invoice_cash)}")
+    if cash_corrections:
+        lines.append(f"Cash corrections  {money(cash_corrections)}")
     lines += [
         f"Float top-ups  {money(top_ups)}",
         f"Cash refunds  {money(cash_refunds)}",

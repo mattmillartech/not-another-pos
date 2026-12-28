@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import getpass
 import os
 import sys
-from contextlib import suppress
-from pathlib import Path
+from collections.abc import Iterable
+from pathlib import Path, PureWindowsPath
 from typing import Any
 from uuid import uuid4
 
@@ -25,53 +24,46 @@ from ..domain.catalog_csv import (
     starter_template_csv,
 )
 from ..domain.sale import Product
+from .drives import removable_roots
 
 FILE_ROWS = 6  # folders and CSV files per page
 MAP_ROWS = 6  # product fields per page
 PREVIEW_ROWS = 6  # dry-run preview rows per page
+MAX_USB_ROOTS = 2  # FolderList.qml fits Up, Home, and two USB buttons in 600px
 
-_MEDIA_ROOTS = (Path("/media"), Path("/run/media"))
-_MNT_ROOTS = (Path("/mnt"),)
+
+def _drives() -> Iterable[Path]:
+    """Removable drives first. On Windows the others follow: Up stops at the root of a drive, so a second
+    disk or a mapped share has no other way in.
+    """
+    yield from removable_roots()
+    if sys.platform == "win32":
+        home_drive = Path.home().anchor.casefold()
+        yield from (Path(drive) for drive in os.listdrives() if drive.casefold() != home_drive)
 
 
 def _usb_roots() -> list[tuple[str, Path]]:
     roots: list[tuple[str, Path]] = []
-    if sys.platform == "win32":  # a USB stick is a drive letter of its own there
-        home_drive = Path.home().anchor.casefold()
-        for drive in os.listdrives():
-            if drive.casefold() != home_drive and len(roots) < 2 and os.path.isdir(drive):
-                roots.append((f"Drive {drive[:2]}", Path(drive)))
-        return roots
-    user = os.environ.get("USER", "")
-    if not user:
-        try:
-            user = getpass.getuser()
-        except (OSError, KeyError):
-            user = ""
-    user_dirs = [base / user for base in _MEDIA_ROOTS] if user else []
-    candidates = [*user_dirs, *_MEDIA_ROOTS, *_MNT_ROOTS]
-    skip: set[Path] = set()
-    for user_dir in user_dirs:
-        with suppress(OSError, RuntimeError):
-            skip.add(user_dir.resolve())
     seen: set[Path] = set()
-    for base in candidates:
-        if not base.is_dir():
+    is_windows = sys.platform == "win32"
+    for root in _drives():
+        if not os.path.isdir(root):
             continue
         try:
-            children = sorted(p for p in base.iterdir() if p.is_dir() and not p.name.startswith("."))
-        except OSError:
+            resolved = root.resolve()
+        except (OSError, RuntimeError):
             continue
-        for child in children:
-            try:
-                resolved = child.resolve()
-            except (OSError, RuntimeError):
-                continue
-            if resolved not in skip and resolved not in seen:
-                seen.add(resolved)
-                roots.append((f"USB: {child.name[:12]}", child))
-                if len(roots) >= 2:
-                    return roots
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        if is_windows:
+            drive = PureWindowsPath(root).drive or str(root)[:2]
+            label = f"Drive {drive}"
+        else:
+            label = f"USB: {root.name[:12]}"
+        roots.append((label, root))
+        if len(roots) >= MAX_USB_ROOTS:
+            break
     return roots
 
 
@@ -88,9 +80,23 @@ class FolderPicker:
         self.busy: bool = False
         self.busy_text: str = ""
         self._entries_cache: list[dict[str, Any]] = []
+        self._roots_cache: list[tuple[str, Path, Path]] | None = None  # label, path, resolved path
         self.refresh_entries()
 
+    def _drives(self) -> list[tuple[str, Path, Path]]:
+        """Looked up at the first draw after a folder is read, not on every redraw and not when the till starts:
+        a slow stick or an unreachable share would hold the screen."""
+        if self._roots_cache is None:
+            self._roots_cache = []
+            for label, path in _usb_roots():
+                try:
+                    self._roots_cache.append((label, path, path.resolve()))
+                except OSError:
+                    continue
+        return self._roots_cache
+
     def refresh_entries(self) -> None:
+        self._roots_cache = None
         entries: list[dict[str, Any]] = []
         try:
             items = list(self.folder.iterdir())
@@ -125,6 +131,8 @@ class FolderPicker:
             self.error = ""
             self.notice = ""
             self.refresh_entries()
+        else:
+            self._roots_cache = None  # a stick pulled out: its button goes
 
     def go_up(self) -> None:
         parent = self.folder.parent
@@ -135,8 +143,8 @@ class FolderPicker:
         last = max((len(self._entries_cache) - 1) // FILE_ROWS, 0)
         self.file_page = max(0, min(self.file_page + by, last))
 
-    def _folder_label(self, usb_roots: list[tuple[str, Path]]) -> str:
-        candidates = [(label, path.resolve()) for label, path in usb_roots]
+    def _folder_label(self) -> str:
+        candidates = [(label, resolved) for label, _, resolved in self._drives()]
         candidates.append(("Home", self.default_folder))
         candidates.sort(key=lambda item: len(item[1].parts), reverse=True)
         for label, root in candidates:
@@ -148,16 +156,15 @@ class FolderPicker:
         return str(self.folder)
 
     def folder_view(self) -> dict[str, Any]:
-        usb_roots = _usb_roots()
         roots = [{"label": "Home", "path": str(self.default_folder)}]
-        for label, path in usb_roots:
+        for label, path, _ in self._drives():
             roots.append({"label": label, "path": str(path)})
         start = self.file_page * FILE_ROWS
         return {
             "busy": self.busy,
             "busyText": self.busy_text,
             "folder": str(self.folder),
-            "folderLabel": self._folder_label(usb_roots),
+            "folderLabel": self._folder_label(),
             "canUp": self.folder.parent != self.folder,
             "roots": roots,
             "entries": self._entries_cache[start : start + FILE_ROWS],
@@ -382,9 +389,7 @@ class CatalogImportDesk(FolderPicker):
 
 
 def write_template_file(folder: Path) -> Path:
-    dest = folder / "napos-catalogue-template.csv"
-    dest.write_text(starter_template_csv(), encoding="utf-8")
-    return dest
+    return write_report_file(folder, "napos-catalogue-template.csv", starter_template_csv())
 
 
 def write_catalog_file(folder: Path, products: list[Product], methods: dict[str, str]) -> Path:
@@ -414,9 +419,7 @@ def write_catalog_file(folder: Path, products: list[Product], methods: dict[str,
 
 
 def write_errors_file(folder: Path, dry_run: DryRunResult) -> Path:
-    dest = folder / "napos-import-errors.csv"
-    dest.write_text(export_errors_csv(dry_run.errors), encoding="utf-8")
-    return dest
+    return write_report_file(folder, "napos-import-errors.csv", export_errors_csv(dry_run.errors))
 
 
 def write_report_file(folder: Path, name: str, text: str) -> Path:
@@ -424,6 +427,10 @@ def write_report_file(folder: Path, name: str, text: str) -> Path:
     stem, number = name.removesuffix(".csv"), 1
     while True:
         dest = folder / (f"{stem}.csv" if number == 1 else f"{stem}-{number}.csv")
+        # Windows creates a link's missing target through "x", so a link counts as a name taken.
+        if os.path.lexists(dest):
+            number += 1
+            continue
         try:
             file = dest.open("x", encoding="utf-8-sig", newline="")  # the mark tells Excel that it is UTF-8
         except FileExistsError:
