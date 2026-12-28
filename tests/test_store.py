@@ -353,7 +353,7 @@ def test_what_was_granted_to_everybody_is_taken_away_on_windows(tmp_path: Path) 
     for path in (folder, file):
         saved = tmp_path / f"{path.name}.acl"
         permissions._run("icacls.exe", str(path), "/save", str(saved))
-        listed = saved.read_text(encoding="utf-16")
+        listed = saved.read_text(encoding="utf-16-le")  # icacls writes no byte order mark
         assert ";WD)" not in listed and ";BU)" not in listed
     assert file.read_bytes() == b"data"
 

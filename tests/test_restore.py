@@ -320,6 +320,8 @@ def as_windows(monkeypatch: pytest.MonkeyPatch, owner: str | None, is_admin: boo
     monkeypatch.setattr(restore, "windows_is_admin", lambda: is_admin)
     monkeypatch.setattr(permissions, "_windows_account", lambda: ME)
     monkeypatch.setattr(permissions, "windows_owner_sid", lambda path: owner)
+    # The account above is made up, so a real Windows cannot grant it anything.
+    monkeypatch.setattr(permissions, "_apply_windows_acl", lambda path, grant: None)
 
 
 @pytest.mark.parametrize("is_admin", [False, True])
