@@ -154,6 +154,47 @@ class BoundedInput(anyio.AsyncFile[str]):
             await self.replies.send(SessionMessage(types.JSONRPCError(jsonrpc="2.0", id=request_id, error=error)))
 
 
+_MAX_VALIDATION_ERRORS = 5
+_MAX_VALIDATION_CHARS = 500
+_MAX_LOC_PART = 64
+
+
+def _truncate(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return f"{text[: limit - 3]}..."
+
+
+def _format_validation_error(error: ValidationError) -> str:
+    details = error.errors(include_url=False, include_context=False, include_input=False)
+    if not details:
+        return "Invalid tool arguments."
+    parts: list[str] = []
+    for item in details[:_MAX_VALIDATION_ERRORS]:
+        path = ".".join(_truncate(str(segment), _MAX_LOC_PART) for segment in item["loc"]) or "arguments"
+        parts.append(f"{path}: {item['msg']} ({item['type']})")
+    remaining = len(details) - _MAX_VALIDATION_ERRORS
+    if remaining > 0:
+        parts.append(f"... (+{remaining} more)")
+    return _truncate(f"Invalid tool arguments: {'; '.join(parts)}", _MAX_VALIDATION_CHARS)
+
+
+async def _call_tool(connector: Connector, params: types.CallToolRequestParams) -> types.CallToolResult:
+    try:
+        model = TOOLS.get(params.name)
+        if model is None:
+            raise ValueError("Unknown connector tool.")
+        args = model.model_validate(params.arguments if params.arguments is not None else {})
+        result = await anyio.to_thread.run_sync(args.run, connector)
+    except ValidationError as error:
+        return _result(_format_validation_error(error), error=True)
+    except OSError:
+        return _result("The exchange is unavailable. Check the till's agent settings.", error=True)
+    except (ValueError, TypeError) as error:
+        return _result(str(error), error=True)
+    return _result(json.dumps(result))
+
+
 def serve(connector: Connector) -> None:
     async def list_tools(
         context: ServerRequestContext[object],
@@ -169,19 +210,7 @@ def serve(connector: Connector) -> None:
     async def call_tool(
         context: ServerRequestContext[object], params: types.CallToolRequestParams
     ) -> types.CallToolResult:
-        try:
-            model = TOOLS.get(params.name)
-            if model is None:
-                raise ValueError("Unknown connector tool.")
-            args = model.model_validate(params.arguments if params.arguments is not None else {})
-            result = args.run(connector)
-        except ValidationError:
-            return _result("Invalid tool arguments.", error=True)
-        except OSError:
-            return _result("The exchange is unavailable. Check the till's agent settings.", error=True)
-        except (ValueError, TypeError) as error:
-            return _result(str(error), error=True)
-        return _result(json.dumps(result))
+        return await _call_tool(connector, params)
 
     server: Server[object] = Server("Not Another POS", on_list_tools=list_tools, on_call_tool=call_tool)
 
