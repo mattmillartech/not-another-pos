@@ -4042,6 +4042,38 @@ def test_catalogue_picture_symlink_cannot_escape_the_csv_folder(screen, tmp_path
         read_csv_picture(folder, "inside.png")
 
 
+def test_catalogue_picture_normalizes_windows_relative_paths(app, tmp_path) -> None:
+    from napos.ui.pictures import read_csv_picture
+
+    photos = tmp_path / "photos"
+    photos.mkdir()
+    image = QImage(20, 20, QImage.Format.Format_RGB32)
+    image.fill(Qt.GlobalColor.blue)
+    assert image.save(str(photos / "bread.jpg"))
+
+    picture = read_csv_picture(tmp_path, r"photos\bread.jpg")
+    assert picture
+    assert QImage.fromData(picture).width() == 20
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        r"C:\photos\bread.jpg",
+        r"C:photos\bread.jpg",
+        r"\\server\share\bread.jpg",
+        "/etc/passwd",
+        r"..\outside.jpg",
+        r"photos\..\outside.jpg",
+    ],
+)
+def test_catalogue_picture_rejects_anchored_and_traversal_paths(app, tmp_path, raw: str) -> None:
+    from napos.ui.pictures import read_csv_picture
+
+    with pytest.raises(ValueError, match=r"^Use a relative picture file inside the CSV folder\.$"):
+        read_csv_picture(tmp_path, raw)
+
+
 def test_closing_the_view_stops_timers_and_unloads_qml(app) -> None:
     controller = Controller()
     view = make_view(controller)
