@@ -19,12 +19,14 @@ from napos.data.reports import Reach, ReportStore
 from napos.data.store import RefundChanged, Store
 from napos.devices import CashDrawerSimulator
 from napos.domain.methods import OtherMethod
+from napos.domain.payouts import Order, Payee, PayeeKind
 from napos.domain.refunds import CASH, INVOICE
 from napos.domain.reports import BY_METHOD, COLUMNS, export_csv, sales_table
 from napos.domain.sale import Sale
 from napos.services import restore
 from napos.services.access import hash_passcode
 from napos.services.day_close import DayCloseService
+from napos.services.payouts import PayoutService
 from napos.services.till import SaveFailed, Till, open_demo, open_trial
 
 LINK = OtherMethod("link", "Pay link")
@@ -171,6 +173,51 @@ def test_a_payment_that_changed_since_it_was_shown_is_not_corrected(till: Till) 
     correct(till, number, CASH)
     with pytest.raises(ValueError, match="has changed"):
         book.correct("late", number, shown, "Credit", "Wrong button", "Alex", "Admin")
+
+
+def test_a_correction_must_follow_on_from_how_the_payment_stands(till: Till) -> None:
+    number = sell(till, ("Debit", 333), ("Credit", None))
+    other = sell(till, ("Debit", None))
+    correct(till, number, CASH)
+    correct(till, other, CASH)
+    correct(till, number, "Debit")
+    first, second = CorrectionStore(till.store).history(number)
+    (elsewhere,) = CorrectionStore(till.store).history(other)
+
+    def insert(previous: int | None, old: str, amount: int, position: int = 0) -> None:
+        till.store.db.execute(
+            "INSERT INTO payment_correction (request, at, sale_id, position, previous, old_method, old_amount,"
+            " new_method, new_amount, reason, clerk, authorised_by)"
+            " VALUES ('raw', 'x', ?, ?, ?, ?, ?, 'link', ?, 'why', 'Alex', 'Admin')",
+            (number, position, previous, old, amount, amount),
+        )
+
+    for previous, old, amount, position in (
+        (second.id, "Debit", 334, 0),  # not what it stands at
+        (second.id, "Credit", 333, 0),  # not the way it stands
+        (elsewhere.id, "Debit", 333, 0),  # follows another payment's correction
+        (first.id, "Debit", 333, 0),  # follows one already followed
+        (None, "Debit", 333, 0),  # as if it had never been corrected
+        (second.id, "Debit", 333, 1),  # another payment of the same sale
+    ):
+        with pytest.raises(sqlcipher.IntegrityError):
+            insert(previous, old, amount, position)
+    insert(second.id, "Debit", 333)
+
+
+def test_a_correction_leaves_payouts_alone(till: Till) -> None:
+    number = sell(till, ("Debit", None))
+    service = PayoutService(till, 5)
+    payee = service.put_payee(Payee(0, service.put_kind(PayeeKind(0, "Staff")), "Robin"))
+    made, _, _ = service.pay("p", Order(payee, 500, "cash"), "Alex", "1234", 0.0)
+    assert made
+    till.saved()
+    before = rows(till, "payout"), DayCloseService(till).summary()
+    correct(till, number, CASH)
+    after = DayCloseService(till).summary()
+    cash = paid(till, number)[0][1]
+    assert rows(till, "payout") == before[0] and after.payouts == before[1].payouts
+    assert after.expected == before[1].expected + cash
 
 
 # ----- money -----
@@ -428,6 +475,16 @@ def test_the_restore_figures_are_as_corrected(tmp_path: Path) -> None:
     done = restore.restore(saved, folder, lambda: pytest.fail("no key should be asked for"))
     assert [(method, amount) for method, amount in done.tenders] == expected
     assert [method for method, _ in done.tenders] == ["Cash"]
+    till = open_trial(folder, demo.PRODUCTS, demo.TAX)
+    try:
+        assert [method for method, _ in paid(till, number)] == [CASH]
+        assert [made.new_method for made in CorrectionStore(till.store).history(number)] == [CASH]
+        with pytest.raises(sqlcipher.IntegrityError):
+            till.store.db.execute("UPDATE payment_correction SET reason = 'other'")
+        assert correct(till, number, "Credit")
+        assert [method for method, _ in paid(till, number)] == ["Credit"]
+    finally:
+        till.close()
 
 
 def test_a_backup_from_before_corrections_restores_migrates_and_can_be_corrected(

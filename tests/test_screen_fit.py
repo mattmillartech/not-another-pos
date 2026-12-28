@@ -352,7 +352,7 @@ def test_a_full_day_with_both_warnings_fits_the_close(shop: Shop, corrected: boo
     assert close["stale"] and close["parkedCount"] == 1
     assert len(close["byMethod"]) == len(ways) == 12
     if corrected:
-        assert close["cashCorrections"] and "already closed" in close["corrections"]
+        assert close["cashCorrections"] and close["corrections"].startswith("Cash +$16.50 is for closed days")
     shop.clear()
     assert shop.read("The drawer changed after this count. Count again.").at.right() < 600
     parked = next(words for words in shop.words() if words.text.startswith("1 parked basket"))
@@ -988,6 +988,11 @@ def test_a_payment_is_corrected_from_its_sale_with_the_passcode(shop: Shop) -> N
     passcode(shop)
     assert app.view["correction"]["done"]["title"] == f"Sale {number} is corrected"
     assert app.till.sale_receipt(number).payments[0].method == "Cash"
+    shop.clear()
+    app.idle()  # left alone, it locks and shows nothing of the sale
+    assert app.view["lock"] and app.view["correction"] == {}
+    passcode(shop)
+    assert app.view["screen"] == "correction" and app.view["correction"]["done"]
     shop.clear()
     shop.tap("Done")
     assert app.view["screen"] == "refund" and app.view["refund"]["paid"].endswith("(corrected)")

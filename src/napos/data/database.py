@@ -701,6 +701,12 @@ MIGRATIONS = (
             coalesce(c.id, 0) AS correction
         FROM payment p LEFT JOIN payment_correction c ON c.sale_id = p.sale_id AND c.position = p.position
             AND NOT EXISTS (SELECT 1 FROM payment_correction n WHERE n.previous = c.id);
+    CREATE TRIGGER payment_correction_follows_on BEFORE INSERT ON payment_correction
+    WHEN NOT EXISTS (
+        SELECT 1 FROM standing_payment WHERE sale_id = NEW.sale_id AND position = NEW.position
+        AND method = NEW.old_method AND applied = NEW.old_amount AND correction = coalesce(NEW.previous, 0)
+    )
+    BEGIN SELECT RAISE(ABORT, 'a correction must follow on from how the payment stands'); END;
     ALTER TABLE day_close ADD COLUMN cash_corrections INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE day_close ADD COLUMN last_payment_correction INTEGER NOT NULL DEFAULT 0;
     """,

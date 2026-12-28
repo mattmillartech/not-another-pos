@@ -116,7 +116,7 @@ def corrections_text(
     text = "Payments corrected: " + ", ".join(f"{method_name(way)} {signed(amount)}" for way, amount in ordered)
     earlier = dict(corrections).get(CASH, 0) - drawer_cash
     if earlier:
-        text += f". {signed(earlier)} cash is for days already closed: not in the drawer figures"
+        text = f"Cash {signed(earlier)} is for closed days, not in the drawer figures. {text}"
     return text
 
 
