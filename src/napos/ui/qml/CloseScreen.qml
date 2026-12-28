@@ -118,66 +118,194 @@ Item {
         Label { width: 560; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontMd; color: Theme.selected; font.bold: true; visible: !(c.stale && v.message.endsWith(staleWarning.text)); text: v.message }
     }
 
-    // Keypad column (default when not confirming)
+    // Entry column (default when not confirming)
     Item {
         visible: !c.confirming && !screen.listing
-        property bool showingSaved: !!c.counted && v.entry === ""
-        Rectangle {
-            objectName: "closeKeypadReadout"
-            x: 620
-            y: 68
-            width: 328
-            height: 80
-            radius: Theme.radiusMd
-            color: Theme.surface
-            border.color: Theme.borderSubtle
-            Label {
-                visible: !parent.parent.showingSaved
-                x: 14
-                y: 8
-                width: 300
-                font.pixelSize: Theme.fontBodySm
-                color: Theme.textMuted
-                text: "Type the counted cash"
+        // Mode switch: Lump sum vs Count bills & coins
+        Row {
+            x: 608
+            y: 60
+            spacing: 8
+            Btn {
+                width: 200
+                height: 48
+                size: Theme.fontBodySm
+                selected: c.mode !== "denominations"
+                text: "Lump sum"
+                onTapped: screen.app.setCloseMode("lump_sum")
             }
-            Label {
-                visible: !parent.parent.showingSaved
-                x: 14
-                y: 28
-                width: 300
-                font.pixelSize: 38
-                font.bold: true
-                color: Theme.textPrimary
-                elide: Text.ElideRight
-                text: "$" + (v.entry || "0")
-            }
-            Label {
-                visible: parent.parent.showingSaved
-                x: 14
-                y: 12
-                width: 300
-                font.pixelSize: Theme.fontHeading
-                font.bold: true
-                color: Theme.textPrimary
-                elide: Text.ElideRight
-                text: "Saved count: " + (c.counted || "")
-            }
-            Label {
-                visible: parent.parent.showingSaved
-                x: 14
-                y: 48
-                width: 300
-                font.pixelSize: Theme.fontMd
-                color: Theme.textMuted
-                text: "Tap keypad to recount"
+            Btn {
+                width: 200
+                height: 48
+                size: Theme.fontBodySm
+                selected: c.mode === "denominations"
+                text: "Count bills & coins"
+                onTapped: screen.app.setCloseMode("denominations")
             }
         }
-        Keypad { app: screen.app; x: 620; y: 156; keyHeight: 56 }
-        Btn { x: 620; y: 420; width: 328; height: 64; primary: !c.canFinish; text: "Save count"; enabled: !!c.canSave; reason: "Type counted cash"; onTapped: screen.app.saveCount() }
-        Btn { x: 620; y: 496; width: 328; height: 64; primary: !!c.canFinish; text: "Finish day"; enabled: !!c.canFinish; reason: c.stale ? "Count drawer again" : (c.finishReason || "").indexOf("unfinished") !== -1 ? "Finish checkout first" : "Save a count first"; onTapped: screen.app.finishDay() }
+
+        // Lump-sum numeric keypad mode
+        Item {
+            id: lumpSum
+            visible: c.mode !== "denominations"
+            property bool showingSaved: !!c.counted && v.entry === ""
+            Rectangle {
+                objectName: "closeKeypadReadout"
+                x: 620
+                y: 116
+                width: 328
+                height: 80
+                radius: Theme.radiusMd
+                color: Theme.surface
+                border.color: Theme.borderSubtle
+                Label {
+                    visible: !lumpSum.showingSaved
+                    x: 14
+                    y: 8
+                    width: 300
+                    font.pixelSize: Theme.fontBodySm
+                    color: Theme.textMuted
+                    text: "Type the counted cash"
+                }
+                Label {
+                    visible: !lumpSum.showingSaved
+                    x: 14
+                    y: 28
+                    width: 300
+                    font.pixelSize: 38
+                    font.bold: true
+                    color: Theme.textPrimary
+                    elide: Text.ElideRight
+                    text: "$" + (v.entry || "0")
+                }
+                Label {
+                    visible: lumpSum.showingSaved
+                    x: 14
+                    y: 12
+                    width: 300
+                    font.pixelSize: Theme.fontHeading
+                    font.bold: true
+                    color: Theme.textPrimary
+                    elide: Text.ElideRight
+                    text: "Saved count: " + (c.counted || "")
+                }
+                Label {
+                    visible: lumpSum.showingSaved
+                    x: 14
+                    y: 48
+                    width: 300
+                    font.pixelSize: Theme.fontMd
+                    color: Theme.textMuted
+                    text: "Tap keypad to recount"
+                }
+            }
+            Keypad { app: screen.app; x: 620; y: 204; keyHeight: 64 }
+        }
+
+        // Bill & coin denomination counter mode
+        Item {
+            visible: c.mode === "denominations"
+
+            // Running total and Clear
+            Label {
+                x: 608
+                y: 112
+                width: 320
+                height: 32
+                font.pixelSize: Theme.fontHeading
+                font.bold: true
+                text: c.denominationTotal || "$0.00"
+            }
+            Label {
+                x: 608
+                y: 144
+                width: 320
+                height: 20
+                font.pixelSize: Theme.fontSm
+                font.bold: c.denominationDiff < 0
+                color: c.denominationDiff === 0 ? Theme.primary : c.denominationDiff < 0 ? Theme.danger : Theme.textMuted
+                text: c.denominationStatus || ""
+            }
+            Btn {
+                x: 936
+                y: 116
+                width: 80
+                height: 48
+                size: Theme.fontBodySm
+                text: "Clear"
+                onTapped: screen.app.clearDenominations()
+            }
+
+            // Two columns of six: tap a row to type its count, or step it.
+            Grid {
+                visible: !c.typing
+                x: 608
+                y: 172
+                rows: 6
+                flow: Grid.TopToBottom
+                spacing: 8
+                Repeater {
+                    model: c.denominations || []
+                    Item {
+                        width: 200
+                        height: 48
+                        Btn {
+                            width: 96
+                            height: 48
+                            size: Theme.fontBodySm
+                            text: modelData.label + " \u00d7 " + modelData.count
+                            note: modelData.subtotal
+                            onTapped: screen.app.typeDenomination(modelData.cents)
+                        }
+                        Btn {
+                            x: 100
+                            width: 48
+                            height: 48
+                            size: Theme.fontHeading
+                            text: "-"
+                            enabled: modelData.count > 0
+                            onTapped: screen.app.stepDenomination(modelData.cents, -1)
+                        }
+                        Btn {
+                            x: 152
+                            width: 48
+                            height: 48
+                            size: Theme.fontHeading
+                            text: "+"
+                            onTapped: screen.app.stepDenomination(modelData.cents, 1)
+                        }
+                    }
+                }
+            }
+
+            Item {
+                visible: !!c.typing
+                Label {
+                    x: 608
+                    y: 176
+                    width: 408
+                    font.pixelSize: Theme.fontHeading
+                    font.bold: true
+                    text: "How many " + (c.typingLabel || "") + "?   " + (c.typingCount || 0)
+                }
+                Keypad {
+                    app: screen.app
+                    x: 608
+                    y: 216
+                    keyWidth: 130
+                    keyHeight: 64
+                    allowDecimal: false
+                    bottomLeftKey: "OK"
+                    keyHandler: function(k) { screen.app.denominationKey(k) }
+                }
+            }
+        }
+
+        Btn { x: 608; y: 508; width: 200; height: 64; primary: !c.canFinish; text: "Save count"; enabled: !!c.canSave; reason: "Type counted cash"; onTapped: screen.app.saveCount() }
+        Btn { x: 816; y: 508; width: 200; height: 64; primary: !!c.canFinish; text: "Finish day"; enabled: !!c.canFinish; reason: c.stale ? "Count drawer again" : (c.finishReason || "").indexOf("unfinished") !== -1 ? "Finish checkout first" : c.unsaved ? "Save count again" : "Save a count first"; onTapped: screen.app.finishDay() }
         Column {
             x: 620
-            y: 572
+            y: 580
             width: 392
             spacing: 8
             Label {
@@ -202,7 +330,7 @@ Item {
     }
 
     // Inline confirmation panel when closing with a cash variance or open parked baskets.
-    // Keep editing occupies the exact slot of Finish day (x: 620, y: 496) so a double tap cancels.
+    // Keep editing occupies the exact slot of Finish day (x: 816, y: 508) so a double tap cancels.
     Item {
         visible: !!c.confirming && !screen.listing
         Rectangle {
@@ -254,7 +382,7 @@ Item {
                 }
             }
         }
-        Btn { x: 620; y: 420; width: 328; height: 64; primary: true; text: "Confirm close"; onTapped: screen.app.confirmClose() }
-        Btn { x: 620; y: 496; width: 328; height: 64; text: "Keep editing"; onTapped: screen.app.cancelClose() }
+        Btn { x: 608; y: 508; width: 200; height: 64; primary: true; text: "Confirm close"; onTapped: screen.app.confirmClose() }
+        Btn { x: 816; y: 508; width: 200; height: 64; text: "Keep editing"; onTapped: screen.app.cancelClose() }
     }
 }
