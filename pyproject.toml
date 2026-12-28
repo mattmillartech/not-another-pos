@@ -25,6 +25,7 @@ napos-gui = "napos.__main__:main"
 [dependency-groups]
 dev = [
     "pytest",
+    "pytest-xdist",
     "ruff",
     "mypy",
     "types-pyserial>=3.5.0.20261227",

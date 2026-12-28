@@ -49,7 +49,7 @@ jobs:
       - run: uv run --locked ruff check .
       - run: uv run --locked ruff format --check .
       - run: uv run --locked --extra agent mypy src/napos scripts
-      - run: uv run --locked --extra agent pytest
+      - run: uv run --locked --extra agent pytest -n auto
         env:
           QT_QPA_PLATFORM: offscreen
 
@@ -83,7 +83,7 @@ jobs:
               exit 1
               ;;
           esac
-      - run: uv run --locked --extra agent pytest
+      - run: uv run --locked --extra agent pytest -n auto
         env:
           QT_QPA_PLATFORM: offscreen
 
@@ -116,7 +116,7 @@ jobs:
               exit 1
               ;;
           esac
-      - run: uv run --locked --extra agent pytest
+      - run: uv run --locked --extra agent pytest -n auto
         env:
           QT_QPA_PLATFORM: offscreen
 
