@@ -67,7 +67,7 @@ Rules for the data:
 
 - Money is stored as whole cents and weights as fixed-point numbers.
 - A sale line keeps the name, category, supplier, price, unit and discount as they were at the time. A payment keeps the rules of its method as they were at the time.
-- Sales are not edited. A refund is saved immediately as a new immutable record linked to the original sale A correction of the way a sale was paid is a linked record too, and the payment it corrects cannot be changed.
+- Sales are not edited. A refund is saved immediately as a new immutable record linked to the original sale. A correction of the way a sale was paid is a linked record too, and the payment it corrects cannot be changed.
 - A payment reversed before its sale is finished leaves a record: checkout number, clerk, time, method, amount and who allowed it. It is written before the payment leaves the basket, and the database refuses to change or delete it.
 - Each payment is saved as it is taken, and a card payment before its amount goes into the terminal. What is saved goes in the step that saves the sale or records the reversal, so it is never lost and never counted twice.
 - A sale is committed under a unique checkout number before the receipt prints. A reprint never opens the drawer or records another sale.
