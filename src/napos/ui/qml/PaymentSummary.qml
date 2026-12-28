@@ -54,7 +54,7 @@ Item {
                     y: 0
                     width: Math.min(implicitWidth, 180)
                     horizontalAlignment: Text.AlignRight
-                    font.pixelSize: Theme.fontHeading
+                    font.pixelSize: Theme.fontLg
                     fontSizeMode: Text.HorizontalFit
                     minimumPixelSize: 16
                     font.bold: true
@@ -95,31 +95,58 @@ Item {
                         Label { id: paymentAmount; anchors.right: parent.right; width: Math.min(implicitWidth, 160); horizontalAlignment: Text.AlignRight; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 13; font.bold: true; text: "\u2212" + modelData.amount }
                     }
                 }
-                Item {
+                Rectangle {
+                    objectName: "pendingPaymentRow"
                     visible: p.hasPending
                     width: 368
-                    height: 24
-                    Label { width: Math.max(0, 360 - pendingAmount.width); color: Theme.danger; text: p.pendingMethod + " (pending)" }
-                    Label { id: pendingAmount; anchors.right: parent.right; width: Math.min(implicitWidth, 160); horizontalAlignment: Text.AlignRight; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 13; font.bold: true; color: Theme.danger; text: p.pending }
+                    height: 36
+                    radius: Theme.radiusMd
+                    color: Theme.warningSurface
+                    border.color: Theme.warningBorder
+                    Label {
+                        objectName: "pendingPaymentLabel"
+                        x: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.max(0, 340 - pendingAmount.width)
+                        color: Theme.warningText
+                        text: p.pendingMethod + " (pending)"
+                    }
+                    Label {
+                        id: pendingAmount
+                        objectName: "pendingPaymentAmount"
+                        anchors.right: parent.right
+                        anchors.rightMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.min(implicitWidth, 150)
+                        horizontalAlignment: Text.AlignRight
+                        fontSizeMode: Text.HorizontalFit
+                        minimumPixelSize: 13
+                        font.bold: true
+                        color: Theme.warningText
+                        text: p.pending
+                    }
                 }
             }
 
             Rectangle { width: 368; height: 1; color: Theme.divider }
 
             Item {
+                readonly property bool cashPrimary: p.cashRounded && p.mode === "cash" && !p.reversing
                 width: 368
                 height: p.cashRounded ? 56 : 34
                 Label {
+                    objectName: "summaryPrimaryDueLabel"
                     y: 4
                     width: Math.max(0, 360 - remDueAmount.width)
                     font.pixelSize: Theme.fontLg
                     fontSizeMode: Text.HorizontalFit
                     minimumPixelSize: 14
                     font.bold: true
-                    text: "Remaining due"
+                    text: parent.cashPrimary ? "Cash due (rounded)" : "Balance due"
                 }
                 Label {
                     id: remDueAmount
+                    objectName: "summaryPrimaryDueAmount"
                     anchors.right: parent.right
                     y: 0
                     width: Math.min(implicitWidth, 184)
@@ -128,9 +155,10 @@ Item {
                     fontSizeMode: Text.HorizontalFit
                     minimumPixelSize: 16
                     font.bold: true
-                    text: p.remainingDue
+                    text: parent.cashPrimary ? p.cashDue : p.remainingDue
                 }
                 Label {
+                    objectName: "summarySecondaryDueLabel"
                     visible: p.cashRounded
                     y: 34
                     width: 368
@@ -138,7 +166,7 @@ Item {
                     fontSizeMode: Text.HorizontalFit
                     minimumPixelSize: 12
                     color: Theme.textMuted
-                    text: "Cash due: " + p.cashDue
+                    text: parent.cashPrimary ? "Balance due: " + p.remainingDue : "Cash due (rounded): " + p.cashDue
                 }
             }
         }
@@ -158,7 +186,7 @@ Item {
 
     // One place for both, so a second tap on Reverse payment lands on the safe choice.
     Btn {
-        y: 560
+        y: 556
         visible: p.canReverse
         width: 400
         height: 64
@@ -169,7 +197,8 @@ Item {
     }
 
     Btn {
-        y: 632
+        objectName: "payBackToSaleBtn"
+        y: 628
         width: 400
         height: 64
         size: 24

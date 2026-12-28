@@ -222,16 +222,16 @@ Item {
                 }
                 Row {
                     spacing: 8
-                    Btn { width: a.counted ? 156 : 480; height: 48; size: 15; text: "Supplier: " + (a.supplier || "none"); onTapped: componentRoot.app.openPicker("supplier") }
+                    Btn { width: a.counted ? 232 : 480; height: 48; size: 16; text: "Supplier: " + (a.supplier || "none"); onTapped: componentRoot.app.openPicker("supplier") }
                     Btn {
                         objectName: "lowAlertBtn"
-                        width: 156; height: 48; size: 15; visible: a.counted
+                        width: 120; height: 48; size: 15; visible: a.counted
                         selected: a.threshold !== ""
                         text: a.threshold ? "Low alert: " + a.threshold : "Low alert: off"
                         onTapped: componentRoot.app.editThreshold()
                     }
                     Label {
-                        width: 152; height: 48; visible: a.counted
+                        width: 112; height: 48; visible: a.counted
                         verticalAlignment: Text.AlignVCenter
                         font.pixelSize: Theme.fontBody; font.bold: true
                         fontSizeMode: Text.HorizontalFit; minimumPixelSize: 12
