@@ -9,13 +9,16 @@ from typing import Any
 
 from PySide6.QtCore import Slot
 
+from ..data.customers import CustomerStore
 from ..data.invoices import InvoiceStore
 from ..domain.invoices import CUSTOMER_LENGTH, DEFAULT_TERM, TERM_DAYS, TERMS, due_date_for
 from ..domain.methods import EXCEPTIONS, FREE_CHANGE, MAX_CHANGE, OtherMethod
 from ..domain.money import money
 from ..domain.refunds import CARDS
 from ..domain.sale import Payment
+from ..services.customers import CustomerService
 from ..services.invoices import short_note
+from ..services.till import SaveFailed
 from .state import ControllerHost
 
 MOST_VOUCHERS = 40  # in one payment
@@ -32,6 +35,7 @@ class Billing:
     term: str = DEFAULT_TERM
     page: int = 0
     query: str = ""
+    customer_id: int | None = None
 
 
 class Paying(ControllerHost):
@@ -223,8 +227,13 @@ class Paying(ControllerHost):
             return
         amount = self._split() if self._pay == "others" else self.sale.due
         self._reset_paying()
-        default_term = self.till.invoice_default_terms
-        self._pay, self._billing = "invoice", Billing(amount, term=default_term)
+        self._pay = "invoice"
+        self._billing = Billing(
+            amount,
+            term=self.till.invoice_default_terms,
+            customer=self.sale.customer_name,
+            customer_id=self.sale.customer_id,
+        )
         self._staged_card, self._reversing, self._entry = "", False, ""
         self._emit()
 
@@ -268,7 +277,9 @@ class Paying(ControllerHost):
     @Slot(str)
     def invoiceCustomer(self, name: str) -> None:
         if self._billing and name in self._customers():
-            self._billing.customer = name
+            found = CustomerStore(self.till.store).find_by_name(name)
+            self._billing.customer = found.name if found else name
+            self._billing.customer_id = found.id if found else None
             self._emit()
 
     @Slot(int)
@@ -307,9 +318,15 @@ class Paying(ControllerHost):
             if len(name) > CUSTOMER_LENGTH:
                 return f"Use {CUSTOMER_LENGTH} letters or fewer."
             if self._billing:
-                # Someone who had one before stays one customer, however their name is typed.
-                known = (saved for saved in self._customers() if saved.casefold() == name.casefold())
-                self._billing.customer = next(known, name)
+                # Someone in the directory stays one customer, however their name is typed.
+                found = CustomerStore(self.till.store).find_by_name(name)
+                if found is not None:
+                    self._billing.customer = found.name
+                    self._billing.customer_id = found.id
+                else:
+                    known = (saved for saved in self._customers() if saved.casefold() == name.casefold())
+                    self._billing.customer = next(known, name)
+                    self._billing.customer_id = None
             return ""
 
         self._invoice_types("Who is the invoice for?", take)
@@ -332,8 +349,20 @@ class Paying(ControllerHost):
         bill = self._billing
         if bill is None or self._pay != "invoice" or not bill.customer or not self._can_stage:
             return
+        customer_id = bill.customer_id
+        customer_name = bill.customer
+        if customer_id is None:
+            try:
+                ensured = CustomerService(self.till).ensure(customer_name)
+                customer_id = ensured.id
+                customer_name = ensured.name
+            except (SaveFailed, ValueError) as error:
+                self._emit(f"Invoice not recorded. Try again: {error}")
+                return
         due_at = due_date_for(self._invoice_today().date(), bill.term)
-        problem = self._pay_step(lambda: self.sale.pay_invoice(bill.amount, bill.customer, bill.note, due_at))
+        problem = self._pay_step(
+            lambda: self.sale.pay_invoice(bill.amount, customer_name, bill.note, due_at, customer_id)
+        )
         if problem:
             self._emit(f"Invoice not recorded. Try again: {problem}")
             return

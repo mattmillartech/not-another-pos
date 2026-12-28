@@ -16,14 +16,14 @@ Item {
         x: 8
         y: 64
         spacing: 5
-        visible: !v.weigh.name && !v.discount.mode && !v.custom.open && !v.parkedOpen && !v.sizes.open
+        visible: !v.weigh.name && !v.discount.mode && !v.custom.open && !v.parkedOpen && !v.sizes.open && !(v.sellCustomer && v.sellCustomer.open) && !v.taxExemptPanel.open
         Row {
             spacing: 8
             Rectangle {
                 id: scanPill
                 objectName: "scanStatusPill"
-                readonly property bool showIcon: !v.scannerProblem && !v.search
-                width: 276; height: 56; radius: Theme.radiusMd
+                readonly property bool showIcon: false  // too narrow for one beside the customer button
+                width: 172; height: 56; radius: Theme.radiusMd
                 color: v.scannerProblem ? Theme.warningSurface : scanPillArea.pressed ? Theme.surfacePressed : Theme.surface
                 border.color: v.scannerProblem ? Theme.warningBorder : Theme.border
                 Row {
@@ -41,12 +41,11 @@ Item {
                     }
                 }
                 Label {
-                    x: scanPill.showIcon ? 48 : 12
-                    width: scanPill.showIcon ? 216 : 252
+                    x: 10; width: 152
                     anchors.verticalCenter: parent.verticalCenter
                     wrapMode: v.search ? Text.NoWrap : Text.WordWrap
                     maximumLineCount: 2
-                    font.pixelSize: v.scannerProblem ? Theme.fontBodySm : Theme.fontMd
+                    font.pixelSize: Theme.fontBodySm
                     font.bold: !!v.scannerProblem
                     color: v.scannerProblem ? Theme.warningText : Theme.textSubtle
                     text: v.scannerProblem || (v.search ? "Found: " + v.search : "Scan a barcode or tap an item")
@@ -59,8 +58,9 @@ Item {
                 }
             }
             Btn {
-                width: 124
+                width: 96
                 height: 56
+                size: 16
                 selected: v.search !== ""
                 text: v.search ? "Show all" : "Search"
                 enabled: !v.frozen || v.search !== ""
@@ -68,8 +68,20 @@ Item {
                 onTapped: v.search ? componentRoot.app.clearSearch() : componentRoot.app.openSearch()
             }
             Btn {
-                width: 184
+                objectName: "sellCustomerBtn"
+                width: 132
                 height: 56
+                size: 16
+                selected: !!(v.customerName)
+                text: v.customerName ? v.customerName : "Customer"
+                enabled: !v.frozen
+                reason: "Payment taken"
+                onTapped: componentRoot.app.openSellCustomer()
+            }
+            Btn {
+                width: 176
+                height: 56
+                size: 16
                 text: "Custom amount"
                 enabled: !v.frozen
                 reason: "Payment taken"
@@ -281,7 +293,7 @@ Item {
         y: 64
         width: 600
         height: 696
-        visible: !!s.open && !v.weigh.name && !v.discount.mode && !v.custom.open && !v.parkedOpen
+        visible: !!s.open && !v.weigh.name && !v.discount.mode && !v.custom.open && !v.parkedOpen && !(v.sellCustomer && v.sellCustomer.open) && !v.taxExemptPanel.open
         Label {
             x: 0
             y: 0
@@ -386,6 +398,196 @@ Item {
             visible: !!v.message
             font.pixelSize: Theme.fontMd
             maximumLineCount: 2
+        }
+    }
+
+    Item {
+        id: sellCustomerPanel
+        property var sc: v.sellCustomer || ({})
+        x: 8
+        y: 64
+        width: 600
+        height: 696
+        visible: !!sc.open && !v.weigh.name && !v.discount.mode && !v.custom.open && !v.parkedOpen && !v.sizes.open
+
+        // ----- Pick an active customer -----
+        Item {
+            anchors.fill: parent
+            visible: !sellCustomerPanel.sc.creating
+            Label {
+                x: 0
+                y: 8
+                width: 344
+                font.pixelSize: Theme.fontH2
+                font.bold: true
+                text: "Customer"
+            }
+            Btn {
+                objectName: "sellCustomerNewBtn"
+                x: 352
+                y: 0
+                width: 148
+                height: 52
+                size: 16
+                text: "New customer"
+                onTapped: componentRoot.app.sellCustomerStartNew()
+            }
+            Btn {
+                objectName: "sellCustomerBackBtn"
+                x: 508
+                y: 0
+                width: 92
+                height: 52
+                size: 16
+                text: "Back"
+                onTapped: componentRoot.app.closeSellCustomer()
+            }
+            Row {
+                y: 60
+                spacing: 8
+                Btn {
+                    objectName: "sellCustomerSearchBtn"
+                    width: 280
+                    height: 52
+                    size: 16
+                    selected: !!(sellCustomerPanel.sc.query)
+                    text: sellCustomerPanel.sc.query ? sellCustomerPanel.sc.query : "Search customers"
+                    onTapped: componentRoot.app.sellCustomerSearch()
+                }
+                Btn {
+                    width: 140
+                    height: 52
+                    size: 16
+                    enabled: !!(sellCustomerPanel.sc.query)
+                    text: "Clear search"
+                    onTapped: componentRoot.app.sellCustomerClearSearch()
+                }
+                Btn {
+                    objectName: "sellCustomerClearBtn"
+                    width: 164
+                    height: 52
+                    size: 16
+                    enabled: !!(v.customerName)
+                    text: "Remove customer"
+                    onTapped: componentRoot.app.sellCustomerClear()
+                }
+            }
+            Column {
+                y: 120
+                spacing: 8
+                Repeater {
+                    model: sellCustomerPanel.sc.rows || []
+                    ListRow {
+                        objectName: "sellCustomerRow_" + modelData.id
+                        width: 600
+                        height: 74
+                        selected: !!modelData.on
+                        onTapped: componentRoot.app.sellCustomerPick(modelData.id)
+                        Label {
+                            x: 16
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 568
+                            font.pixelSize: Theme.fontBody
+                            font.bold: true
+                            elide: Text.ElideRight
+                            color: Theme.textPrimary
+                            text: modelData.name || ""
+                        }
+                    }
+                }
+            }
+            Label {
+                y: 144
+                width: 600
+                visible: (sellCustomerPanel.sc.rows || []).length === 0
+                wrapMode: Text.WordWrap
+                color: Theme.textMuted
+                text: sellCustomerPanel.sc.query ? "No matching active customers." : "No active customers yet. Tap New customer to add one."
+            }
+            Pager {
+                y: 616
+                barHeight: 52
+                page: sellCustomerPanel.sc.page || 0
+                pages: sellCustomerPanel.sc.pages || 1
+                onTurned: function(delta) { componentRoot.app.sellCustomerTurn(delta) }
+            }
+        }
+
+        // ----- Quick-create a customer without leaving checkout -----
+        Item {
+            anchors.fill: parent
+            visible: !!sellCustomerPanel.sc.creating
+            Label {
+                x: 0
+                y: 8
+                width: 600
+                font.pixelSize: Theme.fontH2
+                font.bold: true
+                text: "New customer"
+            }
+            Column {
+                y: 60
+                spacing: 12
+                Btn {
+                    objectName: "sellCustomerNewNameBtn"
+                    width: 600
+                    height: 64
+                    selected: !!(sellCustomerPanel.sc.newName)
+                    text: sellCustomerPanel.sc.newName ? "Name: " + sellCustomerPanel.sc.newName : "Name (required)"
+                    onTapped: componentRoot.app.sellCustomerNewField("name")
+                }
+                Btn {
+                    objectName: "sellCustomerNewPhoneBtn"
+                    width: 600
+                    height: 64
+                    selected: !!(sellCustomerPanel.sc.newPhone)
+                    text: sellCustomerPanel.sc.newPhone ? "Phone: " + sellCustomerPanel.sc.newPhone : "Phone (optional)"
+                    onTapped: componentRoot.app.sellCustomerNewField("phone")
+                }
+                Btn {
+                    objectName: "sellCustomerNewEmailBtn"
+                    width: 600
+                    height: 64
+                    selected: !!(sellCustomerPanel.sc.newEmail)
+                    text: sellCustomerPanel.sc.newEmail ? "Email: " + sellCustomerPanel.sc.newEmail : "Email (optional)"
+                    onTapped: componentRoot.app.sellCustomerNewField("email")
+                }
+                Btn {
+                    objectName: "sellCustomerNewNoteBtn"
+                    width: 600
+                    height: 64
+                    selected: !!(sellCustomerPanel.sc.newNote)
+                    text: sellCustomerPanel.sc.newNote ? "Note: " + sellCustomerPanel.sc.newNote : "Note (optional)"
+                    onTapped: componentRoot.app.sellCustomerNewField("note")
+                }
+            }
+            Message {
+                app: componentRoot.app
+                y: 364
+                width: 600
+                height: 52
+                font.pixelSize: Theme.fontMd
+                maximumLineCount: 2
+            }
+            Row {
+                y: 428
+                spacing: 12
+                Btn {
+                    width: 180
+                    height: 64
+                    text: "Cancel"
+                    onTapped: componentRoot.app.sellCustomerCancelNew()
+                }
+                Btn {
+                    objectName: "sellCustomerSaveNewBtn"
+                    width: 408
+                    height: 64
+                    primary: true
+                    enabled: !!(sellCustomerPanel.sc.newName)
+                    text: "Save & attach"
+                    onTapped: componentRoot.app.sellCustomerSaveNew()
+                }
+            }
         }
     }
 
@@ -495,6 +697,19 @@ Item {
                 Btn { width: 184; height: 72; visible: !!w.replacing; text: "Discount item"; onTapped: componentRoot.app.openLineDiscount() }
             }
             Label { y: 624; width: 600; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: v.message || (v.entry ? w.blocked || "" : "") }
+            Btn {
+                x: 472
+                y: 440
+                width: 128
+                height: 72
+                size: 16
+                visible: !!w.replacing && (!!w.canToggleTax || !!w.saleTaxExempt)
+                selected: !!w.taxExempt
+                enabled: !!w.canToggleTax
+                reason: w.saleTaxExempt ? "Sale is exempt" : ""
+                text: w.taxExempt ? "Tax exempt: on" : "Tax exempt"
+                onTapped: componentRoot.app.toggleLineTaxExempt()
+            }
         }
 
         // Weighed product panel (live scale + manual gross + preset/live/manual tare)
@@ -566,8 +781,29 @@ Item {
             }
 
             Label { y: 188; width: 600; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: w.help || "" }
-            Btn { y: 648; width: 328; height: 48; visible: !!w.replacing; text: "Discount item"; onTapped: componentRoot.app.openLineDiscount() }
-            Label { x: 340; y: 661; width: 260; color: Theme.textMuted; visible: !!w.discount; text: "Line discount: " + (w.discount || "") }
+            Btn { y: 648; width: (w.canToggleTax || w.saleTaxExempt) ? 196 : 328; height: 48; visible: !!w.replacing; text: "Discount item"; onTapped: componentRoot.app.openLineDiscount() }
+            Btn {
+                x: 204
+                y: 648
+                width: 196
+                height: 48
+                visible: !!w.replacing && (!!w.canToggleTax || !!w.saleTaxExempt)
+                selected: !!w.taxExempt
+                enabled: !!w.canToggleTax
+                reason: w.saleTaxExempt ? "Sale is exempt" : ""
+                text: w.taxExempt ? "Tax exempt: on" : "Tax exempt"
+                onTapped: componentRoot.app.toggleLineTaxExempt()
+            }
+            Label {
+                x: (w.canToggleTax || w.saleTaxExempt) ? 408 : 340
+                y: 661
+                width: (w.canToggleTax || w.saleTaxExempt) ? 192 : 260
+                fontSizeMode: Text.HorizontalFit
+                minimumPixelSize: 12
+                color: Theme.textMuted
+                visible: !!w.discount
+                text: "Line discount: " + (w.discount || "")
+            }
 
             // Live scale mode
             Item {
@@ -777,6 +1013,154 @@ Item {
         }
         Pager { y: 600; page: v.parkedPage; pages: v.parkedPages; onTurned: function(delta) { componentRoot.app.turnParked(delta) } }
         Message { app: componentRoot.app; y: 664; width: 600; height: 32; wrapMode: Text.NoWrap }
+    }
+
+    Item {
+        id: taxExemptPanel
+        property var te: v.taxExemptPanel
+        x: 8
+        y: 64
+        width: 600
+        height: 696
+        visible: !!te.open
+        Label { width: 600; font.pixelSize: Theme.fontH2; font.bold: true; text: "Tax exemption" }
+        Label { y: 36; width: 600; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: taxExemptPanel.te.subtitle || "Remove sales tax for this sale without changing till settings." }
+        Label { y: 74; font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.textMuted; text: "REASON" }
+        Grid {
+            y: 98
+            columns: 2
+            spacing: 8
+            Btn {
+                width: 296
+                height: 58
+                size: Theme.fontMd
+                text: (taxExemptPanel.te.reasons || [])[0] || "Charity / non-profit"
+                rightText: taxExemptPanel.te.reason === text ? "Selected" : ""
+                selected: taxExemptPanel.te.reason === text
+                onTapped: componentRoot.app.selectTaxExemptReason(text)
+            }
+            Btn {
+                width: 296
+                height: 58
+                size: Theme.fontMd
+                text: (taxExemptPanel.te.reasons || [])[1] || "School / government"
+                rightText: taxExemptPanel.te.reason === text ? "Selected" : ""
+                selected: taxExemptPanel.te.reason === text
+                onTapped: componentRoot.app.selectTaxExemptReason(text)
+            }
+            Btn {
+                width: 296
+                height: 58
+                size: Theme.fontMd
+                text: (taxExemptPanel.te.reasons || [])[2] || "Reseller"
+                rightText: taxExemptPanel.te.reason === text ? "Selected" : ""
+                selected: taxExemptPanel.te.reason === text
+                onTapped: componentRoot.app.selectTaxExemptReason(text)
+            }
+            Btn {
+                width: 296
+                height: 58
+                size: Theme.fontMd
+                text: (taxExemptPanel.te.reasons || [])[3] || "Agricultural"
+                rightText: taxExemptPanel.te.reason === text ? "Selected" : ""
+                selected: taxExemptPanel.te.reason === text
+                onTapped: componentRoot.app.selectTaxExemptReason(text)
+            }
+        }
+        Btn {
+            y: 230
+            width: 600
+            height: 58
+            size: Theme.fontMd
+            text: (taxExemptPanel.te.reasons || [])[4] || "Other"
+            rightText: taxExemptPanel.te.reason === text ? "Selected" : ""
+            selected: taxExemptPanel.te.reason === text
+            onTapped: componentRoot.app.selectTaxExemptReason(text)
+        }
+        Label { y: 306; font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.textMuted; text: "CERTIFICATE / ID (optional)" }
+        Row {
+            y: 330
+            spacing: 8
+            Rectangle {
+                width: 452
+                height: 52
+                radius: Theme.radiusMd
+                color: Theme.surface
+                border.color: Theme.border
+                Label {
+                    x: 14
+                    width: 424
+                    anchors.verticalCenter: parent.verticalCenter
+                    font.pixelSize: Theme.fontMd
+                    color: taxExemptPanel.te.ref ? Theme.textPrimary : Theme.textSubtle
+                    text: taxExemptPanel.te.ref || "None"
+                }
+            }
+            Btn {
+                width: 140
+                height: 52
+                size: Theme.fontMd
+                text: "Type ID"
+                onTapped: componentRoot.app.editTaxExemptRef()
+            }
+        }
+        Rectangle {
+            y: 400
+            width: 600
+            height: 84
+            radius: Theme.radiusMd
+            color: Theme.surface
+            border.color: Theme.borderSubtle
+            Row {
+                x: 16
+                y: 16
+                spacing: 6
+                Label {
+                    font.pixelSize: Theme.fontMd
+                    color: Theme.textSecondary
+                    text: "Tax removed:"
+                }
+                Label {
+                    font.pixelSize: Theme.fontMd
+                    font.bold: true
+                    color: taxExemptPanel.te.hasRemoved ? Theme.danger : Theme.textMuted
+                    text: taxExemptPanel.te.removed || "$0.00"
+                }
+            }
+            Label {
+                x: 16
+                y: 46
+                font.pixelSize: Theme.fontSm
+                color: Theme.textMuted
+                text: "Down from " + (taxExemptPanel.te.before || "$0.00")
+            }
+            Label {
+                anchors.right: parent.right
+                anchors.rightMargin: 16
+                y: 14
+                font.pixelSize: Theme.fontXs
+                font.bold: true
+                color: Theme.textMuted
+                text: "NEW TOTAL"
+            }
+            Label {
+                anchors.right: parent.right
+                anchors.rightMargin: 16
+                y: 34
+                font.pixelSize: Theme.fontH2
+                font.bold: true
+                color: Theme.textPrimary
+                text: taxExemptPanel.te.after || "$0.00"
+            }
+        }
+        Label { y: 498; width: 600; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: v.message }
+        Row {
+            y: 620
+            spacing: 8
+            Btn { width: 194; height: 68; text: "Cancel"; onTapped: componentRoot.app.closeTaxExempt() }
+            Btn { width: 196; height: 68; primary: true; text: "Apply tax-exempt"; enabled: !!taxExemptPanel.te.canApply; reason: "Pick a reason"; onTapped: componentRoot.app.applyTaxExempt() }
+            Btn { width: 194; height: 68; danger: true; text: "Restore tax"; enabled: !!taxExemptPanel.te.active; reason: "Not exempt"; onTapped: componentRoot.app.clearTaxExempt() }
+        }
     }
 
     Cart { app: componentRoot.app; x: 616; y: 64 }

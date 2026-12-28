@@ -526,6 +526,9 @@ def _below(record: tuple[Any, ...], columns: tuple[Column, ...], places: list[in
         if column.kind == "quantity":
             if any(value.values()):
                 parts.append(f"{column.title.split()[0]} {shown(value, column.kind)}")
+        elif column.kind == "money":
+            if value is not None:
+                parts.append(f"{column.title} {shown(value, column.kind)}")
         elif value and not whole:
             parts.append(shown(value, column.kind))
     return "   ".join(parts)

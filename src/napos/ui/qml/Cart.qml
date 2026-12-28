@@ -8,10 +8,10 @@ Item {
     property var v: componentRoot.app.view
 
     Column {
-        spacing: 8
+        spacing: 6
         Item {
             width: 400
-            height: 416
+            height: 378
             Label {
                 visible: v.count === 0
                 anchors.centerIn: parent
@@ -22,29 +22,30 @@ Item {
                 text: "Tap a product to start a sale"
             }
             Column {
-                spacing: 8
+                spacing: 6
                 Repeater {
                     model: v.cart
                     Rectangle {
                         width: 400
-                        height: 98
+                        height: 90
                         radius: Theme.radiusMd
                         color: Theme.surface
                         border.color: Theme.borderSubtle
-                        Label { x: 8; y: 4; width: 376 - lineTotal.width; text: modelData.name; font.bold: true }
-                        Label { id: lineTotal; anchors.right: parent.right; anchors.rightMargin: 8; y: 4; text: modelData.total; font.bold: true }
-                        Label { x: 8; y: 26; width: 384; font.pixelSize: Theme.fontBodySm; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 10; color: Theme.textMuted; text: modelData.detail }
+                        Label { x: 8; y: 2; width: 376 - lineTotal.width; text: modelData.name; font.bold: true }
+                        Label { id: lineTotal; anchors.right: parent.right; anchors.rightMargin: 8; y: 2; text: modelData.total; font.bold: true }
+                        Label { x: 8; y: 22; width: 384; elide: Text.ElideRight; font.pixelSize: Theme.fontBodySm; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 10; color: Theme.textMuted; text: modelData.detail }
                         Row {
                             x: 8
-                            y: 46
+                            y: 40
                             spacing: 8
                             enabled: !v.frozen
                             Btn { visible: !modelData.weighed && !modelData.custom; width: 56; height: 48; size: 24; text: "\u2212"; onTapped: componentRoot.app.step(modelData.index, -1) }
-                            Btn { visible: !modelData.custom; width: modelData.weighed ? 272 : 96; height: 48; size: modelData.weights ? 14 : 18; text: modelData.weights ? modelData.quantity + " net\n" + modelData.weights : modelData.quantity; onTapped: componentRoot.app.typeQuantity(modelData.index) }
+                            Btn { visible: !modelData.custom; width: modelData.weighed ? 216 : 88; height: 48; size: modelData.weights ? 15 : 18; text: modelData.weights ? modelData.quantity + " net" : modelData.quantity; note: modelData.weights; onTapped: componentRoot.app.typeQuantity(modelData.index) }
                             Btn { visible: !modelData.weighed && !modelData.custom; width: 56; height: 48; size: 24; text: "+"; onTapped: componentRoot.app.step(modelData.index, 1) }
                             Btn { visible: modelData.custom; width: 168; height: 48; text: "Discount item"; onTapped: componentRoot.app.discountCustom(modelData.index) }
-                            Item { width: modelData.custom ? 96 : 40; height: 1; visible: !modelData.weighed }
-                            Btn { width: 104; height: 48; text: "Remove"; onTapped: componentRoot.app.remove(modelData.index) }
+                            Item { width: modelData.custom ? 28 : 0; height: 1; visible: modelData.custom }
+                            Btn { width: 68; height: 48; selected: !!modelData.note; text: "Note"; onTapped: componentRoot.app.editLineNote(modelData.index) }
+                            Btn { width: 84; height: 48; text: "Remove"; onTapped: componentRoot.app.remove(modelData.index) }
                         }
                     }
                 }
@@ -57,13 +58,13 @@ Item {
             Btn { width: 128; height: 48; text: "Next"; enabled: v.cartAfter; onTapped: componentRoot.app.turnCart(1) }
         }
         Column {
-            spacing: 8
+            spacing: 6
             Item {
                 width: 400
-                height: 88
+                height: 80
                 Label {
                     x: 8
-                    y: v.taxText ? 0 : 16
+                    y: v.taxText ? 0 : 12
                     width: 260
                     font.pixelSize: Theme.fontBodySm
                     color: Theme.textMuted
@@ -72,7 +73,7 @@ Item {
                 Label {
                     anchors.right: parent.right
                     anchors.rightMargin: 8
-                    y: v.taxText ? 0 : 16
+                    y: v.taxText ? 0 : 12
                     font.pixelSize: Theme.fontBodySm
                     color: Theme.textPrimary
                     text: v.subtotal
@@ -80,7 +81,7 @@ Item {
                 Label {
                     visible: v.taxText !== ""
                     x: 8
-                    y: 20
+                    y: 18
                     font.pixelSize: Theme.fontBodySm
                     color: Theme.textMuted
                     text: "Tax"
@@ -88,32 +89,33 @@ Item {
                 Label {
                     visible: v.taxText !== ""
                     x: 48
-                    y: 20
+                    y: 18
                     width: 344
                     horizontalAlignment: Text.AlignRight
                     font.pixelSize: Theme.fontBodySm
                     fontSizeMode: Text.HorizontalFit
                     minimumPixelSize: 11
-                    color: Theme.textMuted
+                    font.bold: !!v.taxExempt
+                    color: v.taxExempt ? Theme.selected : Theme.textMuted
                     text: v.taxText
                 }
                 Rectangle {
                     x: 8
-                    y: 41
+                    y: 36
                     width: 384
                     height: 1
                     color: Theme.borderSubtle
                 }
                 Label {
                     x: 8
-                    y: v.lines ? 44 : 52
+                    y: v.lines ? 38 : 46
                     font.pixelSize: Theme.fontTitle
                     text: "Total"
                 }
                 Label {
                     visible: v.lines !== ""
                     x: 8
-                    y: 70
+                    y: 62
                     width: 376 - saleTotal.width
                     font.pixelSize: Theme.fontXs
                     color: Theme.textMuted
@@ -123,8 +125,8 @@ Item {
                     id: saleTotal
                     anchors.right: parent.right
                     anchors.rightMargin: 8
-                    y: 44
-                    height: 44
+                    y: 38
+                    height: 40
                     verticalAlignment: Text.AlignVCenter
                     width: Math.min(implicitWidth, 252)
                     horizontalAlignment: Text.AlignRight
@@ -150,6 +152,24 @@ Item {
                 }
                 Btn { width: 128; height: 48; text: "Hold"; enabled: v.canHold; reason: v.entering ? "Finish entry first" : v.frozen ? "Payment taken" : "Basket is empty"; onTapped: componentRoot.app.holdCart() }
                 Btn { width: 128; height: 48; text: "Discount"; selected: v.discountText !== ""; enabled: v.screen === "sell" && v.count > 0 && !v.frozen && !v.entering; reason: v.entering ? "Finish entry first" : v.frozen ? "Payment taken" : v.count === 0 ? "Basket is empty" : "Return to Sell"; onTapped: componentRoot.app.openDiscount() }
+            }
+            Row {
+                id: extraActions
+                width: 400
+                spacing: 8
+                readonly property int buttonWidth: (width - spacing * (children.length - 1)) / children.length
+                Btn {
+                    objectName: "cartSaleNote"
+                    width: extraActions.buttonWidth
+                    height: 48
+                    text: "Sale note"
+                    note: v.saleNote
+                    selected: !!v.saleNote
+                    enabled: v.count > 0 && !v.frozen && !v.entering
+                    reason: v.entering ? "Finish entry first" : v.frozen ? "Payment taken" : "Basket is empty"
+                    onTapped: componentRoot.app.editSaleNote()
+                }
+                Btn { width: extraActions.buttonWidth; height: 48; text: "Tax"; selected: !!v.taxExemptOpen || !!v.taxExempt; enabled: v.screen === "sell" && v.count > 0 && !v.frozen && !v.entering && (!!v.taxSettings.enabled || !!v.taxExempt); reason: v.entering ? "Finish entry first" : v.frozen ? "Payment taken" : v.count === 0 ? "Basket is empty" : v.screen !== "sell" ? "Return to Sell" : "Tax is off"; onTapped: componentRoot.app.openTaxExempt() }
             }
             Btn {
                 width: 400

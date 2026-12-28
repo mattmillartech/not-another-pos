@@ -384,7 +384,7 @@ def test_an_invoice_needs_a_customer_and_is_kept_with_its_sale(till: Till) -> No
     assert (invoice.customer, invoice.note, invoice.amount, invoice.owed) == ("Maple Hall", "PO 7", 3000, 3000)
     invoiced(till, "tea", customer="Ash")
     invoiced(till, "tea", customer="MAPLE hall")
-    assert book.customers() == ["MAPLE hall", "Ash"]
+    assert book.customers() == ["Maple Hall", "Ash"]  # canonical customer directory name, most recent first
     assert [i.number for i in book.invoices(True, 2)] == [3, 2] and book.counts() == (3, 3000 + 2 * 999, 0)
 
 

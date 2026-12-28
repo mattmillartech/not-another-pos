@@ -763,6 +763,86 @@ MIGRATIONS = (
     )
     BEGIN SELECT RAISE(ABORT, 'payment exceeds what is owed on that invoice'); END;
     """,
+    # 38: free-text notes on a sale and on individual lines, kept across hold, restart recovery, and saved sales.
+    """
+    ALTER TABLE sale ADD COLUMN note TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sale_line ADD COLUMN note TEXT NOT NULL DEFAULT '';
+    ALTER TABLE parked_cart ADD COLUMN sale_note TEXT NOT NULL DEFAULT '';
+    ALTER TABLE parked_line ADD COLUMN note TEXT NOT NULL DEFAULT '';
+    ALTER TABLE pending_checkout ADD COLUMN note TEXT NOT NULL DEFAULT '';
+    ALTER TABLE pending_line ADD COLUMN note TEXT NOT NULL DEFAULT '';
+    """,
+    # 39: canonical customer directory, nullable customer links on sales/parked/pending/invoices, and backfill
+    # from historical invoice customer names while leaving existing invoice rows untouched and immutable.
+    """
+    CREATE TABLE customer (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        phone TEXT NOT NULL DEFAULT '',
+        email TEXT NOT NULL DEFAULT '',
+        note TEXT NOT NULL DEFAULT '',
+        active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL DEFAULT ''
+    );
+    CREATE UNIQUE INDEX customer_by_name ON customer(name COLLATE NOCASE);
+    ALTER TABLE sale ADD COLUMN customer_id INTEGER REFERENCES customer(id);
+    ALTER TABLE sale ADD COLUMN customer_name TEXT NOT NULL DEFAULT '';
+    ALTER TABLE parked_cart ADD COLUMN customer_id INTEGER REFERENCES customer(id);
+    ALTER TABLE parked_cart ADD COLUMN customer_name TEXT NOT NULL DEFAULT '';
+    ALTER TABLE pending_checkout ADD COLUMN customer_id INTEGER REFERENCES customer(id);
+    ALTER TABLE pending_checkout ADD COLUMN customer_name TEXT NOT NULL DEFAULT '';
+    ALTER TABLE pending_payment ADD COLUMN customer_id INTEGER REFERENCES customer(id);
+    ALTER TABLE invoice ADD COLUMN customer_id INTEGER REFERENCES customer(id);
+    CREATE INDEX sale_by_customer ON sale(customer_id);
+    CREATE INDEX invoice_by_customer ON invoice(customer_id);
+    INSERT OR IGNORE INTO customer (name, created_at)
+    SELECT name, created_at FROM (
+        SELECT trim(v.customer) AS name, max(v.sale_id) AS latest_sale, coalesce(min(s.at), '') AS created_at
+        FROM invoice v
+        LEFT JOIN sale s ON s.id = v.sale_id
+        WHERE trim(v.customer) <> ''
+        GROUP BY trim(v.customer) COLLATE NOCASE
+        ORDER BY min(v.sale_id)
+    );
+    UPDATE sale
+    SET customer_id = (
+        SELECT c.id FROM invoice v
+        JOIN customer c ON c.name = trim(v.customer) COLLATE NOCASE
+        WHERE v.sale_id = sale.id
+    ),
+    customer_name = coalesce((
+        SELECT v.customer FROM invoice v WHERE v.sale_id = sale.id
+    ), '')
+    WHERE EXISTS (SELECT 1 FROM invoice v WHERE v.sale_id = sale.id)
+      AND customer_id IS NULL;
+    """,
+    # 40: checkout tax-exemption overrides on sales, parked carts, and pending checkouts, and per line.
+    """
+    ALTER TABLE sale ADD COLUMN tax_exempt INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE sale ADD COLUMN tax_exempt_reason TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sale ADD COLUMN tax_exempt_ref TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sale ADD COLUMN tax_exempt_by TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sale_line ADD COLUMN tax_exempt INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE sale_line ADD COLUMN tax_exempt_reason TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sale_line ADD COLUMN tax_exempt_ref TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sale_line ADD COLUMN tax_exempt_by TEXT NOT NULL DEFAULT '';
+    ALTER TABLE parked_cart ADD COLUMN tax_exempt INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE parked_cart ADD COLUMN tax_exempt_reason TEXT NOT NULL DEFAULT '';
+    ALTER TABLE parked_cart ADD COLUMN tax_exempt_ref TEXT NOT NULL DEFAULT '';
+    ALTER TABLE parked_cart ADD COLUMN tax_exempt_by TEXT NOT NULL DEFAULT '';
+    ALTER TABLE parked_line ADD COLUMN tax_exempt INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE parked_line ADD COLUMN tax_exempt_reason TEXT NOT NULL DEFAULT '';
+    ALTER TABLE parked_line ADD COLUMN tax_exempt_ref TEXT NOT NULL DEFAULT '';
+    ALTER TABLE parked_line ADD COLUMN tax_exempt_by TEXT NOT NULL DEFAULT '';
+    ALTER TABLE pending_checkout ADD COLUMN tax_exempt INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE pending_checkout ADD COLUMN tax_exempt_reason TEXT NOT NULL DEFAULT '';
+    ALTER TABLE pending_checkout ADD COLUMN tax_exempt_ref TEXT NOT NULL DEFAULT '';
+    ALTER TABLE pending_checkout ADD COLUMN tax_exempt_by TEXT NOT NULL DEFAULT '';
+    ALTER TABLE pending_line ADD COLUMN tax_exempt INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE pending_line ADD COLUMN tax_exempt_reason TEXT NOT NULL DEFAULT '';
+    ALTER TABLE pending_line ADD COLUMN tax_exempt_ref TEXT NOT NULL DEFAULT '';
+    ALTER TABLE pending_line ADD COLUMN tax_exempt_by TEXT NOT NULL DEFAULT '';
+    """,
 )
 
 

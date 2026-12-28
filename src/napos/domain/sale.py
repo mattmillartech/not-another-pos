@@ -16,9 +16,18 @@ from .tax import TaxSettings, tax_on
 
 CUSTOM_LABEL = "Custom amount"
 MAX_CUSTOM = 100_000  # cents: the most one custom amount may be
+MAX_NOTE = 240  # characters: the most a line or sale note may be
 MAX_PICTURE_BYTES = 64 * 1024  # enough for a 320-pixel catalogue picture
 NO_SUPPLIER = "No supplier"  # what a report calls the products that have none
 CUSTOM_GROUP = "Custom amounts"  # and the lines that are not products
+
+
+def clean_note(note: str) -> str:
+    """Normalize whitespace in a line or sale note and enforce the maximum length."""
+    clean = " ".join(note.split())
+    if len(clean) > MAX_NOTE:
+        raise ValueError(f"Use {MAX_NOTE} characters or fewer.")
+    return clean
 
 
 def supplier_problem(name: str) -> str:
@@ -153,6 +162,10 @@ class Line:
     typed_weight: bool = False
     tax_points: int = 0  # the rate when the line was added
     tax_included: bool = False
+    tax_exempt: bool = False
+    tax_exempt_reason: str = ""
+    tax_exempt_ref: str = ""
+    tax_exempt_by: str = ""
     off: int = 0  # its share of a discount on the sale
     custom: bool = False  # a one-off amount, not a catalogue product
     discount_kind: str = ""  # "", "amount", "percent", or "override"
@@ -162,6 +175,7 @@ class Line:
 
     tare_weight: int = 0  # thousandths, already taken off `quantity`
     tare_source: str = ""  # "", "preset", "scale", or "manual"
+    note: str = ""  # optional free-text note for this line
 
     def __post_init__(self) -> None:
         if self.tare_weight < 0:
@@ -218,11 +232,15 @@ class Line:
 
     @property
     def tax(self) -> int:
+        if self.tax_exempt:
+            return 0
         return tax_on(self.total, self.tax_points, self.tax_included)
 
     @property
     def gross(self) -> int:
         """What the customer pays for this line."""
+        if self.tax_exempt:
+            return self.total - tax_on(self.total, self.tax_points, True) if self.tax_included else self.total
         return self.total if self.tax_included else self.total + self.tax
 
 
@@ -235,6 +253,7 @@ class Payment:
     customer: str = ""  # who an invoice is for
     note: str = ""  # and what the clerk wrote on it
     due_at: str = ""  # ISO date YYYY-MM-DD when the invoice is due
+    customer_id: int | None = None  # canonical customer directory ID for an invoice
 
     @property
     def gives_change(self) -> bool:
@@ -266,6 +285,13 @@ class Sale:
     methods: dict[str, Method] = field(default_factory=dict)  # the till's configured methods
     discount: Discount | None = None
     expected: int | None = None  # the total saved with a restored checkout, while its payments stand
+    note: str = ""  # optional free-text note for the whole sale
+    customer_id: int | None = None  # optional canonical customer attached to this sale
+    customer_name: str = ""  # snapshot of attached customer's name
+    tax_exempt: bool = False
+    tax_exempt_reason: str = ""
+    tax_exempt_ref: str = ""
+    tax_exempt_by: str = ""
 
     @property
     def shelf_total(self) -> int:
@@ -293,7 +319,17 @@ class Sale:
             offs = self._staff_sale_shares()
         else:
             offs = shares(self.discount_total, [line.subtotal for line in self.lines])
-        return [replace(line, off=off) for line, off in zip(self.lines, offs, strict=True)]
+        return [
+            replace(
+                line,
+                off=off,
+                tax_exempt=line.tax_exempt or self.tax_exempt,
+                tax_exempt_reason=line.tax_exempt_reason or (self.tax_exempt_reason if self.tax_exempt else ""),
+                tax_exempt_ref=line.tax_exempt_ref or (self.tax_exempt_ref if self.tax_exempt else ""),
+                tax_exempt_by=line.tax_exempt_by or (self.tax_exempt_by if self.tax_exempt else ""),
+            )
+            for line, off in zip(self.lines, offs, strict=True)
+        ]
 
     @property
     def total(self) -> int:
@@ -314,6 +350,61 @@ class Sale:
     def set_discount(self, discount: Discount | None) -> None:
         self._editable()
         self.discount = discount
+
+    def set_note(self, note: str) -> None:
+        """Set or clear the free-text note on the whole sale."""
+        self._editable()
+        self.note = clean_note(note)
+
+    def set_line_note(self, index: int, note: str) -> None:
+        """Set or clear the free-text note on `self.lines[index]`."""
+        self._editable()
+        clean = clean_note(note)
+        self.lines[index] = replace(self.lines[index], note=clean)
+
+    def set_customer(self, customer_id: int | None, customer_name: str = "") -> None:
+        """Attach, change, or clear a customer on an editable basket."""
+        self._editable()
+        if customer_id is None:
+            self.customer_id = None
+            self.customer_name = ""
+        else:
+            self.customer_id = customer_id
+            self.customer_name = " ".join(customer_name.split())
+
+    def set_tax_exempt(self, exempt: bool, reason: str = "", ref: str = "", by: str = "") -> None:
+        """Mark or unmark the whole sale as tax-exempt, recording the reason, certificate/ID, and actor."""
+        self._editable()
+        if exempt:
+            self.tax_exempt = True
+            self.tax_exempt_reason = " ".join(reason.split())
+            self.tax_exempt_ref = " ".join(ref.split())
+            self.tax_exempt_by = " ".join(by.split())
+        else:
+            self.tax_exempt = False
+            self.tax_exempt_reason = ""
+            self.tax_exempt_ref = ""
+            self.tax_exempt_by = ""
+
+    def set_line_tax_exempt(self, index: int, exempt: bool, reason: str = "", ref: str = "", by: str = "") -> None:
+        """Mark or unmark a single line as tax-exempt, recording reason, certificate/ID, and actor."""
+        self._editable()
+        if exempt:
+            self.lines[index] = replace(
+                self.lines[index],
+                tax_exempt=True,
+                tax_exempt_reason=" ".join(reason.split()),
+                tax_exempt_ref=" ".join(ref.split()),
+                tax_exempt_by=" ".join(by.split()),
+            )
+        else:
+            self.lines[index] = replace(
+                self.lines[index],
+                tax_exempt=False,
+                tax_exempt_reason="",
+                tax_exempt_ref="",
+                tax_exempt_by="",
+            )
 
     def set_line_discount(self, index: int, kind: str = "", value: int = 0, label: str = "") -> None:
         """Apply or clear a per-line discount or one-off price override on `self.lines[index]`."""
@@ -376,10 +467,17 @@ class Sale:
         return any(admin_discount_label(label) for label in labels)
 
     def allow_again(self, admin: str) -> None:
-        """Put this admin's name to the line discounts that an admin, not a code, allowed."""
+        """Put this admin's name to the line discounts and tax exemptions that an admin allowed."""
+        if self.tax_exempt:
+            self.tax_exempt_by = admin
         for index, line in enumerate(self.lines):
-            if line.discount_kind and admin_discount_label(line.discount_label):
-                self.lines[index] = replace(line, discount_label=admin)
+            changed_discount = line.discount_kind and admin_discount_label(line.discount_label)
+            if changed_discount or line.tax_exempt:
+                self.lines[index] = replace(
+                    line,
+                    discount_label=admin if changed_discount else line.discount_label,
+                    tax_exempt_by=admin if line.tax_exempt else line.tax_exempt_by,
+                )
 
     @property
     def paid(self) -> int:
@@ -544,9 +642,11 @@ class Sale:
                 same = _as_sold(line.product) == _as_sold(product)
                 if (
                     same
-                    and (line.tax_points, line.tax_included) == (new.tax_points, new.tax_included)
+                    and (line.tax_points, line.tax_included, line.tax_exempt)
+                    == (new.tax_points, new.tax_included, new.tax_exempt)
                     and (line.discount_kind, line.discount_value, line.discount_cents)
                     == (new.discount_kind, new.discount_value, new.discount_cents)
+                    and line.note == new.note
                 ):
                     line.quantity += quantity
                     return
@@ -693,20 +793,27 @@ class Sale:
         if not self.frozen:
             self.expected = None  # the basket can change again
 
-    def pay_invoice(self, amount: int, customer: str, note: str = "", due_at: str = "") -> Payment:
+    def pay_invoice(
+        self, amount: int, customer: str, note: str = "", due_at: str = "", customer_id: int | None = None
+    ) -> Payment:
         """Put `amount` on an invoice, for the customer to pay later. A sale has at most one."""
         self._can_take()
         if not customer.strip():
             raise ValueError("an invoice needs a customer")
         if self.invoice:
             raise ValueError("this sale has an invoice already")
+        clean_customer = " ".join(customer.split())
         payment = replace(
             self._exact(INVOICE, amount),
-            customer=" ".join(customer.split()),
+            customer=clean_customer,
             note=" ".join(note.split()),
             due_at=due_at.strip(),
+            customer_id=customer_id,
         )
         self.payments.append(payment)
+        if customer_id is not None or not self.customer_name:
+            self.customer_id = customer_id
+            self.customer_name = clean_customer
         return payment
 
     def offer(self, method: str, received: int) -> Payment:
@@ -784,6 +891,13 @@ class ParkedCart:
     note: str = ""
     checkout: str = ""  # kept, so payments reversed before it was parked still belong to its sale
     resumed: bool = False  # it was on the sale screen, and its sale was never finished
+    sale_note: str = ""  # printed note on the sale itself, separate from the private hold label `note`
+    customer_id: int | None = None
+    customer_name: str = ""
+    tax_exempt: bool = False
+    tax_exempt_reason: str = ""
+    tax_exempt_ref: str = ""
+    tax_exempt_by: str = ""
 
     @property
     def item_count(self) -> int:
@@ -792,7 +906,17 @@ class ParkedCart:
     @property
     def sale(self) -> Sale:
         """The basket as it was priced, for its totals."""
-        return Sale(lines=[replace(line) for line in self.lines], discount=self.discount)
+        return Sale(
+            lines=[replace(line) for line in self.lines],
+            discount=self.discount,
+            note=self.sale_note,
+            customer_id=self.customer_id,
+            customer_name=self.customer_name,
+            tax_exempt=self.tax_exempt,
+            tax_exempt_reason=self.tax_exempt_reason,
+            tax_exempt_ref=self.tax_exempt_ref,
+            tax_exempt_by=self.tax_exempt_by,
+        )
 
     @property
     def total(self) -> int:

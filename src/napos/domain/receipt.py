@@ -20,6 +20,10 @@ class ReceiptLine:
     tare_source: str
     typed_weight: bool
     total_cents: int
+    note: str = ""
+    tax_exempt: bool = False
+    tax_exempt_reason: str = ""
+    tax_exempt_ref: str = ""
 
 
 def format_weight_breakdown(
@@ -42,6 +46,7 @@ def format_weight_breakdown(
 
 def format_receipt_line_parts(line: ReceiptLine) -> tuple[str, str]:
     """Split one sale line into its description and formatted price."""
+    exempt = " · Tax-exempt" if line.tax_exempt else ""
     if line.unit:
         weight = format_weight_breakdown(
             line.quantity,
@@ -51,14 +56,24 @@ def format_receipt_line_parts(line: ReceiptLine) -> tuple[str, str]:
             line.unit,
         )
         typed = " · Typed" if line.typed_weight else ""
-        return f"{line.name}  {weight}{typed}", money(line.total_cents)
-    return f"{line.name}  × {quantity_text(line.quantity)}", money(line.total_cents)
+        return f"{line.name}  {weight}{typed}{exempt}", money(line.total_cents)
+    return f"{line.name}  × {quantity_text(line.quantity)}{exempt}", money(line.total_cents)
 
 
 def format_receipt_line(line: ReceiptLine) -> str:
     """Format one sale line for printed receipts and saved sale summaries."""
     label, price = format_receipt_line_parts(line)
     return f"{label}  {price}"
+
+
+def format_receipt_lines(lines: Sequence[ReceiptLine]) -> list[str]:
+    """Format sale lines for printed receipts, placing any per-line note directly underneath its line."""
+    formatted: list[str] = []
+    for line in lines:
+        formatted.append(format_receipt_line(line))
+        if line.note:
+            formatted.append(f" Note: {line.note}")
+    return formatted
 
 
 def format_receipt(
@@ -72,9 +87,15 @@ def format_receipt(
     payments: Sequence[tuple[str, int, str]],
     discounts: int = 0,
     tax_total: int = 0,
+    tax_exempt: bool = False,
+    tax_exempt_reason: str = "",
+    tax_exempt_ref: str = "",
+    exempt_lines: Sequence[tuple[str, str, str]] = (),
     rounding: int = 0,
     change: int = 0,
+    sale_note: str = "",
     prefix: Sequence[str] = (),
+    customer: str = "",
 ) -> tuple[str, ...]:
     """Format a complete plain-text receipt from shop identity, sale lines, totals, and payments."""
     clean = shop.normalized()
@@ -82,12 +103,41 @@ def format_receipt(
     if clean.name:
         receipt.append(clean.name)
     receipt.extend(clean.header_lines)
-    receipt.extend((f"Receipt #{number}  \u00b7  {clerk}", when, *lines))
+    receipt.extend((f"Receipt #{number}  \u00b7  {clerk}", when))
+    if customer:
+        receipt.append(f"Customer: {customer}")
+    receipt.extend(lines)
+    if sale_note:
+        receipt.append(f"Note: {sale_note}")
     if discounts > 0:
         receipt.append(f"Discounts, taken off above  {money(discounts)}")
     receipt.append(f"Total  {money(total)}")
     if tax_total:
         receipt.append(f"Tax, included above  {money(tax_total)}")
+    if tax_exempt:
+        reason = " ".join(tax_exempt_reason.split())
+        ref = " ".join(tax_exempt_ref.split())
+        if reason and ref:
+            receipt.append(f"Tax-exempt  {reason} ({ref})")
+        elif reason:
+            receipt.append(f"Tax-exempt  {reason}")
+        elif ref:
+            receipt.append(f"Tax-exempt  ({ref})")
+        else:
+            receipt.append("Tax-exempt")
+    else:
+        for line_name, line_reason, line_ref in exempt_lines:
+            reason = " ".join(line_reason.split())
+            ref = " ".join(line_ref.split())
+            prefix_label = f"Tax-exempt ({line_name})" if line_name else "Tax-exempt"
+            if reason and ref:
+                receipt.append(f"{prefix_label}  {reason} ({ref})")
+            elif reason:
+                receipt.append(f"{prefix_label}  {reason}")
+            elif ref:
+                receipt.append(f"{prefix_label}  ({ref})")
+            else:
+                receipt.append(prefix_label)
     if rounding:
         receipt.append(f"Cash rounding  {money(rounding)}")
     for label, amount_cents, note in payments:
