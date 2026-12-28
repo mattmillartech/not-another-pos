@@ -458,7 +458,8 @@ def test_sell_screen_inline_keypads_centered_with_full_width_action_rows(
     try:
         controller.tap("pie")
 
-        # 1. Discount panel: staff (4 buttons), code (3 buttons), admin (2 buttons)
+        # 1. Discount panel: staff (4 buttons), code with staff enabled (4 buttons),
+        #    admin (2 buttons), and code without staff enabled (3 buttons)
         controller.openDiscount()
         controller.key("1")
         controller.key("0")
@@ -470,7 +471,7 @@ def test_sell_screen_inline_keypads_centered_with_full_width_action_rows(
         controller.discountCode()
         QTest.qWait(40)
         assert round(_find_visible_keypad(view).mapToScene(QPoint(0, 0)).x()) == 144
-        _assert_action_row_spans_left_pane(view, ["Cancel", "Apply", "Ask admin"])
+        _assert_action_row_spans_left_pane(view, ["Cancel", "Apply", "Ask admin", "Staff discount"])
         _assert_no_text_overlap(view)
 
         controller.adminDiscount()
@@ -482,6 +483,15 @@ def test_sell_screen_inline_keypads_centered_with_full_width_action_rows(
         _assert_action_row_spans_left_pane(view, ["Cancel", "Apply"])
         _assert_no_text_overlap(view)
         controller.closeDiscount()
+
+        controller.till.set_staff_discount_limit(0)
+        controller.openDiscount()
+        QTest.qWait(40)
+        assert round(_find_visible_keypad(view).mapToScene(QPoint(0, 0)).x()) == 144
+        _assert_action_row_spans_left_pane(view, ["Cancel", "Apply", "Ask admin"])
+        _assert_no_text_overlap(view)
+        controller.closeDiscount()
+        controller.till.set_staff_discount_limit(10)
 
         # 2. Piece quantity panel (3 buttons when replacing a cart line)
         controller.typeQuantity(0)

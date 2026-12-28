@@ -7,10 +7,38 @@ Item {
     property var v: screen.app.view
     property var r: v.reports || ({})
 
+    // Filter bar
+    Row {
+        x: 8
+        y: 128
+        spacing: 8
+        Repeater {
+            model: [["all", "All", 72], ["today", "Today", 88], ["7d", "7 days", 92], ["30d", "30 days", 96]]
+            Btn {
+                width: modelData[2]; height: 48; size: 16
+                selected: (screen.r.datePreset || "all") === modelData[0]
+                text: modelData[1]
+                onTapped: screen.app.reportClosesDatePreset(modelData[0])
+            }
+        }
+        Btn {
+            width: 148; height: 48; size: 16
+            selected: !!(screen.r.varianceOnly)
+            text: "Variance only"
+            onTapped: screen.app.reportClosesVarianceOnly()
+        }
+        Btn {
+            width: 88; height: 48; size: 16
+            enabled: !!(screen.r.filtered)
+            text: "Reset"
+            onTapped: screen.app.reportClosesResetFilters()
+        }
+    }
+
     // Column headers
     Item {
         x: 8
-        y: 128
+        y: 184
         width: 1008
         height: 26
         Label { x: 8; width: 224; font.pixelSize: 16; font.bold: true; color: "#1f3b57"; text: "Date" }
@@ -20,20 +48,20 @@ Item {
         Label { x: 686; width: 170; horizontalAlignment: Text.AlignRight; font.pixelSize: 16; font.bold: true; color: "#1f3b57"; text: "Over / short" }
         Label { x: 876; width: 124; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 16; font.bold: true; color: "#1f3b57"; text: "Z-report" }
     }
-    Rectangle { x: 8; y: 156; width: 1008; height: 1; color: "#8b949e" }
+    Rectangle { x: 8; y: 212; width: 1008; height: 1; color: "#8b949e" }
 
     Label {
         x: 16
-        y: 176
+        y: 232
         visible: (screen.r.rows || []).length === 0
         font.pixelSize: 18
         color: "#4a545e"
-        text: "No day closes recorded yet."
+        text: screen.r.filtered ? "No matching day closes." : "No day closes recorded yet."
     }
 
     Column {
         x: 8
-        y: 158
+        y: 214
         Repeater {
             model: screen.r.rows || []
             Rectangle {

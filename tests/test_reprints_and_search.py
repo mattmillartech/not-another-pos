@@ -110,7 +110,8 @@ def test_persisted_receipt_reprint_from_past_sale_and_invoice_after_new_sale(qt_
     _unlock(app, "refund")
     app.refundOpen(first_sale)
     assert app.view["refund"]["canReprint"] is True
-    app.refundReprint()
+    app.refundViewReceipt()
+    app.reprintReceiptPreview()
     _wait_until(lambda: len(printer.printed) == printed_before + 1 and not app.view["refund"]["printing"])
     reprint = printer.printed[-1]
     assert reprint.reprint is True
@@ -151,7 +152,8 @@ def test_past_reprint_handles_printer_error_busy_and_missing_printer(qt_app: QGu
     printer.set_connected(False)
     _unlock(app, "refund")
     app.refundOpen(sale_id)
-    app.refundReprint()
+    app.refundViewReceipt()
+    app.reprintReceiptPreview()
     _wait_until(lambda: not app.view["refund"]["printing"] and bool(app.view["refund"]["printerAlert"]))
     assert "unplugged" in app.view["refund"]["printerAlert"].lower()
     assert app.view["screen"] == "refund"
@@ -171,10 +173,12 @@ def test_past_reprint_handles_printer_error_busy_and_missing_printer(qt_app: QGu
             super().print_receipt(lines, reprint=reprint)
 
     app.printer = BlockingPrinter()
-    app.refundReprint()
+    app.refundViewReceipt()
+    app.reprintReceiptPreview()
     assert started.wait(1.0)
     assert app.view["refund"]["printing"] is True
-    app.refundReprint()  # ignored while printing
+    app.refundViewReceipt()
+    app.reprintReceiptPreview()  # ignored while printing
     release.set()
     _wait_until(lambda: not app.view["refund"]["printing"])
     assert calls == 1
@@ -183,7 +187,8 @@ def test_past_reprint_handles_printer_error_busy_and_missing_printer(qt_app: QGu
     # No printer configured -> canReprint is False on both Refund and Invoices screens.
     app.printer = None
     assert app.view["refund"]["canReprint"] is False
-    app.refundReprint()  # no-op
+    app.refundViewReceipt()
+    app.reprintReceiptPreview()  # no-op
 
 
 def test_sales_list_filters_by_date_preset_and_search_text_and_resets(qt_app: QGuiApplication) -> None:
@@ -447,7 +452,9 @@ def test_updated_screens_fit_1024x768_without_overlap(qt_app: QGuiApplication) -
         shop.clear()
         app.refundOpen(n1)
         shop.clear()
+        shop.tap("Receipt")
         shop.read("Reprint receipt")
+        app.closeReceiptPreview()
 
         # 2. PayMethods invoice customer picker with filter
         app.go("sell")
