@@ -844,6 +844,55 @@ def test_the_backup_warning_and_screen_fit(shop: Shop, tmp_path: Path) -> None:
         till.close()
 
 
+def test_devices_screen_fit_rescan_print_progress_and_disabled_reasons(shop: Shop, tmp_path: Path) -> None:
+    class DemoHardware(Hardware):
+        def printers(self) -> list[str]:
+            return ["Counter printer"]
+
+        def ports(self) -> list[str]:
+            return ["COM3"]
+
+    till, _ = open_past_setup(tmp_path / "till")
+    shop.view.setSource(QUrl())
+    shop.view.close()
+    shop.app = app = Controller(till, hardware=DemoHardware())
+    shop.view = make_view(app)
+    shop.view.show()
+    try:
+        app.start("Alex")
+        admin(app, "devices")
+        # No printer chosen: Print a test slip and Plugged into the printer show inline reasons.
+        assert not shop.button("Print a test slip").isEnabled()
+        assert not shop.button("Plugged into the printer: no").isEnabled()
+        assert shop.button("Rescan").isEnabled()
+        reasons = [w for w in shop.words() if w.text == "Choose a receipt printer first"]
+        assert len(reasons) == 2 and all(not w.cut for w in reasons), reasons
+        shop.clear()
+
+        # Scanning state disables Rescan and switches label to Scanning...
+        app._device_scan = object()
+        app.changed.emit()
+        assert not shop.button("Scanning...").isEnabled()
+        shop.clear()
+        app._device_scan = None
+
+        # Choosing a printer clears disabled reasons; printing disables Print a test slip with Printing...
+        app.nextPrinter()
+        assert shop.button("Print a test slip").isEnabled()
+        assert shop.button("Plugged into the printer: no").isEnabled()
+        app._test_print = object()
+        app.changed.emit()
+        assert not shop.button("Printing...").isEnabled()
+        shop.clear()
+        app._test_print = None
+        app._emit("Found 1 printer and 1 scale port.")
+        shop.clear()
+    finally:
+        shop.view.setSource(QUrl())
+        app.close()
+        till.close()
+
+
 def passcode(shop: Shop) -> None:
     for digit in "1234":
         shop.app.lockKey(digit)
