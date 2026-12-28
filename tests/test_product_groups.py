@@ -243,15 +243,15 @@ def test_fifteen_grouped_items_fit_on_one_sell_grid_page() -> None:
     view = app.view
     assert view["pages"] == 1
     assert len(view["tiles"]) == 15
-    assert all(tile["price"] == "Choose size" and tile["grouped"] for tile in view["tiles"])
+    assert all(tile["price"] == "3 choices" and tile["grouped"] for tile in view["tiles"])
 
 
 def test_sell_grouped_tile_size_picker_stock_and_single_variant_fallback() -> None:
     app = _controller(_coffee_catalog())
     tiles = {t["name"]: t for t in app.view["tiles"]}
 
-    # 4 coffee sizes collapse into 1 tile labeled "Choose size".
-    assert tiles["Coffee"]["price"] == "Choose size"
+    # 4 coffee sizes collapse into 1 tile that says how many there are.
+    assert tiles["Coffee"]["price"] == "4 choices"
     assert tiles["Coffee"]["grouped"] is True
     # Flat product renders as a single-tap tile with price.
     assert tiles["Bread loaf"]["price"] == "$6.50"

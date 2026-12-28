@@ -74,7 +74,7 @@ from .state import Good, Naming
 
 PAGE = 16  # product tiles on one page
 CLERK_PAGE = 6  # active clerks on one page of the start screen
-SIZE_ROWS = 8  # size choices on one page of the inline size picker
+SIZE_ROWS = 8  # choices on one page of an open group
 GROUP_PREFIX = "__group__:"
 ROWS = 4  # cart rows on one page
 REVERSAL_ROWS = 5  # payments on one page of the reversal panel
@@ -272,7 +272,7 @@ class Controller(
         self._query = ""  # what the product tiles are narrowed to
         self._unknown_code = ""  # scanned just now and no product's
         self._page = 0
-        self._size_group: tuple[str, str] | None = None  # (group_name, category) open in the inline size picker
+        self._size_group: str | None = None  # the group whose choices are open on Sell
         self._size_page = 0
         self._cart_back = 0  # how many lines before the newest the cart view ends
         self._entry = ""
@@ -1443,8 +1443,16 @@ class Controller(
         """The chosen tab, or Favourites once the category has no products on sale."""
         return self._category if self._category in self._categories() else FAVOURITES
 
+    def _grouped(self, group: str) -> list[Product]:
+        """The products on sale in this group, whatever their categories."""
+        return [p for p in self._members(group) if not p.hidden]
+
     def _shown(self) -> list[list[Product]]:
-        """The sell-grid tiles on the chosen tab or search query, collapsing same-group variants."""
+        """The sell-grid tiles on the chosen tab or search query, one for each group.
+
+        A category's tile for a group holds the whole group. A search or a pinned favourite holds the members
+        found, so that one alone is added with one tap.
+        """
         tab = self._tab
         filtered = filter_products(
             self.products.values(),
@@ -1452,20 +1460,19 @@ class Controller(
             "" if tab == FAVOURITES else tab,
             favourites_only=(tab == FAVOURITES),
         )
+        browsing = tab != FAVOURITES and not self._query.split()
         entries: list[list[Product]] = []
-        groups: dict[tuple[str, str], list[Product]] = {}
+        groups: dict[str, list[Product]] = {}
         for product in filtered:
-            if product.group_name:
-                group_key = (product.group_name.casefold(), product.category)
-                bucket = groups.get(group_key)
-                if bucket is None:
-                    bucket = [product]
-                    groups[group_key] = bucket
-                    entries.append(bucket)
-                else:
-                    bucket.append(product)
-            else:
+            if not product.group_name:
                 entries.append([product])
+                continue
+            group = product.group_name.casefold()
+            if group not in groups:
+                groups[group] = self._grouped(group) if browsing else [product]
+                entries.append(groups[group])
+            elif not browsing:
+                groups[group].append(product)
         return entries
 
     def _pages(self) -> int:
@@ -1479,12 +1486,11 @@ class Controller(
     def _tile(self, entry: list[Product]) -> dict[str, Any]:
         if len(entry) > 1:
             first = entry[0]
-            group_key = f"{GROUP_PREFIX}{first.group_name}\0{first.category}"
             return {
-                "key": group_key,
+                "key": f"{GROUP_PREFIX}{first.group_name}",
                 "picture": picture_source(next((p.picture for p in entry if p.picture), b"")),
                 "name": first.group_name,
-                "price": "Choose size",
+                "price": f"{len(self._grouped(first.group_name))} choices",
                 "left": "",
                 "grouped": True,
                 "group": first.group_name,
@@ -1504,16 +1510,8 @@ class Controller(
         }
 
     def _size_options(self) -> list[Product]:
-        """Visible non-hidden variants in the currently open size picker group."""
-        if self._size_group is None:
-            return []
-        group_name, category = self._size_group
-        wanted = group_name.casefold()
-        return [
-            p
-            for p in self.products.values()
-            if not p.hidden and p.group_name.casefold() == wanted and p.category == category
-        ]
+        """What the open group offers."""
+        return [] if self._size_group is None else self._grouped(self._size_group)
 
     def _size_pages(self, options: list[Product] | None = None) -> int:
         items = self._size_options() if options is None else options
@@ -1528,16 +1526,17 @@ class Controller(
         pages = self._size_pages(options)
         page = min(self._size_page, pages - 1)
         shown = options[page * SIZE_ROWS : (page + 1) * SIZE_ROWS]
+        # A label alone tells apart sizes of one thing, not different things that share a label.
+        one_thing = len({p.name.casefold() for p in options}) == 1
         return {
             "open": True,
             "group": options[0].group_name,
-            "category": options[0].category,
             "page": page,
             "pages": pages,
             "options": [
                 {
                     "key": p.key,
-                    "label": p.size_label or p.name,
+                    "label": (p.size_label or p.name) if one_thing else p.display_name,
                     "price": money(p.price) + (f" / {p.unit}" if p.weighed else ""),
                     "left": self._left(p),
                 }
@@ -2749,13 +2748,13 @@ class Controller(
         if self._save(lambda: self.till.set_custom_passcode(not self.till.custom_passcode)):
             self._emit()
 
-    def _open_sizes(self, group: str, category: str) -> None:
+    def _open_sizes(self, group: str) -> None:
         if not self._can_edit():
             return
         self._confirm_clear = False
         self._custom, self._custom_label, self._custom_tax = False, "", ""
         self._unknown_code = ""
-        self._size_group, self._size_page = (group, category), 0
+        self._size_group, self._size_page = group, 0
         self._emit()
 
     @Slot()
@@ -2810,8 +2809,7 @@ class Controller(
         if not self._can_edit():
             return
         if key.startswith(GROUP_PREFIX):
-            group, _, category = key.removeprefix(GROUP_PREFIX).partition("\0")
-            self._open_sizes(group, category)
+            self._open_sizes(key.removeprefix(GROUP_PREFIX))
             return
         self._add_product(key)
 

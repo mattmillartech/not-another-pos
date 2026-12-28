@@ -223,3 +223,35 @@ def test_removing_a_group_keeps_its_products() -> None:
     app.removeGroup()
     assert len(app.products) == 4 and (groups(app)["mug"], groups(app)["jam"]) == ("", "")
     assert not editor(app)["open"] and labels(app) == ["Kitchen"]
+
+
+def test_one_group_is_one_tile_with_all_its_members_whatever_their_categories() -> None:
+    app = controller(gifts())
+    app.go("sell")
+    everything = {tile["name"]: tile["price"] for tile in app.view["tiles"]}
+    assert everything == {"Gifts": "2 choices", "Tea": "$5.00", "Pot": "$20.00"}
+    app.category("Pantry")  # only the jam is filed here, and it is still the group that is offered
+    (tile,) = app.view["tiles"]
+    assert (tile["name"], tile["price"]) == ("Gifts", "2 choices")
+    app.tap(tile["key"])
+    assert [o["label"] for o in app.view["sizes"]["options"]] == ["Mug", "Jam"]
+
+
+def test_a_search_that_finds_one_member_offers_that_product() -> None:
+    app = controller(gifts())
+    app.go("sell")
+    app.openSearch()
+    name(app, "jam")
+    assert [(t["name"], t["grouped"]) for t in app.view["tiles"]] == [("Jam", False)]
+
+
+def test_members_that_share_a_label_are_told_apart_by_name() -> None:
+    app = controller(
+        [
+            Product("a", "Mug", 1, "C", group_name="Gifts", size_label="Large"),
+            Product("b", "Tote", 1, "C", group_name="Gifts", size_label="Large"),
+        ]
+    )
+    app.go("sell")
+    app.tap(app.view["tiles"][0]["key"])
+    assert [o["label"] for o in app.view["sizes"]["options"]] == ["Mug (Large)", "Tote (Large)"]

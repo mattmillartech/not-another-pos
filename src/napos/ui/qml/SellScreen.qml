@@ -167,7 +167,7 @@ Item {
             width: 472
             font.pixelSize: 16
             color: "#4a545e"
-            text: "Choose a size"
+            text: "Choose one"
         }
         Btn {
             x: 480
@@ -241,7 +241,7 @@ Item {
             visible: !v.message
             font.pixelSize: 15
             color: "#5b6670"
-            text: "Or scan a size barcode to add directly."
+            text: "Or scan its barcode to add it directly."
         }
         Message { app: componentRoot.app;
             y: 648
