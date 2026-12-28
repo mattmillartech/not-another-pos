@@ -361,7 +361,7 @@ def test_denomination_total_math_negative_rejection_and_z_report_lines() -> None
     assert not any("1c x" in line for line in with_denoms)
 
 
-def test_denomination_counter_ui_mode_switching_zero_drawer_and_layout(qshop: Shop) -> None:
+def test_denomination_counter_ui_mode_switching_zero_drawer_and_layout(qshop: ScreenHarness) -> None:
     app = qshop.app
     qshop.admin("close")
     # Default mode is lump_sum; save a lump-sum count first
