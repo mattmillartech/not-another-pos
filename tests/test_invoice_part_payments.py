@@ -20,7 +20,7 @@ from napos.data.reports import Reach, ReportStore
 from napos.data.store import Store
 from napos.devices.drawer import CashDrawerSimulator
 from napos.domain.access import Person
-from napos.domain.invoices import due_date_for
+from napos.domain.invoices import WAYS, due_date_for
 from napos.domain.refunds import CASH, INVOICE
 from napos.domain.sale import Product, Sale
 from napos.domain.tax import TaxSettings
@@ -452,7 +452,7 @@ def test_every_payment_of_a_crowded_invoice_can_be_undone(tmp_path: Path) -> Non
             assert undos
             for at in undos:
                 assert at.bottom() < top, ("under the receipt buttons", at, below)
-                assert at.height() >= 48 and at.width() >= 48, at
+            assert all(at.height() >= 48 and at.width() >= 48 for at in undos), undos
             shop.clear()
             seen += [word.text.split(" ")[0] for word in shop.words() if word.text.startswith("$1.0")]
             following = [at for text, at in buttons if text == "Next" and at.left() >= 600]
@@ -621,5 +621,51 @@ def test_the_default_terms_are_set_under_shop_and_receipts() -> None:
         shop.app.payMode("others")
         shop.app.payInvoice()
         assert shop.app.view["pay"]["invoice"]["term"] == "net_7"
+    finally:
+        shop.close()
+
+
+def test_a_refund_of_an_invoice_paid_every_way_is_all_read_before_and_after(tmp_path: Path) -> None:
+    assert QGuiApplication.instance() or QGuiApplication([])
+    till, _ = _make_till(tmp_path, cash_step=1)
+    number = _invoiced_sale(till, "beans", "tea", customer=LONG_CUSTOMER)
+    _pay_parts(till, InvoiceService(till, cash_step=1), number, *((way, 500) for way in WAYS))
+    shop = ScreenHarness(till=till, start_clerk="Alex")
+    try:
+        shop.admin("refund")
+        shop.app.refundOpen(number)
+        shop.app.refundAll(True)
+        shop.app.refundReason("Damaged")
+        given = {
+            "Take off the invoice": "$40.00",
+            "Back on Debit (it paid $5.00)": "$5.00",
+            "Back on Credit (it paid $5.00)": "$5.00",
+            "Back by cheque": "$5.00",
+            "Back by bank transfer": "$5.00",
+            "Back another way": "$5.00",
+            "Cash": "$5.00",
+        }
+
+        def read_it_all() -> None:
+            words = shop.words()
+            said = [word.text for word in words]
+            assert all(label in said for label in given), said
+            assert said.count("$5.00") >= 6 and "$40.00" in said, said
+            assert not [word for word in words if word.text in given and word.cut]
+            shop.clear()
+
+        read_it_all()  # while choosing what came back
+        shop.app.refundReview()
+        read_it_all()
+        confirm = shop.button("Confirm refund")
+        where = confirm.mapRectToScene(QRectF(0, 0, confirm.width(), confirm.height()))
+        assert all(word.at.bottom() <= where.top() for word in shop.words() if word.text in given)
+        shop.view.grabWindow().save(str(tmp_path / "review.png"))
+        shop.app.refundConfirm()
+        shop.read("Refund saved. Give back:")
+        read_it_all()
+        done = shop.button("Done")
+        assert done.mapRectToScene(QRectF(0, 0, done.width(), done.height())).bottom() <= 768
+        shop.view.grabWindow().save(str(tmp_path / "done.png"))
     finally:
         shop.close()
