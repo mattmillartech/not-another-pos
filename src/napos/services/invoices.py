@@ -350,7 +350,7 @@ class InvoiceDesk:
         drawer = ""
         if way == CASH and not problem:
             drawer = "The demo has a simulated drawer, so nothing opened." if till.drawer_simulated else ""
-            drawer = drawer or ("" if till.opens_drawer else "Open the drawer with its key.")
+            drawer = drawer or ("" if till.has_drawer else "Open the drawer with its key.")
         self.mode, self.done = "done", {"title": title, "customer": one.customer, "do": todo, "drawer": drawer}
         return attempt, problem
 
