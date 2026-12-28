@@ -23,6 +23,11 @@ def hash_passcode(code: str) -> str:
     return _HASHER.hash(code)
 
 
+def in_use(stored: Sequence[str], code: str) -> bool:
+    """Whether this passcode is already one of these saved ones."""
+    return any(_matches(other, code) for other in stored)
+
+
 def _matches(stored: str, code: str) -> bool:
     if not stored:
         return False

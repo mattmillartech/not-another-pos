@@ -310,6 +310,81 @@ def test_the_administrator_does_not_make_a_till_folder_inside_somebody_elses(
         assert restore.restore(copy, folder, lambda: recovery_text(key)).sales == 2
 
 
+ME, SOMEBODY = "S-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-2002"
+
+
+def as_windows(monkeypatch: pytest.MonkeyPatch, owner: str | None, is_admin: bool) -> None:
+    from napos.data import permissions
+
+    monkeypatch.setattr(restore, "_account", lambda: None)
+    monkeypatch.setattr(restore, "windows_is_admin", lambda: is_admin)
+    monkeypatch.setattr(permissions, "_windows_account", lambda: ME)
+    monkeypatch.setattr(permissions, "windows_owner_sid", lambda path: owner)
+    # The account above is made up, so a real Windows cannot grant it anything.
+    monkeypatch.setattr(permissions, "_apply_windows_acl", lambda path, grant: None)
+
+
+@pytest.mark.parametrize("is_admin", [False, True])
+def test_a_windows_till_folder_of_another_person_is_refused(
+    shop: tuple[Path, Path, bytes, dict[str, Any]], monkeypatch: pytest.MonkeyPatch, is_admin: bool
+) -> None:
+    folder, copy, _, _ = shop
+    before = contents(folder)
+    (folder / "till.lock").unlink()
+    as_windows(monkeypatch, SOMEBODY, is_admin)
+    with pytest.raises(restore.RestoreError, match="another account"):
+        restore.restore(copy, folder, never_asked)
+    assert not (folder / "till.lock").exists()
+    assert contents(folder) == before
+
+
+@pytest.mark.parametrize(("is_admin", "refused"), [(True, True), (False, False)])
+def test_a_windows_administrator_does_not_make_a_till_folder_inside_somebody_elses(
+    shop: tuple[Path, Path, bytes, dict[str, Any]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    is_admin: bool,
+    refused: bool,
+) -> None:
+    _, copy, key, _ = shop
+    folder = tmp_path / "new"
+    as_windows(monkeypatch, SOMEBODY, is_admin)
+    if refused:
+        with pytest.raises(restore.RestoreError, match="another account"):
+            restore.restore(copy, folder, lambda: recovery_text(key))
+        assert not folder.exists()
+    else:
+        assert restore.restore(copy, folder, lambda: recovery_text(key)).sales == 2
+
+
+@pytest.mark.parametrize(
+    "owner",
+    [ME, "S-1-5-32-544", "S-1-5-18", "S-1-5-21-1-2-3-512", None],
+    ids=["mine", "administrators", "system", "domain administrators", "a volume that records none"],
+)
+def test_a_windows_restore_goes_on_unless_another_person_plainly_owns_the_folder(
+    shop: tuple[Path, Path, bytes, dict[str, Any]], monkeypatch: pytest.MonkeyPatch, owner: str | None
+) -> None:
+    folder, copy, _, _ = shop
+    as_windows(monkeypatch, owner, is_admin=False)
+    assert restore.restore(copy, folder, never_asked).sales == 2
+
+
+def test_a_windows_restore_goes_on_where_the_owner_cannot_be_read(
+    shop: tuple[Path, Path, bytes, dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from napos.data import permissions
+
+    folder, copy, _, _ = shop
+    as_windows(monkeypatch, ME, is_admin=True)
+
+    def unreadable(path: Path) -> str:
+        raise OSError("could not read owner")
+
+    monkeypatch.setattr(permissions, "windows_owner_sid", unreadable)
+    assert restore.restore(copy, folder, never_asked).sales == 2
+
+
 # ----- a check that could not be made -----
 
 
@@ -417,6 +492,7 @@ def test_the_figures_name_the_ways_of_paying(
     db = sqlcipher.connect(str(copy), isolation_level=None)
     db.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
     db.execute("INSERT INTO payment_method VALUES ('other-3fa91c22', 'Market token', 0, 0, 0, 0, 1)")
+    db.execute("DROP TRIGGER payment_no_update")  # only to make up a sale paid that way
     db.execute("UPDATE payment SET method = 'other-3fa91c22' WHERE method = 'Debit'")
     db.execute("UPDATE payment SET method = 'other-gone' WHERE method = 'Cash'")
     db.close()
@@ -702,3 +778,12 @@ def test_a_finishing_run_that_cannot_name_the_old_files_still_says_to_keep_them(
     (folder / "till.restoring").mkdir()  # stopped between removing its note and removing it
     assert main(["--restore", str(copy), "--trial", str(folder)]) == 0
     assert "replaced-" in capsys.readouterr().out
+
+
+def test_a_restore_to_a_drive_that_is_not_there_says_so(
+    shop: tuple[Path, Path, bytes, dict[str, Any]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, copy, _, _ = shop
+    monkeypatch.setattr(Path, "exists", lambda path, **kwargs: False)  # as for Q:\\till where there is no Q:
+    with pytest.raises(restore.RestoreError, match="no drive"):
+        restore.restore(copy, tmp_path / "till", never_asked)

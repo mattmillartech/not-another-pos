@@ -22,8 +22,10 @@ jobs:
         os: [ubuntu-24.04, windows-2025]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           python-version: "3.15"
@@ -31,21 +33,24 @@ jobs:
           cache-dependency-glob: "uv.lock"
       - name: Display libraries
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libxkbcommon-x11-0 libfontconfig1 libdbus-1-3 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 libxcb-util1
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libxkbcommon-x11-0 libfontconfig1 libdbus-1-3 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 libxcb-util1 libwayland-client0 libwayland-cursor0 libwayland-egl1
       - run: uv sync --locked --extra agent
-      - name: Check XCB plugin dependencies
+      - name: Check XCB and Wayland plugin dependencies
         if: runner.os == 'Linux'
         run: |
-          plugin=$(uv run --locked python -c "from pathlib import Path; from PySide6.QtCore import QLibraryInfo; print(Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath)) / 'platforms' / 'libqxcb.so')")
-          test -f "$plugin"
-          out=$(ldd "$plugin")
-          printf '%s\n' "$out"
-          case "$out" in
-            *"not found"*)
-              echo "Missing shared library dependencies for $plugin" >&2
-              exit 1
-              ;;
-          esac
+          plugins_dir=$(uv run --locked python -c "from PySide6.QtCore import QLibraryInfo; print(QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath))")
+          for rel in platforms/libqxcb.so platforms/libqwayland.so wayland-graphics-integration-client/libqt-plugin-wayland-egl.so; do
+            plugin="$plugins_dir/$rel"
+            test -f "$plugin"
+            out=$(ldd "$plugin")
+            printf '%s:\n%s\n' "$plugin" "$out"
+            case "$out" in
+              *"not found"*)
+                echo "Missing shared library dependencies for $plugin" >&2
+                exit 1
+                ;;
+            esac
+          done
       - run: uv run --locked ruff check .
       - run: uv run --locked ruff format --check .
       - run: uv run --locked --extra agent mypy src/napos scripts
@@ -61,9 +66,11 @@ jobs:
     container: archlinux:latest
     steps:
       - name: Display libraries
-        run: pacman -Syu --noconfirm --needed git libglvnd libxkbcommon libxkbcommon-x11 fontconfig dbus glib2 libxcb xcb-util xcb-util-cursor xcb-util-image xcb-util-keysyms xcb-util-renderutil xcb-util-wm
-      - uses: actions/checkout@v7.0.1
-      - uses: astral-sh/setup-uv@v10.4.2
+        run: pacman -Syu --noconfirm --needed git libglvnd libxkbcommon libxkbcommon-x11 fontconfig dbus glib2 libxcb xcb-util xcb-util-cursor xcb-util-image xcb-util-keysyms xcb-util-renderutil xcb-util-wm wayland
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           python-version: "3.15"
@@ -71,18 +78,21 @@ jobs:
           cache-dependency-glob: "uv.lock"
           cache-suffix: "arch"
       - run: uv sync --locked --extra agent
-      - name: Check XCB plugin dependencies
+      - name: Check XCB and Wayland plugin dependencies
         run: |
-          plugin=$(uv run --locked python -c "from pathlib import Path; from PySide6.QtCore import QLibraryInfo; print(Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath)) / 'platforms' / 'libqxcb.so')")
-          test -f "$plugin"
-          out=$(ldd "$plugin")
-          printf '%s\n' "$out"
-          case "$out" in
-            *"not found"*)
-              echo "Missing shared library dependencies for $plugin" >&2
-              exit 1
-              ;;
-          esac
+          plugins_dir=$(uv run --locked python -c "from PySide6.QtCore import QLibraryInfo; print(QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath))")
+          for rel in platforms/libqxcb.so platforms/libqwayland.so wayland-graphics-integration-client/libqt-plugin-wayland-egl.so; do
+            plugin="$plugins_dir/$rel"
+            test -f "$plugin"
+            out=$(ldd "$plugin")
+            printf '%s:\n%s\n' "$plugin" "$out"
+            case "$out" in
+              *"not found"*)
+                echo "Missing shared library dependencies for $plugin" >&2
+                exit 1
+                ;;
+            esac
+          done
       - run: uv run --locked --extra agent pytest -n auto
         env:
           QT_QPA_PLATFORM: offscreen
@@ -94,9 +104,11 @@ jobs:
     container: fedora:45
     steps:
       - name: Display libraries
-        run: dnf install -y git libglvnd-egl libglvnd-glx libxkbcommon libxkbcommon-x11 fontconfig dbus-libs glib2 libxcb xcb-util xcb-util-cursor xcb-util-image xcb-util-keysyms xcb-util-renderutil xcb-util-wm
-      - uses: actions/checkout@v7.0.1
-      - uses: astral-sh/setup-uv@v10.4.2
+        run: dnf install -y git libglvnd-egl libglvnd-glx libxkbcommon libxkbcommon-x11 fontconfig dbus-libs glib2 libxcb xcb-util xcb-util-cursor xcb-util-image xcb-util-keysyms xcb-util-renderutil xcb-util-wm libwayland-client libwayland-cursor libwayland-egl
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           python-version: "3.15"
@@ -104,18 +116,21 @@ jobs:
           cache-dependency-glob: "uv.lock"
           cache-suffix: "fedora"
       - run: uv sync --locked --extra agent
-      - name: Check XCB plugin dependencies
+      - name: Check XCB and Wayland plugin dependencies
         run: |
-          plugin=$(uv run --locked python -c "from pathlib import Path; from PySide6.QtCore import QLibraryInfo; print(Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath)) / 'platforms' / 'libqxcb.so')")
-          test -f "$plugin"
-          out=$(ldd "$plugin")
-          printf '%s\n' "$out"
-          case "$out" in
-            *"not found"*)
-              echo "Missing shared library dependencies for $plugin" >&2
-              exit 1
-              ;;
-          esac
+          plugins_dir=$(uv run --locked python -c "from PySide6.QtCore import QLibraryInfo; print(QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath))")
+          for rel in platforms/libqxcb.so platforms/libqwayland.so wayland-graphics-integration-client/libqt-plugin-wayland-egl.so; do
+            plugin="$plugins_dir/$rel"
+            test -f "$plugin"
+            out=$(ldd "$plugin")
+            printf '%s:\n%s\n' "$plugin" "$out"
+            case "$out" in
+              *"not found"*)
+                echo "Missing shared library dependencies for $plugin" >&2
+                exit 1
+                ;;
+            esac
+          done
       - run: uv run --locked --extra agent pytest -n auto
         env:
           QT_QPA_PLATFORM: offscreen
@@ -130,8 +145,10 @@ jobs:
     steps:
       - name: Build tools
         run: apt-get update && apt-get install -y --no-install-recommends ca-certificates git build-essential debhelper
-      - uses: actions/checkout@v7.0.1
-      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           python-version: "3.15"
@@ -140,7 +157,7 @@ jobs:
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           sh packaging/ci/build-deb.sh
-      - uses: actions/upload-artifact@v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-deb
           path: build/packages/*.deb
@@ -153,8 +170,10 @@ jobs:
     timeout-minutes: 10
     container: ubuntu:24.04
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/download-artifact@v8.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: package-deb
           path: download
@@ -171,8 +190,10 @@ jobs:
     steps:
       - name: Build tools
         run: pacman -Syu --noconfirm --needed base-devel git python python-build python-hatchling python-pip
-      - uses: actions/checkout@v7.0.1
-      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           python-version: "3.15"
@@ -181,7 +202,7 @@ jobs:
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           sh packaging/ci/build-arch.sh
-      - uses: actions/upload-artifact@v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-arch
           path: build/packages/*.pkg.tar.*
@@ -194,8 +215,10 @@ jobs:
     timeout-minutes: 10
     container: archlinux:latest
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/download-artifact@v8.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: package-arch
           path: download
@@ -212,8 +235,10 @@ jobs:
     steps:
       - name: Build tools
         run: dnf install -y git rpm-build python3-devel python3-hatchling python3-pip systemd-rpm-macros
-      - uses: actions/checkout@v7.0.1
-      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           python-version: "3.15"
@@ -222,7 +247,7 @@ jobs:
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           sh packaging/ci/build-rpm.sh
-      - uses: actions/upload-artifact@v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-rpm
           path: build/packages/*.rpm
@@ -235,8 +260,10 @@ jobs:
     timeout-minutes: 10
     container: fedora:45
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/download-artifact@v8.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: package-rpm
           path: download
@@ -250,8 +277,10 @@ jobs:
     timeout-minutes: 30
     runs-on: windows-2025
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           python-version: "3.15"
@@ -261,7 +290,7 @@ jobs:
         run: New-Item -ItemType File -Force build/payload/napos-runtime/left-by-an-earlier-build.txt | Out-Null
       - name: Build the installer
         run: ./packaging/ci/build-windows.ps1
-      - uses: actions/upload-artifact@v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-windows
           path: build/packages/*.exe
@@ -273,8 +302,10 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/download-artifact@v8.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: package-windows
           path: download

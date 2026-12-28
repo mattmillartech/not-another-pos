@@ -6,7 +6,7 @@ import calendar
 import re
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
@@ -36,14 +36,15 @@ from ..domain.reports import (
     payout_table,
     sales_table,
     shown,
-    step_date,
+    step_month,
     voucher_table,
 )
 from .day_close import DEMO_PAYOUTS, DEMO_SALES
 from .till import Till, writing
 
 ROWS = 9  # report rows on one page
-CLOSES_ROWS = 8  # day-close history rows on one page
+CLOSES_ROWS = 7  # day-close history rows on one page
+CLOSES_DATE_PRESETS = ("all", "today", "7d", "30d")
 LINES = 8  # amounts under the total at once
 LAYOUTS = 5  # saved layouts on one page
 EARLIEST = date(2000, 1, 1)
@@ -76,7 +77,10 @@ class ReportDesk:
         self.line_page = 0
         self.layout_page = 0
         self.table: Table | None = None  # the report on screen, once it is made
-        self.close_records: list[CloseRecord] = []  # recorded closes when report == CLOSES
+        self.all_close_records: list[CloseRecord] = []  # all recorded closes when report == CLOSES
+        self.close_records: list[CloseRecord] = []  # filtered recorded closes when report == CLOSES
+        self.closes_date_preset = "all"
+        self.closes_variance_only = False
         self.label = ""
         self.file_name = ""  # for the report on screen, before a number is added to keep apart from another
 
@@ -87,13 +91,31 @@ class ReportDesk:
             self.report = CLOSES
             self.picked, self.removing = 0, False
             self.page, self.line_page = 0, 0
+            self.closes_date_preset = "all"
+            self.closes_variance_only = False
             self.refresh_closes()
         elif report in GROUPS:
             self._new(report)
 
     def refresh_closes(self) -> None:
         """Load the day_close history newest first into the closes table."""
-        self.close_records = self.book.close_history()
+        self.all_close_records = self.book.close_history()
+        self._apply_closes_filters()
+
+    def _apply_closes_filters(self) -> None:
+        today = self.now().date()
+        records = self.all_close_records
+        if self.closes_date_preset == "today":
+            records = [r for r in records if local(r.at).date() == today]
+        elif self.closes_date_preset == "7d":
+            first = today - timedelta(days=6)
+            records = [r for r in records if first <= local(r.at).date() <= today]
+        elif self.closes_date_preset == "30d":
+            first = today - timedelta(days=29)
+            records = [r for r in records if first <= local(r.at).date() <= today]
+        if self.closes_variance_only:
+            records = [r for r in records if r.difference != 0]
+        self.close_records = records
         raw = [
             (
                 r.id,
@@ -108,30 +130,48 @@ class ReportDesk:
                 r.invoice_cash,
                 r.expected,
                 r.counted,
+                r.cash_corrections,
             )
             for r in self.close_records
         ]
         self.table = closes_table(raw, local)
-        self.label = "All recorded day closes, newest first"
+        preset_labels = {
+            "all": "All recorded day closes, newest first",
+            "today": "Today",
+            "7d": "Last 7 days",
+            "30d": "Last 30 days",
+        }
+        label = preset_labels[self.closes_date_preset]
+        if self.closes_variance_only:
+            label = (
+                f"{label} \u00b7 variance only" if self.closes_date_preset != "all" else "Variance only, newest first"
+            )
+        self.label = label
         self.file_name = f"day-closes-{self.now():%Y-%m-%d}.csv"
         self.page = min(self.page, _pages(len(self.close_records), CLOSES_ROWS) - 1)
+
+    def set_closes_date_preset(self, preset: str) -> None:
+        if self.report == CLOSES and preset in CLOSES_DATE_PRESETS:
+            self.closes_date_preset = preset
+            self.page = 0
+            self._apply_closes_filters()
+
+    def toggle_closes_variance_only(self) -> None:
+        if self.report == CLOSES:
+            self.closes_variance_only = not self.closes_variance_only
+            self.page = 0
+            self._apply_closes_filters()
+
+    def reset_closes_filters(self) -> None:
+        if self.report == CLOSES:
+            self.closes_date_preset = "all"
+            self.closes_variance_only = False
+            self.page = 0
+            self._apply_closes_filters()
 
     def choose_period(self, name: str) -> None:
         if name in PERIODS and self.table is None:
             self.period, self.back, self.removing, self.calendar_which = name, 0, False, ""
-
-    def step(self, which: str, unit: str, by: int) -> None:
-        """Move the first or the last picked day. The other one follows where it has to."""
-        if self.period != DATES or self.table is not None:
-            return
-        today = self.now().date()
-        moved = step_date(self.first if which == "first" else self.last, unit, by)
-        moved = max(EARLIEST, min(moved, today))
-        if which == "first":
-            self.first, self.last = moved, max(moved, self.last)
-        else:
-            self.first, self.last = min(self.first, moved), moved
-        self.removing = False
 
     def open_calendar(self, which: str) -> None:
         """Open the inline month grid for picking either the first or last custom date."""
@@ -152,7 +192,7 @@ class ReportDesk:
         today = self.now().date()
         earliest_month = date(EARLIEST.year, EARLIEST.month, 1)
         latest_month = date(today.year, today.month, 1)
-        moved = step_date(self.calendar_month, "month", by)
+        moved = step_month(self.calendar_month, by)
         self.calendar_month = max(earliest_month, min(date(moved.year, moved.month, 1), latest_month))
 
     def pick_date(self, chosen: date | str) -> None:
@@ -370,12 +410,14 @@ class ReportDesk:
                 }
                 for r in visible
             ],
-            "totalCount": count,
             "totalLabel": f"{count} close" if count == 1 else f"{count} closes",
             "totalDifference": shown(net_variance, "variance"),
             "hasTotalVariance": net_variance != 0,
             "page": self.page,
             "pages": _pages(count, CLOSES_ROWS),
+            "datePreset": self.closes_date_preset,
+            "varianceOnly": self.closes_variance_only,
+            "filtered": self.closes_date_preset != "all" or self.closes_variance_only,
         }
 
     def _setup_view(self) -> dict[str, Any]:
