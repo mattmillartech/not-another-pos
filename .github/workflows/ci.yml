@@ -111,8 +111,6 @@ jobs:
         run: uv run --locked --extra agent pytest -n auto
         env:
           QT_QPA_PLATFORM: offscreen
-        env:
-          QT_QPA_PLATFORM: offscreen
       - name: Run tests (Windows)
         if: runner.os == 'Windows'
         run: uv run --locked --extra agent pytest -n 4 --dist loadscope
