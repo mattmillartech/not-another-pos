@@ -60,16 +60,16 @@ def _invoiced_sale(
     return till.complete(checkout or f"inv-{customer}-{due_at}-{till.store.clock()}-{sale.due}", "Alex", sale)
 
 
-def test_migration_32_on_existing_encrypted_db_and_overpayment_guard(tmp_path: Path) -> None:
-    """Migration 32 upgrades a v31 encrypted DB cleanly, preserves empty due_at, and enforces overpayment protection."""
+def test_migration_33_on_existing_encrypted_db_and_overpayment_guard(tmp_path: Path) -> None:
+    """Migration 33 upgrades a v32 encrypted DB cleanly, preserves empty due_at, and enforces overpayment protection."""
     db_path = tmp_path / "shop.db"
     key = b"k" * 32
 
-    # Build an encrypted database at migration 31 (before migration 32).
+    # Build an encrypted database at migration 32 (before migration 33).
     raw = sqlcipher.connect(str(db_path), isolation_level=None)
     raw.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
     raw.execute("PRAGMA foreign_keys = ON")
-    for version, sql in enumerate(MIGRATIONS[:31], start=1):
+    for version, sql in enumerate(MIGRATIONS[:32], start=1):
         raw.executescript(sql)
         raw.execute(f"PRAGMA user_version = {version}")
     raw.execute(
@@ -79,7 +79,7 @@ def test_migration_32_on_existing_encrypted_db_and_overpayment_guard(tmp_path: P
     raw.execute("INSERT INTO invoice (sale_id, customer, note, amount) VALUES (1, 'Legacy Cafe', 'Old bill', 10000)")
     raw.close()
 
-    # Connect via app connect() -> applies Migration 32.
+    # Connect via app connect() -> applies Migration 33.
     conn = connect(db_path, key)
     try:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS)
