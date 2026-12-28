@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
@@ -46,7 +46,7 @@ from ..domain.tax import NO_TAX, TaxRate, TaxSettings, tax_on
 from ..services.access import Attempt, check, hash_passcode
 from ..services.agent import AgentDesk
 from ..services.catalog import filter_products
-from ..services.day_close import DayCloseService, DaySummary, corrections_text, format_z_report
+from ..services.day_close import DayCloseService, DaySummary, corrections_listed, corrections_text, format_z_report
 from ..services.refunds import RefundDesk
 from ..services.till import Resumed, SaveFailed, Till, open_demo
 from .agent_review import AgentReview
@@ -2167,7 +2167,7 @@ class Controller(
             "invoiceCash": money(day.totals.invoice_cash) if day.totals.invoice_cash else "",
             "invoicesPaid": ", ".join(f"{way} {money(paid)}" for way, paid in day.totals.invoices_by_way),
             "cashCorrections": money(day.totals.drawer_corrections) if day.totals.drawer_corrections else "",
-            "corrections": corrections_text(day.totals.corrections, day.totals.drawer_corrections, self._method_name),
+            **self._corrections_view(day.totals.corrections, day.totals.drawer_corrections),
             "expected": money(day.expected),
             "byMethod": by_method,
             "pagedMethods": paged_methods,
@@ -2186,6 +2186,14 @@ class Controller(
             "finishReason": blocked,
             "confirming": self._confirming_close and not blocked,
             "parkedCount": len(self.till.parked),
+        }
+
+    def _corrections_view(self, corrections: Sequence[tuple[str, int]], drawer_cash: int) -> dict[str, Any]:
+        note, ways = corrections_listed(corrections, drawer_cash, self._method_name)
+        return {
+            "corrections": corrections_text(corrections, drawer_cash, self._method_name),
+            "correctionNote": note,
+            "correctionWays": [{"way": way, "amount": amount} for way, amount in ways],
         }
 
     def _close_done_view(self) -> dict[str, Any]:
@@ -5289,7 +5297,7 @@ class Controller(
             counted=closed.counted,
             invoices_paid=invoices_paid,
             cash_corrections=day.totals.drawer_corrections,
-            corrections=corrections_text(day.totals.corrections, day.totals.drawer_corrections, self._method_name),
+            corrections=day.totals.corrections,
             parked_count=parked,
             from_history=False,
             reprint=False,
@@ -5327,11 +5335,7 @@ class Controller(
             counted=record.counted,
             invoices_paid=invoices_paid,
             cash_corrections=record.cash_corrections,
-            corrections=corrections_text(
-                [(way.method, way.corrected) for way in payments.ways if way.corrected],
-                record.cash_corrections,
-                self._method_name,
-            ),
+            corrections=[(way.method, way.corrected) for way in payments.ways if way.corrected],
             parked_count=0,
             from_history=True,
             reprint=True,
@@ -5358,7 +5362,7 @@ class Controller(
         counted: int,
         invoices_paid: str,
         cash_corrections: int,
-        corrections: str,
+        corrections: Sequence[tuple[str, int]],
         parked_count: int,
         from_history: bool,
         reprint: bool,
@@ -5386,7 +5390,7 @@ class Controller(
             counted=counted,
             invoices_paid=invoices_paid,
             cash_corrections=cash_corrections,
-            corrections=corrections,
+            corrections=corrections_text(corrections, cash_corrections, self._method_name),
             parked_count=parked_count,
             trial=self.hardware is not None,
         )
@@ -5409,7 +5413,7 @@ class Controller(
             "totalRefunds": money(total_refunds),
             "invoicesPaid": invoices_paid,
             "cashCorrections": money(cash_corrections) if cash_corrections else "",
-            "corrections": corrections,
+            **self._corrections_view(corrections, cash_corrections),
             "float": money(opening_float),
             "sales": money(cash_sales),
             "invoiceCash": money(invoice_cash) if invoice_cash else "",

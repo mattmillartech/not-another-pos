@@ -8,9 +8,13 @@ Item {
     // A day with cash put right has a row more, so all of them stand a little closer.
     readonly property int rowHeight: c.cashCorrections ? 21 : 24
     readonly property int rowSize: c.cashCorrections ? 17 : 18
-    Header { app: screen.app; title: "ADMIN  \u00b7  Close day"; admin: true; adminNav: true }
+    property bool listing: false
+    Header { app: screen.app; title: "ADMIN  \u00b7  Close day"; admin: true; adminNav: true; bannerRight: c.corrections && !screen.listing ? 480 : 688 }
+    Btn { x: 488; y: 4; width: 200; height: 48; size: 14; visible: !!c.corrections && !screen.listing; text: c.correctionNote ? "Payments corrected\nincl. closed days" : "Payments corrected"; onTapped: screen.listing = true }
+    CorrectionsList { visible: screen.listing; ways: c.correctionWays || []; note: c.correctionNote || ""; onDone: screen.listing = false }
 
     Column {
+        visible: !screen.listing
         x: 24
         y: 64
         width: 560
@@ -73,6 +77,7 @@ Item {
     }
 
     Column {
+        visible: !screen.listing
         x: 24
         y: 632
         spacing: 6
@@ -87,12 +92,9 @@ Item {
         Label { width: 560; wrapMode: Text.WordWrap; font.pixelSize: 16; color: "#1f3b57"; font.bold: true; visible: !(c.stale && v.message.endsWith(staleWarning.text)); text: v.message }
     }
 
-    // Under the drawer actions, where the column above has no room for it on a full day.
-    Label { x: 24; y: 716; width: 580; visible: !!c.corrections && !v.message; wrapMode: Text.WordWrap; maximumLineCount: 3; elide: Text.ElideRight; lineHeight: 0.9; font.pixelSize: 14; color: "#4a545e"; text: c.corrections || "" }
-
     // Keypad column (default when not confirming)
     Item {
-        visible: !c.confirming
+        visible: !c.confirming && !screen.listing
         Label { x: 620; y: 68; text: "Type the counted cash" }
         Label { x: 620; y: 96; font.pixelSize: 44; text: "$" + (v.entry || "0") }
         Keypad { app: screen.app; x: 620; y: 156; keyHeight: 64 }
@@ -127,7 +129,7 @@ Item {
     // Inline confirmation panel when closing with a cash variance or open parked baskets.
     // Keep editing occupies the exact slot of Finish day (x: 620, y: 528) so a double tap cancels.
     Item {
-        visible: !!c.confirming
+        visible: !!c.confirming && !screen.listing
         Rectangle {
             x: 620
             y: 68

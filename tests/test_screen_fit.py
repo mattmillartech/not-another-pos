@@ -1076,3 +1076,58 @@ def test_a_close_with_corrections_and_invoice_cash_fits(shop: Shop) -> None:
     again = app.view["closeDone"] if app._emit() is None else {}
     for key in ("cashCorrections", "corrections", "expected"):
         assert again[key] == live[key]
+
+
+def test_every_corrected_way_can_be_read_at_the_close(shop: Shop) -> None:
+    app = shop.app
+    old = sold_on(shop)
+    day = DayCloseService(app.till)
+    day.save_count(0, 0)
+    day.finish("Admin", 0, False)
+    names = [f"Harbour market card no {number}" for number in range(8)]
+    app.till.put_method(replace(app.till.others["Voucher"], active=False))
+    for number, name in enumerate(names):
+        app.till.put_method(OtherMethod(f"m{number}", name))
+    app.sale.methods = app.till.methods
+    sales = []
+    for way in [f"m{number}" for number in range(8)] + ["Debit", "Credit"]:
+        app.tap("pie")
+        app.go("pay")
+        if way.startswith("m"):
+            app.sale.pay_other(way, app.sale.due)
+        else:
+            app.sale.pay_exact(way, app.sale.due)
+        app._finish_or_stay(0)
+        sales.append(int(app.view["saved"]["receipt"]))
+        app.newSale()
+    book = CorrectionStore(app.till.store)
+    for number in [old, *sales]:  # every way but cash loses what cash gains, one of them for a closed day
+        book.correct(f"r{number}", number, book.standing(number)[0], "Cash", "Wrong button", "Alex", "Admin")
+    app.till.saved()
+
+    def read_the_list() -> None:
+        shop.tap("Payments corrected\nincl. closed days")
+        for name in ["Cash", "Debit", "Credit", *names]:
+            shop.read(name)
+        assert any(words.text.startswith("Cash +$") and "closed days" in words.text for words in shop.words())
+        shop.clear()
+        shop.tap("Close list")
+        shop.clear()
+
+    close = shop.admin("close")
+    app._emit("A message that the close screen is showing.")
+    shop.read("A message that the close screen is showing.")
+    read_the_list()
+    shop.read("A message that the close screen is showing.")
+    shop.press(close["expected"].lstrip("$").replace(",", "").replace(".", ""))
+    app.saveCount()
+    app.finishDay()
+    if app.view["close"].get("confirming"):
+        app.confirmClose()
+    assert app.view["screen"] == "close_done"
+    read_the_list()
+    app.closeDone()
+    shop.admin("reports")
+    assert app._open_close_history(2) == ""
+    app._emit()
+    read_the_list()
