@@ -20,36 +20,43 @@ from .state import ControllerHost, Good
 
 
 def demo_payees(till: Till) -> None:
-    """Give the demo its invented payees and rates."""
+    """Give a till the invented payees and rates it does not already have by name."""
     service = PayoutService(till, till.cash_step)
-    kinds = {}
+    kinds = {kind.name.casefold(): kind.id for kind in service.kinds.values()}
     for kind, names in demo.PAYEES.items():
-        kinds[kind] = service.put_kind(PayeeKind(0, kind, kind == demo.SUPPLIERS))
+        number = kinds.get(kind.casefold()) or service.put_kind(PayeeKind(0, kind, kind == demo.SUPPLIERS))
+        kinds[kind.casefold()] = number
+        there = {payee.name.casefold() for payee in service.payees.values() if payee.kind_id == number}
         for name in names:
-            service.put_payee(Payee(0, kinds[kind], name))
+            if name.casefold() not in there:
+                service.put_payee(Payee(0, number, name))
+    units = {rate.unit.casefold() for rate in service.rates.values()}
     for unit, cents, who in demo.RATES:
-        service.put_rate(Rate(0, unit, cents, kinds[who] if who else None))
+        if unit.casefold() not in units:
+            service.put_rate(Rate(0, unit, cents, kinds[who.casefold()] if who else None))
 
 
 def demo_payouts(till: Till) -> None:
     """Fill the payout history with invented payouts, none of them from the drawer, so Close day is left alone."""
     service = PayoutService(till, till.cash_step)
-    payees = {payee.name: payee.id for payee in service.payees.values()}
-    rates = {rate.unit: rate.cents for rate in service.rates.values()}
+    kinds = {kind.name.casefold(): kind.id for kind in service.kinds.values()}
+    payees = {(payee.kind_id, payee.name): payee.id for payee in service.payees.values()}
+    who = {name: payees[kinds[kind.casefold()], name] for kind, names in demo.PAYEES.items() for name in names}
+    rates = {unit: cents for unit, cents, _ in demo.RATES}  # its own figures, whatever the till charges
     for number, (name, unit, figure) in enumerate(demo.PAYOUTS):
         if unit:
             amount = line_total(rates[unit], figure)
-            order = Order(payees[name], amount, OTHER, "Sample", rates[unit], unit, figure)
+            order = Order(who[name], amount, OTHER, "Sample", rates[unit], unit, figure)
         else:
-            order = Order(payees[name], figure, OTHER, "Sample")
+            order = Order(who[name], figure, OTHER, "Sample")
         paid = check_order(order, till.cash_step)
         service.book.save(f"sample-{number}", order, paid, demo.CLERKS[0], demo.ADMIN)
 
 
 def add_sample_payouts(till: Till) -> str:
-    """Give a till with no payees of its own the invented ones and their history. Says what it did."""
-    if PayoutService(till, till.cash_step).kinds:
-        return "This till has payees already, so nothing was added."
+    """Add the invented payees, rates and history beside whatever the till has, once. Says what it did."""
+    if till.store.db.execute("SELECT 1 FROM payout WHERE request LIKE 'sample-%'").fetchone():
+        return "The sample payouts are already on this till."
     demo_payees(till)
     demo_payouts(till)
     return "Added sample payees, rates and payouts."
@@ -104,7 +111,7 @@ class PayingOut(ControllerHost):
         self, title: str, text: str, done: Callable[[str], str | None], unit: bool = False, hint: str = ""
     ) -> None:
         """Open the on-screen keyboard. `done` takes what was typed, and says what is wrong with it."""
-        if not self._elevated or self._screen != "payouts":
+        if not (self._elevated or self._clerk_payouts) or self._screen != "payouts":
             return
 
         def take(name: str) -> str:
@@ -187,8 +194,12 @@ class PayingOut(ControllerHost):
     @Slot()
     def payoutConfirm(self) -> None:
         """Pay or reverse what is on screen. The till checks the passcode again for each one."""
-        if self._elevated and self._screen == "payouts" and (question := self._payouts.question()):
+        if self._screen != "payouts" or not (question := self._payouts.question()):
+            return
+        if self._elevated:
             self._ask_admin("", question, record=self._record_payout)
+        elif self._clerk_payouts:
+            self._ask_payout(question)
 
     def _record_payout(self, verified: tuple[Attempt, str]) -> tuple[Attempt, str]:
         clerk = self._clerk or self.till.admins()[0].name
@@ -342,6 +353,10 @@ class PayingOut(ControllerHost):
     @Slot()
     def payoutActive(self) -> None:
         self._payout_does(self._payouts.toggle_active)
+
+    @Slot()
+    def payoutDelete(self) -> None:
+        self._payout_does(self._payouts.delete)
 
     @Slot()
     def payoutBringsStock(self) -> None:

@@ -14,9 +14,9 @@ Rectangle {
     Timer { id: justOpened; interval: Qt.styleHints.mouseDoubleClickInterval }
     MouseArea { anchors.fill: parent }  // nothing under it is reached
 
-    Label { x: 8; width: 664; height: 56; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontHeading; font.bold: true; text: "Group: " + (editor.g.name || "") + "  \u00b7  " + (editor.g.count || "") }
-    Btn { x: 680; width: 160; selected: !!editor.g.query; text: editor.g.query ? "Show all" : "Search"; onTapped: editor.app.searchMembers() }
-    Btn { x: 848; width: 168; primary: true; text: "Done"; onTapped: editor.app.closeGroup() }
+    Label { x: 8; width: 664; height: 64; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontHeading; font.bold: true; text: "Group: " + (editor.g.name || "") + "  \u00b7  " + (editor.g.count || "") }
+    Btn { x: 680; width: 160; height: 64; selected: !!editor.g.query; text: editor.g.query ? "Show all" : "Search"; onTapped: editor.app.searchMembers() }
+    Btn { x: 848; width: 168; height: 64; primary: true; text: "Done"; onTapped: editor.app.closeGroup() }
     ChoiceButtons {
         x: 8
         y: 72
