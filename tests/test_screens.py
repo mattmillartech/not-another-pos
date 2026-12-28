@@ -1025,7 +1025,7 @@ def test_a_new_product_needs_only_a_name_and_a_price_and_sells_at_once(screen) -
     controller.tap("coffee")
     admin(controller)
     QTest.qWait(50)
-    tap(648, 720)  # New product
+    tap(78, 658)  # New product in left column footer
     assert controller.view["naming"]["title"] == "Name of the new product"
     type_name(controller, "plum jam")
     type_keys(controller, "8.50")
@@ -3100,7 +3100,10 @@ def test_a_difference_says_over_or_short(screen) -> None:
         controller.saveCount()
         assert controller.view["close"]["difference"] == said
         QTest.qWait(50)
-        assert [item.property("text") for item in shown(view, "Difference")] == [f"Difference   {said}"]
+        assert [item.property("text") for item in shown(view, "Difference")] == ["Difference"]
+        diff_amount = _item_named(view, "closeDifferenceAmount")
+        assert diff_amount is not None and diff_amount.property("text") == said
+        assert diff_amount.x() == 360 and diff_amount.width() == 200
     type_keys(controller, f"{(expected - 5) / 100:.2f}")
     controller.saveCount()
     controller.finishDay()
@@ -3155,7 +3158,7 @@ def test_admin_search_and_category_filter_find_hidden_items_and_handle_empty_res
     controller.clearAdminFilters()
     view = controller.view["admin"]
     assert view["search"] == "" and view["categoryFilter"] == "" and not view["filtered"]
-    assert len(view["list"]) == 7 and view["pages"] == 3
+    assert len(view["list"]) == ADMIN_ROWS and view["pages"] == 3
 
     # Category filter alone narrows list and includes hidden items in that category
     while controller.view["admin"]["categoryFilter"] != "Gifts":

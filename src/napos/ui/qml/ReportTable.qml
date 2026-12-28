@@ -25,13 +25,13 @@ Item {
         id: line
         property var row: ({})
         property bool strong: false
-        width: 1008; height: 44
-        Label { x: 4; y: line.row.below ? 3 : 0; height: line.row.below ? 22 : 44; verticalAlignment: Text.AlignVCenter; width: screen.nameWidth - 12; font.pixelSize: 17; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 13; font.bold: line.strong; text: line.row.name || "" }
-        Label { x: 4; y: 24; width: screen.nameWidth - 12; font.pixelSize: 14; color: "#4a545e"; text: line.row.below || "" }
+        width: 1008; height: 42
+        Label { x: 4; y: line.row.below ? 2 : 0; height: line.row.below ? 20 : 42; verticalAlignment: Text.AlignVCenter; width: screen.nameWidth - 12; font.pixelSize: 17; elide: Text.ElideRight; font.bold: line.strong; text: line.row.name || "" }
+        Label { x: 4; y: 22; width: screen.nameWidth - 12; font.pixelSize: 14; color: "#4a545e"; elide: Text.ElideRight; text: line.row.below || "" }
         Repeater {
             model: line.row.cells || []
             Label {
-                x: screen.nameWidth + index * screen.cellWidth; width: screen.cellWidth - 6; height: 44
+                x: screen.nameWidth + index * screen.cellWidth; width: screen.cellWidth - 6; height: 42
                 horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter
                 font.pixelSize: 17; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 10; font.bold: line.strong
                 text: modelData
@@ -48,38 +48,46 @@ Item {
             font.pixelSize: 16; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 11; font.bold: true; color: "#1f3b57"; text: modelData
         }
     }
-    Rectangle { x: 8; y: 150; width: 1008; height: 1; color: "#8b949e" }
+    Rectangle { x: 8; y: 148; width: 1008; height: 1; color: "#8b949e" }
     Label { x: 12; y: 168; visible: (screen.r.rows || []).length === 0; text: "Nothing in these days." }
     Column {
-        x: 8; y: 152
+        x: 8; y: 150
         Repeater {
             model: screen.r.rows || []
             Rectangle {
-                width: 1008; height: 44
+                width: 1008; height: 42
                 color: index % 2 ? "#e6eaee" : "transparent"
                 Line { row: modelData }
             }
         }
     }
-    Rectangle { x: 8; y: 550; width: 1008; height: 1; color: "#8b949e" }
-    Line { x: 8; y: 552; strong: true; row: screen.r.total || ({}) }
+    Rectangle { x: 8; y: 530; width: 1008; height: 1; color: "#8b949e" }
+    Line { x: 8; y: 532; strong: true; row: screen.r.total || ({}) }
 
     // Down one column, then the other. What does not fit is on further pages, so that all of it can be read.
-    Grid {
-        id: sums
-        property bool paged: (screen.r.linePages || 1) > 1
-        property int lineWidth: paged ? 424 : 488
-        x: 12; y: 602; columnSpacing: 24; rowSpacing: 1; rows: 4; flow: Grid.TopToBottom
-        Repeater {
-            model: screen.r.lines || []
-            Item {
-                width: sums.lineWidth; height: 22
-                Label { width: parent.width - 112; font.pixelSize: 16; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 13; color: "#4a545e"; text: modelData.label }
-                Label { x: parent.width - 108; width: 108; horizontalAlignment: Text.AlignRight; font.pixelSize: 16; text: modelData.amount }
+    Rectangle {
+        objectName: "reportSummaryFrame"
+        x: 8; y: 580; width: 1008; height: 102
+        radius: 8
+        color: "white"
+        border.color: "#c3cad1"
+        visible: (screen.r.lines || []).length > 0
+        Grid {
+            id: sums
+            property bool paged: (screen.r.linePages || 1) > 1
+            property int lineWidth: paged ? 420 : 480
+            x: 12; y: 7; columnSpacing: 24; rowSpacing: 1; rows: 4; flow: Grid.TopToBottom
+            Repeater {
+                model: screen.r.lines || []
+                Item {
+                    width: sums.lineWidth; height: 21
+                    Label { width: parent.width - 112; height: 21; verticalAlignment: Text.AlignVCenter; font.pixelSize: 16; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 13; color: "#4a545e"; text: modelData.label }
+                    Label { x: parent.width - 108; width: 108; height: 21; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: 16; text: modelData.amount }
+                }
             }
         }
+        Btn { x: 890; y: 9; width: 108; height: 84; visible: sums.paged; size: 16; text: "More\n" + ((screen.r.linePage || 0) + 1) + " of " + screen.r.linePages; onTapped: screen.app.reportMoreLines() }
     }
-    Btn { x: 904; y: 604; width: 112; height: 84; visible: sums.paged; size: 16; text: "More\n" + ((screen.r.linePage || 0) + 1) + " of " + screen.r.linePages; onTapped: screen.app.reportMoreLines() }
 
     Btn { x: 496; y: 696; width: 112; height: 64; text: "Change"; onTapped: screen.app.reportChange() }
     Pager {

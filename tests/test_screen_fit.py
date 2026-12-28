@@ -865,7 +865,9 @@ def test_a_long_supplier_fits_the_product_screen_and_its_report(shop: Shop) -> N
         button = shop.button(text)
         return button.mapRectToScene(QRectF(0, 0, button.width(), button.height()))
 
-    assert area("Correct count").bottom() <= area("Import CSV").top()
+    assert area("Correct count").bottom() <= 760
+    assert area("Import CSV").right() < area("Correct count").left()
+    assert not area("Correct count").intersects(area("Import CSV"))
     shop.tap(f"Supplier: {supplier}")
     for _ in supplier:
         app.nameBack()
@@ -885,7 +887,7 @@ def test_a_long_supplier_fits_the_product_screen_and_its_report(shop: Shop) -> N
     app.reportShow()
     shop.read("Sales by supplier")
     shop.read("No supplier")
-    shop.read(supplier)
+    assert any(words.text == supplier and words.size == 17 for words in shop.words())
     shop.clear()
 
 
@@ -927,3 +929,100 @@ def test_the_backup_warning_and_screen_fit(shop: Shop, tmp_path: Path) -> None:
         shop.view.setSource(QUrl())
         app.close()
         till.close()
+
+
+def test_admin_cards_visibility_state_and_left_footer_actions(shop: Shop) -> None:
+    app = shop.app
+    shop.admin("admin")
+    app.pick("bread")
+    shop.clear()
+
+    pricing = shop.read("Pricing & visibility")
+    stock = shop.read("Catalogue & stock")
+    assert pricing.at.left() >= 532 and stock.at.left() >= 532
+    assert pricing.at.bottom() < stock.at.top()
+
+    for label in ("New product", "Import CSV", "Export template", "Export CSV"):
+        btn = shop.button(label)
+        rect = btn.mapRectToScene(QRectF(0, 0, btn.width(), btn.height()))
+        assert rect.left() >= 8 and rect.right() <= 508, (label, rect)
+        assert rect.bottom() < 696, (label, rect)
+
+    vis_btn = shop.button("On the sale screen")
+    assert vis_btn.property("selected") is True
+    assert vis_btn.property("color").name() == "#1f3b57"
+
+    app.toggleHidden()
+    hidden_btn = shop.button("Hidden from sale screen")
+    assert hidden_btn.property("selected") is False
+    assert hidden_btn.property("color").name() == "#ffffff"
+
+
+def test_report_table_elides_long_names_and_frames_footer_with_clearance(shop: Shop) -> None:
+    app = shop.app
+    app.tap("pie")
+    app.go("pay")
+    app.quickCash(0)
+    app.acceptCash()
+    app.newSale()
+    shop.admin("reports")
+    app.reportGroup("product")
+    app.reportShow()
+    shop.clear()
+
+    pie_name = "Deep dish apple and blackcurrant family pie"
+    pie_words = [words for words in shop.words() if words.text == pie_name]
+    assert len(pie_words) == 1 and pie_words[0].size == 17
+
+    def find_named(item: QQuickItem, name: str) -> QQuickItem | None:
+        if item.objectName() == name:
+            return item
+        for child in item.childItems():
+            found = find_named(child, name)
+            if found is not None:
+                return found
+        return None
+
+    summary_frame = find_named(shop.view.rootObject(), "reportSummaryFrame")
+    assert summary_frame is not None and summary_frame.isVisible()
+    frame_rect = summary_frame.mapRectToScene(QRectF(0, 0, summary_frame.width(), summary_frame.height()))
+    assert frame_rect.bottom() <= 684, frame_rect  # at least 12px above y: 696 paging bar
+
+
+def test_close_screen_aligns_totals_and_shows_saved_count_readout(shop: Shop) -> None:
+    app = shop.app
+    shop.admin("close")
+    shop.clear()
+
+    def find_named(item: QQuickItem, name: str) -> QQuickItem | None:
+        if item.objectName() == name:
+            return item
+        for child in item.childItems():
+            found = find_named(child, name)
+            if found is not None:
+                return found
+        return None
+
+    shop.read("Type the counted cash")
+    shop.read("$0")
+
+    expected_item = find_named(shop.view.rootObject(), "closeExpectedAmount")
+    assert expected_item is not None and expected_item.x() == 360 and expected_item.width() == 200
+
+    shop.press("530.85")
+    app.saveCount()
+    shop.clear()
+
+    counted_item = find_named(shop.view.rootObject(), "closeCountedAmount")
+    diff_item = find_named(shop.view.rootObject(), "closeDifferenceAmount")
+    assert counted_item is not None and counted_item.x() == 360 and counted_item.width() == 200
+    assert diff_item is not None and diff_item.x() == 360 and diff_item.width() == 200
+    assert counted_item.property("text") == "$530.85"
+
+    shop.read("Saved count: $530.85")
+    shop.read("Tap keypad to recount")
+    assert not any(words.text == "$0" for words in shop.words())
+
+    shop.press("5")
+    shop.read("Type the counted cash")
+    shop.read("$5")

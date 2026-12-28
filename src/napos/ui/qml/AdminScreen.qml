@@ -115,9 +115,9 @@ Item {
     Label {
         objectName: "adminErrorBanner"
         x: 8
-        y: 624
+        y: 562
         width: 500
-        height: 64
+        height: 60
         visible: !detail.busy && v.message !== ""
         wrapMode: Text.WordWrap
         maximumLineCount: 3
@@ -126,6 +126,17 @@ Item {
         color: "#a3261b"
         font.bold: true
         text: v.message
+    }
+    Row {
+        objectName: "adminGlobalActions"
+        x: 8
+        y: 630
+        spacing: 6
+        visible: !detail.busy
+        Btn { width: 140; height: 56; primary: true; size: 16; text: "New product"; onTapped: componentRoot.app.newProduct() }
+        Btn { width: 102; height: 56; size: 15; text: "Import CSV"; onTapped: componentRoot.app.go("import") }
+        Btn { width: 132; height: 56; size: 15; text: "Export template"; onTapped: componentRoot.app.exportTemplate() }
+        Btn { width: 108; height: 56; size: 15; text: "Export CSV"; onTapped: componentRoot.app.exportCatalog() }
     }
     Pager {
         objectName: "adminPager"
@@ -157,64 +168,108 @@ Item {
         Btn { x: 360; width: 120; height: 52; visible: !detail.busy && !!a.key; text: "Rename"; onTapped: componentRoot.app.renameProduct() }
 
         Column {
-            y: 58
-            spacing: 7
+            y: 60
+            width: 480
+            spacing: 10
             visible: !detail.busy && !!a.key
-            Row {
-                spacing: 8
-                Btn { width: 232; height: 48; size: 22; text: a.price; onTapped: componentRoot.app.editPrice() }
-                Btn { width: 240; height: 48; enabled: a.taxOn; reason: "Turn on in Settings"; text: a.taxOn ? a.taxChoice : "Tax is off"; onTapped: componentRoot.app.cycleTax() }
+
+            Rectangle {
+                objectName: "pricingVisibilityCard"
+                width: 480
+                height: pricingCardCol.implicitHeight + 18
+                radius: 8
+                color: "white"
+                border.color: "#c3cad1"
+                Column {
+                    id: pricingCardCol
+                    x: 10
+                    y: 9
+                    width: 460
+                    spacing: 7
+                    Label {
+                        height: 18
+                        verticalAlignment: Text.AlignVCenter
+                        font.pixelSize: 13
+                        font.bold: true
+                        font.capitalization: Font.AllUppercase
+                        font.letterSpacing: 0.6
+                        color: "#4a545e"
+                        text: "Pricing & visibility"
+                    }
+                    Row {
+                        spacing: 8
+                        Btn { width: 226; height: 48; size: 22; text: a.price; onTapped: componentRoot.app.editPrice() }
+                        Btn { width: 226; height: 48; enabled: a.taxOn; reason: "Turn on in Settings"; text: a.taxOn ? a.taxChoice : "Tax is off"; onTapped: componentRoot.app.cycleTax() }
+                    }
+                    Row {
+                        spacing: 8
+                        Btn { width: 152; height: 48; size: 17; text: "Category: " + a.category; onTapped: componentRoot.app.cycleCategory() }
+                        Btn { width: 66; height: 48; size: 17; text: "New"; onTapped: componentRoot.app.newCategory() }
+                        Btn { width: 226; height: 48; selected: a.weighed; text: a.weighed ? "Sold by weight: yes" : "Sold by weight: no"; onTapped: componentRoot.app.toggleWeighed() }
+                    }
+                    Row {
+                        spacing: 8
+                        Btn { width: 226; height: 48; enabled: a.marks.length > 0; selected: a.marks.some(function(mark) { return mark.on }); text: a.marksText; onTapped: componentRoot.app.openMarks() }
+                        Btn { width: 226; height: 48; selected: !a.hidden; text: a.hidden ? "Hidden from sale screen" : "On the sale screen"; onTapped: componentRoot.app.toggleHidden() }
+                    }
+                    Row {
+                        spacing: 8
+                        Btn { width: 226; height: 48; selected: a.favourite; text: a.favourite ? "Pinned to Favourites" : "Pin to Favourites"; onTapped: componentRoot.app.toggleFavourite() }
+                        Btn { width: 109; height: 48; enabled: a.canMoveFavouriteUp; text: "Earlier"; onTapped: componentRoot.app.moveFavourite(-1) }
+                        Btn { width: 109; height: 48; enabled: a.canMoveFavouriteDown; text: "Later"; onTapped: componentRoot.app.moveFavourite(1) }
+                    }
+                }
             }
-            Row {
-                spacing: 8
-                Btn { width: 156; height: 48; size: 17; text: "Category: " + a.category; onTapped: componentRoot.app.cycleCategory() }
-                Btn { width: 68; height: 48; size: 17; text: "New"; onTapped: componentRoot.app.newCategory() }
-                Btn { width: 240; height: 48; selected: a.weighed; text: a.weighed ? "Sold by weight: yes" : "Sold by weight: no"; onTapped: componentRoot.app.toggleWeighed() }
-            }
-            Row {
-                spacing: 8
-                Btn { width: 232; height: 48; enabled: a.marks.length > 0; selected: a.marks.some(function(mark) { return mark.on }); text: a.marksText; onTapped: componentRoot.app.openMarks() }
-                Btn { width: 240; height: 48; selected: a.hidden; text: a.hidden ? "Hidden from sale screen" : "On the sale screen"; onTapped: componentRoot.app.toggleHidden() }
-            }
-            Row {
-                spacing: 8
-                Btn { width: 232; height: 48; selected: a.counted; text: a.counted ? "Count stock: on" : "Count stock: off"; onTapped: componentRoot.app.toggleCounted() }
-                Btn { width: 240; height: 48; size: 16; text: "Barcode: " + (a.barcode || "none"); onTapped: componentRoot.app.editBarcode() }
-            }
-            Row {
-                spacing: 8
-                Btn { width: 232; height: 48; selected: a.favourite; text: a.favourite ? "Pinned to Favourites" : "Pin to Favourites"; onTapped: componentRoot.app.toggleFavourite() }
-                Btn { width: 116; height: 48; enabled: a.canMoveFavouriteUp; text: "Earlier"; onTapped: componentRoot.app.moveFavourite(-1) }
-                Btn { width: 116; height: 48; enabled: a.canMoveFavouriteDown; text: "Later"; onTapped: componentRoot.app.moveFavourite(1) }
-            }
-            Row {
-                spacing: 8
-                Btn { width: a.weighed ? 156 : 232; height: 48; size: 16; text: "Group: " + (a.groupName || "none"); onTapped: componentRoot.app.editGroup() }
-                Btn { width: a.weighed ? 156 : 240; height: 48; size: 16; text: "Size: " + (a.sizeLabel || "none"); onTapped: componentRoot.app.editSize() }
-                Btn { width: 152; height: 48; size: 16; visible: !!a.weighed; text: "Default tare: " + (a.tareText || "none"); onTapped: componentRoot.app.editTare() }
-            }
-            Row {
-                spacing: 8
-                Btn { width: a.counted ? 232 : 480; height: 48; size: 16; text: "Supplier: " + (a.supplier || "none"); onTapped: componentRoot.app.editSupplier() }
-                Label { width: 240; height: 48; visible: a.counted; verticalAlignment: Text.AlignVCenter; font.pixelSize: 22; text: "In stock: " + a.stock }
-            }
-            Row {
-                spacing: 8
-                visible: a.counted
-                Btn { width: 232; height: 48; text: "Receive stock"; onTapped: componentRoot.app.startReceive() }
-                Btn { width: 240; height: 48; text: "Correct count"; onTapped: componentRoot.app.startCorrection() }
+
+            Rectangle {
+                objectName: "catalogueStockCard"
+                width: 480
+                height: stockCardCol.implicitHeight + 18
+                radius: 8
+                color: "white"
+                border.color: "#c3cad1"
+                Column {
+                    id: stockCardCol
+                    x: 10
+                    y: 9
+                    width: 460
+                    spacing: 7
+                    Label {
+                        height: 18
+                        verticalAlignment: Text.AlignVCenter
+                        font.pixelSize: 13
+                        font.bold: true
+                        font.capitalization: Font.AllUppercase
+                        font.letterSpacing: 0.6
+                        color: "#4a545e"
+                        text: "Catalogue & stock"
+                    }
+                    Row {
+                        spacing: 8
+                        Btn { width: 226; height: 48; selected: a.counted; text: a.counted ? "Count stock: on" : "Count stock: off"; onTapped: componentRoot.app.toggleCounted() }
+                        Btn { width: 226; height: 48; size: 16; text: "Barcode: " + (a.barcode || "none"); onTapped: componentRoot.app.editBarcode() }
+                    }
+                    Row {
+                        spacing: 8
+                        Btn { width: a.weighed ? 148 : 226; height: 48; size: 16; text: "Group: " + (a.groupName || "none"); onTapped: componentRoot.app.editGroup() }
+                        Btn { width: a.weighed ? 148 : 226; height: 48; size: 16; text: "Size: " + (a.sizeLabel || "none"); onTapped: componentRoot.app.editSize() }
+                        Btn { width: 148; height: 48; size: 16; visible: !!a.weighed; text: "Default tare: " + (a.tareText || "none"); onTapped: componentRoot.app.editTare() }
+                    }
+                    Row {
+                        spacing: 8
+                        Btn { width: a.counted ? 226 : 460; height: 48; size: 16; text: "Supplier: " + (a.supplier || "none"); onTapped: componentRoot.app.editSupplier() }
+                        Label { width: 226; height: 48; visible: a.counted; verticalAlignment: Text.AlignVCenter; font.pixelSize: 22; text: "In stock: " + a.stock }
+                    }
+                    Row {
+                        spacing: 8
+                        visible: a.counted
+                        Btn { width: 226; height: 48; text: "Receive stock"; onTapped: componentRoot.app.startReceive() }
+                        Btn { width: 226; height: 48; text: "Correct count"; onTapped: componentRoot.app.startCorrection() }
+                    }
+                }
             }
         }
-        Row {
-            y: 496
-            spacing: 8
-            visible: !detail.busy
-            Btn { width: 156; height: 56; text: "Import CSV"; onTapped: componentRoot.app.go("import") }
-            Btn { width: 156; height: 56; text: "Export template"; onTapped: componentRoot.app.exportTemplate() }
-            Btn { width: 152; height: 56; text: "Export CSV"; onTapped: componentRoot.app.exportCatalog() }
-        }
-        Btn { y: 556; width: 232; height: 64; primary: true; visible: !detail.busy; text: "New product"; onTapped: componentRoot.app.newProduct() }
-        Label { x: 244; y: 556; width: 236; height: 64; visible: !detail.busy && v.adminNotice !== ""; wrapMode: Text.WordWrap; maximumLineCount: 3; color: "#14633f"; font.bold: true; text: v.adminNotice }
+        Label { x: 0; y: 588; width: 480; height: 44; visible: !detail.busy && v.adminNotice !== ""; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight; color: "#14633f"; font.bold: true; font.pixelSize: 15; text: v.adminNotice }
 
         Column {
             y: 72

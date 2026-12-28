@@ -80,7 +80,7 @@ PARKED_ROWS = 4  # parked baskets on one page
 NOTICE_ROWS = 6  # things listed on one page about a resumed basket
 FAVOURITES = "Favourites"  # pinned favourites in tile order, or every product when none are pinned
 TABS = 5  # category buttons on the sale screen, Favourites and More included
-ADMIN_ROWS = 7  # products on one page of the admin list
+ADMIN_ROWS = 6  # products on one page of the admin list
 # Those that need the admin passcode.
 ADMIN_SCREENS = (
     "admin",

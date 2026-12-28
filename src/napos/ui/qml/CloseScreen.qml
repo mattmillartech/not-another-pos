@@ -56,9 +56,26 @@ Item {
                 }
             }
         }
-        Label { font.pixelSize: 24; font.bold: true; text: "Expected in drawer   " + (c.expected || "") }
-        Label { visible: !!c.counted; font.pixelSize: 18; text: c.countedLabel + "   " + c.counted }
-        Label { visible: !!c.difference; font.pixelSize: 18; color: c.hasVariance ? "#a3261b" : "#16202a"; font.bold: !!c.hasVariance; text: "Difference   " + c.difference }
+        Item {
+            width: 560
+            height: 30
+            Label { width: 352; height: 30; verticalAlignment: Text.AlignVCenter; font.pixelSize: 24; font.bold: true; text: "Expected in drawer" }
+            Label { objectName: "closeExpectedAmount"; x: 360; width: 200; height: 30; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: 24; font.bold: true; text: c.expected || "" }
+        }
+        Item {
+            visible: !!c.counted
+            width: 560
+            height: screen.rowHeight
+            Label { width: 352; height: screen.rowHeight; verticalAlignment: Text.AlignVCenter; font.pixelSize: screen.rowSize; text: c.countedLabel }
+            Label { objectName: "closeCountedAmount"; x: 360; width: 200; height: screen.rowHeight; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: screen.rowSize; text: c.counted || "" }
+        }
+        Item {
+            visible: !!c.difference
+            width: 560
+            height: screen.rowHeight
+            Label { width: 352; height: screen.rowHeight; verticalAlignment: Text.AlignVCenter; font.pixelSize: screen.rowSize; color: c.hasVariance ? "#a3261b" : "#16202a"; font.bold: !!c.hasVariance; text: "Difference" }
+            Label { objectName: "closeDifferenceAmount"; x: 360; width: 200; height: screen.rowHeight; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: screen.rowSize; color: c.hasVariance ? "#a3261b" : "#16202a"; font.bold: !!c.hasVariance; text: c.difference || "" }
+        }
         Label {
             id: staleWarning
             visible: !!c.stale
@@ -89,8 +106,57 @@ Item {
     // Keypad column (default when not confirming)
     Item {
         visible: !c.confirming
-        Label { x: 620; y: 68; text: "Type the counted cash" }
-        Label { x: 620; y: 96; font.pixelSize: 44; text: "$" + (v.entry || "0") }
+        property bool showingSaved: !!c.counted && v.entry === ""
+        Rectangle {
+            objectName: "closeKeypadReadout"
+            x: 620
+            y: 68
+            width: 328
+            height: 80
+            radius: 8
+            color: "white"
+            border.color: "#c3cad1"
+            Label {
+                visible: !parent.parent.showingSaved
+                x: 14
+                y: 8
+                width: 300
+                font.pixelSize: 15
+                color: "#4a545e"
+                text: "Type the counted cash"
+            }
+            Label {
+                visible: !parent.parent.showingSaved
+                x: 14
+                y: 28
+                width: 300
+                font.pixelSize: 38
+                font.bold: true
+                color: "#16202a"
+                elide: Text.ElideRight
+                text: "$" + (v.entry || "0")
+            }
+            Label {
+                visible: parent.parent.showingSaved
+                x: 14
+                y: 12
+                width: 300
+                font.pixelSize: 24
+                font.bold: true
+                color: "#16202a"
+                elide: Text.ElideRight
+                text: "Saved count: " + (c.counted || "")
+            }
+            Label {
+                visible: parent.parent.showingSaved
+                x: 14
+                y: 48
+                width: 300
+                font.pixelSize: 16
+                color: "#4a545e"
+                text: "Tap keypad to recount"
+            }
+        }
         Keypad { app: screen.app; x: 620; y: 156; keyHeight: 64 }
         Btn { x: 620; y: 452; width: 328; height: 64; primary: !c.canFinish; text: "Save count"; enabled: !!c.canSave; reason: "Type counted cash"; onTapped: screen.app.saveCount() }
         Btn { x: 620; y: 528; width: 328; height: 64; primary: !!c.canFinish; text: "Finish day"; enabled: !!c.canFinish; reason: c.stale ? "Count drawer again" : (c.finishReason || "").indexOf("unfinished") !== -1 ? "Finish checkout first" : "Save a count first"; onTapped: screen.app.finishDay() }
