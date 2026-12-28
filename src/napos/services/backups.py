@@ -130,11 +130,13 @@ def _make_room(made: Path, size: int) -> bool:
     at_first, freed = shutil.disk_usage(made.parent).free, 0
     for path, bytes_ in old:
         free = shutil.disk_usage(made.parent).free
-        if removed and max(free, at_first + freed) >= size:
+        # Less free than at first means something else is writing: then only what the drive says counts.
+        room = free if free < at_first else max(free, at_first + freed)
+        if removed and room >= size:
             return True
         # Where something else has filled the drive, or what is left will not go, giving up the history
         # would gain nothing. Asked again before each one, without those that could not be removed.
-        if max(free, at_first + freed) + reclaimable < size:
+        if room + reclaimable < size:
             break
         reclaimable -= bytes_
         try:

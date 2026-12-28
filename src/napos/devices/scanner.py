@@ -86,6 +86,14 @@ class KeyboardScanner(_ScannerListeners):
         # Later than GAP, it goes on a scan that stalled only if the keys before came faster than a hand types.
         return gap > self.GAP and not self._split_prefix and len(self._typed.strip()) < 2
 
+    def follows_lone_key(self, at: int) -> bool:
+        """Whether a key at this time comes after a stall that left one key on its own.
+
+        That key was a scan's first if the rest turns out to be one: no hand types a key and scans this soon after.
+        """
+        alone = len(self._typed.strip()) == 1 and not self._spoilt  # no other key shortly before it either
+        return alone and self.GAP < at - self._last <= self.SPLIT_GUARD
+
     def ends_burst(self, at: int) -> bool:
         """Whether Enter or Tab at this time would end a scan, good or spoilt, rather than typing."""
         return 0 <= at - self._last <= self.GAP and (len(self._typed.strip()) >= self.SHORTEST or self._split_prefix)

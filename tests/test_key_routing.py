@@ -463,6 +463,18 @@ def test_a_stalled_scan_on_the_sell_screen_asks_for_another(mounted: tuple[Contr
     assert not controller.sale.lines
 
 
+def test_a_scan_that_stalls_after_its_first_key_leaves_nothing_behind(
+    mounted: tuple[Controller, QQuickView],
+) -> None:
+    controller, view = mounted
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.typeQuantity(0)
+
+    _send_split_scan(view, "4", "0001005", split_gap=100)
+    assert controller.view["entry"] == ""
+
+
 def test_what_was_typed_just_before_a_scan_is_kept(mounted: tuple[Controller, QQuickView]) -> None:
     controller, view = mounted
     controller.start("Alex")
