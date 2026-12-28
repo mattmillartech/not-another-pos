@@ -190,22 +190,61 @@ def pay_every_way(shop: Shop) -> list[str]:
 
 
 @pytest.mark.parametrize(
-    "screen", ["payouts", "reports", "invoices", "methods", "staff", "settings", "close", "refund"]
+    "screen",
+    ["payouts", "reports", "invoices", "methods", "staff", "settings", "close", "refund", "devices", "import", "agent"],
 )
-def test_each_admin_section_leads_back_to_admin_without_locking(shop: Shop, screen: str) -> None:
-    shop.admin(screen)
-    assert shop.app.view["screen"] == screen
-    for saves in (False, True):  # a trial has more to say in the middle
-        shop.app.till.saves = saves
-        shop.app.changed.emit()
-        header = [words for words in shop.words() if words.at.bottom() <= 56]
-        assert any(words.text.startswith("TRIAL" if saves else "DEMO") for words in header)
-        for number, one in enumerate(header):
-            assert not one.cut and one.size >= 15, one
-            assert not any(one.at.intersects(other.at) for other in header[number + 1 :]), one
-    (back,) = [words for words in header if words.text == "Admin"]
-    shop.tap_at(round(back.at.center().x()), round(back.at.center().y()))
-    assert shop.app.view["screen"] == "admin" and not shop.app.view["lock"]
+def test_each_admin_section_leads_back_to_admin_without_locking(shop: Shop, screen: str, tmp_path: Path) -> None:
+    till: Till | None = None
+    if screen == "devices":
+        shop.app.hardware = Hardware()
+    if screen == "agent":
+        till = demo_till()
+        till.agent_dir = tmp_path / "exchange"
+        shop.view.setSource(QUrl())
+        shop.view.close()
+        shop.app.close()
+        shop.app = Controller(till)
+        shop.view = make_view(shop.app)
+        shop.view.show()
+        shop.app.start("Alex")
+    try:
+        shop.admin(screen)
+        assert shop.app.view["screen"] == screen
+        for saves in (False, True):  # a trial has more to say in the middle
+            shop.app.till.saves = saves
+            shop.app.changed.emit()
+            header = [words for words in shop.words() if words.at.bottom() <= 56]
+            assert any(words.text.startswith("TRIAL" if saves else "DEMO") for words in header)
+            assert any(words.text == "Admin" for words in header)
+            assert any(words.text == "Back to sales" for words in header)
+            for number, one in enumerate(header):
+                assert not one.cut and one.size >= 15, one
+                assert not any(one.at.intersects(other.at) for other in header[number + 1 :]), one
+        (back,) = [words for words in header if words.text == "Admin"]
+        shop.tap_at(round(back.at.center().x()), round(back.at.center().y()))
+        assert shop.app.view["screen"] == "admin" and not shop.app.view["lock"]
+    finally:
+        if till is not None:
+            shop.view.setSource(QUrl())
+            shop.app.close()
+            till.close()
+
+
+def test_import_header_nav_follows_busy_state(shop: Shop) -> None:
+    shop.admin("import")
+    assert shop.app.view["screen"] == "import"
+    assert shop.button("Admin").isEnabled()
+    assert shop.button("Back to sales").isEnabled()
+
+    shop.app._importer.busy = True
+    shop.app.changed.emit()
+    assert not shop.button("Admin").isEnabled()
+    assert not shop.button("Back to sales").isEnabled()
+
+    shop.app._importer.busy = False
+    shop.app.changed.emit()
+    assert shop.button("Admin").isEnabled()
+    assert shop.button("Back to sales").isEnabled()
 
 
 def test_refund_header_geometry_in_list_and_detail_modes(shop: Shop) -> None:
@@ -818,7 +857,7 @@ def test_agent_reviews_fit_and_require_a_fresh_passcode(shop: Shop, tmp_path: Pa
         shop.read("Product change")
         assert "changed" in app.view["agent"]["item"]["problem"]
         shop.clear()
-        shop.tap("Back to products")
+        shop.tap("Admin")
         shop.read("Agent proposals (1)")
     finally:
         shop.view.setSource(QUrl())

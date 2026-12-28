@@ -23,8 +23,7 @@ Item {
         }
     }
 
-    Header { app: screen.app; title: "ADMIN  ·  Agent proposals"; admin: true }
-    Btn { x: 836; y: 4; width: 180; height: 48; text: "Back to products"; onTapped: screen.app.go("admin") }
+    Header { app: screen.app; title: "ADMIN  ·  Agent proposals"; admin: true; adminNav: true }
 
     Row {
         x: 16; y: 72; spacing: 12
