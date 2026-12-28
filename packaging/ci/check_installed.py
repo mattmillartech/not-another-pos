@@ -17,8 +17,8 @@ from pathlib import Path
 from typing import Any
 
 import PySide6
-import sqlcipher3
-from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
+import sqlcipher3  # type: ignore[import-untyped]
+from sqlcipher3 import dbapi2 as sqlcipher
 
 import napos
 from napos.data.database import connect

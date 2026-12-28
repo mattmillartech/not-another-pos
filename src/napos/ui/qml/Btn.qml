@@ -4,12 +4,16 @@ Rectangle {
     id: btn
     property alias text: label.text
     property string rightText: ""
+    property string badgeText: ""
+    property color badgeColor: "#ffdbcf"
+    property color badgeTextColor: "#7b2e10"
     property string note: ""  // a smaller second line under the words
     property string reason: ""
     readonly property bool showReason: !enabled && reason !== "" && height >= 64
     property bool primary: false
     property bool selected: false
     property bool danger: false
+    property bool warning: false
     property int size: Theme.fontBody
     signal tapped()
     signal pressed()
@@ -18,13 +22,16 @@ Rectangle {
     radius: Theme.radiusMd
     readonly property bool down: enabled && area.pressed
     readonly property bool armed: danger && selected
+    readonly property bool warned: warning && selected
     color: !enabled ? Theme.surfaceDisabled
         : armed ? (down ? Theme.dangerPressed : Theme.danger)
+        : warned ? (down ? "#f5c5b3" : "#ffdbcf")
         : primary ? (down ? Theme.primaryPressed : Theme.primary)
         : selected ? (down ? Theme.selectedPressed : Theme.selected)
         : danger ? (down ? Theme.dangerSurfacePressed : Theme.surface)
         : down ? Theme.surfacePressed : Theme.surface
     readonly property color edge: armed ? Theme.dangerEdge : danger ? Theme.danger
+        : warned ? "#ffb59c"
         : primary ? Theme.primaryEdge : selected ? Theme.selectedEdge : Theme.border
     border.color: !enabled ? Theme.disabledBorder : edge
     border.width: danger ? 2 : 1
@@ -47,9 +54,9 @@ Rectangle {
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.bottom: parent.bottom
-        anchors.right: btn.rightText ? rightLabel.left : parent.right
+        anchors.right: btn.badgeText !== "" ? badgePill.left : btn.rightText ? rightLabel.left : parent.right
         anchors.leftMargin: btn.rightText ? 12 : 4
-        anchors.rightMargin: btn.rightText ? 8 : 4
+        anchors.rightMargin: (btn.rightText || btn.badgeText !== "") ? 8 : 4
         anchors.topMargin: btn.down ? 6 : 4
         anchors.bottomMargin: (btn.showReason ? reasonLabel.height + 6 : btn.note ? noteLabel.height + 3 : 4) - (btn.down ? 2 : 0)
         horizontalAlignment: btn.rightText ? Text.AlignLeft : Text.AlignHCenter
@@ -60,8 +67,29 @@ Rectangle {
         font.pixelSize: btn.size
         fontSizeMode: btn.rightText ? Text.FixedSize : Text.Fit
         minimumPixelSize: Theme.fontSm
-        font.bold: btn.primary || (btn.danger && btn.selected)
-        color: !btn.enabled ? Theme.textDisabled : btn.primary || btn.selected ? Theme.textOnDark : btn.danger ? Theme.danger : Theme.textPrimary
+        font.bold: btn.primary || btn.armed || btn.warned
+        color: !btn.enabled ? Theme.textDisabled : btn.warned ? "#7b2e10" : btn.primary || btn.selected ? Theme.textOnDark : btn.danger ? Theme.danger : Theme.textPrimary
+    }
+    Rectangle {
+        id: badgePill
+        objectName: "btnBadge"
+        visible: btn.badgeText !== ""
+        anchors.right: btn.rightText ? rightLabel.left : parent.right
+        anchors.rightMargin: 10
+        anchors.verticalCenter: parent.verticalCenter
+        height: 26
+        width: badgeLabel.implicitWidth + 16
+        radius: 13
+        color: btn.badgeColor
+        Text {
+            id: badgeLabel
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: btn.badgeText
+            font.pixelSize: Theme.fontXs
+            font.bold: true
+            color: btn.badgeTextColor
+        }
     }
     Text {
         id: reasonLabel

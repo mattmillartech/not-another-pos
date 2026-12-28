@@ -42,7 +42,7 @@ from ..domain.devices import DeviceSettings
 from ..domain.discount import Discount
 from ..domain.methods import MAX_ACTIVE, OtherMethod
 from ..domain.refunds import CARDS, Method
-from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale
+from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale, StockMovement
 from ..domain.scale import WeighSettings
 from ..domain.shop import ShopProfile
 from ..domain.tax import TaxSettings
@@ -530,6 +530,10 @@ class Till:
             self.store.correct_stock(key, counted, reason)
         self._reload((key,))
 
+    def stock_history(self, key: str, *, limit: int = 50, offset: int = 0) -> tuple[list[StockMovement], int]:
+        """Paged stock movements for a product, newest first, with running balances."""
+        return self.store.stock_history(key, limit=limit, offset=offset)
+
     def set_tax(self, settings: TaxSettings) -> None:
         with writing():
             self.store.put_tax_settings(settings)
@@ -734,11 +738,18 @@ class Till:
         with writing():
             self.store.put_drawer_count(count)
 
-    def close_day(self, admin: str, confirmed: DayTotals, expected: int, counted: int) -> DayClose:
+    def close_day(
+        self,
+        admin: str,
+        confirmed: DayTotals,
+        expected: int,
+        counted: int,
+        denominations: dict[int, int] | None = None,
+    ) -> DayClose:
         """Close the day whose totals the admin was shown. What was counted is the next day's float."""
         self._day_stale = True  # also when it fails, so that the screen shows what is there
         with writing():
-            return self.store.close_day(admin, confirmed, expected, counted)
+            return self.store.close_day(admin, confirmed, expected, counted, denominations=denominations)
 
     # ----- people -----
 

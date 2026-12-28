@@ -14,11 +14,17 @@ repos:
       - id: check-yaml
       - id: check-toml
 
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: v0.12.0.1
+    hooks:
+      - id: shellcheck
+        files: ^packaging/.*\.sh$
+
   - repo: local
     hooks:
       - id: mypy
         name: mypy
-        entry: uv run --locked --extra agent mypy src/napos scripts
+        entry: uv run --locked --extra agent mypy src/napos scripts packaging/ci/check_installed.py
         language: system
         types: [python]
         pass_filenames: false
