@@ -83,7 +83,7 @@ class CorrectionStore:
         if problem := blocked(payment, self._name(payment.method)):
             raise ValueError(problem)
         rules = next((m.rules for m in self.store.methods() if m.key == method and m.active), None)
-        if problem := refused_target(method, rules, self._name(method)):
+        if problem := refused_target(method, rules, self._name(method), self.standing(number)):
             raise ValueError(problem)
         if method == payment.method:
             raise ValueError("That payment is already recorded that way.")

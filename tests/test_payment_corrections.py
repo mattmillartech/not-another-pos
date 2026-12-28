@@ -25,6 +25,7 @@ from napos.domain.reports import BY_METHOD, COLUMNS, export_csv, sales_table
 from napos.domain.sale import Sale
 from napos.services import restore
 from napos.services.access import hash_passcode
+from napos.services.corrections import CorrectionDesk
 from napos.services.day_close import DayCloseService, corrections_text
 from napos.services.payouts import PayoutService
 from napos.services.till import SaveFailed, Till, open_demo, open_trial
@@ -441,6 +442,19 @@ def test_an_owners_plain_method_can_be_corrected_both_ways(till: Till) -> None:
     correct(till, number, "Debit")
     correct(till, number, "link")
     assert paid(till, number)[0][0] == "link"
+
+
+def test_a_method_the_sale_holds_under_other_rules_is_not_corrected_to(till: Till) -> None:
+    till.put_method(replace(LINK, same_form=True))
+    number = sell(till, ("link", 300), ("Debit", None))
+    till.put_method(LINK)  # plain now, but not for what this sale already took
+    refused(till, number, "link", "other rules", position=1)
+    desk = CorrectionDesk(till)
+    desk.open(number)
+    desk.choose_payment(1)
+    assert "link" not in [choice["key"] for choice in desk.view()["targets"]]
+    other = sell(till, ("link", 300), ("Debit", None))
+    correct(till, other, "link", position=1)  # held as it is set up now
 
 
 def test_an_unfinished_checkout_is_not_a_sale_to_correct(till: Till) -> None:

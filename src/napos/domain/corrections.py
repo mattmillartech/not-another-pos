@@ -6,6 +6,7 @@ of its own, have no correction rule decided yet, so they are refused rather than
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from .money import round_cash
@@ -42,8 +43,11 @@ def blocked(payment: Standing, name: str) -> str:
     return ""
 
 
-def refused_target(method: str, rules: Method | None, name: str) -> str:
-    """Why nothing can be corrected to this method. `rules` is None for one that is not in use."""
+def refused_target(method: str, rules: Method | None, name: str, held: Iterable[Standing]) -> str:
+    """Why nothing can be corrected to this method.
+
+    `rules` is None for one that is not in use, and `held` is the payments on the sale as they stand.
+    """
     if method == INVOICE:
         return "An invoice cannot be made after the sale. See the Invoices screen."
     if method == CASH or method in CARDS:
@@ -52,6 +56,11 @@ def refused_target(method: str, rules: Method | None, name: str) -> str:
         return "That way of paying is not in use."
     if _own_rules(rules.denomination, rules.restricted, rules.same_form, rules.change):
         return f"Nothing can be corrected to {name}: no rule has been decided for vouchers and methods like it."
+    # One sale cannot hold one method under two sets of rules.
+    if any(
+        p.method == method and _own_rules(p.denomination, p.restricted, p.same_form, p.gives_change) for p in held
+    ):
+        return f"This sale already holds {name} under other rules, so nothing more can be corrected to it."
     return ""
 
 

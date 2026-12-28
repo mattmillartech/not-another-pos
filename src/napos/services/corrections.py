@@ -112,11 +112,12 @@ class CorrectionDesk:
         if blocked(payment, self._name(payment.method)):
             return []
         rules = self.till.methods
+        held = self.book.standing(self.number)
         keys = dict.fromkeys([CASH, *CARDS, *(m.key for m in self.till.others.values() if m.active)])
         return [
             (key, self._name(key))
             for key in keys
-            if key != payment.method and not refused_target(key, rules.get(key), self._name(key))
+            if key != payment.method and not refused_target(key, rules.get(key), self._name(key), held)
         ]
 
     def _cash_note(self, old: str, old_amount: int, new: str, new_amount: int) -> str:
