@@ -12,6 +12,7 @@ from PySide6.QtQuick import QQuickView
 
 from ..devices import KeyboardScanner
 from .controller import Controller
+from .pictures import PICTURE_PROVIDER, PictureProvider
 
 RunMode = Literal["demo", "trial"]
 
@@ -234,6 +235,7 @@ def make_view(controller: Controller, mode: RunMode | None = None) -> QQuickView
     view = TillView(controller)
     view.setTitle(f"Not Another POS ({resolved_mode})")
     view.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
+    view.engine().addImageProvider(PICTURE_PROVIDER, PictureProvider(controller.picture_bytes))
     view.setInitialProperties({"app": controller})
     view.setSource(QUrl.fromLocalFile(str(QML)))
     if view.status() != QQuickView.Status.Ready:

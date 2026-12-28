@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
-import base64
+import hashlib
 import os
 import stat
-from collections.abc import Iterable
+import threading
+from collections import OrderedDict
+from collections.abc import Callable, Iterable
 from itertools import islice
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from urllib.parse import quote
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QStandardPaths, Qt
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSize, QStandardPaths, Qt
 from PySide6.QtGui import QImage, QImageReader, QImageWriter, QPainter
+from PySide6.QtQuick import QQuickImageProvider
 
 from ..domain.sale import MAX_PICTURE_BYTES
 from .drives import removable_roots
@@ -26,10 +30,73 @@ SCAN_ENTRIES = 512  # directory entries visited per root, including non-images
 MAX_ROOTS = 8  # Pictures plus a bounded number of volumes
 MAX_CANDIDATES = 48  # newest candidates to decode per search
 PICTURES_PER_PAGE = 12  # four columns by three rows in the picker
+PICTURE_PROVIDER = "pictures"
+PICTURE_CACHE_LIMIT = 128
 
 
-def picture_source(picture: bytes) -> str:
-    return "data:image/jpeg;base64," + base64.b64encode(picture).decode("ascii") if picture else ""
+def _picture_token(picture: bytes, revision: str = "") -> str:
+    return quote(revision, safe="") if revision else hashlib.blake2b(picture, digest_size=8).hexdigest()
+
+
+def product_picture_url(key: str, picture: bytes, revision: str = "") -> str:
+    if not picture:
+        return ""
+    return f"image://{PICTURE_PROVIDER}/product/{quote(key, safe='')}/{_picture_token(picture, revision)}"
+
+
+def proposal_picture_url(proposal_id: str, picture: bytes, revision: str = "") -> str:
+    if not picture:
+        return ""
+    return f"image://{PICTURE_PROVIDER}/proposal/{quote(proposal_id, safe='')}/{_picture_token(picture, revision)}"
+
+
+def picker_picture_url(batch_id: int, index: int, picture: bytes) -> str:
+    if not picture:
+        return ""
+    return f"image://{PICTURE_PROVIDER}/picker/{batch_id}/{index}"
+
+
+class PictureProvider(QQuickImageProvider):
+    """Serve catalogue, picker, and proposal JPEG bytes to QML via image://pictures/ URLs."""
+
+    def __init__(self, resolve: Callable[[str], bytes], *, max_entries: int = PICTURE_CACHE_LIMIT) -> None:
+        super().__init__(QQuickImageProvider.ImageType.Image)
+        self._resolve = resolve
+        self._max_entries = max(1, max_entries)
+        self._cache: OrderedDict[str, QImage] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def requestImage(self, id: str, size: QSize, requestedSize: QSize, /) -> QImage:
+        with self._lock:
+            cached = self._cache.get(id)
+            if cached is not None:
+                self._cache.move_to_end(id)
+                image = cached
+            else:
+                image = QImage()
+        if image.isNull():
+            raw = self._resolve(id)
+            if not raw:
+                return QImage()
+            decoded = QImage.fromData(raw)
+            if decoded.isNull():
+                return QImage()
+            with self._lock:
+                self._cache[id] = decoded
+                self._cache.move_to_end(id)
+                while len(self._cache) > self._max_entries:
+                    self._cache.popitem(last=False)
+            image = decoded
+        if requestedSize.isValid() and (requestedSize.width() > 0 or requestedSize.height() > 0):
+            width = requestedSize.width() if requestedSize.width() > 0 else image.width()
+            height = requestedSize.height() if requestedSize.height() > 0 else image.height()
+            return image.scaled(
+                width,
+                height,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        return image
 
 
 def picture_roots() -> Iterable[Path]:

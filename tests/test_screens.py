@@ -4085,7 +4085,7 @@ def test_picture_picker_paging_change_and_removal_on_a_new_product(screen, tmp_p
     controller._search_for("paper cup")
     controller.changed.emit()
     tiles = controller.view["tiles"]
-    assert len(tiles) == 1 and tiles[0]["picture"].startswith("data:image/jpeg;base64,")
+    assert len(tiles) == 1 and tiles[0]["picture"].startswith("image://pictures/")
     assert tiles[0]["price"] == "$2.00"
     admin(controller)
     controller.pick(key)
@@ -4337,6 +4337,9 @@ def test_admin_defaults_to_page_one_first_product_and_handles_empty_catalogue(sc
     empty_till = open_demo([], demo.TAX, demo.METHODS, demo.people())
     try:
         empty_controller = Controller(empty_till)
+        assert empty_controller.view["admin"] == {}
+        empty_controller.start("Alex")
+        admin(empty_controller)
         assert empty_controller.view["admin"]["list"] == []
         assert empty_controller.view["admin"]["key"] == ""
     finally:

@@ -3,7 +3,8 @@ import QtQuick
 Item {
     required property var app
     id: picker
-    property var pictures
+    property var pictures: ({})
+    readonly property var pic: picker.pictures || ({})
     property string productName
     property string message
 
@@ -19,7 +20,7 @@ Item {
     Grid {
         x: 16; y: 64; columns: 4; spacing: 8
         Repeater {
-            model: picker.visible ? picker.pictures.choices : []
+            model: picker.visible ? (picker.pic.choices || []) : []
             Rectangle {
                 width: 242; height: 166; radius: Theme.radiusMd
                 color: area.pressed ? Theme.surfacePressed : Theme.surface
@@ -43,18 +44,18 @@ Item {
     }
     Label {
         x: 16; y: 80; width: 992
-        visible: picker.pictures.choices.length === 0
-        text: picker.pictures.busy ? "Looking for pictures…"
-            : picker.pictures.error || "No supported pictures found. Check Pictures or connect a USB drive."
+        visible: (picker.pic.choices || []).length === 0
+        text: picker.pic.busy ? "Looking for pictures…"
+            : picker.pic.error || "No supported pictures found. Check Pictures or connect a USB drive."
     }
     Pager {
         x: 16; y: 618; barHeight: 64
-        page: picker.pictures.page; pages: picker.pictures.pages
+        page: picker.pic.page !== undefined ? picker.pic.page : 0; pages: picker.pic.pages !== undefined ? picker.pic.pages : 1
         onTurned: function(delta) { picker.app.turnPictures(delta) }
     }
     Btn {
         x: 824; y: 618; width: 184; height: 64
-        enabled: !picker.pictures.busy
+        enabled: !picker.pic.busy
         text: "Look again"
         onTapped: picker.app.lookForPictures()
     }

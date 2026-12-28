@@ -4,15 +4,18 @@ Item {
     id: componentRoot
     required property var app
     property var v: componentRoot.app.view
-    property var a: v.admin
+    property var a: componentRoot.app.admin
+    readonly property var pic: a.pictures || ({})
+    readonly property var grp: a.groupEdit || ({})
+    readonly property var pkr: a.picker || ({})
     property bool exporting: !!a.exportFiles
     property bool exportBusy: !!(a.exportFiles && a.exportFiles.busy)
-    readonly property bool picturing: !exporting && !!a.pictures.open
+    readonly property bool picturing: !exporting && !!pic.open
     property bool removingPicture: false  // "Remove picture" was tapped and waits for an answer
     readonly property string shownKey: a.key || ""
     onShownKeyChanged: removingPicture = false
     // So does anything that takes the buttons away: the question must not be waiting when they come back.
-    readonly property bool away: detail.busy || picturing || exporting || !!a.groupEdit.open || !!v.naming.title
+    readonly property bool away: detail.busy || picturing || exporting || !!grp.open || !!v.naming.title
     onAwayChanged: if (away) removingPicture = false
     readonly property string backTarget: topBar.backText
     Header {
@@ -21,21 +24,21 @@ Item {
         admin: true
         section: true
         title: componentRoot.picturing ? "Product picture" : "Products"
-        backText: a.groupEdit.open && !componentRoot.exporting ? "Groups"
-            : componentRoot.exporting || componentRoot.picturing || a.picker.open || a.viewingHistory ? "Products" : "Admin"
+        backText: componentRoot.grp.open && !componentRoot.exporting ? "Groups"
+            : componentRoot.exporting || componentRoot.picturing || componentRoot.pkr.open || a.viewingHistory ? "Products" : "Admin"
         navEnabled: !componentRoot.exportBusy
         onBack: {
             if (componentRoot.exporting) componentRoot.app.adminExportCancel()
             else if (componentRoot.picturing) componentRoot.app.closePictures()
-            else if (a.groupEdit.open) componentRoot.app.closeGroup()
-            else if (a.picker.open) componentRoot.app.closePicker()
+            else if (componentRoot.grp.open) componentRoot.app.closeGroup()
+            else if (componentRoot.pkr.open) componentRoot.app.closePicker()
             else if (a.viewingHistory) componentRoot.app.closeStockHistory()
             else componentRoot.app.go("admin_home")
         }
     }
     Item {
         anchors.fill: parent
-        visible: !componentRoot.exporting && !a.picker.open  // nothing shows round a list being chosen from
+        visible: !componentRoot.exporting && !componentRoot.pkr.open  // nothing shows round a list being chosen from
         Row {
             x: 8
             y: 64
@@ -110,7 +113,7 @@ Item {
             y: 216
             width: 500
             spacing: 16
-            visible: a.list.length === 0
+            visible: (a.list || []).length === 0
             Label {
                 width: 500
                 horizontalAlignment: Text.AlignHCenter
@@ -172,7 +175,7 @@ Item {
             y: 64
             width: 480
             height: 696
-            property bool busy: a.pricing || !!a.editingCost || a.receiving || a.correcting || !!a.editingTare || !!a.editingThreshold || !!a.editingSelling || !!a.viewingHistory || !!a.attaching || !!a.marking || !!a.picker.open
+            property bool busy: !!(a.pricing || a.editingCost || a.receiving || a.correcting || a.editingTare || a.editingThreshold || a.editingSelling || a.viewingHistory || a.attaching || a.marking || componentRoot.pkr.open)
             id: detail
             Label {
                 visible: !a.viewingHistory
@@ -232,7 +235,7 @@ Item {
                         }
                         Row {
                             spacing: 8
-                            Btn { width: 226; height: 48; enabled: a.marks.length > 0; selected: a.marks.some(function(mark) { return mark.on }); text: a.marksText; onTapped: componentRoot.app.openMarks() }
+                            Btn { width: 226; height: 48; enabled: (a.marks || []).length > 0; selected: (a.marks || []).some(function(mark) { return mark.on }); text: a.marksText || ""; onTapped: componentRoot.app.openMarks() }
                             Btn { width: 226; height: 48; selected: a.hidden; text: a.hidden ? "Hidden from sale screen" : "On the sale screen"; onTapped: componentRoot.app.toggleHidden() }
                         }
                         Row {
@@ -335,7 +338,7 @@ Item {
                 y: 64
                 width: 480
                 height: 560
-                visible: detail.busy && !a.correcting && !a.attaching && !a.marking && !a.viewingHistory && !a.editingSelling && !a.picker.open
+                visible: detail.busy && !a.correcting && !a.attaching && !a.marking && !a.viewingHistory && !a.editingSelling && !componentRoot.pkr.open
                 Label {
                     font.pixelSize: Theme.fontH2
                     text: a.editingThreshold
@@ -574,14 +577,14 @@ Item {
             width: 1024
             height: 712
             z: 2
-            visible: !!a.pictures.open
-            pictures: a.pictures
-            productName: a.name
+            visible: !!componentRoot.pic.open
+            pictures: componentRoot.pic
+            productName: a.name || ""
             message: v.message
         }
     }
-    ChoicePicker { app: componentRoot.app; p: a.picker || ({}); visible: !componentRoot.exporting && !!p.open && !a.groupEdit.open }
-    GroupEditor { app: componentRoot.app; g: a.groupEdit || ({}); visible: !componentRoot.exporting && !!g.open }
+    ChoicePicker { app: componentRoot.app; p: componentRoot.pkr; visible: !componentRoot.exporting && !!p.open && !componentRoot.grp.open }
+    GroupEditor { app: componentRoot.app; g: componentRoot.grp; visible: !componentRoot.exporting && !!g.open }
 
     // ----- where to save exported CSV -----
     Item {

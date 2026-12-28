@@ -1,13 +1,13 @@
-"""The ways of paying beside cash: what their buttons do, mixed into the controller. The rules are in domain/sale.py."""
+"""The ways of paying beside cash as a composed QObject sub-controller. The rules are in domain/sale.py."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, Protocol
 
-from PySide6.QtCore import Slot
+from PySide6.QtCore import QObject, Slot
 
 from ..data.customers import CustomerStore
 from ..data.invoices import InvoiceStore
@@ -15,12 +15,11 @@ from ..domain.invoices import CUSTOMER_LENGTH, DEFAULT_TERM, TERM_DAYS, TERMS, d
 from ..domain.methods import EXCEPTIONS, FREE_CHANGE, MAX_CHANGE, OtherMethod
 from ..domain.money import money
 from ..domain.refunds import CARDS
-from ..domain.sale import Payment
+from ..domain.sale import Payment, Sale
 from ..domain.stored_value import check_redemption, validate_code
 from ..services.customers import CustomerService
 from ..services.invoices import short_note
-from ..services.till import SaveFailed
-from .state import ControllerHost
+from ..services.till import SaveFailed, Till
 
 MOST_VOUCHERS = 40  # in one payment
 CUSTOMERS = 4  # saved customers on one page
@@ -42,10 +41,72 @@ class Billing:
     cached_total: int = 0
 
 
-class Paying(ControllerHost):
-    """The part of the controller behind the panels of PayScreen.qml that open from Other payment methods."""
+class PayingSession(Protocol):
+    """Explicit checkout boundary required by PayingController."""
 
-    def _reset_paying(self) -> None:
+    @property
+    def till(self) -> Till: ...
+
+    @property
+    def sale(self) -> Sale: ...
+
+    def now(self) -> float: ...
+
+    @property
+    def pay_mode(self) -> str: ...
+
+    @pay_mode.setter
+    def pay_mode(self, value: str) -> None: ...
+
+    @property
+    def entry(self) -> str: ...
+
+    @entry.setter
+    def entry(self, value: str) -> None: ...
+
+    @property
+    def staged_card(self) -> str: ...
+
+    @staged_card.setter
+    def staged_card(self, value: str) -> None: ...
+
+    @property
+    def reversing(self) -> bool: ...
+
+    @reversing.setter
+    def reversing(self, value: bool) -> None: ...
+
+    @property
+    def unsaved(self) -> int | None: ...
+
+    def note_drawer_activity(self) -> None: ...
+    def emit(self, message: str = "") -> None: ...
+    def open_naming(
+        self,
+        purpose: str,
+        text: str = "",
+        *,
+        title: str = "",
+        hint: str = "",
+        done: Callable[[str], str] | None = None,
+    ) -> None: ...
+    def ask_admin(self, then: str, message: str = "", act: Callable[[str], None] | None = None) -> None: ...
+    def split_amount(self) -> int: ...
+    def typed_cents(self) -> int | None: ...
+    def gc_guess(self, code: str) -> str: ...
+    def pay_step(self, change: Callable[[], object]) -> str: ...
+    def finish_or_stay(self, change: int) -> None: ...
+
+
+class PayingController(QObject):
+    """Composed QObject behind the panels of PayScreen.qml that open from Other payment methods."""
+
+    def __init__(self, session: PayingSession, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._session = session
+        self.reset()
+
+    def reset(self) -> None:
         self._other = ""  # the method the owner set up that is open
         self._vouchers = 1
         self._billing: Billing | None = None
@@ -54,104 +115,124 @@ class Paying(ControllerHost):
     # ----- cards -----
 
     @property
+    def can_stage(self) -> bool:
+        sale = self._session.sale
+        return sale.due > 0 and sale.pending is None and self._session.unsaved is None and not sale.mismatch
+
+    @property
     def _can_stage(self) -> bool:
-        sale = self.sale
-        return sale.due > 0 and sale.pending is None and self._unsaved is None and not sale.mismatch
+        return self.can_stage
 
     def _settle_first(self) -> bool:
-        if self.sale.pending:
-            self._emit("Settle the card payment first.")
-        return self.sale.pending is not None
+        if self._session.sale.pending:
+            self._session.emit("Settle the card payment first.")
+        return self._session.sale.pending is not None
 
     @Slot(str)
     def stageCard(self, method: str) -> None:
-        if self._settle_first() or method not in CARDS or self._unsaved is not None or self.sale.due <= 0:
+        if (
+            self._settle_first()
+            or method not in CARDS
+            or self._session.unsaved is not None
+            or self._session.sale.due <= 0
+        ):
             return
-        if self._pay != "others":
-            self._pay, self._entry = "others", ""
-        self._staged_card, self._reversing = method, False
-        self._emit()
+        if self._session.pay_mode != "others":
+            self._session.pay_mode = "others"
+            self._session.entry = ""
+        self._session.staged_card = method
+        self._session.reversing = False
+        self._session.emit()
 
     @Slot()
     def cancelCard(self) -> None:
-        if self._staged_card:
-            self._staged_card = ""
-            if self._pay == "exception":
-                self._pay = "others"
-            self._emit()
+        if self._session.staged_card:
+            self._session.staged_card = ""
+            if self._session.pay_mode == "exception":
+                self._session.pay_mode = "others"
+            self._session.emit()
 
     @Slot()
     def startCard(self) -> None:
         """Start the card payment, once a card that is an exception has been agreed to."""
         if self._settle_first() or not self._can_stage:
             return
-        method = self._staged_card or CARDS[0]
+        method = self._session.staged_card or CARDS[0]
         if method in EXCEPTIONS:
-            self._pay = "exception"
-            self._emit()
+            self._session.pay_mode = "exception"
+            self._session.emit()
         else:
             self._start_card(method)
 
     @Slot()
     def takeException(self) -> None:
-        if self._pay == "exception" and self._staged_card and self._can_stage:
-            self._start_card(self._staged_card)
+        if self._session.pay_mode == "exception" and self._session.staged_card and self._can_stage:
+            self._start_card(self._session.staged_card)
 
     def _start_card(self, method: str) -> None:
-        amount = self._split()
-        problem = self._pay_step(lambda: self.sale.start_card(method, amount))
+        amount = self._session.split_amount()
+        problem = self._session.pay_step(lambda: self._session.sale.start_card(method, amount))
         if problem:  # nothing may go into the terminal that a restart would not know of
-            self._emit(f"Card payment not started, because it could not be saved: {problem}")
+            self._session.emit(f"Card payment not started, because it could not be saved: {problem}")
             return
-        self._pay = "card"
-        self._staged_card, self._reversing, self._entry = "", False, ""
-        self._emit()
+        self._session.pay_mode = "card"
+        self._session.staged_card = ""
+        self._session.reversing = False
+        self._session.entry = ""
+        self._session.emit()
 
     # ----- the methods the owner set up -----
 
-    def _in_use(self) -> list[OtherMethod]:
-        return [method for method in self.till.others.values() if method.active]
+    def in_use(self) -> list[OtherMethod]:
+        return [method for method in self._session.till.others.values() if method.active]
 
     @Slot(str)
     def payOther(self, key: str) -> None:
         """Open one of the methods the owner set up. With no key, the only one there is, or the list of them."""
         if self._settle_first():
             return
-        found = self._in_use()
+        found = self.in_use()
         if not key and len(found) == 1:
             key = found[0].key
         if key and key not in {method.key for method in found}:
             return
-        self._staged_card, self._reversing = "", False
+        self._session.staged_card = ""
+        self._session.reversing = False
         if not key:
-            self._pay = "pick"
+            self._session.pay_mode = "pick"
         else:
-            by_count = self.sale.rules_for(key).denomination > 0
-            if by_count or self._pay not in ("others", "pick"):
-                self._entry = ""  # an amount typed for the split is the one to take in this method
-            self._reset_paying()
-            self._other, self._pay = key, "voucher" if by_count else "amount"
-        self._emit()
+            by_count = self._session.sale.rules_for(key).denomination > 0
+            if by_count or self._session.pay_mode not in ("others", "pick"):
+                self._session.entry = ""  # an amount typed for the split is the one to take in this method
+            self.reset()
+            self._other = key
+            self._session.pay_mode = "voucher" if by_count else "amount"
+        self._session.emit()
 
     @Slot(int)
     def voucherStep(self, by: int) -> None:
         self._vouchers = max(1, min(self._vouchers + by, self._most_vouchers()))
-        self._emit()
+        self._session.emit()
 
     def _most_vouchers(self) -> int:
         """As many as one payment may have, and none that would pay for nothing."""
-        return min(self.sale.vouchers_for(self._other), MOST_VOUCHERS) if self._other else 1
+        return min(self._session.sale.vouchers_for(self._other), MOST_VOUCHERS) if self._other else 1
 
     def _offered(self) -> tuple[Payment | None, str]:
         """What the panel would take now, or why it cannot."""
-        sale = self.sale
-        if self._pay not in ("voucher", "amount") or not self._other or sale.mismatch or self._unsaved is not None:
+        sale = self._session.sale
+        if (
+            self._session.pay_mode not in ("voucher", "amount")
+            or not self._other
+            or sale.mismatch
+            or self._session.unsaved is not None
+        ):
             return None, ""
         rules = sale.rules_for(self._other)
         if rules.denomination:
             received = self._vouchers * rules.denomination
         else:
-            received = self._typed_cents() or sale.due_for(self._other)
+            received = self._session.typed_cents() or sale.due_for(self._other)
         if problem := sale.refuses(self._other):
             return None, problem
         if not sale.due_for(self._other):
@@ -163,14 +244,14 @@ class Paying(ControllerHost):
                 return None, f"It gives {money(MAX_CHANGE)} in change at most."
             return None, f"It gives no change, so take {money(sale.due_for(self._other))} at most."
 
-    def _other_view(self) -> dict[str, Any]:
-        if self._pay not in ("voucher", "amount"):
+    def other_view(self) -> dict[str, Any]:
+        if self._session.pay_mode not in ("voucher", "amount"):
             return {}
-        sale, rules = self.sale, self.sale.rules_for(self._other)
+        sale, rules = self._session.sale, self._session.sale.rules_for(self._other)
         offer, problem = self._offered()
         applied = offer.applied if offer else 0
-        name = self.till.method_name(self._other)
-        typed = self._typed_cents() or sale.due_for(self._other)
+        name = self._session.till.method_name(self._other)
+        typed = self._session.typed_cents() or sale.due_for(self._other)
         face = self._vouchers * rules.denomination if rules.denomination else typed
         if offer and offer.change > FREE_CHANGE:
             problem = f"Change above {money(FREE_CHANGE)} needs the admin passcode."
@@ -200,25 +281,27 @@ class Paying(ControllerHost):
         if offer is None:
             return
         if offer.change > FREE_CHANGE:
-            question = f"Give {money(offer.change)} in change for {self.till.method_name(self._other)}"
-            self._ask_admin("", question, act=lambda admin: self._take_other(offer, admin=True))
+            question = f"Give {money(offer.change)} in change for {self._session.till.method_name(self._other)}"
+            self._session.ask_admin("", question, act=lambda admin: self._take_other(offer, admin=True))
         else:
             self._take_other(offer)
 
     def _take_other(self, offer: Payment, admin: bool = False) -> None:
-        self._reversing, self._staged_card = False, ""
-        problem = self._pay_step(lambda: self.sale.pay_other(offer.method, offer.received, admin))
+        self._session.reversing = False
+        self._session.staged_card = ""
+        problem = self._session.pay_step(lambda: self._session.sale.pay_other(offer.method, offer.received, admin))
         if problem:
             what = "Vouchers not recorded. Hand them back"
             if offer.rules and not offer.rules.denomination:
                 what = "Payment not recorded. Hand it back"
-            self._emit(f"{what} or try again: {problem}")
+            self._session.emit(f"{what} or try again: {problem}")
             return
         if offer.change:
-            self._drawer_activity += 1
-        self._pay, self._entry = "cash", ""
-        self._reset_paying()
-        self._finish_or_stay(offer.change)
+            self._session.note_drawer_activity()
+        self._session.pay_mode = "cash"
+        self._session.entry = ""
+        self.reset()
+        self._session.finish_or_stay(offer.change)
 
     # ----- gift cards & store credit -----
 
@@ -227,14 +310,16 @@ class Paying(ControllerHost):
         """Open the gift card redemption panel from Other payment methods."""
         if self._settle_first() or not self._can_stage:
             return
-        self._reset_paying()
-        self._pay = "giftcard"
-        self._staged_card, self._reversing, self._entry = "", False, ""
-        self._emit()
+        self.reset()
+        self._session.pay_mode = "giftcard"
+        self._session.staged_card = ""
+        self._session.reversing = False
+        self._session.entry = ""
+        self._session.emit()
 
     @Slot()
     def giftCardPayEnterCode(self) -> None:
-        if self._pay != "giftcard":
+        if self._session.pay_mode != "giftcard":
             return
 
         def take(text: str) -> str:
@@ -242,12 +327,12 @@ class Paying(ControllerHost):
                 code = validate_code(text)
             except ValueError as error:
                 return str(error)
-            if problem := self._gc_guess(code):
+            if problem := self._session.gc_guess(code):
                 return problem
             self._gc_code = code
             return ""
 
-        self._open_naming(
+        self._session.open_naming(
             "gc_pay_code",
             self._gc_code,
             title="Gift card code",
@@ -258,34 +343,34 @@ class Paying(ControllerHost):
     @Slot(str)
     def giftCardPayLookup(self, code: str) -> None:
         """Set and look up a gift card code directly (e.g. from barcode scan)."""
-        if self._pay != "giftcard":
+        if self._session.pay_mode != "giftcard":
             return
         try:
             code = validate_code(code)
         except ValueError as error:
-            self._emit(str(error))
+            self._session.emit(str(error))
             return
-        if problem := self._gc_guess(code):
-            self._emit(problem)
+        if problem := self._session.gc_guess(code):
+            self._session.emit(problem)
             return
         self._gc_code = code
-        self._emit()
+        self._session.emit()
 
     def _gift_card_offer(self) -> tuple[str, int, int, str]:
         """Return (code, balance, applying, problem) for the gift card redemption panel."""
-        sale = self.sale
-        if self._pay != "giftcard" or sale.mismatch or self._unsaved is not None:
+        sale = self._session.sale
+        if self._session.pay_mode != "giftcard" or sale.mismatch or self._session.unsaved is not None:
             return "", 0, 0, ""
         code = self._gc_code
         if not code:
             return "", 0, 0, ""
-        summary = self.till.gift_card_summary(code)
+        summary = self._session.till.gift_card_summary(code)
         if summary is None:
             return code, 0, 0, f"Gift card {code} was not found."
         balance = summary.balance
         if balance <= 0:
             return code, 0, 0, f"Gift card {code} has $0.00 remaining."
-        typed = self._typed_cents()
+        typed = self._session.typed_cents()
         applying = typed if typed is not None and typed > 0 else min(balance, sale.due)
         try:
             check_redemption(balance, applying, sale.due)
@@ -293,8 +378,8 @@ class Paying(ControllerHost):
             return code, balance, applying, str(error)
         return code, balance, applying, ""
 
-    def _gift_card_view(self) -> dict[str, Any]:
-        if self._pay != "giftcard":
+    def gift_card_view(self) -> dict[str, Any]:
+        if self._session.pay_mode != "giftcard":
             return {}
         code, balance, applying, problem = self._gift_card_offer()
         found = bool(code) and (balance > 0 or problem.endswith("$0.00 remaining."))
@@ -313,20 +398,22 @@ class Paying(ControllerHost):
 
     @Slot()
     def redeemGiftCard(self) -> None:
-        if self._settle_first() or not self._can_stage or self._pay != "giftcard":
+        if self._settle_first() or not self._can_stage or self._session.pay_mode != "giftcard":
             return
         code, balance, applying, problem = self._gift_card_offer()
         if problem or not code or applying <= 0:
-            self._emit(problem or "Enter a gift card code.")
+            self._session.emit(problem or "Enter a gift card code.")
             return
-        self._reversing, self._staged_card = False, ""
-        err = self._pay_step(lambda: self.sale.pay_gift_card(code, applying, balance))
+        self._session.reversing = False
+        self._session.staged_card = ""
+        err = self._session.pay_step(lambda: self._session.sale.pay_gift_card(code, applying, balance))
         if err:
-            self._emit(f"Gift card payment not recorded: {err}")
+            self._session.emit(f"Gift card payment not recorded: {err}")
             return
-        self._pay, self._entry = "cash", ""
-        self._reset_paying()
-        self._finish_or_stay(0)
+        self._session.pay_mode = "cash"
+        self._session.entry = ""
+        self.reset()
+        self._session.finish_or_stay(0)
 
     # ----- invoices -----
 
@@ -335,26 +422,28 @@ class Paying(ControllerHost):
         """Make out an invoice for the split amount, which is all that is due when nothing was typed."""
         if self._settle_first() or not self._can_stage:
             return
-        if self.sale.invoice:
-            self._emit("This sale has an invoice already. Reverse the payments to change it.")
+        if self._session.sale.invoice:
+            self._session.emit("This sale has an invoice already. Reverse the payments to change it.")
             return
-        amount = self._split() if self._pay == "others" else self.sale.due
-        self._reset_paying()
-        self._pay = "invoice"
+        amount = self._session.split_amount() if self._session.pay_mode == "others" else self._session.sale.due
+        self.reset()
+        self._session.pay_mode = "invoice"
         self._billing = Billing(
             amount,
-            term=self.till.invoice_default_terms,
-            customer=self.sale.customer_name,
-            customer_id=self.sale.customer_id,
+            term=self._session.till.invoice_default_terms,
+            customer=self._session.sale.customer_name,
+            customer_id=self._session.sale.customer_id,
         )
-        self._staged_card, self._reversing, self._entry = "", False, ""
-        self._emit()
+        self._session.staged_card = ""
+        self._session.reversing = False
+        self._session.entry = ""
+        self._session.emit()
 
     def _customer_page(self, bill: Billing) -> tuple[tuple[str, ...], int]:
         key = (bill.query, bill.page)
         if bill.cached_key == key:
             return bill.cached_names, bill.cached_total
-        names, total = InvoiceStore(self.till.store).customer_page(
+        names, total = InvoiceStore(self._session.till.store).customer_page(
             bill.query,
             limit=CUSTOMERS,
             offset=bill.page * CUSTOMERS,
@@ -367,11 +456,11 @@ class Paying(ControllerHost):
         return bill.cached_names, bill.cached_total
 
     def _invoice_today(self) -> datetime:
-        return datetime.fromtimestamp(self.now()).astimezone()
+        return datetime.fromtimestamp(self._session.now()).astimezone()
 
-    def _invoice_view(self) -> dict[str, Any]:
+    def invoice_view(self) -> dict[str, Any]:
         bill = self._billing
-        if bill is None or self._pay != "invoice":
+        if bill is None or self._session.pay_mode != "invoice":
             return {}
         names, total = self._customer_page(bill)
         pages = max((total - 1) // CUSTOMERS + 1, 1)
@@ -388,24 +477,24 @@ class Paying(ControllerHost):
             "saved": [{"name": name, "on": name == bill.customer} for name in names],
             "page": bill.page,
             "pages": pages,
-            "remaining": money(self.sale.due - bill.amount) if self.sale.due > bill.amount else "",
+            "remaining": money(self._session.sale.due - bill.amount) if self._session.sale.due > bill.amount else "",
         }
 
     @Slot(str)
     def invoiceTerm(self, term: str) -> None:
-        if self._billing and self._pay == "invoice" and term in TERM_DAYS:
+        if self._billing and self._session.pay_mode == "invoice" and term in TERM_DAYS:
             self._billing.term = term
-            self._emit()
+            self._session.emit()
 
     @Slot(str)
     def invoiceCustomer(self, name: str) -> None:
         if not self._billing:
             return
-        found = CustomerStore(self.till.store).find_by_name(name)
+        found = CustomerStore(self._session.till.store).find_by_name(name)
         if found is not None and found.active and found.name == name:
             self._billing.customer = found.name
             self._billing.customer_id = found.id
-            self._emit()
+            self._session.emit()
 
     @Slot(int)
     def invoiceCustomersTurn(self, by: int) -> None:
@@ -413,7 +502,7 @@ class Paying(ControllerHost):
             _, total = self._customer_page(self._billing)
             last = max(total - 1, 0) // CUSTOMERS
             self._billing.page = max(0, min(self._billing.page + by, last))
-            self._emit()
+            self._session.emit()
 
     @Slot()
     def invoiceFilterCustomers(self) -> None:
@@ -431,10 +520,10 @@ class Paying(ControllerHost):
 
     @Slot()
     def invoiceClearFilter(self) -> None:
-        if self._billing and self._pay == "invoice":
+        if self._billing and self._session.pay_mode == "invoice":
             self._billing.query = ""
             self._billing.page = 0
-            self._emit()
+            self._session.emit()
 
     @Slot()
     def invoiceTypeCustomer(self) -> None:
@@ -445,10 +534,10 @@ class Paying(ControllerHost):
                 return f"Use {CUSTOMER_LENGTH} letters or fewer."
             if self._billing:
                 # Someone in the directory stays one customer, however their name is typed.
-                customers = CustomerStore(self.till.store)
+                customers = CustomerStore(self._session.till.store)
                 found = customers.find_by_name(name)
                 if found is None and not name.isascii():
-                    canonical = InvoiceStore(self.till.store).canonical_customer(name)
+                    canonical = InvoiceStore(self._session.till.store).canonical_customer(name)
                     if canonical is not None:
                         found = customers.find_by_name(canonical)
                 if found is not None:
@@ -471,31 +560,32 @@ class Paying(ControllerHost):
         self._invoice_types("Note on the invoice", take, self._billing.note if self._billing else "")
 
     def _invoice_types(self, title: str, take: Callable[[str], str], text: str = "") -> None:
-        if self._billing and self._pay == "invoice":
-            self._open_naming("invoice", text, title=title, done=take)
+        if self._billing and self._session.pay_mode == "invoice":
+            self._session.open_naming("invoice", text, title=title, done=take)
 
     @Slot()
     def acceptInvoice(self) -> None:
         bill = self._billing
-        if bill is None or self._pay != "invoice" or not bill.customer or not self._can_stage:
+        if bill is None or self._session.pay_mode != "invoice" or not bill.customer or not self._can_stage:
             return
         customer_id = bill.customer_id
         customer_name = bill.customer
         if customer_id is None:
             try:
-                ensured = CustomerService(self.till).ensure(customer_name)
+                ensured = CustomerService(self._session.till).ensure(customer_name)
                 customer_id = ensured.id
                 customer_name = ensured.name
             except (SaveFailed, ValueError) as error:
-                self._emit(f"Invoice not recorded. Try again: {error}")
+                self._session.emit(f"Invoice not recorded. Try again: {error}")
                 return
         due_at = due_date_for(self._invoice_today().date(), bill.term)
-        problem = self._pay_step(
-            lambda: self.sale.pay_invoice(bill.amount, customer_name, bill.note, due_at, customer_id)
+        problem = self._session.pay_step(
+            lambda: self._session.sale.pay_invoice(bill.amount, customer_name, bill.note, due_at, customer_id)
         )
         if problem:
-            self._emit(f"Invoice not recorded. Try again: {problem}")
+            self._session.emit(f"Invoice not recorded. Try again: {problem}")
             return
-        self._pay, self._entry = "cash", ""
-        self._reset_paying()
-        self._finish_or_stay(0)
+        self._session.pay_mode = "cash"
+        self._session.entry = ""
+        self.reset()
+        self._session.finish_or_stay(0)

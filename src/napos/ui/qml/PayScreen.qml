@@ -107,7 +107,7 @@ Item {
                     enabled: p.canStageCard
                     reason: "Nothing due"
                     text: p.cards[0]
-                    onTapped: componentRoot.app.stageCard(text)
+                    onTapped: componentRoot.app.paying.stageCard(text)
                 }
                 Btn {
                     width: 128
@@ -115,7 +115,7 @@ Item {
                     size: 18
                     enabled: p.canStageCard && p.others.length > 0
                     text: p.othersText
-                    onTapped: componentRoot.app.payOther("")
+                    onTapped: componentRoot.app.paying.payOther("")
                 }
                 Btn {
                     width: 128
@@ -125,9 +125,9 @@ Item {
                     enabled: p.canStageCard
                     reason: "Nothing due"
                     text: p.cards[1]
-                    onTapped: componentRoot.app.stageCard(text)
+                    onTapped: componentRoot.app.paying.stageCard(text)
                 }
-                Btn { width: 128; height: 108; size: 20; text: "Invoice"; enabled: p.canStageCard && !p.hasInvoice; reason: p.hasInvoice ? "Already invoiced" : "Nothing due"; onTapped: componentRoot.app.payInvoice() }
+                Btn { width: 128; height: 108; size: 20; text: "Invoice"; enabled: p.canStageCard && !p.hasInvoice; reason: p.hasInvoice ? "Already invoiced" : "Nothing due"; onTapped: componentRoot.app.paying.payInvoice() }
             }
 
             Keypad { app: componentRoot.app; x: 272 }
@@ -154,7 +154,7 @@ Item {
                 text: "Gift card"
                 enabled: p.canStageCard
                 reason: "Nothing due"
-                onTapped: componentRoot.app.payGiftCard()
+                onTapped: componentRoot.app.paying.payGiftCard()
             }
 
             Row {
@@ -166,7 +166,7 @@ Item {
                     height: 64
                     size: 18
                     text: p.stagedCard !== "" ? "Cancel" : "Back to cash"
-                    onTapped: p.stagedCard !== "" ? componentRoot.app.cancelCard() : componentRoot.app.payMode("cash")
+                    onTapped: p.stagedCard !== "" ? componentRoot.app.paying.cancelCard() : componentRoot.app.payMode("cash")
                 }
                 Btn {
                     objectName: "payStartCardBtn"
@@ -177,7 +177,7 @@ Item {
                     size: 22
                     enabled: p.canStageCard
                     text: "Start " + p.stagedCard + " " + p.splitAmount
-                    onTapped: componentRoot.app.startCard()
+                    onTapped: componentRoot.app.paying.startCard()
                 }
             }
         }

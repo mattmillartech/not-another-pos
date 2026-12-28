@@ -38,16 +38,17 @@ Rectangle {
     color: Theme.windowBg
 
     // Where an admin screen stands: the screen, and where its Back leads.
-    readonly property string place: app.view.screen + "|" + (screenLoader.item && screenLoader.item.backTarget !== undefined ? screenLoader.item.backTarget : "")
+    readonly property var nav: componentRoot.app.navigation
+    readonly property string place: nav.screen + "|" + (screenLoader.item && screenLoader.item.backTarget !== undefined ? screenLoader.item.backTarget : "")
     property bool wasAdmin: false
     onPlaceChanged: {
-        const admin = !!app.view.adminScreen
+        const admin = !!nav.adminScreen
         if (admin || wasAdmin) shieldTimer.restart()
         wasAdmin = admin
     }
     Timer { id: shieldTimer; interval: Qt.styleHints.mouseDoubleClickInterval }
     // The passcode asked from the unknown-code card opens, and cancels back, under the same finger.
-    readonly property bool askedFromCard: !!app.view.lock.title && !!app.view.unknownCode
+    readonly property bool askedFromCard: !!nav.lock.title && !!nav.unknownCode
     onAskedFromCardChanged: shieldTimer.restart()
 
     Rectangle {
@@ -62,7 +63,7 @@ Rectangle {
             id: screenLoader
             anchors.fill: parent
             sourceComponent: {
-                switch (componentRoot.app.view.screen) {
+                switch (componentRoot.nav.screen) {
                 case "setup": return setupScreenComponent
                 case "start": return startScreenComponent
                 case "pay": return payScreenComponent
@@ -93,15 +94,15 @@ Rectangle {
         }
         Loader {
             anchors.fill: parent
-            sourceComponent: componentRoot.app.view.drawer.kind ? drawerScreenComponent : null
+            sourceComponent: componentRoot.nav.drawer.kind ? drawerScreenComponent : null
         }
         Loader {
             anchors.fill: parent
-            sourceComponent: (componentRoot.app.view.receiptPreview && componentRoot.app.view.receiptPreview.open) ? receiptPreviewModalComponent : null
+            sourceComponent: (componentRoot.nav.receiptPreview && componentRoot.nav.receiptPreview.open) ? receiptPreviewModalComponent : null
         }
         Loader {
             anchors.fill: parent
-            sourceComponent: componentRoot.app.view.lock.title ? lockScreenComponent : componentRoot.app.view.naming.title ? nameScreenComponent : null
+            sourceComponent: componentRoot.nav.lock.title ? lockScreenComponent : componentRoot.nav.naming.title ? nameScreenComponent : null
         }
         // The second tap of a double tap must not reach what has just taken this one's place.
         // Touches and clicks only: the scanner and keyboard are not held up.

@@ -15,7 +15,7 @@ Item {
         section: true
         title: "Backups"
         backText: screen.b.choosing ? "Backups" : "Settings"
-        onBack: screen.b.choosing ? screen.app.backupCancelChoose() : screen.app.go("settings")
+        onBack: screen.b.choosing ? screen.app.backups.cancelChoose() : screen.app.go("settings")
     }
 
     Column {
@@ -43,8 +43,8 @@ Item {
         }
         Row {
             spacing: 8
-            Btn { width: 272; height: 72; primary: !screen.b.folder; text: screen.b.folder ? "Change folder" : "Choose folder"; onTapped: screen.app.backupChoose() }
-            Btn { width: 272; height: 72; text: screen.b.busy ? "Backing up..." : "Back up now"; enabled: !!screen.b.folder && !screen.b.busy; reason: screen.b.folder ? "" : "Choose a folder first"; onTapped: screen.app.backupNow() }
+            Btn { width: 272; height: 72; primary: !screen.b.folder; text: screen.b.folder ? "Change folder" : "Choose folder"; onTapped: screen.app.backups.choose() }
+            Btn { width: 272; height: 72; text: screen.b.busy ? "Backing up..." : "Back up now"; enabled: !!screen.b.folder && !screen.b.busy; reason: screen.b.folder ? "" : "Choose a folder first"; onTapped: screen.app.backups.backupNow() }
         }
         Label {
             width: 700
@@ -59,10 +59,10 @@ Item {
         y: 64
         visible: !!screen.b.choosing
         f: screen.b.files || ({})
-        onUp: screen.app.backupUp()
-        onRoot: path => screen.app.backupBrowse(path)
-        onPicked: path => screen.app.backupBrowse(path)
-        onTurned: delta => screen.app.backupFolderTurn(delta)
+        onUp: screen.app.backups.up()
+        onRoot: path => screen.app.backups.browse(path)
+        onPicked: path => screen.app.backups.browse(path)
+        onTurned: delta => screen.app.backups.folderTurn(delta)
     }
     Column {
         x: 640
@@ -70,9 +70,9 @@ Item {
         spacing: 16
         visible: !!screen.b.choosing
         Label { width: 360; wrapMode: Text.WordWrap; text: "Choose where the copies go, best on a USB stick. The till makes a folder of its own there." }
-        Btn { width: 360; height: 72; primary: true; text: (screen.b.files || {}).busy ? "Checking folder..." : "Use this folder"; enabled: !(screen.b.files || {}).busy; onTapped: screen.app.backupUseHere() }
-        Btn { width: 360; height: 64; text: "Look again"; enabled: !(screen.b.files || {}).busy; onTapped: screen.app.backupRefreshChooser() }
-        Btn { width: 360; height: 64; text: "Cancel"; onTapped: screen.app.backupCancelChoose() }
+        Btn { width: 360; height: 72; primary: true; text: (screen.b.files || {}).busy ? "Checking folder..." : "Use this folder"; enabled: !(screen.b.files || {}).busy; onTapped: screen.app.backups.useHere() }
+        Btn { width: 360; height: 64; text: "Look again"; enabled: !(screen.b.files || {}).busy; onTapped: screen.app.backups.refreshChooser() }
+        Btn { width: 360; height: 64; text: "Cancel"; onTapped: screen.app.backups.cancelChoose() }
         Label { width: 360; wrapMode: Text.Wrap; maximumLineCount: 6; elide: Text.ElideRight; color: Theme.danger; font.bold: true; text: (screen.b.files || {}).error || "" }
     }
 

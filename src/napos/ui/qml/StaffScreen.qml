@@ -38,7 +38,7 @@ Item {
             ListRow {
                 width: 488; height: 68
                 selected: !!modelData.on
-                onTapped: screen.app.staffPick(modelData.name)
+                onTapped: screen.app.staff.pick(modelData.name)
                 Label {
                     x: 14; y: 10; width: 460
                     font.pixelSize: Theme.fontBody; font.bold: true
@@ -69,7 +69,7 @@ Item {
         page: screen.s.page || 0
         pages: screen.s.pages || 1
         controlsEnabled: !screen.editing
-        onTurned: function(delta) { screen.app.staffTurn(delta) }
+        onTurned: function(delta) { screen.app.staff.turn(delta) }
     }
 
     Column {
@@ -85,7 +85,7 @@ Item {
                 elide: Text.ElideRight
                 text: screen.one.name || ""
             }
-            Btn { width: 128; height: 48; text: "Rename"; onTapped: screen.app.staffRename() }
+            Btn { width: 128; height: 48; text: "Rename"; onTapped: screen.app.staff.rename() }
         }
 
         Column {
@@ -113,7 +113,7 @@ Item {
                 width: 480; height: 56
                 primary: !screen.one.active
                 text: screen.one.active ? "Active on till. Tap to deactivate" : "Deactivated. Tap to reactivate"
-                onTapped: screen.app.staffToggleActive()
+                onTapped: screen.app.staff.toggleActive()
             }
             Label {
                 width: 480
@@ -215,6 +215,6 @@ Item {
         enabled: !screen.editing
         selected: true
         text: "Add staff member"
-        onTapped: screen.app.staffAdd()
+        onTapped: screen.app.staff.add()
     }
 }
