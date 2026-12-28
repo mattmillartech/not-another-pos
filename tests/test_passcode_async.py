@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ from trial import open_past_setup, wait_for_passcode
 
 from napos import demo
 from napos.domain.access import Person
+from napos.domain.shop import ShopProfile
 from napos.services import access
 from napos.services.till import open_trial
 from napos.ui import controller as controller_mod
@@ -42,16 +44,26 @@ def test_setup_ok_and_lock_ok_return_quickly_and_run_argon2_off_main_thread(
     hash_threads: list[int] = []
     check_threads: list[int] = []
     db_threads: list[int] = []
+    worker_started = threading.Event()
+    worker_release = threading.Event()
 
     real_hash = access.hash_passcode
     real_check = access.check
 
     def traced_hash(code: str) -> str:
-        hash_threads.append(threading.get_ident())
+        thread = threading.get_ident()
+        assert thread != main_tid
+        hash_threads.append(thread)
+        worker_started.set()
+        assert worker_release.wait(5)
         return real_hash(code)
 
     def traced_check(people: list[Person], code: str, now: float) -> access.Attempt:
-        check_threads.append(threading.get_ident())
+        thread = threading.get_ident()
+        assert thread != main_tid
+        check_threads.append(thread)
+        worker_started.set()
+        assert worker_release.wait(5)
         return real_check(people, code, now)
 
     monkeypatch.setattr(controller_mod, "hash_passcode", traced_hash)
@@ -65,9 +77,9 @@ def test_setup_ok_and_lock_ok_return_quickly_and_run_argon2_off_main_thread(
         db_threads.append(threading.get_ident())
         real_put_people(people)  # type: ignore[arg-type]
 
-    def traced_finish_setup(admin: Person) -> None:
+    def traced_finish_setup(admin: Person, shop: ShopProfile | None = None) -> None:
         db_threads.append(threading.get_ident())
-        real_finish_setup(admin)
+        real_finish_setup(admin, shop)
 
     monkeypatch.setattr(till.store, "put_people", traced_put_people)
     monkeypatch.setattr(till.store, "finish_setup", traced_finish_setup)
@@ -82,14 +94,14 @@ def test_setup_ok_and_lock_ok_return_quickly_and_run_argon2_off_main_thread(
         for digit in "4821":
             controller.setupKey(digit)
 
-        started = time.perf_counter()
+        worker_started.clear()
+        worker_release.clear()
         controller.setupOk()
-        setup_elapsed_ms = (time.perf_counter() - started) * 1000.0
-
-        assert setup_elapsed_ms < 5.0, f"setupOk blocked UI thread for {setup_elapsed_ms:.2f} ms"
+        assert worker_started.wait(5)
         assert controller._setup_busy
         assert controller.view["setup"]["dots"] == ""
 
+        worker_release.set()
         wait_for_passcode(controller)
         assert not till.needs_setup
         assert controller.view["screen"] == "start"
@@ -106,19 +118,21 @@ def test_setup_ok_and_lock_ok_return_quickly_and_run_argon2_off_main_thread(
         for digit in "4821":
             controller.lockKey(digit)
 
-        started = time.perf_counter()
+        worker_started.clear()
+        worker_release.clear()
         controller.lockOk()
-        lock_elapsed_ms = (time.perf_counter() - started) * 1000.0
-
-        assert lock_elapsed_ms < 5.0, f"lockOk blocked UI thread for {lock_elapsed_ms:.2f} ms"
+        assert worker_started.wait(5)
         assert controller._lock is not None and controller._lock.busy
         assert controller.view["lock"]["dots"] == ""
 
+        worker_release.set()
         wait_for_passcode(controller)
         assert controller.view["screen"] == "admin"
         assert len(check_threads) == 1 and check_threads[0] != main_tid
         assert db_threads == [main_tid]
     finally:
+        worker_release.set()
+        _drain_bg(controller)
         till.close()
 
 
@@ -297,6 +311,47 @@ def test_lock_cancel_discards_late_callback_for_admin_unlock_and_gated_action(
     _drain_bg(controller)
     assert controller._drawer_action is not None and not controller._drawer_action.done
     assert controller.till.store.db.execute("SELECT count(*) FROM cash_drawer_event").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+def test_pending_check_preserves_failures_and_rejects_changed_accounts(
+    qt_app: QGuiApplication, monkeypatch: pytest.MonkeyPatch, cancel: bool
+) -> None:
+    started = threading.Event()
+    release = threading.Event()
+    real_check = access.check
+
+    def delayed_check(people: list[Person], code: str, now: float) -> access.Attempt:
+        result = real_check(people, code, now)
+        started.set()
+        release.wait(timeout=5)
+        return result
+
+    monkeypatch.setattr(controller_mod, "check", delayed_check)
+    controller = Controller()
+    try:
+        controller.start("Alex")
+        controller.go("admin")
+        for digit in "0000" if cancel else demo.ADMIN_PASSCODE:
+            controller.lockKey(digit)
+        controller.lockOk()
+        assert started.wait(timeout=5)
+        if cancel:
+            controller.lockCancel()
+        else:
+            owner = controller.till.admins()[0]
+            controller.till.keep([replace(owner, passcode="")])
+        release.set()
+        _drain_bg(controller)
+        assert not controller._elevated
+        assert controller.till.admins()[0].failures == int(cancel)
+        if not cancel:
+            assert "Passcode settings changed" in controller.view["lock"]["message"]
+    finally:
+        release.set()
+        _drain_bg(controller)
+        controller.close()
+        controller.till.close()
 
 
 def test_set_passcode_during_gated_action_hashes_once_and_runs_zero_checks(

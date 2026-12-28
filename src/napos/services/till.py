@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import secrets
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -14,6 +15,7 @@ from uuid import uuid4
 
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
+from .. import demo
 from ..data.database import connect
 from ..data.keys import create_key, read_key, recovery_text, sync_folder
 from ..data.lock import FolderLock
@@ -23,21 +25,24 @@ from ..data.store import (
     CatalogDecision,
     DayClose,
     DayTotals,
+    DrawerCount,
     Handover,
     PastSale,
     Quote,
+    SavedReceipt,
     Store,
     check_drawer_event,
 )
 from ..devices.base import DeviceError, Patience
-from ..devices.drawer import DrawerDevice, PrinterDrawer, drawer_connected, drawer_simulated, open_cash_drawer
-from ..domain.access import MAX_WAIT, Person, usable, wait_after
+from ..devices.drawer import CashDrawer, PrinterDrawer
+from ..domain.access import MAX_WAIT, NAME_LENGTH, Person, tidy_name, usable, wait_after
 from ..domain.devices import DeviceSettings
 from ..domain.discount import Discount
 from ..domain.methods import MAX_ACTIVE, OtherMethod
 from ..domain.refunds import CARDS, Method
 from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale
 from ..domain.scale import WeighSettings
+from ..domain.shop import ShopProfile
 from ..domain.tax import TaxSettings
 from .access import Attempt, check, hash_passcode
 
@@ -61,13 +66,37 @@ class Resumed:
     staff_discounts_cleared: bool = False
 
 
+def _plain_save_error(error: Exception) -> str:
+    """Turn a raw database or OS error into plain recovery guidance for the clerk."""
+    text = str(error)
+    detail = text.lower()
+    if (isinstance(error, OSError) and error.errno == errno.ENOSPC) or any(
+        hint in detail for hint in ("disk full", "disk is full", "no space left", "enospc")
+    ):
+        return "The disk is full. Free some space and try again."
+    if any(hint in detail for hint in ("locked", "busy")):
+        return "The database is busy. Wait a moment and try again."
+    if (
+        isinstance(error, PermissionError)
+        or (isinstance(error, OSError) and error.errno in (errno.EACCES, errno.EPERM, errno.EROFS))
+        or any(hint in detail for hint in ("readonly", "read-only", "permission denied", "access is denied"))
+    ):
+        return "Cannot write to the till folder. Check permissions and try again."
+    if isinstance(error, ValueError) and text:
+        return text
+    if isinstance(error, sqlcipher.IntegrityError) and text and "constraint failed" not in detail:
+        return text
+    return "Could not save to the till database. Try again."
+
+
 @contextmanager
 def writing() -> Iterator[None]:
     """Turn whatever stops a write into SaveFailed."""
     try:
         yield
     except (sqlcipher.Error, OSError, ValueError) as error:
-        raise SaveFailed(str(error)) from error
+        logging.getLogger(__name__).exception("database write failed")
+        raise SaveFailed(_plain_save_error(error)) from error
 
 
 class Till:
@@ -80,7 +109,7 @@ class Till:
         self,
         store: Store,
         saves: bool = True,
-        drawer: DrawerDevice | None = None,
+        drawer: CashDrawer | None = None,
         recovery_key: str = "",
         lock: FolderLock | None = None,
         agent_dir: Path | None = None,
@@ -91,18 +120,22 @@ class Till:
         self.others = {method.key: method for method in store.methods()}  # those switched off too
         self.saves = saves
         self._drawer = drawer  # opens the cash drawer; None when the till cannot
-        self.drawer_simulated = drawer_simulated(drawer)
+        self.drawer_simulated = drawer is not None and drawer.status().simulated
         self._drawer_call = Patience("drawer", DRAWER_WAIT)
+        self._pulse_hook: Callable[[Callable[[], str]], None] | None = None
         self._opened_for = 0  # the last sale the drawer was opened for
         self._opened_refund = ""  # and the last refund
         self.recovery_key = recovery_key  # only until the first setup is finished
         self.tax = store.tax_settings()
         self.weigh = store.weigh_settings()
         self.devices = store.device_settings()
+        self.shop_profile = store.shop_profile()
         self.people = {person.name: person for person in store.people()}
         self.products = {product.key: product for product in store.products()}
         self.catalog_revisions = {key: uuid4().hex for key in self.products}
         self._stale: set[str] = set()  # products whose last read failed
+        self.switched_off: list[str] = []  # methods just switched off, for the screen to say so
+        self.auto_off: set[str] = set()  # those of them the owner has not changed since
         self.codes = store.discount_codes()
         self._code_tries = store.code_tries()
         self.custom_passcode = store.custom_amount_passcode()
@@ -128,19 +161,25 @@ class Till:
         """Whether the owner has yet to write down the recovery key and choose the admin passcode."""
         return bool(self.recovery_key)
 
-    def complete_setup(self, code: str, *, hashed: str | None = None) -> None:
-        """Save the first admin passcode, and that the recovery key is written down. It is never shown again."""
+    def complete_setup(self, code: str, shop: ShopProfile | None = None, *, hashed: str | None = None) -> None:
+        """Save the first admin passcode, optional shop profile, and that the recovery key is written down."""
         if not self.needs_setup:
             raise ValueError("the first setup is finished")
         if not usable(code):
             raise ValueError("Use 4 to 8 digits.")
+        clean_shop: ShopProfile | None = None
+        if shop is not None:
+            shop.check()
+            clean_shop = shop.normalized()
         admins = self.admins()
         if not admins:
             raise ValueError("there is no admin account to configure")
         admin = replace(admins[0], passcode=hashed or hash_passcode(code), failures=0, locked_until=0.0)
         with writing():
-            self.store.finish_setup(admin)
+            self.store.finish_setup(admin, clean_shop)
         self.people[admin.name] = admin
+        if clean_shop is not None:
+            self.shop_profile = clean_shop
         self.recovery_key = ""
 
     # ----- ways of paying the owner sets up -----
@@ -154,6 +193,26 @@ class Till:
     def for_marked(self) -> dict[str, str]:
         """The names of those that pay only for the products marked for them."""
         return {key: method.name for key, method in self.others.items() if method.restricted and method.active}
+
+    @property
+    def markable(self) -> dict[str, str]:
+        """`for_marked`, and those switched off for having no products, so a slip can be undone."""
+        return {
+            key: method.name
+            for key, method in self.others.items()
+            if method.restricted and (method.active or key in self.auto_off)
+        }
+
+    def switch_back_on(self, key: str) -> str:
+        """Put a method that was switched off for having no products back in use, once it has one.
+
+        Returns its name, or "" if there was nothing to do.
+        """
+        if key not in self.auto_off or key not in self._marked_methods():
+            return ""
+        method = replace(self.others[key], active=True)
+        self.put_method(method)
+        return method.name
 
     def method_name(self, method: str) -> str:
         """What a way of paying is called now. Records keep its key, so a new name covers the old ones too."""
@@ -172,6 +231,7 @@ class Till:
         with writing():
             self.store.put_method(method)
         self.others = others
+        self.auto_off.discard(method.key)
 
     # ----- checkouts that have taken money -----
 
@@ -364,6 +424,7 @@ class Till:
             cash = any(payment.cash for payment in sale.payments)
             with writing():
                 self.store.save_reversal(request, checkout, clerk, attempt.person.name, sale)
+            self._day_stale = True
             sale.reverse_payments()
             if problem:
                 problem = f"Passcode attempt count not saved. {problem.removeprefix('Not saved: ')}"
@@ -372,24 +433,64 @@ class Till:
                 problem = "\n".join(filter(None, (drawer_problem, problem)))
         return attempt, problem
 
+    def _marked_methods(self) -> set[str]:
+        return {key for product in self.products.values() for key in product.eligible}
+
+    def _switch_off_unmarked(self, before: set[str]) -> None:
+        """A method for marked products that has just lost its last one can pay for nothing."""
+        for key in before - self._marked_methods():
+            method = self.others.get(key)
+            if method is not None and method.restricted and method.active:
+                try:
+                    self.put_method(replace(method, active=False))
+                except SaveFailed:  # the products are saved, and saying otherwise would be wrong
+                    continue
+                self.auto_off.add(key)
+                self.switched_off.append(method.name)
+
     def put_product(self, product: Product, *, actor: str = "", proposal: CatalogDecision | None = None) -> None:
+        before = self._marked_methods()
         with writing():
             self.store.put_product(product, actor=actor, proposal=proposal)
         self.catalog_revisions[product.key] = uuid4().hex
         self.products[product.key] = product  # still right if the read below fails
         self._reload((product.key,))
+        self._switch_off_unmarked(before)
+
+    def set_eligible(self, keys: Iterable[str], method: str, marked: bool) -> None:
+        """Mark or unmark these products for a restricted payment method, all or none."""
+        changed: list[Product] = []
+        for key in keys:
+            product = self.products.get(key)
+            if product is None:
+                continue
+            eligible = product.eligible | {method} if marked else product.eligible - {method}
+            if eligible != product.eligible:
+                changed.append(replace(product, eligible=eligible))
+        if not changed:
+            return
+        before = self._marked_methods()
+        with writing():
+            self.store.import_products(changed)
+        for product in changed:
+            self.catalog_revisions[product.key] = uuid4().hex  # a proposal made before this is out of date
+            self.products[product.key] = product  # still right if the read below fails
+        self._reload(tuple(product.key for product in changed))
+        self._switch_off_unmarked(before)
 
     def import_products(
         self, products: Iterable[Product], counts: Mapping[str, int] | None = None, *, add_only: bool = False
     ) -> tuple[int, int]:
         """Add or change products, all or none. `counts` corrects the stock of products already counted."""
         batch = list(products)
+        before = self._marked_methods()
         with writing():
             result = self.store.import_products(batch, counts, add_only=add_only)
         for product in batch:
             self.catalog_revisions[product.key] = uuid4().hex
             self.products[product.key] = product  # still right if the read below fails
         self._reload()
+        self._switch_off_unmarked(before)
         return result
 
     def receive_stock(self, key: str, quantity: int, note: str = "") -> None:
@@ -422,6 +523,15 @@ class Till:
             self.store.put_custom_amount_passcode(required)
         self.custom_passcode = required
 
+    @property
+    def cash_step(self) -> int:
+        return self.shop_profile.cash_step
+
+    def set_cash_step(self, step: int) -> None:
+        with writing():
+            self.store.put_cash_step(step)
+        self.shop_profile = replace(self.shop_profile, cash_step=step)
+
     def set_weigh(self, settings: WeighSettings) -> None:
         with writing():
             self.store.put_weigh_settings(settings)
@@ -432,12 +542,19 @@ class Till:
             self.store.put_device_settings(settings)
         self.devices = settings
 
+    def set_shop_profile(self, profile: ShopProfile) -> None:
+        profile.check()
+        clean = profile.normalized()
+        with writing():
+            self.store.put_shop_profile(clean)
+        self.shop_profile = clean
+
     # ----- cash drawer -----
 
-    def use_drawer(self, drawer: DrawerDevice | None) -> None:
+    def use_drawer(self, drawer: CashDrawer | None) -> None:
         """The drawer from now on, after the hardware was set up again."""
         self._drawer = drawer
-        self.drawer_simulated = drawer_simulated(drawer)
+        self.drawer_simulated = drawer is not None and drawer.status().simulated
         self._drawer_call = Patience("drawer", DRAWER_WAIT)
 
     @property
@@ -447,16 +564,38 @@ class Till:
 
     @property
     def opens_drawer(self) -> bool:
-        return drawer_connected(self._drawer)
+        return self._drawer is not None and self._drawer.connected
+
+    @contextmanager
+    def defer_drawer(self, schedule: Callable[[Callable[[], str]], None]) -> Iterator[None]:
+        """Collect hardware drawer pulses for the caller to run off-thread instead of blocking here."""
+        previous = self._pulse_hook
+        self._pulse_hook = schedule
+        try:
+            yield
+        finally:
+            self._pulse_hook = previous
 
     def _pulse(self, *, include_details: bool = True) -> str:
         """Open the drawer once and say what went wrong. The caller has saved the reason first."""
         drawer = self._drawer
         if drawer is None:
             return ""
+        call = self._drawer_call
+        if self._pulse_hook is not None:
+            self._pulse_hook(lambda: self._pulse_now(drawer, call, include_details=include_details))
+            return ""
+        return self._pulse_now(drawer, call, include_details=include_details)
+
+    @staticmethod
+    def _pulse_now(drawer: CashDrawer, call: Patience, *, include_details: bool = True) -> str:
+        """Send one hardware pulse to `drawer` synchronously and return any failure message."""
         deadline = monotonic() + DRAWER_WAIT
         try:
-            self._drawer_call.call(lambda: open_cash_drawer(drawer, deadline=deadline), deadline=deadline)
+            if isinstance(drawer, PrinterDrawer):
+                call.call(lambda: drawer.open(deadline=deadline), deadline=deadline)
+            else:
+                call.call(drawer.open, deadline=deadline)
         except Exception as error:  # noqa: BLE001 - the record stands, whatever the hardware does
             code = error.code if isinstance(error, DeviceError) else type(error).__name__
             logging.getLogger(__name__).warning("drawer pulse error: %s", code)
@@ -564,6 +703,15 @@ class Till:
             logging.getLogger(__name__).exception("the day's totals could not be read again")
         return self._day
 
+    def drawer_count(self) -> DrawerCount | None:
+        """The drawer count saved for the open day, if any."""
+        return self.store.drawer_count()
+
+    def save_drawer_count(self, count: DrawerCount) -> None:
+        """Persist a drawer count and its ledger position."""
+        with writing():
+            self.store.put_drawer_count(count)
+
     def close_day(self, admin: str, confirmed: DayTotals, expected: int, counted: int) -> DayClose:
         """Close the day whose totals the admin was shown. What was counted is the next day's float."""
         self._day_stale = True  # also when it fails, so that the screen shows what is there
@@ -576,7 +724,85 @@ class Till:
         return [person for person in self.people.values() if person.admin]
 
     def clerks(self) -> list[str]:
-        return [person.name for person in self.people.values() if not person.admin]
+        return [person.name for person in self.people.values() if not person.admin and person.active]
+
+    def staff(self) -> list[Person]:
+        return [person for person in self.people.values() if not person.admin]
+
+    def clerk_block_reason(self, name: str, action: str, *, signed_in: str = "", pending_owner: str = "") -> str:
+        """Plain-text reason a clerk cannot be renamed or deactivated right now, or empty if allowed."""
+        if signed_in and signed_in == name:
+            return f"{name} is signed in on the till. Switch clerks or return to the Start screen before {action}."
+        if (self.pending and self.pending.clerk == name) or (pending_owner and pending_owner == name):
+            return f"{name} has an unfinished checkout. Settle it on the Start screen before {action}."
+        return ""
+
+    def add_clerk(self, name: str) -> Person:
+        """Add a new active non-admin cashier with a unique trimmed name."""
+        cleaned = tidy_name(name)
+        if not cleaned:
+            raise ValueError("Type a name for this cashier.")
+        if len(cleaned) > NAME_LENGTH:
+            raise ValueError(f"Use {NAME_LENGTH} characters or fewer.")
+        for existing in self.people:
+            if existing.casefold() == cleaned.casefold():
+                raise ValueError(f"There is already someone named {existing}.")
+        person = Person(cleaned, admin=False, active=True)
+        with writing():
+            self.store.put_people([person])
+        self.people[person.name] = person
+        return person
+
+    def rename_clerk(self, old_name: str, new_name: str, *, signed_in: str = "", pending_owner: str = "") -> Person:
+        """Rename an existing non-admin cashier without altering past ledger records."""
+        person = self.people.get(old_name)
+        if person is None:
+            raise ValueError("That cashier is not on this till.")
+        if person.admin:
+            raise ValueError("Admin cannot be renamed.")
+        if reason := self.clerk_block_reason(old_name, "renaming", signed_in=signed_in, pending_owner=pending_owner):
+            raise ValueError(reason)
+        cleaned = tidy_name(new_name)
+        if not cleaned:
+            raise ValueError("Type a name for this cashier.")
+        if len(cleaned) > NAME_LENGTH:
+            raise ValueError(f"Use {NAME_LENGTH} characters or fewer.")
+        if cleaned == old_name:
+            return person
+        for existing in self.people:
+            if existing != old_name and existing.casefold() == cleaned.casefold():
+                raise ValueError(f"There is already someone named {existing}.")
+        with writing():
+            self.store.rename_person(old_name, cleaned)
+        self.parked = [replace(cart, clerk=cleaned) if cart.clerk == old_name else cart for cart in self.parked]
+        updated = replace(person, name=cleaned)
+        self.people = {
+            (cleaned if key == old_name else key): (updated if key == old_name else value)
+            for key, value in self.people.items()
+        }
+        return updated
+
+    def set_clerk_active(self, name: str, active: bool, *, signed_in: str = "", pending_owner: str = "") -> Person:
+        """Soft-deactivate or reactivate a non-admin cashier."""
+        person = self.people.get(name)
+        if person is None:
+            raise ValueError("That cashier is not on this till.")
+        if person.admin:
+            raise ValueError("Admin cannot be deactivated.")
+        if person.active == active:
+            return person
+        if not active:
+            if reason := self.clerk_block_reason(
+                name, "deactivating", signed_in=signed_in, pending_owner=pending_owner
+            ):
+                raise ValueError(reason)
+            if len(self.clerks()) <= 1:
+                raise ValueError("At least one active cashier is required.")
+        updated = replace(person, active=active)
+        with writing():
+            self.store.put_people([updated])
+        self.people[name] = updated
+        return updated
 
     def try_passcode(self, people: list[Person], code: str, now: float) -> tuple[Attempt, str]:
         """Check a passcode and save the count of wrong tries, which must survive a restart.
@@ -620,17 +846,34 @@ class Till:
 
     # ----- past sales and refunds -----
 
-    def sale_count(self) -> int:
-        return self.store.sale_count()
+    def sale_count(
+        self,
+        *,
+        bounds: tuple[int, int] | None = None,
+        query: str = "",
+        method_keys: Sequence[str] = (),
+    ) -> int:
+        return self.store.sale_count(bounds=bounds, query=query, method_keys=method_keys)
 
-    def recent_sales(self, limit: int, offset: int) -> list[tuple[int, str, str, int, int]]:
-        return self.store.recent_sales(limit, offset)
+    def recent_sales(
+        self,
+        limit: int,
+        offset: int,
+        *,
+        bounds: tuple[int, int] | None = None,
+        query: str = "",
+        method_keys: Sequence[str] = (),
+    ) -> list[tuple[int, str, str, int, int]]:
+        return self.store.recent_sales(limit, offset, bounds=bounds, query=query, method_keys=method_keys)
+
+    def sale_receipt(self, number: int) -> SavedReceipt:
+        return self.store.sale_receipt(number)
 
     def past_sale(self, number: int) -> PastSale:
         return self.store.past_sale(number)
 
-    def quotes(self, number: int, quantities: list[int], cash_step: int, cash_instead: bool) -> list[Quote]:
-        return self.store.quotes(number, quantities, cash_step, cash_instead)
+    def quotes(self, number: int, quantities: list[int], cash_instead: bool) -> list[Quote]:
+        return self.store.quotes(number, quantities, cash_instead)
 
     def line_amounts(self, number: int, quantities: list[int]) -> tuple[int, ...]:
         return tuple(self.store.plan(number, quantities).line_amounts)
@@ -643,13 +886,10 @@ class Till:
         reason: str,
         confirmed: Quote,
         restock: frozenset[int],
-        cash_step: int,
         cash_instead: bool,
     ) -> Handover:
         with writing():
-            handover = self.store.save_refund(
-                request, number, clerk, reason, confirmed, restock, cash_step, cash_instead
-            )
+            handover = self.store.save_refund(request, number, clerk, reason, confirmed, restock, cash_instead)
         self._day_stale = True
         if restock:
             try:
@@ -674,11 +914,14 @@ def open_demo(
     tax: TaxSettings,
     methods: Iterable[OtherMethod],
     people: Iterable[Person],
-    drawer: DrawerDevice | None = None,
+    drawer: CashDrawer | None = None,
+    cash_step: int = demo.CASH_STEP,
+    shop: ShopProfile | None = None,
 ) -> Till:
     """A till whose database is in memory and is gone when it closes."""
     store = Store(connect(Path(":memory:"), secrets.token_bytes(32)))
     store.initialise(products, tax)
+    store.put_shop_profile(shop or ShopProfile(name=demo.SHOP, cash_step=cash_step))
     store.put_people(people)
     for method in methods:
         store.put_method(method)
@@ -690,7 +933,7 @@ def open_trial(
     products: Iterable[Product],
     tax: TaxSettings,
     people: Iterable[Person] = (),
-    drawer: DrawerDevice | None = None,
+    drawer: CashDrawer | None = None,
     *,
     agent_dir: Path | None = None,
 ) -> Till:
@@ -718,7 +961,7 @@ def _open_locked(
     products: Iterable[Product],
     tax: TaxSettings,
     people: Iterable[Person],
-    drawer: DrawerDevice | None,
+    drawer: CashDrawer | None,
     agent_dir: Path,
 ) -> Till:
     key_file, database = folder / KEY, folder / DATABASE

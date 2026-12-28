@@ -87,7 +87,7 @@ def test_a_basket_that_cannot_be_held_lets_nobody_else_in(till: Controller) -> N
     db = till.till.store.db
     db.execute("CREATE TRIGGER fail BEFORE INSERT ON parked_cart BEGIN SELECT RAISE(ABORT, 'disk full'); END")
     till.lockCancel()
-    assert till.view["screen"] == "start" and "disk full" in till.view["message"]
+    assert till.view["screen"] == "start" and "The disk is full." in till.view["message"]
     assert till.view["total"] == "$5.00"
     till.start("Alex")
     assert till.view["screen"] == "sell" and not till.view["lock"]
@@ -97,6 +97,7 @@ def test_a_clerk_takes_back_their_own_basket_and_an_ordinary_one_passes_on(till:
     price_by_admin(till)
     switch(till, "Alex")
     assert till.view["screen"] == "sell" and till.view["total"] == "$5.00"
+    till.clear()
     till.clear()
     till.tap("coffee")
     switch(till, "Sam")
@@ -117,6 +118,7 @@ def test_a_passcode_of_the_clerks_own_does_not_skip_the_admin(till: Controller) 
 
 def test_undo_does_not_pass_to_another_clerk(till: Controller) -> None:
     price_by_admin(till)
+    till.clear()
     till.clear()
     switch(till, "Sam")
     till.undo()
@@ -202,7 +204,7 @@ def test_a_mark_changed_with_the_basket_open_counts_before_any_payment(till: Con
 # ----- permission to sell past the count -----
 
 
-@pytest.mark.parametrize("empty", [lambda c: c.clear(), lambda c: c.remove(0)])
+@pytest.mark.parametrize("empty", [lambda c: (c.clear(), c.clear()), lambda c: c.remove(0)])
 def test_sell_anyway_is_asked_again_for_the_next_customer(
     till: Controller, empty: Callable[[Controller], None]
 ) -> None:
@@ -286,8 +288,8 @@ def sold(store: Store, total: int, debit: int) -> None:
 
 
 def give_back(store: Store, request: str, quantity: int, cash: bool) -> int:
-    quote = store.quotes(1, [quantity], cash_step=5, cash_instead_of_card=cash)[0]
-    back = store.save_refund(request, 1, "Alex", "Damaged", quote, cash_step=5, cash_instead_of_card=cash)
+    quote = store.quotes(1, [quantity], cash_instead_of_card=cash)[0]
+    back = store.save_refund(request, 1, "Alex", "Damaged", quote, cash_instead_of_card=cash)
     return back.cash
 
 

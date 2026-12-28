@@ -1,9 +1,11 @@
 import QtQuick
 
 Item {
+    id: componentRoot
+    required property var app
     width: 400
     height: 696
-    property var v: app.view
+    property var v: componentRoot.app.view
 
     Column {
         spacing: 8
@@ -37,12 +39,12 @@ Item {
                             y: 46
                             spacing: 8
                             enabled: !v.frozen
-                            Btn { visible: !modelData.weighed && !modelData.custom; width: 56; height: 48; size: 24; text: "\u2212"; onTapped: app.step(modelData.index, -1) }
-                            Btn { visible: !modelData.custom; width: modelData.weighed ? 272 : 96; height: 48; size: modelData.weights ? 14 : 18; text: modelData.weights ? modelData.quantity + " net\n" + modelData.weights : modelData.quantity; onTapped: app.typeQuantity(modelData.index) }
-                            Btn { visible: !modelData.weighed && !modelData.custom; width: 56; height: 48; size: 24; text: "+"; onTapped: app.step(modelData.index, 1) }
-                            Btn { visible: modelData.custom; width: 168; height: 48; text: "Discount item"; onTapped: app.discountCustom(modelData.index) }
+                            Btn { visible: !modelData.weighed && !modelData.custom; width: 56; height: 48; size: 24; text: "\u2212"; onTapped: componentRoot.app.step(modelData.index, -1) }
+                            Btn { visible: !modelData.custom; width: modelData.weighed ? 272 : 96; height: 48; size: modelData.weights ? 14 : 18; text: modelData.weights ? modelData.quantity + " net\n" + modelData.weights : modelData.quantity; onTapped: componentRoot.app.typeQuantity(modelData.index) }
+                            Btn { visible: !modelData.weighed && !modelData.custom; width: 56; height: 48; size: 24; text: "+"; onTapped: componentRoot.app.step(modelData.index, 1) }
+                            Btn { visible: modelData.custom; width: 168; height: 48; text: "Discount item"; onTapped: componentRoot.app.discountCustom(modelData.index) }
                             Item { width: modelData.custom ? 96 : 40; height: 1; visible: !modelData.weighed }
-                            Btn { width: 104; height: 48; danger: true; text: "Remove"; onTapped: app.remove(modelData.index) }
+                            Btn { width: 104; height: 48; danger: true; text: "Remove"; onTapped: componentRoot.app.remove(modelData.index) }
                         }
                     }
                 }
@@ -50,24 +52,104 @@ Item {
         }
         Row {
             spacing: 8
-            Btn { width: 128; text: "Previous"; enabled: v.cartBefore; onTapped: app.turnCart(-1) }
-            Btn { width: 128; text: "Undo"; enabled: v.canUndo; onTapped: app.undo() }
-            Btn { width: 128; text: "Next"; enabled: v.cartAfter; onTapped: app.turnCart(1) }
+            Btn { width: 128; height: 48; text: "Previous"; enabled: v.cartBefore; onTapped: componentRoot.app.turnCart(-1) }
+            Btn { width: 128; height: 48; text: "Undo"; enabled: v.canUndo; onTapped: componentRoot.app.undo() }
+            Btn { width: 128; height: 48; text: "Next"; enabled: v.cartAfter; onTapped: componentRoot.app.turnCart(1) }
         }
         Column {
             spacing: 8
             Item {
                 width: 400
-                height: 64
-                Label { x: 8; y: v.discountText || v.lines || v.taxText ? 0 : 18; font.pixelSize: 24; text: "Total" }
-                Label { x: 8; y: 30; width: 376 - saleTotal.width; wrapMode: Text.WordWrap; maximumLineCount: 2; font.pixelSize: 14; color: "#4a545e"; text: [v.discountText, v.lines, v.taxText].filter(function(part) { return part }).join("  \u00b7  ") }
-                Label { id: saleTotal; anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter; width: Math.min(implicitWidth, 252); horizontalAlignment: Text.AlignRight; font.pixelSize: text.length > 9 ? 30 : 36; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 18; font.bold: true; text: v.total }
+                height: 88
+                Label {
+                    x: 8
+                    y: v.taxText ? 0 : 16
+                    width: 260
+                    font.pixelSize: 15
+                    color: "#4a545e"
+                    text: v.discountText ? "Subtotal  \u00b7  " + v.discountText : "Subtotal"
+                }
+                Label {
+                    anchors.right: parent.right
+                    anchors.rightMargin: 8
+                    y: v.taxText ? 0 : 16
+                    font.pixelSize: 15
+                    color: "#16202a"
+                    text: v.subtotal
+                }
+                Label {
+                    visible: v.taxText !== ""
+                    x: 8
+                    y: 20
+                    font.pixelSize: 15
+                    color: "#4a545e"
+                    text: "Tax"
+                }
+                Label {
+                    visible: v.taxText !== ""
+                    x: 48
+                    y: 20
+                    width: 344
+                    horizontalAlignment: Text.AlignRight
+                    font.pixelSize: 15
+                    fontSizeMode: Text.HorizontalFit
+                    minimumPixelSize: 11
+                    color: "#4a545e"
+                    text: v.taxText
+                }
+                Rectangle {
+                    x: 8
+                    y: 41
+                    width: 384
+                    height: 1
+                    color: "#c3cad1"
+                }
+                Label {
+                    x: 8
+                    y: v.lines ? 44 : 52
+                    font.pixelSize: 22
+                    text: "Total"
+                }
+                Label {
+                    visible: v.lines !== ""
+                    x: 8
+                    y: 70
+                    width: 376 - saleTotal.width
+                    font.pixelSize: 13
+                    color: "#4a545e"
+                    text: v.lines
+                }
+                Label {
+                    id: saleTotal
+                    anchors.right: parent.right
+                    anchors.rightMargin: 8
+                    y: 44
+                    height: 44
+                    verticalAlignment: Text.AlignVCenter
+                    width: Math.min(implicitWidth, 252)
+                    horizontalAlignment: Text.AlignRight
+                    font.pixelSize: text.length > 9 ? 28 : 36
+                    fontSizeMode: Text.HorizontalFit
+                    minimumPixelSize: 18
+                    font.bold: true
+                    text: v.total
+                }
             }
             Row {
                 spacing: 8
-                Btn { width: 128; height: 64; text: "Clear"; enabled: v.count > 0 && !v.frozen; onTapped: app.clear() }
-                Btn { width: 128; height: 64; text: "Hold"; enabled: v.canHold; onTapped: app.holdCart() }
-                Btn { width: 128; height: 64; text: "Discount"; selected: v.discountText !== ""; enabled: v.screen === "sell" && v.count > 0 && !v.frozen && !v.entering; onTapped: app.openDiscount() }
+                Btn {
+                    width: 128
+                    height: 48
+                    danger: true
+                    selected: v.confirmClear
+                    size: v.confirmClear ? 15 : 18
+                    text: v.confirmClear ? "Tap again to clear" : "Clear"
+                    enabled: v.count > 0 && !v.frozen
+                    reason: v.frozen ? "Payment taken" : "Basket is empty"
+                    onTapped: componentRoot.app.clear()
+                }
+                Btn { width: 128; height: 48; text: "Hold"; enabled: v.canHold; reason: v.entering ? "Finish entry first" : v.frozen ? "Payment taken" : "Basket is empty"; onTapped: componentRoot.app.holdCart() }
+                Btn { width: 128; height: 48; text: "Discount"; selected: v.discountText !== ""; enabled: v.screen === "sell" && v.count > 0 && !v.frozen && !v.entering; reason: v.entering ? "Finish entry first" : v.frozen ? "Payment taken" : v.count === 0 ? "Basket is empty" : "Return to Sell"; onTapped: componentRoot.app.openDiscount() }
             }
             Btn {
                 width: 400
@@ -76,7 +158,8 @@ Item {
                 size: 24
                 text: v.screen === "pay" ? "Back to the sale" : "Pay " + v.total
                 enabled: v.count > 0 && !v.entering
-                onTapped: app.go(v.screen === "pay" ? "sell" : "pay")
+                reason: v.entering ? "Finish entry first" : "Basket is empty"
+                onTapped: componentRoot.app.go(v.screen === "pay" ? "sell" : "pay")
             }
         }
     }

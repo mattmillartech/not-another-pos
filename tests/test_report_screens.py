@@ -166,6 +166,8 @@ def test_a_report_agrees_with_the_day_close_before_and_after_it(screen) -> None:
         controller.key(pressed)
     controller.saveCount()
     controller.finishDay()
+    controller.confirmClose()
+    controller.closeDone()
     controller.start("Alex")
     sell(controller, "tea")
     controller.go("reports")
@@ -198,7 +200,7 @@ def test_claim_sheet_and_payouts_have_their_own_tabs_and_pages(screen) -> None:
     tap(410, 728)  # Next
     assert [row["cells"][0] for row in reports(controller)["rows"]] == ["10", "11"]
     tap(550, 728)
-    tap(638, 92)  # Payouts
+    tap(511, 92)  # Payouts
     tap(185, 510)  # Every payout
     tap(300, 728)
     assert reports(controller)["title"] == "Every payout" and reports(controller)["rows"] == []
@@ -210,10 +212,19 @@ def test_dates_are_stepped_and_a_layout_is_deleted_only_after_asking(screen) -> 
     enter(controller)
     tap(536, 244)  # Choose dates
     last = reports(controller)["last"]
-    tap(188, 356)  # From, a day back
+    tap(156, 360)  # From date button opens inline calendar
+    cal = reports(controller)["calendar"]
+    assert cal["which"] == "first" and cal["canPrev"] and not cal["canNext"]
+    assert any(c["day"] > 0 and not c["enabled"] for c in cal["cells"]) or controller._reports.now().date().day >= 28
+    tap(66, 360)  # < month
+    assert reports(controller)["calendar"]["canNext"]
+    first_enabled = next(c for c in reports(controller)["calendar"]["cells"] if c["enabled"])
+    controller.reportPickDate(first_enabled["iso"])
     assert reports(controller)["first"] != last == reports(controller)["last"]
-    tap(476, 356)  # and forward again
-    assert reports(controller)["first"] == last
+    assert reports(controller)["calendar"] == {}
+    tap(156, 360)  # reopen From
+    tap(426, 360)  # Today shortcut
+    assert reports(controller)["first"] == last and reports(controller)["calendar"] == {}
     for number in range(6):
         controller.reportSaveAs()
         for letter in f"layout {number}":

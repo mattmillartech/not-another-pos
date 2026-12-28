@@ -155,7 +155,10 @@ def test_cash_payouts_are_in_the_close_and_make_a_count_stale(screen) -> None:
     controller.go("payouts")
     pay(controller, "Kit", "20", source="other")
     enter(controller)
-    assert not close()["stale"] and close()["payouts"] == "$60.00"  # the drawer was not touched
+    assert close()["stale"] and close()["payouts"] == "$60.00"  # ledger moved, drawer cash unchanged
+    press(controller, "516.35")
+    controller.saveCount()
+    assert not close()["stale"]
     controller.go("payouts")
     pay(controller, "Kit", "20")
     enter(controller)
@@ -163,6 +166,8 @@ def test_cash_payouts_are_in_the_close_and_make_a_count_stale(screen) -> None:
     press(controller, "496.35")
     controller.saveCount()
     controller.finishDay()
+    assert controller.view["screen"] == "close_done"
+    controller.closeDone()
     assert "as expected" in controller.view["message"]
 
 
@@ -174,7 +179,7 @@ def test_a_payout_is_reversed_from_the_history(screen) -> None:
     tap(308, 92)  # History
     p = payouts(controller)
     assert [row["paid"] for row in p["rows"]] == ["$33.35"] and p["all"]["cash"] == "$33.35"
-    tap(300, 212)  # the payout
+    tap(300, 268)  # the payout
     assert payouts(controller)["looking"]["title"] == "Payout 1: Kit"
     tap(820, 648)  # Reverse this payout
     assert payouts(controller)["mode"] == "reverse"
@@ -378,7 +383,10 @@ def test_a_payout_that_does_not_save_can_be_tried_again(screen, monkeypatch: pyt
         broken.setattr(controller._payout_service.book, "save", full)
         pay(controller, "Kit", "20")
         enter(controller)
-    assert controller.view["message"] == "Not saved: disk full" and payouts(controller)["mode"] == "review"
+    assert (
+        controller.view["message"] == "Not saved: The disk is full. Free some space and try again."
+        and payouts(controller)["mode"] == "review"
+    )
     controller.payoutConfirm()
     enter(controller)
     assert rows(controller) == [("Kit", 2000, "cash", None)]
