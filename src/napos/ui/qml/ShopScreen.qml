@@ -19,15 +19,15 @@ Item {
         width: 556
         spacing: 10
 
-        Label { font.pixelSize: 16; color: "#4a545e"; text: "Shop identity & receipt text" }
+        Label { font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: "Shop identity & receipt text" }
 
         Rectangle {
             width: 556
             height: 60
-            radius: 10
-            color: shopNameArea.pressed ? "#d5dbe1" : "#ffffff"
-            border.color: "#8b949e"
-            Label { x: 18; width: 170; anchors.verticalCenter: parent.verticalCenter; color: "#4a545e"; text: "Shop name" }
+            radius: Theme.radiusLg
+            color: shopNameArea.pressed ? Theme.surfacePressed : Theme.surface
+            border.color: Theme.border
+            Label { x: 18; width: 170; anchors.verticalCenter: parent.verticalCenter; color: Theme.textMuted; text: "Shop name" }
             Label {
                 x: 196
                 width: 342
@@ -35,7 +35,7 @@ Item {
                 horizontalAlignment: Text.AlignRight
                 elide: Text.ElideRight
                 font.bold: !!screen.s.name
-                color: screen.s.name ? "#16202a" : "#606060"
+                color: screen.s.name ? Theme.textPrimary : Theme.textDisabled
                 text: screen.s.name || "Not set"
             }
             MouseArea { id: shopNameArea; anchors.fill: parent; onClicked: screen.app.editShopName() }
@@ -44,17 +44,17 @@ Item {
         Rectangle {
             width: 556
             height: 60
-            radius: 10
-            color: header1Area.pressed ? "#d5dbe1" : "#ffffff"
-            border.color: "#8b949e"
-            Label { x: 18; width: 170; anchors.verticalCenter: parent.verticalCenter; color: "#4a545e"; text: "Receipt header" }
+            radius: Theme.radiusLg
+            color: header1Area.pressed ? Theme.surfacePressed : Theme.surface
+            border.color: Theme.border
+            Label { x: 18; width: 170; anchors.verticalCenter: parent.verticalCenter; color: Theme.textMuted; text: "Receipt header" }
             Label {
                 x: 196
                 width: 342
                 anchors.verticalCenter: parent.verticalCenter
                 horizontalAlignment: Text.AlignRight
                 elide: Text.ElideRight
-                color: screen.s.headerLine1 ? "#16202a" : "#606060"
+                color: screen.s.headerLine1 ? Theme.textPrimary : Theme.textDisabled
                 text: screen.s.headerLine1 || "Not set"
             }
             MouseArea { id: header1Area; anchors.fill: parent; onClicked: screen.app.editReceiptHeader(0) }
@@ -63,17 +63,17 @@ Item {
         Rectangle {
             width: 556
             height: 56
-            radius: 10
-            color: header2Area.pressed ? "#d5dbe1" : "#ffffff"
-            border.color: "#8b949e"
-            Label { x: 18; width: 210; anchors.verticalCenter: parent.verticalCenter; color: "#4a545e"; text: "Receipt header (line 2)" }
+            radius: Theme.radiusLg
+            color: header2Area.pressed ? Theme.surfacePressed : Theme.surface
+            border.color: Theme.border
+            Label { x: 18; width: 210; anchors.verticalCenter: parent.verticalCenter; color: Theme.textMuted; text: "Receipt header (line 2)" }
             Label {
                 x: 236
                 width: 302
                 anchors.verticalCenter: parent.verticalCenter
                 horizontalAlignment: Text.AlignRight
                 elide: Text.ElideRight
-                color: screen.s.headerLine2 ? "#16202a" : "#606060"
+                color: screen.s.headerLine2 ? Theme.textPrimary : Theme.textDisabled
                 text: screen.s.headerLine2 || "Optional"
             }
             MouseArea { id: header2Area; anchors.fill: parent; onClicked: screen.app.editReceiptHeader(1) }
@@ -82,17 +82,17 @@ Item {
         Rectangle {
             width: 556
             height: 60
-            radius: 10
-            color: footerArea.pressed ? "#d5dbe1" : "#ffffff"
-            border.color: "#8b949e"
-            Label { x: 18; width: 170; anchors.verticalCenter: parent.verticalCenter; color: "#4a545e"; text: "Receipt footer" }
+            radius: Theme.radiusLg
+            color: footerArea.pressed ? Theme.surfacePressed : Theme.surface
+            border.color: Theme.border
+            Label { x: 18; width: 170; anchors.verticalCenter: parent.verticalCenter; color: Theme.textMuted; text: "Receipt footer" }
             Label {
                 x: 196
                 width: 342
                 anchors.verticalCenter: parent.verticalCenter
                 horizontalAlignment: Text.AlignRight
                 elide: Text.ElideRight
-                color: screen.s.footer ? "#16202a" : "#606060"
+                color: screen.s.footer ? Theme.textPrimary : Theme.textDisabled
                 text: screen.s.footer || "Not set"
             }
             MouseArea { id: footerArea; anchors.fill: parent; onClicked: screen.app.editReceiptFooter() }
@@ -100,7 +100,7 @@ Item {
 
         Item { width: 1; height: 14 }
 
-        Label { font.pixelSize: 16; color: "#4a545e"; text: "Cash rounding (smallest coin)" }
+        Label { font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: "Cash rounding (smallest coin)" }
 
         Row {
             spacing: 11
@@ -112,8 +112,8 @@ Item {
         Label {
             width: 556
             wrapMode: Text.WordWrap
-            font.pixelSize: 14
-            color: "#4a545e"
+            font.pixelSize: Theme.fontSm
+            color: Theme.textMuted
             text: "Applies to new sales, refunds, invoices, and payouts. Active checkouts keep their original rule."
         }
     }
@@ -125,21 +125,21 @@ Item {
         width: 400
         spacing: 12
 
-        Label { font.pixelSize: 16; color: "#4a545e"; text: "Live receipt preview" }
+        Label { font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: "Live receipt preview" }
 
         Rectangle {
             width: 400
             height: 348
-            radius: 10
-            color: "white"
-            border.color: "#8b949e"
+            radius: Theme.radiusLg
+            color: Theme.surface
+            border.color: Theme.border
             Text {
                 anchors.fill: parent
                 anchors.margins: 20
                 font.family: "monospace"
-                font.pixelSize: 15
+                font.pixelSize: Theme.fontBodySm
                 lineHeight: 1.4
-                color: "#16202a"
+                color: Theme.textPrimary
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
                 clip: true
@@ -161,8 +161,8 @@ Item {
             visible: !screen.s.hasPrinter
             width: 400
             wrapMode: Text.WordWrap
-            font.pixelSize: 14
-            color: "#4a545e"
+            font.pixelSize: Theme.fontSm
+            color: Theme.textMuted
             text: "Connect a receipt printer in Devices to print a test receipt."
         }
     }
@@ -172,7 +172,7 @@ Item {
         y: 720
         width: 984
         wrapMode: Text.WordWrap
-        color: v.messageGood ? "#14633f" : "#a3261b"
+        color: v.messageGood ? Theme.primary : Theme.danger
         font.bold: true
         text: v.message
     }

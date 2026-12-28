@@ -18,7 +18,7 @@ Item {
                 width: parent.width - 32
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.WordWrap
-                color: "#5b6670"
+                color: Theme.textSubtle
                 text: "Tap a product to start a sale"
             }
             Column {
@@ -28,12 +28,12 @@ Item {
                     Rectangle {
                         width: 400
                         height: 98
-                        radius: 8
-                        color: "white"
-                        border.color: "#c3cad1"
+                        radius: Theme.radiusMd
+                        color: Theme.surface
+                        border.color: Theme.borderSubtle
                         Label { x: 8; y: 4; width: 376 - lineTotal.width; text: modelData.name; font.bold: true }
                         Label { id: lineTotal; anchors.right: parent.right; anchors.rightMargin: 8; y: 4; text: modelData.total; font.bold: true }
-                        Label { x: 8; y: 26; width: 384; font.pixelSize: 15; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 10; color: "#4a545e"; text: modelData.detail }
+                        Label { x: 8; y: 26; width: 384; font.pixelSize: Theme.fontBodySm; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 10; color: Theme.textMuted; text: modelData.detail }
                         Row {
                             x: 8
                             y: 46
@@ -65,24 +65,24 @@ Item {
                     x: 8
                     y: v.taxText ? 0 : 16
                     width: 260
-                    font.pixelSize: 15
-                    color: "#4a545e"
+                    font.pixelSize: Theme.fontBodySm
+                    color: Theme.textMuted
                     text: v.discountText ? "Subtotal  \u00b7  " + v.discountText : "Subtotal"
                 }
                 Label {
                     anchors.right: parent.right
                     anchors.rightMargin: 8
                     y: v.taxText ? 0 : 16
-                    font.pixelSize: 15
-                    color: "#16202a"
+                    font.pixelSize: Theme.fontBodySm
+                    color: Theme.textPrimary
                     text: v.subtotal
                 }
                 Label {
                     visible: v.taxText !== ""
                     x: 8
                     y: 20
-                    font.pixelSize: 15
-                    color: "#4a545e"
+                    font.pixelSize: Theme.fontBodySm
+                    color: Theme.textMuted
                     text: "Tax"
                 }
                 Label {
@@ -91,10 +91,10 @@ Item {
                     y: 20
                     width: 344
                     horizontalAlignment: Text.AlignRight
-                    font.pixelSize: 15
+                    font.pixelSize: Theme.fontBodySm
                     fontSizeMode: Text.HorizontalFit
                     minimumPixelSize: 11
-                    color: "#4a545e"
+                    color: Theme.textMuted
                     text: v.taxText
                 }
                 Rectangle {
@@ -102,12 +102,12 @@ Item {
                     y: 41
                     width: 384
                     height: 1
-                    color: "#c3cad1"
+                    color: Theme.borderSubtle
                 }
                 Label {
                     x: 8
                     y: v.lines ? 44 : 52
-                    font.pixelSize: 22
+                    font.pixelSize: Theme.fontTitle
                     text: "Total"
                 }
                 Label {
@@ -115,8 +115,8 @@ Item {
                     x: 8
                     y: 70
                     width: 376 - saleTotal.width
-                    font.pixelSize: 13
-                    color: "#4a545e"
+                    font.pixelSize: Theme.fontXs
+                    color: Theme.textMuted
                     text: v.lines
                 }
                 Label {
@@ -128,7 +128,7 @@ Item {
                     verticalAlignment: Text.AlignVCenter
                     width: Math.min(implicitWidth, 252)
                     horizontalAlignment: Text.AlignRight
-                    font.pixelSize: text.length > 9 ? 28 : 36
+                    font.pixelSize: text.length > 9 ? Theme.fontH2 : Theme.fontDisplaySm
                     fontSizeMode: Text.HorizontalFit
                     minimumPixelSize: 18
                     font.bold: true

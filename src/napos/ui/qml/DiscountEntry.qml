@@ -29,7 +29,7 @@ Item {
     Label {
         y: 64
         width: root.width > 328 ? 280 : root.width
-        font.pixelSize: 48
+        font.pixelSize: Theme.fontDisplayLg
         fontSizeMode: Text.HorizontalFit
         minimumPixelSize: 28
         text: !root.enteringValue
