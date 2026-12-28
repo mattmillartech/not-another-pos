@@ -308,3 +308,6 @@ def test_a_new_supplier_is_typed_into_an_empty_field() -> None:
     app.openPicker("supplier")
     app.newChoice()
     assert app.view["naming"]["text"] == ""
+    app.nameOk()  # "No supplier" is how one is taken off
+    assert app.view["naming"]["message"] == "Type a supplier name."
+    assert app.products["a"].supplier == "Southgate"

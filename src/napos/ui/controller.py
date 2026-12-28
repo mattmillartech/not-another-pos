@@ -4355,15 +4355,15 @@ class Controller(
             )
             self._emit()
 
-    def editSupplier(self, text: str | None = None) -> None:
-        """Type the product's supplier, starting from the one it has unless `text` is given."""
+    def editSupplier(self, new: bool = False) -> None:
+        """Type the product's supplier: the one it has, or with `new` another, which cannot be blank."""
         if self._elevated and self._screen == "admin" and self._admin in self.products:
             p = self.products[self._admin]
             self._naming = Naming(
-                "supplier",
-                p.supplier if text is None else text,
+                "supplier_new" if new else "supplier",
+                "" if new else p.supplier,
                 title=f"Supplier of {p.display_name}",
-                hint="Where this product comes from. Leave blank for none.",
+                hint="Where this product comes from." + ("" if new else " Leave blank for none."),
             )
             self._emit()
 
@@ -4566,8 +4566,9 @@ class Controller(
                 naming.message = self._message
             self._emit()
             return
-        if naming.purpose == "supplier":
-            if problem := supplier_problem(name):
+        if naming.purpose in ("supplier", "supplier_new"):
+            blank = naming.purpose == "supplier_new" and not name
+            if problem := "Type a supplier name." if blank else supplier_problem(name):
                 naming.message = problem
                 self._emit()
                 return

@@ -91,7 +91,7 @@ class Choosing:
         def _supplier_names(self) -> list[str]: ...
         def _save(self, write: Callable[[], None]) -> bool: ...
         def newCategory(self) -> None: ...
-        def editSupplier(self, text: str | None = None) -> None: ...
+        def editSupplier(self, new: bool = False) -> None: ...
         def _open_naming(
             self,
             purpose: str,
@@ -217,7 +217,7 @@ class Choosing:
         if picking.purpose == "category":
             self.newCategory()
         elif picking.purpose == "supplier":
-            self.editSupplier("")
+            self.editSupplier(new=True)
         elif picking.purpose in ("group", "groups"):
             self._open_naming(
                 "group_new",
