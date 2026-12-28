@@ -74,11 +74,35 @@ class MethodReturn:
 
 
 @dataclass(frozen=True)
+class Back:
+    """One amount to give back other than cash or vouchers."""
+
+    method: str  # for an invoice that has been paid, how it was
+    amount: int
+    payment: int  # which payment on the sale, counting from 0
+    originally: int  # what that payment covered, so the clerk can tell two cards apart
+
+
+@dataclass(frozen=True)
+class Handover:
+    """What the clerk hands back or keys in for one refund."""
+
+    cash: int  # already rounded
+    other: tuple[Back, ...]  # card refunds (one per card), invoice reduction, gift value
+    vouchers: int
+    forfeited: int
+
+
+@dataclass(frozen=True)
 class Refunded:
     """A refund already made against the sale."""
 
     money_parts: tuple[MethodReturn, ...] = ()  # money given back, by the payment it came from
     methods: tuple[MethodReturn, ...] = ()  # held methods
+    at: str = ""
+    clerk: str = ""
+    reason: str = ""
+    handover: Handover | None = None
 
     @property
     def money(self) -> int:

@@ -7,8 +7,10 @@ Item {
     property var r: v.refund
     property string mode: r.mode || ""
     property var given: r.gives || []
+    property var history: r.refundHistory || []
+    property bool hasHistory: mode === "sale" && !typing && history.length > 0
     property bool brief: given.length > 3  // on one line each, so that all of them fit
-    property int fits: mode === "sale" ? 7 : 20
+    property int fits: mode === "sale" ? (hasHistory ? 4 : 7) : 20
     property bool typing: !!(r.typing && r.typing.name)
     Header { app: screen.app;
         title: screen.r.title || "Sales"
@@ -113,11 +115,16 @@ Item {
         }
         Row {
             x: 8; y: 568; spacing: 8
-            Btn { width: screen.r.canReprint ? 194 : 296; height: 64; text: "Everything"; onTapped: screen.app.refundAll(true) }
-            Btn { width: screen.r.canReprint ? 194 : 296; height: 64; text: "Clear"; onTapped: screen.app.refundAll(false) }
+            Btn { width: screen.r.canReprint ? 128 : 194; height: 64; text: "Everything"; onTapped: screen.app.refundAll(true) }
+            Btn { width: screen.r.canReprint ? 100 : 194; height: 64; text: "Clear"; onTapped: screen.app.refundAll(false) }
+            Btn {
+                width: screen.r.canReprint ? 164 : 196; height: 64
+                text: "View receipt"
+                onTapped: screen.app.refundViewReceipt()
+            }
             Btn {
                 visible: !!(screen.r.canReprint)
-                width: 196; height: 64
+                width: 184; height: 64
                 enabled: !screen.r.printing
                 text: screen.r.printing ? "Printing" : "Reprint receipt"
                 onTapped: screen.app.refundReprint()
@@ -174,16 +181,74 @@ Item {
 
     // ----- what goes back to the customer -----
     Column {
-        x: 624; y: 64; spacing: 8
+        x: 624; y: 64; spacing: screen.hasHistory ? 6 : 8
         visible: (screen.mode === "sale" && !screen.typing) || screen.mode === "review"
-        Label { width: 392; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight; color: "#4a545e"; text: screen.r.paid || "" }
-        Label { font.pixelSize: 24; text: "Give back" }
-        Label { visible: !screen.r.gives || screen.r.gives.length === 0; font.pixelSize: 48; font.bold: true; text: "$0.00" }
+        Label { width: 392; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight; font.pixelSize: screen.hasHistory ? 15 : 18; color: "#4a545e"; text: screen.r.paid || "" }
+        Rectangle {
+            visible: screen.hasHistory
+            width: 392
+            height: Math.min(historyColumn.implicitHeight, 84) + 34
+            radius: 8
+            color: "white"
+            border.color: "#c3cad1"
+            clip: true
+            Label {
+                x: 12; y: 8; width: 368
+                font.pixelSize: 13; font.bold: true; color: "#16202a"
+                text: "Past refunds"
+            }
+            Flickable {
+                x: 12; y: 28; width: 368
+                height: parent.height - 34
+                contentWidth: width
+                contentHeight: historyColumn.implicitHeight
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                Column {
+                    id: historyColumn
+                    width: parent.width
+                    spacing: 6
+                    Repeater {
+                        model: screen.hasHistory ? screen.history : []
+                        Column {
+                            width: historyColumn.width
+                            spacing: 2
+                            Item {
+                                width: parent.width
+                                height: 18
+                                Label {
+                                    width: 276; height: 18
+                                    verticalAlignment: Text.AlignVCenter
+                                    elide: Text.ElideRight
+                                    font.pixelSize: 14; color: "#16202a"
+                                    text: modelData.when + (modelData.clerk ? " \u00b7 " + modelData.clerk : "")
+                                }
+                                Label {
+                                    anchors.right: parent.right
+                                    height: 18
+                                    verticalAlignment: Text.AlignVCenter
+                                    font.pixelSize: 14; font.bold: true; color: "#16202a"
+                                    text: modelData.total
+                                }
+                            }
+                            Label {
+                                width: parent.width
+                                elide: Text.ElideRight
+                                font.pixelSize: 13; color: "#4a545e"
+                                text: modelData.detail || ""
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Label { font.pixelSize: screen.hasHistory ? 20 : 24; text: "Give back" }
+        Label { visible: !screen.r.gives || screen.r.gives.length === 0; font.pixelSize: screen.hasHistory ? 36 : 48; font.bold: true; text: "$0.00" }
         Repeater {
             model: screen.brief ? [] : screen.given
             Column {
-                Label { font.pixelSize: 36; font.bold: true; text: modelData.amount }
-                Label { width: 392; wrapMode: Text.WordWrap; text: modelData.label }
+                Label { font.pixelSize: screen.hasHistory ? 28 : 36; font.bold: true; text: modelData.amount }
+                Label { width: 392; wrapMode: Text.WordWrap; font.pixelSize: screen.hasHistory ? 15 : 18; text: modelData.label }
             }
         }
         Column {

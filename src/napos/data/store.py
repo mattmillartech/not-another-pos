@@ -13,7 +13,20 @@ from ..domain.discount import CODE, DEFAULT_STAFF_LIMIT, PERCENT_POINTS, Discoun
 from ..domain.methods import OtherMethod
 from ..domain.money import CASH_STEPS, ONE, round_cash
 from ..domain.receipt import ReceiptLine
-from ..domain.refunds import CARDS, INVOICE, Choice, Method, MethodReturn, Plan, Refunded, SoldLine, Tender, plan_refund
+from ..domain.refunds import (
+    CARDS,
+    INVOICE,
+    Back,
+    Choice,
+    Handover,
+    Method,
+    MethodReturn,
+    Plan,
+    Refunded,
+    SoldLine,
+    Tender,
+    plan_refund,
+)
 from ..domain.refunds import CASH as CASH_KEY
 from ..domain.sale import Line, ParkedCart, Payment, PendingCheckout, Product, Sale
 from ..domain.scale import WeighSettings
@@ -44,26 +57,6 @@ def _marked(text: str) -> frozenset[str]:
 
 class RefundChanged(ValueError):
     """The sale changed since the clerk saw the refund; show it again."""
-
-
-@dataclass(frozen=True)
-class Back:
-    """One amount to give back other than cash or vouchers."""
-
-    method: str  # for an invoice that has been paid, how it was
-    amount: int
-    payment: int  # which payment on the sale, counting from 0
-    originally: int  # what that payment covered, so the clerk can tell two cards apart
-
-
-@dataclass(frozen=True)
-class Handover:
-    """What the clerk hands back or keys in for one refund."""
-
-    cash: int  # already rounded
-    other: tuple[Back, ...]  # card refunds (one per card), invoice reduction, gift value
-    vouchers: int
-    forfeited: int
 
 
 @dataclass(frozen=True)
@@ -1097,15 +1090,37 @@ class Store:
             line_tax.append(int(tax))
             tax_returned.append(already_tax)
         by_refund: dict[int, dict[int, list[MethodReturn]]] = {}
+        refund_meta: dict[int, tuple[str, str, str, Handover | None]] = {}
         cash_before = cards_before = paid_before = 0
-        for refund_id, money_paid, method, held, amount_back, vouchers, forfeited, given_by, payment in self.db.execute(
-            "SELECT r.id, r.money_paid, m.method, m.held, m.amount, m.vouchers, m.forfeited, m.given_by, m.payment"
+        for (
+            refund_id,
+            at,
+            clerk,
+            reason,
+            handover_text,
+            money_paid,
+            method,
+            held,
+            amount_back,
+            vouchers,
+            forfeited,
+            given_by,
+            payment,
+        ) in self.db.execute(
+            "SELECT r.id, r.at, r.clerk, r.reason, r.handover, r.money_paid,"
+            " m.method, m.held, m.amount, m.vouchers, m.forfeited, m.given_by, m.payment"
             " FROM refund r LEFT JOIN refund_method m ON m.refund_id = r.id"
             " WHERE r.sale_id = ? ORDER BY r.id, m.rowid",
             (number,),
         ).fetchall():
             if refund_id not in by_refund:
                 by_refund[refund_id] = {0: [], 1: []}
+                refund_meta[refund_id] = (
+                    at or "",
+                    clerk or "",
+                    reason or "",
+                    _handover_from(handover_text) if handover_text else None,
+                )
                 paid_before += int(money_paid)
             if method is not None:
                 by_refund[refund_id][held].append(MethodReturn(method, amount_back, vouchers, forfeited, payment))
@@ -1113,7 +1128,17 @@ class Store:
                     cash_before += int(amount_back)
                 elif held == 0 and given_by != INVOICE:
                     cards_before += int(amount_back)
-        refunds = [Refunded(tuple(parts[0]), tuple(parts[1])) for parts in by_refund.values()]
+        refunds = [
+            Refunded(
+                tuple(parts[0]),
+                tuple(parts[1]),
+                at=refund_meta[refund_id][0],
+                clerk=refund_meta[refund_id][1],
+                reason=refund_meta[refund_id][2],
+                handover=refund_meta[refund_id][3],
+            )
+            for refund_id, parts in by_refund.items()
+        ]
         past = PastSale(
             lines,
             [r[2] for r in rows],

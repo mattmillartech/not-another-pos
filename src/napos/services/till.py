@@ -27,7 +27,6 @@ from ..data.store import (
     DayClose,
     DayTotals,
     DrawerCount,
-    Handover,
     PastSale,
     Quote,
     SavedReceipt,
@@ -40,7 +39,7 @@ from ..domain.access import MAX_WAIT, NAME_LENGTH, Person, tidy_name, usable, wa
 from ..domain.devices import DeviceSettings
 from ..domain.discount import Discount
 from ..domain.methods import MAX_ACTIVE, OtherMethod
-from ..domain.refunds import CARDS, Method
+from ..domain.refunds import CARDS, Handover, Method
 from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale
 from ..domain.scale import WeighSettings
 from ..domain.shop import ShopProfile

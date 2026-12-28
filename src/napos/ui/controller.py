@@ -294,6 +294,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._reset_paying()
         self._saved: dict[str, Any] = {}
         self._past_reprint: dict[str, Any] = {}
+        self._receipt_preview: dict[str, Any] = {}
         self._message = ""
         self._admin = next(iter(self.products), "")
         self._admin_page = 0
@@ -1311,6 +1312,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             "lock": self._lock_view(),
             "naming": self._naming_view(),
             "drawer": self._drawer_view(),
+            "receiptPreview": self._receipt_preview_view(),
             "drawerPasscode": self.till.drawer_passcode,
             "people": [{"name": p.name, "set": bool(p.passcode), "admin": p.admin} for p in self.till.people.values()],
             "message": str(self._message),
@@ -2320,6 +2322,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._attaching, self._attach_picked = "", False
         self._receiving, self._correcting, self._correction_reason = False, False, ""
         self._drawer_action = None
+        self._receipt_preview = {}
         self._confirming_close = False
         if screen == "close" and self._screen != "close":
             self._close_method_page = 0
@@ -3948,6 +3951,38 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         if not self._past_reprint.get("printing"):
             self._past_reprint = {}
 
+    def _clear_receipt_preview(self) -> None:
+        self._receipt_preview = {}
+
+    def _open_receipt_preview(self, number: int, screen: str) -> None:
+        """Build an on-screen receipt preview from persisted data without touching printer or drawer."""
+        try:
+            saved = self.till.sale_receipt(number)
+        except KeyError:
+            self._emit(f"There is no sale {number}.")
+            return
+        lines = self._receipt_for_saved(saved)
+        self._receipt_preview = {
+            "screen": screen,
+            "number": number,
+            "title": f"Receipt #{number}",
+            "text": "\n".join(lines),
+        }
+        self._emit()
+
+    def _receipt_preview_view(self) -> dict[str, Any]:
+        if not self._receipt_preview:
+            return {"open": False}
+        screen = str(self._receipt_preview["screen"])
+        number = int(self._receipt_preview["number"])
+        return {
+            "open": True,
+            "number": number,
+            "title": str(self._receipt_preview["title"]),
+            "text": str(self._receipt_preview["text"]),
+            **self._past_reprint_view(screen, number),
+        }
+
     def _past_reprint_view(self, screen: str, number: int | None) -> dict[str, Any]:
         same = (
             number is not None
@@ -3955,6 +3990,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             and self._past_reprint.get("number") == number
         )
         return {
+            "canViewReceipt": number is not None,
             "canReprint": self.printer is not None and number is not None,
             # One at a time, whichever sale it is for.
             "printing": bool(self._past_reprint.get("printing")),
@@ -4979,7 +5015,34 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     def refundOpen(self, number: int) -> None:
         self._entry = ""
         self._clear_past_reprint()
+        self._clear_receipt_preview()
         self._desk_does(lambda: self._desk.open(number))
+
+    @Slot()
+    def refundViewReceipt(self) -> None:
+        if (
+            self._elevated
+            and self._screen == "refund"
+            and self._desk.number is not None
+            and not self._desk.reviewing
+            and self._desk.done is None
+        ):
+            self._open_receipt_preview(self._desk.number, "refund")
+
+    @Slot()
+    def closeReceiptPreview(self) -> None:
+        if self._receipt_preview:
+            self._receipt_preview = {}
+            self._emit()
+
+    @Slot()
+    def reprintReceiptPreview(self) -> None:
+        if not self._elevated or not self._receipt_preview:
+            return
+        screen = str(self._receipt_preview["screen"])
+        number = int(self._receipt_preview["number"])
+        if self._showing_past_sale(screen, number):
+            self._reprint_past(number, screen)
 
     @Slot()
     def refundReprint(self) -> None:
@@ -5003,6 +5066,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     def refundBack(self) -> None:
         self._entry = ""
         self._clear_past_reprint()
+        self._clear_receipt_preview()
         self._desk_does(self._desk.leave_sale)
 
     @Slot(int, int)

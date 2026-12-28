@@ -184,6 +184,18 @@ class Reporting:
     def reportOpenClose(self, close_id: int) -> None:
         self._report_does(lambda: self._open_close_history(close_id))
 
+    @Slot(str)
+    def reportClosesDatePreset(self, preset: str) -> None:
+        self._report_does(lambda: self._reports.set_closes_date_preset(preset))
+
+    @Slot()
+    def reportClosesVarianceOnly(self) -> None:
+        self._report_does(self._reports.toggle_closes_variance_only)
+
+    @Slot()
+    def reportClosesResetFilters(self) -> None:
+        self._report_does(self._reports.reset_closes_filters)
+
     # ----- exporting it -----
 
     @Slot()

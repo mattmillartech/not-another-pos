@@ -7,12 +7,12 @@ from datetime import date, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
-from ..data.store import Handover, PastSale, Quote, RefundChanged
+from ..data.store import PastSale, Quote, RefundChanged
 from ..domain.invoices import WAYS
 from ..domain.money import ONE, money, parse_decimal, quantity_text
 from ..domain.payouts import Period
 from ..domain.receipt import format_weight_breakdown
-from ..domain.refunds import CARDS, CASH, INVOICE
+from ..domain.refunds import CARDS, CASH, INVOICE, Handover
 from .till import SaveFailed, Till
 
 SALES = 8  # past sales on one page
@@ -335,6 +335,67 @@ class RefundDesk:
             )
         return rows
 
+    def _refund_history(self) -> list[dict[str, str]]:
+        assert self.past
+        today = self.today()
+        history: list[dict[str, str]] = []
+        for refunded in reversed(self.past.refunds):
+            if refunded.at:
+                moment = datetime.fromisoformat(refunded.at).astimezone()
+                when = moment.strftime("Today %H:%M") if moment.date() == today else moment.strftime("%b %d, %H:%M")
+            else:
+                when = ""
+            parts: list[str] = []
+            total = 0
+            handover = refunded.handover
+            if handover is not None:
+                if handover.cash:
+                    parts.append(f"Cash {money(handover.cash)}")
+                    total += handover.cash
+                for back in handover.other:
+                    if back.method == INVOICE:
+                        label = "Invoice"
+                    elif back.method in CARDS or back.method in WAYS:
+                        label = back.method
+                    else:
+                        label = self.till.method_name(back.method)
+                    parts.append(f"{label} {money(back.amount)}")
+                    total += back.amount
+                if handover.vouchers:
+                    key = next((p.key for p in refunded.methods if p.vouchers), "")
+                    name = self.till.method_name(key) if key else "voucher"
+                    value = next((t.method.denomination for t in self.past.tenders if t.method.key == key), 0)
+                    voucher_amount = handover.vouchers * value
+                    if voucher_amount:
+                        parts.append(f"{handover.vouchers} \u00d7 {name} ({money(voucher_amount)})")
+                        total += voucher_amount
+                    else:
+                        parts.append(f"{handover.vouchers} \u00d7 {name}")
+                if handover.forfeited:
+                    parts.append(f"Forfeited {money(handover.forfeited)}")
+            else:
+                for part in (*refunded.money_parts, *refunded.methods):
+                    if part.amount:
+                        parts.append(f"{self.till.method_name(part.key)} {money(part.amount)}")
+                        total += part.amount
+            tenders = ", ".join(parts)
+            detail_parts = []
+            if refunded.reason:
+                detail_parts.append(f"Reason: {refunded.reason}")
+            if tenders:
+                detail_parts.append(tenders)
+            history.append(
+                {
+                    "when": when,
+                    "clerk": refunded.clerk,
+                    "reason": refunded.reason,
+                    "total": money(total),
+                    "tenders": tenders,
+                    "detail": " \u00b7 ".join(detail_parts),
+                }
+            )
+        return history
+
     def view(self) -> dict[str, Any]:
         if self.past is None or self.number is None:
             bounds = self._bounds()
@@ -421,4 +482,5 @@ class RefundDesk:
             "ready": quote is not None and bool(self.reason),
             "problem": problem,
             "typing": typing,
+            "refundHistory": self._refund_history(),
         }
