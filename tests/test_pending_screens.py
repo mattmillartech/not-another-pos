@@ -12,7 +12,7 @@ os.environ.setdefault("QT_QUICK_BACKEND", "software")
 from PySide6.QtCore import QPoint, Qt, qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
-from trial import open_past_setup
+from trial import open_past_setup, wait_for_passcode
 
 from napos import demo
 from napos.services.access import hash_passcode
@@ -60,6 +60,7 @@ class Shop:
         for digit in code:
             self.controller.lockKey(digit)
         self.controller.lockOk()
+        wait_for_passcode(self.controller)
 
     def alex(self) -> Controller:
         self.controller.start("Alex")
@@ -144,6 +145,7 @@ def test_the_admin_can_clear_an_abandoned_part_payment(shop: Shop) -> None:
     assert row == [("Admin", 500, "Admin")] and shop.count("pending_checkout") == 0
     controller.start("Sam")
     assert controller.view["screen"] == "sell" and controller.view["count"] == 1
+    controller.clear()
     controller.clear()
     assert shop.crash().view["unfinished"] == {}
 

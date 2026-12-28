@@ -18,13 +18,17 @@ from PySide6.QtGui import QGuiApplication, QImage
 from PySide6.QtQml import QQmlExpression, qmlContext
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
+from trial import wait_for_passcode
 
+from napos.__main__ import till_for
 from napos.agent.server import Connector
+from napos.devices.hardware import Hardware
 from napos.domain.invoices import CUSTOMER_LENGTH, WAYS
 from napos.domain.methods import OtherMethod
 from napos.domain.payouts import Payee, PayeeKind, Rate
 from napos.domain.sale import Product
 from napos.services.invoices import InvoiceService
+from napos.services.till import Till
 from napos.ui.controller import Controller, demo_till
 from napos.ui.window import make_view
 
@@ -44,12 +48,30 @@ class Words:
 class Shop:
     """The till's window, and what can be read on it."""
 
-    def __init__(self) -> None:
+    def __init__(self, till: Till | None = None) -> None:
         MESSAGES.clear()
-        self.app = Controller()
+        self.app = Controller(till)
         self.view = make_view(self.app)
         self.view.show()
-        self.app.start("Alex")
+        if till is None:
+            self.app.start("Alex")
+
+    def button(self, text: str) -> QQuickItem:
+        """The one visible Btn with this label."""
+        QTest.qWait(50)
+        found: list[QQuickItem] = []
+
+        def look(item: QQuickItem) -> None:
+            if not item.isVisible():
+                return
+            if item.metaObject().className().startswith("Btn_") and item.property("text") == text:
+                found.append(item)
+            for child in item.childItems():
+                look(child)
+
+        look(self.view.rootObject())
+        assert len(found) == 1, (text, len(found))
+        return found[0]
 
     def words(self) -> list[Words]:
         QTest.qWait(50)
@@ -112,6 +134,7 @@ class Shop:
         for digit in "1234" if self.app.view["lock"] else "":
             self.app.lockKey(digit)
         self.app.lockOk()
+        wait_for_passcode(self.app)
         return self.app.view.get(screen, {})
 
 
@@ -184,6 +207,89 @@ def test_each_admin_section_leads_back_to_admin_without_locking(shop: Shop, scre
     assert shop.app.view["screen"] == "admin" and not shop.app.view["lock"]
 
 
+def test_refund_header_geometry_in_list_and_detail_modes(shop: Shop) -> None:
+    app = shop.app
+    app.tap("coffee")
+    app.go("pay")
+    app.quickCash(0)
+    app.acceptCash()
+    receipt = app.view["saved"]["receipt"]
+    app.newSale()
+    shop.admin("refund")
+
+    def header_items() -> tuple[QQuickItem, dict[str, QRectF]]:
+        QTest.qWait(50)
+        headers: list[QQuickItem] = []
+        buttons: dict[str, QRectF] = {}
+
+        def walk(item: QQuickItem) -> None:
+            if not item.isVisible():
+                return
+            name = item.metaObject().className()
+            if name.startswith("Header_"):
+                headers.append(item)
+            elif name.startswith("Btn_"):
+                rect = item.mapRectToScene(QRectF(0, 0, item.width(), item.height()))
+                if rect.bottom() <= 56:
+                    buttons[item.property("text")] = rect
+            for child in item.childItems():
+                walk(child)
+
+        walk(shop.view.rootObject())
+        assert len(headers) == 1
+        return headers[0], buttons
+
+    def check_header_fit() -> None:
+        for saves in (False, True):
+            app.till.saves = saves
+            app.changed.emit()
+            header = [words for words in shop.words() if words.at.bottom() <= 56]
+            assert any(words.text.startswith("TRIAL" if saves else "DEMO") for words in header)
+            for number, one in enumerate(header):
+                assert not one.cut and one.size >= 15, one
+                assert not any(one.at.intersects(other.at) for other in header[number + 1 :]), one
+
+    # List mode: Admin sits at x=600 leaving a 144px gap before Back to sales.
+    header, buttons = header_items()
+    assert app.view["refund"]["mode"] == "list"
+    assert header.property("bannerRight") == 592
+    assert set(buttons) == {"Admin", "Back to sales"}
+    assert buttons["Admin"] == QRectF(600, 4, 88, 48)
+    assert buttons["Back to sales"] == QRectF(848, 4, 168, 48)
+    check_header_fit()
+
+    # Sale detail mode: Admin hides and Sales list occupies x=696..840.
+    app.refundOpen(receipt)
+    header, buttons = header_items()
+    assert app.view["refund"]["mode"] == "sale"
+    assert header.property("bannerRight") == 688
+    assert set(buttons) == {"Sales list", "Back to sales"}
+    assert buttons["Sales list"] == QRectF(696, 4, 144, 48)
+    assert buttons["Back to sales"] == QRectF(848, 4, 168, 48)
+    check_header_fit()
+
+    # Review detail mode: Change occupies the same x=696..840 slot.
+    app.refundAll(True)
+    app.refundReason("Changed their mind")
+    app.refundReview()
+    header, buttons = header_items()
+    assert app.view["refund"]["mode"] == "review"
+    assert header.property("bannerRight") == 688
+    assert set(buttons) == {"Change", "Back to sales"}
+    assert buttons["Change"] == QRectF(696, 4, 144, 48)
+    assert buttons["Back to sales"] == QRectF(848, 4, 168, 48)
+    check_header_fit()
+
+    # Returning to list mode restores Admin at x=600, away from the Sales list tap zone.
+    shop.tap("Change")
+    assert app.view["refund"]["mode"] == "sale"
+    shop.tap("Sales list")
+    header, buttons = header_items()
+    assert app.view["refund"]["mode"] == "list"
+    assert header.property("bannerRight") == 592
+    assert buttons["Admin"] == QRectF(600, 4, 88, 48)
+
+
 def test_a_report_with_every_way_of_paying_can_be_read(shop: Shop) -> None:
     ways = pay_every_way(shop)
     shop.admin("reports")
@@ -246,6 +352,7 @@ def test_the_payee_is_whole_in_the_totals(shop: Shop) -> None:
     for digit in "1234":
         app.lockKey(digit)
     app.lockOk()
+    wait_for_passcode(app)
     app.payoutDone()
     app.payoutTab("history")
     shop.clear()
@@ -324,6 +431,7 @@ def test_a_long_customer_is_whole_on_every_invoice_screen(shop: Shop) -> None:
         for digit in "1234":
             app.lockKey(digit)
         app.lockOk()
+        wait_for_passcode(app)
         shop.read(customer)
         shop.clear()
         app.invoiceDone()
@@ -409,10 +517,12 @@ def test_much_change_for_a_certificate_waits_for_the_admin(shop: Shop) -> None:
     app.acceptOther()
     app.lockKey("9")
     app.lockOk()
+    wait_for_passcode(app)
     assert app.view["lock"]["message"] == "Wrong passcode." and not app.sale.payments
     for digit in "1234":
         app.lockKey(digit)
     app.lockOk()
+    wait_for_passcode(app)
     assert not app.view["lock"] and app.view["screen"] == "saved" and app.view["saved"]["change"] == "$147.25"
     app.newSale()
     app.tap("coffee")
@@ -423,6 +533,229 @@ def test_much_change_for_a_certificate_waits_for_the_admin(shop: Shop) -> None:
     assert not other["ready"] and other["problem"] == "It gives $10,000.00 in change at most."
     app.acceptOther()
     assert not app.view["lock"] and not app.sale.payments
+
+
+def test_lock_screen_keypad_renders_and_dispatches_taps(shop: Shop) -> None:
+    app = shop.app
+    app.go("admin")
+    assert app.view["lock"]
+    shop.read("\u232b")
+    shop.read("OK")
+    ok = shop.button("OK")
+    assert ok.isEnabled() and ok.property("primary") is True
+
+    for key in ("1", "2", "3", "9"):
+        shop.tap(key)
+    assert app.view["lock"]["dots"] == "\u25cf " * 4
+
+    shop.tap("\u232b")
+    assert app.view["lock"]["dots"] == "\u25cf " * 3
+
+    shop.tap("4")
+    shop.tap("OK")
+    wait_for_passcode(app)
+    assert not app.view["lock"] and app.view["screen"] == "admin"
+
+
+def test_setup_screen_keypad_disables_ok_until_ready_and_completes_setup(tmp_path: Path) -> None:
+    gui = QGuiApplication.instance() or QGuiApplication([])
+    assert gui
+    before = qInstallMessageHandler(lambda kind, context, text: MESSAGES.append(text))
+    till = till_for(["--trial", str(tmp_path)])
+    assert isinstance(till, Till)
+    setup_shop = Shop(till)
+    try:
+        app = setup_shop.app
+        assert app.view["screen"] == "setup"
+        setup_shop.clear()
+        setup_shop.read("\u232b")
+        ok = setup_shop.button("OK")
+        assert ok.property("primary") is True
+        assert not ok.isEnabled() and ok.property("color").name() == "#e4e4e4"
+
+        # Clicking disabled OK does not invoke setupOk
+        setup_shop.tap("OK")
+        assert app.view["setup"]["message"] == ""
+
+        # With digits typed, OK answers, and says what is still missing
+        for key in ("4", "8", "2", "9"):
+            setup_shop.tap(key)
+        assert app.view["setup"]["dots"] == "\u25cf " * 4
+        assert ok.isEnabled()
+        setup_shop.tap("OK")
+        assert app.view["setup"]["message"] == "Confirm that you have recorded the recovery key first."
+        assert not app.view["setup"]["confirming"]
+
+        setup_shop.tap("\u232b")
+        assert app.view["setup"]["dots"] == "\u25cf " * 3
+        setup_shop.tap("1")
+        assert app.view["setup"]["dots"] == "\u25cf " * 4
+
+        # Confirming recovery key enables OK with primary styling
+        setup_shop.tap("I have recorded the recovery key")
+        assert app.view["setup"]["canSubmit"] is True
+        ok = setup_shop.button("OK")
+        assert ok.isEnabled() and ok.property("color").name() == "#14633f"
+
+        setup_shop.tap("OK")
+        assert app.view["setup"]["confirming"] is True
+        assert not setup_shop.button("OK").isEnabled()
+
+        for key in ("4", "8", "2", "1"):
+            setup_shop.tap(key)
+        setup_shop.tap("OK")
+        wait_for_passcode(app)
+        assert app.view["screen"] == "start" and not till.needs_setup
+    finally:
+        setup_shop.view.close()
+        till.close()
+        qInstallMessageHandler(before)
+    errors = [m for m in MESSAGES if ".qml" in m]
+    assert not errors, errors
+
+
+def test_admin_search_filters_and_new_category_fit_the_screen(shop: Shop) -> None:
+    app = shop.app
+    shop.admin("admin")
+    shop.clear()
+    shop.tap("New")
+    shop.write("artisan sourdough bakery")
+    assert app.view["admin"]["category"] == "Artisan sourdough bakery"
+    shop.clear()
+    shop.tap("Search")
+    shop.write("zzzz-no-match")
+    shop.read("No matching products")
+    shop.clear()
+    shop.tap("Clear filters")
+    assert not app.view["admin"]["filtered"]
+
+
+def test_admin_product_details_with_favourites_tare_and_stock_fit(shop: Shop) -> None:
+    app = shop.app
+    # Pick a product with a two-line name and turn on weighed, counted, tare, and favourite together.
+    pie = app.products["pie"]
+    app.till.put_product(
+        replace(pie, weighed=True, unit="kg", stock=12000, tare=150, favourite=True, favourite_order=1)
+    )
+    shop.admin("admin")
+    app.pick("pie")
+    shop.read("Pinned to Favourites")
+    shop.read("Earlier")
+    shop.read("Later")
+    shop.read("Import CSV")
+    shop.read("New product")
+
+
+def test_settings_cash_rounding_fits_and_cycles(shop: Shop) -> None:
+    app = shop.app
+    shop.admin("settings")
+    for code in ("111", "222", "333"):  # fill to 4 codes total (555 is already present in demo)
+        app.startCode()
+        shop.press(code)
+        app.saveCode()
+        shop.press("5")
+        app.saveCode()
+    assert len(app.view["codes"]) == 4
+
+    for label, next_step in (
+        ("Cash rounding: 5 cents", 10),
+        ("Cash rounding: 10 cents", 1),
+        ("Cash rounding: off", 5),
+    ):
+        shop.clear()
+        shop.tap(label)
+        assert app.till.cash_step == next_step
+
+
+def test_settings_and_shop_screen_fit(shop: Shop) -> None:
+    app = shop.app
+    shop.admin("settings")
+    shop.read("Shop & receipts")
+    shop.read("Other payment methods")
+    shop.clear()
+
+    shop.tap("Shop & receipts")
+    assert app.view["screen"] == "shop"
+    shop.read("ADMIN  \u00b7  Shop & receipts")
+    shop.read("Shop name")
+    shop.read("Receipt header")
+    shop.read("Receipt footer")
+    shop.read("Live receipt preview")
+    shop.read("Print test receipt")
+    shop.clear()
+
+    app.editShopName()
+    while app.view["naming"]["text"]:
+        app.nameBack()
+    shop.write("maple street bakery")
+    app.editReceiptHeader(0)
+    shop.write("142 maple st")
+    app.editReceiptHeader(1)
+    shop.write("(555) 014-2890")
+    app.editReceiptFooter()
+    shop.write("returns within 14 days with receipt")
+    app.setCashStep(1)
+    shop.read("Maple street bakery")
+    shop.clear()
+
+
+def test_calendar_picker_and_bulk_marking_fit_the_screen(shop: Shop) -> None:
+    app = shop.app
+    shop.admin("reports")
+    app.reportPeriod("dates")
+    shop.clear()
+    app.reportOpenCalendar("first")
+    shop.clear()
+    app.reportCalendarMonth(-1)
+    shop.clear()
+    app.reportCloseCalendar()
+
+    shop.admin("methods")
+    app.methodPick("Voucher")
+    shop.clear()
+    app.methodOpenMarking()
+    shop.clear()
+    app.methodTurnProducts(1)
+    shop.clear()
+    app.methodCloseMarking()
+
+
+def test_settings_with_five_tax_rates_and_hardware_clears_error_label(shop: Shop) -> None:
+    app = shop.app
+    app.hardware = Hardware()
+    shop.admin("settings")
+    app.toggleTax()
+    while len(app.tax.rates) < 5:
+        app.addRate()
+        shop.press("8")
+        app.saveRate()
+    assert len(app.view["taxSettings"]["rates"]) == 5 and app.view["hasHardware"]
+
+    def button_rect(label: str) -> QRectF:
+        found: list[QRectF] = []
+
+        def look(item: QQuickItem) -> None:
+            if not item.isVisible():
+                return
+            if item.metaObject().className().startswith("Btn_") and item.property("text") == label:
+                found.append(item.mapRectToScene(QRectF(0, 0, item.width(), item.height())))
+            for child in item.childItems():
+                look(child)
+
+        look(shop.view.rootObject())
+        assert len(found) == 1, (label, found)
+        return found[0]
+
+    for tax_label in ("Tax is added to shelf prices", "Shelf prices include tax"):
+        app._emit("Could not save settings.")
+        shop.read("Charge sales tax: yes")
+        shop.read(tax_label)
+        error = shop.read("Could not save settings.")
+        shop.clear()
+        devices_btn = button_rect("Printer, drawer and scale")
+        assert devices_btn.bottom() < 730, devices_btn
+        assert not devices_btn.intersects(error.at), (devices_btn, error)
+        app.toggleTaxIncluded()
 
 
 def test_agent_reviews_fit_and_require_a_fresh_passcode(shop: Shop, tmp_path: Path) -> None:
@@ -474,6 +807,7 @@ def test_agent_reviews_fit_and_require_a_fresh_passcode(shop: Shop, tmp_path: Pa
         for digit in "1234":
             app.lockKey(digit)
         app.lockOk()
+        wait_for_passcode(app)
         assert till.products["pie"].picture
         stored = QImage.fromData(till.products["pie"].picture, "JPEG")
         assert max(stored.width(), stored.height()) == 320

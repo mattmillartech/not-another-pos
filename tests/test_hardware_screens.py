@@ -179,8 +179,9 @@ def test_test_print_feedback_is_ignored_when_its_context_changes(
     admin(controller, "devices")
     controller.nextPrinter()
     callbacks = []
-    monkeypatch.setattr(controller, "_run_off_thread", lambda work, done: callbacks.append(done))
-    controller.testPrinter()
+    with monkeypatch.context() as patch:
+        patch.setattr(controller, "_run_off_thread", lambda work, done: callbacks.append(done))
+        controller.testPrinter()
     if change == "printer":
         controller.nextPrinter()
         controller.nextPrinter()  # restore the original selection

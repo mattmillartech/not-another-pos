@@ -1,7 +1,8 @@
 """Run the till screens.
 
-`napos --demo`       made-up products, nothing saved.
-`napos --trial DIR`  made-up products, sales saved in an encrypted database in DIR.
+`napos --demo`                    made-up products, nothing saved.
+`napos --trial DIR`               made-up products, sales saved in an encrypted database in DIR.
+`napos --trial DIR --fullscreen`  open fullscreen for kiosk displays.
 
 Neither is for real selling yet.
 """
@@ -10,8 +11,9 @@ from __future__ import annotations
 
 import argparse
 import sys
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TextIO
+from typing import Literal, TextIO
 
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QGuiApplication
@@ -21,23 +23,51 @@ from . import demo
 from .data.lock import TillInUse
 from .devices import CashDrawerSimulator, KeyboardScanner, ReceiptPrinterSimulator
 from .devices.hardware import Hardware
+from .domain.scale import ScaleSimulator
 from .services.till import Till, open_trial
 from .ui.controller import Controller, demo_till
 from .ui.window import make_view
 
+RunMode = Literal["demo", "trial"]
 
-def till_for(arguments: list[str]) -> Till | None:
+
+@dataclass(frozen=True)
+class LaunchOptions:
+    """Parsed command-line options for starting the till."""
+
+    mode: RunMode
+    trial_dir: Path | None = None
+    fullscreen: bool = False
+    agent_dir: Path | None = None
+
+
+def parse_args(arguments: list[str]) -> LaunchOptions:
     parser = argparse.ArgumentParser(prog="napos", description="Not Another POS")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--demo", action="store_true", help="made-up products, nothing saved")
     mode.add_argument("--trial", type=Path, metavar="DIR", help="save sales in an encrypted database in DIR")
+    parser.add_argument(
+        "--fullscreen",
+        action="store_true",
+        help="open the till window fullscreen for kiosk displays",
+    )
     parser.add_argument("--agent-dir", type=Path, metavar="DIR", help="use this exchange folder for agent access")
     chosen = parser.parse_args(arguments)
     if chosen.demo:
         if chosen.agent_dir is not None:
             parser.error("--agent-dir requires --trial")
+        return LaunchOptions(mode="demo", fullscreen=chosen.fullscreen)
+    return LaunchOptions(mode="trial", trial_dir=chosen.trial, fullscreen=chosen.fullscreen, agent_dir=chosen.agent_dir)
+
+
+def open_till(options: LaunchOptions) -> Till | None:
+    if options.trial_dir is None:
         return None
-    return open_trial(chosen.trial, demo.PRODUCTS, demo.TAX, demo.people(), agent_dir=chosen.agent_dir)
+    return open_trial(options.trial_dir, demo.PRODUCTS, demo.TAX, demo.people(), agent_dir=options.agent_dir)
+
+
+def till_for(arguments: list[str]) -> Till | None:
+    return open_till(parse_args(arguments))
 
 
 def in_terminal(stream: TextIO | None) -> bool:
@@ -59,7 +89,8 @@ def in_terminal(stream: TextIO | None) -> bool:
 
 def show_problem(message: str) -> None:
     """Say in a window why the till did not start: started from an icon, it has no terminal to say it in."""
-    print(message, file=sys.stderr, flush=True)
+    if sys.stderr is not None:
+        print(message, file=sys.stderr, flush=True)
     app = QApplication(sys.argv[:1])
     QMessageBox.critical(None, "Not Another POS", message)
     del app
@@ -72,15 +103,21 @@ def controller_for(till: Till | None, hardware: Hardware | None = None) -> Contr
     Settings, and none until then. The scanner is real in both.
     """
     if till is None:
+        scale = ScaleSimulator(live=True)
+        scale.set_reading(350, unit="kg", stable=True)
         return Controller(
-            demo_till(CashDrawerSimulator()), printer=ReceiptPrinterSimulator(), scanner=KeyboardScanner()
+            demo_till(CashDrawerSimulator()),
+            printer=ReceiptPrinterSimulator(),
+            scanner=KeyboardScanner(),
+            scale=scale,
         )
     return Controller(till, scanner=KeyboardScanner(), hardware=hardware or Hardware())
 
 
 def main(argv: list[str] | None = None) -> int:
+    options = parse_args(sys.argv[1:] if argv is None else argv)
     try:
-        till = till_for(sys.argv[1:] if argv is None else argv)
+        till = open_till(options)
     except TillInUse as error:  # nothing is wrong, so no trace of the program either
         if in_terminal(sys.stderr):
             print(error, file=sys.stderr)
@@ -94,8 +131,11 @@ def main(argv: list[str] | None = None) -> int:
     app = QGuiApplication(sys.argv[:1])
     controller = controller_for(till)
     app.aboutToQuit.connect(controller.close)
-    view = make_view(controller)
-    view.showMaximized()  # a till's own screen is no bigger than 1024x768, and the pictures scale to fit
+    view = make_view(controller, mode=options.mode)
+    if options.fullscreen:
+        view.showFullScreen()
+    else:
+        view.showMaximized()  # a till's own screen is no bigger than 1024x768, and the pictures scale to fit
     code = app.exec()
     view.setSource(QUrl())  # take the screens down while what they read still exists
     return code

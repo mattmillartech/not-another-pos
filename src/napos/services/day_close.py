@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
-from ..data.store import DayClose, DayTotals
+from ..data.store import DayClose, DayTotals, DrawerCount, LedgerPosition
+from ..domain.money import money
 from ..domain.refunds import CASH
 from .till import Till
 
@@ -45,8 +47,10 @@ class DayCloseService:
 
     def __init__(self, till: Till) -> None:
         self.till = till
-        self.counted: int | None = None
-        self._counted_at: tuple[int, str] = (0, "")
+        saved = till.drawer_count()
+        self.counted: int | None = saved.counted if saved is not None else None
+        self._counted_activity: int = 0
+        self._counted_position: LedgerPosition | None = saved.position if saved is not None else None
 
     def summary(self, unsaved_cash: int = 0) -> DaySummary:
         """The day so far. `unsaved_cash` is in the drawer for a sale that is not finished."""
@@ -57,14 +61,20 @@ class DayCloseService:
         others = tuple((method, amount) for method, amount in day.sales_by_method if method != CASH)
         return DaySummary(day, opening, ((CASH, cash), *others) if cash else others, cash, payouts + day.payouts)
 
-    def _now(self, activity: int) -> tuple[int, str]:
-        return activity, self.till.day_totals().since
+    def _position(self) -> LedgerPosition:
+        return self.till.day_totals().position
 
     def save_count(self, cents: int, activity: int) -> None:
-        self.counted, self._counted_at = cents, self._now(activity)
+        position = self._position()
+        self.till.save_drawer_count(DrawerCount(cents, position))
+        self.counted = cents
+        self._counted_activity = activity
+        self._counted_position = position
 
     def is_stale(self, activity: int) -> bool:
-        return self.counted is not None and self._counted_at != self._now(activity)
+        if self.counted is None:
+            return False
+        return self._counted_activity != activity or self._counted_position != self._position()
 
     def blocked(self, activity: int, unfinished: bool) -> str:
         """Why the day cannot be closed, or nothing when it can. `unfinished`: a checkout has taken money."""
@@ -79,9 +89,77 @@ class DayCloseService:
     def finish(self, admin: str, activity: int, unfinished: bool) -> DayClose:
         """Record the close. The next day starts with what was counted in the drawer."""
         problem = self.blocked(activity, unfinished)
-        if problem or self.counted is None:
+        if problem or self.counted is None or self._counted_position is None:
             raise ValueError(problem)
         summary = self.summary()
+        if summary.totals.position != self._counted_position:
+            raise ValueError("The drawer changed after this count. Count again.")
         closed = self.till.close_day(admin, summary.totals, summary.expected, self.counted)
         self.counted = None
+        self._counted_activity = 0
+        self._counted_position = None
         return closed
+
+
+def format_z_report(
+    *,
+    shop: str,
+    when: str,
+    closed_by: str,
+    by_method: Sequence[tuple[str, int, int]],
+    total_sales: int,
+    total_refunds: int,
+    opening_float: int,
+    cash_sales: int,
+    invoice_cash: int,
+    top_ups: int,
+    cash_refunds: int,
+    payouts: int,
+    drops: int,
+    expected: int,
+    counted: int,
+    invoices_paid: str = "",
+    parked_count: int = 0,
+    trial: bool = False,
+) -> tuple[str, ...]:
+    """Format a plain-text Z-report slip for ReceiptPrinter.print_receipt()."""
+    diff = counted - expected
+    diff_text = money(abs(diff)) + (" over" if diff > 0 else " short" if diff < 0 else "")
+    lines: list[str] = ["TRIAL: not a real close"] if trial else []
+    lines += [
+        shop,
+        "Z-REPORT  \u00b7  Day close",
+        f"{when}  \u00b7  Closed by {closed_by}",
+        "-" * 32,
+        "Sales & refunds",
+    ]
+    if by_method:
+        for name, sales, refunds in by_method:
+            lines.append(f"{name}  Sales {money(sales)}  Ref {money(refunds)}")
+    else:
+        lines.append("No sales or refunds")
+    lines.append(f"Total  Sales {money(total_sales)}  Ref {money(total_refunds)}")
+    if invoices_paid:
+        lines.append(f"Invoices paid: {invoices_paid}")
+    lines += [
+        "-" * 32,
+        "Cash drawer",
+        f"Opening float  {money(opening_float)}",
+        f"Cash sales  {money(cash_sales)}",
+    ]
+    if invoice_cash:
+        lines.append(f"Invoices paid in cash  {money(invoice_cash)}")
+    lines += [
+        f"Float top-ups  {money(top_ups)}",
+        f"Cash refunds  {money(cash_refunds)}",
+        f"Cash payouts  {money(payouts)}",
+        f"Cash drops  {money(drops)}",
+        f"Expected in drawer  {money(expected)}",
+        f"Counted  {money(counted)}",
+        f"Difference  {diff_text}",
+        f"Next opening float  {money(counted)}",
+    ]
+    if parked_count:
+        noun = "parked basket" if parked_count == 1 else "parked baskets"
+        lines.append(f"{parked_count} {noun} held")
+    return tuple(lines)

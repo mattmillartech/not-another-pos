@@ -2,16 +2,17 @@ import QtQuick
 
 // Cashiers who can sign in on the till: add, rename, passcodes, and soft deactivation.
 Item {
+    required property var app
     id: screen
-    property var v: app.view
+    property var v: screen.app.view
     property var s: v.staff || ({})
     property var one: s.one || ({})
     property bool picked: !!one.name
 
-    Header { title: "ADMIN  \u00b7  Staff"; admin: true; bannerRight: 632 }
-    Btn { x: 640; y: 4; width: 88; height: 48; text: "Admin"; onTapped: app.go("admin") }
-    Btn { x: 736; y: 4; width: 104; height: 48; text: "Settings"; onTapped: app.go("settings") }
-    Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: app.go("sell") }
+    Header { app: screen.app; title: "ADMIN  \u00b7  Staff"; admin: true; bannerRight: 632 }
+    Btn { x: 640; y: 4; width: 88; height: 48; text: "Admin"; onTapped: screen.app.go("admin") }
+    Btn { x: 736; y: 4; width: 104; height: 48; text: "Settings"; onTapped: screen.app.go("settings") }
+    Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: screen.app.go("sell") }
 
     Label {
         x: 16; y: 72; width: 488
@@ -43,7 +44,7 @@ Item {
                     color: modelData.on ? "#cbd5e1" : "#4a545e"
                     text: modelData.detail
                 }
-                MouseArea { anchors.fill: parent; onClicked: app.staffPick(modelData.name) }
+                MouseArea { anchors.fill: parent; onClicked: screen.app.staffPick(modelData.name) }
             }
         }
     }
@@ -59,7 +60,7 @@ Item {
         buttonWidth: 160; labelWidth: 152; barHeight: 56
         page: screen.s.page || 0
         pages: screen.s.pages || 1
-        onTurned: function(delta) { app.staffTurn(delta) }
+        onTurned: function(delta) { screen.app.staffTurn(delta) }
     }
 
     Column {
@@ -75,7 +76,7 @@ Item {
                 elide: Text.ElideRight
                 text: screen.one.name || ""
             }
-            Btn { width: 128; height: 48; text: "Rename"; onTapped: app.staffRename() }
+            Btn { width: 128; height: 48; text: "Rename"; onTapped: screen.app.staffRename() }
         }
 
         Column {
@@ -86,13 +87,13 @@ Item {
                 Btn {
                     width: 234; height: 56
                     text: screen.one.set ? "Change" : "Set"
-                    onTapped: app.choosePasscode(screen.one.name)
+                    onTapped: screen.app.choosePasscode(screen.one.name)
                 }
                 Btn {
                     width: 234; height: 56
                     text: "Remove"
                     enabled: !!screen.one.set
-                    onTapped: app.removePasscode(screen.one.name)
+                    onTapped: screen.app.removePasscode(screen.one.name)
                 }
             }
         }
@@ -103,7 +104,7 @@ Item {
                 width: 480; height: 56
                 primary: !screen.one.active
                 text: screen.one.active ? "Active on till. Tap to deactivate" : "Deactivated. Tap to reactivate"
-                onTapped: app.staffToggleActive()
+                onTapped: screen.app.staffToggleActive()
             }
             Label {
                 width: 480
@@ -128,6 +129,6 @@ Item {
         x: 788; y: 696; width: 220; height: 56
         selected: true
         text: "Add staff member"
-        onTapped: app.staffAdd()
+        onTapped: screen.app.staffAdd()
     }
 }

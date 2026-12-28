@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // Folders on this computer or a USB stick, gone through by touch, with the files in them where the screen wants those.
@@ -16,6 +17,7 @@ Item {
         Repeater {
             model: list.f.roots || []
             Btn {
+                required property var modelData
                 width: 162
                 height: 48
                 size: 16
@@ -34,7 +36,7 @@ Item {
         font.pixelSize: 16
         color: "#374151"
         elide: Text.ElideLeft
-        text: "Folder: " + (list.f.folder || "")
+        text: "Folder: " + (list.f.folderLabel || list.f.folder || "")
     }
     Column {
         y: 96
@@ -42,6 +44,7 @@ Item {
         Repeater {
             model: list.f.entries || []
             Btn {
+                required property var modelData
                 width: 600
                 height: 64
                 size: 18

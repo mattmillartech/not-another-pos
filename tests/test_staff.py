@@ -17,6 +17,7 @@ from PySide6.QtCore import QPoint, QRectF, Qt, QUrl, qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
+from trial import wait_for_passcode
 
 from napos import demo
 from napos.data import database
@@ -56,6 +57,7 @@ class StaffShop:
         for digit in code:
             self.app.lockKey(digit)
         self.app.lockOk()
+        wait_for_passcode(self.app)
 
     def write(self, text: str) -> None:
         for letter in text:
