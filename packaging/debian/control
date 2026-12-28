@@ -41,7 +41,10 @@ Depends: ${misc:Depends},
          libxcb-sync1,
          libxcb-xfixes0,
          libxcb-xkb1,
-         libxcb-util1
+         libxcb-util1,
+         libwayland-client0,
+         libwayland-cursor0,
+         libwayland-egl1
 Description: Free and open-source point of sale for small shops and market stalls
  Native Qt 6 touch-screen point-of-sale application that runs offline with
  encrypted local storage and fullscreen kiosk startup. Carries its own Python

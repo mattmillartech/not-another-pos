@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import threading
 from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -24,7 +25,7 @@ from ..data.store import MAX_DRAWER_CASH, SavedReceipt
 from ..devices import BarcodeScanner, CashDrawer, DeviceError, Patience, ReceiptPrinter
 from ..devices.hardware import Devices, Hardware
 from ..devices.printer import EscposPrinter
-from ..domain.access import Person, usable
+from ..domain.access import Person, usable, wait_after
 from ..domain.catalog_csv import ImportMode, PresetName, parse_csv_bytes, validate_import
 from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS
 from ..domain.discount import CODE, PERCENT_POINTS, STAFF, Discount, admin_discount_label
@@ -49,7 +50,7 @@ from ..domain.scale import (
 )
 from ..domain.shop import ShopProfile
 from ..domain.tax import NO_TAX, TaxRate, TaxSettings, tax_on
-from ..services.access import Attempt, check, hash_passcode
+from ..services.access import Attempt, check, hash_passcode, in_use
 from ..services.agent import AgentDesk
 from ..services.catalog import filter_products
 from ..services.day_close import DayCloseService, DaySummary, corrections_listed, corrections_text, format_z_report
@@ -264,6 +265,7 @@ class Controller(
         self._setup_cash_step = self.till.shop_profile.cash_step
         self._setup_busy = False
         self._setup_token = 0
+        self._clashes, self._clash_until = 0, 0.0  # refused passcodes that someone else has
         self._passcode_verifying = False
         self._rate: str | None = None  # tax rate whose percentage is being typed
         self._rate_added = False  # it was added just now, so Cancel takes it away again
@@ -790,6 +792,11 @@ class Controller(
             self._try_passcode(lock, code)
 
     def _set_passcode(self, lock: Lock, code: str) -> None:
+        # Being told a passcode is taken is a right guess at someone's, so clashes make one wait too.
+        if (left := self._clash_until - self.now()) > 0:
+            lock.first, lock.message = "", f"Wait {math.ceil(left)} seconds."
+            self._emit()
+            return
         if not usable(code):
             lock.message = "Use 4 to 8 digits."
             self._emit()
@@ -808,12 +815,21 @@ class Controller(
         lock.message = ""
         self._emit()
 
+        # No two people share a passcode: it is what says who is at the till.
+        others = [person.passcode for name, person in self.till.people.items() if name != lock.name]
+
         def done(hashed: Any, error: Exception | None) -> None:
             if self._lock is not lock or lock.token != token:
                 return
             lock.busy = False
             if error is not None:
                 lock.first, lock.message = "", f"Not saved: {error}"
+                self._emit()
+                return
+            if hashed is None:
+                self._clashes += 1
+                self._clash_until = self.now() + wait_after(self._clashes)
+                lock.first, lock.message = "", "That passcode is already used. Choose another."
                 self._emit()
                 return
             person = replace(self.till.people[lock.name], passcode=hashed, failures=0, locked_until=0.0)
@@ -829,7 +845,7 @@ class Controller(
             else:
                 self._unlocked(lock, lock.name)
 
-        self._run_off_thread(lambda: hash_passcode(code), done)
+        self._run_off_thread(lambda: None if in_use(others, code) else hash_passcode(code), done)
 
     def _try_passcode(self, lock: Lock, code: str) -> None:
         def candidates() -> list[Person]:
@@ -964,6 +980,8 @@ class Controller(
 
     def _unlocked(self, lock: Lock, by: str, message: str = "") -> None:
         """Do what the passcode was asked for."""
+        if lock.kind == "admin":
+            self._clashes = 0  # the run of refused passcodes ends when an admin proves who they are
         if lock.then in ADMIN_SCREENS and not self._elevated:
             self._admin_actor = by
         if lock.act:
