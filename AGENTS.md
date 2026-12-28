@@ -8,7 +8,7 @@ Run these commands from the repository root using the locked `uv` environment be
 uv sync --locked --extra agent
 uv run --locked ruff check .
 uv run --locked ruff format --check .
-uv run --locked --extra agent mypy src/napos
+uv run --locked --extra agent mypy src/napos scripts
 QT_QPA_PLATFORM=offscreen uv run --locked --extra agent pytest
 ```
 
@@ -31,5 +31,7 @@ Or run them without installing globally:
 ```bash
 uvx pre-commit run --all-files
 ```
+
+The local `mypy` hook runs `uv run --locked --extra agent mypy src/napos scripts` on Python changes and requires a synced `uv` environment (`uv sync --locked --extra agent`).
 
 When upgrading `ruff` in `uv.lock`, keep `rev` for `astral-sh/ruff-pre-commit` in `.pre-commit-config.yaml` pinned to the same version so local hooks and CI stay aligned.
