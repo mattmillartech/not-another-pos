@@ -17,7 +17,14 @@ Item {
         { to: "settings", name: "Settings" }
     ].concat(screen.v.hasAgent ? [{ to: "agent", name: "Agent proposals" }] : [])
 
-    Header { app: screen.app; title: "ADMIN"; admin: true; adminNav: true; showAdmin: false }
+    readonly property string backTarget: topBar.backText
+    Header {
+        id: topBar
+        app: screen.app
+        admin: true
+        section: true
+        title: ""
+    }
     Repeater {
         model: screen.sections
         ListRow {

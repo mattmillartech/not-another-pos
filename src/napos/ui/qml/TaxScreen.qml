@@ -6,11 +6,15 @@ Item {
     required property var app
     property var v: screen.app.view
     property var t: v.taxSettings
-    Header { app: screen.app;
-        title: "ADMIN  \u00b7  Sales tax"
+    readonly property string backTarget: topBar.backText
+    Header {
+        id: topBar
+        app: screen.app
         admin: true
-        adminNav: true
-        actions: Btn { width: 104; height: 48; text: "Settings"; onTapped: screen.app.go("settings") }
+        section: true
+        title: "Sales tax"
+        backText: "Settings"
+        onBack: screen.app.go("settings")
     }
     Btn { x: 8; y: 72; width: 246; height: 64; selected: screen.t.enabled; text: screen.t.enabled ? "Charge sales tax: yes" : "Charge sales tax: no"; onTapped: screen.app.toggleTax() }
     Btn { x: 262; y: 72; width: 246; height: 64; size: Theme.fontMd; visible: screen.t.enabled; text: screen.t.included ? "Shelf prices include tax" : "Tax is added to shelf prices"; onTapped: screen.app.toggleTaxIncluded() }

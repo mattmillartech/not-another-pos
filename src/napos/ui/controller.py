@@ -1047,7 +1047,8 @@ class Controller(
         self._elevated = False
         self._admin_actor = ""
         self._editing_staff_limit = False
-        self._pricing, self._editing_tare, self._entry, self._rate, self._new_code = False, False, "", None, None
+        self._drop_new_rate()
+        self._pricing, self._editing_tare, self._entry, self._new_code = False, False, "", None
         self._naming, self._new_name, self._new_barcode = None, "", ""
         self._attaching, self._attach_picked = "", False
         self._receiving, self._correcting, self._correction_reason = False, False, ""
@@ -1388,6 +1389,7 @@ class Controller(
         first = max(end - ROWS, 0)
         return {
             "screen": self._screen,
+            "adminScreen": self._screen in ADMIN_SCREENS,
             "setup": self._setup_view(),
             "shop": self.till.shop_profile.name or "Not Another POS",
             "banner": "TRIAL: saved on this computer" if self.till.saves else "DEMO: nothing is saved",
@@ -2509,7 +2511,8 @@ class Controller(
             self._entry = ""  # a number half typed in Admin is not carried to the next screen
         self._reset_weighing()
         self._custom, self._custom_label, self._custom_tax = False, "", ""
-        self._ask, self._rate = None, None
+        self._drop_new_rate()
+        self._ask = None
         self._discounting, self._discount_line, self._new_code = "", None, None
         self._editing_staff_limit = False
         self._naming, self._new_name, self._new_barcode = None, "", ""
@@ -5288,6 +5291,16 @@ class Controller(
             self._set_tax(rates=tuple(r for r in self.tax.rates if r.key != key))
         else:
             self._emit()
+
+    def _drop_new_rate(self) -> None:
+        """Stop typing a rate. One added just now and never saved goes again, as with Cancel."""
+        key, added = self._rate, self._rate_added
+        self._rate, self._rate_added = None, False
+        if key is None or not added or key == self.tax.default:
+            return
+        settings = replace(self.tax, rates=tuple(r for r in self.tax.rates if r.key != key))
+        if self._save(lambda: self.till.set_tax(settings)):
+            self.sale.tax = self.tax
 
     @Slot()
     def saveRate(self) -> None:

@@ -35,6 +35,16 @@ Rectangle {
     height: 768
     color: Theme.windowBg
 
+    // Where an admin screen stands: the screen, and where its Back leads.
+    readonly property string place: app.view.screen + "|" + (screenLoader.item && screenLoader.item.backTarget !== undefined ? screenLoader.item.backTarget : "")
+    property bool wasAdmin: false
+    onPlaceChanged: {
+        const admin = !!app.view.adminScreen
+        if (admin || wasAdmin) shieldTimer.restart()
+        wasAdmin = admin
+    }
+    Timer { id: shieldTimer; interval: Qt.styleHints.mouseDoubleClickInterval }
+
     Rectangle {
         anchors.centerIn: parent
         width: 1024
@@ -44,6 +54,7 @@ Rectangle {
         clip: true
 
         Loader {
+            id: screenLoader
             anchors.fill: parent
             sourceComponent: {
                 switch (componentRoot.app.view.screen) {
@@ -84,6 +95,14 @@ Rectangle {
         Loader {
             anchors.fill: parent
             sourceComponent: componentRoot.app.view.lock.title ? lockScreenComponent : componentRoot.app.view.naming.title ? nameScreenComponent : null
+        }
+        // The second tap of a double tap must not reach what has just taken this one's place.
+        // Touches and clicks only: the scanner and keyboard are not held up.
+        MouseArea {
+            objectName: "inputShield"
+            anchors.fill: parent
+            enabled: shieldTimer.running
+            acceptedButtons: Qt.AllButtons
         }
     }
 }

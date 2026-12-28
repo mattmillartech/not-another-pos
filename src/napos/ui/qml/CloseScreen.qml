@@ -9,7 +9,16 @@ Item {
     readonly property int rowHeight: c.cashCorrections ? 21 : 24
     readonly property int rowSize: c.cashCorrections ? 17 : 18
     property bool listing: false
-    Header { app: screen.app; title: "ADMIN  \u00b7  Close day"; admin: true; adminNav: true }
+    readonly property string backTarget: topBar.backText
+    Header {
+        id: topBar
+        app: screen.app
+        admin: true
+        section: true
+        title: "Close day"
+        backText: screen.listing ? "Close day" : "Reports"
+        onBack: screen.listing ? screen.listing = false : screen.app.go("reports")
+    }
     Btn { x: 620; y: 696; width: 328; height: 64; size: Theme.fontMd; visible: (!!c.corrections || (c.correctionEntries || []).length > 0) && !screen.listing; text: c.correctionNote ? "Payments corrected\nincl. closed days" : "Payments corrected"; onTapped: screen.listing = true }
     CorrectionsList { visible: screen.listing; ways: c.correctionWays || []; entries: c.correctionEntries || []; note: c.correctionNote || ""; onDone: screen.listing = false }
 

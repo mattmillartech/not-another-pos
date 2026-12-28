@@ -11,6 +11,7 @@ from PySide6.QtGui import QGuiApplication, QKeyEvent
 from PySide6.QtQuick import QQuickItem, QQuickView
 from PySide6.QtTest import QTest
 from trial import wait_for_passcode
+from ui_helpers import wait_out_shield
 
 from napos import demo
 from napos.devices import KeyboardScanner
@@ -92,6 +93,7 @@ def _tap_button(view: QQuickView, screen: QQuickItem, label: str) -> None:
     for item in _items(screen):
         if item.isVisible() and item.property("text") == label:
             center = item.mapToScene(QPoint(int(item.width() // 2), int(item.height() // 2)))
+            wait_out_shield(view)
             QTest.mouseClick(view, Qt.MouseButton.LeftButton, pos=QPoint(int(center.x()), int(center.y())))
             QTest.qWait(20)
             return

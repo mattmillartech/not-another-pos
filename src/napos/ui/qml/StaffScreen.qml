@@ -9,10 +9,16 @@ Item {
     property var one: s.one || ({})
     property bool picked: !!one.name
 
-    Header { app: screen.app; title: "ADMIN  \u00b7  Staff"; admin: true; bannerRight: 632 }
-    Btn { x: 640; y: 4; width: 88; height: 48; text: "Admin"; onTapped: screen.app.go("admin_home") }
-    Btn { x: 736; y: 4; width: 104; height: 48; text: "Settings"; onTapped: screen.app.go("settings") }
-    Btn { x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: screen.app.go("sell") }
+    readonly property string backTarget: topBar.backText
+    Header {
+        id: topBar
+        app: screen.app
+        admin: true
+        section: true
+        title: "Staff"
+        backText: "Settings"
+        onBack: screen.app.go("settings")
+    }
 
     Label {
         x: 16; y: 72; width: 488

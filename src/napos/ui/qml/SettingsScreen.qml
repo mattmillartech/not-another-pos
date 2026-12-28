@@ -5,10 +5,15 @@ Item {
     id: componentRoot
     required property var app
     property var v: componentRoot.app.view
-    Header { app: componentRoot.app;
-        title: "ADMIN  \u00b7  Settings"
+    readonly property string backTarget: topBar.backText
+    Header {
+        id: topBar
+        app: componentRoot.app
         admin: true
-        adminNav: true
+        section: true
+        title: "Settings"
+        backText: "Admin"
+        onBack: componentRoot.app.go("admin_home")
     }
     Btn { x: 8; y: 88; width: 246; height: 64; text: "Sales tax: " + (v.taxSettings.enabled ? "on" : "off"); onTapped: componentRoot.app.go("tax") }
     Btn { x: 262; y: 88; width: 246; height: 64; text: "Staff"; onTapped: componentRoot.app.go("staff") }

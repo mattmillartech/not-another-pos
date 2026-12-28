@@ -5,12 +5,20 @@ Item {
     id: screen
     property var v: screen.app.view
     property var d: v.closeDone || ({})
-    Header { app: screen.app; title: d.fromHistory ? (d.corrections ? "ADMIN  \u00b7  Z-report" : "ADMIN  \u00b7  Day close Z-report") : "ADMIN  \u00b7  Close day"; admin: true }
+    readonly property string backTarget: topBar.backText
+    // A fresh close has neither Back nor Exit: Done is the way out, and it signs the clerk out.
+    Header {
+        id: topBar
+        app: screen.app
+        admin: true
+        section: true
+        title: screen.d.fromHistory ? "Day close Z-report" : "Close day"
+        backText: screen.listing ? "Summary" : screen.d.fromHistory ? "Day closes" : ""
+        exitShown: !!screen.d.fromHistory
+        onBack: screen.listing ? screen.listing = false : screen.app.closeDone()
+    }
     property bool listing: false
     CorrectionsList { visible: screen.listing; ways: d.correctionWays || []; entries: d.correctionEntries || []; note: d.correctionNote || ""; onDone: screen.listing = false }
-    // After a close, Done is the only way out: it signs the clerk out.
-    Btn { visible: !!d.fromHistory; x: 696; y: 4; width: 144; height: 48; text: "Admin"; onTapped: screen.app.go("admin_home") }
-    Btn { visible: !!d.fromHistory; x: 848; y: 4; width: 168; height: 48; text: "Back to sales"; onTapped: screen.app.go("sell") }
 
     // Centered headline block
     Column {
@@ -232,7 +240,8 @@ Item {
             width: 240
             height: 64
             primary: true
-            text: d.fromHistory ? "Back to reports" : "Done"
+            visible: !d.fromHistory
+            text: "Done"
             onTapped: screen.app.closeDone()
         }
     }

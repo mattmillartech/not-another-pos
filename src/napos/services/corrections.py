@@ -202,7 +202,8 @@ class CorrectionDesk:
         history_pages = max((len(history) - 1) // HISTORY + 1, 1)
         history_page = min(self.history_page, history_pages - 1)
         return {
-            "title": f"ADMIN  \u00b7  Correct payment  \u00b7  sale {self.number}",
+            "title": f"Correct payment  \u00b7  sale {self.number}",
+            "sale": self.number,
             "payments": [
                 {
                     "position": p.position,

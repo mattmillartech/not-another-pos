@@ -100,8 +100,9 @@ def test_each_admin_section_leads_back_to_admin_without_locking(shop: Shop, scre
         for number, one in enumerate(header):
             assert not one.cut and one.size >= 15, one
             assert not any(one.at.intersects(other.at) for other in header[number + 1 :]), one
-    (back,) = [words for words in header if words.text == "Admin"]
-    shop.tap_at(round(back.at.center().x()), round(back.at.center().y()))
+    if up := {"methods": "Settings", "staff": "Settings", "close": "Reports"}.get(screen):
+        shop.tap(f"\u2039 {up}")
+    shop.tap("\u2039 Admin")
     assert shop.app.view["screen"] == "admin_home" and not shop.app.view["lock"]
 
 
@@ -147,45 +148,26 @@ def test_refund_header_geometry_in_list_and_detail_modes(shop: Shop) -> None:
                 assert not one.cut and one.size >= 15, one
                 assert not any(one.at.intersects(other.at) for other in header[number + 1 :]), one
 
-    # List mode: Admin sits at x=600 leaving a 144px gap before Back to sales.
-    header, buttons = header_items()
-    assert app.view["refund"]["mode"] == "list"
-    assert header.property("bannerRight") == 592
-    assert set(buttons) == {"Admin", "Back to sales"}
-    assert buttons["Admin"] == QRectF(600, 4, 88, 48)
-    assert buttons["Back to sales"] == QRectF(848, 4, 168, 48)
-    check_header_fit()
+    def check(mode: str, back: str) -> None:
+        header, buttons = header_items()
+        assert app.view["refund"]["mode"] == mode
+        assert header.property("bannerRight") == 848
+        assert buttons == {back: QRectF(8, 4, 176, 48), "Exit admin": QRectF(864, 4, 152, 48)}
+        check_header_fit()
 
-    # Sale detail mode: Admin hides and Sales list occupies x=696..840.
+    # Back is at the left and named for where it goes; Exit admin stays at the right.
+    check("list", "\u2039 Admin")
     app.refundOpen(receipt)
-    header, buttons = header_items()
-    assert app.view["refund"]["mode"] == "sale"
-    assert header.property("bannerRight") == 688
-    assert set(buttons) == {"Sales list", "Back to sales"}
-    assert buttons["Sales list"] == QRectF(696, 4, 144, 48)
-    assert buttons["Back to sales"] == QRectF(848, 4, 168, 48)
-    check_header_fit()
-
-    # Review detail mode: Change occupies the same x=696..840 slot.
+    check("sale", "\u2039 Sales list")
     app.refundAll(True)
     app.refundReason("Changed their mind")
     app.refundReview()
-    header, buttons = header_items()
-    assert app.view["refund"]["mode"] == "review"
-    assert header.property("bannerRight") == 688
-    assert set(buttons) == {"Change", "Back to sales"}
-    assert buttons["Change"] == QRectF(696, 4, 144, 48)
-    assert buttons["Back to sales"] == QRectF(848, 4, 168, 48)
-    check_header_fit()
+    check("review", f"\u2039 Sale {receipt}")
 
-    # Returning to list mode restores Admin at x=600, away from the Sales list tap zone.
-    shop.tap("Change")
+    shop.tap(f"\u2039 Sale {receipt}")
     assert app.view["refund"]["mode"] == "sale"
-    shop.tap("Sales list")
-    header, buttons = header_items()
-    assert app.view["refund"]["mode"] == "list"
-    assert header.property("bannerRight") == 592
-    assert buttons["Admin"] == QRectF(600, 4, 88, 48)
+    shop.tap("\u2039 Sales list")
+    check("list", "\u2039 Admin")
 
 
 def test_a_report_with_every_way_of_paying_can_be_read(shop: Shop) -> None:
@@ -629,7 +611,7 @@ def test_settings_and_shop_screen_fit(shop: Shop) -> None:
 
     shop.tap("Shop & receipts")
     assert app.view["screen"] == "shop"
-    shop.read("ADMIN  \u00b7  Shop & receipts")
+    shop.read("Shop & receipts")
     shop.read("Shop name")
     shop.read("Receipt header")
     shop.read("Receipt footer")
@@ -724,7 +706,7 @@ def test_agent_reviews_fit_and_require_a_fresh_passcode(shop: Shop, tmp_path: Pa
         app.start("Alex")
         app.toggleAgent()  # The controller has no admin authorization yet.
         assert not exchange.exists()
-        shop.admin("admin")
+        shop.admin("admin_home")
         shop.tap("Agent proposals")
         shop.read(str(exchange))
         shop.read(f"napos-mcp --dir {exchange}")
@@ -785,8 +767,8 @@ def test_agent_reviews_fit_and_require_a_fresh_passcode(shop: Shop, tmp_path: Pa
         shop.read("Product change")
         assert "changed" in app.view["agent"]["item"]["problem"]
         shop.clear()
-        shop.tap("Back to products")
-        shop.read("Agent proposals (1)")
+        shop.tap("\u2039 Admin")
+        shop.read("1 to review")
     finally:
         shop.view.setSource(QUrl())
         app.close()
@@ -813,7 +795,7 @@ def test_agent_diff_pages_with_buttons_and_fits_without_swiping(
     shop.view.show()
     try:
         app.start("Alex")
-        shop.admin("admin")
+        shop.admin("admin_home")
         shop.tap("Agent proposals")
         shop.tap("Agent access: off")
 
@@ -910,7 +892,7 @@ def test_agent_screen_cancel_request_batch_validation_and_separate_errors(
     shop.view.show()
     try:
         app.start("Alex")
-        shop.admin("admin")
+        shop.admin("admin_home")
         shop.tap("Agent proposals")
         shop.tap("Agent access: off")
         app.askAgentPictures()
