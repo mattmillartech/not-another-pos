@@ -66,4 +66,25 @@ Item {
         Btn { x: 624; y: 392; width: 392; height: 64; text: "Cancel"; enabled: !(screen.p.files && screen.p.files.busy); onTapped: screen.app.payoutCancelExport() }
         Btn { x: 624; y: 480; width: 392; height: 64; primary: true; text: "Save here"; enabled: !(screen.p.files && screen.p.files.busy); onTapped: screen.app.payoutSaveHere() }
     }
+
+    // Busy overlay while off-UI-thread work runs
+    Rectangle {
+        anchors.fill: parent
+        visible: !!(screen.p.files && screen.p.files.busy)
+        color: "#66000000"
+        MouseArea { anchors.fill: parent }
+        Rectangle {
+            anchors.centerIn: parent
+            width: 420; height: 120; radius: 12
+            color: "#ffffff"
+            border.color: "#1f3b57"
+            border.width: 2
+            Label {
+                anchors.centerIn: parent
+                font.pixelSize: 22
+                font.bold: true
+                text: (screen.p.files && screen.p.files.busyText) || "Working..."
+            }
+        }
+    }
 }

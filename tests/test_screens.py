@@ -17,7 +17,9 @@ from napos import demo
 from napos.agent.exchange import CATALOG, Exchange
 from napos.data.reports import Reach, ReportStore
 from napos.domain.access import Person
-from napos.domain.discount import Discount
+from napos.domain.discount import CODE, Discount
+from napos.domain.sale import Product
+from napos.domain.tax import TaxSettings
 from napos.services import agent as agent_service
 from napos.services.access import hash_passcode
 from napos.services.till import open_demo
@@ -543,11 +545,86 @@ def test_the_demo_passcode_hint_goes_once_it_is_changed(screen) -> None:
     controller.start("Alex")
     admin(controller, "settings")
     controller.choosePasscode("Admin")
+    assert controller.view["lock"]["title"] == "Admin passcode"
+    enter(controller)
+    assert controller.view["lock"]["title"] == "Choose a passcode for Admin"
     enter(controller, "5555")
     enter(controller, "5555")
     controller.go("sell")
     controller.go("admin")
     assert controller.view["lock"]["hint"] == ""
+    enter(controller)  # old demo passcode no longer works
+    assert controller.view["screen"] == "sell"
+    enter(controller, "5555")
+    assert controller.view["screen"] == "admin"
+
+
+def test_changing_an_admin_passcode_requires_reauth_on_settings(screen) -> None:
+    controller, _, _ = screen
+    now = [1000.0]
+    controller.now = lambda: now[0]
+    controller.start("Alex")
+
+    # Elevated on non-settings admin screens: rejected without opening a lock prompt.
+    for other_screen in ("admin", "staff", "reports", "close"):
+        admin(controller, other_screen)
+        controller.choosePasscode("Admin")
+        assert not controller.view["lock"]
+
+    # On settings, changing an existing admin passcode requires current admin passcode first.
+    controller.go("settings")
+    controller.choosePasscode("Admin")
+    assert controller.view["lock"]["title"] == "Admin passcode"
+
+    # Wrong passcodes increment failures, enforce lockout, and never open Lock("set").
+    for _attempt in range(5):
+        enter(controller, "0000")
+    assert controller.view["lock"]["title"] == "Admin passcode"
+    assert "Wait 30 seconds" in controller.view["lock"]["message"]
+    assert controller.till.people["Admin"].failures == 5
+
+    # Cancelling closes the lock modal, stays on settings, and leaves passcode unchanged.
+    controller.lockCancel()
+    assert not controller.view["lock"] and controller.view["screen"] == "settings"
+
+    # After lockout expires, valid current passcode transitions to Lock("set", "Admin").
+    now[0] += 31
+    controller.choosePasscode("Admin")
+    assert controller.view["lock"]["title"] == "Admin passcode"
+    enter(controller)
+    assert controller.view["lock"]["title"] == "Choose a passcode for Admin"
+    enter(controller, "9876")
+    enter(controller, "9876")
+    assert not controller.view["lock"] and controller.view["screen"] == "settings"
+    assert not controller._demo_hint
+
+    # Old passcode is rejected and new passcode is accepted.
+    controller.go("sell")
+    controller.go("admin")
+    enter(controller)
+    assert controller.view["screen"] == "sell"
+    enter(controller, "9876")
+    assert controller.view["screen"] == "admin"
+
+
+def test_first_time_admin_passcode_setup_on_settings_skips_reauth(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "settings")
+    unset_admin = replace(controller.till.people["Admin"], passcode="", failures=0, locked_until=0.0)
+    controller.till.keep([unset_admin])
+
+    controller.choosePasscode("Admin")
+    assert controller.view["lock"]["title"] == "Choose a passcode for Admin"
+    enter(controller, "6789")
+    enter(controller, "6789")
+    assert not controller.view["lock"] and controller.view["screen"] == "settings"
+    assert controller.till.people["Admin"].passcode
+
+    controller.go("sell")
+    controller.go("admin")
+    enter(controller, "6789")
+    assert controller.view["screen"] == "admin"
 
 
 def test_an_unset_typed_quantity_cannot_be_reviewed(screen) -> None:
@@ -1774,6 +1851,8 @@ def test_a_code_or_undo_cannot_change_a_price_the_admin_set(screen) -> None:
     controller.openLineDiscount()
     give_code(controller, "555")
     assert controller.view["total"] == "$4.00" and "admin set this price" in controller.view["message"]
+    controller.adminDiscount()
+    enter(controller)
     controller.removeDiscount()
     assert controller.view["total"] == "$6.50" and not controller.view["canUndo"]
 
@@ -2402,9 +2481,15 @@ def test_export_template_and_reimport_unchanged_end_to_end(screen, tmp_path) -> 
     controller.set_import_folder(tmp_path)
     admin(controller)
     controller.exportTemplate()
+    admin_view = controller.view["admin"]
+    assert admin_view["exportFiles"] is not None
+    assert admin_view["exportKind"] == "template"
+    assert admin_view["exportFileName"] == "napos-catalogue-template.csv"
+    controller.adminExportSaveHere()
     wait_idle(controller)
     template = tmp_path / "napos-catalogue-template.csv"
     assert template.exists()
+    assert controller.view["admin"]["exportFiles"] is None
     assert "napos-catalogue-template.csv" in controller.view["adminNotice"]
 
     controller.go("import")
@@ -2516,10 +2601,172 @@ def test_export_catalog_csv_from_admin_products(screen, tmp_path) -> None:
     controller.set_import_folder(tmp_path)
     admin(controller)
     controller.exportCatalog()
+    admin_view = controller.view["admin"]
+    assert admin_view["exportFiles"] is not None
+    assert admin_view["exportKind"] == "catalogue"
+    assert admin_view["exportFileName"] == "napos-catalogue-export.csv"
+    controller.adminExportSaveHere()
     wait_idle(controller)
     dest = tmp_path / "napos-catalogue-export.csv"
     assert dest.exists()
+    assert controller.view["admin"]["exportFiles"] is None
     assert "bread,Bread loaf,6.50" in dest.read_text(encoding="utf-8")
+
+
+def _visible_texts(root) -> list[str]:
+    texts: list[str] = []
+
+    def walk(item) -> None:
+        if item is None or not item.isVisible():
+            return
+        text = item.property("text")
+        if isinstance(text, str) and text:
+            texts.append(text)
+        for child in item.childItems():
+            walk(child)
+
+    walk(root)
+    return texts
+
+
+def test_admin_export_folder_picker_busy_overlay_guards_and_error_recovery(
+    screen, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from napos.ui import controller as controller_mod
+
+    controller, view, _ = screen
+    dest_dir = tmp_path / "exports"
+    dest_dir.mkdir()
+    controller.set_import_folder(tmp_path)
+    admin(controller)
+
+    # Opening picker, browsing, going up, and canceling
+    controller.exportTemplate()
+    assert controller.view["admin"]["exportFiles"] is not None
+    assert controller.view["admin"]["exportKind"] == "template"
+    controller.adminExportBrowse(str(dest_dir))
+    assert controller.view["admin"]["exportFiles"]["folder"] == str(dest_dir.resolve())
+    controller.adminExportUp()
+    assert controller.view["admin"]["exportFiles"]["folder"] == str(tmp_path.resolve())
+    controller.adminExportCancel()
+    assert controller.view["admin"]["exportFiles"] is None
+
+    # Leaving admin via go() resets an open picker so it never reappears on return
+    controller.exportCatalog()
+    assert controller.view["admin"]["exportFiles"] is not None
+    controller.go("reports")
+    assert controller.view["screen"] == "reports"
+    controller.go("admin")
+    assert controller.view["screen"] == "admin"
+    assert controller.view["admin"]["exportFiles"] is None
+
+    # Blocking write verifies busy state, overlay text, concurrent tap guards, and go() blocking
+    started = Event()
+    release = Event()
+    calls = 0
+    original_write = controller_mod.write_catalog_file
+
+    def slow_write(folder: Path, products, methods) -> Path:
+        nonlocal calls
+        calls += 1
+        started.set()
+        release.wait(timeout=5)
+        return original_write(folder, products, methods)
+
+    monkeypatch.setattr(controller_mod, "write_catalog_file", slow_write)
+
+    controller.exportCatalog()
+    controller.adminExportBrowse(str(dest_dir))
+    controller.adminExportSaveHere()
+    try:
+        assert started.wait(timeout=2)
+        QTest.qWait(30)
+
+        files = controller.view["admin"]["exportFiles"]
+        assert files is not None
+        assert files["busy"] is True
+        assert files["busyText"] == "Exporting catalogue..."
+        assert "Exporting catalogue..." in _visible_texts(view.rootObject())
+
+        # Concurrent taps and navigation must be blocked while busy
+        controller.adminExportSaveHere()
+        controller.exportCatalog()
+        controller.exportTemplate()
+        controller.adminExportCancel()
+        controller.go("sell")
+        controller.go("reports")
+        assert controller.view["screen"] == "admin"
+        assert controller.view["admin"]["exportFiles"] is not None
+        assert controller.view["admin"]["exportFiles"]["busy"] is True
+        assert calls == 1
+    finally:
+        release.set()
+
+    wait_idle(controller)
+    assert controller.view["admin"]["exportFiles"] is None
+    assert controller._importer.folder == dest_dir.resolve()
+    assert (dest_dir / "napos-catalogue-export.csv").exists()
+    assert "napos-catalogue-export.csv" in controller.view["adminNotice"]
+    assert "Exporting catalogue..." not in _visible_texts(view.rootObject())
+
+    # Write failure clears busy, keeps picker open, and exposes error in picker.error
+    def failing_write(folder: Path) -> Path:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(controller_mod, "write_template_file", failing_write)
+    controller.exportTemplate()
+    controller.adminExportSaveHere()
+    wait_idle(controller)
+    files = controller.view["admin"]["exportFiles"]
+    assert files is not None
+    assert files["busy"] is False
+    assert "disk full" in files["error"]
+
+
+def test_import_screen_export_blocks_concurrent_taps(screen, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from napos.ui import controller as controller_mod
+
+    controller, _, _ = screen
+    controller.set_import_folder(tmp_path)
+    admin(controller, "import")
+
+    started = Event()
+    release = Event()
+    template_calls = 0
+    catalog_calls = 0
+    original_template = controller_mod.write_template_file
+    original_catalog = controller_mod.write_catalog_file
+
+    def slow_template(folder: Path) -> Path:
+        nonlocal template_calls
+        template_calls += 1
+        started.set()
+        release.wait(timeout=5)
+        return original_template(folder)
+
+    def counted_catalog(folder: Path, products, methods) -> Path:
+        nonlocal catalog_calls
+        catalog_calls += 1
+        return original_catalog(folder, products, methods)
+
+    monkeypatch.setattr(controller_mod, "write_template_file", slow_template)
+    monkeypatch.setattr(controller_mod, "write_catalog_file", counted_catalog)
+
+    controller.exportTemplate()
+    try:
+        assert started.wait(timeout=2)
+        assert controller.view["importing"]["busy"] is True
+        assert controller.view["importing"]["busyText"] == "Exporting template..."
+        controller.exportTemplate()
+        controller.exportCatalog()
+        assert template_calls == 1
+        assert catalog_calls == 0
+    finally:
+        release.set()
+
+    wait_idle(controller)
+    assert controller.view["importing"]["busy"] is False
+    assert (tmp_path / "napos-catalogue-template.csv").exists()
 
 
 def preview_file(controller: Controller, path: Path, text: str) -> dict:
@@ -3439,6 +3686,173 @@ def test_resuming_after_staff_limit_drops_explains_why_discount_was_cleared(scre
     assert controller.view["notice"]["lines"] == ["Staff discounts cleared because they exceed the limit."]
 
 
+def test_staff_discount_shows_current_inline_and_dynamic_errors_and_reasons(screen) -> None:
+    controller, view, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.typeQuantity(0)
+    controller.openLineDiscount()
+    controller.key("5")
+    controller.applyDiscount()
+
+    controller.typeQuantity(0)
+    controller.openLineDiscount()
+    QTest.qWait(30)
+    shown = visible_texts(view)
+    assert "Now 5% off \u00b7 Staff limit: 10% per item." in shown
+    assert controller.view["discount"]["error"] == ""
+    assert controller.view["discount"]["reason"] == ""
+    assert "Enter a value" in shown
+    assert "Remove the discount" in shown
+
+    controller.key("0")
+    QTest.qWait(30)
+    assert controller.view["discount"]["error"] == ""
+    assert controller.view["discount"]["reason"] == ""
+    assert "Enter a value" in visible_texts(view)
+
+    controller.key("back")
+    type_keys(controller, "15")
+    QTest.qWait(30)
+    d = controller.view["discount"]
+    assert "10%" in d["error"]
+    assert d["reason"] == "Over limit"
+    assert not d["preview"]
+    shown = visible_texts(view)
+    assert d["error"] in shown
+    assert "Over limit" in shown
+    assert "Enter a value" not in shown
+
+    # Verify the inline error renders in bold red beside the keypad.
+    items, error_item = [view.rootObject()], None
+    while items:
+        item = items.pop()
+        if item.isVisible():
+            items += item.childItems()
+            if item.property("text") == d["error"]:
+                error_item = item
+                break
+    assert error_item is not None
+    assert error_item.property("color").name().lower() == "#a3261b"
+    assert error_item.property("font").bold()
+
+    # Combined line (5%) + sale (6%) exceeds the 10% staff limit.
+    controller.closeDiscount()
+    controller.openDiscount()
+    controller.key("6")
+    QTest.qWait(30)
+    d = controller.view["discount"]
+    assert "Combined discounts" in d["error"]
+    assert d["reason"] == "Combined limit"
+    shown = visible_texts(view)
+    assert d["error"] in shown
+    assert "Combined limit" in shown
+    assert "Enter a value" not in shown
+
+    # Admin-locked sale discount shows current, bold red error, Admin required reason, and hides Remove.
+    controller.adminDiscount()
+    enter(controller)
+    controller.key("back")
+    type_keys(controller, "20")
+    controller.applyDiscount()
+    controller.openDiscount()
+    QTest.qWait(30)
+    d = controller.view["discount"]
+    assert d["error"] == "Ask the admin to change this discount."
+    assert d["reason"] == "Admin required"
+    assert not d["removable"]
+    shown = visible_texts(view)
+    assert f"Now {d['current']} \u00b7 Staff limit: 10% per item." in shown
+    assert d["current"] == "$1.24 off"
+    assert d["error"] in shown
+    assert "Admin required" in shown
+    assert "Remove the discount" not in shown
+
+
+def test_staff_and_code_discount_mode_two_way_toggle(screen) -> None:
+    controller, view, tap = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.typeQuantity(0)
+    controller.openLineDiscount()
+    QTest.qWait(30)
+    assert controller.view["discount"]["mode"] == "staff"
+    assert controller.view["discount"]["line"]
+    assert controller.view["discount"]["canUseStaff"]
+    assert "Use code" in visible_texts(view)
+    assert "Staff discount" not in visible_texts(view)
+
+    controller.key("5")
+    tap(528, 660)  # Use code
+    assert controller.view["discount"]["mode"] == "code"
+    assert controller.view["discount"]["line"]
+    assert controller.view["discount"]["canUseStaff"]
+    assert controller.view["entry"] == ""
+    assert "Staff discount" in visible_texts(view)
+    assert "Use code" not in visible_texts(view)
+
+    type_keys(controller, "999")
+    tap(528, 660)  # Staff discount
+    assert controller.view["discount"]["mode"] == "staff"
+    assert controller.view["discount"]["line"]
+    assert controller.view["entry"] == ""
+    assert "Use code" in visible_texts(view)
+    assert "Staff discount" not in visible_texts(view)
+
+    # Also works on sale discounts.
+    controller.closeDiscount()
+    controller.openDiscount()
+    QTest.qWait(30)
+    tap(528, 660)  # Use code
+    assert controller.view["discount"]["mode"] == "code" and not controller.view["discount"]["line"]
+    tap(528, 660)  # Staff discount
+    assert controller.view["discount"]["mode"] == "staff" and not controller.view["discount"]["line"]
+
+    # When staff limit is 0, code mode does not show Staff discount and discountStaff() is a no-op.
+    controller.closeDiscount()
+    controller.till.set_staff_discount_limit(0)
+    controller.openDiscount()
+    QTest.qWait(30)
+    assert controller.view["discount"]["mode"] == "code"
+    assert not controller.view["discount"]["canUseStaff"]
+    assert "Staff discount" not in visible_texts(view)
+    controller.discountStaff()
+    assert controller.view["discount"]["mode"] == "code"
+
+
+def test_staff_line_discount_preview_matches_admin_line_preview(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "settings")
+    controller.toggleTax()  # 10% tax added
+    controller.go("sell")
+    controller.tap("bread")  # $6.50 + $0.65 tax = $7.15
+    controller.typeQuantity(0)
+    controller.openLineDiscount()
+    type_keys(controller, "10")
+    staff_preview = controller.view["discount"]["preview"]
+    assert "$6.50 becomes $5.85" in staff_preview
+    assert "+ $0.59 tax ($6.44)" in staff_preview
+    controller.adminDiscount()
+    enter(controller)
+    assert controller.view["discount"]["preview"] == staff_preview
+    controller.closeDiscount()
+
+    # With a sale discount active, staff line preview also includes the updated sale total and tax.
+    controller.openDiscount()
+    controller.key("4")
+    controller.applyDiscount()
+    controller.typeQuantity(0)
+    controller.openLineDiscount()
+    controller.key("5")
+    combined_preview = controller.view["discount"]["preview"]
+    assert "$6.50 becomes $6.18" in combined_preview
+    assert "Sale total $6.86 becomes $6.53" in combined_preview
+    assert "$0.59 tax in total" in combined_preview
+    controller.applyDiscount()
+    assert controller.view["total"] == "$6.53"
+
+
 def test_hidden_product_cannot_be_added_from_a_stale_tile(screen) -> None:
     controller, _, _ = screen
     controller.start("Alex")
@@ -4241,7 +4655,7 @@ def test_more_with_an_admin_line_discount_needs_the_admin_again(screen, kind, ty
     assert not controller.view["lock"] and controller.view["total"] == one
 
 
-@pytest.mark.parametrize("by", ["removed", "replaced by a code"])
+@pytest.mark.parametrize("by", ["removed", "replaced by the admin"])
 @pytest.mark.parametrize("kind", ["percent", "amount"])
 def test_undo_does_not_bring_back_an_admin_line_discount(screen, kind, by) -> None:
     controller, _, _ = screen
@@ -4251,10 +4665,14 @@ def test_undo_does_not_bring_back_an_admin_line_discount(screen, kind, by) -> No
     controller.typeQuantity(0)
     controller.openLineDiscount()
     if by == "removed":
-        controller.discountCode()  # the staff panel leaves an admin's discount alone
+        controller.adminDiscount()
+        enter(controller)
         controller.removeDiscount()
     else:
-        give_code(controller, "555")
+        controller.adminDiscount()
+        enter(controller)
+        type_keys(controller, "1")
+        controller.applyDiscount()
     after = controller.view["total"]
     assert not controller.view["canUndo"]
     controller.undo()
@@ -4378,6 +4796,159 @@ def test_a_sale_that_changed_is_read_again_when_the_review_is_drawn(screen, by) 
     assert controller.view["refund"]["rows"][0]["back"] == "0.5"
 
 
+def _invented_discount_controller(staff_limit: int = 1000) -> Controller:
+    """Build a controller with invented catalog and credentials for discount guard tests."""
+    people = [
+        Person("Morgan", admin=False),
+        Person("Jordan", admin=True, passcode=hash_passcode("4829")),
+    ]
+    products = [Product("mug", "Ceramic Mug", 2000, "Home", tax="none")]
+    till = open_demo(products, TaxSettings(), [], people)
+    till.set_staff_discount_limit(staff_limit)
+    till.put_code("808", Discount(CODE + "808", points=1500))
+    return Controller(till)
+
+
+@pytest.mark.parametrize("target", ["basket", "line_percent", "line_override"])
+@pytest.mark.parametrize("zero_limit", [False, True])
+def test_clerk_cannot_remove_admin_discount_in_code_mode(app, target: str, zero_limit: bool) -> None:
+    controller = _invented_discount_controller(staff_limit=0 if zero_limit else 1000)
+    try:
+        controller.start("Morgan")
+        controller.tap("mug")
+
+        if target == "basket":
+            controller.openDiscount()
+            controller.adminDiscount()
+            enter(controller, "4829")
+            type_keys(controller, "50")
+            controller.applyDiscount()
+        else:
+            controller.typeQuantity(0)
+            controller.openLineDiscount()
+            controller.adminDiscount()
+            enter(controller, "4829")
+            controller.discountKind("percent" if target == "line_percent" else "override")
+            type_keys(controller, "25" if target == "line_percent" else "12")
+            controller.applyDiscount()
+
+        expected_discount = controller.sale.discount
+        expected_line = replace(controller.sale.lines[0])
+        expected_total = controller.view["total"]
+
+        if target == "basket":
+            controller.openDiscount()
+        else:
+            controller.typeQuantity(0)
+            controller.openLineDiscount()
+
+        if not zero_limit:
+            assert controller.view["discount"]["mode"] == "staff"
+            assert controller.view["discount"]["removable"] is False
+            controller.removeDiscount()
+            assert controller.view["message"] == "Ask the admin to change this discount."
+            assert controller.sale.discount == expected_discount
+            assert controller.sale.lines[0] == expected_line
+            assert controller.view["total"] == expected_total
+            controller.discountCode()
+
+        assert controller.view["discount"]["mode"] == "code"
+        assert controller.view["discount"]["removable"] is False
+        controller.removeDiscount()
+        assert controller.view["message"] == "Ask the admin to change this discount."
+        assert controller.sale.discount == expected_discount
+        assert controller.sale.lines[0] == expected_line
+        assert controller.view["total"] == expected_total
+
+        controller.adminDiscount()
+        enter(controller, "4829")
+        assert controller.view["discount"]["mode"] == "admin"
+        assert controller.view["discount"]["removable"] is True
+        controller.removeDiscount()
+        assert controller.sale.discount is None
+        assert controller.sale.lines[0].discount_kind == ""
+        assert controller.view["total"] == "$20.00"
+    finally:
+        controller.close()
+
+
+@pytest.mark.parametrize("source", ["staff", "code"])
+@pytest.mark.parametrize("target", ["basket", "line"])
+@pytest.mark.parametrize("remove_mode", ["staff", "code"])
+def test_clerk_can_remove_staff_and_code_discounts_in_staff_and_code_modes(
+    app, source: str, target: str, remove_mode: str
+) -> None:
+    controller = _invented_discount_controller(staff_limit=1000)
+    try:
+        controller.start("Morgan")
+        controller.tap("mug")
+
+        if target == "basket":
+            controller.openDiscount()
+        else:
+            controller.typeQuantity(0)
+            controller.openLineDiscount()
+
+        if source == "staff":
+            type_keys(controller, "10")
+            controller.applyDiscount()
+        else:
+            give_code(controller, "808")
+
+        assert controller.view["total"] != "$20.00"
+
+        if target == "basket":
+            controller.openDiscount()
+        else:
+            controller.typeQuantity(0)
+            controller.openLineDiscount()
+
+        if remove_mode == "code":
+            controller.discountCode()
+
+        assert controller.view["discount"]["mode"] == remove_mode
+        assert controller.view["discount"]["removable"] is True
+        controller.removeDiscount()
+        assert controller.sale.discount is None
+        assert controller.sale.lines[0].discount_kind == ""
+        assert controller.view["total"] == "$20.00"
+    finally:
+        controller.close()
+
+
+@pytest.mark.parametrize("place", ["sale", "line"])
+@pytest.mark.parametrize("kind", ["percent", "amount"])
+def test_a_code_does_not_replace_what_the_admin_allowed(screen, kind, place) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+
+    def open_panel() -> None:
+        if place == "sale":
+            controller.openDiscount()
+        else:
+            controller.typeQuantity(0)
+            controller.openLineDiscount()
+
+    open_panel()
+    controller.adminDiscount()
+    enter(controller)
+    if place == "sale":
+        controller.discountByAmount(kind == "amount")
+    else:
+        controller.discountKind(kind)
+    type_keys(controller, "5")
+    controller.applyDiscount()
+    total = controller.view["total"]
+
+    open_panel()
+    give_code(controller, "555")
+
+    assert controller.view["message"] == "Ask the admin to change this discount."
+    assert controller.view["total"] == total
+    assert controller.view["discount"]["removable"] is False
+
+
 def test_refund_from_start_screen_records_approver_as_clerk(app) -> None:
     till = open_demo(
         demo.PRODUCTS,
@@ -4427,3 +4998,55 @@ def test_refund_from_sell_screen_records_signed_in_clerk(app) -> None:
         assert [(entry.clerk, -entry.total) for entry in returned_entries] == [("Morgan", 650)]
     finally:
         till.store.db.close()
+
+
+@pytest.mark.parametrize(("price", "rounding", "cash"), [(2003, "$0.02", "$20.05"), (2002, "-$0.02", "$20.00")])
+def test_a_refund_receipt_shows_what_the_coins_added_or_took_off(app, price: int, rounding: str, cash: str) -> None:
+    people = [Person("Alex"), Person("Jordan", admin=True, passcode=hash_passcode("1234"))]
+    till = open_demo([Product("mug", "Ceramic Mug", price, "Home", tax="none")], TaxSettings(), [], people)
+    till.set_shop_profile(replace(till.shop_profile, cash_step=5))
+    controller = Controller(till)
+    try:
+        controller.start("Alex")
+        sell(controller, "mug", new_sale=True)
+        admin(controller, "refund")
+        controller.refundOpen(1)
+        controller.refundAll(True)
+        controller.refundReason("Changed their mind")
+        controller.refundReview()
+        controller.refundConfirm()
+        receipt = controller._refund_receipt_for_saved(till.refund_receipt(1))
+        assert f"Cash rounding  {rounding}" in receipt
+        assert f"Cash  {cash}" in receipt
+    finally:
+        controller.close()
+
+
+def test_a_refund_receipt_counts_a_voucher_for_what_it_settled(app) -> None:
+    people = [Person("Alex"), Person("Jordan", admin=True, passcode=hash_passcode("1234"))]
+    mug = Product("mug", "Ceramic Mug", 700, "Home", tax="none")
+    till = open_demo([mug], TaxSettings(), list(demo.METHODS), people)
+    till.set_eligible(["mug"], "Voucher", True)
+    till.set_shop_profile(replace(till.shop_profile, cash_step=1))
+    controller = Controller(till)
+    try:
+        controller.start("Alex")
+        controller.newSale()
+        controller.tap("mug")
+        controller.go("pay")
+        controller.sale.pay_cash(203)
+        controller.sale.pay_other("Voucher", 500, admin=True)
+        controller._finish_or_stay(0)
+        admin(controller, "refund")
+        controller.refundOpen(1)
+        controller.refundAll(True)
+        controller.refundReason("Changed their mind")
+        controller.refundReview()
+        controller.refundConfirm()
+        receipt = controller._refund_receipt_for_saved(till.refund_receipt(1))
+        assert not any(line.startswith("Cash rounding") for line in receipt)
+        assert "Cash  $2.03" in receipt
+        assert "Face value $5.00" in receipt
+        assert any(line.endswith("$4.97") for line in receipt)
+    finally:
+        controller.close()
