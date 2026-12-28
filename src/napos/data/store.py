@@ -165,6 +165,8 @@ class _RefundContext:
     past: PastSale
     line_tax: tuple[int, ...]
     tax_returned: tuple[int, ...]
+    line_cost: tuple[int | None, ...]  # unit cost as sold; None if unknown
+    restocked: tuple[int, ...]  # how much of each line has been put back into stock
     cash_before: int  # given back as cash, before rounding
     cards_before: int  # given back on a card, or the way a paid invoice was
     paid_before: int  # cash handed over, after rounding
@@ -1227,7 +1229,7 @@ class Store:
             raise KeyError(number)
         rows = self.db.execute(
             "SELECT position, product_key, name, net, quantity, eligible, unit, gross_weight, tare_weight,"
-            " tare_source, tax FROM sale_line WHERE sale_id = ? ORDER BY position",
+            " tare_source, tax, cost FROM sale_line WHERE sale_id = ? ORDER BY position",
             (number,),
         ).fetchall()
         tender_rows = self.db.execute(
@@ -1245,9 +1247,10 @@ class Store:
                 f"SELECT i.way, i.paid FROM invoice_payment i WHERE i.invoice_id = ? AND {STANDING}", (number,)
             ).fetchone()
         returned_by_pos = {
-            int(position): (int(returned), int(amount), int(tax))
-            for position, returned, amount, tax in self.db.execute(
-                "SELECT l.position, coalesce(sum(l.quantity), 0), coalesce(sum(l.amount), 0), coalesce(sum(l.tax), 0)"
+            int(position): (int(returned), int(amount), int(tax), int(restocked))
+            for position, returned, amount, tax, restocked in self.db.execute(
+                "SELECT l.position, coalesce(sum(l.quantity), 0), coalesce(sum(l.amount), 0), coalesce(sum(l.tax), 0),"
+                " coalesce(sum(CASE WHEN l.restocked THEN l.quantity END), 0)"
                 " FROM refund r JOIN refund_line l ON l.refund_id = r.id"
                 " WHERE r.sale_id = ? GROUP BY l.position",
                 (number,),
@@ -1256,8 +1259,12 @@ class Store:
         lines = []
         line_tax = []
         tax_returned = []
-        for position, _, _, net, quantity, eligible, _, _, _, _, tax in rows:
-            returned, amount, already_tax = returned_by_pos.get(position, (0, 0, 0))
+        line_cost = []
+        restocked_before = []
+        for position, _, _, net, quantity, eligible, _, _, _, _, tax, cost in rows:
+            returned, amount, already_tax, restocked = returned_by_pos.get(position, (0, 0, 0, 0))
+            line_cost.append(cost)
+            restocked_before.append(restocked)
             lines.append(SoldLine(net, quantity, _marked(eligible), returned, amount))
             line_tax.append(int(tax))
             tax_returned.append(already_tax)
@@ -1294,7 +1301,16 @@ class Store:
             invoice_paid=invoice[1] if invoice else 0,
             cash_step=sale[1],
         )
-        return _RefundContext(past, tuple(line_tax), tuple(tax_returned), cash_before, cards_before, paid_before)
+        return _RefundContext(
+            past,
+            tuple(line_tax),
+            tuple(tax_returned),
+            tuple(line_cost),
+            tuple(restocked_before),
+            cash_before,
+            cards_before,
+            paid_before,
+        )
 
     def past_sale(self, number: int) -> PastSale:
         return self._load_past_sale(number).past
@@ -1507,6 +1523,19 @@ class Store:
         after = line.returned + quantity
         return int((tax * after * 2 + line.quantity) // (line.quantity * 2) - already)
 
+    @staticmethod
+    def _cost_back(cost: int | None, before: int, quantity: int, restocked: bool) -> int | None:
+        """The cost, in cents, that comes back with this much of a sale line. None if its cost is unknown.
+
+        Only goods put back into stock bring their cost back. It is worked out on all of the line put back so
+        far (`before` and these), less what came back before, so that part returns never leave a cent behind.
+        """
+        if cost is None:
+            return None
+        if not restocked:
+            return 0
+        return line_total(cost, before + quantity) - line_total(cost, before)
+
     def plan(self, number: int, quantities: list[int]) -> Plan:
         past = self.past_sale(number)
         return plan_refund(past.lines, past.tenders, quantities, past.refunds, past.rounding)
@@ -1597,26 +1626,6 @@ class Store:
                 cash = max(left, 0)
         return Handover(cash, tuple(other), choice.vouchers, choice.forfeited)
 
-    def _cost_back(self, number: int, position: int, quantity: int, restocked: bool) -> int | None:
-        """The cost, in cents, that comes back with this much of a sale line. None if its cost is unknown.
-
-        Only goods put back into stock bring their cost back. It is worked out on all of the line put back so
-        far, less what came back before, so that part returns never leave a cent behind.
-        """
-        (cost,) = self.db.execute(
-            "SELECT cost FROM sale_line WHERE sale_id = ? AND position = ?", (number, position)
-        ).fetchone()
-        if cost is None:
-            return None
-        if not restocked:
-            return 0
-        (before,) = self.db.execute(
-            "SELECT coalesce(sum(b.quantity), 0) FROM refund r JOIN refund_line b ON b.refund_id = r.id"
-            " WHERE r.sale_id = ? AND b.position = ? AND b.restocked",
-            (number, position),
-        ).fetchone()
-        return line_total(cost, before + quantity) - line_total(cost, before)
-
     def save_refund(
         self,
         request: str,
@@ -1679,7 +1688,9 @@ class Store:
                 )
                 key = past.keys[position]
                 restocked = position in restock and self._moves(key, past.weighed(position), past.units[position])
-                cost_back = self._cost_back(number, position, quantity, restocked)
+                cost_back = self._cost_back(
+                    context.line_cost[position], context.restocked[position], quantity, restocked
+                )
                 self.db.execute(
                     "INSERT INTO refund_line (refund_id, position, quantity, amount, tax, restocked, cost_back)"
                     " VALUES (?, ?, ?, ?, ?, ?, ?)",
