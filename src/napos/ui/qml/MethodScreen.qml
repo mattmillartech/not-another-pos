@@ -8,11 +8,15 @@ Item {
     property var m: v.methods
     property var one: m.one || ({})
     property bool picked: !!one.name && !m.pricing && !m.marking
-    Header { app: screen.app;
-        title: "ADMIN  \u00b7  Other payment methods"
+    readonly property string backTarget: topBar.backText
+    Header {
+        id: topBar
+        app: screen.app
         admin: true
-        adminNav: true
-        actions: Btn { width: 104; height: 48; text: "Settings"; onTapped: screen.app.go("settings") }
+        section: true
+        title: "Other payment methods"
+        backText: "Settings"
+        onBack: screen.app.go("settings")
     }
     Label { x: 16; y: 72; width: 480; wrapMode: Text.WordWrap; color: Theme.textMuted; text: "Vouchers, certificates and any other payment method. Each is kept apart in the reports." }
     Column {

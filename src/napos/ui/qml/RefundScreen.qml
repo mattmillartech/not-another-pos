@@ -15,23 +15,15 @@ Item {
     property bool choosingSlip: false
     onModeChanged: choosingSlip = false
     onVisibleChanged: choosingSlip = false
-    Header { app: screen.app;
-        title: screen.r.title || "Sales"
+    readonly property string backTarget: topBar.backText
+    Header {
+        id: topBar
+        app: screen.app
         admin: true
-        adminNav: true
-        showAdmin: screen.mode === "list"
-        // Keep the 144px slot in list mode so Admin is not where Sales list is,
-        // so that a double tap on Sales list stays in the list.
-        actions: Item {
-            width: 144
-            height: 48
-            Btn {
-                anchors.fill: parent
-                visible: screen.mode !== "list"
-                text: screen.mode === "review" ? "Change" : "Sales list"
-                onTapped: screen.app.refundBack()
-            }
-        }
+        section: true
+        title: screen.r.title || "Sales & refunds"
+        backText: screen.mode === "list" ? "Admin" : screen.mode === "sale" ? "Sales list" : screen.mode === "review" ? "Sale " + screen.r.sale : ""
+        onBack: screen.mode === "list" ? screen.app.go("admin_home") : screen.app.refundBack()
     }
 
     // ----- the list of past sales -----

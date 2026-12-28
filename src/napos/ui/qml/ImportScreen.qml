@@ -6,8 +6,17 @@ Item {
     property var v: componentRoot.app.view
     property var imp: v.importing
 
-    Header { app: componentRoot.app; title: "ADMIN  \u00b7  Import CSV"; admin: true }
-    Btn { x: 824; y: 4; width: 192; height: 48; text: "Back to products"; enabled: !imp.busy; onTapped: componentRoot.app.go("admin") }
+    readonly property string backTarget: topBar.backText
+    Header {
+        id: topBar
+        app: componentRoot.app
+        admin: true
+        section: true
+        title: "Import CSV"
+        backText: imp.step === "done" ? "" : "Products"
+        navEnabled: !imp.busy
+        onBack: componentRoot.app.go("admin")
+    }
 
     // Step indicator bar
     Row {
@@ -99,13 +108,6 @@ Item {
                 color: imp.error ? Theme.danger : Theme.primary
                 text: imp.error || imp.notice || ""
             }
-
-            Btn {
-                y: 576; width: 400; height: 64
-                enabled: !imp.busy
-                text: "Back to products"
-                onTapped: componentRoot.app.go("admin")
-            }
         }
     }
 
@@ -179,7 +181,7 @@ Item {
 
         Row {
             x: 8; y: 576; spacing: 8
-            Btn { width: 140; height: 64; text: "Back"; enabled: !imp.busy; onTapped: componentRoot.app.importBack() }
+            Btn { width: 140; height: 64; text: "Previous step"; enabled: !imp.busy; onTapped: componentRoot.app.importBack() }
             Pager {
                 page: imp.mapPage || 0
                 pages: imp.mapPages || 1
@@ -281,7 +283,7 @@ Item {
 
         Row {
             x: 8; y: 576; spacing: 8
-            Btn { width: 120; height: 64; text: "Back"; enabled: !imp.busy; onTapped: componentRoot.app.importBack() }
+            Btn { width: 120; height: 64; text: "Previous step"; enabled: !imp.busy; onTapped: componentRoot.app.importBack() }
             Pager {
                 page: imp.previewPage || 0
                 pages: imp.previewPages || 1

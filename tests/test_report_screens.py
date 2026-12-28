@@ -73,9 +73,9 @@ def screen(app, qt_messages: list[str], monkeypatch, tmp_path):
 def test_a_report_is_made_saved_and_exported_by_touch(screen, tmp_path) -> None:
     controller, tap = screen
     sell(controller, "bread", "bread", "soap", cheese="0.5")
-    controller.go("admin")
+    controller.go("admin_home")
     enter(controller)
-    tap(714, 92)  # Reports, beside Payouts
+    tap(512, 324)  # the Reports tile
     assert controller.view["screen"] == "reports" and reports(controller)["mode"] == "setup"
     tap(185, 510)  # Category
     tap(133, 600)  # without Gross
@@ -117,7 +117,7 @@ def test_a_report_is_made_saved_and_exported_by_touch(screen, tmp_path) -> None:
     rows = list(csv.reader(made.read_text(encoding="utf-8-sig").splitlines()))
     assert rows[1][0] == "By weight" and ["Taken less given back", kept.lstrip("$")] in rows
     assert ["Layout", "Books"] in rows
-    tap(550, 728)  # Change report
+    tap(96, 28)  # Back to the report setup
     tap(892, 92)  # Close day
     assert controller.view["screen"] == "close"
     assert controller.view["close"]["sales"] == "$454.85"  # what the demo opens with, and this sale
@@ -177,7 +177,7 @@ def test_claim_sheet_and_payouts_have_their_own_tabs_and_pages(screen) -> None:
     assert r["total"]["cells"] == ["", "11", "", "$55.00", "$55.00", "$0.00"]
     tap(410, 728)  # Next
     assert [row["cells"][0] for row in reports(controller)["rows"]] == ["10", "11"]
-    tap(550, 728)
+    tap(96, 28)  # Back to the report setup
     tap(511, 92)  # Payouts
     tap(185, 510)  # Every payout
     tap(300, 728)

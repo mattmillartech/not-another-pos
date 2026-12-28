@@ -9,7 +9,21 @@ Item {
     property var v: screen.app.view
     property var r: v.reports || ({})
     property string mode: r.mode || ""
-    Header { app: screen.app; title: "ADMIN  \u00b7  Reports"; admin: true; adminNav: true; navEnabled: !(screen.r.files && screen.r.files.busy) }
+    readonly property string backTarget: topBar.backText
+    Header {
+        id: topBar
+        app: screen.app
+        admin: true
+        section: true
+        title: "Reports"
+        backText: screen.mode === "table" ? "Report setup" : screen.mode === "files" ? (screen.r.report === "closes" ? "Day closes" : "Report") : "Admin"
+        navEnabled: !(screen.r.files && screen.r.files.busy)
+        onBack: {
+            if (screen.mode === "table") screen.app.reportChange()
+            else if (screen.mode === "files") screen.app.reportCancelExport()
+            else screen.app.go("admin_home")
+        }
+    }
     Row {
         x: 8
         y: 64
