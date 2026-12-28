@@ -28,7 +28,7 @@ Item {
         anchors.horizontalCenter: parent.horizontalCenter
         y: 164
         font.pixelSize: 36
-        text: "Who is selling?"
+        text: "Sign in"
     }
     Grid {
         anchors.horizontalCenter: parent.horizontalCenter

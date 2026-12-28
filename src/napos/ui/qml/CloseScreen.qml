@@ -5,11 +5,28 @@ Item {
     id: screen
     property var v: screen.app.view
     property var c: v.close
-    readonly property int rowHeight: 24
-    readonly property int rowSize: 18
-    Header { app: screen.app; title: "ADMIN  \u00b7  Close day"; admin: true; adminNav: true }
+    // A day with cash put right has a row more, so all of them stand a little closer.
+    readonly property int rowHeight: c.cashCorrections ? 21 : 24
+    readonly property int rowSize: c.cashCorrections ? 17 : 18
+    property bool listing: false
+    Header {
+        app: screen.app
+        title: "ADMIN  \u00b7  Close day"
+        admin: true
+        adminNav: true
+        actions: Btn {
+            width: 200
+            height: 48
+            size: 15
+            visible: !!c.corrections && !screen.listing
+            text: c.correctionNote ? "Payments corrected\nincl. closed days" : "Payments corrected"
+            onTapped: screen.listing = true
+        }
+    }
+    CorrectionsList { visible: screen.listing; ways: c.correctionWays || []; note: c.correctionNote || ""; onDone: screen.listing = false }
 
     Column {
+        visible: !screen.listing
         x: 24
         y: 64
         width: 560
@@ -47,7 +64,7 @@ Item {
         Column {
             spacing: 0
             Repeater {
-                model: [["Opening float", c.float], ["Cash sales", c.sales]].concat(c.invoiceCash ? [["Invoices paid in cash", c.invoiceCash]] : [], [["Float top-ups", c.topUps], ["Cash refunds", c.refunds], ["Cash payouts", c.payouts], ["Cash drops", c.drops]])
+                model: [["Opening float", c.float], ["Cash sales", c.sales]].concat(c.invoiceCash ? [["Invoices paid in cash", c.invoiceCash]] : [], c.cashCorrections ? [["Cash corrections", c.cashCorrections]] : [], [["Float top-ups", c.topUps], ["Cash refunds", c.refunds], ["Cash payouts", c.payouts], ["Cash drops", c.drops]])
                 Item {
                     width: 560
                     height: screen.rowHeight
@@ -72,6 +89,7 @@ Item {
     }
 
     Column {
+        visible: !screen.listing
         x: 24
         y: 632
         spacing: 6
@@ -88,7 +106,7 @@ Item {
 
     // Keypad column (default when not confirming)
     Item {
-        visible: !c.confirming
+        visible: !c.confirming && !screen.listing
         Label { x: 620; y: 68; text: "Type the counted cash" }
         Label { x: 620; y: 96; font.pixelSize: 44; text: "$" + (v.entry || "0") }
         Keypad { app: screen.app; x: 620; y: 156; keyHeight: 64 }
@@ -123,7 +141,7 @@ Item {
     // Inline confirmation panel when closing with a cash variance or open parked baskets.
     // Keep editing occupies the exact slot of Finish day (x: 620, y: 528) so a double tap cancels.
     Item {
-        visible: !!c.confirming
+        visible: !!c.confirming && !screen.listing
         Rectangle {
             x: 620
             y: 68
