@@ -8,7 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QRectF, Qt, QUrl
+from PySide6.QtCore import QPoint, QRectF, Qt, QUrl
 from PySide6.QtGui import QGuiApplication, QImage
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
@@ -459,17 +459,52 @@ def test_lock_screen_keypad_renders_and_dispatches_taps(shop: Shop) -> None:
     app = shop.app
     app.go("admin")
     assert app.view["lock"]
+    assert app.view["lock"]["digitCount"] == 0
+    assert app.view["lock"]["canSubmit"] is False
     shop.read("\u232b")
     shop.read("OK")
     ok = shop.button("OK")
-    assert ok.isEnabled() and ok.property("primary") is True
+    assert not ok.isEnabled() and ok.property("primary") is True
 
-    for key in ("1", "2", "3", "9"):
+    def visible_slots() -> list[QQuickItem]:
+        QTest.qWait(30)
+        found: list[QQuickItem] = []
+
+        def look(item: QQuickItem) -> None:
+            if not item.isVisible():
+                return
+            if item.objectName() == "passcodeSlot":
+                found.append(item)
+            for child in item.childItems():
+                look(child)
+
+        look(shop.view.rootObject())
+        return found
+
+    slots = visible_slots()
+    assert len(slots) == 4
+    assert all(slot.property("filled") is False for slot in slots)
+
+    for key in ("1", "2", "3", "4", "5", "6", "7", "8"):
         shop.tap(key)
-    assert app.view["lock"]["dots"] == "\u25cf " * 4
+    assert app.view["lock"]["digitCount"] == 8
+    assert app.view["lock"]["canSubmit"] is True
+    assert "12345678" not in str(app.view["lock"])
+    assert ok.isEnabled()
+    slots = visible_slots()
+    assert len(slots) == 8
+    assert all(slot.property("filled") is True for slot in slots)
+    left = min(slot.mapToScene(QPoint(0, 0)).x() for slot in slots)
+    right = max(slot.mapToScene(QPoint(int(slot.width()), 0)).x() for slot in slots)
+    assert right - left <= 328
 
-    shop.tap("\u232b")
+    for _ in range(5):
+        shop.tap("\u232b")
     assert app.view["lock"]["dots"] == "\u25cf " * 3
+    assert app.view["lock"]["digitCount"] == 3
+    slots = visible_slots()
+    assert len(slots) == 4
+    assert [slot.property("filled") for slot in slots] == [True, True, True, False]
 
     shop.tap("4")
     shop.tap("OK")
@@ -1052,6 +1087,98 @@ def test_the_backup_warning_and_screen_fit(shop: Shop, tmp_path: Path) -> None:
         shop.view.setSource(QUrl())
         app.close()
         till.close()
+
+
+def test_saved_screen_adapts_hero_and_aligns_receipt_columns(shop: Shop) -> None:
+    app = shop.app
+    long_key = next(iter(app.products))
+    original = app.products[long_key]
+    app.products[long_key] = replace(
+        original,
+        name="Artisan Handcrafted Sourdough Country Loaf with Roasted Garlic and Rosemary",
+    )
+
+    def visible_by_name(name: str) -> list[QQuickItem]:
+        QTest.qWait(30)
+        found: list[QQuickItem] = []
+
+        def look(item: QQuickItem) -> None:
+            if not item.isVisible():
+                return
+            if item.objectName() == name:
+                found.append(item)
+            for child in item.childItems():
+                look(child)
+
+        look(shop.view.rootObject())
+        return found
+
+    # 1. Invoice sale: hides Change $0.00 and promotes "Invoice recorded"
+    app.tap(long_key)
+    app.go("pay")
+    app.sale.pay_invoice(app.sale.due, "Sample School")
+    app._finish_or_stay(0)
+    assert app.view["screen"] == "saved"
+    assert app.view["saved"]["hasChange"] is False
+    shop.read("Invoice recorded")
+    assert not any(words.text.startswith("Change ") for words in shop.words())
+    labels = visible_by_name("receiptItemLabel")
+    prices = visible_by_name("receiptItemPrice")
+    assert len(labels) == 1 and len(prices) == 1
+    assert prices[0].property("truncated") is False
+    assert labels[0].mapToScene(QPoint(int(labels[0].width()), 0)).x() < prices[0].mapToScene(QPoint(0, 0)).x()
+    assert any(app.view["saved"]["items"][0]["price"] in line for line in app._last_receipt)
+    shop.clear()
+    app.newSale()
+
+    # 2. Exact-amount payment (zero change): hides Change $0.00 and promotes "Paid in full"
+    app.tap("bread")
+    app.go("pay")
+    app.quickCash(0)
+    app.acceptCash()
+    assert app.view["screen"] == "saved"
+    assert app.view["saved"]["hasChange"] is False
+    shop.read("Paid in full")
+    assert not any(words.text.startswith("Change ") for words in shop.words())
+    shop.clear()
+    app.newSale()
+
+    # 3. Cash sale with change due: shows 60px bold Change hero
+    app.tap("bread")
+    app.go("pay")
+    app.quickCash(2000)
+    app.acceptCash()
+    assert app.view["screen"] == "saved"
+    assert app.view["saved"]["hasChange"] is True
+    hero = shop.read("Change " + app.view["saved"]["change"])
+    assert hero.size == 60
+    assert not any(words.text in ("Paid in full", "Invoice recorded") for words in shop.words())
+    shop.clear()
+
+
+def test_drawer_screen_uses_interactive_reason_buttons_and_aligned_footer(shop: Shop) -> None:
+    app = shop.app
+    app.openDrawer("cash_drop")
+    assert not any(words.text == "Pick or type one" for words in shop.words())
+
+    app.drawerReason("Safe drop")
+    safe_drop_words = [words for words in shop.words() if words.text == "Safe drop"]
+    assert len(safe_drop_words) == 1
+    assert shop.button("Safe drop").property("selected") is True
+    assert shop.button("Type another reason").property("selected") is False
+
+    app.drawerReason("Armoured courier pickup")
+    assert shop.button("Safe drop").property("selected") is False
+    custom_btn = shop.button("Armoured courier pickup")
+    assert custom_btn.objectName() == "drawerCustomReasonBtn"
+    assert custom_btn.property("selected") is True
+
+    app.key("2")
+    app.key("0")
+    cancel_btn = shop.button("Cancel")
+    confirm_btn = shop.button("Record drop $20.00")
+    assert cancel_btn.mapToScene(QPoint(0, 0)).y() == confirm_btn.mapToScene(QPoint(0, 0)).y()
+    assert cancel_btn.height() == confirm_btn.height() >= 56
 
 
 def test_devices_screen_fit_rescan_print_progress_and_disabled_reasons(shop: Shop, tmp_path: Path) -> None:
