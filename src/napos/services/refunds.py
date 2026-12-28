@@ -454,9 +454,9 @@ class RefundDesk:
             "choices": self._choices(quotes),
             "choice": min(self.choice, max(len(quotes) - 1, 0)),
             "cardPaid": any(t.method.key in CARDS for t in self.past.tenders)
-            or self.past.invoice_way not in ("", CASH),
+            or any(one.way != CASH for one in self.past.invoice_parts),
             "cashInstead": self.cash_instead,
-            "cashInsteadText": ("Invoice" if self.past.invoice_way else "Card")
+            "cashInsteadText": ("Invoice" if self.past.invoice_parts else "Card")
             + " money as cash: "
             + ("yes" if self.cash_instead else "no"),
             "keep": money(total - sum(amounts)),

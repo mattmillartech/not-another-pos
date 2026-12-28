@@ -27,12 +27,12 @@ from ..data.store import MAX_DRAWER_CASH, SavedReceipt, SavedRefundReceipt
 from ..devices import BarcodeScanner, CashDrawer, DeviceError, Patience, ReceiptPrinter
 from ..devices.hardware import Devices, Hardware
 from ..devices.printer import EscposPrinter
-from ..domain.access import Person, usable, wait_after
+from ..domain.access import DIGITS, Person, usable, wait_after
 from ..domain.catalog_csv import MAX_COUNT, ImportMode, PresetName, parse_csv_bytes, validate_import
 from ..domain.corrections import blocked as correction_blocked
 from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS
 from ..domain.discount import CODE, PERCENT_POINTS, STAFF, Discount, admin_discount_label
-from ..domain.invoices import WAYS
+from ..domain.invoices import TERM_DAYS, TERMS, WAYS
 from ..domain.money import CASH_STEPS, ONE, line_total, money, parse_decimal, quantity_text
 from ..domain.receipt import (
     ReceiptLine,
@@ -67,7 +67,7 @@ from ..domain.scale import (
 )
 from ..domain.shop import ShopProfile
 from ..domain.tax import NO_TAX, TaxRate, TaxSettings, tax_on
-from ..services.access import Attempt, check, hash_passcode, in_use
+from ..services.access import Attempt, check, hash_passcode, in_use, length
 from ..services.agent import AgentDesk
 from ..services.catalog import filter_products
 from ..services.day_close import (
@@ -706,18 +706,24 @@ class Controller(
         self._setup_message = ""
         self._emit()
 
-    @Slot(str)
     def setupKey(self, digit: str) -> None:
         if (
             self.till.needs_setup
             and not self._setup_busy
             and digit in "0123456789"
             and len(digit) == 1
-            and len(self._setup_entry) < 8
+            and len(self._setup_entry) < DIGITS[-1]
         ):
             self._setup_entry += digit
             self._setup_message = ""
             self._emit()
+
+    @Slot(str)
+    def setupTap(self, digit: str) -> None:
+        """A digit tapped on the screen: the one that completes a passcode sends it."""
+        self.setupKey(digit)
+        if len(self._setup_entry) == (len(self._setup_first) or DIGITS[-1]):
+            self.setupOk()
 
     @Slot()
     def setupBack(self) -> None:
@@ -811,18 +817,36 @@ class Controller(
             "cancel": lock.cancel or "Cancel",
         }
 
-    @Slot(str)
+    def _full_length(self, lock: Lock) -> int:
+        """The most digits the passcode being asked for can have."""
+        if lock.kind == "set":
+            return len(lock.first) or DIGITS[-1]  # typed again, it is as long as the first time
+        person = self.till.people.get(lock.name) if lock.kind == "clerk" else None
+        asked = [person] if person else self.till.admins()
+        lengths = [length(one.passcode) for one in asked if one.passcode]
+        return max(lengths) if lengths and all(lengths) else DIGITS[-1]
+
     def lockKey(self, digit: str) -> None:
         if (
             self._lock
             and not self._lock.busy
             and digit in "0123456789"
             and len(digit) == 1
-            and len(self._lock.entry) < 8
+            and len(self._lock.entry) < DIGITS[-1]
         ):
             self._lock.entry += digit
             self._lock.message = ""
             self._emit()
+
+    @Slot(str)
+    def lockTap(self, digit: str) -> None:
+        """A digit tapped on the screen. The last one answers the passcode.
+
+        Typed digits do not: a barcode scanner types too, and is only known for one at its Enter.
+        """
+        self.lockKey(digit)
+        if self._lock and len(self._lock.entry) == self._full_length(self._lock):
+            self.lockOk()
 
     @Slot()
     def lockBack(self) -> None:
@@ -4011,6 +4035,9 @@ class Controller(
             "headerLine2": headers[1] if len(headers) > 1 else "",
             "footer": profile.receipt_footer,
             "cashStep": profile.cash_step,
+            "terms": [
+                {"key": key, "label": label, "on": key == self.till.invoice_default_terms} for key, label, _ in TERMS
+            ],
             "preview": "\n".join(self._shop_preview_lines()),
             "hasPrinter": self.printer is not None,
             "printing": self._test_print is not None and self._screen == "shop",
@@ -4090,6 +4117,17 @@ class Controller(
         if not (self._elevated and self._screen == "shop") or step not in CASH_STEPS:
             return
         problem = self._save_shop_profile(replace(self.till.shop_profile, cash_step=step))
+        self._emit(problem)
+
+    @Slot(str)
+    def setDefaultInvoiceTerm(self, term: str) -> None:
+        if not (self._elevated and self._screen == "shop") or term not in TERM_DAYS:
+            return
+        problem = ""
+        try:
+            self.till.set_invoice_default_terms(term)
+        except (SaveFailed, ValueError) as error:
+            problem = f"Not saved: {error}"
         self._emit(problem)
 
     @Slot()
