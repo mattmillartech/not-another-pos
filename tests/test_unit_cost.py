@@ -555,6 +555,7 @@ def test_a_version_32_database_keeps_its_rows_and_reports_old_refunds(
             ("Pie", 0, None, None, None),
         )
         # A refund row without the choice, against a line with a cost, reverses nothing.
+        upgraded.execute("DROP TRIGGER sale_line_no_update")  # only to set up a costed line with a legacy refund
         upgraded.execute("UPDATE sale_line SET cost = 200")
         assert [e.cogs for e in ReportStore(store).entries(EVER)] == [400, 0, 0]
     finally:
