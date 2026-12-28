@@ -155,7 +155,7 @@ Item {
 
         Btn {
             width: 400
-            height: 60
+            height: 64
             primary: true
             size: 18
             enabled: !!screen.s.hasPrinter && !screen.s.printing

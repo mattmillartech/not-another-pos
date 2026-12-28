@@ -324,7 +324,7 @@ Item {
                     model: a.marking ? a.marks : []
                     Btn { width: 480; height: 48; selected: modelData.on; text: modelData.name + (modelData.on ? ": yes" : ": no"); onTapped: componentRoot.app.markProduct(modelData.key) }
                 }
-                Btn { width: 480; height: 56; primary: true; text: "Done"; onTapped: componentRoot.app.closeMarks() }
+                Btn { width: 480; height: 64; primary: true; text: "Done"; onTapped: componentRoot.app.closeMarks() }
                 Label { width: 480; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: v.message }
             }
 
@@ -460,25 +460,25 @@ Item {
                 }
 
                 Btn {
-                    x: 0; y: 560; width: 100; height: 52; size: 16
+                    x: 0; y: 560; width: 100; height: 64; size: 16
                     text: "Older"
                     enabled: !!a.history && a.history.page + 1 < a.history.pages
                     onTapped: componentRoot.app.turnStockHistory(1)
                 }
                 Btn {
-                    x: 108; y: 560; width: 100; height: 52; size: 16
+                    x: 108; y: 560; width: 100; height: 64; size: 16
                     text: "Newer"
                     enabled: !!a.history && a.history.page > 0
                     onTapped: componentRoot.app.turnStockHistory(-1)
                 }
                 Label {
-                    x: 212; y: 560; width: 94; height: 52
+                    x: 212; y: 560; width: 94; height: 64
                     horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
                     font.pixelSize: 13; color: "#43474e"
                     text: a.history ? ("Page " + (a.history.page + 1) + " of " + a.history.pages) : "Page 1 of 1"
                 }
                 Btn {
-                    x: 312; y: 560; width: 168; height: 52; primary: true; size: 16
+                    x: 312; y: 560; width: 168; height: 64; primary: true; size: 16
                     text: "Receive stock"
                     onTapped: componentRoot.app.startReceive()
                 }
@@ -521,13 +521,13 @@ Item {
                 }
                 Keypad { app: componentRoot.app; y: 180; keyHeight: 54 }
                 Btn {
-                    y: 432; width: 328; height: 60; primary: true
+                    y: 428; width: 328; height: 64; primary: true
                     text: "Save count"
                     enabled: v.entry !== "" && !!a.correctionReason
                     reason: !a.correctionReason ? "Choose a reason" : "Enter a count"
                     onTapped: componentRoot.app.saveCorrection()
                 }
-                Btn { x: 336; y: 432; width: 128; height: 60; text: "Cancel"; onTapped: componentRoot.app.pick(a.key) }
+                Btn { x: 336; y: 428; width: 128; height: 64; text: "Cancel"; onTapped: componentRoot.app.pick(a.key) }
                 Label { y: 500; width: 464; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: v.message }
             }
         }

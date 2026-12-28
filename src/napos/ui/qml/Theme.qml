@@ -35,7 +35,7 @@ QtObject {
     readonly property color dangerBorder: "#f5c2be"
     readonly property color warningSurface: "#fff8eb"
     readonly property color warningBanner: "#fff3cd"
-    readonly property color warningBorder: "#d9822b"
+    readonly property color warningBorder: "#b35900"
     readonly property color warningText: "#8a4b08"
     readonly property color successSurface: "#edf7ed"
     readonly property color successBorder: "#2e7d32"

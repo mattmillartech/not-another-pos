@@ -82,30 +82,30 @@ Item {
         Row {
             spacing: 8
             Label { width: 344; height: 48; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontTitle; font.bold: true; elide: Text.ElideRight; text: "Mark products: " + (screen.one.name || "") }
-            Btn { width: 128; height: 48; primary: true; text: "Done"; onTapped: screen.app.methodCloseMarking() }
+            Btn { width: 128; height: 64; primary: true; text: "Done"; onTapped: screen.app.methodCloseMarking() }
         }
-        Label { y: 52; width: 480; height: 22; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: screen.one.marked || "" }
+        Label { y: 52; width: 344; height: 22; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: screen.one.marked || "" }
         Row {
-            y: 80; spacing: 8
-            Label { width: (screen.m.catPages || 1) > 1 ? 304 : 480; height: 32; verticalAlignment: Text.AlignVCenter; font.bold: true; font.pixelSize: Theme.fontMd; text: "By category (mark or clear all)" }
-            Btn { width: 80; height: 32; size: 15; visible: (screen.m.catPages || 1) > 1; enabled: (screen.m.catPage || 0) > 0; text: "<"; onTapped: screen.app.methodTurnCategories(-1) }
-            Btn { width: 80; height: 32; size: 15; visible: (screen.m.catPages || 1) > 1; enabled: (screen.m.catPage || 0) + 1 < (screen.m.catPages || 1); text: ">"; onTapped: screen.app.methodTurnCategories(1) }
+            y: 76; spacing: 8
+            Label { width: (screen.m.catPages || 1) > 1 ? 304 : 480; height: 48; verticalAlignment: Text.AlignVCenter; font.bold: true; font.pixelSize: Theme.fontMd; text: "By category (mark or clear all)" }
+            Btn { width: 80; height: 48; size: 15; visible: (screen.m.catPages || 1) > 1; enabled: (screen.m.catPage || 0) > 0; text: "<"; onTapped: screen.app.methodTurnCategories(-1) }
+            Btn { width: 80; height: 48; size: 15; visible: (screen.m.catPages || 1) > 1; enabled: (screen.m.catPage || 0) + 1 < (screen.m.catPages || 1); text: ">"; onTapped: screen.app.methodTurnCategories(1) }
         }
         Grid {
-            y: 116; columns: 2; spacing: 8
+            y: 130; columns: 2; spacing: 8
             Repeater {
                 model: screen.m.markCategories || []
                 Btn {
-                    width: 236; height: 52; size: 16
+                    width: 236; height: 48; size: 16
                     selected: !!modelData.all
                     text: modelData.name + " (" + modelData.marked + "/" + modelData.total + ")"
                     onTapped: screen.app.methodToggleCategory(modelData.name)
                 }
             }
         }
-        Label { y: 236; width: 480; height: 22; font.bold: true; font.pixelSize: Theme.fontMd; text: "Individual products" }
+        Label { y: 242; width: 480; height: 22; font.bold: true; font.pixelSize: Theme.fontMd; text: "Individual products" }
         Column {
-            y: 262; spacing: 6
+            y: 268; spacing: 6
             Repeater {
                 model: screen.m.markProducts || []
                 Btn {
