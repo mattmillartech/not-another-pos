@@ -4068,3 +4068,45 @@ def test_a_refund_is_saved_as_reviewed_or_not_at_all(screen) -> None:
     assert controller.view["refund"]["mode"] == "done"
     controller.refundReason("Something else")  # nor once it is saved
     assert controller._desk.reason == "Changed their mind"
+
+
+@pytest.mark.parametrize(
+    ("kind", "typed", "one", "two"), [("percent", "50", "$3.25", "$6.50"), ("amount", "8", "$0.00", "$5.00")]
+)
+def test_more_with_an_admin_line_discount_needs_the_admin_again(screen, kind, typed, one, two) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    line_discount(controller, 0, kind, typed)
+    assert controller.view["total"] == one
+    controller.step(0, 1)
+    assert controller.view["lock"]["title"] == "Admin passcode"
+    controller.lockCancel()
+    controller.typeQuantity(0)
+    controller.key("2")
+    controller.acceptEntry()
+    assert controller.view["lock"] and controller.view["total"] == one
+    enter(controller)
+    assert controller.view["total"] == two and controller.sale.lines[0].discount_label == "Admin"
+    controller.step(0, -1)  # fewer needs nobody
+    assert not controller.view["lock"] and controller.view["total"] == one
+
+
+@pytest.mark.parametrize("by", ["removed", "replaced by a code"])
+@pytest.mark.parametrize("kind", ["percent", "amount"])
+def test_undo_does_not_bring_back_an_admin_line_discount(screen, kind, by) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    line_discount(controller, 0, kind, "5")
+    controller.typeQuantity(0)
+    controller.openLineDiscount()
+    if by == "removed":
+        controller.discountCode()  # the staff panel leaves an admin's discount alone
+        controller.removeDiscount()
+    else:
+        give_code(controller, "555")
+    after = controller.view["total"]
+    assert not controller.view["canUndo"]
+    controller.undo()
+    assert controller.view["total"] == after
