@@ -293,7 +293,7 @@ Item {
             Btn { width: 144; height: 72; visible: off.d.mode !== "admin"; text: "Ask admin"; onTapped: componentRoot.app.adminDiscount() }
             Btn { width: 160; height: 72; visible: off.d.mode === "staff"; text: "Use code"; onTapped: componentRoot.app.discountCode() }
         }
-        Btn { y: 640; width: 328; height: 48; visible: off.d.mode === "staff" ? !!off.d.removable : !!off.d.current; danger: true; text: "Remove the discount"; onTapped: componentRoot.app.removeDiscount() }
+        Btn { y: 640; width: 328; height: 48; visible: !!off.d.removable; danger: true; text: "Remove the discount"; onTapped: componentRoot.app.removeDiscount() }
         Label { x: 340; y: 640; width: 260; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: v.message }
     }
 

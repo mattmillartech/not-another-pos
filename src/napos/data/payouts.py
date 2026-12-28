@@ -209,6 +209,14 @@ class PayoutStore:
         ).fetchall()
         return [Payout(*row) for row in rows]
 
+    def kinds_between(self, bounds: tuple[int, int]) -> list[str]:
+        """Distinct payout kinds recorded in a period, in first-appearance order."""
+        rows = self.db.execute(
+            f"SELECT p.kind FROM payout p WHERE {IN_PERIOD} AND p.kind <> '' GROUP BY p.kind ORDER BY min(p.id)",
+            bounds,
+        ).fetchall()
+        return [str(row[0]) for row in rows]
+
     def count(
         self,
         bounds: tuple[int, int],
