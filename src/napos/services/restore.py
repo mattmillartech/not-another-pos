@@ -24,7 +24,7 @@ from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 from ..data.database import MIGRATIONS, WrongKey, check_copy
 from ..data.keys import key_from_recovery, read_key, restore_key, sync_folder
 from ..data.lock import FolderLock
-from ..data.permissions import try_to_restrict
+from ..data.permissions import owned_by_another_windows_user, try_to_restrict, windows_is_admin
 from ..data.store import CHANGE
 from ..domain.refunds import CASH as CASH_KEY
 from .till import DATABASE, KEY, RESTORING
@@ -149,10 +149,12 @@ def _owner(path: Path) -> int:
 def _refuse_another_account(folder: Path) -> None:
     """Stop before making files the till could not open, as when the administrator runs the restore."""
     account = _account()
-    if account is None:
-        return
     there = next(path for path in (folder, *folder.parents) if path.exists())
-    if _owner(there) != account and (there == folder or account == 0):
+    if account is None:  # Windows
+        another = owned_by_another_windows_user(there) and (there == folder or windows_is_admin())
+    else:
+        another = _owner(there) != account and (there == folder or account == 0)
+    if another:
         raise RestoreError(
             f"{there} belongs to another account. Run the restore as the account that runs the till,"
             " or the till could not open what it writes."
