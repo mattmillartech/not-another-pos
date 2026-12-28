@@ -543,7 +543,7 @@ def test_a_version_32_database_keeps_its_rows_and_reports_old_refunds(
 
     upgraded = connect(path, key)
     try:
-        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS) == 35
+        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS) == 36
         for table, rows in before.items():
             after = upgraded.execute(f"SELECT * FROM {table}").fetchall()
             assert [row[: len(rows[0])] for row in after] == rows, table  # new columns are added at the end

@@ -83,7 +83,7 @@ Item {
         visible: !screen.pickingDate && (screen.r.groups || []).length > 1
         Repeater {
             model: screen.r.groups || []
-            Btn { width: screen.groupWidth; height: 52; size: 17; selected: modelData.on; text: modelData.name; onTapped: screen.app.reportGroup(modelData.key) }
+            Btn { width: screen.groupWidth; height: 52; size: (screen.r.groups || []).length > 6 ? 15 : 17; selected: modelData.on; text: modelData.name; onTapped: screen.app.reportGroup(modelData.key) }
         }
     }
     Label { x: 8; y: 534; visible: !screen.pickingDate && screen.r.report === "sales"; font.bold: true; text: "Columns" }

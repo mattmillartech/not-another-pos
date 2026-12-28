@@ -59,6 +59,6 @@ $shortcut.WorkingDirectory = $DataDir
 $shortcut.Description = "Not Another POS (fullscreen kiosk)"
 $shortcut.Save()
 
-Write-Host "Installed Not Another POS into $InstallDir"
-Write-Host "Created Startup shortcut: $shortcutPath"
-Write-Host "Till data directory: $DataDir"
+Write-Output "Installed Not Another POS into $InstallDir"
+Write-Output "Created Startup shortcut: $shortcutPath"
+Write-Output "Till data directory: $DataDir"
