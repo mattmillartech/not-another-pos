@@ -7,12 +7,16 @@ Item {
     property var v: screen.app.view
     property var b: v.backups || ({})
 
+    readonly property string backTarget: topBar.backText
     Header {
+        id: topBar
         app: screen.app
-        title: "ADMIN  \u00b7  Backups"
         admin: true
-        adminNav: true
-        actions: Btn { width: 104; height: 48; text: "Settings"; onTapped: screen.app.go("settings") }
+        section: true
+        title: "Backups"
+        backText: screen.b.choosing ? "Backups" : "Settings"
+        onBack: screen.b.choosing ? screen.app.backupCancelChoose() : screen.app.go("settings")
+        navEnabled: !(screen.b.files && screen.b.files.busy)
     }
 
     Column {

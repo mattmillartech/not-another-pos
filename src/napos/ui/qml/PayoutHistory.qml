@@ -130,7 +130,6 @@ Item {
         }
     }
     Btn { x: 624; y: 616; width: 392; height: 64; danger: true; visible: !screen.reversing && screen.looking && !!screen.one.canReverse; text: "Reverse this payout"; onTapped: screen.app.payoutReverse() }
-    Btn { x: 624; y: 696; width: 392; height: 64; visible: !screen.reversing && screen.looking; text: "Back to the totals"; onTapped: screen.app.payoutLook(0) }
 
     // ----- undoing it -----
     Column {

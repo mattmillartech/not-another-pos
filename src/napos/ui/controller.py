@@ -103,6 +103,7 @@ ADMIN_SCREENS = (
     "admin",
     "agent",
     "settings",
+    "tax",
     "shop",
     "devices",
     "methods",
@@ -1046,7 +1047,8 @@ class Controller(
         self._elevated = False
         self._admin_actor = ""
         self._editing_staff_limit = False
-        self._pricing, self._editing_tare, self._entry, self._rate, self._new_code = False, False, "", None, None
+        self._drop_new_rate()
+        self._pricing, self._editing_tare, self._entry, self._new_code = False, False, "", None
         self._naming, self._new_name, self._new_barcode = None, "", ""
         self._attaching, self._attach_picked = "", False
         self._receiving, self._correcting, self._correction_reason = False, False, ""
@@ -1387,6 +1389,7 @@ class Controller(
         first = max(end - ROWS, 0)
         return {
             "screen": self._screen,
+            "adminScreen": self._screen in ADMIN_SCREENS,
             "setup": self._setup_view(),
             "shop": self.till.shop_profile.name or "Not Another POS",
             "banner": "TRIAL: saved on this computer" if self.till.saves else "DEMO: nothing is saved",
@@ -2504,9 +2507,12 @@ class Controller(
         marks = self._take_marks() if screen == "pay" and self._screen != "pay" else []
         if screen == "start":
             self._clerk, self._settling, self._clerk_page = "", "", 0
+        if self._screen in ADMIN_SCREENS:
+            self._entry = ""  # a number half typed in Admin is not carried to the next screen
         self._reset_weighing()
         self._custom, self._custom_label, self._custom_tax = False, "", ""
-        self._ask, self._rate = None, None
+        self._drop_new_rate()
+        self._ask = None
         self._discounting, self._discount_line, self._new_code = "", None, None
         self._editing_staff_limit = False
         self._naming, self._new_name, self._new_barcode = None, "", ""
@@ -3974,11 +3980,11 @@ class Controller(
                 and not self._picture_for
             )
         if screen == "settings":
-            return (
-                self._new_code is not None
-                or self._editing_staff_limit
-                or (self.till.tax.enabled and self._rate is not None)
-            )
+            return self._new_code is not None
+        if screen == "tax":
+            return self.till.tax.enabled and self._rate is not None
+        if screen == "staff":
+            return self._editing_staff_limit
         if screen == "refund":
             return self._desk.past is None or self._desk.number is None or self._desk.typing is not None
         if screen == "payouts":
@@ -5167,7 +5173,7 @@ class Controller(
 
     @Slot()
     def editStaffDiscountLimit(self) -> None:
-        if self._elevated and self._screen == "settings":
+        if self._elevated and self._screen == "staff":
             self._editing_staff_limit, self._entry, self._new_code, self._rate = True, "", None, None
             self._emit()
 
@@ -5178,7 +5184,7 @@ class Controller(
 
     @Slot()
     def saveStaffDiscountLimit(self) -> None:
-        if not (self._elevated and self._screen == "settings" and self._editing_staff_limit):
+        if not (self._elevated and self._screen == "staff" and self._editing_staff_limit):
             return
         value = self._typed_cents()
         if value is None or not 0 <= value <= PERCENT_POINTS:
@@ -5267,18 +5273,6 @@ class Controller(
         if self._save(lambda: self.till.set_weigh(changed)):
             self._emit()
 
-    @Slot()
-    def cycleCashStep(self) -> None:
-        if not self._elevated:
-            return
-        nxt = CASH_STEPS[(CASH_STEPS.index(self.till.cash_step) + 1) % len(CASH_STEPS)]
-        if self._save(lambda: self.till.set_cash_step(nxt)):
-            if not self.sale.frozen:
-                self.sale.cash_step = self.till.cash_step
-            self._payout_service.cash_step = self.till.cash_step
-            self._invoice_service.cash_step = self.till.cash_step
-            self._emit()
-
     @Slot(str)
     def defaultRate(self, key: str) -> None:
         self._set_tax(default=key)
@@ -5297,6 +5291,16 @@ class Controller(
             self._set_tax(rates=tuple(r for r in self.tax.rates if r.key != key))
         else:
             self._emit()
+
+    def _drop_new_rate(self) -> None:
+        """Stop typing a rate. One added just now and never saved goes again, as with Cancel."""
+        key, added = self._rate, self._rate_added
+        self._rate, self._rate_added = None, False
+        if key is None or not added or key == self.tax.default:
+            return
+        settings = replace(self.tax, rates=tuple(r for r in self.tax.rates if r.key != key))
+        if self._save(lambda: self.till.set_tax(settings)):
+            self.sale.tax = self.tax
 
     @Slot()
     def saveRate(self) -> None:
