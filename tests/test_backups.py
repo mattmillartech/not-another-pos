@@ -44,9 +44,9 @@ def copies(folder: Path) -> list[Path]:
     return sorted(folder.glob("napos-*.db"))
 
 
-def working() -> bool:
-    """Whether a backup thread is alive: named "backup", or started and not yet renamed."""
-    return any(thread.name == "backup" or "(runner)" in thread.name for thread in threading.enumerate())
+def working(app: Controller) -> bool:
+    """Whether a background backup job is still queued or running."""
+    return bool(app._bg_callbacks)
 
 
 @pytest.fixture
@@ -199,7 +199,7 @@ class Screens:
     def settle(self) -> None:
         # rule20-signal: ends when the result is in; fails if the worker thread has exited without delivering one
         while self.app.backup_running:
-            jobs, alive = self.app._bg_seq, working()
+            jobs, alive = self.app._bg_seq, working(self.app)
             QCoreApplication.processEvents()
             # With no worker alive, its result was already queued and has just been delivered. That ends
             # the backup, or its callback started the next job, as choosing a folder does for the first copy.
@@ -573,20 +573,20 @@ def test_a_running_till_is_copied_without_its_log_being_checked(till: Till, tmp_
 # ----- a drive that hangs -----
 
 
-def workers() -> int:
-    return sum(thread.name == "backup" or "(runner)" in thread.name for thread in threading.enumerate())
+def workers(app: Controller) -> int:
+    return len(app._bg_callbacks)
 
 
 def pump(screens: Screens, hung: int) -> None:
     """Deliver results until nothing is running but the `hung` workers that the test holds back."""
     while True:
-        # rule20-signal: ends when the other workers have exited; they do not wait on anything
-        while workers() > hung:
+        # rule20-signal: ends when the other workers have delivered their results; they do not wait on anything
+        while workers(screens.app) > hung:
             QCoreApplication.processEvents()
             time.sleep(PUMP)
         jobs = screens.app._bg_seq
         QCoreApplication.processEvents()
-        if screens.app._bg_seq == jobs and workers() <= hung:
+        if screens.app._bg_seq == jobs and workers(screens.app) <= hung:
             return
 
 

@@ -15,11 +15,14 @@ import getpass
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, TextIO
+from typing import TYPE_CHECKING, Literal, TextIO
 
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QMessageBox
+
+if TYPE_CHECKING:
+    from PySide6.QtQuick import QQuickView
 
 from . import demo
 from .data.lock import TillInUse
@@ -210,17 +213,25 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             till.close()
         return 0
-    app = QGuiApplication(sys.argv[:1])
-    controller = controller_for(till)
-    app.aboutToQuit.connect(controller.close)
-    view = make_view(controller, mode=options.mode)
-    if options.fullscreen:
-        view.showFullScreen()
-    else:
-        view.showMaximized()  # a till's own screen is no bigger than 1024x768, and the pictures scale to fit
-    code = app.exec()
-    view.setSource(QUrl())  # take the screens down while what they read still exists
-    return code
+    controller: Controller | None = None
+    view: QQuickView | None = None
+    try:
+        app = QGuiApplication(sys.argv[:1])
+        controller = controller_for(till)
+        app.aboutToQuit.connect(controller.close)
+        view = make_view(controller, mode=options.mode)
+        if options.fullscreen:
+            view.showFullScreen()
+        else:
+            view.showMaximized()  # a till's own screen is no bigger than 1024x768, and the pictures scale to fit
+        return app.exec()
+    finally:
+        if view is not None:
+            view.setSource(QUrl())  # take the screens down while what they read still exists
+        if controller is not None:
+            controller.close()
+        if till is not None:
+            till.close()
 
 
 if __name__ == "__main__":

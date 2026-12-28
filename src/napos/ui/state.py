@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    import threading
     from concurrent.futures import ThreadPoolExecutor
     from typing import Any
 
@@ -79,6 +80,9 @@ class ControllerHost:
         _admin_page: int
         _known_categories: list[str]
         _choosing: Picking | None
+        _bg_executor: ThreadPoolExecutor
+        _backup_executor: ThreadPoolExecutor
+        _backup_timed_out: bool
 
         @property
         def products(self) -> dict[str, Product]: ...
@@ -119,13 +123,15 @@ class ControllerHost:
             act: Callable[[str], None] | None = None,
             record: Callable[[tuple[Attempt, str]], tuple[Attempt, str]] | None = None,
         ) -> None: ...
+        def _rotate_backup_executor(self) -> None: ...
         def _run_off_thread(
             self,
             work: Callable[[], Any],
             on_done: Callable[[Any, Exception | None], None],
             *,
             executor: ThreadPoolExecutor | None = None,
-        ) -> None: ...
+            cancel: threading.Event | None = None,
+        ) -> threading.Event | None: ...
         def _clear_past_reprint(self) -> None: ...
         def _clear_receipt_preview(self) -> None: ...
         def _open_receipt_preview(self, number: int, screen: str) -> None: ...
