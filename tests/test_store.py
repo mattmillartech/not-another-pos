@@ -263,6 +263,78 @@ def test_a_file_restricted_on_windows_can_still_be_used(tmp_path: Path) -> None:
     file.unlink()
 
 
+def test_windows_owner_sid_converts_sid_and_frees_both_buffers(tmp_path: Path) -> None:
+    import ctypes
+    from unittest.mock import MagicMock
+
+    sid_buffer = ctypes.create_unicode_buffer("S-1-5-21-1-2-3-1001")
+    sid_addr = ctypes.addressof(sid_buffer)
+    descriptor_addr = 0x123456
+    owner_addr = 0x123460
+    freed: list[int | None] = []
+
+    advapi32 = MagicMock()
+    kernel32 = MagicMock()
+
+    def get_info(
+        path: str,
+        obj_type: int,
+        sec_info: int,
+        owner_out: object,
+        group_out: object,
+        dacl_out: object,
+        sacl_out: object,
+        desc_out: object,
+    ) -> int:
+        assert path == str(tmp_path)
+        assert obj_type == 1 and sec_info == 1
+        ctypes.cast(owner_out, ctypes.POINTER(ctypes.c_void_p)).contents.value = owner_addr
+        ctypes.cast(desc_out, ctypes.POINTER(ctypes.c_void_p)).contents.value = descriptor_addr
+        return 0
+
+    def to_string(sid: object, out: object) -> int:
+        assert isinstance(sid, ctypes.c_void_p) and sid.value == owner_addr
+        ctypes.cast(out, ctypes.POINTER(ctypes.c_void_p)).contents.value = sid_addr
+        return 1
+
+    def local_free(ptr: ctypes.c_void_p) -> None:
+        freed.append(ptr.value)
+
+    advapi32.GetNamedSecurityInfoW.side_effect = get_info
+    advapi32.ConvertSidToStringSidW.side_effect = to_string
+    kernel32.LocalFree.side_effect = local_free
+
+    assert permissions._windows_owner_sid(advapi32, kernel32, tmp_path) == "S-1-5-21-1-2-3-1001"
+    assert freed == [sid_addr, descriptor_addr]
+
+
+@pytest.mark.parametrize("status", [1, 50])
+def test_windows_owner_sid_returns_none_on_unsupported_volume(tmp_path: Path, status: int) -> None:
+    from unittest.mock import MagicMock
+
+    advapi32 = MagicMock()
+    kernel32 = MagicMock()
+    advapi32.GetNamedSecurityInfoW.return_value = status
+    assert permissions._windows_owner_sid(advapi32, kernel32, tmp_path) is None
+    kernel32.LocalFree.assert_not_called()
+
+
+def test_windows_owner_sid_raises_on_other_errors(tmp_path: Path) -> None:
+    from unittest.mock import MagicMock
+
+    advapi32 = MagicMock()
+    kernel32 = MagicMock()
+    advapi32.GetNamedSecurityInfoW.return_value = 5  # ERROR_ACCESS_DENIED
+    with pytest.raises(OSError, match="error 5"):
+        permissions._windows_owner_sid(advapi32, kernel32, tmp_path)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="needs the real Win32 security API")
+def test_windows_owner_sid_reads_real_sid(tmp_path: Path) -> None:
+    sid = permissions.windows_owner_sid(tmp_path)
+    assert sid is not None and sid.startswith("S-1-")
+
+
 @pytest.mark.skipif(os.name == "nt", reason="links need extra rights on Windows")
 def test_a_link_is_not_followed(tmp_path: Path) -> None:
     target = tmp_path / "somebody.txt"

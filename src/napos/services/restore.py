@@ -18,13 +18,20 @@ from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import NoReturn
 
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
 from ..data.database import MIGRATIONS, WrongKey, check_copy
 from ..data.keys import key_from_recovery, read_key, restore_key, sync_folder
 from ..data.lock import FolderLock
-from ..data.permissions import try_to_restrict
+from ..data.permissions import (
+    ADMINISTRATORS,
+    _windows_account,
+    try_to_restrict,
+    windows_is_admin,
+    windows_owner_sid,
+)
 from ..domain.refunds import CASH as CASH_KEY
 from .till import DATABASE, KEY, RESTORING
 
@@ -127,17 +134,31 @@ def _owner(path: Path) -> int:
     return path.stat().st_uid
 
 
+def _refuse_owner(there: Path) -> NoReturn:
+    raise RestoreError(
+        f"{there} belongs to another account. Run the restore as the account that runs the till,"
+        " or the till could not open what it writes."
+    )
+
+
 def _refuse_another_account(folder: Path) -> None:
     """Stop before making files the till could not open, as when the administrator runs the restore."""
-    account = _account()
-    if account is None:
-        return
     there = next(path for path in (folder, *folder.parents) if path.exists())
-    if _owner(there) != account and (there == folder or account == 0):
-        raise RestoreError(
-            f"{there} belongs to another account. Run the restore as the account that runs the till,"
-            " or the till could not open what it writes."
-        )
+    account = _account()
+    if account is not None:
+        if _owner(there) != account and (there == folder or account == 0):
+            _refuse_owner(there)
+        return
+    if os.name != "nt":
+        return
+    owner = windows_owner_sid(there)
+    if owner is None:
+        return
+    current = _windows_account()
+    is_admin = windows_is_admin()
+    allowed = {current, ADMINISTRATORS} if is_admin else {current}
+    if owner not in allowed and (there == folder or is_admin):
+        _refuse_owner(there)
 
 
 def restore(source: Path, folder: Path, recovery: Callable[[], str]) -> Restored:

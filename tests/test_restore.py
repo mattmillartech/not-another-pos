@@ -310,6 +310,87 @@ def test_the_administrator_does_not_make_a_till_folder_inside_somebody_elses(
         assert restore.restore(copy, folder, lambda: recovery_text(key)).sales == 2
 
 
+@pytest.mark.parametrize(
+    ("owner_sid", "is_admin"),
+    [
+        ("S-1-5-21-1-2-3-2002", False),
+        ("S-1-5-21-1-2-3-2002", True),
+        ("S-1-5-32-544", False),
+    ],
+)
+def test_a_windows_till_folder_of_another_account_is_refused(
+    shop: tuple[Path, Path, bytes, dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    owner_sid: str,
+    is_admin: bool,
+) -> None:
+    folder, copy, _, _ = shop
+    before = contents(folder)
+    (folder / "till.lock").unlink()
+    monkeypatch.setattr(restore.os, "name", "nt")
+    monkeypatch.setattr(restore, "_account", lambda: None)
+    monkeypatch.setattr(restore, "_windows_account", lambda: "S-1-5-21-1-2-3-1001")
+    monkeypatch.setattr(restore, "windows_owner_sid", lambda path: owner_sid)
+    monkeypatch.setattr(restore, "windows_is_admin", lambda: is_admin)
+    with pytest.raises(restore.RestoreError, match="another account"):
+        restore.restore(copy, folder, never_asked)
+    assert not (folder / "till.lock").exists()
+    assert contents(folder) == before
+
+
+@pytest.mark.parametrize(("is_admin", "refused"), [(True, True), (False, False)])
+def test_a_windows_administrator_does_not_make_a_till_folder_inside_somebody_elses(
+    shop: tuple[Path, Path, bytes, dict[str, Any]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    is_admin: bool,
+    refused: bool,
+) -> None:
+    from napos.data import permissions
+
+    _, copy, key, _ = shop
+    folder = tmp_path / "new"
+    monkeypatch.setattr(restore.os, "name", "nt")
+    monkeypatch.setattr(restore, "_account", lambda: None)
+    monkeypatch.setattr(restore, "_windows_account", lambda: "S-1-5-21-1-2-3-1001")
+    monkeypatch.setattr(restore, "windows_owner_sid", lambda path: "S-1-5-21-1-2-3-2002")
+    monkeypatch.setattr(restore, "windows_is_admin", lambda: is_admin)
+    monkeypatch.setattr(permissions, "_apply_windows_acl", lambda path, grant: None)
+    if refused:
+        with pytest.raises(restore.RestoreError, match="another account"):
+            restore.restore(copy, folder, lambda: recovery_text(key))
+        assert not folder.exists()
+    else:
+        assert restore.restore(copy, folder, lambda: recovery_text(key)).sales == 2
+
+
+@pytest.mark.parametrize(
+    ("owner_sid", "is_admin"),
+    [
+        ("S-1-5-21-1-2-3-1001", False),
+        ("S-1-5-21-1-2-3-1001", True),
+        ("S-1-5-32-544", True),
+        (None, True),
+    ],
+)
+def test_a_windows_restore_succeeds_when_owner_sid_matches_or_volume_has_none(
+    shop: tuple[Path, Path, bytes, dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    owner_sid: str | None,
+    is_admin: bool,
+) -> None:
+    from napos.data import permissions
+
+    folder, copy, _, _ = shop
+    monkeypatch.setattr(restore.os, "name", "nt")
+    monkeypatch.setattr(restore, "_account", lambda: None)
+    monkeypatch.setattr(restore, "_windows_account", lambda: "S-1-5-21-1-2-3-1001")
+    monkeypatch.setattr(restore, "windows_owner_sid", lambda path: owner_sid)
+    monkeypatch.setattr(restore, "windows_is_admin", lambda: is_admin)
+    monkeypatch.setattr(permissions, "_apply_windows_acl", lambda path, grant: None)
+    assert restore.restore(copy, folder, never_asked).sales == 2
+
+
 # ----- a check that could not be made -----
 
 

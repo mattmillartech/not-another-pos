@@ -6,15 +6,21 @@ on Linux, so that backups run and an administrator can help a locked-out owner.
 
 from __future__ import annotations
 
+import ctypes
 import logging
 import os
 import re
 import subprocess
+import sys
+from ctypes import wintypes
 from functools import lru_cache
 from pathlib import Path
 
 SYSTEM = "S-1-5-18"
 ADMINISTRATORS = "S-1-5-32-544"
+_SE_FILE_OBJECT = 1
+_OWNER_SECURITY_INFORMATION = 0x00000001
+_NO_SECURITY_DESCRIPTOR = (1, 50)  # ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED (e.g. FAT32, exFAT)
 
 
 def _run(tool: str, *arguments: str) -> str:
@@ -44,6 +50,82 @@ def _windows_account() -> str:
     if not found:
         raise OSError("could not determine the current user for file permissions")
     return found[1]
+
+
+def _windows_owner_sid(advapi32: ctypes.CDLL, kernel32: ctypes.CDLL, path: Path) -> str | None:
+    """Read `path`'s NTFS owner SID through Win32, or None when the volume has no security descriptors."""
+    get_info = advapi32.GetNamedSecurityInfoW
+    get_info.argtypes = (
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    )
+    get_info.restype = wintypes.DWORD
+    to_string = advapi32.ConvertSidToStringSidW
+    to_string.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))
+    to_string.restype = wintypes.BOOL
+    local_free = kernel32.LocalFree
+    local_free.argtypes = (ctypes.c_void_p,)
+    local_free.restype = ctypes.c_void_p
+
+    owner_sid = ctypes.c_void_p()
+    descriptor = ctypes.c_void_p()
+    sid_text = ctypes.c_void_p()
+    try:
+        status = int(
+            get_info(
+                str(path),
+                _SE_FILE_OBJECT,
+                _OWNER_SECURITY_INFORMATION,
+                ctypes.byref(owner_sid),
+                None,
+                None,
+                None,
+                ctypes.byref(descriptor),
+            )
+        )
+        if status in _NO_SECURITY_DESCRIPTOR:
+            return None
+        if status != 0:
+            raise OSError(f"could not read owner of {path}: error {status}")
+        if not owner_sid.value:
+            return None
+        if not to_string(owner_sid, ctypes.byref(sid_text)):
+            raise OSError(f"could not convert owner SID for {path}")
+        if not sid_text.value:
+            return None
+        return ctypes.wstring_at(sid_text.value)
+    finally:
+        if sid_text.value:
+            local_free(sid_text)
+        if descriptor.value:
+            local_free(descriptor)
+
+
+def windows_owner_sid(path: Path) -> str | None:
+    """The security identifier of `path`'s owner on Windows, or None when the volume has none."""
+    if sys.platform != "win32":
+        return None
+    return _windows_owner_sid(
+        ctypes.WinDLL("advapi32", use_last_error=True),
+        ctypes.WinDLL("kernel32", use_last_error=True),
+        path,
+    )
+
+
+def windows_is_admin() -> bool:
+    """Whether this Windows process runs as an elevated administrator."""
+    if sys.platform != "win32":
+        return False
+    is_admin = ctypes.WinDLL("shell32", use_last_error=True).IsUserAnAdmin
+    is_admin.argtypes = ()
+    is_admin.restype = wintypes.BOOL
+    return bool(is_admin())
 
 
 def _apply_windows_acl(path: Path, grant: str) -> None:
