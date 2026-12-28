@@ -7,7 +7,7 @@ import os
 import stat
 from collections.abc import Iterable
 from itertools import islice
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QStandardPaths, Qt
 from PySide6.QtGui import QImage, QImageReader, QImageWriter, QPainter
@@ -101,12 +101,13 @@ def decode_picture(data: bytes) -> bytes:
 
 def read_csv_picture(folder: Path, raw: str) -> bytes:
     """Read a picture beside its CSV or in a descendant folder."""
-    path = Path(raw)
-    if path.anchor or ".." in path.parts:
+    win_path = PureWindowsPath(raw)
+    posix_path = PurePosixPath(raw)
+    if win_path.anchor or posix_path.anchor or ".." in win_path.parts or ".." in posix_path.parts:
         raise ValueError("Use a relative picture file inside the CSV folder.")
     try:
         root = folder.resolve(strict=True)
-        resolved = (root / path).resolve(strict=True)
+        resolved = root.joinpath(*win_path.parts).resolve(strict=True)
     except (OSError, RuntimeError) as error:
         raise ValueError("Cannot find the picture file.") from error
     if not resolved.is_relative_to(root):
