@@ -1,6 +1,6 @@
 import QtQuick
 
-// Invoices still owed and those that are paid. One tapped shows in full, and can be marked as paid.
+// Invoices still owed, overdue, and paid. One tapped shows in full, with itemized payments and installment entry.
 Item {
     required property var app
     id: screen
@@ -23,10 +23,15 @@ Item {
     Item {
         visible: screen.mode === "list"
         Row {
-            x: 8; y: 64; spacing: 8
+            x: 8; y: 64; spacing: 9
             Repeater {
                 model: screen.i.tabs || []
-                Btn { width: 296; height: 48; selected: screen.i.owed === (index === 0); text: modelData; onTapped: screen.app.invoicesShow(index === 0) }
+                Btn {
+                    width: 194; height: 48; size: 17
+                    selected: (screen.i.tab || "unpaid") === ((screen.i.tabKeys || [])[index] || "")
+                    text: modelData
+                    onTapped: screen.app.invoicesTab((screen.i.tabKeys || [])[index] || "unpaid")
+                }
             }
         }
         Row {
@@ -53,24 +58,39 @@ Item {
                 onTapped: screen.app.invoicesResetFilters()
             }
         }
-        Label { x: 624; y: 64; width: 392; height: 48; verticalAlignment: Text.AlignVCenter; horizontalAlignment: Text.AlignRight; font.pixelSize: Theme.fontTitle; font.bold: true; text: "Owed in all   " + (screen.i.totalOwed || "") }
+        Rectangle {
+            x: 624; y: 64; width: 392; height: 64; radius: Theme.radiusMd
+            color: Theme.surface
+            border.color: Theme.border
+            Label { x: 14; y: 8; font.pixelSize: 17; font.bold: true; text: "Owed in all" }
+            Label { anchors.right: parent.right; anchors.rightMargin: 14; y: 5; font.pixelSize: Theme.fontTitle; font.bold: true; text: screen.i.totalOwed || "" }
+            Label { x: 14; y: 38; font.pixelSize: Theme.fontSm; font.bold: true; color: screen.i.hasOverdue ? Theme.danger : Theme.textMuted; text: "Overdue" }
+            Label { anchors.right: parent.right; anchors.rightMargin: 14; y: 37; font.pixelSize: Theme.fontBodySm; font.bold: true; color: screen.i.hasOverdue ? Theme.danger : Theme.textMuted; text: screen.i.totalOverdue || "$0.00" }
+        }
         Label {
             x: 16; y: 184
             visible: (screen.i.rows || []).length === 0
-            text: screen.i.filtered ? "No matching invoices." : (screen.i.owed ? "Nobody owes anything on an invoice." : "No invoice has been paid yet.")
+            text: screen.i.filtered ? "No matching invoices." : (screen.i.tab === "overdue" ? "No overdue invoices." : (screen.i.owed ? "Nobody owes anything on an invoice." : "No invoice has been paid yet."))
         }
         Column {
-            x: 8; y: 176; spacing: 5
+            x: 8; y: 176; spacing: 6
             Repeater {
                 model: screen.i.rows || []
                 ListRow {
-                    width: 600; height: 60
+                    width: 600; height: 80; clip: true
                     selected: !!modelData.on
                     onTapped: screen.app.invoiceLook(modelData.on ? 0 : modelData.id)
-                    Label { id: who; x: 12; y: lineCount > 1 ? 2 : 7; width: 430; wrapMode: Text.Wrap; maximumLineCount: 2; lineHeight: 0.9; font.bold: true; text: modelData.customer }
-                    Label { x: 12; y: who.lineCount > 1 ? 40 : 34; width: 430; font.pixelSize: who.lineCount > 1 ? Theme.fontSm : Theme.fontMd; color: Theme.textMuted; text: modelData.detail }
-                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 7; font.pixelSize: Theme.fontLg; font.bold: true; text: modelData.amount }
-                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 34; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: modelData.state }
+                    Label { id: who; x: 12; y: 6; width: 416; wrapMode: Text.Wrap; maximumLineCount: 2; lineHeight: 0.92; font.pixelSize: 17; font.bold: true; text: modelData.customer }
+                    Label { x: 12; y: who.lineCount > 1 ? 42 : 30; width: 416; elide: Text.ElideRight; font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: modelData.detail }
+                    Label {
+                        visible: !!modelData.dueText
+                        x: 12; y: who.lineCount > 1 ? 60 : 52; width: 416; elide: Text.ElideRight
+                        font.pixelSize: Theme.fontSm; font.bold: !!modelData.overdue
+                        color: modelData.overdue ? Theme.danger : Theme.textMuted
+                        text: modelData.dueText || ""
+                    }
+                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 12; font.pixelSize: Theme.fontLg; font.bold: true; text: modelData.amount }
+                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 42; font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: modelData.state }
                 }
             }
         }
@@ -87,22 +107,69 @@ Item {
     // ----- one invoice -----
     Column {
         x: screen.mode === "list" ? 624 : 24
-        y: screen.mode === "list" ? 140 : 80
+        y: screen.mode === "list" ? 136 : 80
         width: screen.mode === "list" ? 392 : 560
-        spacing: 8
+        spacing: 6
         visible: !!screen.one.title && screen.mode !== "done"
-        Label { width: parent.width; wrapMode: Text.Wrap; maximumLineCount: 2; font.pixelSize: Theme.fontHeading; font.bold: true; text: screen.one.title || "" }
-        Label { width: parent.width; font.pixelSize: Theme.fontDisplayMd; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 18; font.bold: true; text: (screen.one.amount || "") + "  " + (screen.one.label || "") }
+        Label { width: parent.width; wrapMode: Text.Wrap; maximumLineCount: 2; font.pixelSize: Theme.fontTitle; font.bold: true; text: screen.one.title || "" }
+        Label { width: parent.width; font.pixelSize: Theme.fontDisplaySm; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 18; font.bold: true; text: (screen.one.amount || "") + "  " + (screen.one.label || "") }
+        Label {
+            width: parent.width
+            visible: !!(screen.one.subtitle)
+            wrapMode: Text.WordWrap; maximumLineCount: 2; font.pixelSize: Theme.fontSm
+            font.bold: !!(screen.one.overdue)
+            color: screen.one.overdue ? Theme.danger : Theme.textMuted
+            text: screen.one.subtitle || ""
+        }
         Repeater {
             model: screen.one.rows || []
             Item {
                 width: parent.width
                 height: said.height
-                Label { width: 132; color: Theme.textMuted; text: modelData.label }
-                Label { id: said; x: 136; width: parent.width - 136; wrapMode: Text.WordWrap; maximumLineCount: 3; text: modelData.text }
+                Label { width: 112; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: modelData.label }
+                Label { id: said; x: 116; width: parent.width - 116; font.pixelSize: Theme.fontBodySm; wrapMode: Text.WordWrap; maximumLineCount: 2; text: modelData.text }
             }
         }
-        Label { width: parent.width; visible: !!screen.one.stands; wrapMode: Text.WordWrap; color: Theme.textMuted; text: screen.one.stands || "" }
+        Label {
+            width: parent.width
+            visible: (screen.one.paymentCount || 0) > 0 && !(screen.mode === "pay" && !!screen.i.customAmount)
+            font.pixelSize: Theme.fontBodySm; font.bold: true
+            text: "Payments received (" + (screen.one.paymentCount || 0) + ")"
+        }
+        Flickable {
+            width: parent.width
+            height: Math.min(paymentsCol.implicitHeight, screen.mode === "list" ? 136 : 168)
+            contentWidth: width
+            contentHeight: paymentsCol.implicitHeight
+            clip: true
+            visible: (screen.one.paymentCount || 0) > 0 && !(screen.mode === "pay" && !!screen.i.customAmount)
+            Column {
+                id: paymentsCol
+                width: parent.width
+                spacing: 6
+                Repeater {
+                    model: screen.one.payments || []
+                    Rectangle {
+                        width: paymentsCol.width; height: 50; radius: 6
+                        color: Theme.surfaceMuted; border.color: Theme.borderSubtle
+                        Label {
+                            x: 10; anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width - (screen.mode === "list" && modelData.canUndo ? 92 : 20)
+                            wrapMode: Text.WordWrap; maximumLineCount: 2; font.pixelSize: 13
+                            text: modelData.summary
+                        }
+                        Btn {
+                            anchors.right: parent.right; anchors.rightMargin: 6; anchors.verticalCenter: parent.verticalCenter
+                            width: 74; height: 38; size: 14; danger: true
+                            visible: screen.mode === "list" && !!modelData.canUndo
+                            text: "Undo"
+                            onTapped: screen.app.invoiceUndoPayment(modelData.id)
+                        }
+                    }
+                }
+            }
+        }
+        Label { width: parent.width; visible: !!screen.one.stands; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: screen.one.stands || "" }
     }
     Row {
         x: 624; y: 552; spacing: 8
@@ -120,36 +187,58 @@ Item {
             onTapped: screen.app.invoiceReprint()
         }
     }
-    Btn { x: 624; y: 616; width: 392; height: 64; visible: screen.mode === "list" && !!screen.one.canUndo; danger: true; text: "This was not paid"; onTapped: screen.app.invoiceUndo() }
-    Btn { x: 624; y: 616; width: 392; height: 64; visible: screen.mode === "list" && !!screen.one.canPay; primary: true; size: 22; text: "Mark as paid"; onTapped: screen.app.invoicePay() }
+    Btn { x: 624; y: 616; width: 392; height: 64; visible: screen.mode === "list" && !screen.one.canPay && !!screen.one.canUndo; danger: true; text: "Undo payment"; onTapped: screen.app.invoiceUndo() }
+    Btn { x: 624; y: 616; width: 392; height: 64; visible: screen.mode === "list" && !!screen.one.canPay; primary: true; size: 22; text: "Record payment"; onTapped: screen.app.invoicePay() }
     Label {
         x: 624; y: 688; width: 392; visible: screen.mode === "list"; wrapMode: Text.WordWrap; font.bold: true
         color: (!screen.i.printerAlert && !screen.v.message && !!screen.i.reprintStatus) ? Theme.successText : Theme.danger
         text: screen.i.printerAlert || screen.v.message || screen.i.reprintStatus || ""
     }
 
+    // ----- custom amount keypad (left side in pay mode) -----
+    Keypad {
+        app: screen.app
+        x: 24; y: 328
+        keyWidth: 120; keyHeight: 62; spacing: 8
+        visible: screen.mode === "pay" && !!(screen.i.customAmount)
+        keyHandler: function(k) { screen.app.invoiceAmountKey(k) }
+    }
+
     // ----- how it was paid -----
     Column {
-        x: 624; y: 80; spacing: 8
+        x: 624; y: 72; spacing: 8
         visible: screen.mode === "pay"
-        Label { font.pixelSize: Theme.fontTitle; font.bold: true; text: "How was it paid?" }
+        Label { font.pixelSize: Theme.fontLg; font.bold: true; text: "How was it paid?" }
         Grid {
             columns: 2; spacing: 8
             Repeater {
                 model: screen.i.ways || []
-                Btn { width: 192; height: 72; size: 20; selected: modelData.on; text: modelData.name; onTapped: screen.app.invoiceWay(modelData.name) }
+                Btn { width: 192; height: 60; size: 19; selected: modelData.on; text: modelData.name; onTapped: screen.app.invoiceWay(modelData.name) }
             }
         }
-        Btn { width: 392; selected: !!screen.i.note; text: screen.i.note ? "Note: " + screen.i.note : "Add a note, such as a cheque number"; onTapped: screen.app.invoicePaymentNote() }
-        Label { width: 392; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontHeading; font.bold: true; text: screen.i.take || "" }
-        Label { width: 392; wrapMode: Text.WordWrap; color: Theme.textMuted; text: "It is marked as paid in full, today. Only cash goes into the drawer." }
+        Label { font.pixelSize: Theme.fontMd; font.bold: true; text: "Payment amount" }
+        ValueBox { width: 392; height: 48; size: 26; bold: true; text: screen.i.amount || "$0.00" }
+        Row {
+            spacing: 8
+            Btn { width: 126; height: 48; size: 15; selected: screen.i.amountPreset === "full"; text: "Full " + (screen.i.fullAmount || ""); onTapped: screen.app.invoiceAmountPreset("full") }
+            Btn { width: 125; height: 48; size: 15; enabled: !!(screen.i.canHalf); selected: screen.i.amountPreset === "half"; text: screen.i.canHalf ? "Half " + (screen.i.halfAmount || "") : "Half"; onTapped: screen.app.invoiceAmountPreset("half") }
+            Btn { width: 125; height: 48; size: 15; selected: !!(screen.i.customAmount); text: "Custom"; onTapped: screen.app.invoiceAmountPreset("custom") }
+        }
+        Btn { width: 392; height: 48; size: 16; selected: !!screen.i.note; text: screen.i.note ? "Note: " + screen.i.note : "Add a note, such as a cheque number"; onTapped: screen.app.invoicePaymentNote() }
+        Label {
+            width: 392; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontTitle; font.bold: true
+            color: screen.i.amountProblem ? Theme.danger : Theme.textPrimary
+            text: screen.i.amountProblem || screen.i.take || ""
+        }
+        Label { width: 392; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: "Partial payments stay open until the balance reaches $0.00. Only cash goes into the drawer." }
     }
 
     // ----- why it was not -----
     Column {
         x: 624; y: 80; spacing: 8
         visible: screen.mode === "undo"
-        Label { font.pixelSize: Theme.fontTitle; font.bold: true; text: "Why was it not paid?" }
+        Label { font.pixelSize: Theme.fontTitle; font.bold: true; text: "Why undo this payment?" }
+        Label { width: 392; visible: !!(screen.i.undoSummary); wrapMode: Text.WordWrap; font.pixelSize: Theme.fontBodySm; font.bold: true; color: Theme.selected; text: screen.i.undoSummary || "" }
         Repeater {
             model: screen.i.reasons || []
             Btn { width: 392; selected: screen.i.reason === modelData; text: modelData; onTapped: screen.app.invoiceReason(modelData) }
@@ -160,11 +249,11 @@ Item {
             text: typed ? screen.i.reason : "Type another reason"
             onTapped: screen.app.invoiceTypeReason()
         }
-        Label { width: 392; wrapMode: Text.WordWrap; text: "The payment stays on record, with an entry that undoes it, and the invoice is owed again." }
+        Label { width: 392; wrapMode: Text.WordWrap; text: "The payment stays on record, with an entry that undoes it, and its amount is owed again." }
     }
     Label { x: 24; y: 624; width: 976; visible: screen.mode === "pay" || screen.mode === "undo"; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: screen.v.message }
-    // Not where Mark as paid was, so a double tap records nothing.
-    Btn { x: 8; y: 688; width: 440; height: 72; visible: screen.mode === "pay" || screen.mode === "undo"; primary: screen.mode === "pay"; danger: screen.mode === "undo"; size: 22; enabled: !!screen.i.ready; text: screen.mode === "undo" ? (screen.i.ready ? "It is still owed" : "Choose a reason") : (screen.i.ready ? "Paid by " + screen.i.way.toLowerCase().replace("another way", "other means") : "Choose how"); onTapped: screen.app.invoiceConfirm() }
+    // Not where Record payment was, so a double tap records nothing.
+    Btn { x: 8; y: 688; width: 440; height: 72; visible: screen.mode === "pay" || screen.mode === "undo"; primary: screen.mode === "pay"; danger: screen.mode === "undo"; size: 22; enabled: !!screen.i.ready; text: screen.mode === "undo" ? (screen.i.ready ? "Undo payment" : "Choose a reason") : (screen.i.ready ? "Record " + (screen.i.amount || "") + " by " + screen.i.way.toLowerCase().replace("another way", "other means") : (!screen.i.way ? "Choose how" : "Enter a valid amount")); onTapped: screen.app.invoiceConfirm() }
     Btn { x: 456; y: 688; width: 160; height: 72; visible: screen.mode === "pay" || screen.mode === "undo"; text: "Cancel"; onTapped: screen.app.invoiceCancel() }
 
     // ----- recorded -----
