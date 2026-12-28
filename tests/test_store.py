@@ -225,7 +225,9 @@ def test_windows_permissions_go_by_account_number_and_keep_administrators(
     restrict_file(file)
     who = ("*S-1-5-21-1-2-3-1001", "*S-1-5-18", "*S-1-5-32-544")
     assert windows_tools == [
+        [str(folder), "/reset"],
         [str(folder), "/inheritance:r", "/grant:r", *(f"{account}:(OI)(CI)(F)" for account in who)],
+        [str(file), "/reset"],
         [str(file), "/inheritance:r", "/grant:r", *(f"{account}:(F)" for account in who)],
     ]
 
@@ -261,6 +263,103 @@ def test_a_file_restricted_on_windows_can_still_be_used(tmp_path: Path) -> None:
     file.write_bytes(b"two")
     assert file.read_bytes() == b"two"
     file.unlink()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="needs the real icacls")
+def test_restrict_helpers_clear_preexisting_explicit_windows_aces(tmp_path: Path) -> None:
+    folder = tmp_path / "shared"
+    folder.mkdir()
+    file = folder / "secret.bin"
+    file.write_bytes(b"data")
+
+    permissions._run("icacls.exe", str(folder), "/grant", "*S-1-1-0:(OI)(CI)(R)")
+    permissions._run("icacls.exe", str(file), "/grant", "*S-1-1-0:(R)")
+
+    before_dir = tmp_path / "before-dir.acl"
+    before_file = tmp_path / "before-file.acl"
+    permissions._run("icacls.exe", str(folder), "/save", str(before_dir))
+    permissions._run("icacls.exe", str(file), "/save", str(before_file))
+    assert ";WD)" in before_dir.read_text(encoding="utf-16")
+    assert ";WD)" in before_file.read_text(encoding="utf-16")
+
+    restrict_dir(folder)
+    restrict_file(file)
+
+    after_dir = tmp_path / "after-dir.acl"
+    after_file = tmp_path / "after-file.acl"
+    permissions._run("icacls.exe", str(folder), "/save", str(after_dir))
+    permissions._run("icacls.exe", str(file), "/save", str(after_file))
+    assert ";WD)" not in after_dir.read_text(encoding="utf-16")
+    assert ";WD)" not in after_file.read_text(encoding="utf-16")
+
+
+def test_connect_restricts_existing_wal_and_shm_companions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    restricted: list[Path] = []
+    real_restrict = database.try_to_restrict
+
+    def track(path: Path) -> None:
+        restricted.append(path)
+        real_restrict(path)
+
+    monkeypatch.setattr(database, "try_to_restrict", track)
+    key = bytes(range(32))
+    db_path = tmp_path / "till.db"
+
+    connection = connect(db_path, key)
+    try:
+        assert db_path.with_name("till.db-wal") in restricted
+        assert db_path.with_name("till.db-shm") in restricted
+    finally:
+        connection.close()
+
+    restricted.clear()
+    memory = connect(Path(":memory:"), key)
+    try:
+        assert restricted == []
+    finally:
+        memory.close()
+
+
+def test_read_copy_restricts_temp_folder_and_copied_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    key = bytes(range(32))
+    source = tmp_path / "live"
+    source.mkdir()
+    crashed = tmp_path / "crashed"
+    crashed.mkdir()
+
+    connection = connect(source / "till.db", key)
+    try:
+        connection.execute("PRAGMA wal_autocheckpoint = 0")
+        connection.execute("INSERT INTO setting (name, value) VALUES ('shop', 'Corner Shop')")
+        shutil.copyfile(source / "till.db", crashed / "till.db")
+        shutil.copyfile(source / "till.db-wal", crashed / "till.db-wal")
+    finally:
+        connection.close()
+
+    restricted: list[Path] = []
+    real_restrict = database.try_to_restrict
+
+    def track(path: Path) -> None:
+        restricted.append(path)
+        real_restrict(path)
+
+    monkeypatch.setattr(database, "try_to_restrict", track)
+
+    assert database._read_copy(crashed / "till.db", key, with_log=True) == "ok"
+    assert len(restricted) == 3
+    temp_dir, copied_db, copied_wal = restricted
+    assert temp_dir.parent == crashed
+    assert temp_dir.name.startswith(f"till.db{database.CHECK}")
+    assert copied_db == temp_dir / "till.db"
+    assert copied_wal == temp_dir / "till.db-wal"
+
+    restricted.clear()
+    assert database._read_copy(crashed / "till.db", key, with_log=False) == "ok"
+    assert len(restricted) == 2
+    temp_dir, copied_db = restricted
+    assert temp_dir.parent == crashed
+    assert temp_dir.name.startswith(f"till.db{database.CHECK}")
+    assert copied_db == temp_dir / "till.db"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="links need extra rights on Windows")
@@ -328,7 +427,10 @@ def test_restore_key_applies_windows_acls_before_writing(tmp_path: Path, windows
     assert restored == key
     assert read_key(key_path) == key
     who = ("*S-1-5-21-1-2-3-1001", "*S-1-5-18", "*S-1-5-32-544")
-    assert windows_tools == [[str(key_path), "/inheritance:r", "/grant:r", *(f"{account}:(F)" for account in who)]]
+    assert windows_tools == [
+        [str(key_path), "/reset"],
+        [str(key_path), "/inheritance:r", "/grant:r", *(f"{account}:(F)" for account in who)],
+    ]
 
 
 def test_restore_key_refuses_to_overwrite_existing_file(tmp_path: Path, key: bytes) -> None:

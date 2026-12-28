@@ -680,10 +680,14 @@ def _read_copy(path: Path, key: bytes, with_log: bool) -> str:
     prefix = f"{path.name}{CHECK}"
     # A file something else holds open on Windows cannot be removed yet; the next check tries again.
     with tempfile.TemporaryDirectory(dir=path.parent, prefix=prefix, ignore_cleanup_errors=True) as folder:
+        try_to_restrict(Path(folder))
         copy = Path(folder) / path.name
         shutil.copyfile(path, copy)
+        try_to_restrict(copy)
         if with_log:
-            shutil.copyfile(_log_of(path), _log_of(copy))
+            log_copy = _log_of(copy)
+            shutil.copyfile(_log_of(path), log_copy)
+            try_to_restrict(log_copy)
         reader = sqlcipher.connect(str(copy), isolation_level=None)
         try:
             reader.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
@@ -843,6 +847,11 @@ def connect(path: Path, key: bytes) -> Connection:
         connection.execute("PRAGMA synchronous = FULL")
         connection.execute("PRAGMA foreign_keys = ON")
         _migrate(connection, path, key)
+        if str(path) != ":memory:":
+            for suffix in ("-wal", "-shm"):
+                companion = path.with_name(f"{path.name}{suffix}")
+                if companion.exists():
+                    try_to_restrict(companion)
     except BaseException:
         connection.close()
         raise

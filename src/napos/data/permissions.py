@@ -48,6 +48,7 @@ def _windows_account() -> str:
 
 def _apply_windows_acl(path: Path, grant: str) -> None:
     who = dict.fromkeys((_windows_account(), SYSTEM, ADMINISTRATORS))
+    _run("icacls.exe", str(path), "/reset")
     _run("icacls.exe", str(path), "/inheritance:r", "/grant:r", *(f"*{account}:{grant}" for account in who))
 
 

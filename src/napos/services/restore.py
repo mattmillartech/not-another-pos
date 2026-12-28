@@ -256,6 +256,7 @@ def _finish(folder: Path) -> Path | None:
     """
     staged, note = folder / RESTORING, folder / RESTORING / _NOTE
     kept = folder / note.read_text(encoding="ascii") if note.exists() else None
+    restricted = False
     for name, old in ((KEY, (KEY,)), (DATABASE, (DATABASE, *(f"{DATABASE}{suffix}" for suffix in _LOGS)))):
         if not (staged / name).exists():
             continue
@@ -266,6 +267,9 @@ def _finish(folder: Path) -> Path | None:
             if not (path.exists() or path.is_symlink()):
                 continue
             kept.mkdir(mode=0o700, exist_ok=True)
+            if not restricted:
+                try_to_restrict(kept)
+                restricted = True
             path.rename(kept / each)
         if kept.is_dir():
             sync_folder(kept)

@@ -702,3 +702,62 @@ def test_a_finishing_run_that_cannot_name_the_old_files_still_says_to_keep_them(
     (folder / "till.restoring").mkdir()  # stopped between removing its note and removing it
     assert main(["--restore", str(copy), "--trial", str(folder)]) == 0
     assert "replaced-" in capsys.readouterr().out
+
+
+def test_restore_restricts_replaced_folder_once_before_moving_old_files(
+    shop: tuple[Path, Path, bytes, dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder, copy, _, _ = shop
+    (folder / "till.db-wal").write_bytes(b"wal data")
+    (folder / "till.db-shm").write_bytes(b"shm data")
+
+    restricted: list[tuple[Path, list[str]]] = []
+    real_restrict = restore.try_to_restrict
+
+    def track(path: Path) -> None:
+        if path.name.startswith("replaced-"):
+            restricted.append((path, sorted(entry.name for entry in path.iterdir())))
+        real_restrict(path)
+
+    monkeypatch.setattr(restore, "try_to_restrict", track)
+    done = restore.restore(copy, folder, never_asked)
+
+    assert done.kept is not None
+    assert restricted == [(done.kept, [])]
+    assert {entry.name for entry in done.kept.iterdir()} == {"till.db", "till.db-wal", "till.db-shm"}
+
+
+def test_resumed_restore_restricts_replaced_folder_once(
+    shop: tuple[Path, Path, bytes, dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder, copy, _, taken = shop
+    (folder / "till.db-wal").write_bytes(b"wal data")
+    (folder / "till.db-shm").write_bytes(b"shm data")
+
+    real_rename = Path.rename
+
+    def stop_before_wal_move(path: Path, target: Path) -> Path:
+        if path == folder / "till.db-wal":
+            raise KeyboardInterrupt
+        return real_rename(path, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", stop_before_wal_move)
+        with pytest.raises(restore.Unfinished):
+            restore.restore(copy, folder, never_asked)
+
+    restricted: list[Path] = []
+    real_restrict = restore.try_to_restrict
+
+    def track(path: Path) -> None:
+        if path.name.startswith("replaced-"):
+            restricted.append(path)
+        real_restrict(path)
+
+    monkeypatch.setattr(restore, "try_to_restrict", track)
+    done = restore.restore(copy, folder, never_asked)
+
+    assert done.resumed
+    assert done.kept is not None
+    assert restricted == [done.kept]
+    assert read_totals(folder) == taken
