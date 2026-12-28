@@ -70,7 +70,18 @@ def _figures(path: Path, key: bytes) -> Figures:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'sale'").fetchone():
             raise RestoreError("That is not a till database.")
         sales, total, last = db.execute("SELECT count(*), coalesce(sum(total), 0), max(at) FROM sale").fetchone()
-        tenders = db.execute("SELECT method, sum(applied) FROM payment GROUP BY method ORDER BY method").fetchall()
+        paid = "SELECT method, applied AS amount FROM payment"
+        # A backup from before payments could be corrected has no table of corrections.
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'payment_correction'").fetchone():
+            paid += (
+                " UNION ALL SELECT old_method, -old_amount FROM payment_correction"
+                " UNION ALL SELECT new_method, new_amount FROM payment_correction"
+            )
+        # A way that corrections took everything from is left out; one nothing was corrected on stays at zero.
+        tenders = db.execute(
+            f"SELECT method, sum(amount) FROM ({paid}) GROUP BY method"
+            " HAVING sum(amount) <> 0 OR min(amount) >= 0 ORDER BY method"
+        ).fetchall()
         # Cash is what was handed over, after rounding, so its unrounded parts are left out of the rest.
         cash = db.execute("SELECT coalesce(sum(money_paid), 0) FROM refund").fetchone()[0]
         others = db.execute(
