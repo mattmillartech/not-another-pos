@@ -19,6 +19,7 @@ from trial import wait_for_passcode
 from napos import demo
 from napos.devices import CashDrawerSimulator, ReceiptPrinterSimulator
 from napos.domain.methods import OtherMethod
+from napos.domain.sale import Product
 from napos.services.till import open_trial
 from napos.ui.controller import Controller, demo_till
 from napos.ui.window import make_view
@@ -513,3 +514,91 @@ def test_bulk_marking_syncs_open_cart_and_voucher_can_less_guard(shop: Shop) -> 
     shop.tap((64, 328))  # minus is now enabled and decrements back to 1
     other = shop.see()["other"]
     assert (other["count"], other["canLess"]) == (1, False)
+
+
+def test_rounded_voucher_settlement_previews_zero_remaining(shop: Shop) -> None:
+    app = shop.app
+    app.till.put_method(OtherMethod("market", "Market voucher", 500, change=True))
+    app.till.put_method(OtherMethod("gift", "Gift certificate", change=True))
+    app.sale.methods = app.till.methods
+    assert app.sale.cash_step == 5
+
+    # $3.02 sale with 5-cent cash rounding and a $5.00 change-giving voucher or amount
+    app.sale.add(Product("bun", "Cinnamon bun", 302, "Food"))
+    app.go("pay")
+    app.payOther("market")
+    other = shop.see()["other"]
+    assert (other["applied"], other["change"], other["remaining"], other["ready"]) == ("$3.00", "$2.00", "$0.00", True)
+
+    app.payOther("gift")
+    shop.press("5")
+    other = shop.see()["other"]
+    assert (other["applied"], other["change"], other["remaining"], other["ready"]) == ("$3.00", "$2.00", "$0.00", True)
+
+    app.payOther("market")
+    app.acceptOther()
+    assert app.view["screen"] == "saved"
+    assert app.view["saved"]["change"] == "$2.00"
+    assert app.sale.due == 0
+    assert app.sale.rounding == -2
+
+    # Positive cash rounding ($3.03 sale -> $1.95 change, $3.05 applied) also previews $0.00 remaining
+    app.newSale()
+    app.sale.add(Product("scone", "Cheese scone", 303, "Food"))
+    app.go("pay")
+    app.payOther("market")
+    other = shop.see()["other"]
+    assert (other["applied"], other["change"], other["remaining"], other["ready"]) == ("$3.05", "$1.95", "$0.00", True)
+    app.acceptOther()
+    assert app.view["screen"] == "saved"
+    assert app.sale.due == 0
+    assert app.sale.rounding == 2
+
+
+def test_other_payment_remaining_preview_for_partial_no_change_and_invalid_offers(shop: Shop) -> None:
+    app = shop.app
+    app.till.put_method(OtherMethod("small", "Small voucher", 200, change=True))
+    app.till.put_method(OtherMethod("nochange", "Fixed voucher", 200, change=False))
+    app.till.put_method(OtherMethod("gift", "Gift certificate", change=True))
+    app.till.put_method(OtherMethod("link", "Pay link", change=False))
+    app.sale.methods = app.till.methods
+    assert app.sale.cash_step == 5
+
+    app.sale.add(Product("bun", "Cinnamon bun", 302, "Food"))
+    app.go("pay")
+
+    # Partial payment with change-giving voucher
+    app.payOther("small")
+    other = shop.see()["other"]
+    assert (other["applied"], other["change"], other["remaining"], other["ready"]) == ("$2.00", "$0.00", "$1.02", True)
+
+    # Partial payment with change-giving amount method
+    app.payOther("gift")
+    shop.press("1.50")
+    other = shop.see()["other"]
+    assert (other["applied"], other["change"], other["remaining"], other["ready"]) == ("$1.50", "$0.00", "$1.52", True)
+
+    # Partial payment with no-change voucher
+    app.payOther("nochange")
+    other = shop.see()["other"]
+    assert (other["applied"], other["change"], other["remaining"], other["ready"]) == ("$2.00", "$0.00", "$1.02", True)
+
+    # Admin-gated change (> FREE_CHANGE) still settles the sale and previews $0.00 remaining
+    app.payOther("gift")
+    shop.press("150")
+    other = shop.see()["other"]
+    assert (other["ready"], other["remaining"]) == (True, "$0.00")
+    assert "admin passcode" in other["problem"]
+
+    # Invalid offer (change exceeds MAX_CHANGE): remaining stays full unpaid balance
+    app.payOther("gift")
+    shop.press("10005")
+    other = shop.see()["other"]
+    assert (other["ready"], other["remaining"]) == (False, "$3.02")
+    assert "in change at most" in other["problem"]
+
+    # Invalid offer (no-change amount exceeds due): remaining stays full unpaid balance
+    app.payOther("link")
+    shop.press("5")
+    other = shop.see()["other"]
+    assert (other["ready"], other["remaining"]) == (False, "$3.02")
