@@ -3,30 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from PySide6.QtCore import Slot
 
-from ..domain.sale import Sale
 from ..services.staff import StaffDesk
-from ..services.till import SaveFailed, Till
-from .state import Naming
+from ..services.till import SaveFailed
+from .state import ControllerHost, Naming
 
 
-class ManagingStaff:
+class ManagingStaff(ControllerHost):
     """The part of the controller behind StaffScreen.qml."""
-
-    if TYPE_CHECKING:  # what the controller has
-        till: Till
-        sale: Sale
-        _screen: str
-        _elevated: bool
-        _clerk: str
-        _owner: str
-        _restored: bool
-        _naming: Naming | None
-
-        def _emit(self, message: str = "") -> None: ...
 
     def _new_staff(self) -> None:
         self._staff = StaffDesk(self.till)

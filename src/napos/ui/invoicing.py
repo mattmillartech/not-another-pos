@@ -4,65 +4,17 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from PySide6.QtCore import Slot
 
 from ..services.access import Attempt
 from ..services.invoices import InvoiceDesk, InvoiceService
-from ..services.till import Till
+from .state import ControllerHost
 
 
-class Invoicing:
+class Invoicing(ControllerHost):
     """The part of the controller behind InvoiceScreen.qml."""
-
-    if TYPE_CHECKING:  # what the controller has
-        till: Till
-        now: Callable[[], float]
-        _screen: str
-        _elevated: bool
-        _clerk: str
-        _drawer_activity: int
-        _message: str
-
-        def _emit(self, message: str = "") -> None: ...
-        def _open_naming(
-            self,
-            purpose: str,
-            text: str = "",
-            *,
-            title: str = "",
-            hint: str = "",
-            done: Callable[[str], str] | None = None,
-        ) -> None: ...
-        def _run_action(
-            self,
-            screen: str,
-            act: Callable[[], str | None],
-            *,
-            allow: bool = True,
-            save_prefix: str = "Not saved: ",
-            before: Callable[[], None] | None = None,
-            after: Callable[[], None] | None = None,
-        ) -> None: ...
-        def _emit_drawer_fallback(self, problem: str) -> None: ...
-        def _dispatch_drawer(
-            self,
-            pulses: list[Callable[[], str]],
-            on_problem: Callable[[str], None],
-            *,
-            then: Callable[[], None] | None = None,
-        ) -> None: ...
-        def _clear_past_reprint(self) -> None: ...
-        def _past_reprint_view(self, screen: str, number: int | None) -> dict[str, Any]: ...
-        def _reprint_past(self, number: int, screen: str) -> None: ...
-        def _ask_admin(
-            self,
-            then: str,
-            message: str = "",
-            act: Callable[[str], None] | None = None,
-            record: Callable[[tuple[Attempt, str]], tuple[Attempt, str]] | None = None,
-        ) -> None: ...
 
     def _start_invoicing(self, cash_step: int) -> None:
         self._invoice_service = InvoiceService(self.till, cash_step)
