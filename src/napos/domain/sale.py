@@ -121,6 +121,9 @@ class Line:
     tax_points: int = 0  # the rate when the line was added
     tax_included: bool = False
     tax_exempt: bool = False
+    tax_exempt_reason: str = ""
+    tax_exempt_ref: str = ""
+    tax_exempt_by: str = ""
     off: int = 0  # its share of a discount on the sale
     custom: bool = False  # a one-off amount, not a catalogue product
     discount_kind: str = ""  # "", "amount", "percent", or "override"
@@ -269,7 +272,14 @@ class Sale:
         else:
             offs = shares(self.discount_total, [line.subtotal for line in self.lines])
         return [
-            replace(line, off=off, tax_exempt=line.tax_exempt or self.tax_exempt)
+            replace(
+                line,
+                off=off,
+                tax_exempt=line.tax_exempt or self.tax_exempt,
+                tax_exempt_reason=line.tax_exempt_reason or (self.tax_exempt_reason if self.tax_exempt else ""),
+                tax_exempt_ref=line.tax_exempt_ref or (self.tax_exempt_ref if self.tax_exempt else ""),
+                tax_exempt_by=line.tax_exempt_by or (self.tax_exempt_by if self.tax_exempt else ""),
+            )
             for line, off in zip(self.lines, offs, strict=True)
         ]
 
@@ -307,10 +317,25 @@ class Sale:
             self.tax_exempt_ref = ""
             self.tax_exempt_by = ""
 
-    def set_line_tax_exempt(self, index: int, exempt: bool) -> None:
-        """Mark or unmark a single line as tax-exempt while keeping its original tax rate."""
+    def set_line_tax_exempt(self, index: int, exempt: bool, reason: str = "", ref: str = "", by: str = "") -> None:
+        """Mark or unmark a single line as tax-exempt, recording reason, certificate/ID, and actor."""
         self._editable()
-        self.lines[index] = replace(self.lines[index], tax_exempt=exempt)
+        if exempt:
+            self.lines[index] = replace(
+                self.lines[index],
+                tax_exempt=True,
+                tax_exempt_reason=" ".join(reason.split()),
+                tax_exempt_ref=" ".join(ref.split()),
+                tax_exempt_by=" ".join(by.split()),
+            )
+        else:
+            self.lines[index] = replace(
+                self.lines[index],
+                tax_exempt=False,
+                tax_exempt_reason="",
+                tax_exempt_ref="",
+                tax_exempt_by="",
+            )
 
     def set_line_discount(self, index: int, kind: str = "", value: int = 0, label: str = "") -> None:
         """Apply or clear a per-line discount or one-off price override on `self.lines[index]`."""
@@ -373,10 +398,17 @@ class Sale:
         return any(admin_discount_label(label) for label in labels)
 
     def allow_again(self, admin: str) -> None:
-        """Put this admin's name to the line discounts that an admin, not a code, allowed."""
+        """Put this admin's name to the line discounts and tax exemptions that an admin allowed."""
+        if self.tax_exempt:
+            self.tax_exempt_by = admin
         for index, line in enumerate(self.lines):
-            if line.discount_kind and admin_discount_label(line.discount_label):
-                self.lines[index] = replace(line, discount_label=admin)
+            changed_discount = line.discount_kind and admin_discount_label(line.discount_label)
+            if changed_discount or line.tax_exempt:
+                self.lines[index] = replace(
+                    line,
+                    discount_label=admin if changed_discount else line.discount_label,
+                    tax_exempt_by=admin if line.tax_exempt else line.tax_exempt_by,
+                )
 
     @property
     def paid(self) -> int:

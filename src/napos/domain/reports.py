@@ -364,6 +364,8 @@ class _Sums:
     discounts: int = 0
     refunds: int = 0
     tax: int = 0
+    tax_exempt: int = 0
+    has_tax_exempt: bool = False
 
     def add(self, entry: Entry) -> None:
         unit = entry.unit
@@ -375,6 +377,9 @@ class _Sums:
         self.discounts += entry.discounts
         self.refunds += entry.refunds
         self.tax += entry.tax
+        if entry.tax_exempt:
+            self.tax_exempt += entry.net
+            self.has_tax_exempt = True
 
     @property
     def net(self) -> int:
@@ -449,6 +454,10 @@ def sales_table(
     offered = columns_for(group)
     wanted = [column for column in offered if column in columns] or list(offered)
     detail = _correction_rows(paid.corrections, method_name)
+    has_exempt = any(entry.tax_exempt for entry in entries)
+    exempt_lines = (
+        (("Tax-exempt sales", sum(entry.net for entry in entries if entry.tax_exempt)),) if has_exempt else ()
+    )
     if group == BY_METHOD:
         ways = in_order(paid.ways)
         whole_way = (sum(way.payments for way in ways), paid.taken, paid.back, check.kept)
@@ -471,7 +480,7 @@ def sales_table(
             (Column("Way of paying"), *figures),
             tuple(chosen(method_name(w.method), (w.payments, w.taken, w.back, w.kept), w.corrected) for w in ways),
             chosen("Total", whole_way, paid.corrected),
-            (*check.lines(), *_invoice_lines(paid)),
+            (*check.lines(), *exempt_lines, *_invoice_lines(paid)),
             tuple(notes),
             problem,
             detail,
@@ -495,10 +504,13 @@ def sales_table(
              *(Column(COLUMNS[c], "quantity" if c == "quantity" else "money") for c in wanted))  # fmt: skip
     if whole.typed or whole.scale:  # always said, whatever columns are chosen
         heads += (Column("Typed weight", "quantity", "below"), Column("Scale weight", "quantity", "below"))
+    if whole.has_tax_exempt:
+        heads += (Column("Tax-exempt", "money", "below"),)
 
     def cells(sums: _Sums) -> tuple[Any, ...]:
         weights = (sums.typed, sums.scale) if whole.typed or whole.scale else ()
-        return (sums.label, *(getattr(sums, column) for column in wanted), *weights)
+        exempt = (sums.tax_exempt if sums.has_tax_exempt else None,) if whole.has_tax_exempt else ()
+        return (sums.label, *(getattr(sums, column) for column in wanted), *weights, *exempt)
 
     ways_kept = [(f"Of that, {method_name(way.method)}", way.kept) for way in in_order(paid.ways)]
     return Table(
@@ -506,7 +518,7 @@ def sales_table(
         heads,
         tuple(cells(sums) for sums in in_a_row),
         cells(whole),
-        (*check.lines(), *ways_kept, *_invoice_lines(paid)),
+        (*check.lines(), *exempt_lines, *ways_kept, *_invoice_lines(paid)),
         tuple(notes),
         problem,
         detail,

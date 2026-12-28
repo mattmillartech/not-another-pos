@@ -146,12 +146,12 @@ Item {
                     size: v.confirmClear ? 14 : 18
                     text: v.confirmClear ? "Tap again to clear" : "Clear"
                     enabled: v.count > 0 && !v.frozen
-                    reason: v.frozen ? "Payment taken" : "Basket is empty"
+                    reason: v.frozen ? "Part paid" : "Empty"
                     onTapped: componentRoot.app.clear()
                 }
-                Btn { width: 94; height: 48; text: "Hold"; enabled: v.canHold; reason: v.entering ? "Finish entry first" : v.frozen ? "Payment taken" : "Basket is empty"; onTapped: componentRoot.app.holdCart() }
-                Btn { width: 94; height: 48; text: "Discount"; selected: v.discountText !== ""; enabled: v.screen === "sell" && v.count > 0 && !v.frozen && !v.entering; reason: v.entering ? "Finish entry first" : v.frozen ? "Payment taken" : v.count === 0 ? "Basket is empty" : "Return to Sell"; onTapped: componentRoot.app.openDiscount() }
-                Btn { width: 94; height: 48; text: "Tax"; selected: !!v.taxExemptOpen || !!v.taxExempt; enabled: v.screen === "sell" && v.count > 0 && !v.frozen && !v.entering && (!!v.taxSettings.enabled || !!v.taxExempt); reason: v.entering ? "Finish entry first" : v.frozen ? "Payment taken" : v.count === 0 ? "Basket is empty" : v.screen !== "sell" ? "Return to Sell" : "Tax is off"; onTapped: componentRoot.app.openTaxExempt() }
+                Btn { width: 94; height: 48; text: "Hold"; enabled: v.canHold; reason: v.entering ? "In entry" : v.frozen ? "Part paid" : "Empty"; onTapped: componentRoot.app.holdCart() }
+                Btn { width: 94; height: 48; text: "Discount"; selected: v.discountText !== ""; enabled: v.screen === "sell" && v.count > 0 && !v.frozen && !v.entering; reason: v.entering ? "In entry" : v.frozen ? "Part paid" : v.count === 0 ? "Empty" : "On Sell"; onTapped: componentRoot.app.openDiscount() }
+                Btn { width: 94; height: 48; text: "Tax"; selected: !!v.taxExemptOpen || !!v.taxExempt; enabled: v.screen === "sell" && v.count > 0 && !v.frozen && !v.entering && (!!v.taxSettings.enabled || !!v.taxExempt); reason: v.entering ? "In entry" : v.frozen ? "Part paid" : v.count === 0 ? "Empty" : v.screen !== "sell" ? "On Sell" : "Tax is off"; onTapped: componentRoot.app.openTaxExempt() }
             }
             Btn {
                 width: 400

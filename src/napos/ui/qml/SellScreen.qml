@@ -639,7 +639,7 @@ Item {
         height: 696
         visible: !!te.open
         Label { width: 600; font.pixelSize: Theme.fontH2; font.bold: true; text: "Tax exemption" }
-        Label { y: 36; width: 600; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: "Remove sales tax for this sale without changing till settings." }
+        Label { y: 36; width: 600; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: taxExemptPanel.te.subtitle || "Remove sales tax for this sale without changing till settings." }
         Label { y: 74; font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.textMuted; text: "REASON" }
         Grid {
             y: 98

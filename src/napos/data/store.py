@@ -24,7 +24,8 @@ from .database import Connection, transaction
 # The columns that hold a line of an unfinished basket, in parked_line and in pending_line.
 LINE_COLUMNS = (
     "product_key, name, price, category, weighed, unit, eligible, tax, custom, quantity,"
-    " typed_weight, tax_points, tax_included, tax_exempt, discount_kind, discount_value, discount_label,"
+    " typed_weight, tax_points, tax_included, tax_exempt, tax_exempt_reason, tax_exempt_ref, tax_exempt_by,"
+    " discount_kind, discount_value, discount_label,"
     " tare_weight, tare_source, barcode, code, group_name, size_label, supplier"
 )
 # The cash a payment in another method gave back as change. It came out of the drawer.
@@ -937,13 +938,15 @@ class Store:
                 p = line.product
                 self.db.execute(
                     "INSERT INTO sale_line (sale_id, position, product_key, name, price, unit, quantity, net,"
-                    " typed_weight, eligible, tax_points, tax, tax_included, tax_exempt, discount,"
+                    " typed_weight, eligible, tax_points, tax, tax_included, tax_exempt,"
+                    " tax_exempt_reason, tax_exempt_ref, tax_exempt_by, discount,"
                     " discount_kind, discount_value, discount_cents, discount_label,"
                     " gross_weight, tare_weight, tare_source, category, supplier)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (number, position, p.key, p.display_name, p.price, p.unit, line.quantity, line.gross,
                      line.typed_weight, _marks(p.eligible), line.tax_points, line.tax, line.tax_included,
-                     line.tax_exempt, line.off, line.discount_kind, line.discount_value, line.discount_cents,
+                     line.tax_exempt, line.tax_exempt_reason, line.tax_exempt_ref, line.tax_exempt_by,
+                     line.off, line.discount_kind, line.discount_value, line.discount_cents,
                      _saved_label(line.discount_label), line.gross_weight, line.tare_weight, line.tare_source,
                      "" if line.custom else p.category, "" if line.custom else p.supplier),
                 )  # fmt: skip
@@ -1085,10 +1088,11 @@ class Store:
             raise KeyError(number)
         line_rows = self.db.execute(
             "SELECT name, unit, quantity, net, typed_weight, tax, discount_cents,"
-            " gross_weight, tare_weight, tare_source"
+            " gross_weight, tare_weight, tare_source, tax_exempt, tax_exempt_reason, tax_exempt_ref"
             " FROM sale_line WHERE sale_id = ? ORDER BY position",
             (number,),
         ).fetchall()
+        whole_exempt = bool(sale[6])
         lines = tuple(
             ReceiptLine(
                 name=name,
@@ -1099,8 +1103,25 @@ class Store:
                 tare_source=tare_source,
                 typed_weight=bool(typed_weight),
                 total_cents=int(net),
+                tax_exempt=bool(line_tax_exempt) and not whole_exempt,
+                tax_exempt_reason=line_exempt_reason if bool(line_tax_exempt) and not whole_exempt else "",
+                tax_exempt_ref=line_exempt_ref if bool(line_tax_exempt) and not whole_exempt else "",
             )
-            for name, unit, quantity, net, typed_weight, _tax, _disc, gross_weight, tare_weight, tare_source in line_rows
+            for (
+                name,
+                unit,
+                quantity,
+                net,
+                typed_weight,
+                _tax,
+                _disc,
+                gross_weight,
+                tare_weight,
+                tare_source,
+                line_tax_exempt,
+                line_exempt_reason,
+                line_exempt_ref,
+            ) in line_rows
         )
         tax_total = sum(int(row[5]) for row in line_rows)
         discount = int(sale[5]) + sum(int(row[6]) for row in line_rows)
@@ -1709,7 +1730,8 @@ class Store:
             values = (
                 p.key, p.name, p.price, p.category, p.weighed, p.unit,
                 _marks(p.eligible), p.tax, line.custom, line.quantity, line.typed_weight, line.tax_points,
-                line.tax_included, line.tax_exempt, line.discount_kind, line.discount_value, line.discount_label,
+                line.tax_included, line.tax_exempt, line.tax_exempt_reason, line.tax_exempt_ref, line.tax_exempt_by,
+                line.discount_kind, line.discount_value, line.discount_label,
                 line.tare_weight, line.tare_source, p.barcode, p.code, p.group_name, p.size_label,
                 p.supplier,
             )  # fmt: skip
@@ -1731,6 +1753,9 @@ class Store:
                 tax_points,
                 bool(tax_included),
                 bool(tax_exempt),
+                exempt_reason,
+                exempt_ref,
+                exempt_by,
                 custom=bool(custom),
                 discount_kind=kind,
                 discount_value=value,
@@ -1739,7 +1764,8 @@ class Store:
                 tare_source=source,
             )
             for key, name, price, category, weighed, unit, eligible, tax, custom, quantity, typed, tax_points,
-            tax_included, tax_exempt, kind, value, by, tare, source, barcode, code, group, size, supplier in self.db.execute(
+            tax_included, tax_exempt, exempt_reason, exempt_ref, exempt_by, kind, value, by, tare, source, barcode,
+            code, group, size, supplier in self.db.execute(
                 f"SELECT {LINE_COLUMNS} FROM {table} WHERE {owner} = ? ORDER BY position",
                 (owned_by,),
             ).fetchall()

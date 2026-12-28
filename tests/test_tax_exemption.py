@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import csv
+import io
+from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 from PySide6.QtGui import QGuiApplication
-from ui_helpers import ScreenHarness
+from ui_helpers import ScreenHarness, enter
 
 from napos.data import database
 from napos.data.database import MIGRATIONS, connect
@@ -15,10 +18,12 @@ from napos.data.reports import Reach, ReportStore
 from napos.data.store import Store
 from napos.domain.discount import Discount
 from napos.domain.money import ONE
-from napos.domain.receipt import format_receipt
+from napos.domain.receipt import ReceiptLine, format_receipt, format_receipt_line
+from napos.domain.reports import COLUMNS, export_csv, sales_table
 from napos.domain.sale import Product, Sale
 from napos.domain.shop import ShopProfile
 from napos.domain.tax import NO_TAX, TaxRate, TaxSettings
+from napos.services.reports import ReportDesk
 from napos.ui.controller import TAX_EXEMPT_REASONS, Controller
 
 
@@ -111,10 +116,13 @@ def test_per_line_tax_exempt_and_merge_separation() -> None:
     assert sale.tax_added == 240  # 140 + 100
     assert sale.total == 2638
 
-    sale.set_line_tax_exempt(0, True)
+    sale.set_line_tax_exempt(0, True, "Reseller", "RES-7", "Owner")
     assert sale.tax_added == 100
     assert sale.total == 2498
     assert sale.lines[0].tax_points == 1000
+    assert sale.lines[0].tax_exempt_reason == "Reseller"
+    assert sale.lines[0].tax_exempt_ref == "RES-7"
+    assert sale.lines[0].tax_exempt_by == "Owner"
 
     # Adding the same product again creates a separate non-exempt line instead of merging.
     sale.add(_candle())
@@ -123,9 +131,12 @@ def test_per_line_tax_exempt_and_merge_separation() -> None:
     assert sale.lines[2].tax_exempt is False
     assert sale.tax_added == 240
 
-    # Clearing line exemption restores original tax.
+    # Clearing line exemption restores original tax and clears metadata.
     sale.set_line_tax_exempt(0, False)
     assert sale.tax_added == 380
+    assert sale.lines[0].tax_exempt_reason == ""
+    assert sale.lines[0].tax_exempt_ref == ""
+    assert sale.lines[0].tax_exempt_by == ""
 
 
 def test_tax_exempt_rejected_when_sale_frozen() -> None:
@@ -167,8 +178,10 @@ def test_migration_33_to_34_adds_tax_exempt_columns(tmp_path: Path, monkeypatch:
             "SELECT tax_exempt, tax_exempt_reason, tax_exempt_ref, tax_exempt_by FROM sale WHERE id = 1"
         ).fetchone()
         assert sale_row == (0, "", "", "")
-        line_row = upgraded.execute("SELECT tax_exempt FROM sale_line WHERE sale_id = 1").fetchone()
-        assert line_row == (0,)
+        line_row = upgraded.execute(
+            "SELECT tax_exempt, tax_exempt_reason, tax_exempt_ref, tax_exempt_by FROM sale_line WHERE sale_id = 1"
+        ).fetchone()
+        assert line_row == (0, "", "", "")
     finally:
         upgraded.close()
 
@@ -197,12 +210,12 @@ def test_store_round_trips_tax_exempt_for_sales_parked_pending_and_reports(tmp_p
         assert resumed.tax_exempt_ref == "CERT-9"
         assert resumed.total == 1000
 
-        # 2. Pending checkout round-trip (crash recovery)
+        # 2. Pending checkout round-trip (crash recovery) with per-line exemption metadata
         pending_sale = Sale(tax=_tax_added())
         pending_sale.add(_candle())
         pending_sale.add(_tea())
-        pending_sale.set_line_tax_exempt(0, True)
-        pending_sale.set_tax_exempt(True, "Reseller", "RES-77", "Alex")
+        pending_sale.set_line_tax_exempt(0, True, "Agricultural", "AG-5", "Owner")
+        pending_sale.set_tax_exempt(True, "Reseller", "RES-77", "Owner")
         pending_sale.pay_cash(1000)
         store.save_pending("chk-pend", "Alex", pending_sale)
 
@@ -212,28 +225,31 @@ def test_store_round_trips_tax_exempt_for_sales_parked_pending_and_reports(tmp_p
         assert rec_sale.tax_exempt is True
         assert rec_sale.tax_exempt_reason == "Reseller"
         assert rec_sale.tax_exempt_ref == "RES-77"
-        assert rec_sale.tax_exempt_by == "Alex"
+        assert rec_sale.tax_exempt_by == "Owner"
         assert rec_sale.lines[0].tax_exempt is True
+        assert rec_sale.lines[0].tax_exempt_reason == "Agricultural"
+        assert rec_sale.lines[0].tax_exempt_ref == "AG-5"
+        assert rec_sale.lines[0].tax_exempt_by == "Owner"
         assert rec_sale.lines[1].tax_exempt is False
         assert rec_sale.mismatch is False
         assert rec_sale.total == 2398
 
-        # 3. Completed sale + SavedReceipt + ReportStore.entries
-        sale = Sale(tax=_tax_included())
-        sale.add(mug)  # $11.00 tax-included -> $10.00 when exempt
-        sale.add(_untaxed())  # $5.00 naturally non-taxable
-        sale.set_line_tax_exempt(0, True)
-        sale.set_tax_exempt(True, "School / government", "SCH-12", "Alex")
-        sale.pay_cash(sale.cash_due)
-        number = store.save_sale("chk-sale", "Alex", sale)
+        # 3. Completed sale (single-line exemption) + SavedReceipt + ReportStore.entries + sales_table
+        single_line_sale = Sale(tax=_tax_included())
+        single_line_sale.add(mug)  # $11.00 tax-included -> $10.00 when exempt
+        single_line_sale.add(_untaxed())  # $5.00 naturally non-taxable
+        single_line_sale.set_line_tax_exempt(0, True, "School / government", "SCH-12", "Owner")
+        single_line_sale.pay_cash(single_line_sale.cash_due)
+        number = store.save_sale("chk-sale", "Alex", single_line_sale)
 
         saved = store.sale_receipt(number)
-        assert saved.tax_exempt is True
-        assert saved.tax_exempt_reason == "School / government"
-        assert saved.tax_exempt_ref == "SCH-12"
-        assert saved.tax_exempt_by == "Alex"
+        assert saved.tax_exempt is False
         assert saved.tax_total == 0
         assert saved.total == 1500
+        assert saved.lines[0].tax_exempt is True
+        assert saved.lines[0].tax_exempt_reason == "School / government"
+        assert saved.lines[0].tax_exempt_ref == "SCH-12"
+        assert saved.lines[1].tax_exempt is False
 
         # Also save a non-exempt sale with an untaxed item so reports distinguish them.
         normal = Sale(tax=_tax_included())
@@ -242,6 +258,7 @@ def test_store_round_trips_tax_exempt_for_sales_parked_pending_and_reports(tmp_p
         store.save_sale("chk-normal", "Alex", normal)
 
         entries = reports.entries(Reach())
+        paid = reports.payments(Reach())
         assert len(entries) == 3
         assert entries[0].name == "Mug"
         assert entries[0].tax_exempt is True
@@ -249,9 +266,50 @@ def test_store_round_trips_tax_exempt_for_sales_parked_pending_and_reports(tmp_p
         assert entries[0].discounts == 0
         assert entries[0].tax == 0
         assert entries[0].total == 1000
-        assert entries[1].tax_exempt is True  # whole-sale exempt propagated
+        assert entries[1].name == "Bread"
+        assert entries[1].tax_exempt is False
         assert entries[2].name == "Bread"
-        assert entries[2].tax_exempt is False  # naturally non-taxable, not an override
+        assert entries[2].tax_exempt is False
+
+        # Reports distinguish tax-exempt sales from naturally non-taxable items.
+        table = sales_table("product", tuple(COLUMNS), entries, paid)
+        assert dict(table.lines)["Tax-exempt sales"] == 1000
+        titles = [col.title for col in table.columns]
+        assert "Tax-exempt" in titles
+        exempt_col = titles.index("Tax-exempt")
+        by_name = {row[0]: row for row in table.rows}
+        assert by_name["Mug"][exempt_col] == 1000
+        assert by_name["Bread"][exempt_col] is None
+        assert table.total[exempt_col] == 1000
+
+        # Way of paying grouping also includes Tax-exempt sales summary line.
+        method_table = sales_table("method", tuple(COLUMNS), entries, paid)
+        assert dict(method_table.lines)["Tax-exempt sales"] == 1000
+
+        # CSV export includes the Tax-exempt column and summary line.
+        rows_csv = list(csv.reader(io.StringIO(export_csv(table))))
+        assert "Tax-exempt" in rows_csv[0]
+        csv_idx = rows_csv[0].index("Tax-exempt")
+        mug_csv = next(r for r in rows_csv if r and r[0] == "Mug")
+        bread_csv = next(r for r in rows_csv if r and r[0] == "Bread")
+        assert mug_csv[csv_idx] == "10.00"
+        assert bread_csv[csv_idx] == ""
+        assert ["Tax-exempt sales", "10.00"] in rows_csv
+
+        # On-screen ReportDesk view shows "Tax-exempt $10.00" under Mug and nothing under Bread.
+        from napos.services.till import Till
+
+        desk = ReportDesk(Till(store), now=lambda: datetime(2026, 12, 28, 10, 0))
+        view = desk._table_view(table)
+        view_by_name = {r["name"]: r for r in view["rows"]}
+        assert "Tax-exempt $10.00" in view_by_name["Mug"]["below"]
+        assert view_by_name["Bread"]["below"] == ""
+        assert "Tax-exempt $10.00" in view["total"]["below"]
+
+        # When no entries are tax-exempt, Tax-exempt column and line are omitted.
+        plain_table = sales_table("product", tuple(COLUMNS), [entries[2]], paid)
+        assert "Tax-exempt" not in [col.title for col in plain_table.columns]
+        assert "Tax-exempt sales" not in dict(plain_table.lines)
     finally:
         db.close()
 
@@ -299,6 +357,24 @@ def test_format_receipt_tax_exempt_variants() -> None:
     )
     assert "Tax-exempt  Reseller" in reason_only
 
+    # Single-line exemption marks the line and includes a per-line summary.
+    exempt_line = ReceiptLine("Candle", "", ONE, 0, 0, "", False, 1399, True, "Reseller", "RES-7")
+    taxed_line = ReceiptLine("Tea tin", "", ONE, 0, 0, "", False, 1099)
+    per_line = format_receipt(
+        shop,
+        number=4,
+        clerk="Alex",
+        when="2026-12-28 10:00",
+        lines=(format_receipt_line(exempt_line), format_receipt_line(taxed_line)),
+        total=2498,
+        tax_total=100,
+        payments=(("Cash", 2500, ""),),
+        exempt_lines=(("Candle", "Reseller", "RES-7"),),
+    )
+    assert "Candle  × 1 · Tax-exempt  $13.99" in per_line
+    assert "Tea tin  × 1  $10.99" in per_line
+    assert "Tax-exempt (Candle)  Reseller (RES-7)" in per_line
+
 
 # ----- Controller & QML UI tests -----
 
@@ -315,7 +391,19 @@ def test_controller_tax_exempt_flow_and_receipt_and_parked_resume(qt_app: QGuiAp
         before_total = controller.sale.total
         assert controller.sale.tax_added > 0
 
+        # Opening tax exemption requires the admin passcode.
         controller.openTaxExempt()
+        v = cast(dict[str, Any], controller.view)
+        assert v["taxExemptOpen"] is False
+        assert v["lock"]["title"] == "Admin passcode"
+
+        # Wrong passcode keeps it locked.
+        enter(controller, "9999")
+        assert cast(dict[str, Any], controller.view)["taxExemptOpen"] is False
+        assert cast(dict[str, Any], controller.view)["lock"]["title"] == "Admin passcode"
+
+        # Correct admin passcode unlocks the tax-exemption panel.
+        enter(controller)
         v = cast(dict[str, Any], controller.view)
         assert v["taxExemptOpen"] is True
         assert v["taxExemptPanel"]["open"] is True
@@ -334,9 +422,13 @@ def test_controller_tax_exempt_flow_and_receipt_and_parked_resume(qt_app: QGuiAp
         v = cast(dict[str, Any], controller.view)
         assert v["taxExemptOpen"] is False
         assert v["taxExempt"] is True
+        assert controller.sale.tax_exempt_by == controller.till.admins()[0].name
         assert "Exempt" in v["taxText"]
         assert "$0.00" in v["taxText"]
         assert controller.sale.total < before_total
+
+        # Another clerk taking over a tax-exempt basket requires admin re-approval.
+        assert controller.till.admin_reason("Alex", "Sam", controller.sale) == "a tax exemption"
 
         # Park and resume preserves tax exemption.
         controller.holdCart()
@@ -348,14 +440,22 @@ def test_controller_tax_exempt_flow_and_receipt_and_parked_resume(qt_app: QGuiAp
         assert controller.sale.tax_exempt_reason == "Reseller"
         assert controller.sale.tax_exempt_ref == "RES-101"
 
-        # Restore tax and undo restores exemption.
+        # Restore tax (via admin passcode) and undo restores exemption.
         controller.openTaxExempt()
+        enter(controller)
         controller.clearTaxExempt()
         assert controller.sale.tax_exempt is False
         assert controller.sale.total == before_total
         controller.undo()
         assert controller.sale.tax_exempt is True
         assert controller.sale.tax_exempt_reason == "Reseller"
+
+        # Idle timeout closes an open tax-exemption panel.
+        controller.openTaxExempt()
+        enter(controller)
+        assert cast(dict[str, Any], controller.view)["taxExemptOpen"] is True
+        controller.idle()
+        assert cast(dict[str, Any], controller.view)["taxExemptOpen"] is False
 
         # Complete sale and verify receipt and reprinted receipt include Tax-exempt summary.
         controller.go("pay")
@@ -368,7 +468,7 @@ def test_controller_tax_exempt_flow_and_receipt_and_parked_resume(qt_app: QGuiAp
         controller.close()
 
 
-def test_controller_line_tax_exempt_piece_and_weighed(qt_app: QGuiApplication) -> None:
+def test_controller_line_tax_exempt_piece_and_weighed_with_metadata_and_receipt(qt_app: QGuiApplication) -> None:
     assert qt_app
     controller = Controller()
     try:
@@ -378,30 +478,96 @@ def test_controller_line_tax_exempt_piece_and_weighed(qt_app: QGuiApplication) -
 
         # Piece item
         controller.tap("coffee")
-        tax_before = controller.sale.tax_added
-        assert tax_before > 0
+        controller.tap("pie")
+        assert controller.sale.tax_added > 0
         controller.typeQuantity(0)
         w = cast(dict[str, Any], controller.weighing)
         assert w["canToggleTax"] is True
         assert w["taxExempt"] is False
 
+        # Single-line exemption requires admin passcode and opens the tax-exemption panel.
         controller.toggleLineTaxExempt()
-        assert controller.sale.lines[0].tax_exempt is True
-        assert controller.sale.tax_added == 0
-        assert cast(dict[str, Any], controller.weighing)["taxExempt"] is True
-        assert "Tax exempt" in cast(dict[str, Any], controller.view)["cart"][0]["detail"]
-        controller.cancelEntry()
+        assert cast(dict[str, Any], controller.view)["lock"]["title"] == "Admin passcode"
+        enter(controller)
+        v = cast(dict[str, Any], controller.view)
+        assert v["taxExemptOpen"] is True
+        assert "Coffee" in v["taxExemptPanel"]["subtitle"]
+
+        controller.selectTaxExemptReason("Reseller")
+        controller.editTaxExemptRef()
+        for ch in "LINE-9":
+            controller.nameKey(ch)
+        controller.nameOk()
+        controller.applyTaxExempt()
+
+        line0 = controller.sale.lines[0]
+        assert line0.tax_exempt is True
+        assert line0.tax_exempt_reason == "Reseller"
+        assert line0.tax_exempt_ref == "LINE-9"
+        assert line0.tax_exempt_by == controller.till.admins()[0].name
+        assert "Tax exempt (Reseller)" in cast(dict[str, Any], controller.view)["cart"][0]["detail"]
 
         # Weighed item
         controller.sale.add(_apples(), ONE)
         weighed_idx = len(controller.sale.lines) - 1
         assert controller.sale.lines[weighed_idx].tax_points == 1000
-        assert controller.sale.tax_added == 40
         controller.typeQuantity(weighed_idx)
         controller.toggleLineTaxExempt()
+        enter(controller)
+        controller.selectTaxExemptReason("Agricultural")
+        controller.applyTaxExempt()
         assert controller.sale.lines[weighed_idx].tax_exempt is True
-        assert controller.sale.tax_added == 0
-        controller.cancelEntry()
+        assert controller.sale.lines[weighed_idx].tax_exempt_reason == "Agricultural"
+        assert controller.sale.lines[weighed_idx].tax_exempt_by == controller.till.admins()[0].name
+
+        # Complete sale and verify live and reprinted receipts mark single-line exemptions.
+        controller.go("pay")
+        controller.quickCash(0)
+        controller.acceptCash()
+        for receipt in (
+            controller._last_receipt,
+            controller._receipt_for_saved(controller.till.store.sale_receipt(1)),
+        ):
+            assert any("Coffee" in line and "Tax-exempt" in line for line in receipt)
+            assert any("Apples" in line and "Tax-exempt" in line for line in receipt)
+            assert not any("Pie" in line and "Tax-exempt" in line for line in receipt)
+            assert any("Tax-exempt (Coffee)  Reseller (LINE-9)" in line for line in receipt)
+            assert any("Tax-exempt (Apples)  Agricultural" in line for line in receipt)
+    finally:
+        controller.close()
+
+
+def test_controller_tax_included_subtotal_matches_line_and_total(qt_app: QGuiApplication) -> None:
+    assert qt_app
+    controller = Controller()
+    try:
+        controller.start("Alex")
+        controller.till.set_tax(_tax_included())
+        controller.sale.tax = controller.till.tax
+        controller.sale.add(Product("mug", "Mug", 1100, "Gifts"))
+        controller._emit()
+
+        v = cast(dict[str, Any], controller.view)
+        assert v["cart"][0]["total"] == "$11.00"
+        assert v["subtotal"] == "$11.00"
+        assert v["total"] == "$11.00"
+
+        # Exempt whole sale: line, subtotal, and total all strip included tax ($10.00).
+        controller.openTaxExempt()
+        enter(controller)
+        controller.applyTaxExempt()
+        v = cast(dict[str, Any], controller.view)
+        assert v["cart"][0]["total"] == "$10.00"
+        assert v["subtotal"] == "$10.00"
+        assert v["total"] == "$10.00"
+
+        # With a 10% whole-sale discount: subtotal $10.00, discount $1.00 off, total $9.00.
+        controller.sale.set_discount(Discount("Owner", points=1000))
+        controller._emit()
+        v = cast(dict[str, Any], controller.view)
+        assert v["subtotal"] == "$10.00"
+        assert v["discountText"] == "$1.00 off"
+        assert v["total"] == "$9.00"
     finally:
         controller.close()
 
@@ -420,6 +586,8 @@ def test_qml_tax_exemption_panel_renders_without_overlap_or_clipping(
         from ui_helpers import tap as tap_point
 
         tap_point(shop.view, int(tax_btn.at.center().x()), int(tax_btn.at.center().y()))
+        assert cast(dict[str, Any], shop.app.view)["lock"]["title"] == "Admin passcode"
+        enter(shop.app)
         assert cast(dict[str, Any], shop.app.view)["taxExemptOpen"] is True
 
         # Select a reason and apply via QML buttons.
@@ -433,6 +601,39 @@ def test_qml_tax_exemption_panel_renders_without_overlap_or_clipping(
         shop.tap("Apply tax-exempt")
         assert shop.app.sale.tax_exempt is True
         assert shop.app.sale.tax_exempt_reason == "Reseller"
+        assert not qt_messages
+    finally:
+        shop.close()
+
+
+def test_qml_cart_footer_disabled_reasons_fit_without_clipping(qt_app: QGuiApplication, qt_messages: list[str]) -> None:
+    assert qt_app
+    shop = ScreenHarness(messages=qt_messages, start_clerk="Alex")
+    try:
+
+        def check_footer_words(expected_reasons: set[str], *, left: float = 616) -> None:
+            footer = [w for w in shop.words() if left <= w.at.left() <= left + 400 and 630 <= w.at.top() <= 696]
+            texts = {w.text for w in footer}
+            for reason in expected_reasons:
+                assert reason in texts, (reason, texts)
+            for w in footer:
+                assert not w.cut, w
+
+        # 1. Empty basket
+        check_footer_words({"Empty"})
+
+        # 2. Entering weight/quantity
+        shop.app.tap("cheese")
+        check_footer_words({"In entry"})
+        shop.app.cancelEntry()
+
+        # 3. Item in cart with tax off
+        shop.app.tap("coffee")
+        check_footer_words({"Tax is off"})
+
+        # 4. Armed Clear button ("Tap again to clear")
+        shop.app.clear()
+        check_footer_words({"Tap again to clear", "Tax is off"})
         assert not qt_messages
     finally:
         shop.close()
