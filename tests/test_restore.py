@@ -417,6 +417,7 @@ def test_the_figures_name_the_ways_of_paying(
     db = sqlcipher.connect(str(copy), isolation_level=None)
     db.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
     db.execute("INSERT INTO payment_method VALUES ('other-3fa91c22', 'Market token', 0, 0, 0, 0, 1)")
+    db.execute("DROP TRIGGER payment_no_update")  # only to make up a sale paid that way
     db.execute("UPDATE payment SET method = 'other-3fa91c22' WHERE method = 'Debit'")
     db.execute("UPDATE payment SET method = 'other-gone' WHERE method = 'Cash'")
     db.close()
