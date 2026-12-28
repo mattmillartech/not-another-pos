@@ -21,7 +21,7 @@ from pathlib import Path
 
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
-from ..data.database import MIGRATIONS, WrongKey, check_copy
+from ..data.database import MIGRATIONS, WrongKey, check_copy, open_encrypted
 from ..data.keys import key_from_recovery, read_key, restore_key, sync_folder
 from ..data.lock import FolderLock
 from ..data.permissions import owned_by_another_windows_user, try_to_restrict, windows_is_admin
@@ -65,9 +65,8 @@ Figures = tuple[int, int, str, Amounts, Amounts, Amounts]
 
 def _figures(path: Path, key: bytes) -> Figures:
     """What the checked copy holds, to set beside what the shop knows it took."""
-    db = sqlcipher.connect(str(path), isolation_level=None)
+    db = open_encrypted(path, key, mode="ro")
     try:
-        db.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'sale'").fetchone():
             raise RestoreError("That is not a till database.")
         sales, total, last = db.execute("SELECT count(*), coalesce(sum(total), 0), max(at) FROM sale").fetchone()
