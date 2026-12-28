@@ -44,7 +44,18 @@ from ..domain.receipt import (
 )
 from ..domain.refunds import CARDS, INVOICE
 from ..domain.reports import Corrected
-from ..domain.sale import CUSTOM_LABEL, MAX_CUSTOM, Line, Payment, Product, Sale, item_count, scanned, supplier_problem
+from ..domain.sale import (
+    CUSTOM_LABEL,
+    MAX_CUSTOM,
+    Line,
+    Payment,
+    Product,
+    Sale,
+    item_count,
+    part_of_a_piece,
+    scanned,
+    supplier_problem,
+)
 from ..domain.scale import (
     TARE_MANUAL,
     TARE_NONE,
@@ -316,6 +327,7 @@ class Controller(
         self._pricing = False
         self._editing_tare = False
         self._editing_threshold = False
+        self._threshold_prefilled = False  # the keypad holds the saved alert, and the next key replaces it
         self._viewing_history = False
         self._history_page = 0
         self._ask: tuple[str, Callable[[], str]] | None = None  # waiting on "Sell anyway"
@@ -3111,9 +3123,12 @@ class Controller(
     def key(self, pressed: str) -> None:
         if self._drawer_action is not None and self._drawer_action.kind == "no_sale":
             return
+        prefilled, self._threshold_prefilled = self._editing_threshold and self._threshold_prefilled, False
         if pressed == "back":
             self._entry = self._entry[:-1]
         else:
+            if prefilled:
+                self._entry = ""
             candidate = self._entry + pressed
             if self._integer_only():
                 if pressed.isascii() and pressed.isdigit() and len(candidate) <= 8:
@@ -4889,6 +4904,7 @@ class Controller(
             self._pricing, self._editing_tare, self._receiving, self._correcting = False, False, False, False
             self._new_name, self._new_barcode, self._correction_reason = "", "", ""
             self._entry = "" if p.low_stock_threshold is None else quantity_text(p.low_stock_threshold)
+            self._threshold_prefilled = bool(self._entry)
             self._emit()
 
     @Slot()
@@ -4905,6 +4921,9 @@ class Controller(
                 return
             if parsed < 0 or parsed > MAX_COUNT:
                 self._emit("Low alert threshold is out of range.")
+                return
+            if part_of_a_piece(parsed, self.products[self._admin].weighed):
+                self._emit("Set the alert in whole items.")
                 return
             threshold = parsed
         changed = replace(self.products[self._admin], low_stock_threshold=threshold)
@@ -5191,10 +5210,14 @@ class Controller(
         if product.stock is not None:  # a count of pieces is not a count of kilograms
             self._emit("Turn Count stock off first, then count again in the new unit.")
             return
+        threshold = product.low_stock_threshold
+        if threshold is not None and part_of_a_piece(threshold, not product.weighed):
+            threshold = None  # an alert at part of a kilogram means nothing for pieces
         self._change_product(
             weighed=not product.weighed,
             unit="" if product.weighed else self.till.weigh.unit,
             tare=0 if product.weighed else product.tare,
+            low_stock_threshold=threshold,
         )
 
     @Slot()

@@ -84,6 +84,11 @@ class Product:
         return self.weighed == weighed and (not weighed or self.unit == unit)
 
 
+def part_of_a_piece(quantity: int, weighed: bool) -> bool:
+    """Whether this quantity, in thousandths, splits an item that is sold by count."""
+    return not weighed and quantity % ONE != 0
+
+
 @dataclass(frozen=True)
 class StockMovement:
     """One recorded stock change with the product's running balance immediately after it."""

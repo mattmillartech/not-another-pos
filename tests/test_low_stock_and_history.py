@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -13,11 +14,11 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
-from PySide6.QtCore import QUrl
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QGuiApplication, QImage
 from PySide6.QtTest import QTest
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
-from ui_helpers import admin, sell, type_keys
+from ui_helpers import ScreenHarness, admin, sell, type_keys
 
 from napos.data.database import MIGRATIONS, connect
 from napos.data.store import Store
@@ -417,5 +418,158 @@ def test_qml_admin_and_sell_screens_render_cleanly() -> None:
     finally:
         view.setSource(QUrl())
         view.close()
+        controller.close()
+        controller.till.close()
+
+
+# ----- Review fixes -----
+
+
+def _admin_view(controller: Controller) -> dict[str, Any]:
+    return cast(dict[str, Any], controller.view)["admin"]
+
+
+def _set_alert(controller: Controller, key: str, typed: str) -> None:
+    controller.pick(key)
+    controller.editThreshold()
+    type_keys(controller, typed)
+    controller.saveThreshold()
+
+
+@pytest.fixture
+def screen(qt_app: QGuiApplication, qt_messages: list[str]) -> Iterator[ScreenHarness]:
+    assert qt_app
+    harness = ScreenHarness(messages=qt_messages, start_clerk="Alex")
+    yield harness
+    harness.close(clear_source=True)
+    harness.app.close()
+    harness.app.till.close()
+
+
+def test_header_back_closes_the_stock_history(screen: ScreenHarness) -> None:
+    screen.admin()
+    screen.app.pick("bread")
+    screen.app.openStockHistory()
+    screen.read("Edit alert")
+    assert "Back" not in [words.text for words in screen.words()]  # the header's is the only one
+
+    screen.tap("\u2039 Products")
+    assert screen.app.view["screen"] == "admin"
+    assert not _admin_view(screen.app)["viewingHistory"]
+    screen.read("\u2039 Admin")
+
+
+def test_in_stock_opens_the_history_and_nothing_collides(screen: ScreenHarness, tmp_path: Path) -> None:
+    image = QImage(20, 20, QImage.Format.Format_RGB32)
+    image.fill(Qt.GlobalColor.green)
+    path = tmp_path / "tile.jpg"
+    assert image.save(str(path))
+    product = replace(
+        screen.app.products["bread"],
+        name="Stoneground seeded sourdough loaf, extra large",
+        picture=path.read_bytes(),
+        # Test data, not a limit: any alert above the 8 the demo shop holds shows the low-stock state.
+        low_stock_threshold=9 * ONE,
+    )
+    screen.app.till.put_product(product)
+    screen.admin()
+    screen.app.pick("bread")
+    screen.clear()
+    said = [words.text for words in screen.words()]
+    assert "Stock history" not in said
+    assert not [text for text in said if text.startswith("Low alert")]
+    remove, history = screen.button("Remove picture"), screen.button("In stock: 8")
+    assert not history.mapRectToScene(history.boundingRect()).intersects(remove.mapRectToScene(remove.boundingRect()))
+
+    screen.tap("In stock: 8")
+    assert _admin_view(screen.app)["viewingHistory"]
+    screen.clear()
+    screen.tap("Edit alert")
+    assert _admin_view(screen.app)["editingThreshold"]
+
+
+def test_typing_replaces_the_saved_alert() -> None:
+    controller = Controller()
+    try:
+        controller.start("Alex")
+        admin(controller)
+        _set_alert(controller, "bread", "20")
+        controller.editThreshold()
+        assert cast(dict[str, Any], controller.view)["entry"] == "20"
+        type_keys(controller, "5")
+        assert cast(dict[str, Any], controller.view)["entry"] == "5"
+        type_keys(controller, "0")  # only the first key replaces
+        controller.saveThreshold()
+        assert _admin_view(controller)["threshold"] == "50"
+
+        controller.editThreshold()
+        controller.key("back")  # rubbing out keeps the rest, and what follows is added
+        type_keys(controller, "7")
+        assert cast(dict[str, Any], controller.view)["entry"] == "57"
+    finally:
+        controller.close()
+        controller.till.close()
+
+
+def test_an_item_sold_by_count_refuses_a_fractional_alert() -> None:
+    controller = Controller()
+    try:
+        controller.start("Alex")
+        admin(controller)
+        _set_alert(controller, "bread", "1.5")
+        assert controller.products["bread"].low_stock_threshold is None
+        assert cast(dict[str, Any], controller.view)["message"] == "Set the alert in whole items."
+        assert _admin_view(controller)["editingThreshold"]
+
+        controller.till.put_product(Product("oats", "Oats", 500, "Food", weighed=True, unit="kg", stock=4 * ONE))
+        _set_alert(controller, "oats", "1.5")
+        assert controller.products["oats"].low_stock_threshold == 1500
+
+        # A weighed item that stops being counted and is then sold by piece drops the part.
+        controller.toggleCounted()
+        controller.toggleWeighed()
+        assert not controller.products["oats"].weighed
+        assert controller.products["oats"].low_stock_threshold is None
+    finally:
+        controller.close()
+        controller.till.close()
+
+
+def test_csv_refuses_a_fractional_alert_for_items_sold_by_count() -> None:
+    text = (
+        "key,name,price,category,weighed,unit,stock,low_stock_threshold\n"
+        "mug,Mug,5.00,Gifts,false,,3,1.5\n"
+        "oats,Oats,5.00,Food,true,kg,3,1.5\n"
+    )
+    parsed = parse_csv_bytes(text.encode("utf-8"))
+    _, mapping = auto_map_headers(parsed.headers)
+    dry = validate_import(parsed, mapping, {}, ())
+    assert [(e.row, e.column) for e in dry.errors] == [(2, "low_stock_threshold")]
+
+    # A file without the column that turns a weighed product into pieces drops the part of a kilogram.
+    old = Product("oats", "Oats", 500, "Food", weighed=True, unit="kg", low_stock_threshold=1500)
+    parsed = parse_csv_bytes(b"key,name,price,category,weighed,unit\noats,Oats,5.00,Food,false,\n")
+    _, mapping = auto_map_headers(parsed.headers)
+    dry = validate_import(parsed, mapping, {"oats": old}, ())
+    assert not dry.errors
+    assert dry.updated_products[0].low_stock_threshold is None
+
+
+def test_stock_exactly_at_the_threshold_is_low() -> None:
+    controller = Controller()
+    try:
+        controller.start("Alex")
+        admin(controller)
+        _set_alert(controller, "bread", "8")  # there are 8
+        assert controller.products["bread"].is_low_stock
+        assert _admin_view(controller)["lowStockCount"] == 1
+        controller.toggleAdminLowStock()
+        rows = _admin_view(controller)["list"]
+        assert [(row["key"], row["badge"]) for row in rows] == [("bread", "8 left \u00b7 Alert 8")]
+        controller.go("sell")
+        controller.category("Food")
+        tiles = {tile["key"]: tile for tile in cast(dict[str, Any], controller.view)["tiles"]}
+        assert tiles["bread"]["lowStock"]
+    finally:
         controller.close()
         controller.till.close()

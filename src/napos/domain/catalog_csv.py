@@ -15,7 +15,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 from .money import ONE, money, parse_decimal, quantity_text
-from .sale import Product, supplier_problem
+from .sale import Product, part_of_a_piece, supplier_problem
 from .tax import NO_TAX
 
 MAX_CSV_BYTES = 5 * 1024 * 1024  # 5 MiB limit for offline till safety
@@ -721,9 +721,15 @@ def _read_row(
         if cell("low_stock_threshold"):
             threshold = count("low_stock_threshold", "low stock alert", None)
             if threshold is not None:
+                if part_of_a_piece(threshold, weighed):
+                    problem = f"Low stock alert '{cell('low_stock_threshold')}' is not a whole number."
+                    row.fail("low_stock_threshold", problem, "Count whole items.")
                 values["low_stock_threshold"] = threshold
         else:
             values["low_stock_threshold"] = None
+    kept = base.low_stock_threshold if base and "low_stock_threshold" not in values else None
+    if kept is not None and part_of_a_piece(kept, weighed):
+        values["low_stock_threshold"] = None  # an alert at part of a kilogram means nothing for pieces
 
     if mapping.get("tax"):
         try:
