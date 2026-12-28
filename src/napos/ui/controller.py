@@ -6830,7 +6830,7 @@ class Controller(
         self._entry = ""
         label = DRAWER_TITLES[event.kind]
         action.done = f"{label} of {money(abs(event.amount))} recorded." if event.amount else f"{label} recorded."
-        action.message = problem or ("" if self.till.opens_drawer else "Open the drawer with its key.")
+        action.message = problem or ("" if self.till.has_drawer else "Open the drawer with its key.")
         if self.till.drawer_simulated and not problem:
             action.message = "The demo has a simulated drawer, so nothing opened."
 
