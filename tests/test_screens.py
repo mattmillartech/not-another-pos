@@ -479,6 +479,28 @@ def test_a_clerk_with_a_passcode_needs_it(screen) -> None:
     }
 
 
+@pytest.mark.parametrize("taken", ["1234", "7788"])  # the admin's, and another clerk's
+def test_no_two_people_share_a_passcode(screen, taken: str) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "settings")
+    controller.choosePasscode("Sam")
+    enter(controller, "7788")
+    enter(controller, "7788")
+    controller.choosePasscode("Riley")
+    enter(controller, taken)
+    enter(controller, taken)
+    assert controller.view["lock"]["message"] == "That passcode is already used. Choose another."
+    assert not controller.till.people["Riley"].passcode
+    enter(controller, "4455")
+    enter(controller, "4455")
+    assert not controller.view["lock"] and controller.till.people["Riley"].passcode
+    controller.choosePasscode("Sam")  # keeping one's own is not a clash
+    enter(controller, "7788")
+    enter(controller, "7788")
+    assert not controller.view["lock"]
+
+
 def test_setting_a_passcode_signs_nobody_in(screen) -> None:
     controller, _, _ = screen
     controller.start("Alex")

@@ -43,7 +43,7 @@ from ..domain.scale import (
 )
 from ..domain.shop import ShopProfile
 from ..domain.tax import NO_TAX, TaxRate, TaxSettings, tax_on
-from ..services.access import Attempt, check, hash_passcode
+from ..services.access import Attempt, check, hash_passcode, in_use
 from ..services.agent import AgentDesk
 from ..services.catalog import filter_products
 from ..services.day_close import DayCloseService, DaySummary, corrections_listed, corrections_text, format_z_report
@@ -793,12 +793,19 @@ class Controller(
         lock.message = ""
         self._emit()
 
+        # No two people share a passcode: it is what says who is at the till.
+        others = [person.passcode for name, person in self.till.people.items() if name != lock.name]
+
         def done(hashed: Any, error: Exception | None) -> None:
             if self._lock is not lock or lock.token != token:
                 return
             lock.busy = False
             if error is not None:
                 lock.first, lock.message = "", f"Not saved: {error}"
+                self._emit()
+                return
+            if hashed is None:
+                lock.first, lock.message = "", "That passcode is already used. Choose another."
                 self._emit()
                 return
             person = replace(self.till.people[lock.name], passcode=hashed, failures=0, locked_until=0.0)
@@ -814,7 +821,7 @@ class Controller(
             else:
                 self._unlocked(lock, lock.name)
 
-        self._run_off_thread(lambda: hash_passcode(code), done)
+        self._run_off_thread(lambda: None if in_use(others, code) else hash_passcode(code), done)
 
     def _try_passcode(self, lock: Lock, code: str) -> None:
         def candidates() -> list[Person]:

@@ -4,7 +4,7 @@ The screens for [the design](design.md), laid out for 1024×768 at the till's co
 
 ## Start
 
-The till opens on a list of clerks. Tap your name (and enter your passcode if one is set) to reach Sell. **Switch clerk** is in the header of Sell. **Admin** is also on the start screen, so the admin can get in when no clerk can. A new day's float is what was counted at the last close, so opening asks nothing. The very first start shows **Setup** instead: the recovery key to write down, a button to say so, and the admin passcode typed twice. It comes back at each start until all of that is done, and the till sells nothing before.
+The till opens on **Sign in**, a list of clerks. Tap your name (and enter your passcode if one is set) to reach Sell. An admin sets each clerk's passcode under **Admin → Staff**, and no two people can have the same one. **Switch clerk** is in the header of Sell. **Admin** is also on the start screen, so the admin can get in when no clerk can. A new day's float is what was counted at the last close, so opening asks nothing. The very first start shows **Setup** instead: the recovery key to write down, a button to say so, and the admin passcode typed twice. It comes back at each start until all of that is done, and the till sells nothing before.
 
 If the till stopped while a sale was being paid, a panel shows **Unfinished checkout**, its clerk, what was taken and any card payment not settled. Only that clerk can sign in until it is settled, with their passcode if one is set. **Admin settles it** does the same with the admin passcode, and the sale is then recorded under the admin. Either way it opens on Pay exactly as it was. **Admin** stays available.
 
