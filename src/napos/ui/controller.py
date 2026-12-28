@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import logging
+import math
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
@@ -24,7 +25,7 @@ from ..data.store import MAX_DRAWER_CASH, SavedReceipt
 from ..devices import BarcodeScanner, CashDrawer, DeviceError, Patience, ReceiptPrinter
 from ..devices.hardware import Devices, Hardware
 from ..devices.printer import EscposPrinter
-from ..domain.access import Person, usable
+from ..domain.access import Person, usable, wait_after
 from ..domain.catalog_csv import ImportMode, PresetName, parse_csv_bytes, validate_import
 from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS
 from ..domain.discount import CODE, PERCENT_POINTS, STAFF, Discount, admin_discount_label
@@ -43,14 +44,15 @@ from ..domain.scale import (
 )
 from ..domain.shop import ShopProfile
 from ..domain.tax import NO_TAX, TaxRate, TaxSettings, tax_on
-from ..services.access import Attempt, check, hash_passcode
+from ..services.access import Attempt, check, hash_passcode, in_use
 from ..services.agent import AgentDesk
 from ..services.catalog import filter_products
-from ..services.day_close import DayCloseService, DaySummary, format_z_report
+from ..services.day_close import DayCloseService, DaySummary, corrections_listed, corrections_text, format_z_report
 from ..services.refunds import RefundDesk
 from ..services.till import Resumed, SaveFailed, Till, open_demo
 from .agent_review import AgentReview
 from .backing_up import BackingUp
+from .correcting import Correcting
 from .devices import TEST_SLIP, after, devices_view, scale_line
 from .importing import CatalogImportDesk, write_catalog_file, write_errors_file, write_template_file
 from .invoicing import Invoicing
@@ -91,6 +93,7 @@ ADMIN_SCREENS = (
     "methods",
     "staff",
     "refund",
+    "correction",
     "invoices",
     "close",
     "close_done",
@@ -196,7 +199,9 @@ def demo_till(drawer: CashDrawer | None = None) -> Till:
     return till
 
 
-class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, ManagingStaff, BackingUp, QObject):
+class Controller(
+    Paying, PayingOut, Invoicing, Correcting, Reporting, SettingUpMethods, ManagingStaff, BackingUp, QObject
+):
     changed = Signal()
     weighingChanged = Signal()  # apart from `changed`, so a moving scale does not redraw the cart
 
@@ -254,6 +259,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._setup_cash_step = self.till.shop_profile.cash_step
         self._setup_busy = False
         self._setup_token = 0
+        self._clashes, self._clash_until = 0, 0.0  # refused passcodes that someone else has
         self._passcode_verifying = False
         self._rate: str | None = None  # tax rate whose percentage is being typed
         self._rate_added = False  # it was added just now, so Cancel takes it away again
@@ -308,6 +314,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._importer = CatalogImportDesk()
         self._start_paying_out(self.till.cash_step)
         self._start_invoicing(self.till.cash_step)
+        self._start_correcting()
         self._new_methods()
         self._new_staff()
         self._new_reports()
@@ -770,6 +777,11 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             self._try_passcode(lock, code)
 
     def _set_passcode(self, lock: Lock, code: str) -> None:
+        # Being told a passcode is taken is a right guess at someone's, so clashes make one wait too.
+        if (left := self._clash_until - self.now()) > 0:
+            lock.first, lock.message = "", f"Wait {math.ceil(left)} seconds."
+            self._emit()
+            return
         if not usable(code):
             lock.message = "Use 4 to 8 digits."
             self._emit()
@@ -788,12 +800,21 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         lock.message = ""
         self._emit()
 
+        # No two people share a passcode: it is what says who is at the till.
+        others = [person.passcode for name, person in self.till.people.items() if name != lock.name]
+
         def done(hashed: Any, error: Exception | None) -> None:
             if self._lock is not lock or lock.token != token:
                 return
             lock.busy = False
             if error is not None:
                 lock.first, lock.message = "", f"Not saved: {error}"
+                self._emit()
+                return
+            if hashed is None:
+                self._clashes += 1
+                self._clash_until = self.now() + wait_after(self._clashes)
+                lock.first, lock.message = "", "That passcode is already used. Choose another."
                 self._emit()
                 return
             person = replace(self.till.people[lock.name], passcode=hashed, failures=0, locked_until=0.0)
@@ -809,7 +830,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             else:
                 self._unlocked(lock, lock.name)
 
-        self._run_off_thread(lambda: hash_passcode(code), done)
+        self._run_off_thread(lambda: None if in_use(others, code) else hash_passcode(code), done)
 
     def _try_passcode(self, lock: Lock, code: str) -> None:
         def candidates() -> list[Person]:
@@ -944,6 +965,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     def _unlocked(self, lock: Lock, by: str, message: str = "") -> None:
         """Do what the passcode was asked for."""
+        if lock.kind == "admin":
+            self._clashes = 0  # the run of refused passcodes ends when an admin proves who they are
         if lock.then in ADMIN_SCREENS and not self._elevated:
             self._admin_actor = by
         if lock.act:
@@ -1381,6 +1404,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             "agent": self._agent.view() if self._screen == "agent" and self._elevated and self._agent else {},
             "importing": self._importer.view() if self._screen == "import" else {},
             "refund": self._refund_view() if self._screen == "refund" else {},
+            "correction": self._corrections.view() if self._screen == "correction" and self._elevated else {},
             "close": self._close_view() if self._screen == "close" else {},
             "closeDone": self._close_done_view() if self._screen == "close_done" else {},
             "payouts": self._payouts_view() if self._screen == "payouts" else {},
@@ -2163,6 +2187,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             "drops": money(day.totals.drops),
             "invoiceCash": money(day.totals.invoice_cash) if day.totals.invoice_cash else "",
             "invoicesPaid": ", ".join(f"{way} {money(paid)}" for way, paid in day.totals.invoices_by_way),
+            "cashCorrections": money(day.totals.drawer_corrections) if day.totals.drawer_corrections else "",
+            **self._corrections_view(day.totals.corrections, day.totals.drawer_corrections),
             "expected": money(day.expected),
             "byMethod": by_method,
             "pagedMethods": paged_methods,
@@ -2181,6 +2207,14 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             "finishReason": blocked,
             "confirming": self._confirming_close and not blocked,
             "parkedCount": len(self.till.parked),
+        }
+
+    def _corrections_view(self, corrections: Sequence[tuple[str, int]], drawer_cash: int) -> dict[str, Any]:
+        note, ways = corrections_listed(corrections, drawer_cash, self._method_name)
+        return {
+            "corrections": corrections_text(corrections, drawer_cash, self._method_name),
+            "correctionNote": note,
+            "correctionWays": [{"way": way, "amount": amount} for way, amount in ways],
         }
 
     def _close_done_view(self) -> dict[str, Any]:
@@ -2287,6 +2321,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         if (
             self.till.needs_setup
             or (screen == "agent" and self._agent is None)
+            or screen == "correction"  # only from a sale, by correctionOpen
             or (screen == "backups" and self.till.backups is None)
         ):
             return
@@ -2791,6 +2826,19 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             message = change()
         self._emit(message)
 
+    def _integer_only(self) -> bool:
+        """Whether the active keypad accepts whole numbers only (no decimal point)."""
+        if self._drawer_action is not None:
+            return False
+        if self._typing_code():
+            return True
+        if self._screen == "sell" and self._line is not None:
+            product = self._weighing_product()
+            return product is not None and not product.weighed
+        if self._screen == "refund":
+            return not self._desk.typing_allows_decimal()
+        return False
+
     @Slot(str)
     def key(self, pressed: str) -> None:
         if self._drawer_action is not None and self._drawer_action.kind == "no_sale":
@@ -2799,9 +2847,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             self._entry = self._entry[:-1]
         else:
             candidate = self._entry + pressed
-            typing_code = self._drawer_action is None and self._typing_code()
-            if typing_code:  # a code is plain digits
-                if pressed.isdigit() and len(candidate) <= 8:
+            if self._integer_only():
+                if pressed.isascii() and pressed.isdigit() and len(candidate) <= 8:
                     self._entry = candidate
                     self._emit()
                 return
@@ -3944,7 +3991,10 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             tax_total=saved.tax_total,
             rounding=saved.rounding,
             change=saved.change,
-            prefix=("TRIAL: not a real sale",) if self.hardware is not None else (),
+            prefix=(
+                *(("TRIAL: not a real sale",) if self.hardware is not None else ()),
+                *(("Way of paying corrected after the sale",) if saved.corrected else ()),
+            ),
         )
 
     def _clear_past_reprint(self) -> None:
@@ -4942,6 +4992,9 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         view = self._desk.view()
         number = self._desk.number if view.get("mode") == "sale" else None
         view.update(self._past_reprint_view("refund", number))
+        view["canCorrect"] = number is not None and bool(self._desk.past and self._desk.past.tenders)
+        if number is not None and self._corrections.book.history(number):
+            view["paid"] += " (corrected)"
         return view
 
     def _desk_does(self, act: Callable[[], str | None]) -> None:
@@ -5067,7 +5120,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         def act() -> str:
             saved = self._desk.done
             with self.till.defer_drawer(pulses.append):
-                problem = self._desk.confirm(self._clerk or demo.ADMIN)
+                problem = self._desk.confirm(self._clerk or self._approver or demo.ADMIN)
             if saved is None and self._desk.done is not None and self._desk.done.cash:
                 self._drawer_activity += 1
             return problem
@@ -5276,6 +5329,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             expected=closed.expected,
             counted=closed.counted,
             invoices_paid=invoices_paid,
+            cash_corrections=day.totals.drawer_corrections,
+            corrections=day.totals.corrections,
             parked_count=parked,
             from_history=False,
             reprint=False,
@@ -5312,6 +5367,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             expected=record.expected,
             counted=record.counted,
             invoices_paid=invoices_paid,
+            cash_corrections=record.cash_corrections,
+            corrections=[(way.method, way.corrected) for way in payments.ways if way.corrected],
             parked_count=0,
             from_history=True,
             reprint=True,
@@ -5337,6 +5394,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         expected: int,
         counted: int,
         invoices_paid: str,
+        cash_corrections: int,
+        corrections: Sequence[tuple[str, int]],
         parked_count: int,
         from_history: bool,
         reprint: bool,
@@ -5363,6 +5422,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             expected=expected,
             counted=counted,
             invoices_paid=invoices_paid,
+            cash_corrections=cash_corrections,
+            corrections=corrections_text(corrections, cash_corrections, self._method_name),
             parked_count=parked_count,
             trial=self.hardware is not None,
         )
@@ -5384,6 +5445,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             "totalSales": money(total_sales),
             "totalRefunds": money(total_refunds),
             "invoicesPaid": invoices_paid,
+            "cashCorrections": money(cash_corrections) if cash_corrections else "",
+            **self._corrections_view(corrections, cash_corrections),
             "float": money(opening_float),
             "sales": money(cash_sales),
             "invoiceCash": money(invoice_cash) if invoice_cash else "",
