@@ -3,20 +3,15 @@
 from __future__ import annotations
 
 import importlib.util
-import os
 from pathlib import Path
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
 from PySide6.QtGui import QGuiApplication, QImage
 
 ROOT = Path(__file__).parent.parent
 
 
-def test_every_picture_is_made_from_the_real_screens(tmp_path: Path) -> None:
-    app = QGuiApplication.instance() or QGuiApplication([])
-    assert app
+def test_every_picture_is_made_from_the_real_screens(qt_app: QGuiApplication, tmp_path: Path) -> None:
+    assert qt_app
     spec = importlib.util.spec_from_file_location("screenshots", ROOT / "scripts" / "screenshots.py")
     assert spec and spec.loader
     script = importlib.util.module_from_spec(spec)
