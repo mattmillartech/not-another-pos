@@ -132,8 +132,8 @@ def test_linux_mountinfo_filters_dev_mounts_decodes_escapes_and_keeps_cap(
     run_media = tmp_path / "run_media"
     mnt = tmp_path / "mnt"
     shop_usb = media / "till" / "SHOP USB"
-    backup_usb = mnt / "BACKUP_USB_LONG_NAME"
-    third_usb = run_media / "till" / "THIRD_USB"
+    backup_usb = mnt / "BACKUP_DISK"
+    third_usb = run_media / "till" / "THIRD_USB_LONG_NAME"
     nested_mnt = mnt / "nested" / "DEEP_USB"
     tmpfs_usb = media / "till" / "RAM_DISK"
     unmounted = mnt / "disks"
@@ -153,7 +153,7 @@ def test_linux_mountinfo_filters_dev_mounts_decodes_escapes_and_keeps_cap(
 
     assert importing._usb_roots() == [
         ("USB: SHOP USB", shop_usb),
-        ("USB: BACKUP_USB_L", backup_usb),
+        ("USB: THIRD_USB_LO", third_usb),  # automounted, so ahead of the disk under /mnt listed before it
     ]
 
 
