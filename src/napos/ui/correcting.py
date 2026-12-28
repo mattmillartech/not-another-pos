@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Slot
 
+from ..domain.corrections import REASONS
 from ..services.access import Attempt
 from ..services.corrections import CorrectionDesk
 from ..services.refunds import RefundDesk
@@ -54,6 +55,7 @@ class Correcting:
 
     def _start_correcting(self) -> None:
         self._corrections = CorrectionDesk(self.till)
+        self._correction_saved = False
 
     def _correction_does(self, act: Callable[[], None]) -> None:
         """Run one action on the screen, which needs the admin passcode."""
@@ -70,15 +72,20 @@ class Correcting:
             and desk.done is None
         ):
             self._corrections.open(desk.number)
+            self._correction_saved = False
             self._screen = "correction"
             self._emit()
 
     @Slot()
     def correctionBack(self) -> None:
-        """Back to the sale, read again as it now stands."""
+        """Back to the sale, reloading only when a correction was saved."""
         if self._elevated and self._screen == "correction":
             self._screen = "refund"
-            self._emit(self._desk.open(self._corrections.number))
+            if self._correction_saved:
+                self._correction_saved = False
+                self._emit(self._desk.open(self._corrections.number))
+            else:
+                self._emit()
 
     @Slot(int)
     def correctionPayment(self, position: int) -> None:
@@ -96,6 +103,10 @@ class Correcting:
     def correctionTurn(self, by: int) -> None:
         self._correction_does(lambda: self._corrections.turn(by))
 
+    @Slot(int)
+    def correctionHistoryTurn(self, by: int) -> None:
+        self._correction_does(lambda: self._corrections.turn_history(by))
+
     @Slot()
     def correctionTypeReason(self) -> None:
         def take(text: str) -> str:
@@ -106,7 +117,8 @@ class Correcting:
             return ""
 
         if self._elevated and self._screen == "correction":
-            self._open_naming("correction", "", title="Why is it corrected?", done=take)
+            current = self._corrections.reason if self._corrections.reason not in REASONS else ""
+            self._open_naming("correction", current, title="Why is it corrected?", done=take)
 
     @Slot()
     def correctionConfirm(self) -> None:
@@ -115,4 +127,7 @@ class Correcting:
             self._ask_admin("", question, record=self._record_correction)
 
     def _record_correction(self, verified: tuple[Attempt, str]) -> tuple[Attempt, str]:
-        return self._corrections.confirm(self._clerk, "", self.now(), verified=verified)
+        attempt, problem = self._corrections.confirm(self._clerk, "", self.now(), verified=verified)
+        if self._corrections.done:
+            self._correction_saved = True
+        return attempt, problem

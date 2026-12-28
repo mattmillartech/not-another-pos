@@ -95,6 +95,52 @@ def format_receipt(
     return tuple(receipt)
 
 
+def format_refund_receipt(
+    shop: ShopProfile,
+    *,
+    refund_id: int,
+    sale_number: int,
+    clerk: str,
+    when: str,
+    lines: Sequence[str],
+    total: int,
+    tenders: Sequence[tuple[str, int, str]],
+    tax_total: int = 0,
+    forfeited: int = 0,
+    reason: str = "",
+    prefix: Sequence[str] = (),
+) -> tuple[str, ...]:
+    """Format a complete plain-text refund receipt from shop identity, returned lines, tax, tenders, and reason."""
+    clean = shop.normalized()
+    receipt: list[str] = [line for line in prefix if line]
+    if clean.name:
+        receipt.append(clean.name)
+    receipt.extend(clean.header_lines)
+    receipt.extend(
+        (
+            "REFUND RECEIPT",
+            f"Refund #{refund_id}  \u00b7  {clerk}",
+            f"Original sale #{sale_number}",
+            when,
+            *lines,
+        )
+    )
+    receipt.append(f"Refund total  {money(total)}")
+    if tax_total:
+        receipt.append(f"Tax returned, included above  {money(tax_total)}")
+    for label, amount_cents, note in tenders:
+        receipt.append(f"{label}  {money(amount_cents)}" if amount_cents else label)
+        if note:
+            receipt.append(note)
+    if forfeited > 0:
+        receipt.append(f"Forfeited  {money(forfeited)}")
+    if reason:
+        receipt.append(f"Reason: {reason}")
+    if clean.receipt_footer:
+        receipt.append(clean.receipt_footer)
+    return tuple(receipt)
+
+
 def sample_receipt(shop: ShopProfile, *, when: str = "2026-12-27 14:20", clerk: str = "Alex") -> tuple[str, ...]:
     """Format a sample receipt for live preview and test printing."""
     items = (
