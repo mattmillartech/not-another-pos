@@ -23,11 +23,13 @@ from ui_helpers import admin
 
 from napos.__main__ import till_for
 from napos.agent.server import Connector
+from napos.data.corrections import CorrectionStore
 from napos.devices.hardware import Hardware
 from napos.domain.invoices import CUSTOMER_LENGTH, WAYS
 from napos.domain.methods import OtherMethod
 from napos.domain.payouts import Payee, PayeeKind, Rate
 from napos.domain.sale import Product, Sale
+from napos.services.day_close import DayCloseService
 from napos.services.invoices import InvoiceService
 from napos.services.till import Till
 from napos.ui.controller import Controller, demo_till
@@ -310,8 +312,15 @@ def test_a_report_with_every_way_of_paying_can_be_read(shop: Shop) -> None:
     assert shop.app.view["reports"]["linePage"] == 0  # round to the first again
 
 
-def test_a_full_day_with_both_warnings_fits_the_close(shop: Shop) -> None:
+@pytest.mark.parametrize("corrected", [False, True])
+def test_a_full_day_with_both_warnings_fits_the_close(shop: Shop, corrected: bool) -> None:
     app = shop.app
+    old = 0
+    if corrected:
+        old = sold_on(shop)
+        day = DayCloseService(app.till)
+        day.save_count(0, 0)
+        day.finish("Admin", 0, False)
     app.tap("coffee")
     app.holdCart()
     ways = pay_every_way(shop)
@@ -324,6 +333,12 @@ def test_a_full_day_with_both_warnings_fits_the_close(shop: Shop) -> None:
         invoice = service.book.invoice(app.view["saved"]["receipt"])
         assert service.mark_paid(f"w{number}", invoice, way, "", "Alex", "1234", 0.0)[0]
         app.newSale()
+    if corrected:  # one of today's, and one of a day already closed, which the close says apart
+        book = CorrectionStore(app.till.store)
+        today = sold_on(shop)
+        book.correct("one", old, book.standing(old)[0], "Cash", "Wrong button", "Alex", "Admin")
+        book.correct("two", today, book.standing(today)[0], "Cash", "Wrong button", "Alex", "Admin")
+        app.till.saved()
     shop.admin("close")
     shop.press("100")
     app.saveCount()
@@ -334,11 +349,20 @@ def test_a_full_day_with_both_warnings_fits_the_close(shop: Shop) -> None:
     app.acceptCash()
     app.newSale()
     close = shop.admin("close")
-    assert len(close["byMethod"]) == len(ways) == 12 and close["stale"] and close["parkedCount"] == 1
+    assert close["stale"] and close["parkedCount"] == 1
+    assert len(close["byMethod"]) == len(ways) == 12
+    if corrected:
+        assert close["cashCorrections"] and close["corrections"].startswith("Cash +$16.50 is for closed days")
     shop.clear()
     assert shop.read("The drawer changed after this count. Count again.").at.right() < 600
     parked = next(words for words in shop.words() if words.text.startswith("1 parked basket"))
     assert parked.at.left() >= 620 and not parked.cut
+    shop.press(close["expected"].lstrip("$").replace(",", ""))
+    app.saveCount()
+    app.finishDay()
+    app.confirmClose()
+    assert app.view["screen"] == "close_done"
+    shop.clear()
 
 
 def test_the_payee_is_whole_in_the_totals(shop: Shop) -> None:
@@ -1026,3 +1050,233 @@ def test_close_screen_aligns_totals_and_shows_saved_count_readout(shop: Shop) ->
     shop.press("5")
     shop.read("Type the counted cash")
     shop.read("$5")
+
+
+def passcode(shop: Shop) -> None:
+    for digit in "1234":
+        shop.app.lockKey(digit)
+    shop.app.lockOk()
+    wait_for_passcode(shop.app)
+
+
+def sold_on(shop: Shop, card: str = "Debit") -> int:
+    app = shop.app
+    app.tap("pie")
+    app.go("pay")
+    app.sale.pay_exact(card, app.sale.due)
+    app._finish_or_stay(0)
+    number = int(app.view["saved"]["receipt"])
+    app.newSale()
+    return number
+
+
+def test_a_payment_is_corrected_from_its_sale_with_the_passcode(shop: Shop) -> None:
+    app = shop.app
+    number = sold_on(shop)
+    shop.admin("refund")
+    app.refundOpen(number)
+    shop.tap("Correct payment")
+    view = app.view["correction"]
+    assert app.view["screen"] == "correction" and [p["on"] for p in view["payments"]] == [True]
+    assert not view["ready"]
+    shop.tap("Cash")
+    shop.tap("Wrong button")
+    shop.clear()
+    shop.tap("Record correction")
+    assert app.view["lock"] and app.till.sale_receipt(number).payments[0].method == "Debit"
+    passcode(shop)
+    assert app.view["correction"]["done"]["title"] == f"Sale {number} is corrected"
+    assert app.till.sale_receipt(number).payments[0].method == "Cash"
+    shop.clear()
+    app.idle()  # left alone, it locks and shows nothing of the sale
+    assert app.view["lock"] and app.view["correction"] == {}
+    passcode(shop)
+    assert app.view["screen"] == "correction" and app.view["correction"]["done"]
+    shop.clear()
+    shop.tap("Done")
+    assert app.view["screen"] == "refund" and app.view["refund"]["paid"].endswith("(corrected)")
+    shop.admin("close")
+    shop.clear()
+    assert app.view["close"]["cashCorrections"] and app.view["close"]["corrections"].startswith("Payments corrected")
+    app.go("sell")
+    app.go("correction")  # only a sale leads there
+    assert app.view["screen"] == "sell"
+
+
+def test_the_fullest_correction_screen_fits(shop: Shop) -> None:
+    app = shop.app
+    names = [f"Harbour market card no {number}" for number in range(8)]
+    app.till.put_method(replace(app.till.others["Voucher"], active=False))
+    for number, name in enumerate(names):
+        app.till.put_method(OtherMethod(f"m{number}", name))
+    app.sale.methods = app.till.methods
+    app.tap("pie")
+    app.go("pay")
+    for _ in range(5):
+        app.sale.pay_exact("Debit", 100)
+    app.sale.pay_exact("Credit", app.sale.due)
+    app._finish_or_stay(0)
+    number = int(app.view["saved"]["receipt"])
+    app.newSale()
+    shop.admin("refund")
+    app.refundOpen(number)
+    app.correctionOpen()
+    for target in ("Cash", "m0", "Cash"):
+        app.correctionPayment(0)
+        app.correctionMethod(target)
+        app.correctionReason("The terminal shows that it was paid some other way, see slip")
+        app.correctionConfirm()
+        passcode(shop)
+        app.correctionBack()
+        app.correctionOpen()
+    app.correctionPayment(0)
+    app.correctionMethod("Debit")
+    app.correctionReason("Wrong button")
+    view = app.view["correction"]
+    assert view["pages"] == 2 and len(view["targets"]) == 10 and len(view["history"]) == 3 and view["ready"]
+    shop.clear()
+    app.correctionTurn(1)
+    assert len(app.view["correction"]["payments"]) == 2
+    shop.clear()
+
+
+def test_a_close_with_corrections_and_invoice_cash_fits(shop: Shop) -> None:
+    app = shop.app
+    number = sold_on(shop)
+    app.tap("pie")
+    app.go("pay")
+    app.sale.pay_invoice(app.sale.due, "Ash")
+    app._finish_or_stay(0)
+    service = InvoiceService(app.till, app.sale.cash_step)
+    invoice = service.book.invoice(app.view["saved"]["receipt"])
+    assert service.mark_paid("w", invoice, "Cash", "", "Alex", "1234", 0.0)[0]
+    app.newSale()
+    shop.admin("refund")
+    app.refundOpen(number)
+    app.correctionOpen()
+    app.correctionMethod("Cash")
+    app.correctionReason("Wrong button")
+    app.correctionConfirm()
+    passcode(shop)
+    close = shop.admin("close")
+    shop.clear()
+    shop.press(str(int(close["expected"].lstrip("$").replace(",", "").replace(".", ""))))
+    app.saveCount()
+    app.finishDay()
+    if app.view["close"].get("confirming"):
+        app.confirmClose()
+    assert app.view["screen"] == "close_done" and app.view["closeDone"]["cashCorrections"]
+    assert any(line.startswith("Cash corrections") for line in app._last_z_report)
+    shop.clear()
+    live = app.view["closeDone"]
+    app.closeDone()
+    shop.admin("reports")
+    assert app._open_close_history(1) == ""
+    again = app.view["closeDone"] if app._emit() is None else {}
+    for key in ("cashCorrections", "corrections", "expected"):
+        assert again[key] == live[key]
+
+
+def test_every_corrected_way_can_be_read_at_the_close(shop: Shop) -> None:
+    app = shop.app
+    old = sold_on(shop)
+    day = DayCloseService(app.till)
+    day.save_count(0, 0)
+    day.finish("Admin", 0, False)
+    names = [f"Harbour market card no {number}" for number in range(8)]
+    app.till.put_method(replace(app.till.others["Voucher"], active=False))
+    for number, name in enumerate(names):
+        app.till.put_method(OtherMethod(f"m{number}", name))
+    app.sale.methods = app.till.methods
+    sales = []
+    for way in [f"m{number}" for number in range(8)] + ["Debit", "Credit"]:
+        app.tap("pie")
+        app.go("pay")
+        if way.startswith("m"):
+            app.sale.pay_other(way, app.sale.due)
+        else:
+            app.sale.pay_exact(way, app.sale.due)
+        app._finish_or_stay(0)
+        sales.append(int(app.view["saved"]["receipt"]))
+        app.newSale()
+    book = CorrectionStore(app.till.store)
+    for number in [old, *sales]:  # every way but cash loses what cash gains, one of them for a closed day
+        book.correct(f"r{number}", number, book.standing(number)[0], "Cash", "Wrong button", "Alex", "Admin")
+    app.till.saved()
+
+    def read_the_list() -> None:
+        shop.tap("Payments corrected\nincl. closed days")
+        for name in ["Cash", "Debit", "Credit", *names]:
+            shop.read(name)
+        assert any(words.text.startswith("Cash +$") and "closed days" in words.text for words in shop.words())
+        shop.clear()
+        shop.tap("Close list")
+        shop.clear()
+
+    close = shop.admin("close")
+    app._emit("A message that the close screen is showing.")
+    shop.read("A message that the close screen is showing.")
+    read_the_list()
+    shop.read("A message that the close screen is showing.")
+    shop.press(close["expected"].lstrip("$").replace(",", "").replace(".", ""))
+    app.saveCount()
+    app.finishDay()
+    if app.view["close"].get("confirming"):
+        app.confirmClose()
+    assert app.view["screen"] == "close_done"
+    read_the_list()
+    app.closeDone()
+    shop.admin("reports")
+    assert app._open_close_history(2) == ""
+    app._emit()
+    read_the_list()
+
+
+def test_the_corrections_button_and_a_backup_warning_share_the_header(shop: Shop, tmp_path: Path) -> None:
+    till, _ = open_past_setup(tmp_path / "till")
+    shop.view.setSource(QUrl())
+    shop.view.close()
+    shop.app = app = Controller(till)
+    shop.view = make_view(app)
+    shop.view.show()
+
+    def header() -> None:
+        shop.read("NO BACKUP SET UP")
+        shop.read("Payments corrected\nincl. closed days")
+        words = [words for words in shop.words() if words.at.bottom() <= 56]
+        for number, one in enumerate(words):
+            assert not one.cut and one.size >= 15, one
+            assert not any(one.at.intersects(other.at) for other in words[number + 1 :]), one
+
+    def corrected_day() -> None:
+        old = sold_on(shop)
+        day = DayCloseService(till)
+        day.save_count(0, 0)
+        day.finish("Admin", 0, False)
+        book = CorrectionStore(till.store)
+        for number in (old, sold_on(shop)):
+            book.correct(f"r{number}", number, book.standing(number)[0], "Cash", "Wrong button", "Alex", "Admin")
+        till.saved()
+
+    try:
+        app.start("Alex")
+        corrected_day()
+        admin(app, "close")
+        close = app.view["close"]
+        header()
+        shop.press(close["expected"].lstrip("$").replace(",", "").replace(".", ""))
+        app.saveCount()
+        app.finishDay()
+        if app.view["close"].get("confirming"):
+            app.confirmClose()
+        header()
+        app.closeDone()
+        app.go("sell")
+        admin(app, "reports")
+        assert app._open_close_history(2) == ""
+        app._emit()
+        header()
+    finally:
+        shop.view.setSource(QUrl())
+        app.close()
+        till.close()
