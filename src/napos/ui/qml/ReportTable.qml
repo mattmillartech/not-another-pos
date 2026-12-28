@@ -2,8 +2,9 @@ import QtQuick
 
 // A report on screen, a page at a time, with its total and what that adds up to.
 Item {
+    required property var app
     id: screen
-    property var v: app.view
+    property var v: screen.app.view
     property var r: v.reports || ({})
     property var heads: r.heads || []
     property int count: Math.max(heads.length - 1, 1)
@@ -78,14 +79,14 @@ Item {
             }
         }
     }
-    Btn { x: 904; y: 604; width: 112; height: 84; visible: sums.paged; size: 16; text: "More\n" + ((screen.r.linePage || 0) + 1) + " of " + screen.r.linePages; onTapped: app.reportMoreLines() }
+    Btn { x: 904; y: 604; width: 112; height: 84; visible: sums.paged; size: 16; text: "More\n" + ((screen.r.linePage || 0) + 1) + " of " + screen.r.linePages; onTapped: screen.app.reportMoreLines() }
 
-    Btn { x: 496; y: 696; width: 112; height: 64; text: "Change"; onTapped: app.reportChange() }
+    Btn { x: 496; y: 696; width: 112; height: 64; text: "Change"; onTapped: screen.app.reportChange() }
     Pager {
         x: 8; y: 696; barHeight: 64; buttonWidth: 144; labelWidth: 168
         page: screen.r.page || 0
         pages: screen.r.pages || 1
-        onTurned: function(delta) { app.reportTurn(delta) }
+        onTurned: function(delta) { screen.app.reportTurn(delta) }
     }
-    Btn { x: 696; y: 696; width: 320; height: 64; primary: true; size: 20; text: "Export CSV"; onTapped: app.reportExport() }
+    Btn { x: 696; y: 696; width: 320; height: 64; primary: true; size: 20; text: "Export CSV"; onTapped: screen.app.reportExport() }
 }

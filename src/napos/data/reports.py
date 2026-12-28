@@ -33,6 +33,28 @@ class Close:
 
 
 @dataclass(frozen=True)
+class CloseRecord:
+    """One recorded day close from the append-only day_close table."""
+
+    id: int
+    at: str
+    closed_by: str
+    opening_float: int
+    cash_sales: int
+    cash_refunds: int
+    top_ups: int
+    drops: int
+    payouts: int
+    invoice_cash: int
+    expected: int
+    counted: int
+
+    @property
+    def difference(self) -> int:
+        return self.counted - self.expected
+
+
+@dataclass(frozen=True)
 class Reach:
     """Which records a report takes in: those of some seconds, or those between two closes.
 
@@ -75,6 +97,30 @@ class ReportStore:
 
     def closes(self) -> int:
         return int(self.db.execute("SELECT count(*) FROM day_close").fetchone()[0])
+
+    def close_history(self) -> list[CloseRecord]:
+        """All recorded day closes, newest first."""
+        rows = self.db.execute(
+            "SELECT id, at, closed_by, opening_float, cash_sales, cash_refunds, top_ups, drops,"
+            " payouts, invoice_cash, expected, counted FROM day_close ORDER BY id DESC"
+        ).fetchall()
+        return [CloseRecord(*row) for row in rows]
+
+    def close_record(self, close_id: int) -> CloseRecord | None:
+        """One recorded day close by id, or None if not found."""
+        row = self.db.execute(
+            "SELECT id, at, closed_by, opening_float, cash_sales, cash_refunds, top_ups, drops,"
+            " payouts, invoice_cash, expected, counted FROM day_close WHERE id = ?",
+            (close_id,),
+        ).fetchone()
+        return CloseRecord(*row) if row else None
+
+    def close_reach(self, close_id: int) -> Reach:
+        """The ledger reach for a specific recorded day close, derived via between_closes()."""
+        back = int(self.db.execute("SELECT count(*) FROM day_close WHERE id >= ?", (close_id,)).fetchone()[0])
+        if back < 1:
+            raise ValueError("there is no such closed day")
+        return self.between_closes(back)
 
     def between_closes(self, back: int) -> Reach:
         """What came after the last close (0), or in the closed day that many before it."""
@@ -196,11 +242,14 @@ class ReportStore:
         ]
         where, values = reach.rows("refund", "r")
         for at, receipt, method, clerk, count, each, settled in self.db.execute(
-            "SELECT r.at, r.sale_id, m.method, r.clerk, m.vouchers, t.denomination, m.amount + m.forfeited"
+            "SELECT r.at, r.sale_id, m.method, r.clerk, m.vouchers,"
+            " (SELECT max(p.denomination) FROM payment p WHERE p.sale_id = r.sale_id AND p.method = m.method),"
+            " m.amount + m.forfeited"
             " FROM refund r JOIN refund_method m ON m.refund_id = r.id AND m.held"
-            " JOIN (SELECT sale_id, method, max(denomination) AS denomination, max(restricted) AS restricted"
-            "  FROM payment GROUP BY sale_id, method) t ON t.sale_id = r.sale_id AND t.method = m.method"
-            f" WHERE {where} AND (t.denomination > 0 OR t.restricted) ORDER BY r.id, m.rowid",
+            f" WHERE {where} AND EXISTS ("
+            "  SELECT 1 FROM payment p WHERE p.sale_id = r.sale_id AND p.method = m.method"
+            "  AND (p.denomination > 0 OR p.restricted)"
+            " ) ORDER BY r.id, m.rowid",
             values,
         ):
             face = count * each if each else settled

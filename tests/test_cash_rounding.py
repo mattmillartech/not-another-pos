@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
+from trial import wait_for_passcode
 
 from napos import demo
 from napos.data.database import connect
@@ -25,6 +26,7 @@ def _unlock_admin(app: Controller, code: str = "1234") -> None:
         for digit in code:
             app.lockKey(digit)
         app.lockOk()
+        wait_for_passcode(app)
     assert app.view["screen"] == "settings" and not app.view["lock"]
 
 
@@ -89,7 +91,6 @@ def test_new_trial_defaults_to_exact_cents_across_sale_refund_invoice_and_payout
         assert app.till.cash_step == 1
         assert app.view["cashStep"] == 1
         assert app.sale.cash_step == 1
-        assert app._desk.cash_step == 1
         assert app._invoice_service.cash_step == 1
         assert app._payout_service.cash_step == 1
 
@@ -161,7 +162,6 @@ def test_settings_cycle_requires_admin_propagates_and_persists_across_restart(tm
         assert app.view["cashStep"] == 5
         assert app.sale.cash_step == 5
         assert app.sale.cash_due == 100
-        assert app._desk.cash_step == 5
         assert app._payout_service.cash_step == 5
         assert app._invoice_service.cash_step == 5
         # Voucher of $5.00 paying $1.02 -> $3.98 change rounds to $4.00 at 5-cent step
@@ -172,11 +172,11 @@ def test_settings_cycle_requires_admin_propagates_and_persists_across_restart(tm
         assert app.till.cash_step == 10
         assert app.sale.cash_step == 10
         assert app.sale.cash_due == 100
-        assert app._desk.cash_step == 10
         assert app._payout_service.cash_step == 10
         assert app._invoice_service.cash_step == 10
         # 106-cent invoice rounds to 110 at 10-cent step
         app.go("sell")
+        app.clear()
         app.clear()
         app.sale.add_custom(106, "Invoice 106", "")
         app.go("pay")
@@ -201,7 +201,6 @@ def test_settings_cycle_requires_admin_propagates_and_persists_across_restart(tm
         assert restarted.till.cash_step == 10
         assert restarted.view["cashStep"] == 10
         assert restarted.sale.cash_step == 10
-        assert restarted._desk.cash_step == 10
         assert restarted._payout_service.cash_step == 10
         assert restarted._invoice_service.cash_step == 10
 
@@ -238,7 +237,6 @@ def test_changing_cash_step_does_not_alter_frozen_checkout(tmp_path: Path) -> No
         app.cycleCashStep()
         assert app.till.cash_step == 10
         # Admin desks update immediately, but frozen checkout keeps cash_step == 5
-        assert app._desk.cash_step == 10
         assert app._payout_service.cash_step == 10
         assert app._invoice_service.cash_step == 10
         assert app.sale.cash_step == 5

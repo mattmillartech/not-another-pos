@@ -1,4 +1,4 @@
-"""Plain-Python unit tests for `napos.devices` protocols, simulators, and `Till` drawer compatibility."""
+"""Plain-Python unit tests for `napos.devices` protocols, simulators, and `Till` drawer handling."""
 
 from __future__ import annotations
 
@@ -21,12 +21,11 @@ from napos.devices import (
     CashDrawer,
     CashDrawerSimulator,
     DeviceError,
+    DeviceStatus,
     KeyboardScanner,
     Patience,
     ReceiptPrinter,
     ReceiptPrinterSimulator,
-    drawer_connected,
-    open_cash_drawer,
 )
 from napos.domain.access import Person
 from napos.domain.sale import Product, Sale, scanned
@@ -73,28 +72,20 @@ def test_receipt_printer_simulator_connected_unplugged_and_reprint() -> None:
     assert exc_info.value.code == "printer_unplugged"
 
 
-def test_cash_drawer_simulator_and_callable_compatibility() -> None:
+def test_cash_drawer_simulator() -> None:
     drawer = CashDrawerSimulator()
     assert isinstance(drawer, CashDrawer)
-    assert drawer.connected and drawer_connected(drawer)
+    assert drawer.connected and drawer.status().connected
 
-    open_cash_drawer(drawer)
+    drawer.open()
     assert drawer.pulses == 1
 
     drawer.set_connected(False)
-    assert not drawer.connected and not drawer_connected(drawer)
+    assert not drawer.connected and not drawer.status().connected
     with pytest.raises(DeviceError, match="unplugged") as exc_info:
-        open_cash_drawer(drawer)
+        drawer.open()
     assert exc_info.value.code == "drawer_unplugged"
     assert drawer.pulses == 1
-
-    # PR #10 plain callable compatibility
-    calls: list[str] = []
-    callback = lambda: calls.append("pulse")
-    assert drawer_connected(callback)
-    open_cash_drawer(callback)
-    assert calls == ["pulse"]
-    assert not drawer_connected(None)
 
 
 def test_barcode_scanner_simulator_delivery_and_unplugged_state() -> None:
@@ -192,7 +183,19 @@ def test_a_drawer_that_hangs_costs_a_moment_and_keeps_the_record(monkeypatch: py
     store.initialise(PRODUCTS, TAX)
     store.put_people([Person("Admin", admin=True, passcode=hash_passcode("4321")), Person("Alex")])
     stuck = threading.Event()
-    till = Till(store, saves=False, drawer=lambda: stuck.wait(5) and None)
+
+    class HangingDrawer:
+        @property
+        def connected(self) -> bool:
+            return True
+
+        def status(self) -> DeviceStatus:
+            return DeviceStatus("Cash drawer", connected=True, simulated=False)
+
+        def open(self) -> None:
+            stuck.wait(5)
+
+    till = Till(store, saves=False, drawer=HangingDrawer())
     event, _, problem = till.record_drawer_event("a", "no_sale", 0, "Alex", "Check drawer", "4321", 1.0)
     assert event and "did not answer" in problem and store.day_totals().events == 1
     stuck.set()

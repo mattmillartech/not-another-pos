@@ -1,9 +1,11 @@
 import QtQuick
 
 Item {
-    property var v: app.view
-    Header { title: v.shop + "  \u00b7  " + v.clerk }
-    Message { x: 32; y: 736; width: 960; horizontalAlignment: Text.AlignHCenter; maximumLineCount: 1 }
+    id: componentRoot
+    required property var app
+    property var v: componentRoot.app.view
+    Header { app: componentRoot.app; title: v.shop + "  \u00b7  " + v.clerk }
+    Message { app: componentRoot.app; x: 32; y: 736; width: 960; horizontalAlignment: Text.AlignHCenter; maximumLineCount: 1 }
     Column {
         anchors.horizontalCenter: parent.horizontalCenter
         y: 72
@@ -82,7 +84,7 @@ Item {
                 size: 22
                 text: v.saved.printing ? "Printing" : "Reprint receipt"
                 enabled: !v.saved.printing
-                onTapped: app.reprintReceipt()
+                onTapped: componentRoot.app.reprintReceipt()
             }
             Btn {
                 width: 320
@@ -90,7 +92,7 @@ Item {
                 primary: true
                 size: 26
                 text: "New sale"
-                onTapped: app.newSale()
+                onTapped: componentRoot.app.newSale()
             }
         }
     }

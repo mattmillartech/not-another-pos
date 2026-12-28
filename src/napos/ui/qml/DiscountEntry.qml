@@ -1,6 +1,7 @@
 import QtQuick
 
 Item {
+    required property var app
     id: root
     property bool enteringValue: false
     property bool chooseKind: true
@@ -14,15 +15,15 @@ Item {
     Row {
         spacing: 8
         visible: root.enteringValue && root.chooseKind && !root.line
-        Btn { width: 160; selected: !root.byAmount; text: "Percent"; onTapped: app.discountByAmount(false) }
-        Btn { width: 160; selected: root.byAmount; text: "Amount"; onTapped: app.discountByAmount(true) }
+        Btn { width: 160; selected: !root.byAmount; text: "Percent"; onTapped: root.app.discountByAmount(false) }
+        Btn { width: 160; selected: root.byAmount; text: "Amount"; onTapped: root.app.discountByAmount(true) }
     }
     Row {
         spacing: 8
         visible: root.enteringValue && root.chooseKind && root.line
-        Btn { width: 192; selected: root.kind === "percent"; text: "Percent off"; onTapped: app.discountKind("percent") }
-        Btn { width: 192; selected: root.kind === "amount"; text: "Amount off"; onTapped: app.discountKind("amount") }
-        Btn { width: 192; selected: root.kind === "override"; text: "Set price"; onTapped: app.discountKind("override") }
+        Btn { width: 192; selected: root.kind === "percent"; text: "Percent off"; onTapped: root.app.discountKind("percent") }
+        Btn { width: 192; selected: root.kind === "amount"; text: "Amount off"; onTapped: root.app.discountKind("amount") }
+        Btn { width: 192; selected: root.kind === "override"; text: "Set price"; onTapped: root.app.discountKind("override") }
     }
     Label {
         y: 64
@@ -35,5 +36,5 @@ Item {
                     ? "$" + (root.entry || "0")
                     : (root.entry || "0") + "%"
     }
-    Keypad { y: root.keypadY }
+    Keypad { app: root.app; y: root.keypadY }
 }
