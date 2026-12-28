@@ -2,17 +2,32 @@
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Any
+
+from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
 from ..data.customers import CustomerStore
 from ..domain.customers import Customer, CustomerPurchase, CustomerSummary
 from ..domain.money import money
 from ..domain.refunds import INVOICE
-from .till import Till, writing
+from .till import SaveFailed, Till, _plain_save_error
 
 CUSTOMER_ROWS = 7  # customers on one page of Admin Customers
 HISTORY_ROWS = 4  # purchase history rows on one page
+
+
+@contextmanager
+def _writing_customer() -> Iterator[None]:
+    """Turn database or OS write errors into SaveFailed; let validation ValueError pass unlogged."""
+    try:
+        yield
+    except (sqlcipher.Error, OSError) as error:
+        logging.getLogger(__name__).exception("database write failed")
+        raise SaveFailed(_plain_save_error(error)) from error
 
 
 class CustomerService:
@@ -42,31 +57,31 @@ class CustomerService:
         return self.book.find_by_name(name)
 
     def create(self, name: str, phone: str = "", email: str = "", note: str = "") -> Customer:
-        with writing():
+        with _writing_customer():
             return self.book.create(name, phone, email, note)
 
     def ensure(self, name: str) -> Customer:
-        with writing():
+        with _writing_customer():
             return self.book.ensure(name)
 
     def rename(self, customer_id: int, name: str) -> Customer:
-        with writing():
+        with _writing_customer():
             return self.book.update(customer_id, name=name)
 
     def set_phone(self, customer_id: int, phone: str) -> Customer:
-        with writing():
+        with _writing_customer():
             return self.book.update(customer_id, phone=phone)
 
     def set_email(self, customer_id: int, email: str) -> Customer:
-        with writing():
+        with _writing_customer():
             return self.book.update(customer_id, email=email)
 
     def set_note(self, customer_id: int, note: str) -> Customer:
-        with writing():
+        with _writing_customer():
             return self.book.update(customer_id, note=note)
 
     def set_active(self, customer_id: int, active: bool) -> Customer:
-        with writing():
+        with _writing_customer():
             return self.book.update(customer_id, active=active)
 
     def summary(self, customer_id: int) -> CustomerSummary:

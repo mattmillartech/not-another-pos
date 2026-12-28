@@ -923,51 +923,39 @@ class Store:
                 return int(found[0])
             self._check_staff_discounts(sale)
             discount_label = _saved_label(sale.discount.label) if sale.discount and sale.discount_total else ""
-            has_customers = bool(
-                self.db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'customer'").fetchone()
-            )
-            if has_customers:
-                customer_id = sale.customer_id
-                customer_name = " ".join(sale.customer_name.split())
-                inv_payment = sale.invoice
-                if inv_payment is not None:
-                    inv_name = " ".join(inv_payment.customer.split())
-                    inv_cid = inv_payment.customer_id
-                    if inv_cid is None and inv_name:
-                        existing = self.db.execute(
-                            "SELECT id FROM customer WHERE name = ? COLLATE NOCASE", (inv_name,)
-                        ).fetchone()
-                        if existing:
-                            inv_cid = int(existing[0])
-                        else:
-                            inv_cid = int(
-                                self.db.execute(
-                                    "INSERT INTO customer (name, phone, email, note, active, created_at)"
-                                    " VALUES (?, '', '', '', 1, ?)",
-                                    (inv_name, self.clock()),
-                                ).lastrowid
-                            )
-                    if customer_id is None:
-                        customer_id = inv_cid
-                    if not customer_name:
-                        customer_name = inv_name
-                else:
-                    inv_cid = None
-                number = self.db.execute(
-                    "INSERT INTO sale (checkout, at, clerk, total, rounding, discount, discount_label, cash_step,"
-                    " customer_id, customer_name)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (checkout, self.clock(), clerk, sale.total, sale.rounding, sale.discount_total, discount_label,
-                     sale.cash_step, customer_id, customer_name),
-                ).lastrowid  # fmt: skip
+            customer_id = sale.customer_id
+            customer_name = " ".join(sale.customer_name.split())
+            inv_payment = sale.invoice
+            if inv_payment is not None:
+                inv_name = " ".join(inv_payment.customer.split())
+                inv_cid = inv_payment.customer_id
+                if inv_cid is None and inv_name:
+                    existing = self.db.execute(
+                        "SELECT id FROM customer WHERE name = ? COLLATE NOCASE", (inv_name,)
+                    ).fetchone()
+                    if existing:
+                        inv_cid = int(existing[0])
+                    else:
+                        inv_cid = int(
+                            self.db.execute(
+                                "INSERT INTO customer (name, phone, email, note, active, created_at)"
+                                " VALUES (?, '', '', '', 1, ?)",
+                                (inv_name, self.clock()),
+                            ).lastrowid
+                        )
+                if customer_id is None:
+                    customer_id = inv_cid
+                if not customer_name:
+                    customer_name = inv_name
             else:
                 inv_cid = None
-                number = self.db.execute(
-                    "INSERT INTO sale (checkout, at, clerk, total, rounding, discount, discount_label, cash_step)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (checkout, self.clock(), clerk, sale.total, sale.rounding, sale.discount_total, discount_label,
-                     sale.cash_step),
-                ).lastrowid  # fmt: skip
+            number = self.db.execute(
+                "INSERT INTO sale (checkout, at, clerk, total, rounding, discount, discount_label, cash_step,"
+                " customer_id, customer_name)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (checkout, self.clock(), clerk, sale.total, sale.rounding, sale.discount_total, discount_label,
+                 sale.cash_step, customer_id, customer_name),
+            ).lastrowid  # fmt: skip
             for position, line in enumerate(sale.priced()):
                 p = line.product
                 self.db.execute(

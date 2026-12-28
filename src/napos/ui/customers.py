@@ -160,7 +160,6 @@ class ManagingCustomers(ControllerHost):
                 {
                     "id": c.id,
                     "name": c.name,
-                    "detail": c.phone or c.email,
                     "on": self.sale.customer_id == c.id,
                 }
                 for c in rows
@@ -177,7 +176,7 @@ class ManagingCustomers(ControllerHost):
     def openSellCustomer(self) -> None:
         if self._screen != "sell" or self.sale.frozen:
             return
-        self._close_sell_panels_for_customer()
+        self._close_sell_panels()
         self._sell_customer_open = True
         self._sell_customer_creating = False
         self._sell_customer_page = 0

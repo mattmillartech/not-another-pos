@@ -164,7 +164,7 @@ Item {
         y: 64
         width: 600
         height: 696
-        visible: !!s.open && !v.weigh.name && !v.discount.mode && !v.custom.open && !v.parkedOpen
+        visible: !!s.open && !v.weigh.name && !v.discount.mode && !v.custom.open && !v.parkedOpen && !(v.sellCustomer && v.sellCustomer.open)
         Label {
             x: 0
             y: 0
@@ -323,7 +323,7 @@ Item {
                     height: 52
                     size: 16
                     selected: !!(sellCustomerPanel.sc.query)
-                    text: sellCustomerPanel.sc.query ? sellCustomerPanel.sc.query : "Search name, phone or email"
+                    text: sellCustomerPanel.sc.query ? sellCustomerPanel.sc.query : "Search customers"
                     onTapped: componentRoot.app.sellCustomerSearch()
                 }
                 Btn {
@@ -358,23 +358,12 @@ Item {
                         Label {
                             x: 16
                             anchors.verticalCenter: parent.verticalCenter
-                            width: modelData.detail ? 340 : 568
+                            width: 568
                             font.pixelSize: Theme.fontBody
                             font.bold: true
                             elide: Text.ElideRight
                             color: Theme.textPrimary
                             text: modelData.name || ""
-                        }
-                        Label {
-                            visible: !!modelData.detail
-                            x: 364
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 220
-                            horizontalAlignment: Text.AlignRight
-                            font.pixelSize: Theme.fontBodySm
-                            elide: Text.ElideRight
-                            color: Theme.textMuted
-                            text: modelData.detail || ""
                         }
                     }
                 }

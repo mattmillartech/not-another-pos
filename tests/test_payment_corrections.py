@@ -601,10 +601,27 @@ def test_a_backup_from_before_corrections_restores_migrates_and_can_be_corrected
         db = database.connect(folder / "till.db", key)
         store = Store(db)
         store.initialise(demo.PRODUCTS, demo.TAX)
-        sale = Sale(cash_step=5)
-        sale.add(store.products(["pie"])[0])
-        sale.pay_exact("Debit", sale.due)
-        number = store.save_sale("old", "Alex", sale)
+        pie = store.products(["pie"])[0]
+        with database.transaction(db):
+            number = int(
+                db.execute(
+                    "INSERT INTO sale (checkout, at, clerk, total, rounding, discount, discount_label, cash_step)"
+                    " VALUES (?, ?, ?, ?, 0, 0, '', 5)",
+                    ("old", store.clock(), "Alex", pie.price),
+                ).lastrowid
+            )
+            db.execute(
+                "INSERT INTO sale_line (sale_id, position, product_key, name, price, unit, quantity, net,"
+                " typed_weight, tax_points, tax, tax_included)"
+                " VALUES (?, 0, ?, ?, ?, ?, 1000, ?, 0, 0, 0, 0)",
+                (number, pie.key, pie.display_name, pie.price, pie.unit, pie.price),
+            )
+            db.execute(
+                "INSERT INTO payment (sale_id, position, method, applied, received,"
+                " vouchers, denomination, restricted, same_form)"
+                " VALUES (?, 0, 'Debit', ?, ?, 0, 0, 0, 0)",
+                (number, pie.price, pie.price),
+            )
         database.backup(db, saved, key)
         db.close()
     assert main(["--restore", str(saved), "--trial", str(folder)]) == 0

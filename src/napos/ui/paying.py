@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -16,7 +15,9 @@ from ..domain.methods import EXCEPTIONS, FREE_CHANGE, MAX_CHANGE, OtherMethod
 from ..domain.money import money
 from ..domain.refunds import CARDS
 from ..domain.sale import Payment
+from ..services.customers import CustomerService
 from ..services.invoices import short_note
+from ..services.till import SaveFailed
 from .state import ControllerHost
 
 MOST_VOUCHERS = 40  # in one payment
@@ -335,10 +336,10 @@ class Paying(ControllerHost):
         customer_name = bill.customer
         if customer_id is None:
             try:
-                ensured = CustomerStore(self.till.store).ensure(customer_name)
+                ensured = CustomerService(self.till).ensure(customer_name)
                 customer_id = ensured.id
                 customer_name = ensured.name
-            except (sqlite3.Error, ValueError) as error:
+            except (SaveFailed, ValueError) as error:
                 self._emit(f"Invoice not recorded. Try again: {error}")
                 return
         problem = self._pay_step(lambda: self.sale.pay_invoice(bill.amount, customer_name, bill.note, customer_id))

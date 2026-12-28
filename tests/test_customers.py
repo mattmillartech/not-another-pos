@@ -134,11 +134,16 @@ def test_sell_customer_picker_attach_change_clear_and_quick_create() -> None:
     app.start("Alex")
     app.tap("coffee")
 
-    # Open inline picker (tap 1) -> only active customers listed
+    # Open inline picker (tap 1) -> only active customers listed, names only (no phone/email exposed at till)
     app.openSellCustomer()
     sc = app.view["sellCustomer"]
     assert sc["open"]
     assert [r["name"] for r in sc["rows"]] == ["Hannah Brooks", "Marcus Chen"]
+    for row in sc["rows"]:
+        assert "detail" not in row
+        assert "0412 555 019" not in str(row)
+        assert "hannah@example.com" not in str(row)
+        assert "0408 555 142" not in str(row)
 
     # Pick customer (tap 2) -> attached and picker closes
     app.sellCustomerPick(hannah.id)
@@ -431,3 +436,111 @@ def test_customer_summary_counts_invoices_and_refunds() -> None:
     assert summary.unpaid_invoices == 1
     assert summary.refund_count == 1
     assert summary.lifetime_spend == sale1_total  # sale 1 refunded, sale 2 remains
+
+
+# ----- Follow-up review regressions -----
+
+
+def test_attached_customer_reset_by_clear_and_removing_last_line() -> None:
+    app = Controller(demo_till())
+    hannah = CustomerService(app.till).create("Hannah Brooks")
+
+    app.start("Alex")
+    app.tap("coffee")
+    app.openSellCustomer()
+    app.sellCustomerPick(hannah.id)
+    assert app.view["customerName"] == "Hannah Brooks"
+
+    # Removing the last line clears the attached customer
+    app.remove(0)
+    assert app.view["count"] == 0
+    assert app.view["customerId"] == 0
+    assert app.view["customerName"] == ""
+
+    # Undo restores the line and its attached customer
+    app.undo()
+    assert app.view["count"] == 1
+    assert app.view["customerId"] == hannah.id
+    assert app.view["customerName"] == "Hannah Brooks"
+
+    # Clearing the basket (two taps: confirm then clear) clears the attached customer
+    app.clear()
+    app.clear()
+    assert app.view["count"] == 0
+    assert app.view["customerId"] == 0
+    assert app.view["customerName"] == ""
+
+    # Next sale does not carry over Hannah's name
+    app.tap("coffee")
+    app.go("pay")
+    app.quickCash(0)
+    app.acceptCash()
+    receipt_num = int(app.view["saved"]["receipt"])
+    assert app.view["saved"]["customer"] == ""
+    assert app.till.sale_receipt(receipt_num).customer_name == ""
+
+
+def test_accept_invoice_catches_sqlcipher_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = Controller(demo_till())
+    app.start("Alex")
+    app.tap("coffee")
+    app.go("pay")
+    app.payInvoice()
+    app.invoiceTypeCustomer()
+    _type_in_naming(app, "Cafe Local")
+
+    def boom(self: CustomerStore, name: str) -> object:
+        raise sqlcipher.OperationalError("database is locked")
+
+    monkeypatch.setattr(CustomerStore, "ensure", boom)
+    app.acceptInvoice()
+    assert app.view["screen"] == "pay"
+    assert "Invoice not recorded" in app.view["message"]
+
+
+def test_duplicate_customer_name_not_logged_with_pii(caplog: pytest.LogCaptureFixture) -> None:
+    cs = CustomerService(demo_till())
+    cs.create("Secret Person")
+    other = cs.create("Another Person")
+
+    with caplog.at_level("WARNING"):
+        with pytest.raises(ValueError, match="already a customer"):
+            cs.create("secret person")
+        with pytest.raises(ValueError, match="already a customer"):
+            cs.rename(other.id, "SECRET PERSON")
+
+    assert "Secret Person" not in caplog.text
+    assert "secret person" not in caplog.text.lower()
+
+
+def test_sell_customer_panel_closes_other_sell_panels_and_vice_versa() -> None:
+    app = Controller(demo_till())
+    app.start("Alex")
+    app.tap("coffee")
+
+    # Opening Sell customer closes discount, custom amount, parked, and size picker
+    app.openDiscount()
+    assert app.view["discount"]["mode"]
+    app.openSellCustomer()
+    assert app.view["sellCustomer"]["open"]
+    assert not app.view["discount"].get("mode")
+
+    # Opening discount closes Sell customer
+    app.openDiscount()
+    assert app.view["discount"]["mode"]
+    assert not app.view["sellCustomer"]["open"]
+
+    # Opening custom amount closes Sell customer
+    app.till.set_custom_passcode(False)
+    app.openSellCustomer()
+    assert app.view["sellCustomer"]["open"]
+    app.openCustomAmount()
+    assert app.view["custom"]["open"]
+    assert not app.view["sellCustomer"]["open"]
+
+    # Opening parked closes Sell customer
+    app.openSellCustomer()
+    assert app.view["sellCustomer"]["open"]
+    app.toggleParked()
+    assert app.view["parkedOpen"]
+    assert not app.view["sellCustomer"]["open"]

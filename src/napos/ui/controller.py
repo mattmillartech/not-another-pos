@@ -408,7 +408,7 @@ class Controller(
         self._last_z_report: tuple[str, ...] = ()
         self._close_done_method_page = 0
         self._close_done_from_history = False
-        self._undo: tuple[list[Line], Discount | None] | None = None  # the lines and discount before the last removal
+        self._undo: tuple[list[Line], Discount | None, int | None, str] | None = None  # basket before the last removal
         self._parked_open = False
         self._parked_page = 0
         self._active: int | None = None  # the parked cart that the sale on screen was resumed from
@@ -2749,24 +2749,16 @@ class Controller(
     @Slot()
     def openDiscount(self) -> None:
         if self._can_edit() and self.sale.lines:
-            self._confirm_clear = False
-            self._reset_weighing()
-            self._size_group, self._size_page = None, 0
+            self._close_sell_panels()
             self._start_discount(None)
-            self._custom, self._custom_label, self._custom_tax = False, "", ""
-            self._parked_open, self._confirm_discard = False, None
-            self._reset_sell_customer()
             self._emit()
 
     @Slot()
     def openLineDiscount(self) -> None:
         if self._can_edit() and self._line is not None and 0 <= self._line < len(self.sale.lines):
-            self._confirm_clear = False
             index = self._line
-            self._reset_weighing()
+            self._close_sell_panels()
             self._start_discount(index)
-            self._parked_open, self._confirm_discard = False, None
-            self._reset_sell_customer()
             self._emit()
 
     def _start_discount(self, index: int | None) -> None:
@@ -2920,13 +2912,10 @@ class Controller(
         self._cart_back = 0
 
     def _start_custom(self) -> None:
+        self._close_sell_panels()
         self._custom = True
         self._custom_label = ""
         self._custom_tax = ""
-        self._reset_weighing()
-        self._size_group, self._size_page = None, 0
-        self._discounting, self._discount_line = "", None
-        self._reset_sell_customer()
 
     @Slot()
     def openCustomAmount(self) -> None:
@@ -2997,8 +2986,7 @@ class Controller(
     def _open_sizes(self, group: str) -> None:
         if not self._can_edit():
             return
-        self._confirm_clear = False
-        self._custom, self._custom_label, self._custom_tax = False, "", ""
+        self._close_sell_panels()
         self._unknown_code = ""
         self._size_group, self._size_page = group, 0
         self._emit()
@@ -3271,15 +3259,11 @@ class Controller(
     @Slot(int)
     def typeQuantity(self, index: int) -> None:
         if self._can_edit() and not self.sale.lines[index].custom:
-            self._confirm_clear = False
             line = self.sale.lines[index]
-            self._line, self._weigh, self._entry, self._discounting, self._discount_line = index, None, "", "", None
-            self._custom, self._custom_label, self._custom_tax = False, "", ""
+            self._close_sell_panels()
+            self._line, self._weigh, self._entry = index, None, ""
             self._tare_admin_ok, self._weight_admin_ok = False, False
             self._weigh_by("scale" if line.product.weighed and self._scale_connected() else "manual")
-            self._size_group, self._size_page = None, 0
-            self._parked_open, self._confirm_discard = False, None
-            self._reset_sell_customer()
             self._emit()
 
     @Slot()
@@ -3357,8 +3341,9 @@ class Controller(
             self._discounting, self._discount_line, self._entry = "", None, ""
         self.sale.remove(index)
         message = ""
-        if not self.sale.lines:  # a discount does not carry over to the next customer
+        if not self.sale.lines:  # a discount or customer does not carry over to the next customer
             self.sale.discount, self._discounting = None, ""
+            self.sale.set_customer(None)
             self._checkout = uuid4().hex
             self._allowed = set()  # nor does the answer to "Sell anyway"
         else:
@@ -3382,21 +3367,30 @@ class Controller(
         self.sale.lines.clear()
         self._checkout = uuid4().hex  # a reversal recorded so far belongs to this customer, not the next
         self.sale.discount, self._discounting, self._discount_line = None, "", None
+        self.sale.set_customer(None)
         self._allowed = set()
         self._emit()
 
-    def _basket_before_discount(self, index: int) -> tuple[list[Line], Discount | None] | None:
+    def _basket_before_discount(self, index: int) -> tuple[list[Line], Discount | None, int | None, str] | None:
         """What Undo may bring back. Never an admin's price or discount that has been taken off since."""
         return None if self._admins_line_discount(self.sale.lines[index]) else self._basket()
 
-    def _basket(self) -> tuple[list[Line], Discount | None]:
-        return [replace(line) for line in self.sale.lines], self.sale.discount
+    def _basket(self) -> tuple[list[Line], Discount | None, int | None, str]:
+        return (
+            [replace(line) for line in self.sale.lines],
+            self.sale.discount,
+            self.sale.customer_id,
+            self.sale.customer_name,
+        )
 
     @Slot()
     def undo(self) -> None:
         if self._undo is not None and self._can_edit():
             self._confirm_clear = False
-            (self.sale.lines, self.sale.discount), self._undo = self._undo, None
+            (self.sale.lines, self.sale.discount, self.sale.customer_id, self.sale.customer_name), self._undo = (
+                self._undo,
+                None,
+            )
             if self._line is not None:  # its position in the old list means nothing now
                 self._reset_weighing()
             if self._discount_line is not None:
@@ -3423,12 +3417,7 @@ class Controller(
         self._owner = owner
         self.sale, self._recorded, self._checkout, self._active = sale, False, checkout, active
         self._allowed, self._ask, self._undo, self._cart_back = set(), None, None, 0
-        self._reset_weighing()
-        self._discounting, self._discount_line = "", None
-        self._custom, self._custom_label, self._custom_tax = False, "", ""
-        self._parked_open, self._confirm_discard = False, None
-        self._reset_sell_customer()
-        self._confirm_clear = False
+        self._close_sell_panels()
         self._notice, self._short = [], set()
         self._unsaved, self._kept, self._restored, self._settling = None, True, False, ""
 
@@ -3451,16 +3440,13 @@ class Controller(
     def toggleParked(self) -> None:
         if self._screen != "sell" or self._ask or self._notice:
             return
-        self._parked_open = not self._parked_open
-        self._confirm_discard = None
-        self._confirm_clear = False
-        if self._parked_open:
-            self._reset_weighing()
-            self._size_group, self._size_page = None, 0
-            self._discounting, self._discount_line = "", None
-            self._custom, self._custom_label, self._custom_tax = False, "", ""
-            self._reset_sell_customer()
+        opening = not self._parked_open
+        if opening:
+            self._close_sell_panels()
+            self._parked_open = True
             self._parked_page = 0
+        else:
+            self._parked_open, self._confirm_discard, self._confirm_clear = False, None, False
         self._emit()
 
     @Slot()
@@ -5484,13 +5470,15 @@ class Controller(
             view["paid"] += " (corrected)"
         return view
 
-    def _close_sell_panels_for_customer(self) -> None:
+    def _close_sell_panels(self) -> None:
+        """Close every left-hand panel on the Sell screen before opening another."""
         self._confirm_clear = False
         self._reset_weighing()
         self._size_group, self._size_page = None, 0
         self._discounting, self._discount_line = "", None
         self._custom, self._custom_label, self._custom_tax = False, "", ""
         self._parked_open, self._confirm_discard = False, None
+        self._reset_sell_customer()
 
     def _open_sale_from_customers(self, number: int) -> None:
         self._desk = self._new_desk()
