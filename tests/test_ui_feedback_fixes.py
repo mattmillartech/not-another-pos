@@ -355,3 +355,18 @@ def test_payout_review_pages_stock_lines_and_hides_pager_for_five_or_fewer(
     finally:
         view.close()
     assert not [m for m in qt_messages if ".qml" in m]
+
+
+def test_drawing_a_folder_does_not_look_for_drives_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    looks: list[int] = []
+
+    def look() -> list[tuple[str, Path]]:
+        looks.append(1)
+        return [("USB: STICK", tmp_path)]
+
+    monkeypatch.setattr(importing, "_usb_roots", look)
+    picker = importing.FolderPicker(tmp_path)
+    first = picker.folder_view()
+    assert picker.folder_view() == first and len(looks) == 1
+    picker.browse(tmp_path)
+    assert len(looks) == 2

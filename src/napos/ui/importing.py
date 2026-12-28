@@ -80,9 +80,15 @@ class FolderPicker:
         self.busy: bool = False
         self.busy_text: str = ""
         self._entries_cache: list[dict[str, Any]] = []
+        self._roots_cache: list[tuple[str, Path, Path]] = []  # label, path, resolved path
         self.refresh_entries()
 
+    def _find_drives(self) -> None:
+        """Only when a folder is read: a redraw must not wait on a slow stick or an unreachable share."""
+        self._roots_cache = [(label, path, path.resolve()) for label, path in _usb_roots()]
+
     def refresh_entries(self) -> None:
+        self._find_drives()
         entries: list[dict[str, Any]] = []
         try:
             items = list(self.folder.iterdir())
@@ -127,8 +133,8 @@ class FolderPicker:
         last = max((len(self._entries_cache) - 1) // FILE_ROWS, 0)
         self.file_page = max(0, min(self.file_page + by, last))
 
-    def _folder_label(self, usb_roots: list[tuple[str, Path]]) -> str:
-        candidates = [(label, path.resolve()) for label, path in usb_roots]
+    def _folder_label(self) -> str:
+        candidates = [(label, resolved) for label, _, resolved in self._roots_cache]
         candidates.append(("Home", self.default_folder))
         candidates.sort(key=lambda item: len(item[1].parts), reverse=True)
         for label, root in candidates:
@@ -140,16 +146,15 @@ class FolderPicker:
         return str(self.folder)
 
     def folder_view(self) -> dict[str, Any]:
-        usb_roots = _usb_roots()
         roots = [{"label": "Home", "path": str(self.default_folder)}]
-        for label, path in usb_roots:
+        for label, path, _ in self._roots_cache:
             roots.append({"label": label, "path": str(path)})
         start = self.file_page * FILE_ROWS
         return {
             "busy": self.busy,
             "busyText": self.busy_text,
             "folder": str(self.folder),
-            "folderLabel": self._folder_label(usb_roots),
+            "folderLabel": self._folder_label(),
             "canUp": self.folder.parent != self.folder,
             "roots": roots,
             "entries": self._entries_cache[start : start + FILE_ROWS],
