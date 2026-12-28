@@ -2978,8 +2978,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
                 self._emit()
             return
         quantity = line.quantity + by * ONE
-        if not line.product.weighed:  # a basket from before may hold part of a piece
-            quantity -= quantity % ONE
+        if not line.product.weighed and line.quantity % ONE:  # a basket from before may hold part of a piece
+            quantity = (quantity if by > 0 else line.quantity) // ONE * ONE  # to whole pieces
         if self._can_edit() and quantity > 0:
 
             def change() -> str:

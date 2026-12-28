@@ -4162,3 +4162,62 @@ def test_a_part_piece_sold_before_can_still_all_come_back(screen) -> None:
     controller.refundReview()
     controller.refundConfirm()
     assert controller.view["refund"]["mode"] == "done"
+
+
+@pytest.mark.parametrize(("held", "less", "more"), [(1500, 1000, 2000), (2500, 2000, 3000)])
+def test_stepping_a_part_piece_goes_to_whole_pieces(screen, held, less, more) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    for by, expected in ((-1, less), (1, more)):
+        controller.tap("bread") if not controller.sale.lines else None
+        controller.sale.lines[0].quantity = held  # as the till once allowed
+        controller.sale.lines[0].recompute_discount()
+        controller.step(0, by)
+        assert controller.sale.lines[0].quantity == expected
+
+
+def part_piece_under_review(controller: Controller) -> None:
+    """One and a half loaves were sold; all of it is being reviewed when one loaf comes back some other way."""
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.sale.lines[0].quantity = 1500  # as the till once allowed
+    controller.sale.lines[0].recompute_discount()
+    controller.go("pay")
+    controller.quickCash(0)
+    controller.acceptCash()
+    controller.newSale()
+    admin(controller, "refund")
+    controller.refundOpen(1)
+    controller.refundAll(True)
+    controller.refundReason("Changed their mind")
+
+
+def test_a_part_piece_changed_after_review_is_shown_again(screen) -> None:
+    controller, _, _ = screen
+    part_piece_under_review(controller)
+    controller.refundReview()
+    store = controller.till.store
+    store.save_refund("elsewhere", 1, "Sam", "returned", store.quotes(1, [1000])[0])
+    controller.refundConfirm()
+    assert "look at the refund again" in controller.view["message"]
+    assert controller.view["refund"]["mode"] == "sale"
+    assert controller.view["refund"]["rows"][0]["back"] == "0.5"
+    controller.refundReview()
+    controller.refundConfirm()
+    assert controller.view["refund"]["mode"] == "done"
+
+
+@pytest.mark.parametrize("by", ["review", "cash instead", "choice"])
+def test_a_sale_that_changed_is_read_again_when_the_review_is_drawn(screen, by) -> None:
+    controller, _, _ = screen
+    part_piece_under_review(controller)
+    if by != "review":
+        controller.refundReview()
+    store = controller.till.store
+    store.save_refund("elsewhere", 1, "Sam", "returned", store.quotes(1, [1000])[0])
+    {"review": controller.refundReview, "cash instead": controller.refundCashInstead,
+     "choice": lambda: controller.refundChoose(0)}[by]()  # fmt: skip
+    assert "look at the refund again" in controller.view["message"]
+    assert controller.view["refund"]["mode"] == "sale"
+    assert "1 already back" in controller.view["refund"]["rows"][0]["sold"]
+    assert controller.view["refund"]["rows"][0]["back"] == "0.5"
