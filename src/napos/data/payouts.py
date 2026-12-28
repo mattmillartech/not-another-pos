@@ -96,6 +96,9 @@ class PayoutStore:
         row = self.db.execute(f"SELECT {COLUMNS} FROM payout p WHERE p.request = ?", (request,)).fetchone()
         return Payout(*row) if row else None
 
+    def recorded(self, request: str) -> bool:
+        return self._for_request(request) is not None
+
     def save(self, request: str, order: Order, paid: int, clerk: str, authorised_by: str) -> tuple[Payout, bool]:
         """Record a payout with the stock it paid for, all or nothing, and say whether it is new.
 

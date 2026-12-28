@@ -583,6 +583,11 @@ class Store:
             # Baskets still to be sold are theirs under the new name. Saved sales keep the name they had.
             for table in ("parked_cart", "pending_checkout"):
                 self.db.execute(f"UPDATE {table} SET clerk = ? WHERE clerk = ?", (new_name, old_name))
+            # Their own payout limits move with them.
+            own = json.loads(self.setting("payouts.clerk_own") or "{}")
+            if old_name in own:
+                own[new_name] = own.pop(old_name)
+                self.db.execute("INSERT OR REPLACE INTO setting VALUES (?, ?)", ("payouts.clerk_own", json.dumps(own)))
 
     def initialised(self) -> bool:
         return self.db.execute("SELECT 1 FROM setting WHERE name = 'setup.done'").fetchone() is not None

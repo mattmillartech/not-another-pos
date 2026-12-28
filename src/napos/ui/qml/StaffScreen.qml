@@ -8,6 +8,7 @@ Item {
     property var s: v.staff || ({})
     property var one: s.one || ({})
     property bool picked: !!one.name
+    property var c: v.clerkLimits || ({})
     readonly property bool editing: !!(v.editingStaffLimit || v.editingPayoutLimit)
 
     readonly property string backTarget: topBar.backText
@@ -73,7 +74,7 @@ Item {
 
     Column {
         x: 528; y: 72; width: 480; spacing: 20
-        visible: screen.picked && !screen.editing
+        visible: screen.picked && !screen.editing && !screen.v.payoutPanel
 
         Row {
             spacing: 8
@@ -126,7 +127,7 @@ Item {
 
     Label {
         x: 528; y: 556; width: 480; height: 68
-        visible: !screen.editing
+        visible: !screen.editing && !screen.v.payoutPanel
         verticalAlignment: Text.AlignBottom
         wrapMode: Text.WordWrap
         color: Theme.danger
@@ -137,7 +138,7 @@ Item {
     Btn {
         x: 528; y: 696; width: 252; height: 56
         size: Theme.fontMd
-        visible: !screen.editing
+        visible: !screen.editing && !screen.v.payoutPanel
         text: "Staff discount limit: " + screen.v.staffLimit
         onTapped: screen.app.editStaffDiscountLimit()
     }
@@ -159,14 +160,45 @@ Item {
     Btn {
         x: 528; y: 632; width: 480; height: 56
         size: Theme.fontMd
-        visible: !screen.editing
-        text: screen.v.payoutLimit ? "Clerks can pay out up to " + screen.v.payoutLimit : "Clerk payouts: off (admin only)"
-        onTapped: screen.app.editClerkPayoutLimit()
+        visible: !screen.editing && !screen.v.payoutPanel
+        text: screen.c.per === "Off" ? "Clerk payouts: off (admin only)" : "Clerk payouts: up to " + (screen.c.per || "")
+        onTapped: screen.app.openClerkPayouts()
+    }
+    Item {
+        x: 528; y: 72
+        visible: !!screen.v.payoutPanel && !screen.editing
+        Label { font.pixelSize: Theme.fontHeading; font.bold: true; text: "Clerk payouts" }
+        Label { y: 40; width: 480; wrapMode: Text.WordWrap; color: Theme.textMuted; text: "Above a limit, an admin's passcode is needed." }
+        Label { y: 88; font.bold: true; text: "Everyone" }
+        Btn { y: 116; width: 480; height: 56; text: "One payout: " + (screen.c.per || ""); onTapped: screen.app.editClerkPayoutLimit("per") }
+        Btn { y: 184; width: 480; height: 56; text: "One day: " + (screen.c.day || ""); onTapped: screen.app.editClerkPayoutLimit("day") }
+        Item {
+            y: 264
+            visible: !!screen.c.name
+            Label {
+                width: 480
+                elide: Text.ElideRight
+                font.bold: true
+                text: (screen.c.name || "") + (screen.c.own ? ": own limits" : ": same as everyone")
+            }
+            Btn { y: 28; width: 480; height: 56; text: "One payout: " + (screen.c.ownPer || ""); onTapped: screen.app.editClerkPayoutLimit("own_per") }
+            Btn { y: 96; width: 480; height: 56; text: "One day: " + (screen.c.ownDay || ""); onTapped: screen.app.editClerkPayoutLimit("own_day") }
+            Btn { y: 164; width: 480; height: 56; enabled: !!screen.c.own; text: "Use everyone's limits"; onTapped: screen.app.shareClerkLimits() }
+        }
+        Btn { y: 624; width: 252; height: 64; text: "Done"; primary: true; onTapped: screen.app.closeClerkPayouts() }
     }
     Item {
         x: 528; y: 72
         visible: !!screen.v.editingPayoutLimit
-        Label { text: "Most a clerk can pay out at once (0 means admin only)" }
+        Label {
+            text: {
+                const which = screen.v.editingPayoutLimit
+                const who = String(which).startsWith("own") ? screen.c.name : "a clerk"
+                return String(which).endsWith("per")
+                    ? "Most " + who + " can pay out at once (0 turns it off)"
+                    : "Most " + who + " can pay out in a day (0 means no limit)"
+            }
+        }
         Label { y: 28; font.pixelSize: Theme.fontDisplayLg; text: screen.v.payoutLimitTyped || "" }
         Keypad { app: screen.app; y: 100 }
         Row {
@@ -179,6 +211,7 @@ Item {
     }
     Btn {
         x: 788; y: 696; width: 220; height: 56
+        visible: !screen.v.payoutPanel
         enabled: !screen.editing
         selected: true
         text: "Add staff member"

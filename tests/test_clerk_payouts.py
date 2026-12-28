@@ -39,6 +39,20 @@ def test_a_clerk_pays_only_up_to_the_limit_and_only_as_themselves(tmp_path: Path
             pay("as-someone-else", 500, demo.CLERKS[1])
         payout, _, _ = pay("within", 2000)
         assert payout is not None and payout.authorised_by == clerk.name
+
+        till.set_clerk_daily_limit(3000)
+        assert service.refusal(clerk.name, 1000) == ""
+        with pytest.raises(ValueError, match="admin"):
+            pay("over-the-day", 1001)
+        again_paid, _, _ = pay("within", 2000)  # a repeat of the same request is not counted twice
+        assert again_paid is not None and again_paid.id == payout.id
+        till.set_own_clerk_limits(clerk.name, (500, 0))
+        with pytest.raises(ValueError, match="admin"):
+            pay("own", 501)
+        assert pay("own-ok", 500)[0] is not None  # their own limits have no daily cap
+        till.rename_clerk(clerk.name, "Renamed")
+        assert till.own_clerk_limits("Renamed") == (500, 0) and till.own_clerk_limits(clerk.name) is None
+        till.rename_clerk("Renamed", clerk.name)
     finally:
         till.close()
 
@@ -56,12 +70,25 @@ def test_a_clerk_pays_out_from_the_sale_screen(app, qt_messages: list[str]) -> N
     QTest.qWait(50)
     controller.start("Alex")
     admin(controller, "staff")
-    controller.editClerkPayoutLimit()
-    for digit in "50":
+    controller.openClerkPayouts()
+    for which, typed in (("per", "50"), ("day", "200")):
+        controller.editClerkPayoutLimit(which)
+        for digit in typed:
+            controller.key(digit)
+        controller.saveClerkPayoutLimit()
+    controller.staffPick("Sam")
+    controller.editClerkPayoutLimit("own_per")
+    for digit in "0":
         controller.key(digit)
     controller.saveClerkPayoutLimit()
-    assert controller.view["payoutLimit"] == "$50.00"
+    limits = controller.view["clerkLimits"]
+    assert (limits["per"], limits["day"], limits["name"], limits["ownPer"]) == ("$50.00", "$200.00", "Sam", "Off")
+    assert controller.till.clerk_limits("Sam") == (0, 20000)
+    assert controller.till.clerk_limits("Alex") == (5000, 20000)
     shot(view, "staff")
+    controller.shareClerkLimits()
+    assert controller.till.clerk_limits("Sam") == (5000, 20000)
+    controller.closeClerkPayouts()
     controller.choosePasscode("Alex")
     enter(controller, "2468")
     enter(controller, "2468")

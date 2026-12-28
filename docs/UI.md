@@ -177,6 +177,8 @@ While an invoice is owed, a refund takes its part off what is owed. What goes be
 
 To let clerks pay out, set a limit under **Settings → Staff**. A **Payouts** button then shows on the sale screen. A clerk picks an existing payee and confirms with their own passcode, up to the limit; above it, or with no passcode, an admin's is needed. History, reversals and the lists stay with admins.
 
+Limits are set under **Settings → Staff → Clerk payouts**: the most for one payout and for one day, for everyone, with an override for any one clerk. Zero for one payout turns a clerk's payouts off; zero for a day means no daily limit. The day is the calendar day, and reversed payouts are not counted.
+
 **Admin → Payouts** has five tabs: **Pay out**, **History**, **Payees**, **Kinds** and **Rates**.
 
 - **Pay out**: pick the kind (such as pickers, staff, labourers or suppliers) and the name, or **Add a payee**. Then tap a saved rate and type the quantity (fractions, e.g. 7.5 hours), or **Type an amount**. The right side keeps who, how much, **Cash drawer** or **Other**, and an optional note. Cash is rounded to the smallest coin in use, with the amount before rounding beside it.
