@@ -2823,6 +2823,19 @@ class Controller(
             message = change()
         self._emit(message)
 
+    def _integer_only(self) -> bool:
+        """Whether the active keypad accepts whole numbers only (no decimal point)."""
+        if self._drawer_action is not None:
+            return False
+        if self._typing_code():
+            return True
+        if self._screen == "sell" and self._line is not None:
+            product = self._weighing_product()
+            return product is not None and not product.weighed
+        if self._screen == "refund":
+            return not self._desk.typing_allows_decimal()
+        return False
+
     @Slot(str)
     def key(self, pressed: str) -> None:
         if self._drawer_action is not None and self._drawer_action.kind == "no_sale":
@@ -2831,9 +2844,8 @@ class Controller(
             self._entry = self._entry[:-1]
         else:
             candidate = self._entry + pressed
-            typing_code = self._drawer_action is None and self._typing_code()
-            if typing_code:  # a code is plain digits
-                if pressed.isdigit() and len(candidate) <= 8:
+            if self._integer_only():
+                if pressed.isascii() and pressed.isdigit() and len(candidate) <= 8:
                     self._entry = candidate
                     self._emit()
                 return
