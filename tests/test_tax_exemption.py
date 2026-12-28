@@ -154,11 +154,11 @@ def test_tax_exempt_rejected_when_sale_frozen() -> None:
 # ----- Database migration, persistence, and reports -----
 
 
-def test_migration_36_to_37_adds_tax_exempt_columns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_migration_37_to_38_adds_tax_exempt_columns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     db_path = tmp_path / "till.db"
     key = b"\x07" * 32
     with monkeypatch.context() as old:
-        old.setattr(database, "MIGRATIONS", MIGRATIONS[:36])
+        old.setattr(database, "MIGRATIONS", MIGRATIONS[:37])
         db = connect(db_path, key)
         db.execute(
             "INSERT INTO sale (id, checkout, at, clerk, total, rounding) VALUES (1, 'c1', '2026-01-01T10:00:00+00:00', 'Alex', 1000, 0)"

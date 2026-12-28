@@ -50,10 +50,20 @@ PAYEES = {
     "Pickers": ["Ash", "Jules", "Wren"],
     "Staff": ["Alex", "Riley", "Sam"],
     "Labourers": ["Kit"],
-    "Suppliers": ["Example Honey", "Made-up Preserves"],
+    "Inventory": ["Example Honey", "Made-up Preserves"],
 }
-SUPPLIERS = "Suppliers"  # the kind that brings stock
+SUPPLIERS = "Inventory"  # the kind that brings stock
 RATES = [("hour", 1725, None), ("quart", 125, "Pickers"), ("flat", 900, "Pickers"), ("load", 4000, "Labourers")]
+# Invented past payouts to look at: payee, then a rate's unit and thousandths of it, or "" and cents.
+PAYOUTS = [
+    ("Riley", "hour", 7500),
+    ("Sam", "hour", 6000),
+    ("Ash", "quart", 42000),
+    ("Jules", "flat", 3000),
+    ("Wren", "quart", 36500),
+    ("Example Honey", "", 14400),
+    ("Made-up Preserves", "", 8650),
+]
 
 
 def people() -> list[Person]:

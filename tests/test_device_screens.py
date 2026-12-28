@@ -8,7 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QEvent, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QPoint, QPointF, QRectF, Qt
 from PySide6.QtGui import QGuiApplication, QKeyEvent
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
@@ -72,6 +72,29 @@ HELD = 30  # seconds a held device waits to be let go, so that a blocked screen 
 LONGER_THAN_HELD = 2 * HELD  # a wait the till cannot give up within while the device is held
 # Either the till is still waiting when the device answers, or it gives up on one that never does.
 ANSWERS = pytest.mark.parametrize("gives_up", [False, True], ids=["fails late", "never answers"])
+
+
+def _named(view, name: str) -> QQuickItem:
+    """The one visible item with this objectName, walking what is drawn rather than the object tree."""
+    items = [view.rootObject()]
+    while items:
+        item = items.pop()
+        if item.isVisible():
+            if item.objectName() == name:
+                return item
+            items += item.childItems()
+    raise AssertionError(f"nothing visible is called {name}")
+
+
+def _centre(view, name: str) -> tuple[int, int]:
+    QTest.qWait(40)
+    item = _named(view, name)
+    point = item.mapToScene(QPointF(item.width() / 2, item.height() / 2))
+    return int(point.x()), int(point.y())
+
+
+def _past_double_tap() -> None:
+    QTest.qWait(QGuiApplication.styleHints().mouseDoubleClickInterval() + 50)
 
 
 def _unmount(view) -> None:
@@ -405,10 +428,15 @@ def test_a_new_till_is_set_up_and_a_day_closed_by_touch(app: QGuiApplication, tm
             tap(920, 485)  # OK
         wait_for_passcode(controller)
         assert controller.view["screen"] == "start" and not till.needs_setup
-        tap(512, 270)  # first clerk
+        clerk = next(item for item in _drawn(view) if item.property("text") == "Alex")
+        middle = clerk.mapToScene(QPointF(clerk.width() / 2, clerk.height() / 2))
+        tap(int(middle.x()), int(middle.y()))
+        assert controller.view["screen"] == "sell"
         scanner.scan("777888999")
+        assert controller.view["unknownCode"] == "777888999"
+        dismiss = _centre(view, "unknownDismissBtn")
         for _ in range(3):
-            tap(300, 695)  # Dismiss, and again by mistake
+            tap(*dismiss)  # Dismiss, and again by mistake
         assert controller.view["unknownCode"] == "" and controller.view["count"] == 0
         controller.go("close")
         for _ in range(4):
@@ -557,7 +585,7 @@ def test_an_unknown_code_is_given_to_a_product_already_there(app: QGuiApplicatio
         controller.tap("bread")
         scanner.scan("5901234")
         QTest.qWait(40)
-        tap(500, 684)  # Existing product
+        tap(*_centre(view, "unknownAssignProductBtn"))
         assert controller.view["lock"]
         unlock(controller)
         assert controller.view["screen"] == "admin" and controller.view["admin"]["attaching"] == "5901234"
@@ -586,6 +614,163 @@ def test_an_unknown_code_is_given_to_a_product_already_there(app: QGuiApplicatio
         controller.idle()  # an unattended screen forgets it
         unlock(controller)
         assert not controller.view["admin"]["attaching"]
+    finally:
+        _unmount(view)
+
+
+def test_unknown_code_card_centers_over_dimmed_grid_without_clipping(app: QGuiApplication) -> None:
+    scanner = BarcodeScannerSimulator()
+    controller = Controller(scanner=scanner)
+    view = _mount(controller)
+
+    def tap(x: int, y: int) -> None:
+        click_view(view, x, y)
+
+    try:
+        controller.start("Alex")
+        scanner.scan("0009999")
+        QTest.qWait(40)
+        root = view.rootObject()
+        assert root is not None
+
+        grid_container = root.findChild(QQuickItem, "productGridContainer")
+        card = root.findChild(QQuickItem, "unknownCodeCard")
+        dismiss_btn = root.findChild(QQuickItem, "unknownDismissBtn")
+        sell_message = root.findChild(QQuickItem, "sellMessage")
+        assert grid_container is not None
+        assert card is not None
+        assert dismiss_btn is not None
+        assert sell_message is not None
+
+        grid_pos = grid_container.mapToScene(QPointF(0, 0))
+        card_pos = card.mapToScene(QPointF(0, 0))
+        assert grid_container.height() == 464
+        assert card.isVisible()
+        assert dismiss_btn.height() >= 64
+        for name in ("unknownAddProductBtn", "unknownAssignProductBtn"):
+            assert _named(view, name).height() >= 56, name
+        items = [card]
+        while items:
+            item = items.pop()
+            items += item.childItems()
+            if item.isVisible() and item.property("font") is not None:
+                assert item.property("font").pixelSize() >= 14, item.property("text")
+        assert card_pos.x() >= grid_pos.x()
+        assert card_pos.y() >= grid_pos.y()
+        assert card_pos.x() + card.width() <= grid_pos.x() + grid_container.width()
+        assert card_pos.y() + card.height() <= grid_pos.y() + grid_container.height()
+        # The till still speaks while the card is up: the cart and header beside it are live.
+        assert sell_message.isVisible()
+        controller._emit("Something else to say.")
+        assert "Something else to say." in texts(view)
+
+        # Tapping the dimmed grid outside the card adds nothing.
+        tap(int(grid_pos.x() + 20), int(grid_pos.y() + 20))
+        assert controller.view["unknownCode"] == "0009999" and controller.view["count"] == 0
+
+        # Triple-tapping Dismiss closes the card and the tap guard prevents hitting a tile underneath.
+        dismiss_pos = dismiss_btn.mapToScene(QPointF(0, 0))
+        dismiss_cx = int(dismiss_pos.x() + dismiss_btn.width() / 2)
+        dismiss_cy = int(dismiss_pos.y() + dismiss_btn.height() / 2)
+        for _ in range(3):
+            tap(dismiss_cx, dismiss_cy)
+        assert controller.view["unknownCode"] == "" and controller.view["count"] == 0
+
+        # After the guard, one double-tap interval, tapping a product tile adds an item normally.
+        guard = root.findChild(QObject, "dismissGuard")
+        assert guard is not None
+        assert guard.property("interval") == QGuiApplication.styleHints().mouseDoubleClickInterval()
+        _past_double_tap()
+        tap(int(grid_pos.x() + 70), int(grid_pos.y() + 55))
+        assert controller.view["count"] == 1
+
+        # A very long barcode stays inside the 464px container without overflowing.
+        scanner.scan("9" * 64)
+        QTest.qWait(40)
+        long_card_pos = card.mapToScene(QPointF(0, 0))
+        assert long_card_pos.y() >= grid_pos.y()
+        assert long_card_pos.y() + card.height() <= grid_pos.y() + grid_container.height()
+        controller.dismissUnknownCode()
+        QTest.qWait(40)
+
+        # With zero matching products, "No matching products" stays hidden behind the unknown-code scrim.
+        controller.openSearch()
+        for ch in "zzzznoitem":
+            controller.nameKey(ch)
+        controller.nameOk()
+        QTest.qWait(30)
+        assert "No matching products" in texts(view)
+        scanner.scan("1234567890")
+        QTest.qWait(40)
+        assert "No matching products" not in texts(view)
+    finally:
+        _unmount(view)
+
+
+def _scene_rect(item: QQuickItem) -> QRectF:
+    return item.mapRectToScene(QRectF(0, 0, item.width(), item.height()))
+
+
+def _lock_button(view, text: str) -> QQuickItem:
+    return next(
+        item
+        for item in _drawn(view)
+        if item.metaObject().className().startswith("Btn_") and item.property("text") == text
+    )
+
+
+def _shared_point(first: QRectF, second: QRectF) -> tuple[int, int]:
+    shared = first.intersected(second)
+    assert shared.width() >= 4 and shared.height() >= 4, (first, second)
+    return int(shared.center().x()), int(shared.center().y())
+
+
+def _second_tap(view, x: int, y: int) -> None:
+    """A click that does not wait for the input shield, as the second of a double tap does not."""
+    QTest.mouseClick(view, Qt.MouseButton.LeftButton, pos=QPoint(x, y))
+    QTest.qWait(30)
+
+
+def _drawn(view) -> list[QQuickItem]:
+    found, items = [], [view.rootObject()]
+    while items:
+        item = items.pop()
+        if item.isVisible():
+            found.append(item)
+            items += item.childItems()
+    return found
+
+
+@pytest.mark.parametrize("key", ["Cancel", "0"])
+def test_a_double_tap_on_assign_to_product_does_nothing_on_the_passcode_screen(app: QGuiApplication, key: str) -> None:
+    """The button lies under the passcode keypad's 0 and Cancel, so one tap too many must count for nothing."""
+    scanner = BarcodeScannerSimulator()
+    controller = Controller(scanner=scanner)
+    view = _mount(controller)
+    try:
+        controller.start("Alex")
+        scanner.scan("9" * 64)  # a long code, which puts the button lowest
+        QTest.qWait(40)
+        button = _scene_rect(_named(view, "unknownAssignProductBtn"))
+        click_view(view, int(button.center().x()), int(button.center().y()))
+        QTest.qWait(40)
+        point = _shared_point(button, _scene_rect(_lock_button(view, key)))
+        if key == "0":  # the second tap of asking would type a digit
+            controller.lockCancel()
+            _past_double_tap()
+            click_view(view, *point)
+            _second_tap(view, *point)
+            assert controller.view["lock"] and controller.view["lock"]["digitCount"] == 0
+        else:  # the second tap of Cancel would ask again
+            _past_double_tap()
+            click_view(view, *point)
+            assert not controller.view["lock"]
+            _second_tap(view, *point)
+            assert not controller.view["lock"]
+        _past_double_tap()
+        click_view(view, *point)  # a tap made after the pause counts
+        assert controller.view["lock"]
+        assert controller.view["lock"]["digitCount"] == (1 if key == "0" else 0)
     finally:
         _unmount(view)
 

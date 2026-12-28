@@ -3196,12 +3196,12 @@ def test_every_discount_choice_and_its_keypad_answer_to_touch(screen) -> None:
     # The whole sale: Percent and Amount, then a key on the keypad.
     controller.openDiscount()
     controller.discountCode()
-    tap(60, 324)
+    tap(196, 324)
     assert controller.view["discount"]["dots"] == "\u25cf " and controller.view["entry"] == ""  # the code
     controller.adminDiscount()
     enter(controller)
     tap(256, 172)
-    tap(60, 324)
+    tap(196, 324)
     assert controller.view["discount"]["byAmount"] and controller.view["entry"] == "7"
     tap(88, 172)
     assert not controller.view["discount"]["byAmount"] and controller.view["entry"] == ""
@@ -3214,7 +3214,7 @@ def test_every_discount_choice_and_its_keypad_answer_to_touch(screen) -> None:
     enter(controller)
     for x, kind in ((504, "override"), (304, "amount"), (104, "percent")):
         tap(x, 172)
-        tap(60, 324)
+        tap(196, 324)
         assert controller.view["discount"]["kind"] == kind and controller.view["entry"] == "7"
     controller.closeDiscount()
 

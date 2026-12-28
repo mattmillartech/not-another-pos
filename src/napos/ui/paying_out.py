@@ -10,8 +10,8 @@ from typing import Any
 from PySide6.QtCore import Slot
 
 from .. import demo
-from ..domain.money import money
-from ..domain.payouts import CASH, Payee, PayeeKind, Rate
+from ..domain.money import line_total, money
+from ..domain.payouts import CASH, OTHER, Order, Payee, PayeeKind, Rate, check_order
 from ..services.access import Attempt
 from ..services.payouts import PayoutDesk, PayoutService
 from ..services.till import SaveFailed, Till
@@ -29,6 +29,30 @@ def demo_payees(till: Till) -> None:
             service.put_payee(Payee(0, kinds[kind], name))
     for unit, cents, who in demo.RATES:
         service.put_rate(Rate(0, unit, cents, kinds[who] if who else None))
+
+
+def demo_payouts(till: Till) -> None:
+    """Fill the payout history with invented payouts, none of them from the drawer, so Close day is left alone."""
+    service = PayoutService(till, till.cash_step)
+    payees = {payee.name: payee.id for payee in service.payees.values()}
+    rates = {rate.unit: rate.cents for rate in service.rates.values()}
+    for number, (name, unit, figure) in enumerate(demo.PAYOUTS):
+        if unit:
+            amount = line_total(rates[unit], figure)
+            order = Order(payees[name], amount, OTHER, "Sample", rates[unit], unit, figure)
+        else:
+            order = Order(payees[name], figure, OTHER, "Sample")
+        paid = check_order(order, till.cash_step)
+        service.book.save(f"sample-{number}", order, paid, demo.CLERKS[0], demo.ADMIN)
+
+
+def add_sample_payouts(till: Till) -> str:
+    """Give a till with no payees of its own the invented ones and their history. Says what it did."""
+    if PayoutService(till, till.cash_step).kinds:
+        return "This till has payees already, so nothing was added."
+    demo_payees(till)
+    demo_payouts(till)
+    return "Added sample payees, rates and payouts."
 
 
 class PayingOut(ControllerHost):

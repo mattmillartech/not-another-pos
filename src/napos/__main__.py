@@ -30,6 +30,7 @@ from .domain.scale import ScaleSimulator
 from .services.restore import Finished, RestoreError, Unfinished, restore
 from .services.till import Till, open_trial
 from .ui.controller import Controller, demo_till
+from .ui.paying_out import add_sample_payouts, demo_payouts
 from .ui.window import make_view
 
 RunMode = Literal["demo", "trial"]
@@ -47,6 +48,7 @@ class LaunchOptions:
     fullscreen: bool = False
     agent_dir: Path | None = None
     restore: Path | None = None  # a backup to put back into trial_dir, instead of starting the till
+    sample_payouts: bool = False  # add invented payees and payouts to trial_dir, instead of starting the till
 
 
 def parse_args(arguments: list[str]) -> LaunchOptions:
@@ -63,7 +65,16 @@ def parse_args(arguments: list[str]) -> LaunchOptions:
     parser.add_argument(
         "--restore", type=Path, metavar="BACKUP", help="put this backup into the --trial folder, then stop"
     )
+    parser.add_argument(
+        "--sample-payouts",
+        action="store_true",
+        help="add invented payees and payouts to a --trial folder that has none, then stop",
+    )
     chosen = parser.parse_args(arguments)
+    if chosen.sample_payouts:
+        if chosen.trial is None or chosen.fullscreen or chosen.agent_dir is not None or chosen.restore is not None:
+            parser.error("--sample-payouts takes --trial DIR and nothing else")
+        return LaunchOptions(mode="trial", trial_dir=chosen.trial, sample_payouts=True)
     if chosen.restore is not None:
         if chosen.trial is None or chosen.fullscreen or chosen.agent_dir is not None:
             parser.error("--restore takes --trial DIR and nothing else")
@@ -120,8 +131,10 @@ def controller_for(till: Till | None, hardware: Hardware | None = None) -> Contr
     if till is None:
         scale = ScaleSimulator(live=True)
         scale.set_reading(350, unit="kg", stable=True)
+        demo_shop = demo_till(CashDrawerSimulator())
+        demo_payouts(demo_shop)
         return Controller(
-            demo_till(CashDrawerSimulator()),
+            demo_shop,
             printer=ReceiptPrinterSimulator(),
             scanner=KeyboardScanner(),
             scale=scale,
@@ -191,6 +204,12 @@ def main(argv: list[str] | None = None) -> int:
             raise
         show_problem(str(error))
         return COULD_NOT_START
+    if options.sample_payouts and till is not None:
+        try:
+            print(add_sample_payouts(till))
+        finally:
+            till.close()
+        return 0
     app = QGuiApplication(sys.argv[:1])
     controller = controller_for(till)
     app.aboutToQuit.connect(controller.close)
