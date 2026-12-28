@@ -26,7 +26,7 @@ Item {
         property var row: ({})
         property bool strong: false
         width: 1008; height: 44
-        Label { x: 4; y: line.row.below ? 3 : 0; height: line.row.below ? 22 : 44; verticalAlignment: Text.AlignVCenter; width: screen.nameWidth - 12; font.pixelSize: 17; font.bold: line.strong; text: line.row.name || "" }
+        Label { x: 4; y: line.row.below ? 3 : 0; height: line.row.below ? 22 : 44; verticalAlignment: Text.AlignVCenter; width: screen.nameWidth - 12; font.pixelSize: 17; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 13; font.bold: line.strong; text: line.row.name || "" }
         Label { x: 4; y: 24; width: screen.nameWidth - 12; font.pixelSize: 14; color: "#4a545e"; text: line.row.below || "" }
         Repeater {
             model: line.row.cells || []

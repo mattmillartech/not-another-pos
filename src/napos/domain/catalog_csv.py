@@ -15,7 +15,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 from .money import ONE, money, parse_decimal, quantity_text
-from .sale import Product
+from .sale import Product, supplier_problem
 from .tax import NO_TAX
 
 MAX_CSV_BYTES = 5 * 1024 * 1024  # 5 MiB limit for offline till safety
@@ -37,6 +37,7 @@ CANONICAL_HEADERS: tuple[str, ...] = (
     "picture",
     "group_name",
     "size_label",
+    "supplier",
 )
 
 FIELD_LABELS: dict[str, str] = {
@@ -56,6 +57,7 @@ FIELD_LABELS: dict[str, str] = {
     "picture": "Picture file",
     "group_name": "Group name",
     "size_label": "Size label",
+    "supplier": "Supplier",
 }
 
 PRESET_LABELS: dict[str, str] = {
@@ -200,6 +202,7 @@ def export_catalog_csv(
                 sanitize_csv_cell((picture_files or {}).get(p.key, "")),
                 sanitize_csv_cell(p.group_name),
                 sanitize_csv_cell(p.size_label),
+                sanitize_csv_cell(p.supplier),
             ]
         )
     return buf.getvalue()
@@ -345,6 +348,7 @@ def build_mapping(headers: tuple[str, ...], preset: PresetName) -> dict[str, str
             "picture": _find_header(headers, ("picture", "picture file")),
             "group_name": _find_header(headers, ("group name", "group_name", "group")),
             "size_label": _find_header(headers, ("size label", "size_label", "size")),
+            "supplier": _find_header(headers, ("supplier",)),
         }
 
     if preset == "shopify":
@@ -366,6 +370,7 @@ def build_mapping(headers: tuple[str, ...], preset: PresetName) -> dict[str, str
             "picture": _find_header(headers, ("picture", "picture file")),
             "group_name": _find_header(headers, ("group name", "group_name", "group")),
             "size_label": _find_header(headers, ("size label", "size_label", "size")),
+            "supplier": _find_header(headers, ("supplier",)),
         }
 
     # Native or custom: match canonical names and common aliases.
@@ -388,6 +393,7 @@ def build_mapping(headers: tuple[str, ...], preset: PresetName) -> dict[str, str
         "picture": _find_header(headers, ("picture", "picture file")),
         "group_name": _find_header(headers, ("group name", "group_name", "group", "parent")),
         "size_label": _find_header(headers, ("size label", "size_label", "size", "variant", "option")),
+        "supplier": _find_header(headers, ("supplier",)),
     }
 
 
@@ -517,6 +523,8 @@ def _source_rows(parsed: ParsedCsv, mapping: Mapping[str, str], source: PresetNa
     shared = [
         h for h in (_find_header(headers, (alias,)) for alias in ("title", "type", "product category", "status")) if h
     ]
+    if supplier := mapping.get("supplier"):  # filled on the first row only, like the title
+        shared.append(supplier)
     options = [h for h in (_find_header(headers, (f"option{n} value",)) for n in (1, 2, 3)) if h]
     own = [h for h in (_find_header(headers, (alias,)) for alias in ("title", "variant sku", "variant price")) if h]
     first: dict[str, dict[str, str]] = {}  # the first row of each Shopify product
@@ -566,9 +574,9 @@ def _read_row(
 ) -> None:
     """Work out the product a row describes, starting from the one the till has.
 
-    Only mapped columns change anything. A blank barcode, code or tax rate is a
-    value: none, none and the till's default. Any other blank cell leaves the
-    product as it is.
+    Only mapped columns change anything. A blank barcode, code, tax rate, group,
+    size or supplier is a value: none, or the till's default tax. Any other blank
+    cell leaves the product as it is.
     """
 
     def cell(name: str) -> str:
@@ -623,6 +631,10 @@ def _read_row(
         values["size_label"] = " ".join(cell("size_label").split())
     elif row.size_label:
         values["size_label"] = row.size_label
+    if mapping.get("supplier"):  # a file without the column leaves each product's supplier alone
+        values["supplier"] = " ".join(cell("supplier").split())
+        if problem := supplier_problem(values["supplier"]):
+            row.fail("supplier", f"'{values['supplier']}' cannot be a supplier.", problem)
     if (hidden := flag("hidden")) is not None:
         values["hidden"] = hidden
     if cell("voucher_ok"):
@@ -760,6 +772,8 @@ def _changes(old: Product, new: Product, methods: Mapping[str, str]) -> str:
         changes.append(f"group {said(old.group_name)} -> {said(new.group_name)}")
     if old.size_label != new.size_label:
         changes.append(f"size {said(old.size_label)} -> {said(new.size_label)}")
+    if old.supplier != new.supplier:
+        changes.append(f"supplier {said(old.supplier)} -> {said(new.supplier)}")
     return ", ".join(changes)
 
 

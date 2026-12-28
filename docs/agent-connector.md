@@ -22,6 +22,9 @@ product key and pending, approved or rejected status. The connector can see up t
 decisions from the current access session. It cannot read the administrator's identity
 or audit details.
 
+A product's supplier is not in the catalogue the connector reads, and a proposal cannot set it.
+Approving a change or a picture leaves the supplier as it was. A new product starts with none.
+
 The exchange contains no sales, payments, payouts, payees, rates, cashier records,
 passcodes, discounts, vouchers, stock counts, current product picture bytes, or database
 keys. Catalogue text is shared as entered by the store. Keep personal information out of

@@ -35,7 +35,7 @@ Status: early implementation, not ready for real selling yet. The screens can be
 - Payouts to workers and suppliers: a saved rate times a quantity, fractions included, or a typed amount, from the cash drawer or paid another way. The kinds of payee, the payees and the rates are set up in the app. A supplier's payout can receive its stock, or go with stock received before. The history has totals per payee.
 - A day is closed by counting the drawer. What was counted is the float of the next one.
 - The drawer can be opened without a sale, cash taken out of it and float put in. Each one needs a reason and the admin passcode, unless the owner switches the passcode off in the settings, and is at most $10,000.00.
-- Reports of sales, vouchers to claim and payouts, for a period you choose. A sales report has one row per product, category, way of paying, day or clerk and the columns you pick. A layout can be saved under a name, looked at on screen and exported to CSV. Each report adds up to what Close day counted. There is no accounting integration: the figures are entered into the books by hand.
+- Reports of sales, vouchers to claim and payouts, for a period you choose. A sales report has one row per product, category, supplier, way of paying, day or clerk and the columns you pick. A layout can be saved under a name, looked at on screen and exported to CSV. Each report adds up to what Close day counted. There is no accounting integration: the figures are entered into the books by hand.
 - Control of the cash drawer.
 - Later: a local interface that lets software propose product and price changes. An admin approves them on the till with a passcode.
 
@@ -66,7 +66,7 @@ A catalogue without any sales data can be exported for sharing or for moving to 
 Rules for the data:
 
 - Money is stored as whole cents and weights as fixed-point numbers.
-- A sale line keeps the name, category, price, unit and discount as they were at the time. A payment keeps the rules of its method as they were at the time.
+- A sale line keeps the name, category, supplier, price, unit and discount as they were at the time. A payment keeps the rules of its method as they were at the time.
 - Sales are not edited. A refund is saved immediately as a new immutable record linked to the original sale (planned post-sale payment corrections will also be linked records rather than edits).
 - A payment reversed before its sale is finished leaves a record: checkout number, clerk, time, method, amount and who allowed it. It is written before the payment leaves the basket, and the database refuses to change or delete it.
 - Each payment is saved as it is taken, and a card payment before its amount goes into the terminal. What is saved goes in the step that saves the sale or records the reversal, so it is never lost and never counted twice.

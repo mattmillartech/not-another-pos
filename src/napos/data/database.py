@@ -627,6 +627,14 @@ MIGRATIONS = (
     ALTER TABLE pending_line ADD COLUMN group_name TEXT NOT NULL DEFAULT '';
     ALTER TABLE pending_line ADD COLUMN size_label TEXT NOT NULL DEFAULT '';
     """,
+    # 29: where each product was sourced. A sale line keeps what it was when sold. Lines sold before this
+    # have none: it was not recorded.
+    """
+    ALTER TABLE product ADD COLUMN supplier TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sale_line ADD COLUMN supplier TEXT NOT NULL DEFAULT '';
+    ALTER TABLE parked_line ADD COLUMN supplier TEXT NOT NULL DEFAULT '';
+    ALTER TABLE pending_line ADD COLUMN supplier TEXT NOT NULL DEFAULT '';
+    """,
 )
 
 

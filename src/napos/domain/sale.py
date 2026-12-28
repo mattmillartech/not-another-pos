@@ -9,6 +9,7 @@ from dataclasses import dataclass, field, replace
 from .discount import PERCENT_POINTS, STAFF, Discount, admin_discount_label, code_in, shares
 from .methods import FREE_CHANGE, MAX_CHANGE
 from .money import ONE, line_total, money, round_cash
+from .payouts import NAME_LENGTH
 from .refunds import CARDS, CASH, INVOICE, Method, clash
 from .scale import TARE_SOURCES
 from .tax import TaxSettings, tax_on
@@ -16,6 +17,18 @@ from .tax import TaxSettings, tax_on
 CUSTOM_LABEL = "Custom amount"
 MAX_CUSTOM = 100_000  # cents: the most one custom amount may be
 MAX_PICTURE_BYTES = 64 * 1024  # enough for a 320-pixel catalogue picture
+NO_SUPPLIER = "No supplier"  # what a report calls the products that have none
+CUSTOM_GROUP = "Custom amounts"  # and the lines that are not products
+
+
+def supplier_problem(name: str) -> str:
+    """What is wrong with this as a supplier's name, if anything. Blank is fine: it means none."""
+    if len(name) > NAME_LENGTH:
+        return f"Use {NAME_LENGTH} letters or fewer."
+    for reserved in (NO_SUPPLIER, CUSTOM_GROUP):
+        if name.casefold() == reserved.casefold():
+            return f"Reports use {reserved} for their own row. Choose another name."
+    return ""
 
 
 @dataclass(frozen=True)
@@ -38,6 +51,7 @@ class Product:
     favourite_order: int = 0  # position among pinned favourites; lower comes first
     group_name: str = ""  # optional parent group name for multi-size sell tiles
     size_label: str = ""  # optional size or variant label shown in the size picker and cart
+    supplier: str = ""  # optional: where the shop got it
 
     def __post_init__(self) -> None:
         if len(self.picture) > MAX_PICTURE_BYTES:

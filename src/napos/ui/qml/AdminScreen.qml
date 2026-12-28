@@ -157,8 +157,8 @@ Item {
         Btn { x: 360; width: 120; height: 52; visible: !detail.busy && !!a.key; text: "Rename"; onTapped: componentRoot.app.renameProduct() }
 
         Column {
-            y: 60
-            spacing: 8
+            y: 58
+            spacing: 7
             visible: !detail.busy && !!a.key
             Row {
                 spacing: 8
@@ -193,7 +193,11 @@ Item {
                 Btn { width: a.weighed ? 156 : 240; height: 48; size: 16; text: "Size: " + (a.sizeLabel || "none"); onTapped: componentRoot.app.editSize() }
                 Btn { width: 152; height: 48; size: 16; visible: !!a.weighed; text: "Default tare: " + (a.tareText || "none"); onTapped: componentRoot.app.editTare() }
             }
-            Label { visible: a.counted; font.pixelSize: 22; text: "In stock: " + a.stock }
+            Row {
+                spacing: 8
+                Btn { width: a.counted ? 232 : 480; height: 48; size: 16; text: "Supplier: " + (a.supplier || "none"); onTapped: componentRoot.app.editSupplier() }
+                Label { width: 240; height: 48; visible: a.counted; verticalAlignment: Text.AlignVCenter; font.pixelSize: 22; text: "In stock: " + a.stock }
+            }
             Row {
                 spacing: 8
                 visible: a.counted
