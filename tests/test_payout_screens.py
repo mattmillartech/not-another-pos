@@ -2,31 +2,17 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import pytest
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ.setdefault("QT_QUICK_BACKEND", "software")
-
-from PySide6.QtCore import QPoint, Qt, qInstallMessageHandler
-from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
 from trial import open_past_setup, wait_for_passcode
+from ui_helpers import enter
+from ui_helpers import tap as click_view
 
 from napos.devices import CashDrawerSimulator
 from napos.ui.controller import Controller, demo_till
 from napos.ui.window import make_view
-
-MESSAGES: list[str] = []
-
-
-def enter(controller: Controller, code: str = "1234") -> None:
-    for digit in code:
-        controller.lockKey(digit)
-    controller.lockOk()
-    wait_for_passcode(controller)
 
 
 def write(controller: Controller, text: str) -> None:
@@ -40,37 +26,29 @@ def press(controller: Controller, text: str) -> None:
         controller.key(pressed)
 
 
-@pytest.fixture(scope="module")
-def app() -> QGuiApplication:
-    qInstallMessageHandler(lambda kind, context, text: MESSAGES.append(text))
-    return QGuiApplication.instance() or QGuiApplication([])
-
-
-def shown(controller: Controller):
-    MESSAGES.clear()
+def shown(controller: Controller, messages: list[str]):
+    messages.clear()
     view = make_view(controller)
     view.show()
     QTest.qWait(50)
 
     def tap(x: int, y: int) -> None:
-        QTest.qWait(30)  # let what was just changed be laid out
-        QTest.mouseClick(view, Qt.MouseButton.LeftButton, pos=QPoint(x, y))
-        QTest.qWait(30)
+        click_view(view, x, y, before_ms=30)  # let what was just changed be laid out
 
     return view, tap
 
 
 @pytest.fixture
-def screen(app):
+def screen(app, qt_messages: list[str]):
     controller = Controller()
-    view, tap = shown(controller)
+    view, tap = shown(controller, qt_messages)
     controller.start("Alex")
     controller.go("payouts")
     enter(controller)
     QTest.qWait(30)
     yield controller, tap
     view.close()
-    errors = [m for m in MESSAGES if ".qml" in m]
+    errors = [m for m in qt_messages if ".qml" in m]
     assert not errors, errors
 
 
@@ -88,10 +66,10 @@ def passcode_by_touch(tap) -> None:
     tap(624, 492)  # OK
 
 
-def test_hours_are_paid_by_touch_and_only_once(app) -> None:
+def test_hours_are_paid_by_touch_and_only_once(app, qt_messages: list[str]) -> None:
     drawer = CashDrawerSimulator()
     controller = Controller(demo_till(drawer))
-    view, tap = shown(controller)
+    view, tap = shown(controller, qt_messages)
     controller.start("Alex")
     controller.go("admin")
     enter(controller)
@@ -124,7 +102,7 @@ def test_hours_are_paid_by_touch_and_only_once(app) -> None:
     tap(512, 676)  # Done
     assert payouts(controller)["mode"] == "payee" and payouts(controller)["payee"] == ""
     view.close()
-    assert not [m for m in MESSAGES if ".qml" in m]
+    assert not [m for m in qt_messages if ".qml" in m]
 
 
 def pay(controller: Controller, payee: str, typed: str, rate: int = 0, source: str = "cash") -> None:
@@ -311,10 +289,10 @@ def test_nothing_happens_without_the_admin(screen) -> None:
     assert controller.view["screen"] == "sell" and controller.view["lock"]
 
 
-def test_a_trial_is_set_up_from_nothing_and_keeps_its_payouts(app, tmp_path: Path) -> None:
+def test_a_trial_is_set_up_from_nothing_and_keeps_its_payouts(app, qt_messages: list[str], tmp_path: Path) -> None:
     till, _ = open_past_setup(tmp_path)
     controller = Controller(till)
-    view, tap = shown(controller)
+    view, tap = shown(controller, qt_messages)
     controller.start("Alex")
     controller.go("payouts")
     enter(controller)
@@ -367,7 +345,7 @@ def test_a_trial_is_set_up_from_nothing_and_keeps_its_payouts(app, tmp_path: Pat
     assert payouts(controller)["payees"] == []  # switched off
     view.close()
     till.close()
-    assert not [m for m in MESSAGES if ".qml" in m]
+    assert not [m for m in qt_messages if ".qml" in m]
     till, _ = open_past_setup(tmp_path)
     assert till.day_totals().payouts == 15375
     till.close()
@@ -393,7 +371,7 @@ def test_a_payout_that_does_not_save_can_be_tried_again(screen, monkeypatch: pyt
 
 
 @pytest.mark.parametrize("mode", ["demo", "trial"])
-def test_the_window_is_named_after_the_mode_it_runs_in(app, tmp_path: Path, mode: str) -> None:
+def test_the_window_is_named_after_the_mode_it_runs_in(app, qt_messages: list[str], tmp_path: Path, mode: str) -> None:
     controller = Controller(open_past_setup(tmp_path)[0]) if mode == "trial" else Controller()
-    view, _ = shown(controller)
+    view, _ = shown(controller, qt_messages)
     assert view.title() == f"Not Another POS ({mode})"

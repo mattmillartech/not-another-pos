@@ -2,78 +2,39 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ.setdefault("QT_QUICK_BACKEND", "software")
-
-from PySide6.QtCore import QPoint, Qt, qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
-from trial import wait_for_passcode
+from ui_helpers import ScreenHarness
 
 from napos import demo
 from napos.devices import CashDrawerSimulator, ReceiptPrinterSimulator
 from napos.domain.methods import OtherMethod
 from napos.services.till import open_trial
 from napos.ui.controller import Controller, demo_till
-from napos.ui.window import make_view
 
-MESSAGES: list[str] = []
 OTHERS, DEBIT, VOUCHERS, CREDIT, INVOICE = (120, 724), (72, 390), (208, 390), (72, 506), (208, 506)
 START, TAKE_ONCE, APPROVED, RECORD = (330, 724), (300, 580), (100, 440), (400, 724)
 
 
-@pytest.fixture(scope="module")
-def app() -> QGuiApplication:
-    qInstallMessageHandler(lambda kind, context, text: MESSAGES.append(text))
-    return QGuiApplication.instance() or QGuiApplication([])
-
-
-class Shop:
+class Shop(ScreenHarness):
     """The till's window, worked by touch and, for typing, by the slots that the keys call."""
 
-    def __init__(self, controller: Controller) -> None:
-        MESSAGES.clear()
-        self.app = controller
-        self.view = make_view(controller)
-        self.view.show()
-        QTest.qWait(50)
+    def __init__(self, controller: Controller, *, messages: list[str]) -> None:
+        super().__init__(controller, messages=messages, wait_ms=50)
 
-    def tap(self, at: tuple[int, int]) -> None:
-        QTest.qWait(30)  # let what was just changed be laid out
-        QTest.mouseClick(self.view, Qt.MouseButton.LeftButton, pos=QPoint(*at))
-        QTest.qWait(30)
+    def tap(self, at: tuple[int, int]) -> None:  # type: ignore[override]
+        self.tap_at(at[0], at[1], before_ms=30)  # let what was just changed be laid out
 
     def twice(self, at: tuple[int, int]) -> None:
         self.tap(at)
         self.tap(at)
 
-    def write(self, text: str) -> None:
-        for letter in text:
-            self.app.nameKey(letter)
-        self.app.nameOk()
-
-    def press(self, text: str) -> None:
-        for pressed in text:
-            self.app.key(pressed)
-
-    def enter(self, code: str = "1234") -> None:
-        for digit in code:
-            self.app.lockKey(digit)
-        self.app.lockOk()
-        wait_for_passcode(self.app)
-
-    def admin(self, screen: str) -> dict:
-        self.app.go(screen)
-        if self.app.view["lock"]:
-            self.enter()
-        QTest.qWait(30)
-        return self.app.view.get(screen, {})
+    def admin(self, screen: str = "admin", *, wait_ms: int = 30) -> dict:
+        return super().admin(screen, wait_ms=wait_ms)
 
     def pay(self, *keys: str) -> dict:
         for key in keys:
@@ -89,16 +50,11 @@ class Shop:
     def rows(self, sql: str) -> list[tuple]:
         return self.app.till.store.db.execute(sql).fetchall()
 
-    def close(self) -> None:
-        self.view.close()
-        errors = [m for m in MESSAGES if ".qml" in m]
-        assert not errors, errors
-
 
 @pytest.fixture
-def shop(app: QGuiApplication) -> Iterator[Shop]:
+def shop(app: QGuiApplication, qt_messages: list[str]) -> Iterator[Shop]:
     drawer = CashDrawerSimulator()
-    shop = Shop(Controller(demo_till(drawer), printer=ReceiptPrinterSimulator()))
+    shop = Shop(Controller(demo_till(drawer), printer=ReceiptPrinterSimulator()), messages=qt_messages)
     shop.drawer = drawer  # type: ignore[attr-defined]
     shop.app.start("Alex")
     yield shop
@@ -106,7 +62,7 @@ def shop(app: QGuiApplication) -> Iterator[Shop]:
 
 
 @pytest.fixture
-def trial(app: QGuiApplication, tmp_path: Path) -> Iterator[Callable[[], Shop]]:
+def trial(app: QGuiApplication, qt_messages: list[str], tmp_path: Path) -> Iterator[Callable[[], Shop]]:
     """A trial as its owner gets it, opened again after each stop."""
     opened: list[Shop] = []
 
@@ -117,7 +73,7 @@ def trial(app: QGuiApplication, tmp_path: Path) -> Iterator[Callable[[], Shop]]:
         till = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.people())
         if till.needs_setup:
             till.complete_setup("1234")
-        opened.append(Shop(Controller(till)))
+        opened.append(Shop(Controller(till), messages=qt_messages))
         opened[-1].app.start("Alex")
         return opened[-1]
 

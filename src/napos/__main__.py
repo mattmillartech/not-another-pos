@@ -35,6 +35,9 @@ from .ui.window import make_view
 RunMode = Literal["demo", "trial"]
 
 
+COULD_NOT_START = 3  # the till said why and gave up; the kiosk supervisor does not start it again
+
+
 @dataclass(frozen=True)
 class LaunchOptions:
     """Parsed command-line options for starting the till."""
@@ -182,11 +185,12 @@ def main(argv: list[str] | None = None) -> int:
             print(error, file=sys.stderr)
         else:
             show_problem(str(error))
-        return 1
+        return COULD_NOT_START
     except Exception as error:
-        if not in_terminal(sys.stderr):
-            show_problem(str(error))
-        raise
+        if in_terminal(sys.stderr):
+            raise
+        show_problem(str(error))
+        return COULD_NOT_START
     app = QGuiApplication(sys.argv[:1])
     controller = controller_for(till)
     app.aboutToQuit.connect(controller.close)
