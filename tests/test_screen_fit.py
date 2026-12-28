@@ -800,6 +800,7 @@ def test_agent_screen_cancel_request_batch_validation_and_separate_errors(
         assert all(item["proposed"].startswith("data:image/jpeg;base64,") for item in agent_view["pictureBatch"])
 
         # Both message (good) and agentError (red) remain visible simultaneously in separate slots.
+        app._agent_poll.stop()  # a poll would replace the injected error with the real one
         app._agent_error = "Queue warning: 1 unreadable proposal file was skipped."
         app.changed.emit()
         shop.read(f"Asked for pictures for {len(keys)} products.")

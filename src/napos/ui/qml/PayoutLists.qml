@@ -34,23 +34,23 @@ Item {
     Column {
         x: 532; y: 128; width: 480; spacing: 8
         visible: screen.picked
-        Label { width: 480; height: 40; font.pixelSize: 24; font.bold: true; text: screen.one.name || "" }
+        Label { width: 480; height: 40; font.pixelSize: Theme.fontHeading; font.bold: true; text: screen.one.name || "" }
         Btn { width: 480; height: 64; visible: screen.tab === "rates"; size: 20; text: "Change the price"; onTapped: screen.app.payoutPrice() }
         Btn { width: 480; height: 64; text: screen.tab === "rates" ? "Pays for: " + (screen.one.unit || "") : "Rename"; onTapped: screen.app.payoutRename() }
         Btn { width: 480; height: 64; visible: screen.tab !== "kinds"; text: (screen.tab === "rates" ? "For: " : "Kind: ") + (screen.one.detail || ""); onTapped: screen.app.payoutNextKind() }
         Btn { width: 480; height: 64; visible: screen.tab === "kinds"; selected: !!screen.one.bringsStock; text: screen.one.bringsStock ? "Brings stock: yes" : "Brings stock: no"; onTapped: screen.app.payoutBringsStock() }
         Btn { width: 480; height: 64; selected: !screen.one.active; text: screen.one.active ? "In use" : "Off: not offered when paying"; onTapped: screen.app.payoutActive() }
-        Label { width: 480; wrapMode: Text.WordWrap; color: "#4a545e"; text: "Payouts already made keep the names and rates they were made with." }
+        Label { width: 480; wrapMode: Text.WordWrap; color: Theme.textMuted; text: "Payouts already made keep the names and rates they were made with." }
     }
     Item {
         x: 532; y: 128
         visible: !!screen.p.pricing
-        Label { width: 480; font.pixelSize: 24; font.bold: true; text: "What one " + (screen.p.newUnit || screen.one.unit || "") + " pays" }
-        Label { y: 40; font.pixelSize: 40; text: "$" + (screen.v.entry || "0") }
+        Label { width: 480; font.pixelSize: Theme.fontHeading; font.bold: true; text: "What one " + (screen.p.newUnit || screen.one.unit || "") + " pays" }
+        Label { y: 40; font.pixelSize: Theme.fontDisplayMd; text: "$" + (screen.v.entry || "0") }
         Keypad { app: screen.app; y: 100; keyHeight: 64 }
         Btn { y: 396; width: 328; height: 64; primary: true; text: "Save rate"; enabled: screen.v.entry !== ""; onTapped: screen.app.payoutSavePrice() }
         Btn { x: 336; y: 396; width: 128; height: 64; text: "Cancel"; onTapped: screen.app.payoutPick(0) }
     }
-    Label { x: 532; y: 620; width: 480; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
+    Label { x: 532; y: 620; width: 480; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: screen.v.message }
     Btn { x: 532; y: 696; width: 480; height: 64; primary: true; visible: !screen.p.pricing; enabled: !!screen.p.canAdd; text: "New " + screen.thing; onTapped: screen.app.payoutAdd() }
 }
