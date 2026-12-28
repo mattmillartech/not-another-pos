@@ -2,20 +2,13 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import pytest
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ.setdefault("QT_QUICK_BACKEND", "software")
-
-from PySide6.QtCore import QRectF
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtQml import QQmlExpression, qmlContext
-from PySide6.QtQuick import QQuickItem
-from PySide6.QtTest import QTest
+from PySide6.QtQuick import QQuickView
 from trial import wait_for_passcode
+from ui_helpers import assert_no_text_overlap
 
 from napos import demo
 from napos.data import database
@@ -377,37 +370,11 @@ def test_admin_can_set_and_clear_group_and_size() -> None:
     assert app.products["bread"].size_label == ""
 
 
-def test_size_picker_and_admin_group_controls_fit_without_overlap() -> None:
-    qt_app = QGuiApplication.instance() or QGuiApplication([])
+def test_size_picker_and_admin_group_controls_fit_without_overlap(qt_app: QGuiApplication) -> None:
     assert qt_app
 
-    def check_no_overlap(view: object) -> None:
-        QTest.qWait(50)
-        found: list[tuple[str, QRectF]] = []
-
-        def look(item: QQuickItem) -> None:
-            if not item.isVisible():
-                return
-            if item.metaObject().className().startswith(("QQuickText", "Label_")) and item.property("text"):
-                wide, high = item.property("contentWidth"), item.property("contentHeight")
-                across, down = (
-                    QQmlExpression(qmlContext(item), item, name).evaluate()[0]
-                    for name in ("effectiveHorizontalAlignment", "verticalAlignment")
-                )
-                left = {2: 1.0, 4: 0.5}.get(across, 0.0) * (item.width() - wide)
-                top = {64: 1.0, 128: 0.5}.get(down, 0.0) * (item.height() - high)
-                at = item.mapRectToScene(QRectF(left, top, wide, high))
-                assert not item.property("truncated"), item.property("text")
-                assert QRectF(0, 0, 1024, 768).contains(at), (item.property("text"), at)
-                found.append((item.property("text"), at))
-            for child in item.childItems():
-                look(child)
-
-        look(view.rootObject())  # type: ignore[attr-defined]
-        for idx, (text_a, rect_a) in enumerate(found):
-            for text_b, rect_b in found[idx + 1 :]:
-                shared = rect_a.intersected(rect_b)
-                assert shared.width() <= 1 or shared.height() <= 4, (text_a, rect_a, text_b, rect_b)
+    def check_no_overlap(view: QQuickView) -> None:
+        assert_no_text_overlap(view, check_truncated=True)
 
     products = [
         *_coffee_catalog(),

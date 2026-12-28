@@ -7,10 +7,20 @@ behind. So the collector only runs here, between tests, on the main thread.
 The app itself makes one window and keeps it.
 """
 
+from __future__ import annotations
+
 import gc
+import os
 from collections.abc import Iterator
+from typing import TYPE_CHECKING
 
 import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("QT_QUICK_BACKEND", "software")
+
+if TYPE_CHECKING:
+    from PySide6.QtGui import QGuiApplication
 
 
 @pytest.fixture(autouse=True)
@@ -19,3 +29,33 @@ def _collect_leftovers() -> Iterator[None]:
     yield
     gc.collect()
     gc.enable()
+
+
+@pytest.fixture(scope="session")
+def qt_app() -> QGuiApplication:
+    from PySide6.QtGui import QGuiApplication
+
+    from napos.ui.window import use_bundled_font
+
+    instance = QGuiApplication.instance()
+    if not isinstance(instance, QGuiApplication):
+        instance = QGuiApplication([])
+    use_bundled_font()
+    return instance
+
+
+@pytest.fixture(scope="session")
+def app(qt_app: QGuiApplication) -> QGuiApplication:
+    return qt_app
+
+
+@pytest.fixture
+def qt_messages() -> Iterator[list[str]]:
+    from PySide6.QtCore import qInstallMessageHandler
+
+    messages: list[str] = []
+    before = qInstallMessageHandler(lambda kind, context, text: messages.append(text))
+    try:
+        yield messages
+    finally:
+        qInstallMessageHandler(before)
