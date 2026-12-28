@@ -16,7 +16,7 @@ from napos.data import database
 from napos.data.corrections import CorrectionStore
 from napos.data.keys import create_key, read_key
 from napos.data.reports import Reach, ReportStore
-from napos.data.store import RefundChanged, Store
+from napos.data.store import RefundChanged
 from napos.devices import CashDrawerSimulator
 from napos.domain.corrections import corrected_amount
 from napos.domain.methods import OtherMethod
@@ -599,12 +599,19 @@ def test_a_backup_from_before_corrections_restores_migrates_and_can_be_corrected
     with monkeypatch.context() as old:
         old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:30])
         db = database.connect(folder / "till.db", key)
-        store = Store(db)
-        store.initialise(demo.PRODUCTS, demo.TAX)
-        sale = Sale(cash_step=5)
-        sale.add(store.products(["pie"])[0])
-        sale.pay_exact("Debit", sale.due)
-        number = store.save_sale("old", "Alex", sale)
+        db.execute("INSERT INTO setting VALUES ('setup.done', '1')")
+        db.execute("INSERT INTO product (key, name, price, category) VALUES ('pie', 'Apple pie', 650, 'Bakery')")
+        db.execute(
+            "INSERT INTO sale (id, checkout, at, clerk, total, rounding)"
+            " VALUES (1, 'old', '2026-03-14T10:05:00+00:00', 'Alex', 650, 0)"
+        )
+        db.execute(
+            "INSERT INTO sale_line (sale_id, position, product_key, name, price, unit, quantity, net,"
+            " typed_weight, tax_points, tax, tax_included, category)"
+            " VALUES (1, 0, 'pie', 'Apple pie', 650, '', 1000, 650, 0, 0, 0, 0, 'Bakery')"
+        )
+        db.execute("INSERT INTO payment VALUES (1, 0, 'Debit', 650, 650, 0, 0, 0, 0, 0)")
+        number = 1
         database.backup(db, saved, key)
         db.close()
     assert main(["--restore", str(saved), "--trial", str(folder)]) == 0
