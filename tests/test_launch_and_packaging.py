@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import importlib.machinery
+import importlib.util
 import os
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 from trial import open_past_setup
@@ -247,3 +252,104 @@ def test_starter_packaging_templates_exist_and_match_pyproject() -> None:
     cmd = (ROOT / "packaging" / "windows" / "napos-kiosk-startup.cmd").read_text(encoding="utf-8")
     assert "--trial" in cmd and "--fullscreen" in cmd
     assert "LOCALAPPDATA" in cmd
+
+
+def _load_windows_supervisor() -> ModuleType:
+    path = ROOT / "packaging" / "windows" / "napos-kiosk-watch.pyw"
+    loader = importlib.machinery.SourceFileLoader("napos_kiosk_watch", str(path))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec is not None
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def test_windows_kiosk_supervisor_clean_exit_does_not_restart(monkeypatch: pytest.MonkeyPatch) -> None:
+    supervisor = _load_windows_supervisor()
+    assert supervisor.RESTART_DELAY_SECONDS == 3.0
+
+    commands: list[list[str]] = []
+    sleeps: list[float] = []
+
+    def fake_run(command: list[str], *, check: bool = False) -> subprocess.CompletedProcess[bytes]:
+        assert check is False
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(supervisor.subprocess, "run", fake_run)
+    monkeypatch.setattr(supervisor.time, "sleep", sleeps.append)
+
+    code = supervisor.supervise(["--trial", r"C:\Users\till\AppData\Local\napos\till", "--fullscreen"])
+
+    assert code == 0
+    assert commands == [
+        [sys.executable, "-I", "-m", "napos", "--trial", r"C:\Users\till\AppData\Local\napos\till", "--fullscreen"]
+    ]
+    assert sleeps == []
+
+
+def test_windows_kiosk_supervisor_restarts_after_nonzero_exit(monkeypatch: pytest.MonkeyPatch) -> None:
+    supervisor = _load_windows_supervisor()
+
+    return_codes = iter([1, 3221225477, 0])
+    commands: list[list[str]] = []
+    sleeps: list[float] = []
+
+    def fake_run(command: list[str], *, check: bool = False) -> subprocess.CompletedProcess[bytes]:
+        assert check is False
+        commands.append(command)
+        return subprocess.CompletedProcess(command, next(return_codes))
+
+    monkeypatch.setattr(supervisor.subprocess, "run", fake_run)
+    monkeypatch.setattr(supervisor.time, "sleep", sleeps.append)
+
+    code = supervisor.supervise(
+        ["--trial", r"C:\till", "--fullscreen"],
+        executable=r"C:\Program\napos-runtime\pythonw.exe",
+    )
+
+    assert code == 0
+    assert (
+        commands
+        == [[r"C:\Program\napos-runtime\pythonw.exe", "-I", "-m", "napos", "--trial", r"C:\till", "--fullscreen"]] * 3
+    )
+    assert sleeps == [3.0, 3.0]
+
+
+def test_windows_installer_supervisor_and_cli_wrapper_packaging() -> None:
+    watch = (ROOT / "packaging" / "windows" / "napos-kiosk-watch.pyw").read_text(encoding="utf-8")
+    assert "till.key" not in watch
+    assert "PRAGMA key" not in watch
+
+    cli_cmd = (ROOT / "packaging" / "windows" / "napos.cmd").read_text(encoding="utf-8")
+    assert cli_cmd.splitlines() == [
+        "@echo off",
+        '"%~dp0napos-runtime\\python.exe" -I -m napos %*',
+    ]
+    assert "till.key" not in cli_cmd
+    assert "PRAGMA key" not in cli_cmd
+
+    iss = (ROOT / "packaging" / "windows" / "napos.iss").read_text(encoding="utf-8")
+    assert "PrivilegesRequired=lowest" in iss
+    assert "ChangesEnvironment=yes" in iss
+    assert "HKEY_LOCAL_MACHINE" not in iss
+    assert "HKLM" not in iss
+    assert "function TillIsRunning(): Boolean;" in iss
+    assert (
+        'Name: "{userprograms}\\Not Another POS"; Filename: "{app}\\napos-runtime\\pythonw.exe"; '
+        'Parameters: "-I -m napos --trial ""{localappdata}\\napos\\till"""; WorkingDir: "{app}"'
+    ) in iss
+    assert (
+        'Name: "{userstartup}\\Not Another POS"; Filename: "{app}\\napos-runtime\\pythonw.exe"; '
+        'Parameters: "-I ""{app}\\napos-kiosk-watch.pyw"" --trial ""{localappdata}\\napos\\till"" --fullscreen"; '
+        'WorkingDir: "{app}"; Tasks: kiosk'
+    ) in iss
+    assert "HKEY_CURRENT_USER, 'Environment', 'Path'" in iss
+    assert "CurStepChanged" in iss
+    assert "CurUninstallStepChanged" in iss
+    assert "till.key" not in iss
+    assert "PRAGMA key" not in iss
+
+    build_ps1 = (ROOT / "packaging" / "ci" / "build-windows.ps1").read_text(encoding="utf-8")
+    assert 'Copy-Item "$root\\packaging\\windows\\napos-kiosk-watch.pyw" $payload' in build_ps1
+    assert 'Copy-Item "$root\\packaging\\windows\\napos.cmd" $payload' in build_ps1
