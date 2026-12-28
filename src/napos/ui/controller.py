@@ -706,7 +706,6 @@ class Controller(
         self._setup_message = ""
         self._emit()
 
-    @Slot(str)
     def setupKey(self, digit: str) -> None:
         if (
             self.till.needs_setup
@@ -827,7 +826,6 @@ class Controller(
         lengths = [length(one.passcode) for one in asked if one.passcode]
         return max(lengths) if lengths and all(lengths) else DIGITS[-1]
 
-    @Slot(str)
     def lockKey(self, digit: str) -> None:
         if (
             self._lock
