@@ -280,7 +280,7 @@ Item {
     Message {
         app: screen.app
         x: 520
-        y: 664
+        y: 658
         width: 496
         height: 34
         font.pixelSize: Theme.fontBodySm
@@ -290,9 +290,9 @@ Item {
     Btn {
         objectName: "customerNewBtn"
         x: 520
-        y: 704
+        y: 696
         width: 204
-        height: 56
+        height: 64
         primary: true
         text: "New customer"
         onTapped: screen.app.customerNew()
@@ -300,9 +300,9 @@ Item {
     Btn {
         objectName: "customerToggleActiveBtn"
         x: 840
-        y: 704
+        y: 696
         width: 176
-        height: 56
+        height: 64
         visible: screen.picked
         text: screen.one.active ? "Deactivate" : "Reactivate"
         onTapped: screen.app.customerToggleActive()

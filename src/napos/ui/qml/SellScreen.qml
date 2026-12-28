@@ -429,7 +429,6 @@ Item {
                 width: 148
                 height: 52
                 size: 16
-                primary: true
                 text: "New customer"
                 onTapped: componentRoot.app.sellCustomerStartNew()
             }
