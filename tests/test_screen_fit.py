@@ -526,7 +526,7 @@ def test_setup_screen_keypad_disables_ok_until_ready_and_completes_setup(
         setup_shop.read("\u232b")
         ok = setup_shop.button("OK")
         assert ok.property("primary") is True
-        assert not ok.isEnabled() and ok.property("color").name() == "#e4e4e4"
+        assert not ok.isEnabled() and ok.property("color").name() == "#dde1e5"
 
         # Clicking disabled OK does not invoke setupOk
         setup_shop.tap("OK")
