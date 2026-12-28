@@ -79,13 +79,22 @@ def open_port(port: str, baud: int) -> Link:
     return serial.Serial(port, baud, timeout=READ_WAIT)  # 8 data bits, no parity, 1 stop bit
 
 
+# How pyserial's Windows backend begins what it says when a port it had open stops working.
+_LOST_ON_WINDOWS = ("ClearCommError failed", "ReadFile failed", "GetOverlappedResult failed", "WriteFile failed")
+
+
 def _port_fault(port: str, error: BaseException) -> str:
-    cause = error.__cause__
+    unplugged = f"{port} was not found or the scale was unplugged."
+    # pyserial raises its own error inside the handler for the system's, mostly without `from`.
+    cause = error.__cause__ or error.__context__
     code = getattr(error, "errno", None)
     if code is None and cause is not None:
         code = getattr(cause, "errno", None)
     # pyserial's Windows backend embeds WinError's repr in SerialException.
     detail = str(error) if isinstance(error, serial.SerialException) else ""
+    # The port was open and was ours, so "access denied" here does not mean that another program has it.
+    if detail.startswith(_LOST_ON_WINDOWS) or "device disconnected" in detail:
+        return unplugged
     if (
         isinstance(error, PermissionError)
         or isinstance(cause, PermissionError)
@@ -101,7 +110,7 @@ def _port_fault(port: str, error: BaseException) -> str:
         or code in (errno.ENOENT, errno.ENODEV, errno.EIO)
         or ": FileNotFoundError(" in detail
     ):
-        return f"{port} was not found or the scale was unplugged."
+        return unplugged
     return f"{port} cannot be read. Another program may be using it."
 
 

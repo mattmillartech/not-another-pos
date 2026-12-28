@@ -516,6 +516,52 @@ def test_serial_scale_classifies_chained_permission_cause_and_read_unplug(monkey
         unplugged.close()
 
 
+def read_failed_after_an_error() -> serial.SerialException:
+    """As pyserial's Linux backend raises it: inside the handler, without `from`."""
+    try:
+        raise OSError(errno.EIO, "Input/output error")
+    except OSError as error:
+        try:
+            raise serial.SerialException(f"read failed: {error}")  # noqa: B904
+        except serial.SerialException as raised:
+            return raised
+
+
+# The words pyserial uses, on each system, once a port that was open goes away.
+UNPLUGGED = [
+    (
+        "linux",
+        serial.SerialException(
+            "device reports readiness to read but returned no data "
+            "(device disconnected or multiple access on port?)"
+        ),
+    ),
+    ("linux", read_failed_after_an_error()),
+    ("win32", serial.SerialException("ClearCommError failed (PermissionError(13, 'Access is denied.', None, 5))")),
+    ("win32", serial.SerialException("ClearCommError failed (OSError(22, 'Not recognized.', None, 22))")),
+    ("win32", serial.SerialException("ReadFile failed (PermissionError(13, 'Access is denied.', None, 5))")),
+    ("win32", serial.SerialException("GetOverlappedResult failed (PermissionError(13, 'Denied.', None, 5))")),
+]
+
+
+@pytest.mark.parametrize(("platform_name", "error"), UNPLUGGED)
+def test_serial_scale_says_that_a_port_which_went_away_was_unplugged(
+    platform_name: str, error: serial.SerialException, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(serial_scale, "platform", platform_name)
+
+    class Disconnecting(Port):
+        def read(self, size: int = 1) -> bytes:
+            raise error
+
+    scale = SerialScale("PORT9", 9600, opener=lambda name, baud: Disconnecting(b""))
+    try:
+        until(lambda: scale.status().message == "PORT9 was not found or the scale was unplugged.")
+        assert not scale.status().connected
+    finally:
+        scale.close()
+
+
 def test_list_serial_ports_includes_symlinks(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[bool] = []
 
