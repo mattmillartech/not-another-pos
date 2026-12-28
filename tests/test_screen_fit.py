@@ -1131,3 +1131,53 @@ def test_every_corrected_way_can_be_read_at_the_close(shop: Shop) -> None:
     assert app._open_close_history(2) == ""
     app._emit()
     read_the_list()
+
+
+def test_the_corrections_button_and_a_backup_warning_share_the_header(shop: Shop, tmp_path: Path) -> None:
+    till, _ = open_past_setup(tmp_path / "till")
+    shop.view.setSource(QUrl())
+    shop.view.close()
+    shop.app = app = Controller(till)
+    shop.view = make_view(app)
+    shop.view.show()
+
+    def header() -> None:
+        shop.read("NO BACKUP SET UP")
+        shop.read("Payments corrected\nincl. closed days")
+        words = [words for words in shop.words() if words.at.bottom() <= 56]
+        for number, one in enumerate(words):
+            assert not one.cut and one.size >= 15, one
+            assert not any(one.at.intersects(other.at) for other in words[number + 1 :]), one
+
+    def corrected_day() -> None:
+        old = sold_on(shop)
+        day = DayCloseService(till)
+        day.save_count(0, 0)
+        day.finish("Admin", 0, False)
+        book = CorrectionStore(till.store)
+        for number in (old, sold_on(shop)):
+            book.correct(f"r{number}", number, book.standing(number)[0], "Cash", "Wrong button", "Alex", "Admin")
+        till.saved()
+
+    try:
+        app.start("Alex")
+        corrected_day()
+        admin(app, "close")
+        close = app.view["close"]
+        header()
+        shop.press(close["expected"].lstrip("$").replace(",", "").replace(".", ""))
+        app.saveCount()
+        app.finishDay()
+        if app.view["close"].get("confirming"):
+            app.confirmClose()
+        header()
+        app.closeDone()
+        app.go("sell")
+        admin(app, "reports")
+        assert app._open_close_history(2) == ""
+        app._emit()
+        header()
+    finally:
+        shop.view.setSource(QUrl())
+        app.close()
+        till.close()
