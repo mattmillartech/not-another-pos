@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from PySide6.QtCore import QPoint, QRectF
 from PySide6.QtGui import QGuiApplication
+from PySide6.QtQml import QQmlProperty
 from PySide6.QtQuick import QQuickItem, QQuickView
 from PySide6.QtTest import QTest
 from trial import wait_for_passcode
@@ -390,9 +391,7 @@ def _assert_action_row_spans_left_pane(view: QQuickView, labels: list[str]) -> N
         assert round(right.left() - left.right()) == 8, (left, right)
 
 
-def test_sell_screen_cart_remove_subtle_scan_pill_and_toolbar_alignment(
-    app: QGuiApplication, qt_messages: list[str]
-) -> None:
+def test_sell_screen_cart_remove_scan_field_and_toolbar_alignment(app: QGuiApplication, qt_messages: list[str]) -> None:
     controller = Controller()
     controller.start("Alex")
     qt_messages.clear()
@@ -407,8 +406,9 @@ def test_sell_screen_cart_remove_subtle_scan_pill_and_toolbar_alignment(
         remove_btns = _find_visible_btns(view, "Remove")
         assert len(remove_btns) == 4
         for btn in remove_btns:
-            assert btn.property("subtle") is True
-            assert btn.property("danger") is False
+            assert btn.property("danger") is False and btn.property("primary") is False
+            assert btn.property("color").name() == "#ffffff"
+            assert btn.property("edge").name() == "#6b7580"  # as strong as every other button
             assert btn.height() >= 48
 
         clear_btn = _find_visible_btn(view, "Clear")
@@ -417,6 +417,9 @@ def test_sell_screen_cart_remove_subtle_scan_pill_and_toolbar_alignment(
         pill = next(
             item for item in _walk(view.rootObject()) if item.isVisible() and item.objectName() == "scanStatusPill"
         )
+        assert pill.property("color").name() == "#ffffff"
+        border = QQmlProperty(pill, "border.color").read(), QQmlProperty(pill, "border.width").read()
+        assert (border[0].name(), border[1]) == ("#6b7580", 1)  # it can be tapped, so it has an edge
         search_btn = _find_visible_btn(view, "Search")
         custom_btn = _find_visible_btn(view, "Custom amount")
         pill_rect = pill.mapRectToScene(QRectF(0, 0, pill.width(), pill.height()))
@@ -439,6 +442,14 @@ def test_sell_screen_cart_remove_subtle_scan_pill_and_toolbar_alignment(
         _tap_item(view, pill)
         assert controller.view["naming"]
         controller.nameCancel()
+
+        # Once something is found it only says so.
+        controller.openSearch()
+        for letter in "pie":
+            controller.nameKey(letter)
+        controller.nameOk()
+        _tap_item(view, pill)
+        assert not controller.view["naming"]
     finally:
         view.close()
     assert not [m for m in qt_messages if ".qml" in m]
@@ -479,6 +490,10 @@ def test_sell_screen_inline_keypads_centered_with_full_width_action_rows(
         controller.key("2")
         controller.key("0")
         QTest.qWait(40)
+        preview = _find_visible_text(view, controller.view["discount"]["preview"])
+        assert preview is not None
+        assert preview.property("color").name() == "#16202a"  # what will be charged is not faint
+        assert preview.property("minimumPixelSize") >= 14
         assert round(_find_visible_keypad(view).mapToScene(QPoint(0, 0)).x()) == 144
         _assert_action_row_spans_left_pane(view, ["Cancel", "Apply"])
         _assert_no_text_overlap(view)
@@ -510,6 +525,12 @@ def test_sell_screen_inline_keypads_centered_with_full_width_action_rows(
         assert round(_find_visible_keypad(view).mapToScene(QPoint(0, 0)).x()) == 144
         _assert_action_row_spans_left_pane(view, ["Cancel", controller.weighing["action"]])
         _assert_no_text_overlap(view)
+        said = "That weight could not be taken. Check the container and the tare, then type the weight again."
+        controller._emit(said)
+        QTest.qWait(40)
+        message = _find_visible_text(view, said)
+        assert message is not None
+        assert message.property("contentHeight") <= message.height() and not message.property("truncated")
         controller.cancelEntry()
 
         # 4. Custom amount panel with tax enabled
@@ -527,6 +548,12 @@ def test_sell_screen_inline_keypads_centered_with_full_width_action_rows(
         assert round(_find_visible_keypad(view).mapToScene(QPoint(0, 0)).x()) == 144
         _assert_action_row_spans_left_pane(view, ["Cancel", controller.view["custom"]["action"]])
         _assert_no_text_overlap(view)
+        # The tax switch changes the total, so it comes before Add, beside the keys.
+        tax = _find_visible_btn(view, controller.view["custom"]["taxText"])
+        keys = _find_visible_keypad(view)
+        add = _find_visible_btn(view, controller.view["custom"]["action"])
+        assert tax.mapToScene(QPoint(0, int(tax.height()))).y() < add.mapToScene(QPoint(0, 0)).y()
+        assert tax.mapToScene(QPoint(0, 0)).x() >= keys.mapToScene(QPoint(int(keys.width()), 0)).x() + 8
         controller.cancelCustomAmount()
     finally:
         view.close()
@@ -556,7 +583,13 @@ def test_sell_screen_inline_keypads_centered_with_full_width_action_rows(
         offline_controller.key("2")
         offline_controller.key("5")
         QTest.qWait(40)
-        assert round(_find_visible_keypad(offline_view).mapToScene(QPoint(0, 0)).x()) == 144
+        # With the warning up the keys stay at the left, full height, and the warning is whole beside them.
+        keys = _find_visible_keypad(offline_view)
+        assert round(keys.mapToScene(QPoint(0, 0)).x()) == 8
+        assert all(key.height() >= 64 for key in _find_visible_btns(offline_view, "7"))
+        warning = _find_visible_text(offline_view, offline_controller.weighing["scaleWarning"])
+        assert warning is not None and not warning.property("truncated")
+        assert warning.property("font").pixelSize() >= 14
         _assert_action_row_spans_left_pane(offline_view, ["Cancel", offline_controller.weighing["action"]])
         _assert_no_text_overlap(offline_view)
     finally:
