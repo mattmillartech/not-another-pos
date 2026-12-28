@@ -134,7 +134,9 @@ def _write(database: Path, made: Path, key: bytes) -> None:
             old = _removable(made.parent, made.name)
             freed = sum(path.stat().st_size for path in old)
             # Where something else has filled the drive, giving up the history would gain nothing.
-            if not old or shutil.disk_usage(made.parent).free + freed < database.stat().st_size:
+            log = database.with_name(f"{database.name}-wal")
+            needed = database.stat().st_size + (log.stat().st_size if log.exists() else 0)
+            if not old or shutil.disk_usage(made.parent).free + freed < needed:
                 raise
             old[0].unlink()
 
@@ -170,7 +172,8 @@ class Backups:
         self.database = database
         self.till_folder = database.parent
         self._key = key
-        self._writing = threading.Lock()  # one copy at a time: each clears the others' half copies
+        # One copy at a time to a folder, as each clears the others' half copies there.
+        self._writing: dict[Path, threading.Lock] = {}
         folder = store.setting("backup.folder")
         last_good = store.setting("backup.last_good")
         self.folder = Path(folder) if folder else None
@@ -188,10 +191,9 @@ class Backups:
 
     def chosen(self, folder: Path) -> None:
         """Back up to `folder` from now on, starting at once."""
-        self.store.put_setting("backup.folder", str(folder))
-        self.folder, self.failed_at, self.error = folder, None, ""
-        self.last_good = None  # what is there is in another place; this one has no copy yet
-        self.store.put_setting("backup.last_good", "")
+        # The last good copy is in another place; this one has none yet.
+        self.store.put_settings({"backup.folder": str(folder), "backup.last_good": ""})
+        self.folder, self.last_good, self.failed_at, self.error = folder, None, None, ""
 
     def due(self, now: float) -> bool:
         return self.folder is not None and due(self.last_good, self.failed_at, now)
@@ -206,16 +208,19 @@ class Backups:
             raise ValueError("no backup folder is chosen")
         database, key = self.database, self._key
 
+        writing = self._writing.setdefault(folder, threading.Lock())
+
         def write() -> None:
-            with self._writing:
+            with writing:
                 snapshot(database, key, folder, now)
 
         return write
 
-    def finished(self, started: float, error: BaseException | None) -> None:
+    def finished(self, started: float, error: BaseException | None, ended: float) -> None:
         if error is not None:
             logging.getLogger(__name__).warning("the backup failed: %s", error)
-            self.failed_at, self.error = started, problem(error)
+            # From when it ended: one slow to fail would otherwise be tried again at once.
+            self.failed_at, self.error = ended, problem(error)
             return
         self.failed_at, self.error, self.last_good = None, "", started
         try:

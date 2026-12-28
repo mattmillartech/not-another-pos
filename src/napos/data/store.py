@@ -625,8 +625,12 @@ class Store:
         return str(row[0]) if row else ""
 
     def put_setting(self, name: str, value: str) -> None:
+        self.put_settings({name: value})
+
+    def put_settings(self, values: dict[str, str]) -> None:
+        """Save several that only make sense together: all of them, or none."""
         with transaction(self.db):
-            self.db.execute("INSERT OR REPLACE INTO setting VALUES (?, ?)", (name, value))
+            self.db.executemany("INSERT OR REPLACE INTO setting VALUES (?, ?)", values.items())
 
     # ----- shop profile -----
 

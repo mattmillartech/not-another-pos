@@ -364,7 +364,10 @@ def test_files_left_by_a_restore_that_was_cut_off_are_removed_under_the_lock(
     shop: tuple[Path, Path, bytes, dict[str, Any]],
 ) -> None:
     folder, copy, _, taken = shop
-    stale = [folder / name for name in ("till.db.restore-dead", "till.db.restore-dead-wal", "till.key.restore-dead")]
+    stale = [
+        folder / name
+        for name in ("till.db.restore-0123abcd", "till.db.restore-0123abcd-wal", "till.key.restore-0123abcd")
+    ]
     for path in stale:
         path.write_bytes(b"half a copy")
     till, _ = open_past_setup(folder)
@@ -381,7 +384,7 @@ def test_a_leftover_chosen_as_the_backup_is_not_removed_first(
     shop: tuple[Path, Path, bytes, dict[str, Any]],
 ) -> None:
     folder, copy, _, taken = shop
-    left = folder / "till.db.restore-dead"
+    left = folder / "till.db.restore-0123abcd"
     shutil.copyfile(copy, left)
     restore.restore(left, folder, never_asked)
     assert read_totals(folder) == taken
@@ -414,3 +417,155 @@ def test_the_figures_show_what_was_refunded_by_method(
     said = capsys.readouterr().out
     for way, cents in given.items():
         assert f"Refunded by {way}: ${cents / 100:,.2f}" in said
+
+
+# ----- a restore that fails leaves no key behind -----
+
+
+@pytest.mark.parametrize("there", ["a database", "nothing"])
+def test_a_failed_restore_takes_back_the_key_it_wrote(
+    shop: tuple[Path, Path, bytes, dict[str, Any]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, there: str
+) -> None:
+    folder, copy, key, _ = shop
+    if there == "a database":
+        (folder / "till.key").unlink()
+    else:
+        folder = tmp_path / "clean"
+        folder.mkdir()
+    before = contents(folder)
+    fail_the_rename_into_place(monkeypatch, folder, OSError("the disk is failing"))
+    with pytest.raises(OSError, match="failing"):
+        restore.restore(copy, folder, lambda: recovery_text(key))
+    assert contents(folder) == before
+
+
+def test_the_key_stays_when_files_cannot_be_put_back(
+    shop: tuple[Path, Path, bytes, dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder, copy, key, _ = shop
+    (folder / "till.key").unlink()
+    real = Path.rename
+
+    def fail(path: Path, target: Path) -> Path:
+        if Path(target) == folder / "till.db":
+            raise OSError("the disk is failing")
+        return real(path, target)
+
+    monkeypatch.setattr(Path, "rename", fail)
+    with pytest.raises(restore.PutBackFailed):
+        restore.restore(copy, folder, lambda: recovery_text(key))
+    assert read_key(folder / "till.key") == key  # a folder with neither would start a new ledger
+
+
+# ----- whose files they are -----
+
+
+def test_a_till_folder_of_another_account_is_refused(
+    shop: tuple[Path, Path, bytes, dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder, copy, _, _ = shop
+    before = sorted(path.name for path in folder.iterdir()), contents(folder)
+    (folder / "till.lock").unlink()
+    monkeypatch.setattr(restore, "_account", lambda: restore._owner(folder) + 1)
+    with pytest.raises(restore.RestoreError, match="another account"):
+        restore.restore(copy, folder, never_asked)
+    assert not (folder / "till.lock").exists()  # nothing was made that the till could not open
+    assert contents(folder) == before[1]
+
+
+@pytest.mark.parametrize(("account", "refused"), [(0, True), (1000, False)])
+def test_the_administrator_does_not_make_a_till_folder_inside_somebody_elses(
+    shop: tuple[Path, Path, bytes, dict[str, Any]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    account: int,
+    refused: bool,
+) -> None:
+    _, copy, key, _ = shop
+    folder = tmp_path / "new"
+    monkeypatch.setattr(restore, "_account", lambda: account)
+    monkeypatch.setattr(restore, "_owner", lambda path: 4242)
+    if refused:
+        with pytest.raises(restore.RestoreError, match="another account"):
+            restore.restore(copy, folder, lambda: recovery_text(key))
+        assert not folder.exists()
+    else:
+        assert restore.restore(copy, folder, lambda: recovery_text(key)).sales == 2
+
+
+# ----- a check that could not be made -----
+
+
+def test_a_check_the_disk_stopped_is_not_called_a_damaged_backup(
+    shop: tuple[Path, Path, bytes, dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sqlcipher3 import dbapi2 as sqlcipher
+
+    folder, copy, _, _ = shop
+    before = contents(folder)
+
+    def stopped(path: Path, key: bytes) -> tuple[int, int]:
+        raise sqlcipher.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(restore, "check_copy", stopped)
+    with pytest.raises(restore.RestoreError, match="could not be checked: disk I/O error") as refused:
+        restore.restore(copy, folder, never_asked)
+    assert "it is damaged" not in str(refused.value) and "does not open" not in str(refused.value)
+    assert contents(folder) == before
+
+
+def test_only_files_a_restore_names_are_removed(shop: tuple[Path, Path, bytes, dict[str, Any]]) -> None:
+    folder, copy, _, _ = shop
+    theirs = [
+        folder / name
+        for name in ("till.db.restore-notes", "till.db.restore-0123abcd.bak", "till.key.restore-of-monday")
+    ]
+    for path in theirs:
+        path.write_bytes(b"somebody's")
+    restore.restore(copy, folder, never_asked)
+    assert all(path.read_bytes() == b"somebody's" for path in theirs)
+
+
+# ----- invoices paid later -----
+
+
+def test_the_figures_show_invoices_paid_by_way(
+    shop: tuple[Path, Path, bytes, dict[str, Any]], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folder, _, key, _ = shop
+    till, _ = open_past_setup(folder)
+    for at, way in enumerate(("Cash", "Debit"), start=10):
+        sale = Sale(cash_step=till.cash_step, tax=till.tax, methods=till.methods)
+        sale.add(till.products["bread"])
+        sale.pay_invoice(sale.due, "Maple Hall")
+        number = till.complete(f"checkout-{at}", "Alex", sale)
+        with till.store.db:
+            till.store.db.execute(
+                "INSERT INTO invoice_payment VALUES (NULL, ?, '2026-03-14T10:00:00+00:00', ?, ?, ?, ?, '', 'Alex',"
+                " 'Alex', NULL)",
+                (f"paid-{at}", number, way, sale.total, sale.total),
+            )
+    paid = dict(till.day_totals().invoices_by_way)
+    later = tmp_path / "later.db"
+    backup(folder / "till.db", later, key)
+    till.close()
+    assert len(paid) == 2
+    assert main(["--restore", str(later), "--trial", str(folder)]) == 0
+    said = capsys.readouterr().out
+    for way, cents in paid.items():
+        assert f"Invoices paid by {way}: ${cents / 100:,.2f}" in said
+
+
+def test_a_backup_from_before_invoices_could_be_paid_restores(
+    shop: tuple[Path, Path, bytes, dict[str, Any]],
+) -> None:
+    from sqlcipher3 import dbapi2 as sqlcipher
+
+    folder, copy, key, _ = shop
+    db = sqlcipher.connect(str(copy), isolation_level=None)
+    db.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
+    db.execute("DROP TABLE invoice_payment")
+    db.execute("PRAGMA user_version = 16")
+    db.close()
+    done = restore.restore(copy, folder, never_asked)
+    assert done.invoices == () and done.sales == 2

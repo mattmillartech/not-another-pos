@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import secrets
 import shutil
 from collections.abc import Callable
@@ -30,6 +31,8 @@ from .till import DATABASE, KEY
 
 # The database first; see above.
 _SET = ("", "-wal", "-shm", "-journal")
+# The names a restore gives its own files, with eight random hex digits. No other file is its to remove.
+_STAGED = re.compile(rf"({re.escape(DATABASE)}|{re.escape(KEY)})\.restore-[0-9a-f]{{8}}({'|'.join(_SET)})")
 
 
 class RestoreError(Exception):
@@ -47,11 +50,13 @@ class Restored:
     last_sale: str  # when, or empty without any
     tenders: tuple[tuple[str, int], ...]  # cents applied to sales by each way of paying
     refunds: tuple[tuple[str, int], ...]  # cents given back by each way, as the day's totals count them
+    invoices: tuple[tuple[str, int], ...]  # cents paid on invoices by each way, less payments undone
     kept: Path | None  # where the files that were there are now
     unconfirmed: str = ""  # why the disk did not confirm the backup is in place, if it did not
 
 
-Figures = tuple[int, int, str, tuple[tuple[str, int], ...], tuple[tuple[str, int], ...]]
+Amounts = tuple[tuple[str, int], ...]
+Figures = tuple[int, int, str, Amounts, Amounts, Amounts]
 
 
 def _figures(path: Path, key: bytes) -> Figures:
@@ -71,12 +76,18 @@ def _figures(path: Path, key: bytes) -> Figures:
             (CASH_KEY,),
         ).fetchall()
         refunds = ([(CASH_KEY, cash)] if cash else []) + others
+        invoices = []  # a till from before invoices could be paid later has no table of them
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'invoice_payment'").fetchone():
+            invoices = db.execute(
+                "SELECT way, sum(paid) FROM invoice_payment GROUP BY way HAVING sum(paid) <> 0 ORDER BY way"
+            ).fetchall()
         return (
             sales,
             total,
             last or "",
             tuple((str(method), int(applied)) for method, applied in tenders),
             tuple((str(way), int(amount)) for way, amount in refunds),
+            tuple((str(way), int(amount)) for way, amount in invoices),
         )
     finally:
         db.close()
@@ -124,10 +135,32 @@ def _put_back(folder: Path, kept: Path, moved: list[Path]) -> None:
 
 def _remove_stale(folder: Path, source: Path) -> None:
     """Remove what a restore that was cut off left behind. Only under the folder lock."""
-    for name in (DATABASE, KEY):
-        for path in folder.glob(f"{name}.restore-*"):
-            if not path.samefile(source):
-                path.unlink()
+    for path in folder.iterdir():
+        if _STAGED.fullmatch(path.name) and not path.samefile(source):
+            path.unlink()
+
+
+def _account() -> int | None:
+    """Whom this runs as, where files are owned by an account's number. None on Windows."""
+    geteuid = getattr(os, "geteuid", None)
+    return None if geteuid is None else int(geteuid())
+
+
+def _owner(path: Path) -> int:
+    return path.stat().st_uid
+
+
+def _refuse_another_account(folder: Path) -> None:
+    """Stop before making files the till could not open, as when the administrator runs the restore."""
+    account = _account()
+    if account is None:
+        return
+    there = next(path for path in (folder, *folder.parents) if path.exists())
+    if _owner(there) != account and (there == folder or account == 0):
+        raise RestoreError(
+            f"{there} belongs to another account. Run the restore as the account that runs the till,"
+            " or the till could not open what it writes."
+        )
 
 
 def restore(source: Path, folder: Path, recovery: Callable[[], str]) -> Restored:
@@ -142,6 +175,7 @@ def restore(source: Path, folder: Path, recovery: Callable[[], str]) -> Restored
     log = source.with_name(f"{source.name}-wal")
     if log.is_file() and log.stat().st_size:
         raise RestoreError(f"{source} has a log beside it, so it is not a finished backup. Choose a finished backup.")
+    _refuse_another_account(folder)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     if not any(folder.iterdir()):
         try_to_restrict(folder)
@@ -196,23 +230,36 @@ def _restore_locked(source: Path, folder: Path, recovery: Callable[[], str]) -> 
             if figures is None:
                 text = recovery()
                 figures = _checked(source, staged, _from_recovery(text))
+        except sqlcipher.OperationalError as error:  # a full or failing disk, which says nothing of the backup
+            raise RestoreError(
+                f"{source} could not be checked: {error}. Nothing says the backup is bad. Check the disk and its"
+                " free space, then try again."
+            ) from error
         except (WrongKey, RuntimeError, sqlcipher.DatabaseError) as error:
             raise RestoreError(
                 f"{source} cannot be restored: it is damaged, or {'that key' if text else 'the key file'}"
                 f" does not open it. ({error})"
             ) from error
         old_key = key_file.read_bytes() if text and there else None
-        if text and not there:
+        written = bool(text) and not there
+        if written:
             restore_key(key_file, text)  # before anything moves: a folder with neither starts a new ledger
-        kept, moved = _move_aside(folder, old_key)
         try:
-            if old_key is not None:
-                restore_key(new_key, text)
-                new_key.replace(key_file)
-            staged.rename(database)
+            kept, moved = _move_aside(folder, old_key)
+            try:
+                if old_key is not None:
+                    restore_key(new_key, text)
+                    new_key.replace(key_file)
+                staged.rename(database)
+            except BaseException:
+                if kept is not None:
+                    _put_back(folder, kept, moved)
+                raise
+        except PutBackFailed:
+            raise  # the database is still aside, so the key stays: without both, a till starts a new ledger
         except BaseException:
-            if kept is not None:
-                _put_back(folder, kept, moved)
+            if written:
+                key_file.unlink()
             raise
         unconfirmed = ""
         try:

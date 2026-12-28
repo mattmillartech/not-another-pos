@@ -569,3 +569,165 @@ def test_a_running_till_is_copied_without_its_log_being_checked(till: Till, tmp_
     (copy,) = copies(usb)
     assert sales_in(copy, till) == 1
     assert not [path for path in (tmp_path / "till").iterdir() if ".check-" in path.name]
+
+
+# ----- a drive that hangs -----
+
+
+def workers() -> int:
+    return sum(thread.name == "backup" or "(runner)" in thread.name for thread in threading.enumerate())
+
+
+def pump(screens: Screens, hung: int) -> None:
+    """Deliver results until nothing is running but the `hung` workers that the test holds back."""
+    while True:
+        # rule20-signal: ends when the other workers have exited; they do not wait on anything
+        while workers() > hung:
+            QCoreApplication.processEvents()
+            time.sleep(PUMP)
+        jobs = screens.app._bg_seq
+        QCoreApplication.processEvents()
+        if screens.app._bg_seq == jobs and workers() <= hung:
+            return
+
+
+def choose_past_a_hung_one(screens: Screens, folder: Path) -> None:
+    admin(screens.app, "admin")
+    screens.app.go("backups")
+    screens.app.backupChoose()
+    screens.app.backupBrowse(str(folder))
+    screens.app.backupUseHere()
+    pump(screens, 1)
+
+
+def test_a_copy_that_hangs_does_not_stop_copies_to_another_folder(
+    screens: Screens, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    screens.choose(first)
+    released, _ = held_back(monkeypatch)
+    screens.clock += backups.SNAPSHOT_EVERY
+    try:
+        screens.app.tickBackups()
+        screens.clock += 60
+        choose_past_a_hung_one(screens, second)
+        assert screens.app.till.backups is not None and screens.app.till.backups.folder is not None
+        folder = screens.app.till.backups.folder
+        assert folder.parent == second and len(copies(folder)) == 1
+        assert not screens.view["backups"]["busy"]
+        screens.clock += backups.SNAPSHOT_EVERY
+        screens.app.tickBackups()
+        pump(screens, 1)
+        assert len(copies(folder)) == 2
+    finally:
+        released.set()
+    pump(screens, 0)
+
+
+def test_a_folder_that_never_answers_can_be_replaced_by_another(
+    screens: Screens, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    real, released = backups.prepare, threading.Event()
+
+    def slow(chosen: Path, till_folder: Path, till_id: str) -> Path:
+        if chosen == first:
+            released.wait()  # rule20-signal: an event the test sets in its finally block; the thread is a daemon
+        return real(chosen, till_folder, till_id)
+
+    monkeypatch.setattr(backups, "prepare", slow)
+    admin(screens.app, "backups")
+    screens.app.backupChoose()
+    screens.app.backupBrowse(str(first))
+    try:
+        screens.app.backupUseHere()
+        screens.app.go("admin")
+        choose_past_a_hung_one(screens, second)
+        kept = screens.app.till.backups
+        assert kept is not None and kept.folder is not None and kept.folder.parent == second
+        assert len(copies(kept.folder)) == 1
+    finally:
+        released.set()
+    pump(screens, 0)
+    assert kept.folder.parent == second  # the old answer came too late to count
+
+
+def test_a_folder_result_is_not_shown_on_the_lock_screen(
+    screens: Screens, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real, released = backups.prepare, threading.Event()
+
+    def slow(*arguments: Any) -> Path:
+        released.wait()  # rule20-signal: an event the test sets in its finally block; the thread is a daemon
+        return real(*arguments)
+
+    monkeypatch.setattr(backups, "prepare", slow)
+    admin(screens.app, "backups")
+    screens.app.backupChoose()
+    screens.app.backupBrowse(str(tmp_path))
+    try:
+        screens.app.backupUseHere()
+        screens.app.idle()
+    finally:
+        released.set()
+    screens.settle()
+    assert screens.view["lock"] and screens.view["message"] != "Backup folder chosen."
+
+
+def test_a_slow_failure_is_not_retried_at_once(
+    screens: Screens, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    screens.choose(tmp_path)
+    tries: list[float] = []
+
+    def slow_to_fail(*arguments: Any, **options: Any) -> None:
+        tries.append(screens.clock)
+        screens.clock += 5 * backups.RETRY_EVERY
+        raise OSError("the drive stopped answering")
+
+    monkeypatch.setattr(backups, "backup", slow_to_fail)
+    screens.tick(after=backups.SNAPSHOT_EVERY)
+    screens.tick(after=backups.RETRY_EVERY - 1)
+    assert len(tries) == 1
+    screens.tick(after=1)
+    assert len(tries) == 2
+
+
+# ----- what is saved -----
+
+
+def test_a_new_folder_and_its_empty_record_are_saved_together(till: Till, tmp_path: Path) -> None:
+    kept = till.backups
+    assert kept is not None
+    first, second = tmp_path / "first", tmp_path / "second"
+    kept.chosen(first)
+    till.store.put_setting("backup.last_good", repr(START))
+    kept.last_good = START
+    till.store.db.execute(
+        "CREATE TEMP TRIGGER stopped BEFORE INSERT ON setting WHEN NEW.name = 'backup.last_good'"
+        " BEGIN SELECT RAISE(ABORT, 'stopped here'); END"
+    )
+    with pytest.raises(sqlcipher.Error, match="stopped here"):
+        kept.chosen(second)
+    assert till.store.setting("backup.folder") == str(first)
+    assert kept.folder == first and kept.last_good == START
+
+
+def test_the_room_a_copy_needs_counts_the_log(till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sell(till, 1)
+    database = tmp_path / "till" / "till.db"
+    assert (tmp_path / "till" / "till.db-wal").stat().st_size
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    names = older(usb, 3000, 2000, 1000)
+    freed = sum((usb / name).stat().st_size for name in names[:2])
+    free = database.stat().st_size - freed  # enough for the database alone, not with its log
+    room_for(monkeypatch, 0, "system")
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(free, 0, free))  # type: ignore
+    with pytest.raises(OSError, match="No space"):
+        take(till, usb)
+    assert [path.name for path in copies(usb)] == names

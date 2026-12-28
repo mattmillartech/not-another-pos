@@ -56,8 +56,8 @@ class BackingUp:
         ) -> None: ...
 
     def _new_backups(self) -> None:
-        self._copying = False
-        self._preparing = False
+        self._copying: set[Path] = set()  # one to each folder, so a drive that hangs holds up only itself
+        self._choice = 0  # counts the folders chosen: an earlier one still being prepared is dropped
         self._backup_picker: FolderPicker | None = None
         self._last_copied = False
         self._told: tuple[str, dict[str, Any]] = ("", {})  # as the screens were last told
@@ -75,7 +75,8 @@ class BackingUp:
 
     @property
     def backup_running(self) -> bool:
-        return self._copying or self._preparing
+        kept, picker = self.till.backups, self._backup_picker
+        return (kept is not None and kept.folder in self._copying) or (picker is not None and picker.busy)
 
     def _backup_warning(self) -> str:
         kept = self.till.backups
@@ -133,7 +134,7 @@ class BackingUp:
         thread.start()
         thread.join(CLOSE_WAIT)
         if results:
-            kept.finished(started, results[0])
+            kept.finished(started, results[0], self.now())
         else:
             logging.getLogger(__name__).warning("the till closed without waiting any longer for its last backup")
 
@@ -150,12 +151,13 @@ class BackingUp:
         assert kept is not None
         started, folder = self.now(), kept.folder
         job = kept.job(started)
-        self._copying = True
+        assert folder is not None
+        self._copying.add(folder)
 
         def done(result: Any, error: Exception | None) -> None:
-            self._copying = False
+            self._copying.discard(folder)
             if kept.folder == folder:  # not if the admin has chosen another since
-                kept.finished(started, error)
+                kept.finished(started, error, self.now())
             self._tell_backups()
 
         self._off_thread(job, done)
@@ -184,7 +186,9 @@ class BackingUp:
         }
 
     def _backup_does(self, act: Callable[[], str | None]) -> None:
-        self._run_action("backups", act, allow=self.till.backups is not None and not self._preparing)
+        picker = self._backup_picker
+        waiting = picker is not None and picker.busy
+        self._run_action("backups", act, allow=self.till.backups is not None and not waiting)
 
     def _picking(self, act: Callable[[FolderPicker], None]) -> None:
         picker = self._backup_picker
@@ -227,10 +231,13 @@ class BackingUp:
                 till_id = kept.till_id()
             chosen = picker.folder
             picker.busy, picker.error = True, ""
-            self._preparing = True
+            self._choice += 1
+            choice = self._choice
 
             def done(folder: Any, error: Exception | None) -> None:
-                picker.busy, self._preparing = False, False
+                picker.busy = False
+                if choice != self._choice:
+                    return  # the admin has chosen again since
                 problem = str(error) if error else ""
                 if not problem:
                     try:
@@ -238,7 +245,7 @@ class BackingUp:
                             kept.chosen(folder)
                     except SaveFailed as failed:
                         problem = f"Not saved: {failed}"
-                here = self._screen == "backups"  # the admin may have left, or the screen locked
+                here = self._screen == "backups" and self._elevated  # the admin may have left, or the screen locked
                 if problem:
                     picker.error = problem
                     if here:
@@ -246,7 +253,8 @@ class BackingUp:
                     else:  # the picker goes when the admin comes back, so keep it where the screen looks
                         kept.error = f"That folder was not chosen: {problem}"
                     return
-                self._backup_picker = None
+                if self._backup_picker is picker:
+                    self._backup_picker = None
                 if here:
                     self._emit(Good("Backup folder chosen."))
                 self.tickBackups()
@@ -260,7 +268,7 @@ class BackingUp:
         def now() -> None:
             kept = self.till.backups
             assert kept is not None
-            if kept.folder is not None and not self._copying:
+            if kept.folder is not None and kept.folder not in self._copying:
                 self._back_up()
 
         self._backup_does(now)

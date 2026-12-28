@@ -151,6 +151,8 @@ def put_back(source: Path, folder: Path) -> int:
         print(f"  {method}: {money(amount)}")
     for way, amount in done.refunds:
         print(f"  Refunded by {way}: {money(amount)}")
+    for way, amount in done.invoices:
+        print(f"  Invoices paid by {way}: {money(amount)}")
     if done.kept is not None:
         print(f"What was there is in {done.kept}. Keep it: it may hold later sales.")
     if done.unconfirmed:
