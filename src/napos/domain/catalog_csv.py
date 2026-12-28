@@ -24,6 +24,7 @@ CANONICAL_HEADERS: tuple[str, ...] = (
     "key",
     "name",
     "price",
+    "cost",
     "category",
     "weighed",
     "unit",
@@ -45,6 +46,7 @@ FIELD_LABELS: dict[str, str] = {
     "key": "Key",
     "name": "Name (required)",
     "price": "Price (required)",
+    "cost": "Unit cost",
     "category": "Category",
     "weighed": "Sold by weight",
     "unit": "Unit",
@@ -200,6 +202,7 @@ def export_catalog_csv(
                 sanitize_csv_cell(p.key),
                 sanitize_csv_cell(p.name),
                 _format_price(p.price),
+                "" if p.cost is None else _format_price(p.cost),
                 sanitize_csv_cell(p.category),
                 "true" if p.weighed else "false",
                 sanitize_csv_cell(p.unit),
@@ -347,6 +350,7 @@ def build_mapping(headers: tuple[str, ...], preset: PresetName) -> dict[str, str
             "key": key_col,
             "name": _find_header(headers, ("item name", "name", "title")),
             "price": _find_header(headers, ("price", "default unit price", "unit price")),
+            "cost": _find_header(headers, ("unit cost", "default unit cost", "cost", "cost per item")),
             "category": _find_header(headers, ("category", "reporting category")),
             "weighed": _find_header(headers, ("weighed", "sold by weight")),
             "unit": _find_header(headers, ("unit", "sellable unit", "unit and precision")),
@@ -374,6 +378,7 @@ def build_mapping(headers: tuple[str, ...], preset: PresetName) -> dict[str, str
             "key": key_col,
             "name": _find_header(headers, ("title", "name", "item name")),
             "price": _find_header(headers, ("variant price", "price")),
+            "cost": _find_header(headers, ("cost per item", "variant cost", "cost", "unit cost")),
             "category": _find_header(headers, ("type", "product category", "category")),
             "weighed": _find_header(headers, ("weighed", "sold by weight")),
             "unit": _find_header(headers, ("unit",)),  # the variant weight unit is for shipping
@@ -406,6 +411,7 @@ def build_mapping(headers: tuple[str, ...], preset: PresetName) -> dict[str, str
         "key": _find_header(headers, ("key", "product key", "id", "sku", "handle", "token")),
         "name": _find_header(headers, ("name", "product name", "item name", "title")),
         "price": _find_header(headers, ("price", "unit price", "variant price", "sell price")),
+        "cost": _find_header(headers, ("cost", "unit cost", "cost per item", "default unit cost", "wholesale cost")),
         "category": _find_header(headers, ("category", "department", "type")),
         "weighed": _find_header(headers, ("weighed", "sold by weight", "by weight")),
         "unit": _find_header(headers, ("unit", "measure")),
@@ -474,6 +480,25 @@ def _parse_price(raw: str) -> int:
         raise ValueError(f"Invalid price '{raw.strip()}'") from error
     if cents > MAX_PRICE:
         raise ValueError(f"Price '{raw.strip()}' is too high")
+    return cents
+
+
+def _parse_cost(raw: str) -> int | None:
+    text = raw.strip()
+    if not text:
+        return None
+    if text.startswith("$"):
+        text = text[1:].strip()
+    if text.startswith("-"):
+        raise ValueError(f"Negative unit cost '{raw.strip()}'")
+    try:
+        cents = parse_decimal(text, 2)
+    except ValueError as error:
+        if "too many decimal places" in str(error):
+            raise ValueError(f"Too many decimal places in unit cost '{raw.strip()}'") from error
+        raise ValueError(f"Invalid unit cost '{raw.strip()}'") from error
+    if cents > MAX_PRICE:
+        raise ValueError(f"Unit cost '{raw.strip()}' is too high")
     return cents
 
 
@@ -660,6 +685,17 @@ def _read_row(
             if "decimal" in str(error)
             else "Enter 0 or a positive price, such as 6.50.",
         )
+    if mapping.get("cost"):  # a file without the column leaves each product's cost alone
+        try:
+            values["cost"] = _parse_cost(cell("cost"))
+        except ValueError as error:
+            row.fail(
+                "cost",
+                f"{error}.",
+                "Use at most two decimal places, such as 3.25."
+                if "decimal" in str(error)
+                else "Enter 0 or a positive unit cost, or leave blank.",
+            )
     if cell("category").casefold() == "favourites" and not (base and base.category.casefold() == "favourites"):
         row.fail("category", "Favourites is the till's own tab.", "Give the product another category.")
     elif cell("category"):
@@ -795,6 +831,10 @@ def _changes(old: Product, new: Product, methods: Mapping[str, str]) -> str:
     changes: list[str] = []
     if old.price != new.price:
         changes.append(f"price {money(old.price)} -> {money(new.price)}")
+    if old.cost != new.cost:
+        before = "none" if old.cost is None else money(old.cost)
+        after = "none" if new.cost is None else money(new.cost)
+        changes.append(f"cost {before} -> {after}")
     if old.name != new.name:
         changes.append(f"renamed from {old.name}")
     if old.stock != new.stock:

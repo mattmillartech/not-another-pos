@@ -724,6 +724,14 @@ MIGRATIONS = (
     ALTER TABLE product ADD COLUMN low_stock_threshold INTEGER CHECK (low_stock_threshold IS NULL OR low_stock_threshold >= 0);
     CREATE INDEX stock_by_product_id ON stock_movement(product_key, id);
     """,
+    # 34: optional unit cost in whole cents (NULL when unset). Sale, parked, and pending lines keep a
+    # snapshot of the unit cost as it was when sold; lines saved before this stay NULL (unknown).
+    """
+    ALTER TABLE product ADD COLUMN cost INTEGER DEFAULT NULL CHECK (cost IS NULL OR cost >= 0);
+    ALTER TABLE sale_line ADD COLUMN cost INTEGER DEFAULT NULL CHECK (cost IS NULL OR cost >= 0);
+    ALTER TABLE parked_line ADD COLUMN cost INTEGER DEFAULT NULL CHECK (cost IS NULL OR cost >= 0);
+    ALTER TABLE pending_line ADD COLUMN cost INTEGER DEFAULT NULL CHECK (cost IS NULL OR cost >= 0);
+    """,
 )
 
 

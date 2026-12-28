@@ -53,6 +53,7 @@ class Product:
     size_label: str = ""  # optional size or variant label shown in the size picker and cart
     supplier: str = ""  # optional: where the shop got it
     low_stock_threshold: int | None = None  # thousandths; None disables low-stock alerts
+    cost: int | None = None  # optional unit cost in cents; None means unset
 
     def __post_init__(self) -> None:
         if len(self.picture) > MAX_PICTURE_BYTES:
@@ -63,6 +64,8 @@ class Product:
             raise ValueError("only weighed products can have a default tare weight")
         if self.low_stock_threshold is not None and self.low_stock_threshold < 0:
             raise ValueError("low stock threshold cannot be negative")
+        if self.cost is not None and self.cost < 0:
+            raise ValueError("unit cost cannot be negative")
 
     @property
     def is_low_stock(self) -> bool:
