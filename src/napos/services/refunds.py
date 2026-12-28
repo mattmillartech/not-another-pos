@@ -355,7 +355,9 @@ class RefundDesk:
     def _gives_shown(self, handover: Handover, quote: Quote | None, nothing: bool) -> list[dict[str, str]]:
         """What goes back. Pieces from a pack can come back for nothing, which is said rather than left blank."""
         gives = self._gives(handover, quote)
-        if not gives and nothing:
+        lines = self.past.lines if self.past else []
+        packed = quote is not None and any(n and line.packed for n, line in zip(quote.quantities, lines, strict=False))
+        if not gives and nothing and packed:
             gives = [{"label": "Nothing to give back", "amount": money(0)}]
         return gives
 
