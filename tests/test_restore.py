@@ -12,6 +12,7 @@ from trial import open_past_setup
 
 from napos import demo
 from napos.__main__ import main
+from napos.data import keys
 from napos.data.database import MIGRATIONS, backup
 from napos.data.keys import read_key, recovery_text
 from napos.data.lock import TillInUse
@@ -569,3 +570,22 @@ def test_a_backup_from_before_invoices_could_be_paid_restores(
     db.close()
     done = restore.restore(copy, folder, never_asked)
     assert done.invoices == () and done.sales == 2
+
+
+def test_a_key_that_was_written_but_not_confirmed_is_taken_back(
+    shop: tuple[Path, Path, bytes, dict[str, Any]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, copy, key, _ = shop
+    folder = tmp_path / "clean"
+    folder.mkdir()
+    real = keys.sync_folder
+
+    def fail(path: Path) -> None:
+        if path == folder and (folder / "till.key").exists():
+            raise OSError("the disk did not answer")
+        real(path)
+
+    monkeypatch.setattr(keys, "sync_folder", fail)
+    with pytest.raises(OSError, match="did not answer"):
+        restore.restore(copy, folder, lambda: recovery_text(key))
+    assert contents(folder) == {}

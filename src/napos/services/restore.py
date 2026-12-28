@@ -242,9 +242,9 @@ def _restore_locked(source: Path, folder: Path, recovery: Callable[[], str]) -> 
             ) from error
         old_key = key_file.read_bytes() if text and there else None
         written = bool(text) and not there
-        if written:
-            restore_key(key_file, text)  # before anything moves: a folder with neither starts a new ledger
         try:
+            if written:
+                restore_key(key_file, text)  # before anything moves: a folder with neither starts a new ledger
             kept, moved = _move_aside(folder, old_key)
             try:
                 if old_key is not None:
@@ -259,7 +259,7 @@ def _restore_locked(source: Path, folder: Path, recovery: Callable[[], str]) -> 
             raise  # the database is still aside, so the key stays: without both, a till starts a new ledger
         except BaseException:
             if written:
-                key_file.unlink()
+                key_file.unlink(missing_ok=True)
             raise
         unconfirmed = ""
         try:
