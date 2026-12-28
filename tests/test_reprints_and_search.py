@@ -17,12 +17,19 @@ from PySide6.QtTest import QTest
 from test_screen_fit import Shop
 from trial import wait_for_passcode
 
+from napos.data import database
+from napos.data.database import MIGRATIONS, backup, check_copy, connect
+from napos.data.store import Store
 from napos.devices import CashDrawerSimulator, ReceiptPrinterSimulator
 from napos.devices.printer import REPRINT_MARKER
 from napos.domain.methods import OtherMethod
+from napos.domain.money import ONE
 from napos.domain.payouts import CASH, OTHER, Order
+from napos.domain.sale import Product, Sale
 from napos.services.invoices import InvoiceService
 from napos.services.payouts import PayoutService
+from napos.services.refunds import RefundDesk
+from napos.services.till import Till
 from napos.ui.controller import Controller
 
 
@@ -475,3 +482,164 @@ def test_updated_screens_fit_1024x768_without_overlap() -> None:
         app.payoutCancelExport()
     finally:
         shop.view.close()
+
+
+def _save_cash_sale(till: Till, product_key: str, clerk: str = "Alex", checkout: str = "") -> int:
+    sale = Sale(methods=till.methods)
+    sale.add(till.products[product_key])
+    sale.pay_cash(sale.due)
+    return till.complete(checkout or f"chk-{till.sale_count() + 1}", clerk, sale)
+
+
+def test_refund_desk_single_query_render_and_page_turn() -> None:
+    store = Store(connect(Path(":memory:"), b"k" * 32))
+    till = Till(store)
+    till.put_product(Product("bread", "Sourdough Bread", 650, "Bakery"))
+    till.put_product(Product("coffee", "Coffee", 275, "Drinks"))
+    ids = [_save_cash_sale(till, "bread" if i % 2 == 0 else "coffee", checkout=f"c-{i}") for i in range(10)]
+    desk = RefundDesk(till)
+
+    queries: list[str] = []
+    store.db.set_trace_callback(lambda sql: None if sql.startswith("-- ") else queries.append(sql))
+    try:
+        # Initial list render executes 1 query.
+        queries.clear()
+        v0 = desk.view()
+        assert len(queries) == 1
+        assert v0["page"] == 0 and v0["pages"] == 2
+        assert [s["number"] for s in v0["sales"]] == list(reversed(ids[2:]))
+
+        # Turning to page 1 + view executes 1 query total (0 in turn, 1 in view).
+        queries.clear()
+        desk.turn(1)
+        v1 = desk.view()
+        assert len(queries) == 1
+        assert v1["page"] == 1 and v1["pages"] == 2
+        assert [s["number"] for s in v1["sales"]] == list(reversed(ids[:2]))
+
+        # Turning past the last page still executes 1 query and clamps back to page 1 with its rows.
+        queries.clear()
+        desk.turn(1)
+        v_clamped = desk.view()
+        assert len(queries) == 1
+        assert v_clamped["page"] == 1 and v_clamped["pages"] == 2
+        assert [s["number"] for s in v_clamped["sales"]] == list(reversed(ids[:2]))
+
+        # Searching + view executes 1 query.
+        queries.clear()
+        desk.set_query("Bread")
+        v_search = desk.view()
+        assert len(queries) == 1
+        assert v_search["page"] == 0 and v_search["pages"] == 1
+        assert len(v_search["sales"]) == 5
+    finally:
+        store.db.set_trace_callback(None)
+
+
+def test_sales_page_fts5_explain_query_plan() -> None:
+    store = Store(connect(Path(":memory:"), b"k" * 32))
+    till = Till(store)
+    till.put_product(Product("bread", "Sourdough Bread", 650, "Bakery"))
+    _save_cash_sale(till, "bread", checkout="c-1")
+
+    for method_keys in ((), ("cardx",)):
+        cte, params = store._sales_cte(bounds=None, query="Bread", method_keys=method_keys)
+        sql = (
+            f"EXPLAIN QUERY PLAN WITH {cte}, stats AS (SELECT count(*) AS total FROM matched) "
+            "SELECT m.id, m.at, m.clerk, m.total,"
+            " (SELECT count(*) FROM refund r WHERE r.sale_id = m.id), stats.total"
+            " FROM matched m, stats ORDER BY m.id DESC LIMIT ? OFFSET ("
+            "SELECT CASE WHEN total = 0 THEN 0 WHEN ? > (total - 1) / ? THEN ((total - 1) / ?) * ?"
+            " ELSE ? * ? END FROM stats)"
+        )
+        plan_lines = [row[3] for row in store.db.execute(sql, (*params, 8, 0, 8, 8, 8, 0, 8)).fetchall()]
+        plan_text = "\n".join(plan_lines)
+        assert "sale_search VIRTUAL TABLE INDEX" in plan_text
+        assert all(line != "SCAN s" and not line.startswith("SCAN s ") for line in plan_lines)
+        assert "sale_line" not in plan_text
+        if not method_keys:
+            assert "payment" not in plan_text
+        else:
+            assert "payment_by_method_sale" in plan_text
+
+
+def test_sales_search_fts5_parity_edge_cases() -> None:
+    store = Store(connect(Path(":memory:"), b"k" * 32))
+    till = Till(store)
+    till.put_product(Product("spec", 'Tea "Earl" (50% _raw_ \\+*) AND OR NOT: $5-pack', 2500, "Drinks"))
+    till.put_product(Product("big", "Catering Box", 145650, "Catering"))
+    till.put_product(Product("coffee", "Coffee", 275, "Drinks"))
+    till.put_method(OtherMethod("cardx", "Farm Pass"))
+
+    n_spec = _save_cash_sale(till, "spec", clerk="Sam", checkout="c-spec")
+    n_big = _save_cash_sale(till, "big", clerk="Alex", checkout="c-big")
+
+    sale_custom = Sale(methods=till.methods)
+    sale_custom.add(till.products["coffee"])
+    sale_custom.pay_other("cardx", sale_custom.due)
+    n_custom = till.complete("c-custom", "Zoe", sale_custom)
+    till.put_method(OtherMethod("cardx", "Harvest Pass"))
+
+    desk = RefundDesk(till)
+
+    def search_ids(query: str) -> list[int]:
+        desk.set_query(query)
+        method_keys = desk._matched_methods()
+        rows, count = store.sales_page(20, 0, query=query, method_keys=method_keys)
+        assert count == store.sale_count(query=query, method_keys=method_keys)
+        assert rows == store.recent_sales(20, 0, query=query, method_keys=method_keys)
+        return [row[0] for row in rows]
+
+    # 1-2 character queries
+    assert search_ids("Sa") == [n_spec]
+    assert search_ids("Zo") == [n_custom]
+    assert search_ids("Ha") == [n_custom]  # renamed method via method_keys
+    assert search_ids("$2") == [n_custom, n_spec]  # 2.75 and 25.00
+    assert search_ids(str(n_custom)) == [n_custom]  # receipt ID 3
+
+    # 3+ character queries including amounts and renamed methods
+    assert search_ids("Harvest") == [n_custom]
+    assert search_ids("$2.75") == [n_custom]
+    assert search_ids("$25") == [n_spec]  # 3-char query with 2-char numeric amount_text
+    assert search_ids("1,456.50") == [n_big]
+    assert search_ids("Catering") == [n_big]
+
+    # Special characters & FTS5 operator words must not error and must match literally
+    for term in ('"Earl"', "50%", "_raw_", "\\+*", "AND OR", "NOT:", "$5-pack", "(50%"):
+        assert search_ids(term) == [n_spec], f"Failed literal search for {term!r}"
+
+
+def test_migration_31_backfills_sale_search_and_backup_passes(tmp_path: Path, monkeypatch) -> None:
+    db_path = tmp_path / "till.db"
+    key = b"k" * 32
+    with monkeypatch.context() as old:
+        old.setattr(database, "MIGRATIONS", MIGRATIONS[:30])
+        conn = connect(db_path, key)
+        conn.execute(
+            "INSERT INTO sale (id, checkout, at, clerk, total, rounding, discount, discount_label, cash_step)"
+            " VALUES (1, 'c1', '2026-06-15T12:00:00+00:00', 'Sam', 650, 0, 0, '', 1)"
+        )
+        conn.execute(
+            "INSERT INTO sale_line (sale_id, position, product_key, name, price, unit, quantity, net,"
+            " typed_weight, eligible, tax_points, tax, tax_included)"
+            f" VALUES (1, 0, 'bread', 'Sourdough Bread', 650, '', {ONE}, 650, 0, '', 0, 0, 0)"
+        )
+        conn.execute(
+            "INSERT INTO payment (sale_id, position, method, applied, received, vouchers, denomination,"
+            " restricted, same_form, gives_change) VALUES (1, 0, 'Cash', 650, 650, 0, 0, 0, 0, 1)"
+        )
+        conn.close()
+
+    upgraded = connect(db_path, key)
+    try:
+        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS)
+        store = Store(upgraded)
+        for q in ("Sam", "Sourdough", "$6.50", "Cash", "1"):
+            rows, total = store.sales_page(8, 0, query=q)
+            assert total == 1 and [r[0] for r in rows] == [1], f"Backfill search failed for {q!r}"
+
+        backup_path = tmp_path / "backup.db"
+        backup(upgraded, backup_path, key)
+        assert check_copy(backup_path, key) == (len(MIGRATIONS), 1)
+    finally:
+        upgraded.close()

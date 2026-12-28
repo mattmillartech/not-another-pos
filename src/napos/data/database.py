@@ -649,6 +649,19 @@ MIGRATIONS = (
         AND EXISTS (SELECT 1 FROM product WHERE product.key = sale_line.product_key
             AND NOT product.weighed AND product.unit = sale_line.unit);
     """,
+    # 31: trigram full-text index for past-sale search and a payment index for renamed-method lookups.
+    """
+    CREATE INDEX payment_by_method_sale ON payment(method, sale_id);
+    CREATE VIRTUAL TABLE sale_search USING fts5(text, total, tokenize='trigram');
+    INSERT INTO sale_search(rowid, text, total)
+    SELECT
+        s.id,
+        s.clerk || char(10) || CAST(s.id AS TEXT)
+        || COALESCE(char(10) || (SELECT group_concat(l.name, char(10)) FROM sale_line l WHERE l.sale_id = s.id), '')
+        || COALESCE(char(10) || (SELECT group_concat(p.method, char(10)) FROM payment p WHERE p.sale_id = s.id), ''),
+        printf('%.2f', s.total / 100.0)
+    FROM sale s;
+    """,
 )
 
 

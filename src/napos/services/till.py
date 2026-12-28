@@ -871,6 +871,17 @@ class Till:
     ) -> list[tuple[int, str, str, int, int]]:
         return self.store.recent_sales(limit, offset, bounds=bounds, query=query, method_keys=method_keys)
 
+    def sales_page(
+        self,
+        limit: int,
+        page: int = 0,
+        *,
+        bounds: tuple[int, int] | None = None,
+        query: str = "",
+        method_keys: Sequence[str] = (),
+    ) -> tuple[list[tuple[int, str, str, int, int]], int]:
+        return self.store.sales_page(limit, page, bounds=bounds, query=query, method_keys=method_keys)
+
     def sale_receipt(self, number: int) -> SavedReceipt:
         return self.store.sale_receipt(number)
 

@@ -89,9 +89,7 @@ class RefundDesk:
 
     def turn(self, by: int) -> None:
         if self.number is None:
-            count = self.till.sale_count(bounds=self._bounds(), query=self.query, method_keys=self._matched_methods())
-            last = max((count - 1) // SALES, 0)
-            self.page = max(0, min(self.page + by, last))
+            self.page = max(0, self.page + by)
         elif self.reviewing:
             last = max((sum(map(bool, self.back)) - 1) // READ_BACK, 0)
             self.review_page = max(0, min(self.review_page + by, last))
@@ -339,7 +337,9 @@ class RefundDesk:
         if self.past is None or self.number is None:
             bounds = self._bounds()
             method_keys = self._matched_methods()
-            count = self.till.sale_count(bounds=bounds, query=self.query, method_keys=method_keys)
+            rows, count = self.till.sales_page(
+                SALES, self.page, bounds=bounds, query=self.query, method_keys=method_keys
+            )
             pages = max((count - 1) // SALES + 1, 1)
             self.page = max(0, min(self.page, pages - 1))
             sales = [
@@ -350,9 +350,7 @@ class RefundDesk:
                     "total": money(total),
                     "refunded": bool(refunds),
                 }
-                for number, at, clerk, total, refunds in self.till.recent_sales(
-                    SALES, self.page * SALES, bounds=bounds, query=self.query, method_keys=method_keys
-                )
+                for number, at, clerk, total, refunds in rows
             ]
             return {
                 "mode": "list",

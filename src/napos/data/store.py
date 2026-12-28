@@ -862,7 +862,8 @@ class Store:
                 (checkout, self.clock(), clerk, sale.total, sale.rounding, sale.discount_total, discount_label,
                  sale.cash_step),
             ).lastrowid  # fmt: skip
-            for position, line in enumerate(sale.priced()):
+            priced_lines = list(sale.priced())
+            for position, line in enumerate(priced_lines):
                 p = line.product
                 self.db.execute(
                     "INSERT INTO sale_line (sale_id, position, product_key, name, price, unit, quantity, net,"
@@ -878,10 +879,12 @@ class Store:
                 )  # fmt: skip
                 if self._moves(p.key, p.weighed, p.unit):
                     self._movement(p.key, "sold", -line.quantity, number)
+            payment_methods: list[str] = []
             for position, payment in enumerate(sale.payments):
                 method = payment.rules
                 if method is None:  # every payment taken by Sale carries its rules
                     raise ValueError("a payment has no method rules")
+                payment_methods.append(method.key)
                 count = payment.received // method.denomination if method.denomination else 0
                 self.db.execute(
                     "INSERT INTO payment (sale_id, position, method, applied, received, vouchers, denomination,"
@@ -894,6 +897,12 @@ class Store:
                         "INSERT INTO invoice (sale_id, customer, note, amount) VALUES (?, ?, ?, ?)",
                         (number, payment.customer, payment.note, payment.applied),
                     )
+            search_parts = [clerk, str(number), *(line.product.display_name for line in priced_lines), *payment_methods]
+            total_text = f"{'-' if sale.total < 0 else ''}{abs(sale.total) // 100}.{abs(sale.total) % 100:02d}"
+            self.db.execute(
+                "INSERT INTO sale_search(rowid, text, total) VALUES (?, ?, ?)",
+                (number, "\n".join(search_parts), total_text),
+            )
         return int(number)
 
     def save_reversal(self, request: str, checkout: str, clerk: str, authorised_by: str, sale: Sale) -> None:
@@ -927,38 +936,85 @@ class Store:
         escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         return f"%{escaped}%"
 
-    def _sales_where(
+    @staticmethod
+    def _fts_phrase(text: str) -> str:
+        return '"' + text.replace('"', '""') + '"'
+
+    def _sales_cte(
         self,
         bounds: tuple[int, int] | None = None,
         query: str = "",
         method_keys: Sequence[str] = (),
     ) -> tuple[str, list[object]]:
-        clauses: list[str] = []
-        params: list[object] = []
-        if bounds is not None:
-            clauses.append("CAST(strftime('%s', s.at) AS INTEGER) >= ? AND CAST(strftime('%s', s.at) AS INTEGER) < ?")
-            params.extend(bounds)
+        """Build CTE(s) defining `matched(id, at, clerk, total)` for sales queries."""
         cleaned = query.strip()
-        if cleaned:
-            pattern = self._like(cleaned)
-            or_parts = [
-                "s.clerk LIKE ? ESCAPE '\\'",
-                "CAST(s.id AS TEXT) LIKE ? ESCAPE '\\'",
-                "EXISTS (SELECT 1 FROM sale_line l WHERE l.sale_id = s.id AND l.name LIKE ? ESCAPE '\\')",
-                "EXISTS (SELECT 1 FROM payment p WHERE p.sale_id = s.id AND p.method LIKE ? ESCAPE '\\')",
-            ]
-            params.extend([pattern, pattern, pattern, pattern])
+        params: list[object] = []
+        bound_clause = "CAST(strftime('%s', s.at) AS INTEGER) >= ? AND CAST(strftime('%s', s.at) AS INTEGER) < ?"
+        if not cleaned:
+            where = f" WHERE {bound_clause}" if bounds is not None else ""
+            if bounds is not None:
+                params.extend(bounds)
+            return f"matched AS (SELECT s.id, s.at, s.clerk, s.total FROM sale s{where})", params
+
+        amount_text = cleaned.replace("$", "").replace(",", "").strip()
+        has_amount = bool(amount_text and any(ch.isdigit() for ch in amount_text) and amount_text != cleaned)
+
+        if len(cleaned) >= 3 and (not has_amount or len(amount_text) >= 3):
+            match_expr = self._fts_phrase(cleaned)
+            if has_amount:
+                match_expr = f"{match_expr} OR total : {self._fts_phrase(amount_text)}"
             if method_keys:
                 marks = ", ".join("?" for _ in method_keys)
-                or_parts.append(f"EXISTS (SELECT 1 FROM payment p WHERE p.sale_id = s.id AND p.method IN ({marks}))")
+                params.append(match_expr)
                 params.extend(method_keys)
-            amount_text = cleaned.replace("$", "").replace(",", "").strip()
-            if amount_text and any(ch.isdigit() for ch in amount_text):
-                or_parts.append("printf('%.2f', s.total / 100.0) LIKE ? ESCAPE '\\'")
-                params.append(self._like(amount_text))
-            clauses.append("(" + " OR ".join(or_parts) + ")")
-        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-        return where, params
+                where = f" WHERE {bound_clause}" if bounds is not None else ""
+                if bounds is not None:
+                    params.extend(bounds)
+                cte = (
+                    "ids AS ("
+                    "SELECT rowid AS id FROM sale_search WHERE sale_search MATCH ?"
+                    f" UNION SELECT sale_id AS id FROM payment WHERE method IN ({marks})"
+                    "), "
+                    "matched AS ("
+                    f"SELECT s.id, s.at, s.clerk, s.total FROM sale s JOIN ids ON ids.id = s.id{where}"
+                    ")"
+                )
+                return cte, params
+            clauses = ["s.id IN (SELECT rowid FROM sale_search WHERE sale_search MATCH ?)"]
+            params.append(match_expr)
+            if bounds is not None:
+                clauses.append(bound_clause)
+                params.extend(bounds)
+            return (
+                f"matched AS (SELECT s.id, s.at, s.clerk, s.total FROM sale s WHERE {' AND '.join(clauses)})",
+                params,
+            )
+
+        # 1-2 character query (or 3+ char $-prefixed amount whose numeric portion is 1-2 chars):
+        # scan sale_search text/total with LIKE and uncorrelated payment method lookup.
+        clauses = []
+        if bounds is not None:
+            clauses.append(bound_clause)
+            params.extend(bounds)
+        pattern = self._like(cleaned)
+        or_parts = ["ss.text LIKE ? ESCAPE '\\'", "ss.total LIKE ? ESCAPE '\\'"]
+        params.extend([pattern, pattern])
+        if has_amount:
+            or_parts.append("ss.total LIKE ? ESCAPE '\\'")
+            params.append(self._like(amount_text))
+        if method_keys:
+            marks = ", ".join("?" for _ in method_keys)
+            or_parts.append(f"s.id IN (SELECT sale_id FROM payment WHERE method IN ({marks}))")
+            params.extend(method_keys)
+        clauses.append("(" + " OR ".join(or_parts) + ")")
+        cte = (
+            "matched AS ("
+            "SELECT s.id, s.at, s.clerk, s.total FROM sale s"
+            " JOIN sale_search ss ON ss.rowid = s.id"
+            f" WHERE {' AND '.join(clauses)}"
+            ")"
+        )
+        return cte, params
 
     def sale_count(
         self,
@@ -967,8 +1023,10 @@ class Store:
         query: str = "",
         method_keys: Sequence[str] = (),
     ) -> int:
-        where, params = self._sales_where(bounds, query, method_keys)
-        return int(self.db.execute(f"SELECT count(*) FROM sale s{where}", params).fetchone()[0])
+        if not query.strip() and bounds is None:
+            return int(self.db.execute("SELECT count(*) FROM sale").fetchone()[0])
+        cte, params = self._sales_cte(bounds, query, method_keys)
+        return int(self.db.execute(f"WITH {cte} SELECT count(*) FROM matched", params).fetchone()[0])
 
     def took_cash(self, number: int) -> bool:
         """Whether cash was handed over for this saved sale, or given as change."""
@@ -988,13 +1046,66 @@ class Store:
         method_keys: Sequence[str] = (),
     ) -> list[tuple[int, str, str, int, int]]:
         """Newest first: receipt number, time, clerk, total and how many refunds it has."""
-        where, params = self._sales_where(bounds, query, method_keys)
+        if not query.strip() and bounds is None:
+            rows = self.db.execute(
+                "SELECT s.id, s.at, s.clerk, s.total, (SELECT count(*) FROM refund r WHERE r.sale_id = s.id)"
+                " FROM sale s ORDER BY s.id DESC LIMIT ? OFFSET ?",
+                (limit, offset),
+            ).fetchall()
+            return [(int(n), at, clerk, int(total), int(refunds)) for n, at, clerk, total, refunds in rows]
+        cte, params = self._sales_cte(bounds, query, method_keys)
         rows = self.db.execute(
-            "SELECT s.id, s.at, s.clerk, s.total, (SELECT count(*) FROM refund r WHERE r.sale_id = s.id)"
-            f" FROM sale s{where} ORDER BY s.id DESC LIMIT ? OFFSET ?",
+            f"WITH {cte} "
+            "SELECT m.id, m.at, m.clerk, m.total, (SELECT count(*) FROM refund r WHERE r.sale_id = m.id)"
+            " FROM matched m ORDER BY m.id DESC LIMIT ? OFFSET ?",
             (*params, limit, offset),
         ).fetchall()
         return [(int(n), at, clerk, int(total), int(refunds)) for n, at, clerk, total, refunds in rows]
+
+    def sales_page(
+        self,
+        limit: int,
+        page: int = 0,
+        *,
+        bounds: tuple[int, int] | None = None,
+        query: str = "",
+        method_keys: Sequence[str] = (),
+    ) -> tuple[list[tuple[int, str, str, int, int]], int]:
+        """Return one newest-first page of sales and the total matching count in a single query.
+
+        When `page` is past the last page, the offset is clamped to the last valid page in SQL.
+        """
+        if limit <= 0:
+            return [], self.sale_count(bounds=bounds, query=query, method_keys=method_keys)
+        requested_page = max(0, page)
+        offset_expr = (
+            "SELECT CASE"
+            " WHEN total = 0 THEN 0"
+            " WHEN ? > (total - 1) / ? THEN ((total - 1) / ?) * ?"
+            " ELSE ? * ?"
+            " END FROM stats"
+        )
+        page_params = (limit, requested_page, limit, limit, limit, requested_page, limit)
+        if not query.strip() and bounds is None:
+            rows = self.db.execute(
+                "WITH stats AS (SELECT count(*) AS total FROM sale) "
+                "SELECT s.id, s.at, s.clerk, s.total,"
+                " (SELECT count(*) FROM refund r WHERE r.sale_id = s.id), stats.total"
+                f" FROM sale s, stats ORDER BY s.id DESC LIMIT ? OFFSET ({offset_expr})",
+                page_params,
+            ).fetchall()
+        else:
+            cte, params = self._sales_cte(bounds, query, method_keys)
+            rows = self.db.execute(
+                f"WITH {cte}, stats AS (SELECT count(*) AS total FROM matched) "
+                "SELECT m.id, m.at, m.clerk, m.total,"
+                " (SELECT count(*) FROM refund r WHERE r.sale_id = m.id), stats.total"
+                f" FROM matched m, stats ORDER BY m.id DESC LIMIT ? OFFSET ({offset_expr})",
+                (*params, *page_params),
+            ).fetchall()
+        total = int(rows[0][5]) if rows else 0
+        sales = [(int(n), at, clerk, int(amt), int(refunds)) for n, at, clerk, amt, refunds, _ in rows]
+        return sales, total
 
     def sale_receipt(self, number: int) -> SavedReceipt:
         """Load all persisted fields needed to rebuild a receipt for `number`."""
