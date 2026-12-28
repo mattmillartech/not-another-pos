@@ -22,6 +22,7 @@ from trial import wait_for_passcode
 from napos.__main__ import till_for
 from napos.data.reports import ReportStore
 from napos.devices.printer import REPRINT_MARKER, ReceiptPrinterSimulator
+from napos.services.day_close import DENOMINATIONS, denomination_total, format_z_report
 from napos.services.till import Till
 from napos.ui.controller import Controller
 from napos.ui.window import make_view
@@ -320,3 +321,196 @@ def test_day_closes_history_tab_csv_export_and_past_z_report_reprint(tmp_path: P
     finally:
         view.close()
         app.till.close()
+
+
+def test_denomination_total_math_negative_rejection_and_z_report_lines() -> None:
+    counts = {10000: 2, 5000: 4, 2000: 5, 1000: 1, 500: 1, 100: 1, 25: 1, 10: 1, 1: 0}
+    assert denomination_total(counts) == 51635
+    assert denomination_total({}) == 0
+    assert denomination_total(dict.fromkeys(DENOMINATIONS, 0)) == 0
+
+    with pytest.raises(ValueError, match="negative"):
+        denomination_total({100: -1})
+    with pytest.raises(ValueError, match="negative"):
+        denomination_total({100: True})  # type: ignore[dict-item]
+    with pytest.raises(ValueError, match="positive"):
+        denomination_total({0: 1})
+
+    base_args = {
+        "shop": "Harbour Market",
+        "when": "Dec 27, 2026  \u00b7  18:10",
+        "closed_by": "Admin",
+        "by_method": [("Cash", 42635, 0)],
+        "total_sales": 42635,
+        "total_refunds": 0,
+        "opening_float": 15000,
+        "cash_sales": 42635,
+        "invoice_cash": 0,
+        "top_ups": 0,
+        "cash_refunds": 0,
+        "payouts": 6000,
+        "drops": 0,
+        "expected": 51635,
+        "counted": 51635,
+    }
+    without = format_z_report(**base_args)  # type: ignore[arg-type]
+    assert "Counted  $516.35" in without
+    assert not any(" x " in line for line in without)
+
+    with_denoms = format_z_report(**base_args, denominations=counts)  # type: ignore[arg-type]
+    counted_idx = with_denoms.index("Counted  $516.35")
+    assert with_denoms[counted_idx + 1 : counted_idx + 9] == (
+        "  $100 x 2  $200.00",
+        "  $50 x 4  $200.00",
+        "  $20 x 5  $100.00",
+        "  $10 x 1  $10.00",
+        "  $5 x 1  $5.00",
+        "  $1 x 1  $1.00",
+        "  25c x 1  $0.25",
+        "  10c x 1  $0.10",
+    )
+    assert not any("1c x" in line for line in with_denoms)
+
+
+def test_denomination_counter_ui_mode_switching_zero_drawer_and_layout(qshop: Shop) -> None:
+    app = qshop.app
+    qshop.admin("close")
+    # Default mode is lump_sum; save a lump-sum count first
+    assert app.view["close"]["mode"] == "lump_sum"
+    _type_and_save_count(app, "100.00")
+    assert app.view["close"]["counted"] == "$100.00"
+    qshop.clear()
+
+    # Switching to denomination mode must not overwrite the already saved count
+    qshop.tap("Count bills & coins")
+    assert app.view["close"]["mode"] == "denominations"
+    assert app.view["close"]["counted"] == "$100.00"
+    assert app.view["close"]["denominationTotal"] == "$0.00"
+    assert app.view["close"]["canSave"] is True
+    qshop.clear()
+
+    # Saving a zero-dollar drawer with all counts at zero is valid
+    qshop.tap("Save count")
+    assert app.view["close"]["counted"] == "$0.00"
+
+    # Build expected demo total ($516.35): $100x2, $50x4, $20x5, $10x1, $5x1, $1x1, 25cx1, 10cx1
+    for cents, times in ((10000, 2), (5000, 4), (2000, 5), (1000, 1), (500, 1), (100, 1), (25, 1), (10, 1)):
+        for _ in range(times):
+            app.stepDenomination(cents, 1)
+    assert app.view["close"]["denominationTotal"] == "$516.35"
+    assert app.view["close"]["denominationStatus"] == "Matches expected"
+    assert app.view["close"]["denominationDiff"] == 0
+    qshop.clear()
+
+    # Clear resets all counts to zero without erasing the saved count
+    qshop.tap("Clear")
+    assert app.view["close"]["denominationTotal"] == "$0.00"
+    assert app.view["close"]["counted"] == "$0.00"
+
+    # Re-enter $516.35, save, and finish day -> balanced close opens CloseDoneScreen with breakdown
+    for cents, times in ((10000, 2), (5000, 4), (2000, 5), (1000, 1), (500, 1), (100, 1), (25, 1), (10, 1)):
+        for _ in range(times):
+            app.stepDenomination(cents, 1)
+    qshop.tap("Save count")
+    assert app.view["close"]["counted"] == "$516.35"
+    assert app.view["close"]["hasVariance"] is False
+    qshop.tap("Finish day")
+    assert app.view["screen"] == "close_done"
+    done = app.view["closeDone"]
+    assert done["counted"] == "$516.35"
+    assert "$100 \u00d7 2" in done["denominationSummary"]
+    assert "25c \u00d7 1" in done["denominationSummary"]
+    qshop.clear()
+
+
+def test_denomination_persistence_across_restart_and_legacy_null_reprint(tmp_path: Path) -> None:
+    printer = ReceiptPrinterSimulator(connected=True)
+    app, now = _trial_controller(tmp_path, printer=printer)
+    try:
+        # Day 1: Lump-sum close (stores NULL denominations, backward compatible)
+        app.tap("coffee")
+        app.go("pay")
+        app.quickCash(0)
+        app.acceptCash()
+        app.newSale()
+        _admin(app, "close")
+        _type_and_save_count(app, "2.75")
+        app.finishDay()
+        assert app.view["screen"] == "close_done"
+        assert app.view["closeDone"]["denominations"] == []
+        assert app.view["closeDone"]["denominationSummary"] == ""
+        raw_day1 = app.till.store.db.execute("SELECT denominations FROM day_close WHERE id = 1").fetchone()
+        assert raw_day1 == (None,)
+        app.closeDone()
+
+        # Day 2: Count using denominations ($2.75 = $2 x 1 + 50c x 1 + 25c x 1), save count, then restart till
+        now[0] += timedelta(days=1)
+        app.start("Alex")
+        _admin(app, "close")
+        app.setCloseMode("denominations")
+        app.stepDenomination(200, 1)
+        app.stepDenomination(50, 1)
+        app.stepDenomination(25, 1)
+        app.saveCount()
+        assert app.view["close"]["counted"] == "$2.75"
+    finally:
+        app.till.close()
+
+    # Restart Till & Controller on the same database directory
+    till2 = till_for(["--trial", str(tmp_path)])
+    assert isinstance(till2, Till)
+    till2.store.clock = lambda: now[0].astimezone().isoformat()
+    app2 = Controller(till2, printer=printer)
+    app2.now = lambda: now[0].timestamp()
+    try:
+        saved = till2.drawer_count()
+        assert saved is not None
+        assert saved.counted == 275
+        assert saved.denominations == {200: 1, 50: 1, 25: 1}
+
+        app2.start("Alex")
+        _admin(app2, "close")
+        assert app2.view["close"]["mode"] == "denominations"
+        assert app2.view["close"]["counted"] == "$2.75"
+        assert app2.view["close"]["denominationTotal"] == "$2.75"
+        app2.finishDay()
+        assert app2.view["screen"] == "close_done"
+        done2 = app2.view["closeDone"]
+        assert done2["denominationSummary"] == "$2 \u00d7 1, 50c \u00d7 1, 25c \u00d7 1"
+
+        printer.printed.clear()
+        app2.printZReport()
+        _wait_bg(lambda: not app2.view["closeDone"]["printing"])
+        assert "  $2 x 1  $2.00" in printer.printed[0].lines
+        assert "  50c x 1  $0.50" in printer.printed[0].lines
+        assert "  25c x 1  $0.25" in printer.printed[0].lines
+        app2.closeDone()
+
+        # Verify ReportStore reads both legacy NULL (Day 1) and breakdown (Day 2) closes cleanly
+        history = ReportStore(till2.store).close_history()
+        assert len(history) == 2
+        assert history[0].denominations == {200: 1, 50: 1, 25: 1}
+        assert history[1].denominations is None
+
+        # Open historical Day 1 (NULL denominations) and reprint without errors
+        _admin(app2, "reports")
+        app2.reportTab("closes")
+        app2.reportOpenClose(history[1].id)
+        assert app2.view["screen"] == "close_done"
+        assert app2.view["closeDone"]["denominationSummary"] == ""
+        printer.printed.clear()
+        app2.printZReport()
+        _wait_bg(lambda: not app2.view["closeDone"]["printing"])
+        assert printer.printed[0].reprint is True
+        assert not any(" x " in line for line in printer.printed[0].lines)
+        app2.closeDone()
+
+        # Open historical Day 2 (with denominations) and reprint with breakdown
+        app2.reportOpenClose(history[0].id)
+        assert app2.view["closeDone"]["denominationSummary"] == "$2 \u00d7 1, 50c \u00d7 1, 25c \u00d7 1"
+        printer.printed.clear()
+        app2.printZReport()
+        _wait_bg(lambda: not app2.view["closeDone"]["printing"])
+        assert "  $2 x 1  $2.00" in printer.printed[0].lines
+    finally:
+        till2.close()
