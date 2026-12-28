@@ -146,8 +146,8 @@ class ReportStore:
         where, values = reach.rows("sale", "s")
         found = [
             sold(
-                local(at).date(), clerk, key, name, category, unit, bool(typed), quantity,
-                line_total(price, quantity), net, tax, points, bool(included), supplier,
+                (when := local(at)).date(), clerk, key, name, category, unit, bool(typed), quantity,
+                line_total(price, quantity), net, tax, points, bool(included), supplier, hour=when.hour,
             )
             for at, clerk, key, name, category, unit, typed, supplier, quantity, price, net, tax, points, included
             in self.db.execute(
@@ -158,7 +158,10 @@ class ReportStore:
         ]  # fmt: skip
         where, values = reach.rows("refund", "r")
         found += [
-            returned(local(at).date(), clerk, key, name, category, unit, bool(typed), quantity, amount, tax, supplier)
+            returned(
+                (when := local(at)).date(), clerk, key, name, category, unit, bool(typed), quantity,
+                amount, tax, supplier, hour=when.hour,
+            )
             for at, clerk, key, name, category, unit, typed, supplier, quantity, amount, tax in self.db.execute(
                 f"SELECT r.at, r.clerk, {line}, b.quantity, b.amount, b.tax FROM refund r"
                 " JOIN refund_line b ON b.refund_id = r.id"
@@ -166,7 +169,7 @@ class ReportStore:
                 f" WHERE {where} ORDER BY r.id, b.position",
                 values,
             )
-        ]
+        ]  # fmt: skip
         return found
 
     def payments(self, reach: Reach) -> Payments:

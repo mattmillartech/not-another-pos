@@ -173,7 +173,7 @@ Confirming asks for the admin passcode, also from the admin screens. The passcod
 **Admin → Reports** has five tabs: **Sales**, **Voucher claim**, **Payouts**, **Day closes** and **Close day**. Choose what to show, then **Show report**, then **Export CSV**.
 
 - **Which days**: today, yesterday, this or last week (from Monday), this or last month, since the last close, or any dates, stepped by day or month. **Since last close** takes in exactly the records that Close day does, and **Day closed before** goes back through the days already closed.
-- **One row for each** product, category, supplier, way of paying, day or clerk. By supplier, sales count under the supplier the product had when it was sold, less what came back; products that had none are under **No supplier**, and custom amounts keep a row of their own. **Columns** switches each column on or off:
+- **One row for each** product, category, supplier, way of paying, day, hour or clerk. By supplier, sales count under the supplier the product had when it was sold, less what came back; products that had none are under **No supplier**, and custom amounts keep a row of their own. **Columns** switches each column on or off:
   - Quantity is what was sold less what came back, with pieces and each unit of weight apart.
   - Gross is the shelf price times the quantity. Net is gross less discounts and refunds. All of these are before tax, also where prices include it.
   - Tax is what was charged less what was given back. Total is net plus tax.

@@ -77,7 +77,7 @@ def test_a_report_is_made_saved_and_exported_by_touch(screen, tmp_path) -> None:
     enter(controller)
     tap(512, 324)  # the Reports tile
     assert controller.view["screen"] == "reports" and reports(controller)["mode"] == "setup"
-    tap(185, 510)  # Category
+    tap(131, 510)  # Category
     tap(133, 600)  # without Gross
     tap(384, 244)  # Since last close
     tap(820, 656)  # Save as a new layout
@@ -270,3 +270,33 @@ def test_a_trial_keeps_its_layouts_and_reports_after_a_restart(app, tmp_path: Pa
         r = reports(controller)
         assert r["rows"][0]["cells"][0] == str(start + 1) and not r["notes"]
         till.close()
+
+
+def test_sales_by_hour_is_chosen_and_shown_by_touch(screen) -> None:
+    controller, tap = screen
+    sell(controller, "bread")
+    controller.go("reports")
+    enter(controller)
+    assert [g["key"] for g in reports(controller)["groups"]] == [
+        "product",
+        "category",
+        "supplier",
+        "method",
+        "day",
+        "hour",
+        "clerk",
+    ]
+    tap(471, 510)  # Hour
+    assert next(g["key"] for g in reports(controller)["groups"] if g["on"]) == "hour"
+    tap(300, 728)  # Show report
+    r = reports(controller)
+    hour = controller._reports.now().hour
+    assert (r["mode"], r["title"]) == ("table", "Sales by hour")
+    assert r["heads"][0] == "Hour"
+    assert r["rows"] == [
+        {
+            "name": f"{hour:02d}:00 - {hour + 1:02d}:00",
+            "cells": ["1", "$6.50", "$0.00", "$0.00", "$6.50", "$0.00", "$6.50"],
+            "below": "",
+        }
+    ]
