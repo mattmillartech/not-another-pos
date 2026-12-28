@@ -2333,7 +2333,7 @@ def test_the_fullest_parked_list_and_notice_fit(screen) -> None:
     def fits() -> None:
         QTest.qWait(60)
         for text, left, top, right, bottom in labels(view.rootObject()):
-            assert left >= -0.5 and right <= 1024.5 and bottom <= 768.5, text
+            assert left >= -0.5 and top >= -0.5 and right <= 1024.5 and bottom <= 768.5, text
 
     fits()
     controller.resumeParked(till.parked[0].id)

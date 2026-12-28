@@ -19,7 +19,7 @@ ADMINISTRATORS = "S-1-5-32-544"
 
 def _run(tool: str, *arguments: str) -> str:
     """Run a Windows tool by its full path, so one planted beside the till is not run instead."""
-    program = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", tool)
+    program = os.path.join(os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32", tool)
     try:
         done = subprocess.run(
             [program, *arguments],

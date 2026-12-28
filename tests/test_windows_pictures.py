@@ -18,7 +18,7 @@ def test_windows_picture_roots_include_usb_fixed_drives_but_skip_the_system_volu
 
     kernel.GetSystemWindowsDirectoryW.side_effect = windows_directory
     drives = ("d:\\", "E:\\", "F:\\", "G:\\", "H:\\", "I:\\", "J:\\", "Z:\\")
-    kernel.GetDriveTypeW.side_effect = dict(zip(drives, (3, 2, 3, 3, 3, 3, 3, 4))).__getitem__
+    kernel.GetDriveTypeW.side_effect = dict(zip(drives, (3, 2, 3, 3, 3, 3, 3, 4), strict=True)).__getitem__
     usb_handle = 0x100000001  # exercise a handle wider than a C int
     kernel.CreateFileW.side_effect = (usb_handle, 2, 3, 4, ctypes.c_void_p(-1).value)
 

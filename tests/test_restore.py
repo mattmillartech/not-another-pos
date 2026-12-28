@@ -394,7 +394,7 @@ def test_a_backup_without_a_column_the_figures_need_is_not_blamed_on_the_disk(
     db.execute("ALTER TABLE payment RENAME COLUMN applied TO something_else")
     db.close()
     before = contents(folder)
-    with pytest.raises(restore.RestoreError, match="cannot be restored.*no such column") as refused:
+    with pytest.raises(restore.RestoreError, match=r"cannot be restored.*no such column") as refused:
         restore.restore(copy, folder, never_asked)
     assert "disk" not in str(refused.value).replace(str(copy), "")
     assert contents(folder) == before

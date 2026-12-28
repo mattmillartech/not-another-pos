@@ -5,6 +5,7 @@ from __future__ import annotations
 import getpass
 import os
 import sys
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -51,10 +52,8 @@ def _usb_roots() -> list[tuple[str, Path]]:
     candidates = [*user_dirs, *_MEDIA_ROOTS, *_MNT_ROOTS]
     skip: set[Path] = set()
     for user_dir in user_dirs:
-        try:
+        with suppress(OSError, RuntimeError):
             skip.add(user_dir.resolve())
-        except (OSError, RuntimeError):
-            pass
     seen: set[Path] = set()
     for base in candidates:
         if not base.is_dir():

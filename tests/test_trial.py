@@ -929,7 +929,7 @@ def test_a_log_without_its_database_is_kept_and_says_to_move_it_aside(tmp_path: 
     open_trial(tmp_path, demo.PRODUCTS, demo.TAX).close()
     (tmp_path / "till.db").unlink()
     (tmp_path / "till.db-wal").write_bytes(b"sales")
-    with pytest.raises(FileNotFoundError, match="move till.db-wal and till.db-shm"):
+    with pytest.raises(FileNotFoundError, match=r"move till\.db-wal and till\.db-shm"):
         open_trial(tmp_path, demo.PRODUCTS, demo.TAX)
     assert (tmp_path / "till.db-wal").read_bytes() == b"sales"
     assert not (tmp_path / "till.db").exists()

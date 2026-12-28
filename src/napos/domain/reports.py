@@ -701,7 +701,7 @@ def export_csv(table: Table, about: Sequence[tuple[str, str]] = ()) -> str:
         for at, column in enumerate(table.columns)
     ]
     heads: list[str] = []
-    for column, found in zip(table.columns, units):
+    for column, found in zip(table.columns, units, strict=True):
         if column.kind != "quantity":
             heads.append(column.title)
         elif set(found) <= {""}:
@@ -712,7 +712,7 @@ def export_csv(table: Table, about: Sequence[tuple[str, str]] = ()) -> str:
 
     def cells(record: Sequence[Any]) -> list[str]:
         out: list[str] = []
-        for value, column, found in zip(record, table.columns, units):
+        for value, column, found in zip(record, table.columns, units, strict=True):
             if found:
                 out += [quantity_text(value[unit]) if unit in value else "" for unit in found]
             else:
