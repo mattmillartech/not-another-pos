@@ -22,6 +22,7 @@ from napos import demo
 from napos.data import database
 from napos.data.keys import create_key, read_key, recovery_text
 from napos.data.lock import TillInUse
+from napos.domain.access import MAX_WAIT
 from napos.domain.sale import Sale
 from napos.services.access import hash_passcode
 from napos.services.till import SaveFailed, open_trial, writing
@@ -262,6 +263,57 @@ def test_the_count_of_wrong_tries_survives_a_restart(tmp_path: Path) -> None:
     assert (again.people["Admin"].failures, again.people["Admin"].locked_until) == (5, 1030.0)
 
 
+def test_persisted_passcode_lockout_enforces_remaining_wait_and_clamps_on_restart(tmp_path: Path) -> None:
+    till, _ = open_past_setup(tmp_path)
+    controller = Controller(till)
+    controller.now = lambda: 100_000.0
+    controller.monotonic = lambda: 50.0
+    controller.start("Alex")
+    admin(controller)
+    controller.go("sell")
+    controller.go("admin")
+    for _attempt in range(5):
+        enter(controller, "0000")
+    till.close()
+
+    # Restart 5 seconds later: remaining 25s wait is enforced and anchored to monotonic time.
+    again, _ = open_past_setup(tmp_path)
+    restarted = Controller(again)
+    wall = [100_005.0]
+    mono = [10.0]
+    restarted.now = lambda: wall[0]
+    restarted.monotonic = lambda: mono[0]
+    restarted.start("Alex")
+    restarted.go("admin")
+    enter(restarted)
+    assert restarted.view["screen"] == "sell"
+    assert "Wait 26 seconds" in restarted.view["lock"]["message"]
+    wall[0] += 900.0  # forward wall-clock jump after restart must not clear the anchored lockout
+    enter(restarted)
+    assert restarted.view["screen"] == "sell"
+    mono[0] += 26.0
+    enter(restarted)
+    assert restarted.view["screen"] == "admin"
+    again.close()
+
+    # Offline backward clock shift of 1 day before restart clamps restored wait to MAX_WAIT.
+    skewed, _ = open_past_setup(tmp_path)
+    skewed.keep([replace(skewed.people["Admin"], failures=5, locked_until=100_030.0)])
+    skewed_ctrl = Controller(skewed)
+    skewed_mono = [20.0]
+    skewed_ctrl.now = lambda: 13_600.0
+    skewed_ctrl.monotonic = lambda: skewed_mono[0]
+    skewed_ctrl.start("Alex")
+    skewed_ctrl.go("admin")
+    enter(skewed_ctrl)
+    assert skewed_ctrl.view["screen"] == "sell"
+    assert f"Wait {MAX_WAIT + 1} seconds" in skewed_ctrl.view["lock"]["message"]
+    skewed_mono[0] += MAX_WAIT
+    enter(skewed_ctrl)
+    assert skewed_ctrl.view["screen"] == "admin"
+    skewed.close()
+
+
 def test_a_database_from_before_passcodes_is_upgraded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     with monkeypatch.context() as old:
         old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:1])
@@ -355,6 +407,60 @@ def test_wrong_discount_codes_are_still_counted_after_a_restart(tmp_path: Path) 
     till.close()
     again, _ = open_past_setup(tmp_path)
     assert again.try_code("000", 101.0)[1] == 30
+
+
+def test_persisted_discount_code_lockout_anchors_and_clamps_on_restart(tmp_path: Path) -> None:
+    till, _ = open_past_setup(tmp_path)
+    controller = Controller(till)
+    controller.now = lambda: 100_000.0
+    controller.monotonic = lambda: 50.0
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.openDiscount()
+    controller.discountCode()
+    for _attempt in range(5):
+        type_keys(controller, "9")
+        controller.applyCode()
+    till.close()
+
+    # Restart 5 seconds later: remaining 25s wait is enforced and immune to forward wall-clock jumps.
+    again, _ = open_past_setup(tmp_path)
+    restarted = Controller(again)
+    wall = [100_005.0]
+    mono = [10.0]
+    restarted.now = lambda: wall[0]
+    restarted.monotonic = lambda: mono[0]
+    restarted.start("Alex")
+    restarted.tap("bread")
+    restarted.openDiscount()
+    restarted.discountCode()
+    type_keys(restarted, "9")
+    restarted.applyCode()
+    assert "Wait 26 seconds" in restarted.view["message"]
+    wall[0] += 900.0
+    type_keys(restarted, "9")
+    restarted.applyCode()
+    assert "Wait 26 seconds" in restarted.view["message"]
+    again.close()
+
+    # Offline backward clock shift of 1 day before restart clamps restored wait to MAX_WAIT.
+    skewed, _ = open_past_setup(tmp_path)
+    skewed_ctrl = Controller(skewed)
+    skewed_mono = [20.0]
+    skewed_ctrl.now = lambda: 13_600.0
+    skewed_ctrl.monotonic = lambda: skewed_mono[0]
+    skewed_ctrl.start("Alex")
+    skewed_ctrl.tap("bread")
+    skewed_ctrl.openDiscount()
+    skewed_ctrl.discountCode()
+    type_keys(skewed_ctrl, "9")
+    skewed_ctrl.applyCode()
+    assert f"Wait {MAX_WAIT + 1} seconds" in skewed_ctrl.view["message"]
+    skewed_mono[0] += MAX_WAIT + 1
+    type_keys(skewed_ctrl, "9")
+    skewed_ctrl.applyCode()
+    assert "No discount has that code." in skewed_ctrl.view["message"]
+    skewed.close()
 
 
 def test_sitting_out_the_longest_wait_does_not_give_a_new_set_of_tries(tmp_path: Path) -> None:
