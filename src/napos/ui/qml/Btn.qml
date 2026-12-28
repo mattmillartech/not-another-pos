@@ -10,6 +10,7 @@ Rectangle {
     property bool primary: false
     property bool selected: false
     property bool danger: false
+    property bool subtle: false
     property int size: Theme.fontBody
     signal tapped()
     signal pressed()
@@ -23,9 +24,11 @@ Rectangle {
         : primary ? (down ? Theme.primaryPressed : Theme.primary)
         : selected ? (down ? Theme.selectedPressed : Theme.selected)
         : danger ? (down ? Theme.dangerSurfacePressed : Theme.surface)
-        : down ? Theme.surfacePressed : Theme.surface
+        : down ? Theme.surfacePressed
+        : subtle ? Theme.surfaceMuted : Theme.surface
     readonly property color edge: armed ? Theme.dangerEdge : danger ? Theme.danger
-        : primary ? Theme.primaryEdge : selected ? Theme.selectedEdge : Theme.border
+        : primary ? Theme.primaryEdge : selected ? Theme.selectedEdge
+        : subtle ? Theme.borderSubtle : Theme.border
     border.color: !enabled ? Theme.disabledBorder : edge
     border.width: danger ? 2 : 1
     // A darker bottom edge gives the button depth; pressing it in shrinks the edge and drops the words.
@@ -61,7 +64,7 @@ Rectangle {
         fontSizeMode: btn.rightText ? Text.FixedSize : Text.Fit
         minimumPixelSize: Theme.fontSm
         font.bold: btn.primary || (btn.danger && btn.selected)
-        color: !btn.enabled ? Theme.textDisabled : btn.primary || btn.selected ? Theme.textOnDark : btn.danger ? Theme.danger : Theme.textPrimary
+        color: !btn.enabled ? Theme.textDisabled : btn.primary || btn.selected ? Theme.textOnDark : btn.danger ? Theme.danger : btn.subtle ? Theme.textMuted : Theme.textPrimary
     }
     Text {
         id: reasonLabel
