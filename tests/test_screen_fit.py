@@ -26,6 +26,7 @@ from napos.domain.sale import Product, Sale
 from napos.services.day_close import DayCloseService
 from napos.services.invoices import InvoiceService
 from napos.services.till import Till
+from napos.ui import agent_review
 from napos.ui.controller import Controller, demo_till
 from napos.ui.window import make_view
 
@@ -752,6 +753,110 @@ def test_agent_reviews_fit_and_require_a_fresh_passcode(shop: Shop, tmp_path: Pa
         shop.clear()
         shop.tap("Back to products")
         shop.read("Agent proposals (1)")
+    finally:
+        shop.view.setSource(QUrl())
+        app.close()
+        till.close()
+
+
+def test_agent_diff_pages_with_buttons_and_fits_without_swiping(
+    shop: Shop, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    till = demo_till()
+    base_price = till.products["pie"].price
+
+    def twelve_fields(product: Product) -> dict[str, str]:
+        changed = product.price != base_price
+        return {f"Attribute {index:02d}": f"{'New' if changed else 'Old'} value {index:02d}" for index in range(1, 13)}
+
+    monkeypatch.setattr(agent_review, "_product_fields", twelve_fields)
+    exchange = tmp_path / "exchange"
+    till.agent_dir = exchange
+    shop.view.setSource(QUrl())
+    shop.view.close()
+    shop.app = app = Controller(till)
+    shop.view = make_view(app)
+    shop.view.show()
+    try:
+        app.start("Alex")
+        shop.admin("admin")
+        shop.tap("Agent proposals")
+        shop.tap("Agent access: off")
+
+        image = QImage(320, 240, QImage.Format.Format_RGB32)
+        image.fill(0xFFB77543)
+        path = tmp_path / "sample.png"
+        assert image.save(str(path))
+        app.askAgentPictures()
+        connector = Connector(exchange)
+        connector.propose("change", "pie", "Updated twelve product fields for review.", {"price_cents": 878})
+        connector.propose(
+            "picture",
+            "pie",
+            "A picture proposal should not show diff paging buttons.",
+            {"image_base64": base64.b64encode(path.read_bytes()).decode("ascii")},
+            request_id=str(connector.get_request()["id"]),
+        )
+        app.pollAgent()
+
+        expected = [f"Attribute {index:02d}: Old value {index:02d} → New value {index:02d}" for index in range(1, 13)]
+        assert not any("Swipe" in words.text for words in shop.words())
+
+        earlier = shop.button("Earlier fields")
+        more = shop.button("More fields")
+        assert earlier.width() >= 48 and earlier.height() >= 48
+        assert more.width() >= 48 and more.height() >= 48
+        assert not earlier.isEnabled()
+        assert more.isEnabled()
+
+        # Page 1: attributes 1-4
+        for line in expected[0:4]:
+            shop.read(line)
+        shop.read("Page 1 of 3")
+        shop.clear()
+
+        # Page 2: attributes 5-8
+        shop.tap("More fields")
+        for line in expected[4:8]:
+            shop.read(line)
+        shop.read("Page 2 of 3")
+        assert shop.button("Earlier fields").isEnabled()
+        assert shop.button("More fields").isEnabled()
+        shop.clear()
+
+        # A no-op poll keeps the admin on the current diff page.
+        app.pollAgent()
+        shop.read("Page 2 of 3")
+        shop.read(expected[4])
+
+        # Page 3: attributes 9-12
+        shop.tap("More fields")
+        for line in expected[8:12]:
+            shop.read(line)
+        shop.read("Page 3 of 3")
+        assert shop.button("Earlier fields").isEnabled()
+        assert not shop.button("More fields").isEnabled()
+        shop.clear()
+
+        # Navigate back one diff page.
+        shop.tap("Earlier fields")
+        for line in expected[4:8]:
+            shop.read(line)
+        shop.read("Page 2 of 3")
+        shop.clear()
+
+        # Switching to the picture proposal hides diff paging; returning resets to page 1.
+        shop.tap("Next")
+        shop.read("Current picture")
+        shop.read("Proposed picture")
+        assert not any(words.text in ("Earlier fields", "More fields") for words in shop.words())
+        shop.clear()
+
+        shop.tap("Previous")
+        for line in expected[0:4]:
+            shop.read(line)
+        shop.read("Page 1 of 3")
+        shop.clear()
     finally:
         shop.view.setSource(QUrl())
         app.close()
