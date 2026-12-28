@@ -108,4 +108,4 @@ Selling by weight may require an approved and inspected scale where you trade.
 
 ## Not decided
 
-- How it is packaged and updated.
+- How it is updated and releases are signed. The package formats are in [packaging](../packaging/README.md).

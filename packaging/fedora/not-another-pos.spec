@@ -1,4 +1,4 @@
-# Starter Fedora RPM spec for not-another-pos.
+# Fedora RPM spec for not-another-pos. It runs on Fedora's own Python.
 # Keep Version aligned with pyproject.toml.
 Name:           not-another-pos
 Version:        0.0.1
@@ -13,17 +13,35 @@ BuildRequires:  python3-hatchling
 BuildRequires:  python3-pip
 BuildRequires:  systemd-rpm-macros
 
+# The locked wheels ship as their publishers built them: no stripping, no debug
+# package, no rewriting of their scripts or library paths.
+%global debug_package %{nil}
+%global __os_install_post %{nil}
+%global _build_id_links none
+%undefine __brp_mangle_shebangs
+%undefine __brp_check_rpaths
+
 # The locked wheels live on the launcher's private Python path.
 %global __provides_exclude_from ^/usr/lib/napos-runtime/.*
 %global __requires_exclude_from ^/usr/lib/napos-runtime/.*
 Requires:       python(abi) = %{python3_version}
+Requires:       libstdc++
+Requires:       zlib-ng-compat
+Requires:       libzstd
+Requires:       libbrotli
+Requires:       krb5-libs
 Requires:       libglvnd-egl
 Requires:       libglvnd-glx
 Requires:       libxkbcommon
 Requires:       libxkbcommon-x11
 Requires:       fontconfig
+Requires:       freetype
 Requires:       dbus-libs
 Requires:       glib2
+Requires:       libSM
+Requires:       libICE
+Requires:       libX11
+Requires:       libX11-xcb
 Requires:       libxcb
 Requires:       xcb-util
 Requires:       xcb-util-cursor
@@ -44,8 +62,7 @@ startup.
 %{__python3} -m pip wheel --no-index --no-deps --no-build-isolation --wheel-dir dist .
 
 %install
-sh packaging/linux/install-runtime.sh %{__python3} %{buildroot} packaging/wheelhouse
-%{__python3} -m pip install --no-index --no-deps --target %{buildroot}/usr/lib/napos-runtime dist/*.whl
+sh packaging/linux/install-runtime.sh %{__python3} %{buildroot} packaging/wheelhouse dist/*.whl
 install -Dm644 packaging/linux/napos-kiosk.service %{buildroot}%{_userunitdir}/napos-kiosk.service
 
 %files
@@ -59,4 +76,4 @@ install -Dm644 packaging/linux/napos-kiosk.service %{buildroot}%{_userunitdir}/n
 
 %changelog
 * Sun Dec 27 2026 Not Another POS Maintainers <maintainers@example.invalid> - 0.0.1-1
-- Starter RPM spec template with systemd user kiosk service
+- RPM with a private locked runtime and a systemd user kiosk service
