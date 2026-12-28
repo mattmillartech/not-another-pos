@@ -14,6 +14,7 @@ os.environ.setdefault("QT_QUICK_BACKEND", "software")
 from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer, QUrl, qInstallMessageHandler
 from PySide6.QtGui import QFont, QFontDatabase, QFontMetrics, QGuiApplication, QImage
 from PySide6.QtTest import QTest
+from trial import wait_for_agent
 from ui_helpers import admin, enter, sell, type_keys
 
 from napos import demo
@@ -477,6 +478,54 @@ def test_a_clerk_with_a_passcode_needs_it(screen) -> None:
         "Riley": False,
         "Admin": True,
     }
+
+
+@pytest.mark.parametrize("taken", ["1234", "7788"])  # the admin's, and another clerk's
+def test_no_two_people_share_a_passcode(screen, taken: str) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    admin(controller, "settings")
+    controller.choosePasscode("Sam")
+    enter(controller, "7788")
+    enter(controller, "7788")
+    controller.choosePasscode("Riley")
+    enter(controller, taken)
+    enter(controller, taken)
+    assert controller.view["lock"]["message"] == "That passcode is already used. Choose another."
+    assert not controller.till.people["Riley"].passcode
+    enter(controller, "4455")
+    enter(controller, "4455")
+    assert not controller.view["lock"] and controller.till.people["Riley"].passcode
+    controller.choosePasscode("Sam")  # keeping one's own is not a clash
+    enter(controller, "7788")
+    enter(controller, "7788")
+    assert not controller.view["lock"]
+
+
+def test_guessing_at_taken_passcodes_makes_one_wait(screen) -> None:
+    controller, _, _ = screen
+    now = [1000.0]
+    controller.now = lambda: now[0]
+    controller.start("Alex")
+    admin(controller, "settings")
+    controller.choosePasscode("Riley")
+    for _attempt in range(5):
+        enter(controller, "1234")
+        enter(controller, "1234")
+    enter(controller, "4455")
+    assert controller.view["lock"]["message"] == "Wait 30 seconds."
+    now[0] += 31
+    enter(controller, "4455")
+    enter(controller, "4455")
+    assert not controller.view["lock"]
+    controller.go("sell")  # an admin unlocking again starts the count afresh
+    admin(controller, "settings")
+    controller.choosePasscode("Riley")
+    enter(controller, "1234")
+    enter(controller, "1234")
+    enter(controller, "6677")
+    enter(controller, "6677")
+    assert not controller.view["lock"]
 
 
 def test_setting_a_passcode_signs_nobody_in(screen) -> None:
@@ -3994,9 +4043,11 @@ def test_agent_access_turns_off_and_the_till_closes_while_the_exchange_is_busy(
     controller = Controller(till)
     closed: list[bool] = []
     try:
+        wait_for_agent(controller)
         controller.start("Alex")
         admin(controller, "agent")
         controller.toggleAgent()
+        wait_for_agent(controller)
         assert controller.view["agent"]["enabled"]
         monkeypatch.setattr(controller, "_close_devices", lambda: closed.append(True))
         monkeypatch.setattr(agent_service, "LOCK_WAIT", 0.2)
@@ -4012,12 +4063,15 @@ def test_agent_access_turns_off_and_the_till_closes_while_the_exchange_is_busy(
         try:
             assert taken.wait(10)
             controller.toggleAgent()
+            wait_for_agent(controller)
             assert not controller.view["agent"]["enabled"]
             assert controller.view["message"] == "Agent access is off. Cleanup is pending."
             assert controller.view["messageGood"] and not controller.view["agentError"]
             controller.toggleAgent()  # the button still answers
+            wait_for_agent(controller)
             assert controller.view["message"] == "Could not change agent access: The exchange is busy. Try again."
             controller.pollAgent()
+            wait_for_agent(controller)
             assert not controller.view["agentError"]
             controller.close()
             assert closed == [True]
@@ -4025,8 +4079,12 @@ def test_agent_access_turns_off_and_the_till_closes_while_the_exchange_is_busy(
         finally:
             release.set()
             holder.join()
-        controller.pollAgent()
-        assert not (till.agent_dir / CATALOG).exists()
+        reopened = Controller(till)
+        try:
+            wait_for_agent(reopened)
+            assert not (till.agent_dir / CATALOG).exists()
+        finally:
+            reopened.close()
     finally:
         controller.close()
         till.close()
