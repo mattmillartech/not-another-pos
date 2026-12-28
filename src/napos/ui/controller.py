@@ -1032,7 +1032,7 @@ class Controller(
         elif naming.purpose == "note":
             title = f"Note for Hold #{self._note_for}"
         elif naming.purpose == "search":
-            title = "Find a product by name or code"
+            title = "Search by name, code, category, supplier or group"
         elif naming.purpose == "barcode":
             title = f"Barcode for {self.products[self._admin].name}"
         elif naming.purpose == "correction_reason":
@@ -4280,7 +4280,7 @@ class Controller(
             self._naming = Naming(
                 "admin_search",
                 self._admin_query,
-                title="Search products by name, barcode or code",
+                title="Search by name, code, category, supplier or group",
                 hint="Leave blank and tap OK to show all.",
             )
             self._emit()
