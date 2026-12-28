@@ -8,31 +8,19 @@ Item {
     property var r: v.reports || ({})
 
     // Filter bar
-    Row {
+    DateFilterBar {
         x: 8
         y: 128
-        spacing: 8
-        Repeater {
-            model: [["all", "All", 72], ["today", "Today", 88], ["7d", "7 days", 92], ["30d", "30 days", 96]]
-            Btn {
-                width: modelData[2]; height: 48; size: 16
-                selected: (screen.r.datePreset || "all") === modelData[0]
-                text: modelData[1]
-                onTapped: screen.app.reportClosesDatePreset(modelData[0])
-            }
-        }
-        Btn {
-            width: 148; height: 48; size: 16
-            selected: !!(screen.r.varianceOnly)
-            text: "Variance only"
-            onTapped: screen.app.reportClosesVarianceOnly()
-        }
-        Btn {
-            width: 88; height: 48; size: 16
-            enabled: !!(screen.r.filtered)
-            text: "Reset"
-            onTapped: screen.app.reportClosesResetFilters()
-        }
+        presets: [["all", "All", 72], ["today", "Today", 88], ["7d", "7 days", 92], ["30d", "30 days", 96]]
+        datePreset: screen.r.datePreset || "all"
+        actionText: "Variance only"
+        actionSelected: !!(screen.r.varianceOnly)
+        actionWidth: 148
+        filtered: !!(screen.r.filtered)
+        resetWidth: 88
+        onPresetSelected: function(key) { screen.app.reportClosesDatePreset(key) }
+        onActionTapped: screen.app.reportClosesVarianceOnly()
+        onResetTapped: screen.app.reportClosesResetFilters()
     }
 
     // Column headers

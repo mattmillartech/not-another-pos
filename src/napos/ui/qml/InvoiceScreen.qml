@@ -34,29 +34,15 @@ Item {
                 }
             }
         }
-        Row {
-            x: 8; y: 120; spacing: 8
-            Repeater {
-                model: [["all", "All", 64], ["today", "Today", 84], ["yesterday", "Yesterday", 116], ["week", "7 days", 84]]
-                Btn {
-                    width: modelData[2]; height: 48; size: 16
-                    selected: (screen.i.datePreset || "all") === modelData[0]
-                    text: modelData[1]
-                    onTapped: screen.app.invoicesDatePreset(modelData[0])
-                }
-            }
-            Btn {
-                width: 140; height: 48; size: 16
-                selected: !!(screen.i.query)
-                text: screen.i.query ? screen.i.query : "Search"
-                onTapped: screen.app.invoicesSearch()
-            }
-            Btn {
-                width: 72; height: 48; size: 16
-                enabled: !!(screen.i.filtered)
-                text: "Reset"
-                onTapped: screen.app.invoicesResetFilters()
-            }
+        DateFilterBar {
+            x: 8; y: 120
+            datePreset: screen.i.datePreset || "all"
+            actionSelected: !!(screen.i.query)
+            actionText: screen.i.query ? screen.i.query : "Search"
+            filtered: !!(screen.i.filtered)
+            onPresetSelected: function(key) { screen.app.invoicesDatePreset(key) }
+            onActionTapped: screen.app.invoicesSearch()
+            onResetTapped: screen.app.invoicesResetFilters()
         }
         Rectangle {
             x: 624; y: 64; width: 392; height: 64; radius: Theme.radiusMd
