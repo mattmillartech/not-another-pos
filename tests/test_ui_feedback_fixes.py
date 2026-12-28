@@ -285,7 +285,7 @@ def test_reversal_confirmation_buttons_use_danger_style_and_pay_keeps_primary(ap
         controller.invoiceWay("Cash")
         QTest.qWait(50)
 
-        pay_btn = _find_visible_btn(view, "Paid by cash")
+        pay_btn = _find_visible_btn(view, f"Record {controller.view['invoices']['amount']} by cash")
         assert pay_btn.property("primary") is True
         assert pay_btn.property("danger") is False
 
@@ -298,7 +298,7 @@ def test_reversal_confirmation_buttons_use_danger_style_and_pay_keeps_primary(ap
         controller.invoiceReason("Paid by mistake")
         QTest.qWait(50)
 
-        undo_btn = _find_visible_btn(view, "It is still owed")
+        undo_btn = _find_visible_btn(view, "Undo payment")
         assert undo_btn.property("danger") is True
         assert undo_btn.property("primary") is False
     finally:
