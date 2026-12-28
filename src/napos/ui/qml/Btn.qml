@@ -34,7 +34,7 @@ Rectangle {
         horizontalAlignment: btn.rightText ? Text.AlignLeft : Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
         wrapMode: btn.rightText ? Text.NoWrap : Text.WordWrap
-        maximumLineCount: btn.rightText || btn.note ? 1 : btn.showReason ? 2 : 3
+        maximumLineCount: btn.rightText ? 1 : btn.showReason || btn.note ? 2 : 3
         elide: Text.ElideRight
         font.pixelSize: btn.size
         fontSizeMode: btn.rightText ? Text.FixedSize : Text.Fit
