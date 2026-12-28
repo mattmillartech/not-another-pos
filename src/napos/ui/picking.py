@@ -5,16 +5,15 @@ See qml/ChoicePicker.qml. A choice is always a tap on a name already in use, a n
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from PySide6.QtCore import Slot
 
 from ..domain.sale import Product, supplier_problem
 from ..services.catalog import filter_products
 from ..services.names import alphabetical, as_known
-from ..services.till import Till
+from .state import ControllerHost
 
 CHOICES = 21  # one page of the picker: three across and seven down
 UNGROUPED = "\x01"  # the choice that shows the products in no group; no name can be typed like it
@@ -64,43 +63,8 @@ def counted(number: int) -> str:
     return f"{number} product" if number == 1 else f"{number} products"
 
 
-class Choosing:
+class Choosing(ControllerHost):
     """The part of the controller behind ChoicePicker.qml."""
-
-    if TYPE_CHECKING:  # what the controller has
-        till: Till
-
-        @property
-        def products(self) -> dict[str, Product]: ...
-
-        _screen: str
-        _elevated: bool
-        _admin: str
-        _admin_category: str
-        _admin_group: str
-
-        @property
-        def _message(self) -> str: ...
-
-        _admin_page: int
-        _known_categories: list[str]
-        _choosing: Picking | None
-
-        def _emit(self, message: str = "") -> None: ...
-        def _change_product(self, **changes: object) -> bool: ...
-        def _supplier_names(self) -> list[str]: ...
-        def _save(self, write: Callable[[], None]) -> bool: ...
-        def newCategory(self) -> None: ...
-        def editSupplier(self, new: bool = False) -> None: ...
-        def _open_naming(
-            self,
-            purpose: str,
-            text: str = "",
-            *,
-            title: str = "",
-            hint: str = "",
-            done: Callable[[str], str] | None = None,
-        ) -> None: ...
 
     def _in_products(self) -> bool:
         return self._elevated and self._screen == "admin"

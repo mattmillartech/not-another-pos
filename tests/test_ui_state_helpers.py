@@ -26,6 +26,31 @@ def _imports_in(path: Path) -> list[tuple[int, str | None, list[str]]]:
     return found
 
 
+def _is_type_checking_guard(node: ast.If) -> bool:
+    test = node.test
+    return (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") or (
+        isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
+    )
+
+
+def _runtime_imports_in(path: Path) -> list[tuple[int, str | None, list[str]]]:
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    found: list[tuple[int, str | None, list[str]]] = []
+
+    def visit(node: ast.AST) -> None:
+        if isinstance(node, ast.If) and _is_type_checking_guard(node):
+            return
+        if isinstance(node, ast.ImportFrom):
+            found.append((node.level, node.module, [alias.name for alias in node.names]))
+        elif isinstance(node, ast.Import):
+            found.append((0, None, [alias.name for alias in node.names]))
+        for child in ast.iter_child_nodes(node):
+            visit(child)
+
+    visit(tree)
+    return found
+
+
 def test_state_types_are_defined_in_state_and_reexported_by_controller() -> None:
     assert Good is state_module.Good
     assert Naming is state_module.Naming
@@ -34,12 +59,37 @@ def test_state_types_are_defined_in_state_and_reexported_by_controller() -> None
 
 
 def test_state_module_has_no_controller_or_mixin_imports() -> None:
-    forbidden = {"controller", "invoicing", "methods", "paying", "paying_out", "reporting", "importing", "devices"}
-    for level, module, names in _imports_in(UI_DIR / "state.py"):
-        assert level == 0, f"state.py should not use relative imports: {module}"
+    forbidden = {
+        "controller",
+        "invoicing",
+        "methods",
+        "paying",
+        "paying_out",
+        "reporting",
+        "importing",
+        "devices",
+        "staff",
+        "backing_up",
+    }
+    for level, module, names in _runtime_imports_in(UI_DIR / "state.py"):
+        assert level == 0, f"state.py should not use runtime relative imports: {module}"
         if module is not None:
-            assert not any(part in forbidden for part in module.split(".")), f"Unexpected import: {module}"
-        assert not any(name in forbidden for name in names), f"Unexpected import: {names}"
+            assert not any(part in forbidden for part in module.split(".")), f"Unexpected runtime import: {module}"
+        assert not any(name in forbidden for name in names), f"Unexpected runtime import: {names}"
+
+
+def test_controller_host_is_empty_at_runtime_and_shared_by_all_mixins() -> None:
+    host = state_module.ControllerHost
+    assert not {k for k in host.__dict__ if not (k.startswith("__") and k.endswith("__"))}
+    assert issubclass(Controller, host)
+    controller = Controller()
+    assert isinstance(controller, host)
+
+    all_mixins = (*MIXIN_FILES, "staff.py", "backing_up.py", "correcting.py", "picking.py")
+    for filename in all_mixins:
+        tree = ast.parse((UI_DIR / filename).read_text(encoding="utf-8"), filename=filename)
+        guards = [node for node in ast.walk(tree) if isinstance(node, ast.If) and _is_type_checking_guard(node)]
+        assert not guards, f"{filename} should inherit from ControllerHost instead of defining TYPE_CHECKING stubs"
 
 
 def test_mixins_have_no_controller_imports() -> None:
