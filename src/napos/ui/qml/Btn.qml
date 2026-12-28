@@ -4,6 +4,7 @@ Rectangle {
     id: btn
     property alias text: label.text
     property string rightText: ""
+    property string note: ""  // a smaller second line under the words
     property string reason: ""
     readonly property bool showReason: !enabled && reason !== "" && height >= 64
     property bool primary: false
@@ -29,11 +30,11 @@ Rectangle {
         anchors.leftMargin: btn.rightText ? 12 : 4
         anchors.rightMargin: btn.rightText ? 8 : 4
         anchors.topMargin: 4
-        anchors.bottomMargin: btn.showReason ? reasonLabel.height + 6 : 4
+        anchors.bottomMargin: btn.showReason ? reasonLabel.height + 6 : btn.note ? noteLabel.height + 3 : 4
         horizontalAlignment: btn.rightText ? Text.AlignLeft : Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
         wrapMode: btn.rightText ? Text.NoWrap : Text.WordWrap
-        maximumLineCount: btn.rightText ? 1 : btn.showReason ? 2 : 3
+        maximumLineCount: btn.rightText ? 1 : btn.showReason || btn.note ? 2 : 3
         elide: Text.ElideRight
         font.pixelSize: btn.size
         fontSizeMode: btn.rightText ? Text.FixedSize : Text.Fit
@@ -60,6 +61,23 @@ Rectangle {
         minimumPixelSize: 14
         color: "#4a545e"
         text: btn.reason
+    }
+    Text {
+        id: noteLabel
+        objectName: "btnNote"
+        visible: btn.note !== "" && !btn.showReason
+        textFormat: Text.PlainText
+        anchors.left: label.left
+        anchors.right: label.right
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 3
+        height: 17
+        horizontalAlignment: label.horizontalAlignment
+        verticalAlignment: Text.AlignVCenter
+        elide: Text.ElideRight
+        font.pixelSize: 13
+        color: !btn.enabled ? "#606060" : btn.primary || btn.selected ? "#ffffff" : "#4a545e"
+        text: btn.note
     }
     Text {
         id: rightLabel

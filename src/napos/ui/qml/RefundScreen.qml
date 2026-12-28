@@ -83,7 +83,7 @@ Item {
         }
         Label { x: 652; y: 80; text: "Or type the receipt number" }
         Label { x: 652; y: 112; font.pixelSize: 40; text: screen.v.entry || "-" }
-        Keypad { app: screen.app; x: 652; y: 176 }
+        Keypad { app: screen.app; x: 652; y: 176; allowDecimal: false }
         Btn { x: 652; y: 512; width: 328; height: 72; primary: true; text: "Open that sale"; enabled: screen.v.entry !== ""; reason: "Enter receipt number"; onTapped: screen.app.refundOpenTyped() }
         Label { x: 652; y: 600; width: 360; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
     }
@@ -113,14 +113,23 @@ Item {
         }
         Row {
             x: 8; y: 568; spacing: 8
-            Btn { width: screen.r.canReprint ? 194 : 296; height: 64; text: "Everything"; onTapped: screen.app.refundAll(true) }
-            Btn { width: screen.r.canReprint ? 194 : 296; height: 64; text: "Clear"; onTapped: screen.app.refundAll(false) }
+            id: actions
+            property int each: (600 - 8 * (1 + (screen.r.canReprint ? 1 : 0) + (screen.r.canCorrect ? 1 : 0))) / (2 + (screen.r.canReprint ? 1 : 0) + (screen.r.canCorrect ? 1 : 0))
+            Btn { width: actions.each; height: 64; text: "Everything"; onTapped: screen.app.refundAll(true) }
+            Btn { width: actions.each; height: 64; text: "Clear"; onTapped: screen.app.refundAll(false) }
             Btn {
                 visible: !!(screen.r.canReprint)
-                width: 196; height: 64
+                width: actions.each; height: 64
                 enabled: !screen.r.printing
                 text: screen.r.printing ? "Printing" : "Reprint receipt"
                 onTapped: screen.app.refundReprint()
+            }
+            Btn {
+                visible: !!(screen.r.canCorrect)
+                width: actions.each; height: 64
+                size: 16
+                text: "Correct payment"
+                onTapped: screen.app.correctionOpen()
             }
         }
         Pager {
@@ -142,7 +151,7 @@ Item {
         Label { x: 16; y: 72; width: 580; elide: Text.ElideRight; font.pixelSize: 28; font.bold: true; text: screen.typing ? screen.r.typing.name : "" }
         Label { x: 16; y: 116; text: screen.typing ? screen.r.typing.ask : "" }
         Label { x: 16; y: 150; font.pixelSize: 48; text: screen.v.entry || "0" }
-        Keypad { app: screen.app; x: 16; y: 224 }
+        Keypad { app: screen.app; x: 16; y: 224; allowDecimal: !!(screen.typing && screen.r.typing.allowDecimal) }
         Btn { x: 16; y: 560; width: 160; height: 72; text: "Cancel"; onTapped: screen.app.refundTypeCancel() }
         Btn { x: 184; y: 560; width: 160; height: 72; primary: true; text: "Set"; enabled: screen.v.entry !== ""; reason: "Enter a quantity"; onTapped: screen.app.refundTyped() }
         Label { x: 16; y: 648; width: 580; wrapMode: Text.WordWrap; color: "#a3261b"; font.bold: true; text: screen.v.message }
