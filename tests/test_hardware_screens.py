@@ -87,6 +87,7 @@ def test_a_chosen_printer_gets_the_receipt_and_the_drawer_pulse(tmp_path: Path, 
     controller = open_app(tmp_path, hardware)
     assert controller.printer is None and not controller.till.has_drawer
     admin(controller, "devices")
+    until(lambda: not controller.view["devices"]["scanning"])
     controller.nextPrinter()
     controller.toggleDrawerPluggedIn()
     assert controller.view["devices"]["printer"] == "Counter printer" and controller.till.has_drawer
@@ -109,6 +110,7 @@ def test_the_choices_are_kept(tmp_path: Path, app: QCoreApplication) -> None:
     hardware = MadeUp()
     controller = open_app(tmp_path, hardware)
     admin(controller, "devices")
+    until(lambda: not controller.view["devices"]["scanning"])
     controller.nextPrinter()
     controller.togglePaper()
     controller.nextScalePort()
@@ -138,6 +140,7 @@ def test_nothing_is_changed_from_outside_the_screen(tmp_path: Path, app: QCoreAp
 def test_a_scale_in_pounds_weighs_an_item_priced_in_pounds(tmp_path: Path, app: QCoreApplication) -> None:
     controller = open_app(tmp_path, MadeUp())
     admin(controller, "devices")
+    until(lambda: not controller.view["devices"]["scanning"])
     controller.nextScalePort()
     controller.toggleWeightUnit()
     admin(controller, "admin")
@@ -174,6 +177,7 @@ def test_test_print_feedback_is_ignored_when_its_context_changes(
 ) -> None:
     controller = open_app(tmp_path, MadeUp())
     admin(controller, "devices")
+    until(lambda: not controller.view["devices"]["scanning"])
     controller.nextPrinter()
     callbacks = []
     with monkeypatch.context() as patch:
@@ -188,6 +192,7 @@ def test_test_print_feedback_is_ignored_when_its_context_changes(
         controller.go("sell")
         if change == "return":
             admin(controller, "devices")
+            until(lambda: not controller.view["devices"]["scanning"])
     controller._emit("A newer message")
     callbacks[0](None, None)
     assert controller.view["message"] == "A newer message"
@@ -247,6 +252,7 @@ def test_switching_printers_clears_a_hung_printer_gate(
     controller = open_app(tmp_path, TwoPrinters())
     try:
         admin(controller, "devices")
+        until(lambda: not controller.view["devices"]["scanning"])
         controller.nextPrinter()
         assert controller.view["devices"]["printer"] == "Hung printer"
         controller.testPrinter()
@@ -272,6 +278,7 @@ def test_another_setting_does_not_send_a_second_job_to_a_hung_printer(tmp_path: 
     controller = open_app(tmp_path, MadeUp())
     try:
         admin(controller, "devices")
+        until(lambda: not controller.view["devices"]["scanning"])
         controller.nextPrinter()
         gate = controller._printer_gate()
         controller.togglePaper()
@@ -311,6 +318,7 @@ def test_coming_back_to_a_hung_printer_does_not_send_it_a_second_job(
     controller = open_app(tmp_path, TwoPrinters())
     try:
         admin(controller, "devices")
+        until(lambda: not controller.view["devices"]["scanning"])
         controller.nextPrinter()
         controller.testPrinter()
         until(lambda: controller.view["message"] != "")
@@ -373,6 +381,7 @@ def test_rescan_discovers_newly_connected_devices_off_thread_and_keeps_selection
     controller = open_app(tmp_path, hardware)
     try:
         admin(controller, "devices")
+        until(lambda: not controller.view["devices"]["scanning"])
         controller.nextPrinter()
         controller.nextScalePort()
         assert controller.view["devices"]["printer"] == "Counter printer"
@@ -432,6 +441,7 @@ def test_rescan_error_reports_plain_language_message(tmp_path: Path, app: QCoreA
     controller = open_app(tmp_path, hardware)
     try:
         admin(controller, "devices")
+        until(lambda: not controller.view["devices"]["scanning"])
         hardware.fail = True
         controller.rescanDevices()
         until(lambda: not controller.view["devices"]["scanning"])
@@ -449,6 +459,7 @@ def test_stale_rescan_callback_is_ignored_after_leaving_devices(
     controller = open_app(tmp_path, MadeUp())
     try:
         admin(controller, "devices")
+        until(lambda: not controller.view["devices"]["scanning"])
         callbacks = []
         with monkeypatch.context() as patch:
             patch.setattr(controller, "_run_off_thread", lambda work, done: callbacks.append(done))
@@ -457,6 +468,7 @@ def test_stale_rescan_callback_is_ignored_after_leaving_devices(
         controller.go("sell")
         if change == "return":
             admin(controller, "devices")
+            until(lambda: not controller.view["devices"]["scanning"])
             assert controller.view["devices"]["scanning"] is False
         controller._emit("A newer message")
         callbacks[0]((["Late printer"], ["COM9"]), None)
@@ -492,6 +504,7 @@ def test_test_printer_exposes_printing_state_and_suppresses_duplicate_taps(
     controller = open_app(tmp_path, MadeUp())
     try:
         admin(controller, "devices")
+        until(lambda: not controller.view["devices"]["scanning"])
         controller.nextPrinter()
         assert controller.view["devices"]["printing"] is False
 
@@ -518,6 +531,105 @@ def test_test_printer_exposes_printing_state_and_suppresses_duplicate_taps(
             assert controller.view["devices"]["printing"] is False
             controller.testPrinter()
             assert len(dispatched) == 3
+    finally:
+        controller.till.close()
+        controller.close()
+
+
+def test_unauthenticated_devices_navigation_does_not_scan_hardware(tmp_path: Path, app: QCoreApplication) -> None:
+    printer_calls = 0
+    port_calls = 0
+
+    class FailingHardware(MadeUp):
+        def printers(self) -> list[str]:
+            nonlocal printer_calls
+            printer_calls += 1
+            raise OSError("spooler offline")
+
+        def ports(self) -> list[str]:
+            nonlocal port_calls
+            port_calls += 1
+            raise OSError("ports unavailable")
+
+    controller = open_app(tmp_path, FailingHardware())
+    try:
+        controller.go("devices")
+        assert printer_calls == 0
+        assert port_calls == 0
+        assert controller.view["lock"]
+        assert controller.view["devices"] == {}
+    finally:
+        controller.till.close()
+        controller.close()
+
+
+def test_entering_devices_scans_off_thread_after_auth_and_while_elevated(tmp_path: Path, app: QCoreApplication) -> None:
+    started = threading.Event()
+    release = threading.Event()
+    printer_threads: list[int] = []
+    port_threads: list[int] = []
+
+    class BlockingHardware(MadeUp):
+        def printers(self) -> list[str]:
+            printer_threads.append(threading.get_ident())
+            started.set()
+            release.wait(5)
+            return super().printers()
+
+        def ports(self) -> list[str]:
+            port_threads.append(threading.get_ident())
+            return super().ports()
+
+    controller = open_app(tmp_path, BlockingHardware())
+    main_thread = threading.get_ident()
+    try:
+        # Post-auth entry via Controller._open("devices").
+        admin(controller, "devices")
+        assert started.wait(5)
+        assert printer_threads == [printer_threads[0]] and printer_threads[0] != main_thread
+        assert controller.view["devices"]["scanning"] is True
+        release.set()
+        until(lambda: not controller.view["devices"]["scanning"])
+        assert port_threads == [printer_threads[0]]
+        assert controller.view["message"] == "Found 1 printer and 1 scale port."
+        assert controller.view["messageGood"] is True
+        controller.nextPrinter()
+        assert controller.view["devices"]["printer"] == "Counter printer"
+
+        # Elevated entry via Controller.go("devices") from another admin screen.
+        controller.go("admin")
+        started.clear()
+        release.clear()
+        printer_threads.clear()
+        port_threads.clear()
+
+        controller.go("devices")
+        assert started.wait(5)
+        assert printer_threads == [printer_threads[0]] and printer_threads[0] != main_thread
+        assert controller.view["devices"]["scanning"] is True
+        release.set()
+        until(lambda: not controller.view["devices"]["scanning"])
+        assert port_threads == [printer_threads[0]]
+        assert controller.view["message"] == "Found 1 printer and 1 scale port."
+        assert controller.view["messageGood"] is True
+    finally:
+        release.set()
+        controller.till.close()
+        controller.close()
+
+
+def test_initial_devices_scan_error_reports_plain_language_message(tmp_path: Path, app: QCoreApplication) -> None:
+    class FailingHardware(MadeUp):
+        def printers(self) -> list[str]:
+            raise OSError("spooler offline")
+
+    controller = open_app(tmp_path, FailingHardware())
+    try:
+        admin(controller, "devices")
+        until(lambda: not controller.view["devices"]["scanning"])
+        assert controller.view["screen"] == "devices"
+        assert controller.view["message"] == "Could not scan for devices."
+        assert controller.view["messageGood"] is False
     finally:
         controller.till.close()
         controller.close()

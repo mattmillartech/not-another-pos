@@ -1154,6 +1154,8 @@ class Controller(
         elif screen:
             self._screen = screen
         self._emit(message)
+        if screen == "devices":
+            self.rescanDevices()
 
     @Slot()
     def idle(self) -> None:
@@ -2936,10 +2938,9 @@ class Controller(
             self._refund_return = ""
         if screen == "reports" and self._screen != "reports":
             self._new_reports()  # before the passcode, so that an old report never comes back as today's
-        if screen == "devices" and self._screen != "devices":
-            if self.hardware is None:
-                return
-            self._found_printers, self._found_ports = self.hardware.printers(), self.hardware.ports()
+        entering_devices = screen == "devices" and self._screen != "devices"
+        if entering_devices and self.hardware is None:
+            return
         self._clerk_payouts = (
             screen == "payouts"
             and not self._elevated
@@ -2972,6 +2973,8 @@ class Controller(
         self._admin_notice = ""
         self._screen = screen
         self._emit(" ".join(marks))
+        if entering_devices:
+            self.rescanDevices()
 
     @Slot(str)
     def category(self, name: str) -> None:
