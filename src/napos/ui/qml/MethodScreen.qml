@@ -8,24 +8,27 @@ Item {
     property var m: v.methods
     property var one: m.one || ({})
     property bool picked: !!one.name && !m.pricing && !m.marking
-    Header { app: screen.app;
-        title: "ADMIN  \u00b7  Other payment methods"
+    readonly property string backTarget: topBar.backText
+    Header {
+        id: topBar
+        app: screen.app
         admin: true
-        adminNav: true
-        actions: Btn { width: 104; height: 48; text: "Settings"; onTapped: screen.app.go("settings") }
+        section: true
+        title: "Other payment methods"
+        backText: "Settings"
+        onBack: screen.app.go("settings")
     }
     Label { x: 16; y: 72; width: 480; wrapMode: Text.WordWrap; color: Theme.textMuted; text: "Vouchers, certificates and any other payment method. Each is kept apart in the reports." }
     Column {
         x: 8; y: 128; spacing: 8
         Repeater {
             model: screen.m.rows || []
-            Rectangle {
-                width: 500; height: 62; radius: Theme.radiusMd
-                color: modelData.on ? Theme.selected : Theme.surface
-                border.color: modelData.on ? color : Theme.border
-                Label { x: 12; y: 8; width: 476; font.pixelSize: Theme.fontLg; font.bold: true; color: modelData.on ? Theme.textOnDark : Theme.textPrimary; text: modelData.name }
-                Label { x: 12; y: 36; width: 476; font.pixelSize: Theme.fontMd; color: modelData.on ? Theme.textOnDark : Theme.textMuted; text: modelData.detail }
-                MouseArea { anchors.fill: parent; onClicked: screen.app.methodPick(modelData.key) }
+            ListRow {
+                width: 500; height: 62
+                selected: !!modelData.on
+                onTapped: screen.app.methodPick(modelData.key)
+                Label { x: 12; y: 8; width: 476; font.pixelSize: Theme.fontLg; font.bold: true; color: Theme.textPrimary; text: modelData.name }
+                Label { x: 12; y: 36; width: 476; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: modelData.detail }
             }
         }
     }

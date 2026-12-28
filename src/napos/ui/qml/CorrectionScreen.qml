@@ -7,16 +7,15 @@ Item {
     property var v: screen.app.view
     property var c: v.correction
     property bool done: !!(c.done && c.done.title)
+    readonly property string backTarget: topBar.backText
     Header {
+        id: topBar
         app: screen.app
-        title: screen.c.title || ""
         admin: true
-        adminNav: true
-        actions: Item {
-            width: 144
-            height: 48
-            Btn { anchors.fill: parent; text: "The sale"; onTapped: screen.app.correctionBack() }
-        }
+        section: true
+        title: screen.c.title || ""
+        backText: screen.done ? "" : "Sale " + screen.c.sale
+        onBack: screen.app.correctionBack()
     }
 
     Item {

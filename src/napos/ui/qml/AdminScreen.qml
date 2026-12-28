@@ -7,51 +7,34 @@ Item {
     property var a: v.admin
     property bool exporting: !!a.exportFiles
     property bool exportBusy: !!(a.exportFiles && a.exportFiles.busy)
-    Header { app: componentRoot.app; title: "ADMIN  \u00b7  Products"; admin: true; navEnabled: !componentRoot.exportBusy; bannerRight: componentRoot.exporting ? 840 : 444 }
-    Image {
-        x: 452; y: 4; width: 48; height: 48; source: a.picture || ""
-        fillMode: Image.PreserveAspectFit
-        visible: !componentRoot.exporting && !detail.busy
+    readonly property bool picturing: !exporting && !!a.pictures.open
+    property bool removingPicture: false  // "Remove picture" was tapped and waits for an answer
+    readonly property string shownKey: a.key || ""
+    onShownKeyChanged: removingPicture = false
+    readonly property string backTarget: topBar.backText
+    Header {
+        id: topBar
+        app: componentRoot.app
+        admin: true
+        section: true
+        title: componentRoot.picturing ? "Product picture" : "Products"
+        backText: a.groupEdit.open && !componentRoot.exporting ? "Groups"
+            : componentRoot.exporting || componentRoot.picturing || a.picker.open ? "Products" : "Admin"
+        navEnabled: !componentRoot.exportBusy
+        onBack: {
+            if (componentRoot.exporting) componentRoot.app.adminExportCancel()
+            else if (componentRoot.picturing) componentRoot.app.closePictures()
+            else if (a.groupEdit.open) componentRoot.app.closeGroup()
+            else if (a.picker.open) componentRoot.app.closePicker()
+            else componentRoot.app.go("admin_home")
+        }
     }
-    Btn {
-        x: 508; y: 4; width: 162; height: 48; visible: !componentRoot.exporting && !detail.busy && !!a.key
-        text: a.picture ? "Change picture" : "Add picture"
-        onTapped: componentRoot.app.openPictures()
-    }
-    Btn {
-        x: 678; y: 4; width: 162; height: 48; visible: !componentRoot.exporting && !detail.busy && !!a.picture
-        text: "Remove picture"
-        onTapped: componentRoot.app.removePicture()
-    }
-    Btn { x: 848; y: 4; width: 168; height: 48; enabled: !componentRoot.exportBusy; text: "Back to sales"; onTapped: componentRoot.app.go("sell") }
     Item {
         anchors.fill: parent
         visible: !componentRoot.exporting && !a.picker.open  // nothing shows round a list being chosen from
         Row {
             x: 8
             y: 64
-            spacing: 8
-            Repeater {
-                model: v.hasAgent ? ["Products", "Sales", "Invoices", "Payouts", "Reports", "Settings", "Agent proposals"]
-                                  : ["Products", "Sales", "Invoices", "Payouts", "Reports", "Settings"]
-                Btn {
-                    width: v.hasAgent ? 137 : 161
-                    text: modelData === "Agent proposals" && v.agentPending ? modelData + " (" + v.agentPending + ")" : modelData
-                    selected: modelData === "Products"
-                    onTapped: {
-                        if (modelData === "Reports") componentRoot.app.go("reports")
-                        if (modelData === "Sales") componentRoot.app.go("refund")
-                        if (modelData === "Invoices") componentRoot.app.go("invoices")
-                        if (modelData === "Payouts") componentRoot.app.go("payouts")
-                        if (modelData === "Settings") componentRoot.app.go("settings")
-                        if (modelData === "Agent proposals") componentRoot.app.go("agent")
-                    }
-                }
-            }
-        }
-        Row {
-            x: 8
-            y: 128
             spacing: 8
             Btn {
                 width: 152
@@ -89,7 +72,7 @@ Item {
         Column {
             objectName: "adminProductList"
             x: 8
-            y: 190
+            y: 126
             spacing: 8
             Repeater {
                 model: a.list
@@ -107,7 +90,7 @@ Item {
         }
         Column {
             x: 8
-            y: 280
+            y: 216
             width: 500
             spacing: 16
             visible: a.list.length === 0
@@ -154,9 +137,9 @@ Item {
         }
         Item {
             x: 532
-            y: 128
+            y: 64
             width: 480
-            height: 630
+            height: 696
             property bool busy: a.pricing || !!a.editingCost || a.receiving || a.correcting || !!a.editingTare || !!a.attaching || !!a.marking || !!a.picker.open
             id: detail
             Label {
@@ -170,8 +153,22 @@ Item {
             }
             Btn { x: 360; width: 120; height: 52; visible: !detail.busy && !!a.key; text: "Rename"; onTapped: componentRoot.app.renameProduct() }
 
+            // The picture stands with the product it belongs to.
+            Image {
+                y: 64; width: 56; height: 56
+                source: a.picture || ""
+                fillMode: Image.PreserveAspectFit
+                visible: !detail.busy && !!a.key
+            }
+            Btn {
+                x: 64; y: 68; width: 232; height: 48
+                visible: !detail.busy && !!a.key
+                text: a.picture ? "Change picture" : "Add picture"
+                onTapped: { componentRoot.removingPicture = false; componentRoot.app.openPictures() }
+            }
+
             Column {
-                y: 58
+                y: 128
                 spacing: 7
                 visible: !detail.busy && !!a.key
                 Row {
@@ -212,15 +209,26 @@ Item {
                     Btn { width: a.counted ? 232 : 480; height: 48; size: 16; text: "Supplier: " + (a.supplier || "none"); onTapped: componentRoot.app.openPicker("supplier") }
                     Label { width: 240; height: 48; visible: a.counted; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontTitle; text: "In stock: " + a.stock }
                 }
-                Row {
-                    spacing: 8
-                    visible: a.counted
-                    Btn { width: 232; height: 48; text: "Receive stock"; onTapped: componentRoot.app.startReceive() }
-                    Btn { width: 240; height: 48; text: "Correct count"; onTapped: componentRoot.app.startCorrection() }
+                // "Keep picture" stands where "Remove picture" was, so a double tap keeps it.
+                Item {
+                    id: lastRow
+                    readonly property bool asking: componentRoot.removingPicture && !!a.picture
+                    width: 480
+                    height: 48
+                    Btn { width: 156; height: 48; size: Theme.fontMd; visible: a.counted && !lastRow.asking; text: "Receive stock"; onTapped: componentRoot.app.startReceive() }
+                    Btn { x: 164; width: 156; height: 48; size: Theme.fontMd; visible: a.counted && !lastRow.asking; text: "Correct count"; onTapped: componentRoot.app.startCorrection() }
+                    Btn { x: 328; width: 152; height: 48; size: Theme.fontMd; visible: !!a.picture && !lastRow.asking; text: "Remove picture"; onTapped: componentRoot.removingPicture = true }
+                    Btn {
+                        width: 232; height: 48; size: Theme.fontMd; danger: true; selected: true
+                        visible: lastRow.asking
+                        text: "Remove the picture"
+                        onTapped: { componentRoot.removingPicture = false; componentRoot.app.removePicture() }
+                    }
+                    Btn { x: 328; width: 152; height: 48; size: Theme.fontMd; visible: lastRow.asking; text: "Keep picture"; onTapped: componentRoot.removingPicture = false }
                 }
             }
             Row {
-                y: 496
+                y: 568
                 spacing: 8
                 visible: !detail.busy
                 Btn { width: 114; height: 56; size: 16; text: "Import CSV"; onTapped: componentRoot.app.go("import") }
@@ -228,8 +236,8 @@ Item {
                 Btn { width: 114; height: 56; size: 16; text: "Export CSV"; onTapped: componentRoot.app.exportCatalog() }
                 Btn { width: 114; height: 56; size: 16; text: "Groups"; onTapped: componentRoot.app.openPicker("groups") }
             }
-            Btn { y: 556; width: 232; height: 64; primary: true; visible: !detail.busy; text: "New product"; onTapped: componentRoot.app.newProduct() }
-            Label { x: 244; y: 556; width: 236; height: 64; visible: !detail.busy && v.adminNotice !== ""; wrapMode: Text.WordWrap; maximumLineCount: 3; color: Theme.primary; font.bold: true; text: v.adminNotice }
+            Btn { y: 632; width: 232; height: 64; primary: true; visible: !detail.busy; text: "New product"; onTapped: componentRoot.app.newProduct() }
+            Label { x: 244; y: 632; width: 236; height: 64; visible: !detail.busy && v.adminNotice !== ""; wrapMode: Text.WordWrap; maximumLineCount: 3; color: Theme.primary; font.bold: true; text: v.adminNotice }
 
             Column {
                 y: 72
@@ -348,7 +356,9 @@ Item {
             }
         }
         PicturePicker { app: componentRoot.app;
-            anchors.fill: parent
+            y: 56
+            width: 1024
+            height: 712
             z: 2
             visible: !!a.pictures.open
             pictures: a.pictures

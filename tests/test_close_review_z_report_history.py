@@ -9,11 +9,12 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QPoint, QRectF, QThread
+from PySide6.QtCore import QCoreApplication, QPoint, QRectF, Qt, QThread
 from PySide6.QtGui import QGuiApplication
+from PySide6.QtTest import QTest
 from test_screen_fit import pay_every_way
 from trial import wait_for_passcode
-from ui_helpers import ScreenHarness
+from ui_helpers import ScreenHarness, header_buttons, wait_out_shield
 
 from napos.__main__ import till_for
 from napos.data.reports import ReportStore
@@ -158,6 +159,9 @@ def test_inline_confirmation_and_double_tap_safety_on_variance_and_parked(qshop:
     assert done["simulated"] == "Demo: the printer is simulated, so nothing prints."
     qshop.clear()
 
+    shown = [word.text for word in qshop.words()]
+    assert "Exit admin" not in shown and not any(word.startswith("\u2039") for word in shown)  # only Done leaves
+
     # Tapping Done navigates to StartScreen and clears transient close state
     qshop.tap("Done")
     assert app.view["screen"] == "start"
@@ -274,6 +278,7 @@ def test_day_closes_history_tab_csv_export_and_past_z_report_reprint(qt_app: QGu
         export_dir.mkdir()
         app.set_import_folder(export_dir)
         app.reportExport()
+        assert set(header_buttons(view)) == {"\u2039 Day closes", "Exit admin"}
         app.reportSaveHere()
         _wait_bg(lambda: not app._report_busy and app.view["reports"]["mode"] == "closes")
         csv_files = list(export_dir.glob("day-closes-*.csv"))
@@ -301,8 +306,10 @@ def test_day_closes_history_tab_csv_export_and_past_z_report_reprint(qt_app: QGu
         assert printer.printed[0].lines[0] == REPRINT_MARKER
         assert any("Debit  Sales $6.50" in line for line in printer.printed[0].lines)
 
-        # Back to reports returns to the Day closes tab
-        app.closeDone()
+        # Back on a close from history returns to the Day closes tab
+        assert set(header_buttons(view)) == {"\u2039 Day closes", "Exit admin"}
+        wait_out_shield(view)
+        QTest.mouseClick(view, Qt.MouseButton.LeftButton, pos=QPoint(96, 28))
         assert app.view["screen"] == "reports"
         assert app.view["reports"]["mode"] == "closes"
         assert QRectF(0, 0, 1024, 768).contains(QPoint(512, 384))
