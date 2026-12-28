@@ -1207,9 +1207,10 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         if not self._discounting:
             return {}
         sale = self.sale
+        label = self._discount_label()
+        removable = label is not None and (self._discounting == "admin" or not admin_discount_label(label))
         if self._discounting == "staff":
             with_staff, hint = self._staff_discount() if not sale.frozen else (None, "")
-            label = self._discount_label()
             index = self._discount_line
             line = sale.lines[index] if index is not None and 0 <= index < len(sale.lines) else None
             return {
@@ -1218,7 +1219,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
                 "hint": hint or f"Staff limit: {_percent(self.till.staff_discount_limit)} per item.",
                 "line": line is not None,
                 "current": self._line_discount_text(line) if line else self._discount_text(),
-                "removable": label is not None and not admin_discount_label(label),
+                "removable": removable,
                 "preview": f"{money(sale.total)} becomes {money(with_staff.total)}" if with_staff else "",
             }
         changed, cleared = self._admin_discount() if self._discounting == "admin" else (None, False)
@@ -1231,6 +1232,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
                 if self._discounting == "admin"
                 else f"Discount code \u00b7 {line.product.name}",
                 "current": self._line_discount_text(line),
+                "removable": removable,
                 "hint": f"Demo code: {demo.DISCOUNT_CODE}"
                 if not self.till.saves and self._discounting == "code"
                 else "",
@@ -1261,6 +1263,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             "line": False,
             "title": "Discount on this sale" if self._discounting == "admin" else "Discount code",
             "current": self._discount_text(),
+            "removable": removable,
             "hint": f"Demo code: {demo.DISCOUNT_CODE}" if not self.till.saves and self._discounting == "code" else "",
             "kind": "amount" if self._by_amount else "percent",
             "byAmount": self._by_amount,
@@ -2590,7 +2593,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         if not self._discounting or not self._can_edit() or self._lock:
             return
         label = self._discount_label()
-        if self._discounting == "staff" and label is not None and admin_discount_label(label):
+        if self._discounting != "admin" and label is not None and admin_discount_label(label):
             self._emit("Ask the admin to change this discount.")
             return
         if self._discount_line is not None and 0 <= self._discount_line < len(self.sale.lines):
