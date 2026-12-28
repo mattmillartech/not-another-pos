@@ -56,7 +56,7 @@ Keep the same columns. On the right, in place of the cart, a **Payment summary**
 - Type any split amount on that panel, then tap the card method. This only selects it: **Cancel** drops it freely. **Start** with the method and amount makes the payment pending and then shows the exact amount to key into the separate terminal (the till starts nothing on it) with **Approved**, **Not approved** and **Not sure**. Keep uncertain payments pending until reconciled. Never suggest tapping again to retry an unknown charge.
 - **Credit** goes the same way, after a red panel that says **Exception: Credit** and shows the amount. **Take credit this once** starts it. A second tap on **Start** falls on **No, another way**.
 - **Vouchers** of one value are counted with minus and plus. Show what they may pay for, what they pay, the unused value with “no change” or the change to give, and the remaining amount large. The button names what it takes: **Accept $x in vouchers**. Plus stops at as many as it takes to cover what they may pay for, since one more would pay for nothing. A method for **any amount** has a keypad, and takes all that is due when nothing is typed. One that gives no change takes no more than it may pay. Change above $100.00 asks for the admin passcode, which allows that one payment, and there is never more than $10,000.00 of it. Change for cash has no such limit. Say beside the button why a method cannot pay, such as when nothing is marked for it or another programme has paid.
-- **Invoice** shows the amount, which is the split amount or all that is due. Pick a customer who had an invoice before or type the name, add a note if wanted, then **Record invoice $x**, which is off until there is a name. A sale has one invoice at most. The saved screen and the receipt say who owes it. Cash and other payments can cover the rest.
+- **Invoice** shows the amount, which is the split amount or all that is due. Pick a customer who had an invoice before or type the name, add a note if wanted, choose the payment terms (**Due today**, **Net 7**, **Net 15** or **Net 30**, with the due date shown), then **Record invoice $x**, which is off until there is a name. A sale has one invoice at most. The saved screen and the receipt say who owes it. Cash and other payments can cover the rest.
 
 Cancel an unstarted entry freely. For funds already taken require a documented reversal before changing the basket:
 
@@ -98,7 +98,7 @@ In **Products** use the left panel for a searchable list and the right for detai
 
 **Sales → receipt number, recent sales or date → sale → Refund**. Show remaining returnable quantities on the left with minus, quantity keypad, plus and All per line, plus Everything and Clear. On the right show kept total, one **Give back** breakdown by method and whole bill count, and any restriction in plain language. Offer one fewer bill only when the rules allow more money back. Select the returned items, pick a reason, tap **Review**, then tap **Confirm refund** once. What is saved is what the review shows. If the sale has changed since, nothing is saved and the refund is shown again, to be reviewed anew; so it is when the clerk changes how it goes back and the sale has changed meanwhile. The reason is fixed during the review. **Confirm refund** commits the refund immediately in one step, preserving the original sale, and opens the saved handover screen (**Refund saved. Give back:**) with the amounts to return. There is no pending card-refund reconciliation step: enter any shown card refund amount on the standalone terminal. When a returned item is counted, ask **Put back in stock?** per line, off by default. A cash refund on a till with no drawer connected says to open it with its key. To fix a wrong payment method on an unfinished checkout before saving, use **Reverse payment**.
 
-While an invoice is owed, a refund takes its part off the invoice. Once it is paid, the refund gives that money back the way it came, or as cash.
+While an invoice is owed, a refund takes its part off what is owed. What goes beyond that is given back the way it was paid: each way no more than it paid, cards first and cash last, or all as cash.
 
 ## Correct how a saved sale was paid
 
@@ -114,11 +114,12 @@ While an invoice is owed, a refund takes its part off the invoice. Once it is pa
 
 ## Shop & receipts
 
-**Admin → Settings → Shop & receipts** has the shop's name, the receipt's text and cash rounding on the left, and a preview of a sample receipt with a test print on the right.
+**Admin → Settings → Shop & receipts** has the shop's name, the receipt's text, cash rounding and invoice terms on the left, and a preview of a sample receipt with a test print on the right.
 
 - **Shop name** is shown in the header of the Start, Sell and Saved screens and on receipts.
 - **Receipt header** and **Receipt header (line 2)** are two optional lines, such as an address or a tax number. **Receipt footer** is one optional line. Leaving one of them blank removes it.
 - **Cash rounding (smallest coin)** is **Off (1¢)**, **5¢** or **10¢**. It applies to new sales, refunds, invoices and payouts; a checkout already under way keeps its rule.
+- **Default invoice payment terms** is the choice a new invoice starts with: **Due today**, **Net 7**, **Net 15** or **Net 30** (the default). The clerk can change it for one invoice.
 - **Print test receipt** prints the sample shown. It is off, and says why, until a printer is chosen under **Printer, drawer and scale**.
 
 ## Staff
@@ -144,10 +145,10 @@ While an invoice is owed, a refund takes its part off the invoice. Once it is pa
 
 ## Invoices
 
-**Admin → Invoices** has two lists, **Unpaid** and **Paid**, newest first, with all that is owed at the top right. An invoice has the number of its sale. Tap one for its customer, note, amount, what was returned and how it was paid.
+**Admin → Invoices** has three lists, **Unpaid**, **Overdue** and **Paid**, with all that is owed and what of it is overdue at the top right. Unpaid and Paid are newest first, Overdue is oldest due first. An invoice has the number of its sale. Tap one for its customer, note, amount, due date, what was returned and its payments. When it has payments, **Payments** and **Details** choose which of the two are shown, and a long list of payments has **Previous** and **Next**.
 
-- **Mark as paid** asks how: cash, debit, credit, cheque, bank transfer or another way, with an optional note such as a cheque number. It is for the whole amount owed. It asks for the admin passcode, which allows that one record. Cash is rounded to the smallest coin in use and opens the drawer; nothing else touches the drawer.
-- **This was not paid** undoes a mistake. It needs a reason and the passcode, and adds an entry with the opposite amount, so the invoice is owed again. It is not offered once a refund has given back money that came in for the invoice.
+- **Record payment** asks how: cash, debit, credit, cheque, bank transfer or another way, with an optional note such as a cheque number. Take **Full**, **Half** or a **Custom** amount up to what is owed; a part payment leaves the invoice open. It asks for the admin passcode, which allows that one record. Cash is rounded to the smallest coin in use and opens the drawer; nothing else touches the drawer. Cash is refused for an amount that rounds to nothing, such as 1 or 2 cents with 5 cent rounding: take it another way.
+- **Undo** beside a payment undoes a mistake in that one. It needs a reason and the passcode, and adds an entry with the opposite amount, so its amount is owed again. It is not offered once a refund has given back money that came in for the invoice.
 - An invoice whose goods all came back before it was paid is in the second list as **Returned**.
 
 ## Payouts

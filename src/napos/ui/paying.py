@@ -223,7 +223,7 @@ class Paying(ControllerHost):
             return
         amount = self._split() if self._pay == "others" else self.sale.due
         self._reset_paying()
-        default_term = self.till.store.invoice_default_terms()
+        default_term = self.till.invoice_default_terms
         self._pay, self._billing = "invoice", Billing(amount, term=default_term)
         self._staged_card, self._reversing, self._entry = "", False, ""
         self._emit()

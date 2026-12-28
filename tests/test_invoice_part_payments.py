@@ -1,4 +1,4 @@
-"""Tests for append-only invoice installments, payment terms, due-date overdue aging, and partial refunds."""
+"""Tests for append-only invoice part payments, payment terms, due-date overdue aging, and partial refunds."""
 
 from __future__ import annotations
 
@@ -7,9 +7,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from PySide6.QtCore import QRectF
 from PySide6.QtGui import QGuiApplication
+from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 from sqlcipher3 import dbapi2 as sqlcipher
+from ui_helpers import ScreenHarness
 
 from napos.data.database import MIGRATIONS, connect
 from napos.data.invoices import InvoiceStore
@@ -77,6 +80,32 @@ def test_migration_33_on_existing_encrypted_db_and_overpayment_guard(tmp_path: P
         " VALUES ('c1', '2026-10-01T10:00:00+00:00', 'Alex', 10000, 0, 0, '', 1)"
     )
     raw.execute("INSERT INTO invoice (sale_id, customer, note, amount) VALUES (1, 'Legacy Cafe', 'Old bill', 10000)")
+    # Another invoice paid, one paid and then undone, and a checkout that has taken money.
+    for number in (2, 3):
+        raw.execute(
+            "INSERT INTO sale (checkout, at, clerk, total, rounding, discount, discount_label, cash_step)"
+            " VALUES (?, '2026-10-02T10:00:00+00:00', 'Alex', 500, 0, 0, '', 1)",
+            (f"c{number}",),
+        )
+        raw.execute(
+            "INSERT INTO invoice (sale_id, customer, note, amount) VALUES (?, 'Corner Shop', '', 500)", (number,)
+        )
+    for request, invoice, sign, reverses in (("a", 2, 1, None), ("b", 3, 1, None), ("c", 3, -1, 2)):
+        raw.execute(
+            "INSERT INTO invoice_payment (request, at, invoice_id, way, amount, paid, note, clerk, authorised_by,"
+            " reverses) VALUES (?, '2026-10-03T10:00:00+00:00', ?, 'Debit', ?, ?, '', 'Alex', 'Admin', ?)",
+            (request, invoice, 500 * sign, 500 * sign, reverses),
+        )
+    raw.execute(
+        "INSERT INTO pending_checkout (checkout, at, clerk, total, rounding, cash_step, discount_label,"
+        " discount_points, discount_amount) VALUES ('p', '2026-10-04T10:00:00+00:00', 'Alex', 500, 0, 1, '', 0, 0)"
+    )
+    raw.execute(
+        "INSERT INTO pending_payment (checkout, position, method, applied, received, denomination, restricted,"
+        " same_form, settled) VALUES ('p', 0, 'Cash', 200, 200, 0, 0, 0, 1)"
+    )
+    tables = ("sale", "invoice", "invoice_payment", "pending_checkout", "pending_payment")
+    before = {table: raw.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall() for table in tables}
     raw.close()
 
     # Connect via app connect() -> applies Migration 33.
@@ -85,6 +114,11 @@ def test_migration_33_on_existing_encrypted_db_and_overpayment_guard(tmp_path: P
         assert conn.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS)
         store = Store(conn, clock=lambda: "2026-12-28T10:00:00+00:00")
         book = InvoiceStore(store)
+        for table, rows in before.items():  # every row is as it was, with any new column empty
+            kept = conn.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall()
+            assert [row[: len(rows[0])] for row in kept] == rows, table
+            assert all(value == "" for row in kept for value in row[len(rows[0]) :]), table
+        assert book.invoice(2).state == "Paid" and book.invoice(3).state == "Unpaid"
 
         # Pre-migration invoice has empty due_at, is readable, and never appears overdue.
         inv = book.invoice(1)
@@ -120,8 +154,8 @@ def test_migration_33_on_existing_encrypted_db_and_overpayment_guard(tmp_path: P
         conn.close()
 
 
-def test_partial_payments_across_tender_ways_and_single_installment_reversal(tmp_path: Path) -> None:
-    """Two partial payments transition Unpaid -> Partial -> Paid, and reversing one keeps earlier installments."""
+def test_partial_payments_across_tender_ways_and_single_payment_reversal(tmp_path: Path) -> None:
+    """Two partial payments transition Unpaid -> Partial -> Paid, and reversing one keeps earlier part payments."""
     till, drawer = _make_till(tmp_path, cash_step=5)
     # $120.00 = 3 x $40.00 beans
     number = _invoiced_sale(till, "beans", "beans", "beans", customer="Harbour Cafe", due_at="2026-12-14")
@@ -131,21 +165,21 @@ def test_partial_payments_across_tender_ways_and_single_installment_reversal(tmp
     inv0 = service.book.invoice(number)
     assert (inv0.amount, inv0.owed, inv0.state) == (12000, 12000, "Unpaid")
 
-    # 1st installment: $50.00 Cash -> opens drawer, invoice stays Partial with $70.00 owed.
+    # 1st payment: $50.00 Cash -> opens drawer, invoice stays Partial with $70.00 owed.
     ok, _, _ = service.mark_paid("p1", inv0, CASH, "first cash", "Alex", "1234", 0.0, amount=5000)
     assert ok and drawer.pulses == 1
     inv1 = service.book.invoice(number)
     assert (inv1.owed, inv1.paid_amount, inv1.state) == (7000, 5000, "Partial")
     assert len(inv1.payments) == 1
 
-    # 2nd installment: $30.00 Bank transfer -> does NOT open drawer, still Partial with $40.00 owed.
+    # 2nd payment: $30.00 Bank transfer -> does NOT open drawer, still Partial with $40.00 owed.
     ok, _, _ = service.mark_paid("p2", inv1, "Bank transfer", "ref 99", "Alex", "1234", 0.0, amount=3000)
     assert ok and drawer.pulses == 1
     inv2 = service.book.invoice(number)
     assert (inv2.owed, inv2.paid_amount, inv2.state) == (4000, 8000, "Partial")
     assert len(inv2.payments) == 2
 
-    # Undo ONLY the 2nd installment ($30.00 Bank transfer) -> drawer stays closed, $50.00 Cash remains intact.
+    # Undo ONLY the 2nd payment ($30.00 Bank transfer) -> drawer stays closed, $50.00 Cash remains intact.
     second_id = inv2.payments[1].id
     ok, _, _ = service.undo_paid("u2", inv2, "Wrong invoice", "Alex", "1234", 0.0, payment_id=second_id)
     assert ok and drawer.pulses == 1
@@ -160,7 +194,7 @@ def test_partial_payments_across_tender_ways_and_single_installment_reversal(tmp
     report = ReportStore(till.store).payments(Reach())
     assert dict(report.invoices) == {CASH: 5000}
 
-    # Final installment: $70.00 Bank transfer -> Paid in full, drawer still 1.
+    # Final payment: $70.00 Bank transfer -> Paid in full, drawer still 1.
     ok, _, _ = service.mark_paid("p3", inv3, "Bank transfer", "final", "Alex", "1234", 0.0, amount=7000)
     assert ok and drawer.pulses == 1
     inv4 = service.book.invoice(number)
@@ -176,35 +210,35 @@ def test_partial_payments_across_tender_ways_and_single_installment_reversal(tmp
         service.mark_paid("p4", inv3, CASH, "", "Alex", "1234", 0.0, amount=100)
 
 
-def test_cash_rounding_applies_only_to_cash_installments(tmp_path: Path) -> None:
-    """Cash rounding applies to Cash installments while Bank transfer / Debit stay exact."""
+def test_cash_rounding_applies_only_to_cash_part_payments(tmp_path: Path) -> None:
+    """Cash rounding applies to Cash part payments while Bank transfer / Debit stay exact."""
     till, _ = _make_till(tmp_path, cash_step=5)
     # $12.02 = $10.00 bun + $2.02 jam
     number = _invoiced_sale(till, "bun", "jam", customer="Corner Shop")
     service = InvoiceService(till, cash_step=5)
 
-    # Cash installment of $2.02 -> rounded to $2.00 taken, $2.02 principal credited.
+    # Cash payment of $2.02 -> rounded to $2.00 taken, $2.02 principal credited.
     inv = service.book.invoice(number)
     assert service.mark_paid("c1", inv, CASH, "", "Alex", "1234", 0.0, amount=202)[0]
     inv = service.book.invoice(number)
     assert inv.payments[0].amount == 202 and inv.payments[0].paid == 200
     assert inv.owed == 1000 and inv.state == "Partial"
 
-    # Non-cash installment of $5.02 -> exact $5.02 taken (no rounding).
+    # Non-cash payment of $5.02 -> exact $5.02 taken (no rounding).
     assert service.mark_paid("b1", inv, "Bank transfer", "", "Alex", "1234", 0.0, amount=502)[0]
     inv = service.book.invoice(number)
     assert inv.payments[1].amount == 502 and inv.payments[1].paid == 502
     assert inv.owed == 498
 
 
-def test_refunds_on_partially_paid_and_multi_installment_invoices(tmp_path: Path) -> None:
-    """Refunding goods on partially paid and multi-installment invoices calculates owed and cash back accurately."""
+def test_refunds_on_partially_paid_and_multi_payment_invoices(tmp_path: Path) -> None:
+    """Refunding goods on partially paid and multi-payment invoices calculates owed and cash back accurately."""
     till, _ = _make_till(tmp_path, cash_step=1)
     # $120.00 = beans ($40) + beans ($40) + tea ($30) + bun ($10)
     number = _invoiced_sale(till, "beans", "beans", "tea", "bun", customer="Harbour Cafe")
     service = InvoiceService(till, cash_step=1)
 
-    # Record $50.00 Cash installment -> $70.00 still owed.
+    # Record $50.00 Cash payment -> $70.00 still owed.
     assert service.mark_paid("p1", service.book.invoice(number), CASH, "", "Alex", "1234", 0.0, amount=5000)[0]
 
     # Refund $30.00 (tea) <= $70.00 owed -> reduces invoice owed to $40.00, no cash handed back.
@@ -224,7 +258,7 @@ def test_refunds_on_partially_paid_and_multi_installment_invoices(tmp_path: Path
     inv = service.book.invoice(number)
     assert (inv.returned, inv.owed, inv.state, inv.refunded) == (7000, 0, "Paid", True)
 
-    # Multi-installment fully paid invoice ($30.00 = $10 Cash + $20 Cash): full refund returns $30.00!
+    # Multi-payment fully paid invoice ($30.00 = $10 Cash + $20 Cash): full refund returns $30.00!
     num2 = _invoiced_sale(till, "tea", customer="Oak Deli", checkout="multi-paid")
     assert service.mark_paid("m1", service.book.invoice(num2), CASH, "", "Alex", "1234", 0.0, amount=1000)[0]
     assert service.mark_paid("m2", service.book.invoice(num2), CASH, "", "Alex", "1234", 0.0, amount=2000)[0]
@@ -273,7 +307,7 @@ def test_overdue_tab_sorting_aging_and_totals(tmp_path: Path) -> None:
     assert "5 days overdue" in overdue_view["rows"][2]["dueText"]
 
 
-def test_checkout_terms_and_invoice_screen_installment_ui_flow() -> None:
+def test_checkout_terms_and_invoice_screen_part_payment_ui_flow() -> None:
     """End-to-end controller test for checkout payment terms, partial payment UI, and per-payment undo."""
     qt = QGuiApplication.instance() or QGuiApplication([])
     assert qt
@@ -325,7 +359,7 @@ def test_checkout_terms_and_invoice_screen_installment_ui_flow() -> None:
     assert len(app.view["invoices"]["rows"]) == 1
     assert "12 days overdue" in app.view["invoices"]["rows"][0]["dueText"]
 
-    # Open invoice, enter pay mode, enter custom $10.00 Cash installment.
+    # Open invoice, enter pay mode, enter custom $10.00 Cash payment.
     app.invoiceLook(1)
     app.invoicePay()
     app.invoiceWay(CASH)
@@ -364,3 +398,228 @@ def test_checkout_terms_and_invoice_screen_installment_ui_flow() -> None:
     app.invoiceDone()
     assert app.view["invoices"]["one"]["paymentCount"] == 0
     assert app.view["invoices"]["one"]["amount"] == "$33.00"
+
+
+LONG_CUSTOMER = "WWWW WOODWORKERS WWWWWWWWWWW WORKSHOPS"  # the widest letters, on two lines
+LONG_NOTE = "Deliver to the side door and ask for whoever is minding the counter that morning"
+
+
+def _crowded_invoice(tmp_path: Path) -> ScreenHarness:
+    """An overdue invoice with a two-line name, a long note, goods returned and five payments."""
+    till, _ = _make_till(tmp_path, cash_step=1)
+    number = _invoiced_sale(till, "beans", "tea", customer=LONG_CUSTOMER, note=LONG_NOTE, due_at="2026-01-05")
+    till.refund("r1", number, "Alex", "Damaged", till.quotes(number, [0, 1000], False)[0], frozenset(), False)
+    service = InvoiceService(till, cash_step=1)
+    for n in range(5):
+        one = service.book.invoice(number)
+        paid = service.mark_paid(f"p{n}", one, "Bank transfer", LONG_NOTE, "Alex", "1234", 0.0, amount=100 + n)
+        assert paid[0]
+    shop = ScreenHarness(till=till, start_clerk="Alex")
+    shop.admin("invoices")
+    shop.app.invoiceLook(number)
+    return shop
+
+
+def _drawn_buttons(shop: ScreenHarness) -> list[tuple[str, QRectF]]:
+    QTest.qWait(50)
+    found: list[tuple[str, QRectF]] = []
+
+    def look(item: QQuickItem) -> None:
+        if not item.isVisible():
+            return
+        if item.metaObject().className().startswith("Btn_"):
+            found.append((item.property("text"), item.mapRectToScene(QRectF(0, 0, item.width(), item.height()))))
+        for child in item.childItems():
+            look(child)
+
+    root = shop.view.rootObject()
+    assert root is not None
+    look(root)
+    return found
+
+
+def test_every_payment_of_a_crowded_invoice_can_be_undone(tmp_path: Path) -> None:
+    assert QGuiApplication.instance() or QGuiApplication([])
+    shop = _crowded_invoice(tmp_path)
+    try:
+        seen: list[str] = []
+        for _ in range(6):
+            buttons = _drawn_buttons(shop)
+            below = [at for text, at in buttons if text in ("View receipt", "Record payment")]
+            assert len(below) == 2
+            top = min(one.top() for one in below)
+            undos = [at for text, at in buttons if text == "Undo"]
+            assert undos
+            for at in undos:
+                assert at.bottom() < top, ("under the receipt buttons", at, below)
+                assert at.height() >= 48 and at.width() >= 48, at
+            shop.clear()
+            seen += [word.text.split(" ")[0] for word in shop.words() if word.text.startswith("$1.0")]
+            following = [at for text, at in buttons if text == "Next" and at.left() >= 600]
+            assert all(at.bottom() < top for at in following)
+            if len(set(seen)) == 5 or not following:
+                break
+            shop.tap_at(int(following[0].center().x()), int(following[0].center().y()))
+        assert sorted(set(seen)) == ["$1.00", "$1.01", "$1.02", "$1.03", "$1.04"]
+        shop.tap("Details")
+        shop.read("Goods returned")
+        shop.clear()
+    finally:
+        shop.close()
+
+
+def test_custom_amount_keys_leave_goods_returned_in_sight(tmp_path: Path) -> None:
+    assert QGuiApplication.instance() or QGuiApplication([])
+    shop = _crowded_invoice(tmp_path)
+    try:
+        shop.app.invoicePay()
+        shop.app.invoiceAmountPreset("custom")
+        returned = shop.read("Goods returned")
+        digits = [*"0123456789.", "\u232b"]
+        keys = [at for text, at in _drawn_buttons(shop) if text in digits]
+        assert len(keys) == 12
+        for key in keys:
+            assert key.height() >= 48 and key.top() > returned.at.bottom(), (key, returned)
+            assert key.bottom() <= 624
+        shop.clear()
+    finally:
+        shop.close()
+
+
+def _pay_parts(till: Till, service: InvoiceService, number: int, *parts: tuple[str, int]) -> None:
+    for index, (way, amount) in enumerate(parts):
+        paid = service.mark_paid(
+            f"{number}-{index}", service.book.invoice(number), way, "", "Alex", "1234", 0.0, amount=amount
+        )
+        assert paid[0]
+
+
+def _given_back(till: Till, number: int, quantities: list[int], cash: bool = False) -> tuple[int, dict[str, int]]:
+    """Refund these, and say what cash and what each other way got back."""
+    quote = till.quotes(number, quantities, cash)[0]
+    done = till.refund(f"back-{number}-{quantities}", number, "Alex", "Returned", quote, frozenset(), cash)
+    other = {back.method: back.amount for back in done.other}
+    assert len(other) == len(done.other)
+    return done.cash, other
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        ((CASH, 4000), ("Debit", 3000)),
+        (("Debit", 3000), (CASH, 4000)),
+        (("Debit", 4000), ("Credit", 3000)),
+        (("Credit", 3000), ("Debit", 4000)),
+        (("Bank transfer", 4000), ("Debit", 3000)),
+    ],
+    ids=["cash-debit", "debit-cash", "debit-credit", "credit-debit", "transfer-debit"],
+)
+def test_a_full_refund_goes_back_the_way_each_payment_came(tmp_path: Path, parts: tuple) -> None:
+    till, _ = _make_till(tmp_path, cash_step=1)
+    number = _invoiced_sale(till, "beans", "tea")
+    _pay_parts(till, InvoiceService(till, cash_step=1), number, *parts)
+
+    cash, other = _given_back(till, number, [1000, 1000])
+
+    wanted = dict(parts)
+    assert cash == wanted.pop(CASH, 0)
+    assert other == wanted
+    saved = till.store.db.execute("SELECT given_by, sum(amount) FROM refund_method GROUP BY given_by").fetchall()
+    assert dict(saved) == dict(parts)
+    assert dict(till.day_totals().refunds_by_method) == dict(parts)
+
+
+@pytest.mark.parametrize("first", [CASH, "Debit"], ids=["cash-first", "debit-first"])
+def test_refunds_in_turns_give_no_way_more_than_it_paid(tmp_path: Path, first: str) -> None:
+    till, _ = _make_till(tmp_path, cash_step=1)
+    number = _invoiced_sale(till, "beans", "tea", "pie")  # $90.00
+    parts = [(CASH, 3500), ("Debit", 2500)]
+    if first == "Debit":
+        parts.reverse()
+    _pay_parts(till, InvoiceService(till, cash_step=1), number, *parts)
+
+    assert _given_back(till, number, [1000, 0, 0]) == (0, {INVOICE: 3000, "Debit": 1000})  # $30.00 was still owed
+    assert _given_back(till, number, [0, 1000, 0]) == (1500, {"Debit": 1500})
+    assert _given_back(till, number, [0, 0, 1000]) == (2000, {})
+
+
+def test_invoice_money_asked_for_as_cash_is_all_cash(tmp_path: Path) -> None:
+    till, _ = _make_till(tmp_path, cash_step=1)
+    number = _invoiced_sale(till, "beans", "tea")
+    _pay_parts(till, InvoiceService(till, cash_step=1), number, (CASH, 1000), ("Debit", 6000))
+
+    assert _given_back(till, number, [1000, 0], cash=True) == (4000, {})
+    assert _given_back(till, number, [0, 1000]) == (0, {"Debit": 3000})
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        [(CASH, 203)] * 4 + [(CASH, 198)],  # taken $10.20 for $10.10
+        [(CASH, 202)] * 5,  # taken $10.00 for $10.10
+        [(CASH, 203), ("Debit", 401), (CASH, 203), (CASH, 203)],
+        [("Debit", 401), (CASH, 203), (CASH, 203), (CASH, 203)],
+    ],
+    ids=["rounded-up", "rounded-down", "cash-first", "debit-first"],
+)
+@pytest.mark.parametrize("turns", [[[5000]], [[2000], [3000]], [[1000]] * 5], ids=["at-once", "two", "five"])
+def test_a_full_refund_returns_exactly_what_was_taken(tmp_path: Path, parts: list, turns: list) -> None:
+    till, _ = _make_till(tmp_path, cash_step=5)
+    sale = Sale(cash_step=5)
+    for _ in range(5):
+        sale.add(till.products["jam"])
+    sale.pay_invoice(sale.due, "Harbour Cafe")
+    number = till.complete("jams", "Alex", sale)
+    service = InvoiceService(till, cash_step=5)
+    _pay_parts(till, service, number, *parts)
+    took = {way: 0 for way, _ in parts}
+    for payment in service.book.invoice(number).payments:
+        took[payment.way] += payment.paid
+
+    cash, card = 0, 0
+    for turn, quantities in enumerate(turns):
+        quote = till.quotes(number, quantities, False)[0]
+        done = till.refund(f"back{turn}", number, "Alex", "Returned", quote, frozenset(), False)
+        cash += done.cash
+        card += sum(back.amount for back in done.other)
+
+    assert (cash, card) == (took[CASH], took.get("Debit", 0))
+
+
+@pytest.mark.parametrize("step, amount", [(5, 1), (5, 2), (10, 4)])
+def test_cash_that_rounds_to_nothing_clears_no_debt(tmp_path: Path, step: int, amount: int) -> None:
+    till, drawer = _make_till(tmp_path, cash_step=step)
+    number = _invoiced_sale(till, "bun")
+    service = InvoiceService(till, cash_step=step)
+    with pytest.raises(ValueError, match="rounds that to nothing"):
+        service.mark_paid("zero", service.book.invoice(number), CASH, "", "Alex", "1234", 0.0, amount=amount)
+
+    desk = InvoiceDesk(service)
+    desk.look_at(number)
+    desk.start_paying()
+    desk.choose_way(CASH)
+    for pressed in f"0.{amount:02d}":
+        desk.type_amount_key(pressed)
+    view = desk.view()
+    assert view["ready"] is False and "to $0.00" in view["amountProblem"]
+    desk.choose_way("Debit")  # a card takes it exactly
+    assert desk.view()["ready"] is True
+    assert service.book.invoice(number).owed == 1000 and drawer.pulses == 0
+
+
+def test_the_default_terms_are_set_under_shop_and_receipts() -> None:
+    assert QGuiApplication.instance() or QGuiApplication([])
+    shop = ScreenHarness(start_clerk="Alex")
+    try:
+        shop.admin("shop")
+        shop.tap("Net 7")
+        shop.clear()
+        assert shop.app.till.store.invoice_default_terms() == "net_7"
+        shop.app.go("sell")
+        shop.app.tap("pie")
+        shop.app.go("pay")
+        shop.app.payMode("others")
+        shop.app.payInvoice()
+        assert shop.app.view["pay"]["invoice"]["term"] == "net_7"
+    finally:
+        shop.close()

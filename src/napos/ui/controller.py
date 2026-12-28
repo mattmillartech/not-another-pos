@@ -32,7 +32,7 @@ from ..domain.catalog_csv import ImportMode, PresetName, parse_csv_bytes, valida
 from ..domain.corrections import blocked as correction_blocked
 from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS
 from ..domain.discount import CODE, PERCENT_POINTS, STAFF, Discount, admin_discount_label
-from ..domain.invoices import WAYS
+from ..domain.invoices import TERM_DAYS, TERMS, WAYS
 from ..domain.money import CASH_STEPS, ONE, line_total, money, parse_decimal, quantity_text
 from ..domain.receipt import (
     ReceiptLine,
@@ -3844,6 +3844,9 @@ class Controller(
             "headerLine2": headers[1] if len(headers) > 1 else "",
             "footer": profile.receipt_footer,
             "cashStep": profile.cash_step,
+            "terms": [
+                {"key": key, "label": label, "on": key == self.till.invoice_default_terms} for key, label, _ in TERMS
+            ],
             "preview": "\n".join(self._shop_preview_lines()),
             "hasPrinter": self.printer is not None,
             "printing": self._test_print is not None and self._screen == "shop",
@@ -3923,6 +3926,17 @@ class Controller(
         if not (self._elevated and self._screen == "shop") or step not in CASH_STEPS:
             return
         problem = self._save_shop_profile(replace(self.till.shop_profile, cash_step=step))
+        self._emit(problem)
+
+    @Slot(str)
+    def setDefaultInvoiceTerm(self, term: str) -> None:
+        if not (self._elevated and self._screen == "shop") or term not in TERM_DAYS:
+            return
+        problem = ""
+        try:
+            self.till.set_invoice_default_terms(term)
+        except (SaveFailed, ValueError) as error:
+            problem = f"Not saved: {error}"
         self._emit(problem)
 
     @Slot()

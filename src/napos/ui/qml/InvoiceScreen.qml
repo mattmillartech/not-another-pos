@@ -1,6 +1,6 @@
 import QtQuick
 
-// Invoices still owed, overdue, and paid. One tapped shows in full, with itemized payments and installment entry.
+// Invoices still owed, overdue, and paid. One tapped shows in full, with itemized payments and part-payment entry.
 Item {
     required property var app
     id: screen
@@ -105,7 +105,15 @@ Item {
     }
 
     // ----- one invoice -----
+    // Which of an invoice's two halves the list shows, and the page of its payments.
+    readonly property int oneNumber: one.number || 0
+    property bool showDetails: false
+    property int paymentsPage: 0
+    onOneNumberChanged: { showDetails = false; paymentsPage = 0 }
+    readonly property bool hasPayments: (one.paymentCount || 0) > 0
+    readonly property bool customKeys: mode === "pay" && !!i.customAmount
     Column {
+        id: detail
         x: screen.mode === "list" ? 624 : 24
         y: screen.mode === "list" ? 136 : 80
         width: screen.mode === "list" ? 392 : 560
@@ -121,55 +129,62 @@ Item {
             color: screen.one.overdue ? Theme.danger : Theme.textMuted
             text: screen.one.subtitle || ""
         }
+        // Both do not fit above the receipt buttons, so the list shows one of them at a time.
+        Row {
+            spacing: 8
+            visible: screen.mode === "list" && screen.hasPayments
+            Btn { width: 192; height: 48; size: Theme.fontBodySm; selected: !screen.showDetails; text: "Payments (" + (screen.one.paymentCount || 0) + ")"; onTapped: screen.showDetails = false }
+            Btn { width: 192; height: 48; size: Theme.fontBodySm; selected: screen.showDetails; text: "Details"; onTapped: screen.showDetails = true }
+        }
         Repeater {
-            model: screen.one.rows || []
+            model: screen.mode === "list" && screen.hasPayments && !screen.showDetails ? [] : screen.one.rows || []
             Item {
-                width: parent.width
+                width: detail.width
                 height: said.height
                 Label { width: 112; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: modelData.label }
                 Label { id: said; x: 116; width: parent.width - 116; font.pixelSize: Theme.fontBodySm; wrapMode: Text.WordWrap; maximumLineCount: 2; text: modelData.text }
             }
         }
-        Label {
+        Label { width: parent.width; visible: !!screen.one.stands; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: screen.one.stands || "" }
+        // As many payments as fit above what is below, a page at a time. Nothing is scrolled.
+        Column {
+            id: payments
             width: parent.width
-            visible: (screen.one.paymentCount || 0) > 0 && !(screen.mode === "pay" && !!screen.i.customAmount)
-            font.pixelSize: Theme.fontBodySm; font.bold: true
-            text: "Payments received (" + (screen.one.paymentCount || 0) + ")"
-        }
-        Flickable {
-            width: parent.width
-            height: Math.min(paymentsCol.implicitHeight, screen.mode === "list" ? 136 : 168)
-            contentWidth: width
-            contentHeight: paymentsCol.implicitHeight
-            clip: true
-            visible: (screen.one.paymentCount || 0) > 0 && !(screen.mode === "pay" && !!screen.i.customAmount)
-            Column {
-                id: paymentsCol
-                width: parent.width
-                spacing: 6
-                Repeater {
-                    model: screen.one.payments || []
-                    Rectangle {
-                        width: paymentsCol.width; height: 50; radius: 6
-                        color: Theme.surfaceMuted; border.color: Theme.borderSubtle
-                        Label {
-                            x: 10; anchors.verticalCenter: parent.verticalCenter
-                            width: parent.width - (screen.mode === "list" && modelData.canUndo ? 92 : 20)
-                            wrapMode: Text.WordWrap; maximumLineCount: 2; font.pixelSize: 13
-                            text: modelData.summary
-                        }
-                        Btn {
-                            anchors.right: parent.right; anchors.rightMargin: 6; anchors.verticalCenter: parent.verticalCenter
-                            width: 74; height: 38; size: 14; danger: true
-                            visible: screen.mode === "list" && !!modelData.canUndo
-                            text: "Undo"
-                            onTapped: screen.app.invoiceUndoPayment(modelData.id)
-                        }
+            spacing: 8
+            visible: screen.hasPayments && !screen.customKeys && !(screen.mode === "list" && screen.showDetails)
+            readonly property var all: screen.one.payments || []
+            readonly property real room: (screen.mode === "list" ? 544 : 616) - detail.y - y
+            readonly property int perPage: all.length * 64 - 8 <= room ? Math.max(1, all.length) : Math.max(1, Math.floor((room - 48) / 64))
+            readonly property int pages: Math.max(1, Math.ceil(all.length / perPage))
+            readonly property int page: Math.min(screen.paymentsPage, pages - 1)
+            Repeater {
+                model: payments.all.slice(payments.page * payments.perPage, (payments.page + 1) * payments.perPage)
+                Rectangle {
+                    width: payments.width; height: 56; radius: 6
+                    color: Theme.surfaceMuted; border.color: Theme.borderSubtle
+                    Label {
+                        x: 10; anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width - (screen.mode === "list" && modelData.canUndo ? 100 : 20)
+                        wrapMode: Text.WordWrap; maximumLineCount: 3; elide: Text.ElideRight; font.pixelSize: 13
+                        text: modelData.summary
+                    }
+                    Btn {
+                        anchors.right: parent.right; anchors.rightMargin: 4; anchors.verticalCenter: parent.verticalCenter
+                        width: 80; height: 48; size: Theme.fontBodySm; danger: true
+                        visible: screen.mode === "list" && !!modelData.canUndo
+                        text: "Undo"
+                        onTapped: screen.app.invoiceUndoPayment(modelData.id)
                     }
                 }
             }
+            Pager {
+                visible: payments.pages > 1
+                barHeight: 48; buttonWidth: 120; labelWidth: 136
+                page: payments.page
+                pages: payments.pages
+                onTurned: function(delta) { screen.paymentsPage = payments.page + delta }
+            }
         }
-        Label { width: parent.width; visible: !!screen.one.stands; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: screen.one.stands || "" }
     }
     Row {
         x: 624; y: 552; spacing: 8
@@ -198,9 +213,10 @@ Item {
     // ----- custom amount keypad (left side in pay mode) -----
     Keypad {
         app: screen.app
-        x: 24; y: 328
-        keyWidth: 120; keyHeight: 62; spacing: 8
-        visible: screen.mode === "pay" && !!(screen.i.customAmount)
+        x: 24; y: Math.max(328, detail.y + detail.height + 12)
+        keyWidth: 120; spacing: 8
+        keyHeight: Math.max(48, Math.min(62, Math.floor((616 - y - 24) / 4)))
+        visible: screen.customKeys
         keyHandler: function(k) { screen.app.invoiceAmountKey(k) }
     }
 

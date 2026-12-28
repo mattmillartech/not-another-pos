@@ -719,7 +719,7 @@ MIGRATIONS = (
         WHERE first.group_name = product.group_name COLLATE NOCASE ORDER BY first.rowid LIMIT 1
     ) WHERE group_name <> '';
     """,
-    # 33: invoice due dates and append-only installment payments up to the net invoice amount.
+    # 33: invoice due dates and append-only part payments up to the net invoice amount.
     """
     ALTER TABLE invoice ADD COLUMN due_at TEXT NOT NULL DEFAULT '';
     ALTER TABLE pending_payment ADD COLUMN due_at TEXT NOT NULL DEFAULT '';

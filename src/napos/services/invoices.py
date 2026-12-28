@@ -67,8 +67,11 @@ class InvoiceService:
             raise ValueError("payment amount exceeds what is owed")
         note = short_note(note)
 
+        paid = self.to_take(invoice, way, pay_amount)
+        if not paid:
+            raise ValueError("cash rounds that to nothing; take it another way")
+
         def write(by: str) -> bool:
-            paid = self.to_take(invoice, way, pay_amount)
             return self.book.mark_paid(
                 request, invoice.number, way, invoice.owed, paid, note, clerk, by, amount=pay_amount
             )
@@ -282,13 +285,26 @@ class InvoiceDesk:
             return f"Amount cannot exceed {money(self.one.owed)} owed."
         if self.amount_cents <= 0 and self.amount_preset == "custom" and self.amount_entry:
             return "Enter an amount above $0.00."
+        if self._rounds_to_nothing():
+            return f"Cash rounds {money(self.amount_cents)} to $0.00. Choose another way."
         return ""
+
+    def _rounds_to_nothing(self) -> bool:
+        """Whether cash rounding would clear that much of the debt with no money taken."""
+        return bool(
+            self.one
+            and self.way
+            and self.amount_cents > 0
+            and not self.service.to_take(self.one, self.way, self.amount_cents)
+        )
 
     def question(self) -> str:
         """What the passcode will allow, or nothing while it is not all chosen."""
         if not self.one:
             return ""
         if self.mode == "pay" and self.way and 0 < self.amount_cents <= self.one.owed:
+            if self._rounds_to_nothing():
+                return ""
             return f"{money(self.service.to_take(self.one, self.way, self.amount_cents))} paid by {self.one.customer}"
         if self.mode == "undo" and self.reason and (target := self._undo_target()):
             if len(self.one.payments) > 1 or self.one.owed > 0:
@@ -454,6 +470,8 @@ class InvoiceDesk:
     def _take_text(self) -> str:
         if self.mode != "pay" or not self.one or not self.way or not 0 < self.amount_cents <= self.one.owed:
             return ""
+        if self._rounds_to_nothing():
+            return ""
         taken = self.service.to_take(self.one, self.way, self.amount_cents)
         exact = "" if taken == self.amount_cents else f", {money(self.amount_cents)} before rounding"
         return f"Take {money(taken)}{exact}."
@@ -489,6 +507,7 @@ class InvoiceDesk:
             for p in one.payments
         ]
         return {
+            "number": one.number,
             "title": one.customer,
             "amount": money(one.owed if one.owed > 0 else one.paid_received),
             "label": {"Paid": "paid", "Unpaid": "owed", "Partial": "owed"}.get(one.state, "owed: everything came back"),

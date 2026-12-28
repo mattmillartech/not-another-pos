@@ -48,7 +48,7 @@ def term_label(sale_at: str, due_at: str) -> str:
 
 @dataclass(frozen=True)
 class InvoicePayment:
-    """An invoice payment installment, or the entry that takes one back (its amounts are below zero)."""
+    """A payment on an invoice, in full or in part, or the entry that takes one back (its amounts are below zero)."""
 
     id: int
     at: str
