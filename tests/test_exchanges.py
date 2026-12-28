@@ -428,3 +428,332 @@ def test_configured_payment_method_settles_positive_exchange_balance() -> None:
     reports = ReportStore(till.store)
     reach = reports.between_closes(0)
     assert reconcile(reports.entries(reach), reports.payments(reach)).missing == 0
+
+
+def test_returning_replacement_from_cash_exchange_refunds_cash_and_opens_drawer() -> None:
+    drawer = FakeDrawer()
+    till = _make_till(drawer=drawer)
+    orig_id = _sell(till, ["sweater_m"], method="Cash", checkout="orig-ret-cash")
+
+    # Day 1 -> close -> Day 2 even exchange -> close -> Day 3 return replacement
+    close_svc = DayCloseService(till)
+    close_svc.save_count(4800, 0)
+    close_svc.finish("Alex", 0, False)
+
+    desk = RefundDesk(till)
+    desk.open(orig_id)
+    desk.set_flow("exchange")
+    desk.all(0)
+    desk.toggle_restock(0)
+    desk.add_replacement("sweater_s")
+    desk.set_reason("Changed their mind")
+    assert desk.review() == ""
+    assert desk.confirm("Alex") == ""
+    assert drawer.opens == 0
+    res = desk.exchange_done
+    assert res is not None
+
+    close_svc2 = DayCloseService(till)
+    close_svc2.save_count(4800, 0)
+    close_svc2.finish("Alex", 0, False)
+
+    # Now return the replacement item on Day 3
+    ret = RefundDesk(till)
+    assert ret.open(res.replacement_sale_id) == ""
+    view = ret.view()
+    assert EXCHANGE_CREDIT not in view["paid"]
+    assert "Cash" in view["paid"]
+    ret.all(0)
+    ret.set_reason("Changed their mind")
+    view = ret.view()
+    assert view["gives"] == [{"label": "Cash", "amount": "$48.00"}]
+    assert ret.review() == ""
+    assert ret.confirm("Alex") == ""
+    assert drawer.opens == 1
+    assert ret.done is not None
+    assert ret.done.cash == 4800
+    assert ret.done.other == ()
+
+    # Day 3 report shows $48.00 Cash refunded, zero Exchange, and reconciles cleanly
+    reports = ReportStore(till.store)
+    day3 = reports.between_closes(0)
+    paid3 = reports.payments(day3)
+    assert reconcile(reports.entries(day3), paid3).missing == 0
+    ways3 = {w.method: w for w in paid3.ways}
+    assert ways3[CASH].back == 4800
+    assert EXCHANGE_CREDIT not in ways3
+
+
+def test_returning_replacement_from_debit_exchange_refunds_debit_or_cash_never_exchange() -> None:
+    drawer = FakeDrawer()
+    till = _make_till(drawer=drawer)
+    orig_id = _sell(till, ["sweater_m"], method="Debit", checkout="orig-ret-debit")
+
+    desk = RefundDesk(till)
+    desk.open(orig_id)
+    desk.set_flow("exchange")
+    desk.all(0)
+    desk.add_replacement("sweater_s")
+    desk.set_reason("Changed their mind")
+    assert desk.review() == ""
+    assert desk.confirm("Alex") == ""
+    res = desk.exchange_done
+    assert res is not None
+
+    # Default refund of replacement goes back on Debit (never Exchange)
+    ret = RefundDesk(till)
+    ret.open(res.replacement_sale_id)
+    ret.all(0)
+    ret.set_reason("Changed their mind")
+    view = ret.view()
+    assert view["gives"] == [{"label": "Back on Debit (it paid $48.00)", "amount": "$48.00"}]
+
+    # Clerk can also toggle "Card money as cash" to hand back Cash
+    ret.toggle_cash()
+    assert ret.view()["gives"] == [{"label": "Cash", "amount": "$48.00"}]
+    ret.toggle_cash()  # switch back to Debit
+    assert ret.review() == ""
+    assert ret.confirm("Alex") == ""
+    assert drawer.opens == 0
+    assert ret.done is not None
+    assert ret.done.cash == 0
+    assert len(ret.done.other) == 1
+    assert ret.done.other[0].method == "Debit"
+    assert ret.done.other[0].amount == 4800
+
+    reports = ReportStore(till.store)
+    reach = reports.between_closes(0)
+    paid = reports.payments(reach)
+    assert reconcile(reports.entries(reach), paid).missing == 0
+    ways = {w.method: w for w in paid.ways}
+    assert ways["Debit"].taken == 4800
+    assert ways["Debit"].back == 4800
+    assert ways["Debit"].kept == 0
+    assert ways[EXCHANGE_CREDIT].kept == 0
+
+
+def test_returning_replacement_from_positive_exchange_with_rounding_refunds_exact_tenders() -> None:
+    drawer = FakeDrawer()
+    till = _make_till(drawer=drawer, cash_step=5)
+    orig_id = _sell(till, ["beanie"], method="Cash", checkout="orig-pos-ret")
+
+    # Exchange $30.00 beanie (Cash) for beanie ($30.00) + socks ($12.03) = +$12.03 -> $12.05 Cash
+    desk = RefundDesk(till)
+    desk.open(orig_id)
+    desk.set_flow("exchange")
+    desk.all(0)
+    desk.add_replacement("beanie")
+    desk.add_replacement("socks")
+    desk.set_pay_method("Cash")
+    desk.set_reason("Changed their mind")
+    assert desk.review() == ""
+    assert desk.confirm("Alex") == ""
+    assert drawer.opens == 1
+    res = desk.exchange_done
+    assert res is not None
+    assert res.cash_collected == 1205
+
+    # Later return both replacement items -> should refund exact $42.05 Cash
+    ret = RefundDesk(till)
+    ret.open(res.replacement_sale_id)
+    ret.everything(True)
+    ret.set_reason("Changed their mind")
+    assert ret.review() == ""
+    assert ret.confirm("Alex") == ""
+    assert drawer.opens == 2
+    assert ret.done is not None
+    assert ret.done.cash == 4205
+    assert ret.done.other == ()
+
+    reports = ReportStore(till.store)
+    reach = reports.between_closes(0)
+    assert reconcile(reports.entries(reach), reports.payments(reach)).missing == 0
+
+
+def test_negative_split_tender_exchange_then_return_replacement_preserves_exact_split() -> None:
+    till = _make_till()
+    # Original sale: $48.00 sweater paid $20.00 Debit + $28.00 Cash
+    sale = Sale(cash_step=till.cash_step, tax=till.tax, methods=till.methods)
+    sale.add(till.products["sweater_m"], ONE)
+    sale.pay_exact("Debit", 2000)
+    sale.pay_cash(2800)
+    orig_id = till.complete("orig-split-neg", "Alex", sale)
+
+    # Exchange $48.00 sweater for $30.00 beanie -> net -$18.00 back on Debit; $2 Debit + $28 Cash funds replacement
+    desk = RefundDesk(till)
+    desk.open(orig_id)
+    desk.set_flow("exchange")
+    desk.all(0)
+    desk.add_replacement("beanie")
+    desk.set_reason("Changed their mind")
+    assert desk.review() == ""
+    assert desk.confirm("Alex") == ""
+    res = desk.exchange_done
+    assert res is not None
+    assert res.handover.cash == 0
+    assert [(b.method, b.amount) for b in res.handover.other] == [("Debit", 1800)]
+
+    # Later return $30.00 beanie -> refunds remaining $2.00 Debit + $28.00 Cash
+    ret = RefundDesk(till)
+    ret.open(res.replacement_sale_id)
+    ret.all(0)
+    ret.set_reason("Changed their mind")
+    assert ret.review() == ""
+    assert ret.confirm("Alex") == ""
+    assert ret.done is not None
+    assert ret.done.cash == 2800
+    assert [(b.method, b.amount) for b in ret.done.other] == [("Debit", 200)]
+
+    reports = ReportStore(till.store)
+    reach = reports.between_closes(0)
+    paid = reports.payments(reach)
+    assert reconcile(reports.entries(reach), paid).missing == 0
+    ways = {w.method: w for w in paid.ways}
+    assert ways["Debit"].kept == 0
+    assert ways["Cash"].kept == 0
+    assert ways[EXCHANGE_CREDIT].kept == 0
+
+
+def test_chained_exchanges_then_return_refunds_real_tenders() -> None:
+    till = _make_till()
+    orig_id = _sell(till, ["sweater_m"], method="Debit", checkout="orig-chain")
+
+    # Exchange 1: Sweater M ($48 Debit) -> Sweater S ($48)
+    d1 = RefundDesk(till)
+    d1.open(orig_id)
+    d1.set_flow("exchange")
+    d1.all(0)
+    d1.add_replacement("sweater_s")
+    d1.set_reason("Changed their mind")
+    assert d1.review() == ""
+    assert d1.confirm("Alex") == ""
+    res1 = d1.exchange_done
+    assert res1 is not None
+
+    # Exchange 2: Sweater S ($48) -> Sweater L ($60), +$12 Cash
+    d2 = RefundDesk(till)
+    d2.open(res1.replacement_sale_id)
+    d2.set_flow("exchange")
+    d2.all(0)
+    d2.add_replacement("sweater_l")
+    d2.set_pay_method("Cash")
+    d2.set_reason("Changed their mind")
+    assert d2.review() == ""
+    assert d2.confirm("Alex") == ""
+    res2 = d2.exchange_done
+    assert res2 is not None
+
+    # Return Sweater L ($60) -> refunds $48 Debit + $12 Cash
+    ret = RefundDesk(till)
+    ret.open(res2.replacement_sale_id)
+    ret.all(0)
+    ret.set_reason("Changed their mind")
+    assert ret.review() == ""
+    assert ret.confirm("Alex") == ""
+    assert ret.done is not None
+    assert ret.done.cash == 1200
+    assert [(b.method, b.amount) for b in ret.done.other] == [("Debit", 4800)]
+
+    reports = ReportStore(till.store)
+    reach = reports.between_closes(0)
+    paid = reports.payments(reach)
+    assert reconcile(reports.entries(reach), paid).missing == 0
+    ways = {w.method: w for w in paid.ways}
+    assert ways["Debit"].kept == 0
+    assert ways["Cash"].kept == 0
+
+
+def test_partial_exchange_on_split_sale_deducts_consumed_tender_from_original_sale() -> None:
+    till = _make_till()
+    # Original sale: Sweater M ($48) + Beanie ($30) = $78, paid $48 Debit + $30 Cash
+    sale = Sale(cash_step=till.cash_step, tax=till.tax, methods=till.methods)
+    sale.add(till.products["sweater_m"], ONE)
+    sale.add(till.products["beanie"], ONE)
+    sale.pay_exact("Debit", 4800)
+    sale.pay_cash(3000)
+    orig_id = till.complete("orig-partial-split", "Alex", sale)
+
+    # Exchange Line 0 (Sweater M, $48) for Sweater S ($48) -> consumes the $48 Debit tender
+    desk = RefundDesk(till)
+    desk.open(orig_id)
+    desk.set_flow("exchange")
+    desk.all(0)
+    desk.add_replacement("sweater_s")
+    desk.set_reason("Changed their mind")
+    assert desk.review() == ""
+    assert desk.confirm("Alex") == ""
+
+    # Now refund Line 1 (Beanie, $30) on the ORIGINAL sale -> must refund $30 Cash (Debit already used)
+    ret = RefundDesk(till)
+    ret.open(orig_id)
+    ret.all(1)
+    ret.set_reason("Changed their mind")
+    assert ret.review() == ""
+    assert ret.confirm("Alex") == ""
+    assert ret.done is not None
+    assert ret.done.cash == 3000
+    assert ret.done.other == ()
+
+    reports = ReportStore(till.store)
+    reach = reports.between_closes(0)
+    assert reconcile(reports.entries(reach), reports.payments(reach)).missing == 0
+
+
+def test_returning_replacement_funded_by_gift_card_refunds_gift_card_not_exchange_or_cash() -> None:
+    gift = OtherMethod("GiftCard", "Store gift card", face=0, restricted=False, same_form=True, active=True)
+    till = _make_till(others=(gift,))
+    orig_id = _sell(till, ["sweater_m"], method="GiftCard", checkout="orig-gift-ret")
+
+    desk = RefundDesk(till)
+    desk.open(orig_id)
+    desk.set_flow("exchange")
+    desk.all(0)
+    desk.add_replacement("sweater_s")
+    desk.set_reason("Changed their mind")
+    assert desk.review() == ""
+    assert desk.confirm("Alex") == ""
+    res = desk.exchange_done
+    assert res is not None
+
+    ret = RefundDesk(till)
+    ret.open(res.replacement_sale_id)
+    ret.all(0)
+    ret.set_reason("Changed their mind")
+    assert ret.review() == ""
+    assert ret.confirm("Alex") == ""
+    assert ret.done is not None
+    assert ret.done.cash == 0
+    assert [(b.method, b.amount) for b in ret.done.other] == [("GiftCard", 4800)]
+
+    reports = ReportStore(till.store)
+    reach = reports.between_closes(0)
+    paid = reports.payments(reach)
+    assert reconcile(reports.entries(reach), paid).missing == 0
+    ways = {w.method: w for w in paid.ways}
+    assert ways["GiftCard"].kept == 0
+    assert ways[EXCHANGE_CREDIT].kept == 0
+
+
+def test_unpaid_invoice_cannot_be_exchanged_and_exchange_tender_is_append_only() -> None:
+    till = _make_till()
+    # Unpaid invoice sale
+    sale = Sale(cash_step=till.cash_step, tax=till.tax, methods=till.methods)
+    sale.add(till.products["sweater_m"], ONE)
+    sale.pay_invoice(sale.due, "Acme Co")
+    inv_sale_id = till.complete("orig-unpaid-inv", "Alex", sale)
+
+    replacement_sale = Sale(cash_step=till.cash_step, tax=till.tax, methods=till.methods)
+    replacement_sale.add(till.products["sweater_s"], ONE)
+    with pytest.raises(ValueError, match="unpaid invoice"):
+        till.quote_exchange(inv_sale_id, [ONE], replacement_sale)
+
+    # Verify append-only triggers on exchange_tender
+    cash_sale_id = _sell(till, ["sweater_m"], method="Cash", checkout="orig-et-append")
+    quote = till.quote_exchange(cash_sale_id, [ONE], replacement_sale)
+    res = till.exchange(
+        "req-et-append", cash_sale_id, "Alex", "Changed their mind", quote, replacement_sale, frozenset(), False
+    )
+    with pytest.raises(sqlcipher.IntegrityError, match="never changed"):
+        till.store.db.execute("UPDATE exchange_tender SET applied = 1 WHERE exchange_id = ?", (res.exchange_id,))
+    with pytest.raises(sqlcipher.IntegrityError, match="never deleted"):
+        till.store.db.execute("DELETE FROM exchange_tender WHERE exchange_id = ?", (res.exchange_id,))

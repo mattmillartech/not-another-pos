@@ -280,38 +280,58 @@ def plan_refund(
     return Plan(amount, amounts, tuple(as_paid(choice) for choice in choices))
 
 
-def net_refund_choice(choice: Choice, credit_offset: int) -> Choice:
-    """Reduce a refund `Choice` by `credit_offset` cents settled internally as exchange credit.
+def split_exchange_choice(choice: Choice, credit_offset: int) -> tuple[Choice, Choice]:
+    """Split a refund `Choice` into `(net_choice, credit_choice)` for an exchange.
 
-    When a replacement sale costs less than the returned goods, `credit_offset` equals the
-    replacement total and only the remaining net difference is handed back using the original
-    sale's tender-back priority (invoices, then cards, then cash, then held methods).
+    `net_choice` is the remaining net difference handed back immediately when the
+    replacement costs less than the returned goods (following `plan_refund`'s priority:
+    invoices, then cards, then cash, then held methods). `credit_choice` holds the
+    exact original tenders from `choice` that fund `credit_offset` on the replacement
+    sale, so returning the replacement later refunds those real tenders rather than an
+    internal exchange method.
     """
     if credit_offset <= 0:
-        return choice
+        return choice, Choice(0)
     return_total = choice.money - choice.rounding + sum(p.amount + p.forfeited for p in choice.methods)
     net_back = return_total - credit_offset
     if net_back <= 0:
-        return Choice(0)
+        return Choice(0), choice
 
     remaining = net_back
-    money_parts: list[MethodReturn] = []
+    net_money_parts: list[MethodReturn] = []
+    credit_money_parts: list[MethodReturn] = []
     for part in choice.money_parts:
         take = min(part.amount, remaining)
         if take > 0:
-            money_parts.append(MethodReturn(part.key, take, payment=part.payment))
+            net_money_parts.append(MethodReturn(part.key, take, payment=part.payment))
             remaining -= take
-    money_back = sum(part.amount for part in money_parts)
+        left = part.amount - take
+        if left > 0:
+            credit_money_parts.append(MethodReturn(part.key, left, payment=part.payment))
 
-    methods: list[MethodReturn] = []
-    if remaining > 0:
-        for part in choice.methods:
+    net_methods: list[MethodReturn] = []
+    credit_methods: list[MethodReturn] = []
+    for part in choice.methods:
+        if remaining > 0:
             if part.vouchers:
                 raise RefundBlocked("cannot split a fixed-value voucher on a partial net exchange refund")
             take = min(part.amount, remaining)
             if take > 0:
-                methods.append(MethodReturn(part.key, take, payment=part.payment))
+                net_methods.append(MethodReturn(part.key, take, payment=part.payment))
                 remaining -= take
+            left = part.amount - take
+            if left > 0:
+                credit_methods.append(MethodReturn(part.key, left, payment=part.payment))
+        else:
+            credit_methods.append(part)
+
     if remaining > 0:
         raise RefundBlocked("the original payments cannot cover the net exchange refund")
-    return Choice(money_back, tuple(methods), tuple(money_parts))
+    net_choice = Choice(sum(p.amount for p in net_money_parts), tuple(net_methods), tuple(net_money_parts))
+    credit_choice = Choice(sum(p.amount for p in credit_money_parts), tuple(credit_methods), tuple(credit_money_parts))
+    return net_choice, credit_choice
+
+
+def net_refund_choice(choice: Choice, credit_offset: int) -> Choice:
+    """Reduce a refund `Choice` by `credit_offset` cents settled internally as exchange credit."""
+    return split_exchange_choice(choice, credit_offset)[0]

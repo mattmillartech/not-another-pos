@@ -24,8 +24,8 @@ from ..domain.refunds import (
     Refunded,
     SoldLine,
     Tender,
-    net_refund_choice,
     plan_refund,
+    split_exchange_choice,
 )
 from ..domain.refunds import CASH as CASH_KEY
 from ..domain.sale import Line, ParkedCart, Payment, PendingCheckout, Product, Sale
@@ -1164,10 +1164,32 @@ class Store:
             " FROM standing_payment WHERE sale_id = ? ORDER BY position",
             (number,),
         ).fetchall()
-        tenders = [
-            Tender(Method(key, denomination, bool(restricted), bool(same), bool(change)), applied, vouchers, position)
-            for key, applied, vouchers, denomination, restricted, same, change, position in tender_rows
-        ]
+        tenders: list[Tender] = []
+        for key, applied, vouchers, denomination, restricted, same, change, position in tender_rows:
+            if key == EXCHANGE_CREDIT:
+                funded = self.db.execute(
+                    "SELECT t.position, t.method, t.applied, t.vouchers, t.denomination,"
+                    " t.restricted, t.same_form, t.gives_change"
+                    " FROM exchange e JOIN exchange_tender t ON t.exchange_id = e.id"
+                    " WHERE e.replacement_sale_id = ? ORDER BY t.position",
+                    (number,),
+                ).fetchall()
+                if funded:
+                    for f_pos, f_key, f_applied, f_vouchers, f_denom, f_rest, f_same, f_change in funded:
+                        tenders.append(
+                            Tender(
+                                Method(f_key, f_denom, bool(f_rest), bool(f_same), bool(f_change)),
+                                int(f_applied),
+                                int(f_vouchers),
+                                -(int(f_pos) + 1),
+                            )
+                        )
+                    continue
+            tenders.append(
+                Tender(
+                    Method(key, denomination, bool(restricted), bool(same), bool(change)), applied, vouchers, position
+                )
+            )
         invoice = None
         if any(tender.method.key == INVOICE for tender in tenders):
             invoice = self.db.execute(
@@ -1202,11 +1224,26 @@ class Store:
                 by_refund[refund_id] = {0: [], 1: []}
                 paid_before += int(money_paid)
             if method is not None:
-                by_refund[refund_id][held].append(MethodReturn(method, amount_back, vouchers, forfeited, payment))
-                if held == 0 and given_by == CASH_KEY:
-                    cash_before += int(amount_back)
-                elif held == 0 and given_by != INVOICE:
-                    cards_before += int(amount_back)
+                if held == 1 and method == EXCHANGE_CREDIT:
+                    held_funded = self.db.execute(
+                        "SELECT t.method, t.applied, t.vouchers"
+                        " FROM exchange e JOIN exchange_tender t ON t.exchange_id = e.id"
+                        " WHERE e.refund_id = ? AND (t.restricted OR t.same_form) ORDER BY t.position",
+                        (refund_id,),
+                    ).fetchall()
+                    if held_funded:
+                        for f_method, f_applied, f_vouchers in held_funded:
+                            by_refund[refund_id][1].append(
+                                MethodReturn(str(f_method), int(f_applied), int(f_vouchers), 0, 0)
+                            )
+                    else:
+                        by_refund[refund_id][1].append(MethodReturn(method, amount_back, vouchers, forfeited, payment))
+                else:
+                    by_refund[refund_id][held].append(MethodReturn(method, amount_back, vouchers, forfeited, payment))
+                    if held == 0 and given_by == CASH_KEY:
+                        cash_before += int(amount_back)
+                    elif held == 0 and given_by != INVOICE:
+                        cards_before += int(amount_back)
         refunds = [Refunded(tuple(parts[0]), tuple(parts[1])) for parts in by_refund.values()]
         past = PastSale(
             lines,
@@ -1627,6 +1664,46 @@ class Store:
             raise ValueError(f"{payment_method} cannot settle an uneven balance without change.")
         return rules
 
+    @staticmethod
+    def _resolve_exchange_tenders(context: _RefundContext, credit_choice: Choice) -> list[Tender]:
+        """Resolve the original sale's tenders that fund `exchange_credit` on the replacement sale."""
+        resolved: list[Tender] = []
+        for part in credit_choice.money_parts:
+            if part.key == INVOICE:
+                if not context.past.invoice_way:
+                    raise ValueError("An unpaid invoice cannot be exchanged; settle the invoice or use Refund.")
+                way = context.past.invoice_way
+                resolved.append(Tender(Method(way, change=(way == CASH_KEY)), part.amount))
+            else:
+                orig = next(
+                    (
+                        t.method
+                        for t in context.past.tenders
+                        if t.method.key == part.key and (part.key not in CARDS or t.payment == part.payment)
+                    ),
+                    Method(part.key, change=(part.key == CASH_KEY)),
+                )
+                resolved.append(Tender(Method(orig.key, change=orig.change), part.amount))
+        for part in credit_choice.methods:
+            orig = next(
+                (t.method for t in context.past.tenders if t.method.key == part.key),
+                Method(part.key, same_form=True),
+            )
+            resolved.append(
+                Tender(
+                    Method(
+                        part.key,
+                        denomination=orig.denomination if part.vouchers else 0,
+                        restricted=False,
+                        same_form=True,
+                        change=False,
+                    ),
+                    part.amount,
+                    vouchers=part.vouchers,
+                )
+            )
+        return resolved
+
     def quote_exchange(
         self,
         number: int,
@@ -1651,6 +1728,8 @@ class Store:
             raise ValueError("Replacement items must have a value above zero.")
         exchange_credit = min(return_credit, replacement_total)
         net_balance = replacement_total - return_credit
+        net_choice, credit_choice = split_exchange_choice(plan.choices[0], exchange_credit)
+        self._resolve_exchange_tenders(context, credit_choice)
         rounding = 0
         chosen_method = ""
         if net_balance > 0:
@@ -1658,13 +1737,10 @@ class Store:
             chosen_method = payment_method
             if payment_method == CASH_KEY:
                 rounding = round_cash(net_balance, replacement_sale.cash_step) - net_balance
-            net_choice = Choice(0)
             handover = Handover(0, (), 0, 0)
         elif net_balance < 0:
-            net_choice = net_refund_choice(plan.choices[0], exchange_credit)
             handover = self._hand(context, net_choice, quantities, cash_instead_of_card)
         else:
-            net_choice = Choice(0)
             handover = Handover(0, (), 0, 0)
         return ExchangeQuote(
             quantities=tuple(quantities),
@@ -1751,6 +1827,12 @@ class Store:
             ):
                 raise RefundChanged("the amounts have changed; look at the exchange again")
 
+            try:
+                net_choice, credit_choice = split_exchange_choice(plan.choices[0], exchange_credit)
+                funded_tenders = self._resolve_exchange_tenders(context, credit_choice)
+            except ValueError as error:
+                raise RefundChanged("this sale has changed; look at the exchange again") from error
+
             rounding = 0
             net_rules: Method | None = None
             if net_balance > 0:
@@ -1759,22 +1841,19 @@ class Store:
                     rounding = round_cash(net_balance, replacement_sale.cash_step) - net_balance
                 if rounding != confirmed.rounding:
                     raise RefundChanged("the rounding has changed; look at the exchange again")
-                net_choice = Choice(0)
                 handover = Handover(0, (), 0, 0)
             elif net_balance < 0:
-                try:
-                    net_choice = net_refund_choice(plan.choices[0], exchange_credit)
-                except ValueError as error:
-                    raise RefundChanged("this sale has changed; look at the exchange again") from error
                 handover = self._hand(context, net_choice, quantities, cash_instead_of_card)
                 if net_choice != confirmed.choice or handover != confirmed.handover:
                     raise RefundChanged("the amounts have changed; look at the exchange again")
             else:
-                net_choice = Choice(0)
                 handover = Handover(0, (), 0, 0)
 
             at = self.clock()
-            # 1. Return refund record (money_paid is only actual cash handed back; exchange credit is held=1).
+            # 1. Return refund record (money_paid is only actual cash handed back; non-held credit
+            # parts are settled via given_by='Exchange' so reports stay balanced and the original
+            # sale accurately tracks consumed tenders).
+            refund_money = (net_choice.money - net_choice.rounding) + (credit_choice.money - credit_choice.rounding)
             refund_id = int(
                 self.db.execute(
                     "INSERT INTO refund (request, sale_id, at, clerk, reason, money, money_paid, handover)"
@@ -1785,7 +1864,7 @@ class Store:
                         at,
                         clerk,
                         reason,
-                        net_choice.money - net_choice.rounding,
+                        refund_money,
                         handover.cash,
                         _handover_text(handover),
                     ),
@@ -1803,11 +1882,20 @@ class Store:
                 key = past.keys[position]
                 if position in restock and self._moves(key, past.weighed(position), past.units[position]):
                     self._movement(key, "returned", quantity, number)
-            # Internal exchange credit row balances the replacement sale's Exchange payment row.
-            self.db.execute(
-                "INSERT INTO refund_method VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (refund_id, EXCHANGE_CREDIT, 1, exchange_credit, 0, 0, EXCHANGE_CREDIT, 0),
-            )
+            # Credit-offset rows settle via given_by='Exchange' to balance the replacement sale's
+            # Exchange payment row while preserving the original tender keys on the original sale.
+            for part in credit_choice.money_parts:
+                self.db.execute(
+                    "INSERT INTO refund_method VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (refund_id, part.key, 0, part.amount, 0, 0, EXCHANGE_CREDIT, part.payment),
+                )
+            held_credit = sum(part.amount for part in credit_choice.methods)
+            forfeited_credit = sum(part.forfeited for part in credit_choice.methods)
+            if held_credit or forfeited_credit:
+                self.db.execute(
+                    "INSERT INTO refund_method VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (refund_id, EXCHANGE_CREDIT, 1, held_credit, 0, forfeited_credit, EXCHANGE_CREDIT, 0),
+                )
             if net_balance < 0:
                 to_cards = self._to_cards(context, net_choice, cash_instead_of_card)
                 rows = [(part, 1, part.key) for part in net_choice.methods]
@@ -1903,7 +1991,7 @@ class Store:
                     ),
                 )
 
-            # 3. Exchange link row tying original sale, return refund, and replacement sale.
+            # 3. Exchange link row and concrete funding tenders for later refunds of the replacement sale.
             exchange_id = int(
                 self.db.execute(
                     "INSERT INTO exchange (request, at, clerk, original_sale_id, refund_id, replacement_sale_id,"
@@ -1925,6 +2013,23 @@ class Store:
                     ),
                 ).lastrowid
             )
+            for pos, tender in enumerate(funded_tenders):
+                self.db.execute(
+                    "INSERT INTO exchange_tender (exchange_id, position, method, applied, vouchers,"
+                    " denomination, restricted, same_form, gives_change)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        exchange_id,
+                        pos,
+                        tender.method.key,
+                        tender.applied,
+                        tender.vouchers,
+                        tender.method.denomination,
+                        tender.method.restricted,
+                        tender.method.same_form,
+                        tender.method.change,
+                    ),
+                )
 
         return ExchangeResult(
             exchange_id=exchange_id,

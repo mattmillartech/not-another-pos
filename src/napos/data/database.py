@@ -749,6 +749,22 @@ MIGRATIONS = (
            OR refund_id = NEW.refund_id OR replacement_sale_id = NEW.replacement_sale_id
     )
     BEGIN SELECT RAISE(ABORT, 'exchanges are never replaced'); END;
+    CREATE TABLE exchange_tender (
+        exchange_id INTEGER NOT NULL REFERENCES exchange(id),
+        position INTEGER NOT NULL,
+        method TEXT NOT NULL,
+        applied INTEGER NOT NULL CHECK (applied > 0),
+        vouchers INTEGER NOT NULL DEFAULT 0,
+        denomination INTEGER NOT NULL DEFAULT 0,
+        restricted INTEGER NOT NULL DEFAULT 0,
+        same_form INTEGER NOT NULL DEFAULT 0,
+        gives_change INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (exchange_id, position)
+    );
+    CREATE TRIGGER exchange_tender_no_update BEFORE UPDATE ON exchange_tender
+    BEGIN SELECT RAISE(ABORT, 'exchange tenders are never changed'); END;
+    CREATE TRIGGER exchange_tender_no_delete BEFORE DELETE ON exchange_tender
+    BEGIN SELECT RAISE(ABORT, 'exchange tenders are never deleted'); END;
     """,
 )
 
