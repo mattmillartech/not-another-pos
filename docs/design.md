@@ -17,6 +17,7 @@ Status: early implementation, not ready for real selling yet. The screens can be
 - Optional stock counts per product or size: they fall with each sale, and are received and corrected in admin.
 - Sales tax set for the whole till (on or off, rates, default, included in prices or added) and per item.
 - Optional rounding of cash to the smallest coin in use.
+- A product sold by piece can have a pack at its own price, or be sold in amounts with up to two decimals. Sales keep the pack they were made with.
 - Items sold by piece or by weight. Weight comes from a serial scale or is typed in. A product can have a preset tare for its container, and only the net weight is charged.
 - Quantities: tap to add, plus and minus buttons, or type a number, fractions included.
 - Barcodes and short lookup codes per product and size. A USB scanner that types like a keyboard works. An unknown code says so, and is to offer adding the product.

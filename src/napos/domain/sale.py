@@ -8,7 +8,7 @@ from dataclasses import dataclass, field, replace
 
 from .discount import PERCENT_POINTS, STAFF, Discount, admin_discount_label, code_in, shares
 from .methods import FREE_CHANGE, MAX_CHANGE
-from .money import ONE, line_total, money, round_cash
+from .money import ONE, line_total, money, quantity_step, round_cash, shelf_total
 from .payouts import NAME_LENGTH
 from .refunds import CARDS, CASH, INVOICE, Method, clash
 from .scale import TARE_SOURCES
@@ -19,8 +19,25 @@ CUSTOM_LABEL = "Custom amount"
 MAX_CUSTOM = 100_000  # cents: the most one custom amount may be
 MAX_NOTE = 240  # characters: the most a line or sale note may be
 MAX_PICTURE_BYTES = 64 * 1024  # enough for a 320-pixel catalogue picture
+MAX_PACK_NAME = 12  # characters: it goes on a cart button
+MAX_PACK_SIZE = 10_000  # pieces
 NO_SUPPLIER = "No supplier"  # what a report calls the products that have none
 CUSTOM_GROUP = "Custom amounts"  # and the lines that are not products
+
+
+def pack_problem(name: str, size: int, price: int) -> str:
+    """What is wrong with this as a pack, if anything. All three blank or zero means no pack."""
+    if not (name or size or price):
+        return ""
+    if not name:
+        return "A pack needs a name."
+    if len(name) > MAX_PACK_NAME:
+        return f"Use {MAX_PACK_NAME} letters or fewer for the pack name."
+    if not 2 <= size <= MAX_PACK_SIZE:
+        return f"A pack holds from 2 to {MAX_PACK_SIZE} pieces."
+    if price <= 0:
+        return "A pack needs a price above zero."
+    return ""
 
 
 def clean_note(note: str) -> str:
@@ -64,8 +81,18 @@ class Product:
     supplier: str = ""  # optional: where the shop got it
     low_stock_threshold: int | None = None  # thousandths; None disables low-stock alerts
     cost: int | None = None  # optional unit cost in cents; None means unset
+    pack_name: str = ""  # a pack of pieces sold at its own price, such as "dozen"; empty for none
+    pack_size: int = 0  # pieces in the pack; 0 for none
+    pack_price: int = 0  # cents for one pack
+    decimals: bool = False  # sold by the piece in amounts with up to two decimal places
 
     def __post_init__(self) -> None:
+        if problem := pack_problem(self.pack_name, self.pack_size, self.pack_price):
+            raise ValueError(problem)
+        if self.weighed and (self.pack_size or self.decimals):
+            raise ValueError("a weighed product has no pack and no decimal quantities")
+        if self.pack_size and self.decimals:
+            raise ValueError("a product has a pack or decimal quantities, not both")
         if len(self.picture) > MAX_PICTURE_BYTES:
             raise ValueError("the product picture is too large")
         if self.tare < 0:
@@ -97,9 +124,15 @@ class Product:
         return self.weighed == weighed and (not weighed or self.unit == unit)
 
 
-def part_of_a_piece(quantity: int, weighed: bool) -> bool:
-    """Whether this quantity, in thousandths, splits an item that is sold by count."""
-    return not weighed and quantity % ONE != 0
+def part_of_a_piece(quantity: int, weighed: bool, decimals: bool = False) -> bool:
+    """Whether this quantity, in thousandths, is finer than the product is sold in."""
+    return quantity % quantity_step(weighed, decimals) != 0
+
+
+def _count_problem(decimals: bool) -> str:
+    if decimals:
+        return "that item is counted to two decimal places at most"
+    return "an item sold by the piece is counted in whole numbers"
 
 
 @dataclass(frozen=True)
@@ -236,7 +269,8 @@ class Line:
 
     @property
     def shelf_total(self) -> int:
-        return line_total(self.product.price, self.quantity)
+        p = self.product
+        return shelf_total(p.price, self.quantity, p.pack_size, p.pack_price)
 
     @property
     def subtotal(self) -> int:
@@ -639,8 +673,8 @@ class Sale:
         self._editable()
         if quantity <= 0:
             raise ValueError("quantity must be above zero")
-        if quantity % ONE and not product.weighed:
-            raise ValueError("an item sold by the piece is counted in whole numbers")
+        if part_of_a_piece(quantity, product.weighed, product.decimals):
+            raise ValueError(_count_problem(product.decimals))
         if tare_weight < 0:
             raise ValueError("tare weight cannot be negative")
         if tare_weight > 0 and not product.weighed:
@@ -788,8 +822,8 @@ class Sale:
             if typed_weight is not None:
                 line.typed_weight = typed_weight
         else:
-            if quantity % ONE:
-                raise ValueError("an item sold by the piece is counted in whole numbers")
+            if part_of_a_piece(quantity, False, line.product.decimals):
+                raise ValueError(_count_problem(line.product.decimals))
             line.quantity = quantity
         line.recompute_discount()
 
@@ -944,8 +978,11 @@ class Sale:
 
 
 def item_count(lines: Iterable[Line]) -> int:
-    """Units in a basket. A weighed line, or part of a piece, counts as one."""
-    return sum(1 if line.product.weighed or line.quantity % ONE else line.quantity // ONE for line in lines)
+    """Units in a basket. A weighed line, one sold in decimal amounts, or part of a piece, counts as one."""
+    return sum(
+        1 if line.product.weighed or line.product.decimals or line.quantity % ONE else line.quantity // ONE
+        for line in lines
+    )
 
 
 @dataclass(frozen=True)

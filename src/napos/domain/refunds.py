@@ -21,6 +21,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 
+from .money import ONE, shelf_total
+
 CASH = "Cash"
 INVOICE = "Invoice"  # money not yet received: until it is paid, a return reduces what is owed
 CARDS = ("Debit", "Credit")  # given back on the card; anything else of this kind is given back as cash
@@ -62,6 +64,14 @@ class SoldLine:
     eligible: frozenset[str] = frozenset()  # restricted methods that could pay for it
     returned: int = 0
     returned_amount: int = 0
+    price: int = 0  # the shelf price of one piece, needed for a line with a pack
+    pack_size: int = 0  # 0 for no pack, and for a line whose price was set by hand
+    pack_price: int = 0
+
+    @property
+    def packed(self) -> bool:
+        """Whether the pack rate was charged, so that what was paid does not go evenly with the pieces."""
+        return bool(self.pack_size) and self.quantity >= self.pack_size * ONE
 
 
 @dataclass(frozen=True)
@@ -125,7 +135,12 @@ class RefundBlocked(ValueError):
 
 
 def line_refund(line: SoldLine, quantity: int) -> int:
-    """Value of returning `quantity` more of a line, so that a full return is exact."""
+    """Value of returning `quantity` more of a line, so that a full return is exact.
+
+    A line charged the pack rate gives back what was paid, less the same share of it that the shelf price of the
+    pieces kept is of the shelf price of all of them. Keeping fewer than a pack can cost more than was paid,
+    and then nothing comes back until enough more is returned.
+    """
     if quantity < 0 or line.returned + quantity > line.quantity:
         raise ValueError("cannot return more than was sold")
     if not quantity:
@@ -133,6 +148,11 @@ def line_refund(line: SoldLine, quantity: int) -> int:
     after = line.returned + quantity
     if after == line.quantity:
         return line.net - line.returned_amount
+    if line.packed:
+        sold = shelf_total(line.price, line.quantity, line.pack_size, line.pack_price)
+        kept = shelf_total(line.price, line.quantity - after, line.pack_size, line.pack_price)
+        value = line.net - (line.net * kept * 2 + sold) // (sold * 2) if sold else 0
+        return max(0, value - line.returned_amount)
     value = (line.net * after * 2 + line.quantity) // (line.quantity * 2)  # halves up
     return value - line.returned_amount
 
