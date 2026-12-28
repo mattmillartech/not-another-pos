@@ -52,7 +52,15 @@ from ..services.till import Resumed, SaveFailed, Till, open_demo
 from .agent_review import AgentReview
 from .backing_up import BackingUp
 from .devices import TEST_SLIP, after, devices_view, scale_line
-from .importing import CatalogImportDesk, write_catalog_file, write_errors_file, write_template_file
+from .importing import (
+    CatalogImportDesk,
+    FolderPicker,
+    FolderScan,
+    scan_folder,
+    write_catalog_file,
+    write_errors_file,
+    write_template_file,
+)
 from .invoicing import Invoicing
 from .methods import SettingUpMethods
 from .paying import Paying
@@ -305,7 +313,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._picture_page = 0
         self._picture_error = ""
         self._desk = self._new_desk()
-        self._importer = CatalogImportDesk()
+        self._importer = CatalogImportDesk(scan=False)
         self._start_paying_out(self.till.cash_step)
         self._start_invoicing(self.till.cash_step)
         self._new_methods()
@@ -536,6 +544,72 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         callback = self._bg_callbacks.pop(job_id, None)
         if callback:
             callback(result, error)
+
+    def _scan_picker(
+        self,
+        picker: FolderPicker,
+        folder: Path | None = None,
+        *,
+        probe_usb: bool = True,
+        require_dir: bool = False,
+        reset_page: bool = False,
+        clear_messages: bool = False,
+        busy_text: str = "Loading folder...",
+        is_active: Callable[[], bool] | None = None,
+    ) -> None:
+        """Scan a folder and optional USB mounts off the UI thread, discarding superseded or cancelled results."""
+        previous_folder = picker.folder
+        target = previous_folder if folder is None else folder
+        files = picker.files
+        gen = picker.next_request()
+        if folder is not None:
+            picker.folder = target
+        picker.busy = True
+        picker.busy_text = busy_text
+        picker.scanning = True
+
+        def work() -> FolderScan:
+            return scan_folder(target, files=files, probe_usb=probe_usb, require_dir=require_dir)
+
+        def done(result: Any, error: Exception | None) -> None:
+            if not picker.is_current(gen):
+                return
+            if is_active is not None and not is_active():
+                picker.cancel_pending()
+                return
+            picker.busy = False
+            picker.busy_text = ""
+            picker.scanning = False
+            if error is not None:
+                picker.folder = previous_folder
+                picker.error = f"Cannot open folder: {error}"
+            elif isinstance(result, FolderScan):
+                if not result.is_dir:
+                    picker.folder = previous_folder
+                else:
+                    picker.apply_scan(result, reset_page=reset_page, clear_messages=clear_messages)
+            self._emit()
+
+        self._run_off_thread(work, done)
+
+    def _scan_import_folder(
+        self,
+        folder: Path | None = None,
+        *,
+        probe_usb: bool = True,
+        require_dir: bool = False,
+        reset_page: bool = False,
+        clear_messages: bool = False,
+    ) -> None:
+        self._scan_picker(
+            self._importer,
+            folder,
+            probe_usb=probe_usb,
+            require_dir=require_dir,
+            reset_page=reset_page,
+            clear_messages=clear_messages,
+            is_active=lambda: self._elevated and self._screen == "import" and self._importer.step == "files",
+        )
 
     def _emit_drawer_fallback(self, problem: str) -> None:
         """Surface a late cash drawer failure without overwriting the active screen state."""
@@ -970,7 +1044,18 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             self._weight_admin_ok = True
             self._weigh_by("manual")
         elif screen:
+            entering_import = screen == "import" and self._screen != "import"
             self._screen = screen
+            if entering_import and not self._importer.io_busy:
+                self._importer.reset(scan=False)
+                self._scan_import_folder(probe_usb=True)
+            elif (
+                screen == "import"
+                and self._importer.step == "files"
+                and not self._importer.busy
+                and (not self._importer.scanned_once or self._importer.usb_roots_stale())
+            ):
+                self._scan_import_folder(probe_usb=True)
         self._emit(message)
 
     @Slot()
@@ -994,6 +1079,14 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._attaching, self._attach_picked = "", False
         self._receiving, self._correcting, self._correction_reason = False, False, ""
         self._drawer_action, self._marking = None, False
+        if self._importer.scanning:
+            self._importer.cancel_pending()
+        if self._saving_to is not None and self._saving_to.scanning:
+            self._saving_to.cancel_pending()
+        if self._payout_saving_to is not None and self._payout_saving_to.scanning:
+            self._payout_saving_to.cancel_pending()
+        if self._backup_picker is not None and self._backup_picker.scanning:
+            self._backup_picker.cancel_pending()
         self._lock = Lock("admin", then=self._screen)
         self._emit()
 
@@ -2288,7 +2381,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         ):
             return
         if (
-            (self._screen == "import" and self._importer.busy)
+            (self._screen == "import" and self._importer.io_busy)
             or (self._screen == "reports" and self._report_busy)
             or (self._screen == "payouts" and self._payout_busy)
         ):
@@ -2356,10 +2449,20 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
             self._new_methods()
         if screen == "staff" and self._screen != "staff":
             self._new_staff()
-        if screen == "import" and self._screen != "import" and not self._importer.busy:
-            self._importer.reset()
+        if self._screen == "import" and screen != "import" and self._importer.scanning:
+            self._importer.cancel_pending()
+        if self._saving_to is not None and screen != "reports":
+            self._saving_to.cancel_pending()
+            self._saving_to = None
+        if self._payout_saving_to is not None and screen != "payouts":
+            self._payout_saving_to.cancel_pending()
+            self._payout_saving_to = None
+        entering_import = screen == "import" and self._screen != "import"
         self._admin_notice = ""
         self._screen = screen
+        if entering_import and not self._importer.io_busy:
+            self._importer.reset(scan=False)
+            self._scan_import_folder(probe_usb=True)
         self._emit(" ".join(marks))
 
     @Slot(str)
@@ -5480,14 +5583,24 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
     def exportTemplate(self) -> None:
         if not self._elevated or self._screen not in ("admin", "import"):
             return
+        if self._screen == "import" and self._importer.io_busy:
+            return
+        if self._screen == "import":
+            self._importer.cancel_pending()
         folder = self._importer.folder
+        probe_usb = self._importer.usb_roots_stale()
         if self._screen == "import":
             self._importer.busy, self._importer.busy_text = True, "Exporting template..."
             self._importer.error, self._importer.notice = "", ""
             self._emit()
 
+        def work() -> tuple[Path, FolderScan]:
+            dest = write_template_file(folder)
+            return dest, scan_folder(folder, files=True, probe_usb=probe_usb)
+
         def done(result: Any, error: Exception | None) -> None:
             self._importer.busy = False
+            self._importer.busy_text = ""
             if error is not None:
                 if self._screen == "import":
                     self._importer.error = f"Could not export template: {error}"
@@ -5495,8 +5608,9 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
                 else:
                     self._emit(f"Could not export template: {error}")
                 return
-            dest: Path = result
-            self._importer.refresh_entries()
+            dest, scan = result
+            if self._importer.folder == folder:
+                self._importer.apply_scan(scan, reset_page=False)
             if self._screen == "import":
                 self._importer.notice = f"Saved template: {dest.name}"
                 self._emit()
@@ -5504,21 +5618,31 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
                 self._admin_notice = f"Saved {dest.name} in {dest.parent.name or dest.parent}"
                 self._emit()
 
-        self._run_off_thread(lambda: write_template_file(folder), done)
+        self._run_off_thread(work, done)
 
     @Slot()
     def exportCatalog(self) -> None:
         if not self._elevated or self._screen not in ("admin", "import"):
             return
+        if self._screen == "import" and self._importer.io_busy:
+            return
+        if self._screen == "import":
+            self._importer.cancel_pending()
         folder = self._importer.folder
+        probe_usb = self._importer.usb_roots_stale()
         snapshot, methods = list(self.products.values()), self.till.for_marked
         if self._screen == "import":
             self._importer.busy, self._importer.busy_text = True, "Exporting catalogue..."
             self._importer.error, self._importer.notice = "", ""
             self._emit()
 
+        def work() -> tuple[Path, FolderScan]:
+            dest = write_catalog_file(folder, snapshot, methods)
+            return dest, scan_folder(folder, files=True, probe_usb=probe_usb)
+
         def done(result: Any, error: Exception | None) -> None:
             self._importer.busy = False
+            self._importer.busy_text = ""
             if error is not None:
                 if self._screen == "import":
                     self._importer.error = f"Could not export catalogue: {error}"
@@ -5526,8 +5650,9 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
                 else:
                     self._emit(f"Could not export catalogue: {error}")
                 return
-            dest: Path = result
-            self._importer.refresh_entries()
+            dest, scan = result
+            if self._importer.folder == folder:
+                self._importer.apply_scan(scan, reset_page=False)
             if self._screen == "import":
                 self._importer.notice = f"Exported {len(snapshot)} products to {dest.name}"
                 self._emit()
@@ -5535,29 +5660,54 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
                 self._admin_notice = f"Saved {dest.name} in {dest.parent.name or dest.parent}"
                 self._emit()
 
-        self._run_off_thread(lambda: write_catalog_file(folder, snapshot, methods), done)
+        self._run_off_thread(work, done)
 
     @Slot(str)
     def importBrowse(self, folder_path: str) -> None:
-        if self._elevated and self._screen == "import" and not self._importer.busy:
-            self._importer.browse(Path(folder_path))
+        if self._elevated and self._screen == "import" and not self._importer.io_busy:
+            self._scan_import_folder(
+                Path(folder_path),
+                probe_usb=True,
+                require_dir=True,
+                reset_page=True,
+                clear_messages=True,
+            )
             self._emit()
 
     @Slot()
     def importUp(self) -> None:
-        if self._elevated and self._screen == "import" and not self._importer.busy:
-            self._importer.go_up()
-            self._emit()
+        if self._elevated and self._screen == "import" and not self._importer.io_busy:
+            parent = self._importer.folder.parent
+            if parent != self._importer.folder:
+                self._scan_import_folder(
+                    parent,
+                    probe_usb=True,
+                    require_dir=True,
+                    reset_page=True,
+                    clear_messages=True,
+                )
+                self._emit()
 
     @Slot(str)
     def importSelectFile(self, file_path: str) -> None:
-        if not self._elevated or self._screen != "import" or self._importer.busy:
+        if not self._elevated or self._screen != "import" or self._importer.io_busy:
             return
         path = Path(file_path)
-        if path.is_dir():
-            self._importer.browse(path)
+        cached_dir = any(entry["path"] == file_path and entry["isDir"] for entry in self._importer._entries_cache)
+        if cached_dir:
+            self._scan_import_folder(
+                path,
+                probe_usb=True,
+                require_dir=True,
+                reset_page=True,
+                clear_messages=True,
+            )
             self._emit()
             return
+        if self._importer.io_busy:
+            return
+        self._importer.cancel_pending()
+        gen = self._importer.next_request()
         self._importer.busy = True
         self._importer.busy_text = f"Reading {path.name}..."
         self._importer.error = ""
@@ -5565,12 +5715,19 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
         self._emit()
 
         def work() -> Any:
+            if path.is_dir():
+                return scan_folder(path, files=True, probe_usb=True, require_dir=True)
             return parse_csv_bytes(path.read_bytes())
 
         def done(result: Any, error: Exception | None) -> None:
+            if not self._importer.is_current(gen):
+                return
             self._importer.busy = False
+            self._importer.busy_text = ""
             if error is not None:
                 self._importer.error = str(error)
+            elif isinstance(result, FolderScan):
+                self._importer.apply_scan(result, reset_page=True, clear_messages=True)
             else:
                 self._importer.set_parsed(path, result)
             self._emit()
@@ -5733,9 +5890,12 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
 
     @Slot()
     def importBack(self) -> None:
-        if not self._elevated or self._screen != "import" or self._importer.busy:
+        if not self._elevated or self._screen != "import" or self._importer.io_busy:
             return
-        if not self._importer.back_step():
+        if not self._importer.back_step(scan=False):
+            self._importer.cancel_pending()
             self.go("admin")
         else:
+            if self._importer.step == "files":
+                self._scan_import_folder(probe_usb=self._importer.usb_roots_stale())
             self._emit()

@@ -884,14 +884,21 @@ def test_redraws_do_not_look_at_the_drives_again_while_choosing(
     monkeypatch.setattr(importing, "_usb_roots", look)
     admin(screens.app, "backups")
     screens.app.backupChoose()
+    while screens.view["backups"]["files"]["busy"]:
+        QCoreApplication.processEvents()
+        time.sleep(PUMP)
     assert screens.view["backups"]["files"]["roots"]
     before = len(looked)
+    assert before >= 1
     for _ in range(3):
         screens.tick(after=backups.RETRY_EVERY)
         screens.app._emit()
         assert screens.view["backups"]["files"]["roots"]
     assert len(looked) == before
     screens.app.backupBrowse(str(tmp_path))
+    while screens.view["backups"]["files"]["busy"]:
+        QCoreApplication.processEvents()
+        time.sleep(PUMP)
     assert screens.view["backups"]["files"]["folder"] == str(tmp_path)
     assert len(looked) > before
 

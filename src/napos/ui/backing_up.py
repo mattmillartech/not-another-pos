@@ -54,12 +54,23 @@ class BackingUp:
         def _run_off_thread(
             self, work: Callable[[], Any], on_done: Callable[[Any, Exception | None], None]
         ) -> None: ...
+        def _scan_picker(
+            self,
+            picker: FolderPicker,
+            folder: Path | None = None,
+            *,
+            probe_usb: bool = True,
+            require_dir: bool = False,
+            reset_page: bool = False,
+            clear_messages: bool = False,
+            busy_text: str = "Loading folder...",
+            is_active: Callable[[], bool] | None = None,
+        ) -> None: ...
 
     def _new_backups(self) -> None:
         # When the copy now being made to each folder began: one each, so a drive that hangs holds up itself only.
         self._copying: set[Path] = set()
         self._backup_picker: FolderPicker | None = None
-        self._picker_files: dict[str, Any] = {}  # read when the chooser is used: listing drives can be slow
         self._last_copied = False
         self._told: tuple[str, dict[str, Any]] = ("", {})  # as the screens were last told
         self.changed.connect(self._note_told)
@@ -77,7 +88,7 @@ class BackingUp:
     @property
     def backup_running(self) -> bool:
         kept, picker = self.till.backups, self._backup_picker
-        return (kept is not None and kept.folder in self._copying) or (picker is not None and picker.busy)
+        return (kept is not None and kept.folder in self._copying) or (picker is not None and picker.io_busy)
 
     def _backup_warning(self) -> str:
         kept = self.till.backups
@@ -103,7 +114,8 @@ class BackingUp:
         Every change of screen comes through here. A folder picker lasts only while its screen is
         open and unlocked, and with it any choice still being made.
         """
-        if self._screen != "backups" or not self._elevated:
+        if (self._screen != "backups" or not self._elevated) and self._backup_picker is not None:
+            self._backup_picker.cancel_pending()
             self._backup_picker = None
         self._told = self._backup_state()
 
@@ -194,55 +206,90 @@ class BackingUp:
 
     def _chooser_view(self) -> dict[str, Any]:
         picker = self._backup_picker
-        return {} if picker is None else {**self._picker_files, "busy": picker.busy, "error": picker.error}
+        return {} if picker is None else picker.folder_view()
 
     def _backup_does(self, act: Callable[[], str | None]) -> None:
         picker = self._backup_picker
-        waiting = picker is not None and picker.busy
+        waiting = picker is not None and picker.io_busy
         self._run_action("backups", act, allow=self.till.backups is not None and not waiting)
 
     def _picking(self, act: Callable[[FolderPicker], None]) -> None:
         picker = self._backup_picker
-
-        def do() -> None:
-            assert picker is not None
-            act(picker)
-            self._picker_files = picker.folder_view()
-
         if picker is not None:
-            self._backup_does(do)
+            self._backup_does(lambda: act(picker))
 
     @Slot()
     def backupChoose(self) -> None:
         def ask() -> None:
-            self._backup_picker = FolderPicker(self._importer.default_folder)
-            self._backup_picker.browse(self._importer.folder)
-            self._picker_files = self._backup_picker.folder_view()
+            picker = FolderPicker(
+                self._importer.folder,
+                default_folder=self._importer.default_folder,
+                scan=False,
+            )
+            self._backup_picker = picker
+            self._scan_picker(
+                picker,
+                probe_usb=True,
+                is_active=lambda: self._elevated and self._screen == "backups" and self._backup_picker is picker,
+            )
 
         self._backup_does(ask)
 
     @Slot(str)
     def backupBrowse(self, folder: str) -> None:
-        self._picking(lambda picker: picker.browse(Path(folder)))
+        def browse(picker: FolderPicker) -> None:
+            self._scan_picker(
+                picker,
+                Path(folder),
+                probe_usb=True,
+                require_dir=True,
+                reset_page=True,
+                clear_messages=True,
+                is_active=lambda: self._elevated and self._screen == "backups" and self._backup_picker is picker,
+            )
+
+        self._picking(browse)
 
     @Slot()
     def backupUp(self) -> None:
-        self._picking(lambda picker: picker.go_up())
+        def up(picker: FolderPicker) -> None:
+            parent = picker.folder.parent
+            if parent != picker.folder:
+                self._scan_picker(
+                    picker,
+                    parent,
+                    probe_usb=True,
+                    require_dir=True,
+                    reset_page=True,
+                    clear_messages=True,
+                    is_active=lambda: self._elevated and self._screen == "backups" and self._backup_picker is picker,
+                )
+
+        self._picking(up)
 
     @Slot(int)
     def backupFolderTurn(self, by: int) -> None:
-        self._picking(lambda picker: picker.turn(by))
+        def turn(picker: FolderPicker) -> None:
+            if not picker.busy:
+                picker.turn(by)
+
+        self._picking(turn)
 
     @Slot()
     def backupCancelChoose(self) -> None:
         def cancel() -> None:
-            self._backup_picker = None
+            if self._backup_picker is not None:
+                self._backup_picker.cancel_pending()
+                self._backup_picker = None
 
         self._backup_does(cancel)
 
     @Slot()
     def backupUseHere(self) -> None:
         def use(picker: FolderPicker) -> None:
+            if picker.io_busy:
+                return
+            picker.cancel_pending()
             kept = self.till.backups
             assert kept is not None
             try:

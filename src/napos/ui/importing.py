@@ -6,7 +6,9 @@ import getpass
 import os
 import sys
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
+from time import monotonic
 from typing import Any
 from uuid import uuid4
 
@@ -32,6 +34,7 @@ PREVIEW_ROWS = 6  # dry-run preview rows per page
 
 _MEDIA_ROOTS = (Path("/media"), Path("/run/media"))
 _MNT_ROOTS = (Path("/mnt"),)
+USB_ROOTS_TTL = 5.0  # seconds before a same-folder refresh re-probes removable drives
 
 
 def _usb_roots() -> list[tuple[str, Path]]:
@@ -75,56 +78,166 @@ def _usb_roots() -> list[tuple[str, Path]]:
     return roots
 
 
+@dataclass(frozen=True)
+class FolderScan:
+    """Result of one off-thread directory scan and optional USB root probe."""
+
+    folder: Path
+    entries: list[dict[str, Any]]
+    error: str = ""
+    usb_roots: list[tuple[str, Path, Path]] | None = None
+    is_dir: bool = True
+
+
+def _resolve_usb_roots() -> list[tuple[str, Path, Path]]:
+    resolved_roots: list[tuple[str, Path, Path]] = []
+    for label, path in _usb_roots():
+        try:
+            resolved = path.resolve()
+        except (OSError, RuntimeError):
+            resolved = path
+        resolved_roots.append((label, path, resolved))
+    return resolved_roots
+
+
+def scan_folder(
+    folder: Path,
+    *,
+    files: bool = False,
+    probe_usb: bool = True,
+    require_dir: bool = False,
+) -> FolderScan:
+    """Scan one folder with os.scandir() and optionally probe USB mounts. Safe to run off the UI thread."""
+    if require_dir:
+        try:
+            if not folder.is_dir():
+                return FolderScan(folder=folder, entries=[], is_dir=False)
+        except OSError:
+            return FolderScan(folder=folder, entries=[], is_dir=False)
+    try:
+        target = folder.resolve()
+    except (OSError, RuntimeError) as err:
+        usb_roots = _resolve_usb_roots() if probe_usb else None
+        return FolderScan(folder=folder, entries=[], error=f"Cannot open folder: {err}", usb_roots=usb_roots)
+
+    dirs: list[tuple[str, str]] = []
+    csvs: list[tuple[str, str]] = []
+    error = ""
+    try:
+        with os.scandir(target) as it:
+            for entry in it:
+                name = entry.name
+                if name.startswith("."):
+                    continue
+                try:
+                    if entry.is_dir():
+                        dirs.append((name, entry.path))
+                    elif files and name.casefold().endswith(".csv") and entry.is_file():
+                        csvs.append((name, entry.path))
+                except OSError:
+                    continue
+    except OSError as err:
+        error = f"Cannot open folder: {err}"
+        entries: list[dict[str, Any]] = []
+    else:
+        dirs.sort(key=lambda item: item[0].casefold())
+        csvs.sort(key=lambda item: item[0].casefold())
+        entries = [
+            *({"name": name + "/", "path": path, "isDir": True} for name, path in dirs),
+            *({"name": name, "path": path, "isDir": False} for name, path in csvs),
+        ]
+    usb_roots = _resolve_usb_roots() if probe_usb else None
+    return FolderScan(folder=target, entries=entries, error=error, usb_roots=usb_roots, is_dir=True)
+
+
 class FolderPicker:
     """Folders gone through by touch, starting at home or on a USB stick. `files` also lists the CSV files."""
 
-    def __init__(self, start_folder: Path | None = None, files: bool = False) -> None:
+    def __init__(
+        self,
+        start_folder: Path | None = None,
+        files: bool = False,
+        *,
+        default_folder: Path | None = None,
+        scan: bool = True,
+    ) -> None:
         self.files = files
-        self.folder: Path = (start_folder or Path.home()).resolve()
-        self.default_folder: Path = self.folder
+        if scan:
+            start = (start_folder or Path.home()).resolve()
+            default = default_folder.resolve() if default_folder is not None else start
+        else:
+            start = start_folder if start_folder is not None else Path.home().resolve()
+            default = default_folder if default_folder is not None else start
+        self.folder: Path = start
+        self.default_folder: Path = default
         self.file_page: int = 0
         self.notice: str = ""
         self.error: str = ""
         self.busy: bool = False
         self.busy_text: str = ""
+        self.scanning: bool = False
+        self.scanned_once: bool = False
+        self._request_gen: int = 0
         self._entries_cache: list[dict[str, Any]] = []
-        self.refresh_entries()
+        self._usb_roots_cache: list[tuple[str, Path, Path]] = []
+        self._usb_roots_at: float | None = None
+        if scan:
+            self.refresh_entries(probe_usb=True)
 
-    def refresh_entries(self) -> None:
-        entries: list[dict[str, Any]] = []
-        try:
-            items = list(self.folder.iterdir())
-            kinds = {p: "dir" if os.path.isdir(p) else "file" if os.path.isfile(p) else "" for p in items}
-        except OSError as err:
-            self._entries_cache = []
-            self.error = f"Cannot open folder: {err}"
+    @property
+    def io_busy(self) -> bool:
+        """True while a non-cancellable file read/write/export operation is in flight."""
+        return self.busy and not self.scanning
+
+    def next_request(self) -> int:
+        self._request_gen += 1
+        return self._request_gen
+
+    def is_current(self, gen: int) -> bool:
+        return gen == self._request_gen
+
+    def cancel_pending(self) -> None:
+        self._request_gen += 1
+        if self.scanning:
+            self.busy = False
+            self.busy_text = ""
+            self.scanning = False
+
+    def usb_roots_stale(self, ttl: float = USB_ROOTS_TTL) -> bool:
+        return self._usb_roots_at is None or (monotonic() - self._usb_roots_at) >= ttl
+
+    def set_folder(self, folder: Path) -> None:
+        """Remember the current folder in memory without scanning the filesystem."""
+        self.folder = folder
+        self.file_page = 0
+        self.scanned_once = False
+
+    def apply_scan(self, scan: FolderScan, *, reset_page: bool = False, clear_messages: bool = False) -> None:
+        if not scan.is_dir:
             return
-        dirs = sorted(
-            (p for p in items if kinds[p] == "dir" and not p.name.startswith(".")), key=lambda p: p.name.casefold()
-        )
-        csvs = sorted(
-            (
-                p
-                for p in items
-                if self.files and kinds[p] == "file" and p.suffix.casefold() == ".csv" and not p.name.startswith(".")
-            ),
-            key=lambda p: p.name.casefold(),
-        )
-        for d in dirs:
-            entries.append({"name": d.name + "/", "path": str(d), "isDir": True})
-        for f in csvs:
-            entries.append({"name": f.name, "path": str(f), "isDir": False})
-        self._entries_cache = entries
-        pages = max((len(entries) - 1) // FILE_ROWS + 1, 1)
-        self.file_page = min(self.file_page, pages - 1)
-
-    def browse(self, folder: Path) -> None:
-        if folder.is_dir():
-            self.folder = folder.resolve()
-            self.file_page = 0
+        self.folder = scan.folder
+        self.scanned_once = True
+        if scan.usb_roots is not None:
+            self._usb_roots_cache = scan.usb_roots
+            self._usb_roots_at = monotonic()
+        if clear_messages:
             self.error = ""
             self.notice = ""
-            self.refresh_entries()
+        if scan.error:
+            self._entries_cache = []
+            self.error = scan.error
+            return
+        self._entries_cache = scan.entries
+        pages = max((len(scan.entries) - 1) // FILE_ROWS + 1, 1)
+        self.file_page = 0 if reset_page else min(self.file_page, pages - 1)
+
+    def refresh_entries(self, *, probe_usb: bool = True) -> None:
+        scan = scan_folder(self.folder, files=self.files, probe_usb=probe_usb)
+        self.apply_scan(scan, reset_page=False)
+
+    def browse(self, folder: Path) -> None:
+        scan = scan_folder(folder, files=self.files, probe_usb=True, require_dir=True)
+        self.apply_scan(scan, reset_page=True, clear_messages=True)
 
     def go_up(self) -> None:
         parent = self.folder.parent
@@ -135,8 +248,8 @@ class FolderPicker:
         last = max((len(self._entries_cache) - 1) // FILE_ROWS, 0)
         self.file_page = max(0, min(self.file_page + by, last))
 
-    def _folder_label(self, usb_roots: list[tuple[str, Path]]) -> str:
-        candidates = [(label, path.resolve()) for label, path in usb_roots]
+    def _folder_label(self) -> str:
+        candidates = [(label, resolved) for label, _path, resolved in self._usb_roots_cache]
         candidates.append(("Home", self.default_folder))
         candidates.sort(key=lambda item: len(item[1].parts), reverse=True)
         for label, root in candidates:
@@ -148,16 +261,15 @@ class FolderPicker:
         return str(self.folder)
 
     def folder_view(self) -> dict[str, Any]:
-        usb_roots = _usb_roots()
         roots = [{"label": "Home", "path": str(self.default_folder)}]
-        for label, path in usb_roots:
+        for label, path, _resolved in self._usb_roots_cache:
             roots.append({"label": label, "path": str(path)})
         start = self.file_page * FILE_ROWS
         return {
             "busy": self.busy,
             "busyText": self.busy_text,
             "folder": str(self.folder),
-            "folderLabel": self._folder_label(usb_roots),
+            "folderLabel": self._folder_label(),
             "canUp": self.folder.parent != self.folder,
             "roots": roots,
             "entries": self._entries_cache[start : start + FILE_ROWS],
@@ -171,8 +283,8 @@ class FolderPicker:
 class CatalogImportDesk(FolderPicker):
     """State for one visit to the guided Admin CSV import screen."""
 
-    def __init__(self, start_folder: Path | None = None) -> None:
-        super().__init__(start_folder, files=True)
+    def __init__(self, start_folder: Path | None = None, *, scan: bool = True) -> None:
+        super().__init__(start_folder, files=True, scan=scan)
         self.step: str = "files"  # "files" | "mapping" | "preview" | "done"
         self.mode: ImportMode = "upsert"
         self.file_path: Path | None = None
@@ -189,12 +301,14 @@ class CatalogImportDesk(FolderPicker):
         self.done_unchanged: int = 0
         self.done_notice: str = ""
 
-    def reset(self, folder: Path | None = None) -> None:
+    def reset(self, folder: Path | None = None, *, scan: bool = True) -> None:
+        self.cancel_pending()
         if folder is not None:
-            self.folder = folder.resolve()
+            self.folder = folder.resolve() if scan else folder
         self.step = "files"
         self.busy = False
         self.busy_text = ""
+        self.scanning = False
         self.file_path = None
         self.parsed = None
         self.preset = self.source = "native"
@@ -210,9 +324,11 @@ class CatalogImportDesk(FolderPicker):
         self.done_notice = ""
         self.notice = ""
         self.error = ""
-        self.refresh_entries()
+        if scan:
+            self.refresh_entries(probe_usb=True)
 
     def set_parsed(self, path: Path, parsed: ParsedCsv) -> None:
+        self.cancel_pending()
         self.file_path = path
         self.parsed = parsed
         self.preset, self.mapping = auto_map_headers(parsed.headers)
@@ -249,6 +365,7 @@ class CatalogImportDesk(FolderPicker):
         self.dry_run = None
 
     def set_dry_run(self, result: DryRunResult) -> None:
+        self.cancel_pending()
         self.dry_run = result
         self.step = "preview"
         self.preview_page = 0
@@ -262,6 +379,7 @@ class CatalogImportDesk(FolderPicker):
             self.preview_page = 0
 
     def set_done(self, added: int, updated: int) -> None:
+        self.cancel_pending()
         self.done_added = added
         self.done_updated = updated
         self.done_unchanged = self.dry_run.unchanged_count if self.dry_run else 0
@@ -270,7 +388,7 @@ class CatalogImportDesk(FolderPicker):
         self.error = ""
         self.notice = ""
 
-    def back_step(self) -> bool:
+    def back_step(self, *, scan: bool = True) -> bool:
         """Go back one step inside the import wizard; returns False if already on step 1."""
         self.error = ""
         self.notice = ""
@@ -279,10 +397,11 @@ class CatalogImportDesk(FolderPicker):
             return True
         if self.step == "mapping":
             self.step = "files"
-            self.refresh_entries()
+            if scan:
+                self.refresh_entries(probe_usb=self.usb_roots_stale())
             return True
         if self.step == "done":
-            self.reset()
+            self.reset(scan=scan)
             return True
         return False
 
@@ -352,8 +471,25 @@ class CatalogImportDesk(FolderPicker):
         p_page = min(self.preview_page, preview_pages - 1)
         p_start = p_page * PREVIEW_ROWS
         dry = self.dry_run
+        picker_view = (
+            self.folder_view()
+            if self.step == "files"
+            else {
+                "busy": self.busy,
+                "busyText": self.busy_text,
+                "folder": str(self.folder),
+                "folderLabel": "",
+                "canUp": False,
+                "roots": [],
+                "entries": [],
+                "filePage": 0,
+                "filePages": 1,
+                "notice": self.notice,
+                "error": self.error,
+            }
+        )
         return {
-            **self.folder_view(),
+            **picker_view,
             "step": self.step,
             "mode": self.mode,
             "fileName": self.file_path.name if self.file_path else "",

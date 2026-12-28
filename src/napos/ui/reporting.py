@@ -51,6 +51,18 @@ class Reporting:
         def _run_off_thread(
             self, work: Callable[[], Any], on_done: Callable[[Any, Exception | None], None]
         ) -> None: ...
+        def _scan_picker(
+            self,
+            picker: FolderPicker,
+            folder: Path | None = None,
+            *,
+            probe_usb: bool = True,
+            require_dir: bool = False,
+            reset_page: bool = False,
+            clear_messages: bool = False,
+            busy_text: str = "Loading folder...",
+            is_active: Callable[[], bool] | None = None,
+        ) -> None: ...
 
     def _new_reports(self) -> None:
         self._reports = ReportDesk(self.till, lambda: datetime.fromtimestamp(self.now()), self._method_name)
@@ -58,7 +70,7 @@ class Reporting:
 
     @property
     def _report_busy(self) -> bool:
-        return self._saving_to is not None and self._saving_to.busy
+        return self._saving_to is not None and self._saving_to.io_busy
 
     def _reports_view(self) -> dict[str, Any]:
         view = self._reports.view()
@@ -193,8 +205,17 @@ class Reporting:
         def ask() -> None:
             if self._reports.table is None:
                 return
-            self._saving_to = FolderPicker(self._importer.default_folder)
-            self._saving_to.browse(self._importer.folder)
+            picker = FolderPicker(
+                self._importer.folder,
+                default_folder=self._importer.default_folder,
+                scan=False,
+            )
+            self._saving_to = picker
+            self._scan_picker(
+                picker,
+                probe_usb=True,
+                is_active=lambda: self._elevated and self._screen == "reports" and self._saving_to is picker,
+            )
 
         self._report_does(ask)
 
@@ -205,19 +226,48 @@ class Reporting:
 
     @Slot(str)
     def reportBrowse(self, folder: str) -> None:
-        self._picker_does(lambda picker: picker.browse(Path(folder)))
+        def browse(picker: FolderPicker) -> None:
+            self._scan_picker(
+                picker,
+                Path(folder),
+                probe_usb=True,
+                require_dir=True,
+                reset_page=True,
+                clear_messages=True,
+                is_active=lambda: self._elevated and self._screen == "reports" and self._saving_to is picker,
+            )
+
+        self._picker_does(browse)
 
     @Slot()
     def reportUp(self) -> None:
-        self._picker_does(lambda picker: picker.go_up())
+        def up(picker: FolderPicker) -> None:
+            parent = picker.folder.parent
+            if parent != picker.folder:
+                self._scan_picker(
+                    picker,
+                    parent,
+                    probe_usb=True,
+                    require_dir=True,
+                    reset_page=True,
+                    clear_messages=True,
+                    is_active=lambda: self._elevated and self._screen == "reports" and self._saving_to is picker,
+                )
+
+        self._picker_does(up)
 
     @Slot(int)
     def reportFolderTurn(self, by: int) -> None:
-        self._picker_does(lambda picker: picker.turn(by))
+        def turn(picker: FolderPicker) -> None:
+            if not picker.busy:
+                picker.turn(by)
+
+        self._picker_does(turn)
 
     @Slot()
     def reportCancelExport(self) -> None:
         def cancel(picker: FolderPicker) -> None:
+            picker.cancel_pending()
             self._saving_to = None
 
         self._picker_does(cancel)
@@ -225,18 +275,22 @@ class Reporting:
     @Slot()
     def reportSaveHere(self) -> None:
         def save(picker: FolderPicker) -> None:
+            if picker.io_busy:
+                return
+            picker.cancel_pending()
             name, text = self._reports.export()
             folder = picker.folder
             picker.busy, picker.busy_text, picker.error = True, "Saving the report...", ""
 
             def done(result: Any, error: Exception | None) -> None:
                 picker.busy = False
+                picker.busy_text = ""
                 if error is not None:
                     picker.error = f"Not saved: {error}"
                     self._emit()
                     return
                 self._saving_to = None
-                self._importer.browse(folder)  # the next one starts here
+                self._importer.set_folder(folder)  # the next one starts here
                 self._emit(Good(f"Saved {result.name} in {folder.name or folder}."))
 
             self._run_off_thread(lambda: write_report_file(folder, name, text), done)

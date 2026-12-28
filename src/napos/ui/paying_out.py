@@ -78,6 +78,18 @@ class PayingOut:
         def _run_off_thread(
             self, work: Callable[[], Any], on_done: Callable[[Any, Exception | None], None]
         ) -> None: ...
+        def _scan_picker(
+            self,
+            picker: FolderPicker,
+            folder: Path | None = None,
+            *,
+            probe_usb: bool = True,
+            require_dir: bool = False,
+            reset_page: bool = False,
+            clear_messages: bool = False,
+            busy_text: str = "Loading folder...",
+            is_active: Callable[[], bool] | None = None,
+        ) -> None: ...
         def _ask_admin(
             self,
             then: str,
@@ -97,7 +109,7 @@ class PayingOut:
 
     @property
     def _payout_busy(self) -> bool:
-        return self._payout_saving_to is not None and self._payout_saving_to.busy
+        return self._payout_saving_to is not None and self._payout_saving_to.io_busy
 
     def _payouts_view(self) -> dict[str, Any]:
         self._payouts.typed = self._entry
@@ -278,8 +290,17 @@ class PayingOut:
         def ask() -> None:
             if self._payouts.tab != "history" or self._payouts.reversing:
                 return
-            self._payout_saving_to = FolderPicker(self._importer.default_folder)
-            self._payout_saving_to.browse(self._importer.folder)
+            picker = FolderPicker(
+                self._importer.folder,
+                default_folder=self._importer.default_folder,
+                scan=False,
+            )
+            self._payout_saving_to = picker
+            self._scan_picker(
+                picker,
+                probe_usb=True,
+                is_active=lambda: self._elevated and self._screen == "payouts" and self._payout_saving_to is picker,
+            )
 
         self._payout_does(ask)
 
@@ -290,19 +311,48 @@ class PayingOut:
 
     @Slot(str)
     def payoutBrowse(self, folder: str) -> None:
-        self._payout_picker_does(lambda picker: picker.browse(Path(folder)))
+        def browse(picker: FolderPicker) -> None:
+            self._scan_picker(
+                picker,
+                Path(folder),
+                probe_usb=True,
+                require_dir=True,
+                reset_page=True,
+                clear_messages=True,
+                is_active=lambda: self._elevated and self._screen == "payouts" and self._payout_saving_to is picker,
+            )
+
+        self._payout_picker_does(browse)
 
     @Slot()
     def payoutUp(self) -> None:
-        self._payout_picker_does(lambda picker: picker.go_up())
+        def up(picker: FolderPicker) -> None:
+            parent = picker.folder.parent
+            if parent != picker.folder:
+                self._scan_picker(
+                    picker,
+                    parent,
+                    probe_usb=True,
+                    require_dir=True,
+                    reset_page=True,
+                    clear_messages=True,
+                    is_active=lambda: self._elevated and self._screen == "payouts" and self._payout_saving_to is picker,
+                )
+
+        self._payout_picker_does(up)
 
     @Slot(int)
     def payoutFolderTurn(self, by: int) -> None:
-        self._payout_picker_does(lambda picker: picker.turn(by))
+        def turn(picker: FolderPicker) -> None:
+            if not picker.busy:
+                picker.turn(by)
+
+        self._payout_picker_does(turn)
 
     @Slot()
     def payoutCancelExport(self) -> None:
-        def cancel(_picker: FolderPicker) -> None:
+        def cancel(picker: FolderPicker) -> None:
+            picker.cancel_pending()
             self._payout_saving_to = None
 
         self._payout_picker_does(cancel)
@@ -310,18 +360,22 @@ class PayingOut:
     @Slot()
     def payoutSaveHere(self) -> None:
         def save(picker: FolderPicker) -> None:
+            if picker.io_busy:
+                return
+            picker.cancel_pending()
             name, text = self._payouts.export_history_csv(datetime.fromtimestamp(self.now()))
             folder = picker.folder
             picker.busy, picker.busy_text, picker.error = True, "Saving the payouts...", ""
 
             def done(result: Any, error: Exception | None) -> None:
                 picker.busy = False
+                picker.busy_text = ""
                 if error is not None:
                     picker.error = f"Not saved: {error}"
                     self._emit()
                     return
                 self._payout_saving_to = None
-                self._importer.browse(folder)
+                self._importer.set_folder(folder)
                 self._emit(Good(f"Saved {result.name} in {folder.name or folder}."))
 
             self._run_off_thread(lambda: write_report_file(folder, name, text), done)
