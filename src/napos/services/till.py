@@ -558,6 +558,14 @@ class Till:
             self.store.put_cash_step(step)
         self.shop_profile = replace(self.shop_profile, cash_step=step)
 
+    @property
+    def invoice_default_terms(self) -> str:
+        return self.store.invoice_default_terms()
+
+    def set_invoice_default_terms(self, term: str) -> None:
+        with writing():
+            self.store.put_invoice_default_terms(term)
+
     def set_weigh(self, settings: WeighSettings) -> None:
         with writing():
             self.store.put_weigh_settings(settings)

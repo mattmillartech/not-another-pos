@@ -743,6 +743,26 @@ MIGRATIONS = (
     ALTER TABLE refund_line ADD COLUMN restocked INTEGER CHECK (restocked IN (0, 1));
     ALTER TABLE refund_line ADD COLUMN cost_back INTEGER CHECK (cost_back IS NULL OR cost_back >= 0);
     """,
+    # 37: invoice due dates and append-only part payments up to the net invoice amount.
+    """
+    ALTER TABLE invoice ADD COLUMN due_at TEXT NOT NULL DEFAULT '';
+    ALTER TABLE pending_payment ADD COLUMN due_at TEXT NOT NULL DEFAULT '';
+    DROP TRIGGER IF EXISTS invoice_paid_once;
+    CREATE TRIGGER invoice_no_overpayment BEFORE INSERT ON invoice_payment
+    WHEN NEW.reverses IS NULL AND (
+        SELECT coalesce(sum(p.amount), 0)
+        FROM invoice_payment p
+        WHERE p.invoice_id = NEW.invoice_id
+          AND p.reverses IS NULL
+          AND NOT EXISTS (SELECT 1 FROM invoice_payment r WHERE r.reverses = p.id)
+    ) + NEW.amount > (
+        SELECT v.amount - coalesce(
+            (SELECT sum(m.amount) FROM refund r JOIN refund_method m ON m.refund_id = r.id
+             WHERE r.sale_id = v.sale_id AND m.given_by = 'Invoice'), 0)
+        FROM invoice v WHERE v.sale_id = NEW.invoice_id
+    )
+    BEGIN SELECT RAISE(ABORT, 'payment exceeds what is owed on that invoice'); END;
+    """,
 )
 
 
