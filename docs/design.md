@@ -44,7 +44,7 @@ Status: early implementation, not ready for real selling yet. The screens can be
 Qt 6 with QML screens, and Python (PySide6) for the logic.
 
 - Pricing, rounding, refunds and reports live in plain Python modules that do not import Qt, so they can be tested alone.
-- Scale, printer, drawer and database work runs off the screen thread.
+- The live till SQLCipher connection stays on the Qt UI (screen) thread; scale, printer, cash drawer, Argon2id, file, CSV and report I/O, picture scanning and automatic backups on a separate connection run off the screen thread.
 - Linux is the first target, on Ubuntu 24.04 LTS, Arch Linux and Fedora. Windows 10 and Windows 11 are targets too.
 - The main alternative considered was C# with Avalonia. It checks more at compile time, but Qt is the stronger fit for a Linux-first touch till.
 - Qt Virtual Keyboard is offered under GPL-3.0, which suits this project's licence.
