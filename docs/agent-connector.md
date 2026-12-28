@@ -27,6 +27,10 @@ or audit details.
 A product's supplier is not in the catalogue the connector reads, and a proposal cannot set it.
 Approving a change or a picture leaves the supplier as it was. A new product starts with none.
 
+The catalogue also says each product's pack (`pack_name`, `pack_size` and `pack_price_cents`, empty and 0 for
+none) and whether it is sold in decimal amounts (`decimals`). A proposal cannot set these, and approving one
+leaves them as they were. A changed price is the price of one piece; the pack price stays.
+
 The exchange contains no sales, payments, payouts, payees, rates, cashier records,
 passcodes, discounts, vouchers, stock counts, current product picture bytes, or database
 keys. Catalogue text is shared as entered by the store. Keep personal information out of

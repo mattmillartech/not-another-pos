@@ -9,6 +9,7 @@ from __future__ import annotations
 import errno
 import os
 import secrets
+import stat
 from pathlib import Path
 
 from .permissions import restrict_file
@@ -58,11 +59,51 @@ def restore_key(path: Path, text: str) -> bytes:
     return write_key(path, key_from_recovery(text))
 
 
+def _tighten_key_permissions(path: Path, handle: int, info: os.stat_result) -> None:
+    """Tighten a POSIX key file to 0600 on its open descriptor when this account owns it."""
+    mode = stat.S_IMODE(info.st_mode)
+    if not (mode & 0o077):
+        return
+    geteuid = getattr(os, "geteuid", None)
+    fchmod = getattr(os, "fchmod", None)
+    if callable(geteuid) and callable(fchmod) and info.st_uid == geteuid():
+        try:
+            fchmod(handle, 0o600)
+            after = stat.S_IMODE(os.fstat(handle).st_mode)
+        except OSError as error:
+            raise PermissionError(
+                f"{path} has unsafe permissions ({mode:04o}); restrict it to 0600 before continuing"
+            ) from error
+        if not (after & 0o077):
+            return
+        mode = after
+    raise PermissionError(f"{path} has unsafe permissions ({mode:04o}); restrict it to 0600 before continuing")
+
+
 def read_key(path: Path) -> bytes:
-    key = path.read_bytes()
-    if len(key) != LENGTH:
-        raise ValueError(f"{path} is not a database key")
-    return key
+    """Read a private database key file without following links or reading unbounded data."""
+    if os.name == "nt" and path.is_symlink():
+        raise OSError(f"{path} is a link; its target is left alone")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    if os.name != "nt":
+        flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    handle = os.open(path, flags)
+    try:
+        info = os.fstat(handle)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"{path} is not a regular file")
+        if info.st_size != LENGTH:
+            raise ValueError(f"{path} is not a database key")
+        if os.name != "nt":
+            _tighten_key_permissions(path, handle, info)
+    except BaseException:
+        os.close(handle)
+        raise
+    with os.fdopen(handle, "rb") as file:
+        key = file.read(LENGTH + 1)
+        if len(key) != LENGTH:
+            raise ValueError(f"{path} is not a database key")
+        return key
 
 
 def recovery_text(key: bytes) -> str:

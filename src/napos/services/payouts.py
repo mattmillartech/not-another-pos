@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from ..data.payouts import PayoutStore, Receipt
 from ..data.reports import local
-from ..domain.money import ONE, line_total, money, parse_decimal, quantity_text
+from ..domain.money import line_total, money, parse_decimal, quantity_text
 from ..domain.payouts import (
     CASH,
     MAX_RATE,
@@ -32,7 +32,7 @@ from ..domain.payouts import (
     tidy,
 )
 from ..domain.reports import export_csv, payout_table
-from ..domain.sale import Product
+from ..domain.sale import Product, part_of_a_piece
 from .access import Attempt
 from .till import Till, writing
 
@@ -393,8 +393,8 @@ class PayoutDesk:
         except ValueError:
             return "Type a quantity."
         product = self.service.till.products[self.counting]
-        if quantity % ONE and not product.weighed:
-            return "Receive whole items."
+        if part_of_a_piece(quantity, product.weighed, product.decimals):
+            return "Use at most two decimal places." if product.decimals else "Receive whole items."
         if quantity:
             self.received[product.key] = quantity
         else:  # nothing came after all
@@ -849,9 +849,10 @@ class PayoutDesk:
         for key, quantity in self.received.items():
             unit = f" {products[key].unit}" if products[key].unit else ""
             lines.append(f"Receive now: {quantity_text(quantity)}{unit} \u00d7 {products[key].name}")
-        for receipt in self.service.book.unpaid_receipts():
-            if receipt.id in self.receipts:
-                lines.append(f"Already received: {self._receipt_text(receipt)}")
+        if self.receipts:
+            for receipt in self.service.book.unpaid_receipts():
+                if receipt.id in self.receipts:
+                    lines.append(f"Already received: {self._receipt_text(receipt)}")
         return lines
 
     def _stock_view(self) -> dict[str, Any]:

@@ -37,6 +37,10 @@ class CatalogItem(TypedDict):
     has_picture: bool
     barcode: str
     short_code: str
+    pack_name: str  # empty, with a size and price of 0, for a product with no pack
+    pack_size: int
+    pack_price_cents: int
+    decimals: bool
 
 
 def mapping(value: object) -> dict[str, object]:

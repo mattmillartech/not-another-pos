@@ -152,7 +152,7 @@ def check(text: str) -> tuple[list[Product], list[str]]:
 
 def test_the_catalogue_file_carries_suppliers_both_ways() -> None:
     text = export_catalog_csv(PRODUCTS.values())
-    assert text.splitlines()[0].endswith(",supplier")
+    assert text.splitlines()[0].endswith(",supplier,pack_name,pack_size,pack_price,decimals")
     assert check(text)[0] == []  # nothing changes on the way back
 
     changed, details = check("key,name,price,supplier\ntea,Tea tin,9.99,  Sample   Dairy \n")
