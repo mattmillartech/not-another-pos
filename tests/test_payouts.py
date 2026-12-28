@@ -349,29 +349,17 @@ def test_payout_and_unpaid_receipt_queries_use_indexes(till: Till, service: Payo
     payout_lines = [line for _, lines in spy.plans for line in lines]
 
     receipt_start = len(spy.plans)
-    unpaid = book.unpaid_receipts(100)
-    receipt_sql, receipt_lines = spy.plans[receipt_start]
-
-    by_ids_start = len(spy.plans)
-    book.unpaid_receipts_by_ids([r.id for r in unpaid])
-    by_ids_sql, by_ids_lines = spy.plans[by_ids_start]
+    book.unpaid_receipts(100)
+    receipt_lines = [line for _, lines in spy.plans[receipt_start:] for line in lines]
 
     assert len([line for line in payout_lines if "SEARCH " in line and "payout_by_epoch" in line]) == 4, payout_lines
     assert not any(line.startswith("SCAN ") for line in payout_lines), payout_lines
     assert any("SEARCH " in line and "payout_by_epoch" in line for line in kinds_lines), kinds_lines
     assert not any("SCALAR SUBQUERY" in line or "reverses" in line for line in kinds_lines), kinds_lines
-    assert "FROM unpaid_receipt u" in receipt_sql
-    assert receipt_lines[0] == "SCAN u", receipt_lines
-    assert any("SEARCH m USING INTEGER PRIMARY KEY" in line for line in receipt_lines), receipt_lines
-    assert not any("TEMP B-TREE FOR ORDER BY" in line or "SCALAR SUBQUERY" in line for line in receipt_lines), (
+    assert any("SEARCH " in line and "stock_by_kind_id" in line for line in receipt_lines), receipt_lines
+    assert not any(line.startswith("SCAN ") or "TEMP B-TREE FOR ORDER BY" in line for line in receipt_lines), (
         receipt_lines
     )
-    assert "FROM unpaid_receipt u" in by_ids_sql
-    assert any("SEARCH u USING INTEGER PRIMARY KEY" in line for line in by_ids_lines), by_ids_lines
-    assert not any(
-        line.startswith("SCAN ") or "TEMP B-TREE FOR ORDER BY" in line or "SCALAR SUBQUERY" in line
-        for line in by_ids_lines
-    ), by_ids_lines
 
 
 def test_a_renamed_payees_older_payouts_are_still_found(service: PayoutService) -> None:
@@ -432,144 +420,7 @@ def test_kinds_between_and_kind_filter_preserve_order_across_renames_reversals_a
     assert cycle == ["Team", "Growers", "Staff", "Suppliers", "Crew", ""]
 
 
-def test_unpaid_receipt_table_tracks_receive_pay_reversal_and_product_edits(till: Till, service: PayoutService) -> None:
-    db = till.store.db
-
-    def tracked_ids() -> list[int]:
-        return [row[0] for row in db.execute("SELECT movement_id FROM unpaid_receipt ORDER BY movement_id").fetchall()]
-
-    # Non-received stock movements must not enter unpaid_receipt.
-    till.correct_stock("jam", 1000, "recount")
-    assert tracked_ids() == []
-
-    # Receiving and paying in a single PayoutStore.save() transaction cancels out cleanly.
-    instant = pay(service, Order(2, 4800, OTHER, received=(("honey", 6000),)), "instant")
-    assert instant is not None
-    assert tracked_ids() == []
-    assert service.book.unpaid_receipts() == []
-
-    # Receiving stock inserts into unpaid_receipt; paying removes it; reversing restores it; re-paying removes it.
-    first_id = till.store.receive("jam", 6000, "morning")
-    second_id = till.store.receive("honey", 4000, "afternoon")
-    assert tracked_ids() == [first_id, second_id]
-    assert [r.id for r in service.book.unpaid_receipts()] == [second_id, first_id]
-
-    # Product rename and unit edit appear immediately because product is joined at read time.
-    renamed = replace(till.products["jam"], name="Berry Jam", unit="jar")
-    till.put_product(renamed)
-    assert [(r.id, r.product, r.unit) for r in service.book.unpaid_receipts_by_ids([first_id])] == [
-        (first_id, "Berry Jam", "jar")
-    ]
-
-    paid_first = pay(service, Order(2, 3000, OTHER, receipts=(first_id,)), "pay-first")
-    assert paid_first is not None
-    assert tracked_ids() == [second_id]
-    assert [r.id for r in service.book.unpaid_receipts()] == [second_id]
-
-    assert reverse(service, paid_first.id, "undo-first") is not None
-    assert tracked_ids() == [first_id, second_id]
-    assert [r.id for r in service.book.unpaid_receipts()] == [second_id, first_id]
-
-    assert pay(service, Order(2, 3000, OTHER, receipts=(first_id,)), "repay-first") is not None
-    assert tracked_ids() == [second_id]
-    assert [r.id for r in service.book.unpaid_receipts()] == [second_id]
-
-
-def test_unpaid_receipts_by_ids_filters_orders_and_skips_empty(till: Till, service: PayoutService) -> None:
-    r1 = till.store.receive("jam", 1000, "one")
-    r2 = till.store.receive("honey", 2000, "two")
-    r3 = till.store.receive("jam", 3000, "three")
-    assert pay(service, Order(2, 1000, OTHER, receipts=(r2,)), "pay-r2") is not None
-
-    spy = _PlanSpy(till.store.db)
-    book = service.book
-    book.db = spy
-
-    assert book.unpaid_receipts_by_ids([]) == []
-    assert book.unpaid_receipts_by_ids(set()) == []
-    assert spy.plans == []
-
-    found = book.unpaid_receipts_by_ids([r1, r2, r3, r1, 999999])
-    assert [r.id for r in found] == [r3, r1]
-    assert len(spy.plans) == 1
-
-
-def test_migration_42_backfills_unpaid_receipt_and_passes_integrity_checks(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    key = create_key(tmp_path / "till.key")
-    db_path = tmp_path / "till.db"
-    with monkeypatch.context() as old:
-        old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:41])
-        db = database.connect(db_path, key)
-        db.execute("INSERT INTO product (key, name, price, category, counted) VALUES ('jam', 'Jam', 500, 'Pantry', 1)")
-        db.execute("INSERT INTO payee_kind VALUES (1, 'Suppliers', 1, 1)")
-        db.execute("INSERT INTO payee VALUES (1, 1, 'Example Honey', 1)")
-        # 1: unpaid received; 2: paid received; 3: reversed-only received; 4: reversed then re-paid; 5: non-received
-        db.execute(
-            "INSERT INTO stock_movement VALUES (1, 'jam', '2026-03-11T09:00:00+00:00', 'received', 1000, NULL, 'unpaid')"
-        )
-        db.execute(
-            "INSERT INTO stock_movement VALUES (2, 'jam', '2026-03-11T10:00:00+00:00', 'received', 2000, NULL, 'paid')"
-        )
-        db.execute(
-            "INSERT INTO stock_movement VALUES (3, 'jam', '2026-03-11T11:00:00+00:00', 'received', 3000, NULL, 'reversed')"
-        )
-        db.execute(
-            "INSERT INTO stock_movement VALUES (4, 'jam', '2026-03-11T12:00:00+00:00', 'received', 4000, NULL, 'repaid')"
-        )
-        db.execute(
-            "INSERT INTO stock_movement VALUES (5, 'jam', '2026-03-11T13:00:00+00:00', 'corrected', -500, NULL, 'adj')"
-        )
-        # Standing payout for movement 2
-        db.execute(
-            "INSERT INTO payout VALUES (1, 'p1', '2026-03-11T10:05:00+00:00', 1, 'Example Honey', 'Suppliers',"
-            " NULL, '', NULL, 1000, 1000, 'other', '', 'Alex', 'Admin', NULL)"
-        )
-        db.execute("INSERT INTO payout_receipt VALUES (1, 2)")
-        # Reversed payout for movements 3 and 4
-        db.execute(
-            "INSERT INTO payout VALUES (2, 'p2', '2026-03-11T11:05:00+00:00', 1, 'Example Honey', 'Suppliers',"
-            " NULL, '', NULL, 2000, 2000, 'other', '', 'Alex', 'Admin', NULL)"
-        )
-        db.execute("INSERT INTO payout_receipt VALUES (2, 3)")
-        db.execute("INSERT INTO payout_receipt VALUES (2, 4)")
-        db.execute(
-            "INSERT INTO payout VALUES (3, 'p2-rev', '2026-03-11T11:10:00+00:00', 1, 'Example Honey', 'Suppliers',"
-            " NULL, '', NULL, -2000, -2000, 'other', 'Wrong', 'Alex', 'Admin', 2)"
-        )
-        # Standing re-payout for movement 4 only
-        db.execute(
-            "INSERT INTO payout VALUES (4, 'p3', '2026-03-11T12:05:00+00:00', 1, 'Example Honey', 'Suppliers',"
-            " NULL, '', NULL, 1500, 1500, 'other', '', 'Alex', 'Admin', NULL)"
-        )
-        db.execute("INSERT INTO payout_receipt VALUES (4, 4)")
-        db.close()
-
-    upgraded = database.connect(db_path, key)
-    try:
-        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == len(database.MIGRATIONS)
-        backfilled = [
-            row[0] for row in upgraded.execute("SELECT movement_id FROM unpaid_receipt ORDER BY movement_id").fetchall()
-        ]
-        assert backfilled == [1, 3]
-
-        copy_path = tmp_path / "copy.db"
-        database.backup(upgraded, copy_path, key)
-        copy = database.connect(copy_path, key)
-        try:
-            assert copy.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-            assert copy.execute("PRAGMA foreign_key_check").fetchall() == []
-            assert [
-                row[0] for row in copy.execute("SELECT movement_id FROM unpaid_receipt ORDER BY movement_id").fetchall()
-            ] == [1, 3]
-        finally:
-            copy.close()
-    finally:
-        upgraded.close()
-
-
-def test_payout_desk_stock_lines_skips_empty_queries_and_uses_id_lookup(
+def test_payout_desk_stock_lines_skips_unpaid_receipts_query_when_empty(
     till: Till, service: PayoutService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     r1 = till.store.receive("jam", 2000, "first")
@@ -581,22 +432,14 @@ def test_payout_desk_stock_lines_skips_empty_queries_and_uses_id_lookup(
     desk.typed = "50"
     assert desk.review() == ""
 
-    # When self.receipts is empty, review view must not query unpaid_receipts() or unpaid_receipts_by_ids().
+    # When self.receipts is empty, review view must not query unpaid_receipts().
     monkeypatch.setattr(
         service.book, "unpaid_receipts", lambda *a, **kw: pytest.fail("_stock_lines should not call unpaid_receipts")
-    )
-    monkeypatch.setattr(
-        service.book,
-        "unpaid_receipts_by_ids",
-        lambda *a, **kw: pytest.fail("_stock_lines should not call unpaid_receipts_by_ids when receipts is empty"),
     )
     assert desk.view()["lines"] == []
 
-    # When self.receipts is non-empty, review view must call unpaid_receipts_by_ids() (not unpaid_receipts()).
+    # When self.receipts is non-empty, review view includes selected unpaid receipts.
     monkeypatch.undo()
-    monkeypatch.setattr(
-        service.book, "unpaid_receipts", lambda *a, **kw: pytest.fail("_stock_lines should not call unpaid_receipts")
-    )
     desk.change()
     desk.received["jam"] = 1000
     desk.receipts = {r1, r2}

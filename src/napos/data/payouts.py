@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from dataclasses import dataclass
 
 from ..domain.payouts import CASH, Order, Payee, PayeeKind, PayeeTotal, Payout, Rate
@@ -271,32 +270,11 @@ class PayoutStore:
 
     def unpaid_receipts(self, limit: int = 100) -> list[Receipt]:
         """The latest stock received that no standing payout has paid for, newest first."""
-        rows = self.db.execute(
-            "SELECT m.id, m.at, product.name, m.quantity, m.note, product.unit"
-            " FROM unpaid_receipt u"
-            " JOIN stock_movement m ON m.id = u.movement_id"
-            " JOIN product ON product.key = m.product_key"
-            " ORDER BY u.movement_id DESC LIMIT ?",
+        return self._receipts(
+            "NOT EXISTS (SELECT 1 FROM payout_receipt l WHERE l.movement_id = m.id"
+            " AND NOT EXISTS (SELECT 1 FROM payout r WHERE r.reverses = l.payout_id)) ORDER BY m.id DESC LIMIT ?",
             (limit,),
-        ).fetchall()
-        return [Receipt(*row) for row in rows]
-
-    def unpaid_receipts_by_ids(self, ids: Iterable[int]) -> list[Receipt]:
-        """Selected unpaid stock receipts, newest first."""
-        unique = tuple(sorted(set(ids)))
-        if not unique:
-            return []
-        marks = ", ".join("?" for _ in unique)
-        rows = self.db.execute(
-            "SELECT m.id, m.at, product.name, m.quantity, m.note, product.unit"
-            " FROM unpaid_receipt u"
-            " JOIN stock_movement m ON m.id = u.movement_id"
-            " JOIN product ON product.key = m.product_key"
-            f" WHERE u.movement_id IN ({marks})"
-            " ORDER BY u.movement_id DESC",
-            unique,
-        ).fetchall()
-        return [Receipt(*row) for row in rows]
+        )
 
     def receipts_for(self, number: int) -> list[Receipt]:
         return self._receipts(
