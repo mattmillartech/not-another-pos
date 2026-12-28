@@ -144,7 +144,10 @@ class RefundDesk:
 
     def step(self, row: int, by: int) -> None:
         if self._editable(row):
-            self.set(row, self.back[row] + by * ONE)
+            quantity = self.back[row] + by * ONE
+            if by < 0 and self.back[row] % ONE and not self._unit(row):
+                quantity = self.back[row] - self.back[row] % ONE  # down to whole pieces
+            self.set(row, quantity)
 
     def all(self, row: int) -> None:
         if self._editable(row):
@@ -168,6 +171,10 @@ class RefundDesk:
             return "Type a quantity."
         if quantity > self._left(row):
             return f"Only {self._amount(row, self._left(row))} can come back."
+        assert self.past
+        # Part of a piece that was sold that way before can still all come back.
+        if quantity % ONE and quantity != self._left(row) and not self.past.weighed(row):
+            return "Type a whole number."
         self.typing = None
         self.set(row, quantity)
         return ""

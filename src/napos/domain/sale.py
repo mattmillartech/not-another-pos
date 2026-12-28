@@ -472,6 +472,8 @@ class Sale:
         self._editable()
         if quantity <= 0:
             raise ValueError("quantity must be above zero")
+        if quantity % ONE and not product.weighed:
+            raise ValueError("an item sold by the piece is counted in whole numbers")
         if tare_weight < 0:
             raise ValueError("tare weight cannot be negative")
         if tare_weight > 0 and not product.weighed:
@@ -583,6 +585,8 @@ class Sale:
             if typed_weight is not None:
                 line.typed_weight = typed_weight
         else:
+            if quantity % ONE:
+                raise ValueError("an item sold by the piece is counted in whole numbers")
             line.quantity = quantity
         line.recompute_discount()
 

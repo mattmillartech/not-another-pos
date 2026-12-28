@@ -4110,3 +4110,55 @@ def test_undo_does_not_bring_back_an_admin_line_discount(screen, kind, by) -> No
     assert not controller.view["canUndo"]
     controller.undo()
     assert controller.view["total"] == after
+
+
+def test_a_piece_is_sold_and_refunded_in_whole_numbers(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.typeQuantity(0)
+    type_keys(controller, "1.5")
+    assert not controller.view["weigh"]["valid"] and "whole" in controller.view["weigh"]["blocked"]
+    controller.acceptEntry()
+    assert controller.sale.lines[0].quantity == 1000
+    controller.cancelEntry()
+    with pytest.raises(ValueError, match="whole"):
+        controller.sale.set_quantity(0, 1500)
+    with pytest.raises(ValueError, match="whole"):
+        controller.sale.add(controller.products["bread"], 500)
+    sell(controller, "bread")
+    controller.newSale()
+    admin(controller, "refund")
+    controller.refundOpen(1)
+    controller.refundType(0)
+    type_keys(controller, "0.5")
+    controller.refundTyped()
+    assert "whole number" in controller.view["message"]
+    assert controller.view["refund"]["rows"][0]["back"] == "0"
+    store = controller.till.store
+    with pytest.raises(ValueError, match="whole"):
+        store.save_refund("part", 1, "Alex", "returned", store.quotes(1, [500])[0])
+
+
+def test_a_part_piece_sold_before_can_still_all_come_back(screen) -> None:
+    controller, _, _ = screen
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.sale.lines[0].quantity = 1500  # as the till once allowed
+    controller.sale.lines[0].recompute_discount()
+    controller.go("pay")
+    controller.quickCash(0)
+    controller.acceptCash()
+    controller.newSale()
+    admin(controller, "refund")
+    controller.refundOpen(1)
+    controller.refundAll(True)
+    controller.refundStep(0, -1)
+    assert controller.view["refund"]["rows"][0]["back"] == "1"
+    controller.refundType(0)
+    type_keys(controller, "1.5")
+    controller.refundTyped()
+    controller.refundReason("Changed their mind")
+    controller.refundReview()
+    controller.refundConfirm()
+    assert controller.view["refund"]["mode"] == "done"

@@ -1707,6 +1707,7 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
                 quantity = parse_decimal(self._entry, 3)
             except ValueError:
                 quantity = 0
+            whole = quantity > 0 and not quantity % ONE
             return {
                 "name": product.name,
                 "price": money(product.price) + " each",
@@ -1716,8 +1717,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
                 "help": "Type the new quantity.",
                 "action": "Replace " + money(cents(quantity)),
                 "total": money(cents(quantity)),
-                "valid": quantity > 0,
-                "blocked": "" if quantity > 0 else "Type a quantity above zero.",
+                "valid": whole,
+                "blocked": "" if whole else "Type a whole number above zero.",
                 "discount": discount_text,
             }
 
@@ -2977,6 +2978,8 @@ class Controller(Paying, PayingOut, Invoicing, Reporting, SettingUpMethods, Mana
                 self._emit()
             return
         quantity = line.quantity + by * ONE
+        if not line.product.weighed:  # a basket from before may hold part of a piece
+            quantity -= quantity % ONE
         if self._can_edit() and quantity > 0:
 
             def change() -> str:

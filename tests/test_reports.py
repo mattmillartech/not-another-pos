@@ -174,7 +174,7 @@ def test_every_way_of_paying_is_kept_apart_and_refunds_go_where_they_went(till: 
     split.pay_cash(1000)
     ring(till, "split", split, "Sam")
     odd = new_sale(till, "cookie")
-    odd.set_quantity(0, 1010)  # $1.77 is $1.75 in cash
+    odd.set_line_discount(0, "override", 177, "Admin")  # $1.77 is $1.75 in cash
     odd.pay_cash(200)
     ring(till, "odd", odd, "Sam")
     give_back(till, "r1", 1, [1000], cash_instead=True)  # debit, given back as cash
@@ -564,7 +564,7 @@ def random_sale(till: Till, chance: Random) -> Sale:
                 product, chance.randint(40, 2500), tare, "manual" if tare else "", chance.random() < 0.5
             )  # fmt: skip
         else:
-            sale.add(product, chance.choice((1000, 1000, 2000, 3000, 1500)))
+            sale.add(product, chance.choice((1000, 1000, 2000, 3000, 4000)))
     for index in range(len(sale.lines)):
         if chance.random() < 0.3:
             kind = chance.choice(("amount", "percent", "override"))
@@ -642,8 +642,12 @@ def test_random_days_add_up_to_what_the_day_close_counted(
             ring(till, str(step), sale, chance.choice(demo.CLERKS))
         elif what < 0.88:
             number = chance.randint(1, till.sale_count())
-            left = [line.quantity - line.returned for line in till.past_sale(number).lines]
-            back = [chance.choice((0, some, some // 2 // 10 * 10)) for some in left]
+            past = till.past_sale(number)
+            left = [line.quantity - line.returned for line in past.lines]
+            back = [  # part of a weight can come back, but only whole pieces
+                chance.choice((0, some, some // 2 // step_of * step_of))
+                for some, step_of in ((some, 10 if past.weighed(i) else 1000) for i, some in enumerate(left))
+            ]
             if not any(back):
                 continue
             instead = chance.random() < 0.3
