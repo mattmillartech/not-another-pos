@@ -2,22 +2,18 @@
 
 from __future__ import annotations
 
-import os
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ.setdefault("QT_QUICK_BACKEND", "software")
-
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, Qt, qInstallMessageHandler
+from PySide6.QtCore import QCoreApplication, QEvent, QPointF, Qt
 from PySide6.QtGui import QGuiApplication, QKeyEvent
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 from trial import open_past_setup, wait_for_passcode
+from ui_helpers import tap as click_view
 
 from napos import demo
 from napos.__main__ import controller_for
@@ -36,17 +32,18 @@ from napos.services.till import open_trial
 from napos.ui.controller import Controller, demo_till
 from napos.ui.window import make_view
 
-MESSAGES: list[str] = []
+_MESSAGES: list[str] = []
 
 
-@pytest.fixture(scope="module")
-def app() -> QGuiApplication:
-    qInstallMessageHandler(lambda kind, context, text: MESSAGES.append(text))
-    return QGuiApplication.instance() or QGuiApplication([])
+@pytest.fixture(autouse=True)
+def _capture_qt_messages(qt_messages: list[str]) -> Iterator[None]:
+    global _MESSAGES
+    _MESSAGES = qt_messages
+    yield
 
 
 def _mount(controller: Controller):
-    MESSAGES.clear()
+    _MESSAGES.clear()
     view = make_view(controller)
     view.show()
     QTest.qWait(40)
@@ -79,7 +76,7 @@ ANSWERS = pytest.mark.parametrize("gives_up", [False, True], ids=["fails late", 
 
 def _unmount(view) -> None:
     view.close()
-    errors = [m for m in MESSAGES if ".qml" in m]
+    errors = [m for m in _MESSAGES if ".qml" in m]
     assert not errors, errors
 
 
@@ -397,8 +394,7 @@ def test_a_new_till_is_set_up_and_a_day_closed_by_touch(app: QGuiApplication, tm
     view = _mount(controller)
 
     def tap(x: int, y: int) -> None:
-        QTest.mouseClick(view, Qt.MouseButton.LeftButton, pos=QPoint(x, y))
-        QTest.qWait(30)
+        click_view(view, x, y)
 
     try:
         assert controller.view["screen"] == "setup"
@@ -554,8 +550,7 @@ def test_an_unknown_code_is_given_to_a_product_already_there(app: QGuiApplicatio
     view = _mount(controller)
 
     def tap(x: int, y: int) -> None:
-        QTest.mouseClick(view, Qt.MouseButton.LeftButton, pos=QPoint(x, y))
-        QTest.qWait(30)
+        click_view(view, x, y)
 
     try:
         controller.start("Alex")
@@ -601,8 +596,7 @@ def test_unknown_code_card_centers_over_dimmed_grid_without_clipping(app: QGuiAp
     view = _mount(controller)
 
     def tap(x: int, y: int) -> None:
-        QTest.mouseClick(view, Qt.MouseButton.LeftButton, pos=QPoint(x, y))
-        QTest.qWait(30)
+        click_view(view, x, y)
 
     try:
         controller.start("Alex")

@@ -744,13 +744,12 @@ def test_only_the_admin_counts_and_closes(shop) -> None:
     assert controller.till.day_totals().since == ""
 
 
-def test_money_given_back_opens_the_drawer_once_after_it_is_recorded(shop) -> None:
+def test_money_given_back_opens_the_drawer_once_after_it_is_recorded(shop, qt_app) -> None:
     import time
 
     from PySide6.QtCore import QCoreApplication
-    from PySide6.QtGui import QGuiApplication
 
-    QGuiApplication.instance() or QGuiApplication([])
+    assert qt_app
 
     def drain() -> None:
         deadline = time.monotonic() + 5
