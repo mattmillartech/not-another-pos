@@ -17,13 +17,20 @@ Item {
         Row {
             spacing: 8
             Btn { width: 236; height: 56; size: 16; text: "Paper: " + (d.paper || ""); onTapped: componentRoot.app.togglePaper() }
-            Btn { width: 236; height: 56; text: "Print a test slip"; enabled: !!d.hasPrinter; onTapped: componentRoot.app.testPrinter() }
+            Btn {
+                width: 236; height: 56
+                text: d.printing ? "Printing..." : "Print a test slip"
+                enabled: !!d.hasPrinter && !d.printing
+                reason: d.hasPrinter ? "" : "Choose a receipt printer first"
+                onTapped: componentRoot.app.testPrinter()
+            }
         }
         Item { width: 1; height: 16 }
         Label { text: "Cash drawer" }
         Btn {
             width: 480; height: 56
             enabled: !!d.hasPrinter
+            reason: d.hasPrinter ? "" : "Choose a receipt printer first"
             selected: !!d.drawer
             text: d.drawer ? "Plugged into the printer: yes" : "Plugged into the printer: no"
             onTapped: componentRoot.app.toggleDrawerPluggedIn()
@@ -40,11 +47,20 @@ Item {
         Label { text: "Scale port (tap to change)" }
         Btn { width: 480; height: 64; text: d.port || ""; onTapped: componentRoot.app.nextScalePort() }
         Btn { width: 480; height: 56; text: "Scale speed: " + (d.speed || ""); onTapped: componentRoot.app.nextScaleSpeed() }
-        Label { width: 480; height: 64; font.pixelSize: 32; fontSizeMode: Text.Fit; minimumPixelSize: 14; wrapMode: Text.WordWrap; text: componentRoot.app.scaleLine }
+        Label { width: 480; height: 64; font.pixelSize: Theme.fontH1; fontSizeMode: Text.Fit; minimumPixelSize: 14; wrapMode: Text.WordWrap; text: componentRoot.app.scaleLine }
         Item { width: 1; height: 16 }
         Label { text: "Items sold by weight" }
         Btn { width: 480; height: 56; text: "New weighed items are priced per " + (d.unit || ""); onTapped: componentRoot.app.toggleWeightUnit() }
         Label { width: 480; wrapMode: Text.WordWrap; text: "The scale has to weigh in the unit an item is priced in." }
     }
-    Label { x: 16; y: 720; width: 990; wrapMode: Text.WordWrap; color: v.messageGood ? "#14633f" : "#a3261b"; font.bold: true; text: v.message }
+    Btn {
+        x: 772
+        y: 648
+        width: 236
+        height: 56
+        enabled: !d.scanning
+        text: d.scanning ? "Scanning..." : "Rescan"
+        onTapped: componentRoot.app.rescanDevices()
+    }
+    Label { x: 16; y: 720; width: 990; wrapMode: Text.WordWrap; color: v.messageGood ? Theme.primary : Theme.danger; font.bold: true; text: v.message }
 }

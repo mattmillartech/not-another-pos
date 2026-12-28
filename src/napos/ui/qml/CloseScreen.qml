@@ -9,9 +9,9 @@ Item {
     readonly property int rowHeight: c.cashCorrections ? 21 : 24
     readonly property int rowSize: c.cashCorrections ? 17 : 18
     property bool listing: false
-    Header { app: screen.app; title: "ADMIN  \u00b7  Close day"; admin: true; adminNav: true; bannerRight: c.corrections && !screen.listing ? 480 : 688 }
-    Btn { x: 488; y: 4; width: 200; height: 48; size: 15; visible: !!c.corrections && !screen.listing; text: c.correctionNote ? "Payments corrected\nincl. closed days" : "Payments corrected"; onTapped: screen.listing = true }
-    CorrectionsList { visible: screen.listing; ways: c.correctionWays || []; note: c.correctionNote || ""; onDone: screen.listing = false }
+    Header { app: screen.app; title: "ADMIN  \u00b7  Close day"; admin: true; adminNav: true; bannerRight: (c.corrections || (c.correctionEntries || []).length > 0) && !screen.listing ? 480 : 688 }
+    Btn { x: 488; y: 4; width: 200; height: 48; size: 15; visible: (!!c.corrections || (c.correctionEntries || []).length > 0) && !screen.listing; text: c.correctionNote ? "Payments corrected\nincl. closed days" : "Payments corrected"; onTapped: screen.listing = true }
+    CorrectionsList { visible: screen.listing; ways: c.correctionWays || []; entries: c.correctionEntries || []; note: c.correctionNote || ""; onDone: screen.listing = false }
 
     Column {
         visible: !screen.listing
@@ -20,7 +20,7 @@ Item {
         width: 560
         spacing: 4
 
-        Label { font.pixelSize: 16; color: "#4a545e"; text: c.since || "" }
+        Label { font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: c.since || "" }
         Column {
             spacing: 0
             Repeater {
@@ -44,11 +44,11 @@ Item {
             pages: c.methodPages || 1
             onTurned: function(delta) { screen.app.closeTurnMethods(delta) }
         }
-        Label { visible: !!c.invoicesPaid; width: 560; wrapMode: Text.WordWrap; font.pixelSize: 15; color: "#4a545e"; text: "Besides that, invoices paid: " + (c.invoicesPaid || "") }
+        Label { visible: !!c.invoicesPaid; width: 560; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: "Besides that, invoices paid: " + (c.invoicesPaid || "") }
 
-        Rectangle { width: 560; height: 1; color: "#c3cad1" }
+        Rectangle { width: 560; height: 1; color: Theme.borderSubtle }
 
-        Label { font.pixelSize: 18; font.bold: true; color: "#4a545e"; text: "Cash drawer" }
+        Label { font.pixelSize: Theme.fontBody; font.bold: true; color: Theme.textMuted; text: "Cash drawer" }
         Column {
             spacing: 0
             Repeater {
@@ -61,17 +61,17 @@ Item {
                 }
             }
         }
-        Label { font.pixelSize: 24; font.bold: true; text: "Expected in drawer   " + (c.expected || "") }
-        Label { visible: !!c.counted; font.pixelSize: 18; text: c.countedLabel + "   " + c.counted }
-        Label { visible: !!c.difference; font.pixelSize: 18; color: c.hasVariance ? "#a3261b" : "#16202a"; font.bold: !!c.hasVariance; text: "Difference   " + c.difference }
+        Label { font.pixelSize: Theme.fontHeading; font.bold: true; text: "Expected in drawer   " + (c.expected || "") }
+        Label { visible: !!c.counted; font.pixelSize: Theme.fontBody; text: c.countedLabel + "   " + c.counted }
+        Label { visible: !!c.difference; font.pixelSize: Theme.fontBody; color: c.hasVariance ? Theme.danger : Theme.textPrimary; font.bold: !!c.hasVariance; text: "Difference   " + c.difference }
         Label {
             id: staleWarning
             visible: !!c.stale
             width: 560
             wrapMode: Text.WordWrap
-            font.pixelSize: 18
+            font.pixelSize: Theme.fontBody
             font.bold: true
-            color: "#a3261b"
+            color: Theme.danger
             text: "The drawer changed after this count. Count again."
         }
     }
@@ -81,7 +81,7 @@ Item {
         x: 24
         y: 632
         spacing: 6
-        Label { font.pixelSize: 16; color: "#4a545e"; text: "Cash drawer actions" }
+        Label { font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: "Cash drawer actions" }
         Row {
             spacing: 8
             Btn { width: 181; height: 56; text: "No-Sale"; onTapped: screen.app.openDrawer("no_sale") }
@@ -89,13 +89,12 @@ Item {
             Btn { width: 182; height: 56; text: "Float Top-Up"; onTapped: screen.app.openDrawer("float_top_up") }
         }
         // Finishing a stale count answers with the warning that already stands above.
-        Label { width: 560; wrapMode: Text.WordWrap; font.pixelSize: 16; color: "#1f3b57"; font.bold: true; visible: !(c.stale && v.message.endsWith(staleWarning.text)); text: v.message }
+        Label { width: 560; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontMd; color: Theme.selected; font.bold: true; visible: !(c.stale && v.message.endsWith(staleWarning.text)); text: v.message }
     }
 
     // Entry column (default when not confirming)
     Item {
         visible: !c.confirming && !screen.listing
-
         // Mode switch: Lump sum vs Count bills & coins
         Row {
             x: 620
@@ -104,7 +103,7 @@ Item {
             Btn {
                 width: 176
                 height: 44
-                size: 15
+                size: Theme.fontBodySm
                 selected: c.mode !== "denominations"
                 text: "Lump sum"
                 onTapped: screen.app.setCloseMode("lump_sum")
@@ -112,7 +111,7 @@ Item {
             Btn {
                 width: 196
                 height: 44
-                size: 15
+                size: Theme.fontBodySm
                 selected: c.mode === "denominations"
                 text: "Count bills & coins"
                 onTapped: screen.app.setCloseMode("denominations")
@@ -122,8 +121,8 @@ Item {
         // Lump-sum numeric keypad mode
         Item {
             visible: c.mode !== "denominations"
-            Label { x: 620; y: 116; font.pixelSize: 16; text: "Type the counted cash" }
-            Label { x: 620; y: 138; font.pixelSize: 36; text: "$" + (v.entry || "0") }
+            Label { x: 620; y: 116; font.pixelSize: Theme.fontMd; text: "Type the counted cash" }
+            Label { x: 620; y: 138; font.pixelSize: Theme.fontDisplaySm; text: "$" + (v.entry || "0") }
             Keypad { app: screen.app; x: 620; y: 188; keyHeight: 58 }
         }
 
@@ -137,16 +136,16 @@ Item {
                 y: 116
                 width: 380
                 height: 66
-                radius: 8
-                color: "white"
-                border.color: "#c3cad1"
+                radius: Theme.radiusMd
+                color: Theme.surface
+                border.color: Theme.borderSubtle
 
                 Label {
                     x: 12
                     y: 6
                     width: 272
                     height: 32
-                    font.pixelSize: 28
+                    font.pixelSize: Theme.fontH2
                     font.bold: true
                     text: c.denominationTotal || "$0.00"
                 }
@@ -155,9 +154,9 @@ Item {
                     y: 40
                     width: 272
                     height: 20
-                    font.pixelSize: 14
+                    font.pixelSize: Theme.fontSm
                     font.bold: c.denominationDiff < 0
-                    color: c.denominationDiff === 0 ? "#14633f" : c.denominationDiff < 0 ? "#a3261b" : "#4a545e"
+                    color: c.denominationDiff === 0 ? Theme.primary : c.denominationDiff < 0 ? Theme.danger : Theme.textMuted
                     text: c.denominationStatus || ""
                 }
                 Btn {
@@ -165,7 +164,7 @@ Item {
                     y: 11
                     width: 76
                     height: 44
-                    size: 15
+                    size: Theme.fontBodySm
                     text: "Clear"
                     onTapped: screen.app.clearDenominations()
                 }
@@ -177,9 +176,9 @@ Item {
                 y: 190
                 width: 380
                 height: 254
-                radius: 8
-                color: "white"
-                border.color: "#c3cad1"
+                radius: Theme.radiusMd
+                color: Theme.surface
+                border.color: Theme.borderSubtle
 
                 Row {
                     x: 8
@@ -203,7 +202,7 @@ Item {
                                     width: 62
                                     height: 18
                                     verticalAlignment: Text.AlignVCenter
-                                    font.pixelSize: 15
+                                    font.pixelSize: Theme.fontBodySm
                                     font.bold: true
                                     text: parent.row.label
                                 }
@@ -214,8 +213,8 @@ Item {
                                     height: 16
                                     verticalAlignment: Text.AlignVCenter
                                     elide: Text.ElideRight
-                                    font.pixelSize: 12
-                                    color: "#4a545e"
+                                    font.pixelSize: Theme.fontXs
+                                    color: Theme.textMuted
                                     text: parent.row.subtotal
                                 }
                                 Btn {
@@ -223,7 +222,7 @@ Item {
                                     y: 1
                                     width: 36
                                     height: 34
-                                    size: 18
+                                    size: Theme.fontBody
                                     text: "-"
                                     enabled: parent.row.count > 0
                                     onTapped: screen.app.stepDenomination(parent.row.cents, -1)
@@ -235,7 +234,7 @@ Item {
                                     height: 34
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
-                                    font.pixelSize: 16
+                                    font.pixelSize: Theme.fontMd
                                     font.bold: true
                                     text: String(parent.row.count)
                                 }
@@ -244,7 +243,7 @@ Item {
                                     y: 1
                                     width: 36
                                     height: 34
-                                    size: 18
+                                    size: Theme.fontBody
                                     text: "+"
                                     onTapped: screen.app.stepDenomination(parent.row.cents, 1)
                                 }
@@ -269,7 +268,7 @@ Item {
                                     width: 62
                                     height: 18
                                     verticalAlignment: Text.AlignVCenter
-                                    font.pixelSize: 15
+                                    font.pixelSize: Theme.fontBodySm
                                     font.bold: true
                                     text: parent.row.label
                                 }
@@ -280,8 +279,8 @@ Item {
                                     height: 16
                                     verticalAlignment: Text.AlignVCenter
                                     elide: Text.ElideRight
-                                    font.pixelSize: 12
-                                    color: "#4a545e"
+                                    font.pixelSize: Theme.fontXs
+                                    color: Theme.textMuted
                                     text: parent.row.subtotal
                                 }
                                 Btn {
@@ -289,7 +288,7 @@ Item {
                                     y: 1
                                     width: 36
                                     height: 34
-                                    size: 18
+                                    size: Theme.fontBody
                                     text: "-"
                                     enabled: parent.row.count > 0
                                     onTapped: screen.app.stepDenomination(parent.row.cents, -1)
@@ -301,7 +300,7 @@ Item {
                                     height: 34
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
-                                    font.pixelSize: 16
+                                    font.pixelSize: Theme.fontMd
                                     font.bold: true
                                     text: String(parent.row.count)
                                 }
@@ -310,7 +309,7 @@ Item {
                                     y: 1
                                     width: 36
                                     height: 34
-                                    size: 18
+                                    size: Theme.fontBody
                                     text: "+"
                                     onTapped: screen.app.stepDenomination(parent.row.cents, 1)
                                 }
@@ -331,9 +330,9 @@ Item {
             Label {
                 width: 392
                 wrapMode: Text.WordWrap
-                font.pixelSize: 18
+                font.pixelSize: Theme.fontBody
                 font.bold: true
-                color: "#a3261b"
+                color: Theme.danger
                 visible: !c.canFinish && !!c.finishReason && c.finishReason !== staleWarning.text
                 text: c.finishReason || ""
             }
@@ -341,9 +340,9 @@ Item {
                 visible: c.parkedCount > 0
                 width: 392
                 wrapMode: Text.WordWrap
-                font.pixelSize: 16
+                font.pixelSize: Theme.fontMd
                 font.bold: true
-                color: "#a3261b"
+                color: Theme.danger
                 text: (c.parkedCount === 1 ? "1 parked basket is still open." : c.parkedCount + " parked baskets are still open.") + " Resume or discard first, or finish the day and leave " + (c.parkedCount === 1 ? "it" : "them") + " held."
             }
         }
@@ -358,37 +357,37 @@ Item {
             y: 68
             width: 380
             height: 360
-            radius: 8
-            color: "white"
-            border.color: "#c3cad1"
+            radius: Theme.radiusMd
+            color: Theme.surface
+            border.color: Theme.borderSubtle
             Column {
                 x: 20
                 y: 20
                 width: 340
                 spacing: 14
-                Label { width: 340; font.pixelSize: 24; font.bold: true; text: "Check before closing" }
+                Label { width: 340; font.pixelSize: Theme.fontHeading; font.bold: true; text: "Check before closing" }
                 Label {
                     width: 340
                     wrapMode: Text.WordWrap
-                    font.pixelSize: 18
+                    font.pixelSize: Theme.fontBody
                     text: "Counted " + (c.counted || "") + " (expected " + (c.expected || "") + ")."
                 }
                 Label {
                     visible: !!c.hasVariance
                     width: 340
                     wrapMode: Text.WordWrap
-                    font.pixelSize: 18
+                    font.pixelSize: Theme.fontBody
                     font.bold: true
-                    color: "#a3261b"
+                    color: Theme.danger
                     text: "Cash drawer difference: " + (c.difference || "") + "."
                 }
                 Label {
                     visible: c.parkedCount > 0
                     width: 340
                     wrapMode: Text.WordWrap
-                    font.pixelSize: 18
+                    font.pixelSize: Theme.fontBody
                     font.bold: true
-                    color: "#a3261b"
+                    color: Theme.danger
                     text: c.parkedCount === 1
                         ? "1 parked basket is still open and will remain held."
                         : c.parkedCount + " parked baskets are still open and will remain held."
@@ -396,8 +395,8 @@ Item {
                 Label {
                     width: 340
                     wrapMode: Text.WordWrap
-                    font.pixelSize: 16
-                    color: "#4a545e"
+                    font.pixelSize: Theme.fontMd
+                    color: Theme.textMuted
                     text: "Closing the day is final and cannot be undone. Next day opens with " + (c.counted || "") + "."
                 }
             }

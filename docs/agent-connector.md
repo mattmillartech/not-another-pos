@@ -9,7 +9,9 @@ number of proposals waiting for review.
 A new request replaces the previous one. The agent uses its own image tool and submits
 the result. The till makes no requests to an AI service. Review the current and proposed
 picture side by side, or view the old and new values for a product change. Approve or
-reject with an administrator passcode. **Approve all pictures** applies only the picture
+reject with an administrator passcode. **Review picture batch** shows the proposed pictures
+six to a page, and its **Approve** button applies them after the passcode. **Cancel request**
+closes an open request. A batch approval applies only the picture
 proposals present when you tap the button. Product changes and new products are reviewed
 individually. The till skips stale or invalid proposals and explains what happened.
 
