@@ -79,7 +79,7 @@ Startup refuses a `till.db-wal` that does not belong to `till.db`, and changes n
 
 A log left beside `till.db` is checked on a copy made in `DIR`, so a restart needs free space of about the size of `till.db` plus twice the log. If the copy cannot be made, the till does not open and changes neither file: free some space and start again, and do not delete the log. It also refuses when `till.db` reads cleanly neither with the log nor without it. Sales in the log may still be recoverable, so before restoring anything copy `till.db`, `till.db-wal` and `till.db-shm` together to another drive and delete nothing; only then move the three out of `DIR` and put a backup back as above.
 
-A backup of a running till does not check the log: the till did when it started. While a till is still starting, or another backup is checking, a backup is refused; try again shortly. A till started during that check says so.
+A backup of a running till does not check the log: the till did when it started. While a till is still starting, or another backup is checking, a backup is refused; try again shortly. So it is for a running till that could not mark itself open: close it first. A till started during that check says so.
 
 ## Delivery gates
 

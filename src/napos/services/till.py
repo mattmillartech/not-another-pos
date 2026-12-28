@@ -953,7 +953,11 @@ def open_trial(
     try:
         lock = FolderLock(folder)
     except TillInUse as error:
-        if not marked(folder, CHECKING):
+        try:
+            checking = marked(folder, CHECKING)
+        except OSError:
+            raise error from None  # that it is in use is what there is to say
+        if not checking:
             raise
         raise TillInUse(f"A backup is checking the till in {folder}. Try again shortly.") from error
     try:

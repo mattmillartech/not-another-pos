@@ -37,6 +37,7 @@ from napos.domain.discount import Discount
 from napos.domain.refunds import Choice, Method
 from napos.domain.sale import Product, Sale
 from napos.domain.tax import TaxRate, TaxSettings
+from napos.services import till as till_service
 from napos.services.access import hash_passcode
 from napos.services.till import SaveFailed, Till, open_trial
 
@@ -1810,3 +1811,114 @@ def test_a_till_does_not_say_it_is_open_before_it_has_checked_its_log(
         patch.setattr(database, "_read_copy", back_up_meanwhile)
         open_trial(stopped, [BREAD], TaxSettings()).close()
     assert refused
+
+
+def test_a_closed_till_stays_held_until_the_backup_has_read_it(
+    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, stopped = till_stopped_mid_day(tmp_path, key)
+    real, held = database._sales_in, []
+
+    def while_reading(connection: Any) -> int:
+        if not held:  # the first count is the export reader's
+            try:
+                FolderLock(stopped).release()
+                held.append(False)
+            except TillInUse:
+                held.append(lock.marked(stopped, lock.CHECKING))
+        return real(connection)
+
+    monkeypatch.setattr(database, "_sales_in", while_reading)
+    backup(stopped / "till.db", tmp_path / "copy.db", key)
+    assert held == [True]
+    FolderLock(stopped).release()
+
+
+@pytest.mark.parametrize("where", ["asking", "marking"])
+def test_a_backup_that_cannot_tell_who_holds_the_till_says_it_was_not_made(
+    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    _, stopped = till_stopped_mid_day(tmp_path, key)
+
+    def held_on(*arguments: object) -> bool:
+        raise TillInUse("A till is already open")
+
+    holder = None
+    if where == "asking":
+        holder = FolderLock(stopped)
+        monkeypatch.setattr(database, "marked", held_on)
+    else:
+        monkeypatch.setattr(FolderLock, "mark", held_on)
+    try:
+        with pytest.raises(TillInUse, match="backup was not made.*running.*close the till first"):
+            backup(stopped / "till.db", tmp_path / "copy.db", key)
+    finally:
+        if holder is not None:
+            holder.release()
+    FolderLock(stopped).release()
+
+
+def test_an_empty_log_needs_no_check(tmp_path: Path, key: bytes) -> None:
+    restored, stopped = till_stopped_mid_day(tmp_path, key)
+    (stopped / "till.db").write_bytes(restored.read_bytes())
+    (stopped / "till.db-wal").write_bytes(b"")
+    (stopped / "till.db-shm").unlink()
+    holder = FolderLock(stopped)
+    try:
+        backup(stopped / "till.db", tmp_path / "copy.db", key)
+    finally:
+        holder.release()
+    assert (tmp_path / "copy.db").exists()
+
+
+@pytest.mark.parametrize("why", ["stale", "no room"])
+def test_a_backup_refused_for_its_log_says_none_was_written(
+    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    restored, stopped = till_stopped_mid_day(tmp_path, key)
+    if why == "stale":
+        shutil.copyfile(restored, stopped / "till.db")
+    else:
+
+        def no_room(path: Path, key: bytes, with_log: bool) -> str:
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setattr(database, "_read_copy", no_room)
+    with pytest.raises(StaleLog if why == "stale" else UncheckedLog, match="No backup was written"):
+        backup(stopped / "till.db", tmp_path / "copy.db", key)
+
+
+def test_one_leftover_that_cannot_be_read_does_not_keep_the_others(
+    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, stopped = till_stopped_mid_day(tmp_path, key)
+    left = [stopped / f"till.db{database.CHECK}{name}" for name in ("aaaaaaaa", "bbbbbbbb")]
+    for folder in left:
+        folder.mkdir()
+    real, failed = Path.iterdir, []
+
+    def unreadable(path: Path) -> Any:
+        if path in left and not failed:
+            failed.append(path)
+            raise OSError(errno.EIO, "Input/output error")
+        return real(path)
+
+    monkeypatch.setattr(Path, "iterdir", unreadable)
+    database._remove_old_checks(stopped / "till.db")
+    assert [folder for folder in left if folder.exists()] == failed
+
+
+def test_a_till_in_use_stays_said_when_its_mark_cannot_be_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    folder = tmp_path / "till"
+    folder.mkdir()
+
+    def broken(folder: Path, name: str) -> bool:
+        raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(till_service, "marked", broken)
+    holder = FolderLock(folder)
+    try:
+        with pytest.raises(TillInUse, match="already open"):
+            open_trial(folder, [BREAD], TaxSettings())
+    finally:
+        holder.release()

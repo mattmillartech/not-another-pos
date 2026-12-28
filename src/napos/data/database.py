@@ -10,7 +10,7 @@ import shutil
 import sqlite3
 import tempfile
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -703,7 +703,12 @@ def _remove_old_checks(path: Path) -> None:
     left = re.compile(rf"{re.escape(path.name + CHECK)}[a-z0-9_]{{8}}")  # as tempfile names them
     copies = {path.name, f"{path.name}-wal", f"{path.name}-shm"}
     try:
-        for folder in path.parent.iterdir():
+        folders = list(path.parent.iterdir())
+    except OSError as error:  # it only costs space
+        logging.getLogger(__name__).warning("old copies could not be removed: %s", error)
+        return
+    for folder in folders:
+        try:
             if not left.fullmatch(folder.name) or folder.is_symlink() or not folder.is_dir():
                 continue
             # Anything else in it was put there by someone, so it is theirs.
@@ -711,8 +716,8 @@ def _remove_old_checks(path: Path) -> None:
                 shutil.rmtree(folder, ignore_errors=True)
                 if folder.exists():
                     logging.getLogger(__name__).warning("an old copy could not be removed: %s", folder)
-    except OSError as error:  # it only costs space
-        logging.getLogger(__name__).warning("old copies could not be removed: %s", error)
+        except OSError as error:
+            logging.getLogger(__name__).warning("an old copy could not be removed: %s: %s", folder, error)
 
 
 def _check_log(path: Path, key: bytes) -> None:
@@ -757,39 +762,58 @@ def _check_log(path: Path, key: bytes) -> None:
     )
 
 
-def _check_log_of_closed_till(path: Path, key: bytes) -> None:
+def _lock_for_check(folder: Path) -> FolderLock | None:
+    """Hold the folder of a closed till, marked as being checked. None where a running till holds it."""
+    try:
+        lock = FolderLock(folder)
+    except TillInUse:
+        if marked(folder, OPEN):
+            return None
+        raise
+    try:
+        lock.mark(CHECKING)
+    except BaseException:
+        lock.release()
+        raise
+    return lock
+
+
+@contextmanager
+def _check_log_of_closed_till(path: Path, key: bytes) -> Iterator[None]:
     """Check the log before a backup reads a till's files, unless a running till has done so.
 
+    A closed till stays held until the block ends, so that none starts while its files are being read.
     A running till's log is its own, and the two files copied while it writes may not match each other. A
     holder of the folder that has not said it is running may not have checked yet, and reading the files
     then could write a log left by another copy into the database.
     """
     log = _log_of(path)
-    if not log.is_file():
+    if not log.is_file() or not log.stat().st_size:  # an empty one holds nothing to write into the database
+        yield
         return
     folder = path.parent
     try:
-        try:
-            lock = FolderLock(folder)
-        except TillInUse as error:
-            if marked(folder, OPEN):
-                return
-            raise TillInUse(
-                f"The backup was not made: the till in {folder} is starting, or another backup is checking it."
-                " Try the backup again shortly, or close the till first."
-            ) from error
-        try:
-            lock.mark(CHECKING)
-        except BaseException:
-            lock.release()
-            raise
+        lock = _lock_for_check(folder)
+    except TillInUse as error:
+        raise TillInUse(
+            f"The backup was not made: the till in {folder} is starting, or another backup is checking it, or the"
+            " till is running but could not mark itself open. Try the backup again shortly; if it is refused"
+            " again, close the till first."
+        ) from error
     except OSError as error:
         raise UncheckedLog(
             f"The backup was not made: {log.name} beside {path} could not be checked, because {error}. Nothing was"
             f" changed. Do not delete {log.name}: it may hold sales."
         ) from error
+    if lock is None:
+        yield
+        return
     try:
-        _check_log(path, key)
+        try:
+            _check_log(path, key)
+        except (StaleLog, DamagedLog, UncheckedLog, WrongKey) as error:
+            raise type(error)(f"No backup was written. {error}") from error
+        yield
     finally:
         lock.release()
 
@@ -915,10 +939,11 @@ def backup(connection: Connection | Path, destination: Path, key: bytes, replace
     """
     if destination.exists() and not replace:
         raise FileExistsError(destination)
+    checked: AbstractContextManager[None] = nullcontext()
     if isinstance(connection, Path):
         if connection.exists() and connection.stat().st_size == 0:
             raise FileNotFoundError(f"{connection} is empty. Restore the database from a backup.")
-        _check_log_of_closed_till(connection, key)
+        checked = _check_log_of_closed_till(connection, key)
         source = str(connection)
     else:
         source = next(row[2] for row in connection.execute("PRAGMA database_list").fetchall() if row[1] == "main")
@@ -926,21 +951,22 @@ def backup(connection: Connection | Path, destination: Path, key: bytes, replace
     clear_partials(destination.parent, re.escape(destination.name))
     partial = destination.with_name(f"{destination.name}.partial-{secrets.token_hex(4)}")
     try:
-        # Private from the start, and not only once it is whole. The library then writes into it.
-        os.close(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-        try_to_restrict(partial)  # encrypted, and often on a USB stick
-        # mode=rw: a database that has been moved or unmounted is an error, not a new empty one.
-        reader = sqlcipher.connect(f"file:{quote(source)}?mode=rw", isolation_level=None, uri=True)
-        try:
-            reader.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
-            version = reader.execute("PRAGMA user_version").fetchone()[0]
-            sales = _sales_in(reader)
-            reader.execute(f"ATTACH DATABASE ? AS copy KEY \"x'{key.hex()}'\"", (str(partial),))
-            reader.execute("SELECT sqlcipher_export('copy')").fetchone()
-            reader.execute(f"PRAGMA copy.user_version = {version}")
-            reader.execute("DETACH DATABASE copy")
-        finally:
-            reader.close()
+        with checked:  # a closed till stays held until the reader is closed
+            # Private from the start, and not only once it is whole. The library then writes into it.
+            os.close(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            try_to_restrict(partial)  # encrypted, and often on a USB stick
+            # mode=rw: a database that has been moved or unmounted is an error, not a new empty one.
+            reader = sqlcipher.connect(f"file:{quote(source)}?mode=rw", isolation_level=None, uri=True)
+            try:
+                reader.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
+                version = reader.execute("PRAGMA user_version").fetchone()[0]
+                sales = _sales_in(reader)
+                reader.execute(f"ATTACH DATABASE ? AS copy KEY \"x'{key.hex()}'\"", (str(partial),))
+                reader.execute("SELECT sqlcipher_export('copy')").fetchone()
+                reader.execute(f"PRAGMA copy.user_version = {version}")
+                reader.execute("DETACH DATABASE copy")
+            finally:
+                reader.close()
         copied_version, copied_sales = check_copy(partial, key)
         if copied_sales < sales or copied_version != version:
             raise RuntimeError("the backup is missing data")
