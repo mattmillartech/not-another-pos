@@ -382,9 +382,7 @@ class CatalogImportDesk(FolderPicker):
 
 
 def write_template_file(folder: Path) -> Path:
-    dest = folder / "napos-catalogue-template.csv"
-    dest.write_text(starter_template_csv(), encoding="utf-8")
-    return dest
+    return write_report_file(folder, "napos-catalogue-template.csv", starter_template_csv())
 
 
 def write_catalog_file(folder: Path, products: list[Product], methods: dict[str, str]) -> Path:
@@ -414,9 +412,7 @@ def write_catalog_file(folder: Path, products: list[Product], methods: dict[str,
 
 
 def write_errors_file(folder: Path, dry_run: DryRunResult) -> Path:
-    dest = folder / "napos-import-errors.csv"
-    dest.write_text(export_errors_csv(dry_run.errors), encoding="utf-8")
-    return dest
+    return write_report_file(folder, "napos-import-errors.csv", export_errors_csv(dry_run.errors))
 
 
 def write_report_file(folder: Path, name: str, text: str) -> Path:

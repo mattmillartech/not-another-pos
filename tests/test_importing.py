@@ -1,12 +1,14 @@
-"""Unit tests for USB root discovery in importing._usb_roots."""
+"""Unit tests for USB root discovery and CSV export helpers in napos.ui.importing."""
 
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from pathlib import Path, PureWindowsPath
 
 import pytest
 
+from napos.domain.catalog_csv import DryRunResult, RowError, export_errors_csv, starter_template_csv
 from napos.ui import importing
 
 
@@ -105,3 +107,111 @@ def test_win32_filters_home_drive_case_insensitively_and_returns_early(
     monkeypatch.setattr(importing.os.path, "isdir", lambda p: fake_drives.get(str(p), real_isdir(p)))
 
     assert importing._usb_roots() == [("Drive D:", Path("D:\\"))]
+
+
+def _sample_dry_run() -> DryRunResult:
+    return DryRunResult(
+        new_products=(),
+        updated_products=(),
+        unchanged_count=0,
+        errors=(
+            RowError(
+                row=2,
+                column="price",
+                message="Price cannot be negative",
+                fix="Enter 0.00 or more",
+            ),
+        ),
+        preview_rows=(),
+    )
+
+
+_EXPORT_CASES: list[tuple[str, str, Callable[[Path], Path], str]] = [
+    (
+        "napos-catalogue-template.csv",
+        "napos-catalogue-template-2.csv",
+        importing.write_template_file,
+        starter_template_csv(),
+    ),
+    (
+        "napos-import-errors.csv",
+        "napos-import-errors-2.csv",
+        lambda folder: importing.write_errors_file(folder, _sample_dry_run()),
+        export_errors_csv(_sample_dry_run().errors),
+    ),
+]
+
+
+@pytest.mark.parametrize(("default_name", "suffixed_name", "writer", "expected_text"), _EXPORT_CASES)
+def test_csv_export_preserves_existing_regular_file(
+    tmp_path: Path,
+    default_name: str,
+    suffixed_name: str,
+    writer: Callable[[Path], Path],
+    expected_text: str,
+) -> None:
+    existing = tmp_path / default_name
+    existing.write_text("existing-content", encoding="utf-8")
+
+    dest = writer(tmp_path)
+
+    assert dest == tmp_path / suffixed_name
+    assert existing.read_text(encoding="utf-8") == "existing-content"
+    raw = dest.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf")
+    assert raw.decode("utf-8-sig") == expected_text
+
+
+@pytest.mark.parametrize(("default_name", "suffixed_name", "writer", "expected_text"), _EXPORT_CASES)
+def test_csv_export_does_not_overwrite_symlink_target(
+    tmp_path: Path,
+    default_name: str,
+    suffixed_name: str,
+    writer: Callable[[Path], Path],
+    expected_text: str,
+) -> None:
+    export_dir = tmp_path / "export"
+    export_dir.mkdir()
+    sentinel = tmp_path / "sentinel.txt"
+    sentinel.write_text("keep-me-intact", encoding="utf-8")
+    link = export_dir / default_name
+    try:
+        link.symlink_to(sentinel)
+    except OSError:
+        pytest.skip("symlinks unavailable in this environment")
+
+    dest = writer(export_dir)
+
+    assert dest == export_dir / suffixed_name
+    assert link.is_symlink()
+    assert sentinel.read_text(encoding="utf-8") == "keep-me-intact"
+    raw = dest.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf")
+    assert raw.decode("utf-8-sig") == expected_text
+
+
+@pytest.mark.parametrize(("default_name", "suffixed_name", "writer", "expected_text"), _EXPORT_CASES)
+def test_csv_export_handles_dangling_symlink(
+    tmp_path: Path,
+    default_name: str,
+    suffixed_name: str,
+    writer: Callable[[Path], Path],
+    expected_text: str,
+) -> None:
+    export_dir = tmp_path / "export"
+    export_dir.mkdir()
+    missing_target = tmp_path / "does-not-exist.txt"
+    link = export_dir / default_name
+    try:
+        link.symlink_to(missing_target)
+    except OSError:
+        pytest.skip("symlinks unavailable in this environment")
+
+    dest = writer(export_dir)
+
+    assert dest == export_dir / suffixed_name
+    assert link.is_symlink()
+    assert not missing_target.exists()
+    raw = dest.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf")
+    assert raw.decode("utf-8-sig") == expected_text
