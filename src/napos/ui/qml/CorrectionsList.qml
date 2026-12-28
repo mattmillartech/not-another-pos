@@ -9,6 +9,7 @@ Item {
     readonly property int perPage: 24
     readonly property int pages: Math.max(1, Math.ceil(ways.length / perPage))
     signal done()
+    onVisibleChanged: if (visible) page = 0
     y: 56
     width: 1024
     height: 712
