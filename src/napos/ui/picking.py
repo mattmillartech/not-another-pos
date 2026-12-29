@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
+from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from ..domain.sale import Product, supplier_problem
 from ..services.catalog import filter_products
@@ -64,6 +65,12 @@ def counted(number: int) -> str:
     return f"{number} product" if number == 1 else f"{number} products"
 
 
+QML_IMPORT_NAME = "Napos"
+QML_IMPORT_MAJOR_VERSION = 1
+
+
+@QmlElement
+@QmlUncreatable("Use the controller supplied by the till")  # type: ignore[operator]  # PySide omits the decorator call in its stubs.
 class PickerController(QObject):
     """Composed QObject sub-controller behind ChoicePicker.qml and GroupEditor.qml."""
 

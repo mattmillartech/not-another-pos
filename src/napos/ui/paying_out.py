@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
+from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from .. import demo
 from ..domain.money import money
@@ -63,6 +64,12 @@ def add_sample_payouts(till: Till) -> str:
     return "Added sample payees, rates and payouts."
 
 
+QML_IMPORT_NAME = "Napos"
+QML_IMPORT_MAJOR_VERSION = 1
+
+
+@QmlElement
+@QmlUncreatable("Use the controller supplied by the till")  # type: ignore[operator]  # PySide omits the decorator call in its stubs.
 class PayoutController(QObject):
     """Composed QObject sub-controller behind PayoutScreen.qml."""
 

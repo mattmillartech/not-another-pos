@@ -8,6 +8,7 @@ from typing import Any
 from uuid import uuid4
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
+from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from ..domain.money import money
 from ..domain.sale import Sale
@@ -26,6 +27,12 @@ GC_HISTORY_ROWS = 6
 UNKNOWN_TRIES, UNKNOWN_WAIT = 5, 60.0  # guesses at card codes before a wait, and the wait in seconds
 
 
+QML_IMPORT_NAME = "Napos"
+QML_IMPORT_MAJOR_VERSION = 1
+
+
+@QmlElement
+@QmlUncreatable("Use the controller supplied by the till")  # type: ignore[operator]  # PySide omits the decorator call in its stubs.
 class GiftCardController(QObject):
     """Composed QObject behind GiftCardScreen.qml and the Sell gift-card issue/reload panel."""
 

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Property, QCoreApplication, QObject, QTimer, Signal, Slot
+from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from ..services import backups
 from ..services.till import SaveFailed, writing
@@ -30,6 +31,12 @@ CHECK_EVERY = 10_000
 CLOSE_WAIT = 15.0
 
 
+QML_IMPORT_NAME = "Napos"
+QML_IMPORT_MAJOR_VERSION = 1
+
+
+@QmlElement
+@QmlUncreatable("Use the controller supplied by the till")  # type: ignore[operator]  # PySide omits the decorator call in its stubs.
 class BackupController(QObject):
     """Composed QObject behind BackupScreen.qml and the warning in the header."""
 

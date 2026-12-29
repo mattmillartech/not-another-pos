@@ -6,13 +6,19 @@ from collections.abc import Callable
 from typing import Any
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
+from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from ..domain.sale import Sale
 from ..services.methods import MethodDesk
 from ..services.till import SaveFailed
 from .state import ShellHost
 
+QML_IMPORT_NAME = "Napos"
+QML_IMPORT_MAJOR_VERSION = 1
 
+
+@QmlElement
+@QmlUncreatable("Use the controller supplied by the till")  # type: ignore[operator]  # PySide omits the decorator call in its stubs.
 class MethodsController(QObject):
     """Composed QObject behind MethodScreen.qml."""
 

@@ -7,6 +7,7 @@ from dataclasses import replace
 from typing import Any
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
+from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from ..domain.access import DIGITS, usable
 from ..domain.money import CASH_STEPS
@@ -15,7 +16,12 @@ from ..services.till import SaveFailed
 from .state import ShellHost
 from .workers import DaemonPool
 
+QML_IMPORT_NAME = "Napos"
+QML_IMPORT_MAJOR_VERSION = 1
 
+
+@QmlElement
+@QmlUncreatable("Use the controller supplied by the till")  # type: ignore[operator]  # PySide omits the decorator call in its stubs.
 class SetupController(QObject):
     """Composed QObject sub-controller behind SetupScreen.qml."""
 

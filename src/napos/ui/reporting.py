@@ -8,13 +8,19 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
+from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from ..services.reports import ReportDesk
 from ..services.till import SaveFailed
 from .importing import FolderPicker, write_report_file
 from .state import Good, ShellHost
 
+QML_IMPORT_NAME = "Napos"
+QML_IMPORT_MAJOR_VERSION = 1
 
+
+@QmlElement
+@QmlUncreatable("Use the controller supplied by the till")  # type: ignore[operator]  # PySide omits the decorator call in its stubs.
 class ReportController(QObject):
     """Composed QObject behind ReportScreen.qml."""
 

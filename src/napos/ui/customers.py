@@ -6,6 +6,7 @@ from collections.abc import Callable
 from typing import Any
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
+from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from ..domain.customers import tidy_customer_name, tidy_customer_note, tidy_email, tidy_phone
 from ..domain.sale import Sale
@@ -16,6 +17,12 @@ from .state import Good, ShellHost
 SELL_CUSTOMER_ROWS = 6  # active customers on one page of the Sell inline picker
 
 
+QML_IMPORT_NAME = "Napos"
+QML_IMPORT_MAJOR_VERSION = 1
+
+
+@QmlElement
+@QmlUncreatable("Use the controller supplied by the till")  # type: ignore[operator]  # PySide omits the decorator call in its stubs.
 class CustomerController(QObject):
     """Composed QObject behind CustomersScreen.qml and the Sell customer picker."""
 

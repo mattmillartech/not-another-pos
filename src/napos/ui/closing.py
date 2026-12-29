@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
+from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from .. import demo
 from ..data.reports import local as local_time
@@ -69,6 +70,12 @@ def _over_short(cents: int) -> str:
     return money(abs(cents)) + (" over" if cents > 0 else " short" if cents < 0 else "")
 
 
+QML_IMPORT_NAME = "Napos"
+QML_IMPORT_MAJOR_VERSION = 1
+
+
+@QmlElement
+@QmlUncreatable("Use the controller supplied by the till")  # type: ignore[operator]  # PySide omits the decorator call in its stubs.
 class CloseController(QObject):
     """Composed QObject sub-controller behind CloseScreen, CloseDoneScreen, and DrawerScreen."""
 

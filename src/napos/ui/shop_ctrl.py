@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Any
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
+from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from ..devices import DeviceError, Patience, ReceiptPrinter
 from ..domain.invoices import TERM_DAYS, TERMS
@@ -17,7 +18,12 @@ from ..domain.shop import ShopProfile
 from ..services.till import SaveFailed
 from .state import Good, ShellHost
 
+QML_IMPORT_NAME = "Napos"
+QML_IMPORT_MAJOR_VERSION = 1
 
+
+@QmlElement
+@QmlUncreatable("Use the controller supplied by the till")  # type: ignore[operator]  # PySide omits the decorator call in its stubs.
 class ShopController(QObject):
     """Composed QObject sub-controller behind ShopScreen.qml."""
 

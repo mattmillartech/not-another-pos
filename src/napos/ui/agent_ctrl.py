@@ -7,6 +7,7 @@ from contextlib import suppress
 from typing import Any
 
 from PySide6.QtCore import Property, QCoreApplication, QObject, QTimer, Signal, Slot
+from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from ..agent.exchange import ExchangeBusy
 from ..agent.protocol import Proposal
@@ -20,6 +21,12 @@ from .state import Good, ShellHost
 AGENT_POLL = 2000  # milliseconds between checks for newly submitted proposals
 
 
+QML_IMPORT_NAME = "Napos"
+QML_IMPORT_MAJOR_VERSION = 1
+
+
+@QmlElement
+@QmlUncreatable("Use the controller supplied by the till")  # type: ignore[operator]  # PySide omits the decorator call in its stubs.
 class AgentController(QObject):
     """Composed QObject sub-controller behind AgentScreen.qml."""
 

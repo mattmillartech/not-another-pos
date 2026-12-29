@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
+from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from ..domain.catalog_csv import MAX_CSV_BYTES, ImportMode, PresetName, parse_csv_bytes, validate_import
 from ..domain.sale import Product
@@ -21,6 +22,12 @@ MAX_IMPORT_PICTURE_MIB = 16  # bound the JPEG data retained across the preview a
 MAX_IMPORT_PICTURE_BYTES = MAX_IMPORT_PICTURE_MIB * 1024 * 1024
 
 
+QML_IMPORT_NAME = "Napos"
+QML_IMPORT_MAJOR_VERSION = 1
+
+
+@QmlElement
+@QmlUncreatable("Use the controller supplied by the till")  # type: ignore[operator]  # PySide omits the decorator call in its stubs.
 class ImportController(QObject):
     """Composed QObject sub-controller behind ImportScreen.qml and Admin CSV export."""
 
@@ -113,94 +120,61 @@ class ImportController(QObject):
         picker = self.admin_export_picker
         if not self._host.elevated() or self._host.screen() != "admin" or picker is None or picker.busy:
             return
-        kind = self.admin_export_kind
-        folder = picker.folder
-        if kind == "template":
-            picker.busy, picker.busy_text, picker.error = True, "Exporting template...", ""
-            err_prefix = "Could not export template"
-
-            def work() -> Path:
-                return self._write_template(folder)
-
-        else:
-            snapshot, methods = list(self._products().values()), self._host.till.for_marked
-            picker.busy, picker.busy_text, picker.error = True, "Exporting catalogue...", ""
-            err_prefix = "Could not export catalogue"
-
-            def work() -> Path:
-                return self._write_catalog(folder, snapshot, methods)
-
-        self._host.emit()
-
-        def done(result: Any, error: Exception | None) -> None:
-            picker.busy = False
-            if error is not None:
-                picker.error = f"{err_prefix}: {error}"
-                self._host.emit()
-                return
-            dest: Path = result
-            self.admin_export_picker = None
-            self.admin_export_kind = ""
-            self.desk.browse(folder)
-            self._set_admin_notice(f"Saved {dest.name} in {dest.parent.name or dest.parent}")
-            self._host.emit()
-
-        self._host.run_off_thread(work, done)
+        self._export_products(self.admin_export_kind, picker)
 
     @Slot()
     def exportTemplate(self) -> None:
-        if not self._host.elevated() or self._host.screen() not in ("admin", "import"):
-            return
-        if self._host.screen() == "admin":
-            self._open_admin_export_picker("template")
-            return
-        if self.desk.busy:
-            return
-        folder = self.desk.folder
-        self.desk.busy, self.desk.busy_text = True, "Exporting template..."
-        self.desk.error, self.desk.notice = "", ""
-        self._host.emit()
-
-        def done(result: Any, error: Exception | None) -> None:
-            self.desk.busy = False
-            if error is not None:
-                self.desk.error = f"Could not export template: {error}"
-                self._host.emit()
-                return
-            dest: Path = result
-            self.desk.refresh_entries()
-            self.desk.notice = f"Saved template: {dest.name}"
-            self._host.emit()
-
-        self._host.run_off_thread(lambda: self._write_template(folder), done)
+        self._export_products("template")
 
     @Slot()
     def exportCatalog(self) -> None:
-        if not self._host.elevated() or self._host.screen() not in ("admin", "import"):
+        self._export_products("catalogue")
+
+    def _export_products(self, kind: str, picker: FolderPicker | None = None) -> None:
+        if (
+            not self._host.elevated()
+            or self._host.screen() not in ("admin", "import")
+            or kind not in ("template", "catalogue")
+        ):
             return
-        if self._host.screen() == "admin":
-            self._open_admin_export_picker("catalogue")
+        if picker is None and self._host.screen() == "admin":
+            self._open_admin_export_picker(kind)
             return
-        if self.desk.busy:
+        target = picker if picker is not None else self.desk
+        if target.busy:
             return
-        folder = self.desk.folder
-        snapshot, methods = list(self._products().values()), self._host.till.for_marked
-        self.desk.busy, self.desk.busy_text = True, "Exporting catalogue..."
-        self.desk.error, self.desk.notice = "", ""
+        folder = target.folder
+        snapshot = list(self._products().values()) if kind == "catalogue" else []
+        methods = self._host.till.for_marked
+        target.busy, target.busy_text, target.error = True, f"Exporting {kind}...", ""
+        if picker is None:
+            self.desk.notice = ""
         self._host.emit()
 
-        def done(result: Any, error: Exception | None) -> None:
-            self.desk.busy = False
+        def work() -> Path:
+            if kind == "template":
+                return self._write_template(folder)
+            return self._write_catalog(folder, snapshot, methods)
+
+        def done(dest: Any, error: Exception | None) -> None:
+            target.busy = False
             if error is not None:
-                self.desk.error = f"Could not export catalogue: {error}"
-                self._host.emit()
-                return
-            dest: Path = result
-            self.desk.refresh_entries()
-            self.desk.notice = f"Exported {len(snapshot)} products to {dest.name}"
+                target.error = f"Could not export {kind}: {error}"
+            elif picker is not None:
+                self.admin_export_picker = None
+                self.admin_export_kind = ""
+                self.desk.browse(folder)
+                self._set_admin_notice(f"Saved {dest.name} in {dest.parent.name or dest.parent}")
+            else:
+                self.desk.refresh_entries()
+                self.desk.notice = (
+                    f"Saved template: {dest.name}"
+                    if kind == "template"
+                    else f"Exported {len(snapshot)} products to {dest.name}"
+                )
             self._host.emit()
 
-        self._host.run_off_thread(lambda: self._write_catalog(folder, snapshot, methods), done)
+        self._host.run_off_thread(work, done)
 
     @Slot(str)
     def importBrowse(self, folder_path: str) -> None:

@@ -16,6 +16,8 @@ from urllib.parse import unquote
 from uuid import uuid4
 
 from PySide6.QtCore import Property, QCoreApplication, QObject, QTimer, Signal, Slot
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from .. import demo
 from ..data.invoices import InvoiceStore
@@ -383,6 +385,12 @@ class _PayingBridge:
         self._controller._finish_or_stay(change)
 
 
+QML_IMPORT_NAME = "Napos"
+QML_IMPORT_MAJOR_VERSION = 1
+
+
+@QmlElement
+@QmlUncreatable("Use the controller supplied by the till")  # type: ignore[operator]  # PySide omits the decorator call in its stubs.
 class Controller(QObject):
     changed = Signal()
     weighingChanged = Signal()  # apart from `changed`, so a moving scale does not redraw the cart
@@ -811,83 +819,131 @@ class Controller(QObject):
 
         @property
         def paying(self) -> PayingController: ...
+
+        @property
+        def corrections(self) -> CorrectionController: ...
+
+        @property
+        def methods(self) -> MethodsController: ...
+
+        @property
+        def invoices(self) -> InvoiceController: ...
+
+        @property
+        def reports(self) -> ReportController: ...
+
+        @property
+        def customers(self) -> CustomerController: ...
+
+        @property
+        def payouts(self) -> PayoutController: ...
+
+        @property
+        def picker(self) -> PickerController: ...
+
+        @property
+        def giftCards(self) -> GiftCardController: ...
+
+        @property
+        def agent(self) -> AgentController: ...
+
+        @property
+        def importing(self) -> ImportController: ...
+
+        @property
+        def taxSettings(self) -> TaxController: ...
+
+        @property
+        def shop(self) -> ShopController: ...
+
+        @property
+        def devices(self) -> DevicesController: ...
+
+        @property
+        def refunds(self) -> RefundController: ...
+
+        @property
+        def closing(self) -> CloseController: ...
+
+        @property
+        def setup(self) -> SetupController: ...
     else:
 
-        @Property(QObject, constant=True)
+        @Property(BackupController, constant=True)
         def backups(self) -> BackupController:
             return self._backups
 
-        @Property(QObject, constant=True)
+        @Property(StaffController, constant=True)
         def staff(self) -> StaffController:
             return self._staff_ctrl
 
-        @Property(QObject, constant=True)
+        @Property(PayingController, constant=True)
         def paying(self) -> PayingController:
             return self._paying_ctrl
 
-    @Property(QObject, constant=True)
-    def corrections(self) -> CorrectionController:
-        return self._corrections_ctrl
+        @Property(CorrectionController, constant=True)
+        def corrections(self) -> CorrectionController:
+            return self._corrections_ctrl
 
-    @Property(QObject, constant=True)
-    def methods(self) -> MethodsController:
-        return self._methods_ctrl
+        @Property(MethodsController, constant=True)
+        def methods(self) -> MethodsController:
+            return self._methods_ctrl
 
-    @Property(QObject, constant=True)
-    def invoices(self) -> InvoiceController:
-        return self._invoices_ctrl
+        @Property(InvoiceController, constant=True)
+        def invoices(self) -> InvoiceController:
+            return self._invoices_ctrl
 
-    @Property(QObject, constant=True)
-    def reports(self) -> ReportController:
-        return self._reports_ctrl
+        @Property(ReportController, constant=True)
+        def reports(self) -> ReportController:
+            return self._reports_ctrl
 
-    @Property(QObject, constant=True)
-    def customers(self) -> CustomerController:
-        return self._customers_ctrl
+        @Property(CustomerController, constant=True)
+        def customers(self) -> CustomerController:
+            return self._customers_ctrl
 
-    @Property(QObject, constant=True)
-    def payouts(self) -> PayoutController:
-        return self._payouts_ctrl
+        @Property(PayoutController, constant=True)
+        def payouts(self) -> PayoutController:
+            return self._payouts_ctrl
 
-    @Property(QObject, constant=True)
-    def picker(self) -> PickerController:
-        return self._picker_ctrl
+        @Property(PickerController, constant=True)
+        def picker(self) -> PickerController:
+            return self._picker_ctrl
 
-    @Property(QObject, constant=True)
-    def giftCards(self) -> GiftCardController:
-        return self._gift_cards_ctrl
+        @Property(GiftCardController, constant=True)
+        def giftCards(self) -> GiftCardController:
+            return self._gift_cards_ctrl
 
-    @Property(QObject, constant=True)
-    def agent(self) -> AgentController:
-        return self._agent_ctrl
+        @Property(AgentController, constant=True)
+        def agent(self) -> AgentController:
+            return self._agent_ctrl
 
-    @Property(QObject, constant=True)
-    def importing(self) -> ImportController:
-        return self._import_ctrl
+        @Property(ImportController, constant=True)
+        def importing(self) -> ImportController:
+            return self._import_ctrl
 
-    @Property(QObject, constant=True)
-    def taxSettings(self) -> TaxController:
-        return self._tax_ctrl
+        @Property(TaxController, constant=True)
+        def taxSettings(self) -> TaxController:
+            return self._tax_ctrl
 
-    @Property(QObject, constant=True)
-    def shop(self) -> ShopController:
-        return self._shop_ctrl
+        @Property(ShopController, constant=True)
+        def shop(self) -> ShopController:
+            return self._shop_ctrl
 
-    @Property(QObject, constant=True)
-    def devices(self) -> DevicesController:
-        return self._devices_ctrl
+        @Property(DevicesController, constant=True)
+        def devices(self) -> DevicesController:
+            return self._devices_ctrl
 
-    @Property(QObject, constant=True)
-    def refunds(self) -> RefundController:
-        return self._refunds_ctrl
+        @Property(RefundController, constant=True)
+        def refunds(self) -> RefundController:
+            return self._refunds_ctrl
 
-    @Property(QObject, constant=True)
-    def closing(self) -> CloseController:
-        return self._closing_ctrl
+        @Property(CloseController, constant=True)
+        def closing(self) -> CloseController:
+            return self._closing_ctrl
 
-    @Property(QObject, constant=True)
-    def setup(self) -> SetupController:
-        return self._setup_ctrl
+        @Property(SetupController, constant=True)
+        def setup(self) -> SetupController:
+            return self._setup_ctrl
 
     _DELEGATED_SUBCONTROLLERS: tuple[str, ...] = (
         "_corrections_ctrl",
@@ -1377,6 +1433,13 @@ class Controller(QObject):
     @property
     def _report_busy(self) -> bool:
         return self._reports_ctrl.busy
+
+    @Property(int, constant=True)
+    def doubleClickInterval(self) -> int:
+        app = QGuiApplication.instance()
+        if isinstance(app, QGuiApplication):
+            return app.styleHints().mouseDoubleClickInterval()
+        return 400
 
     def _clear_good_message(self) -> None:
         if isinstance(self._message, Good):

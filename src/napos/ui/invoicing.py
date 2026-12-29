@@ -7,12 +7,18 @@ from datetime import datetime
 from typing import Any
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
+from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from ..services.access import Attempt
 from ..services.invoices import InvoiceDesk, InvoiceService
 from .state import ShellHost
 
+QML_IMPORT_NAME = "Napos"
+QML_IMPORT_MAJOR_VERSION = 1
 
+
+@QmlElement
+@QmlUncreatable("Use the controller supplied by the till")  # type: ignore[operator]  # PySide omits the decorator call in its stubs.
 class InvoiceController(QObject):
     """Composed QObject behind InvoiceScreen.qml."""
 

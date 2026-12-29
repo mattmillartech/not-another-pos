@@ -7,6 +7,7 @@ from dataclasses import replace
 from typing import Any
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
+from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from ..devices import DeviceError, Patience, ReceiptPrinter
 from ..devices.hardware import Hardware
@@ -14,7 +15,12 @@ from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS
 from .devices import TEST_SLIP, after, devices_view, scan_summary
 from .state import Good, ShellHost
 
+QML_IMPORT_NAME = "Napos"
+QML_IMPORT_MAJOR_VERSION = 1
 
+
+@QmlElement
+@QmlUncreatable("Use the controller supplied by the till")  # type: ignore[operator]  # PySide omits the decorator call in its stubs.
 class DevicesController(QObject):
     """Composed QObject sub-controller behind DevicesScreen.qml."""
 

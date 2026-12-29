@@ -6,6 +6,7 @@ from collections.abc import Callable
 from typing import Any
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
+from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from ..domain.corrections import REASONS
 from ..services.access import Attempt
@@ -13,7 +14,12 @@ from ..services.corrections import CorrectionDesk
 from ..services.refunds import RefundDesk
 from .state import ShellHost
 
+QML_IMPORT_NAME = "Napos"
+QML_IMPORT_MAJOR_VERSION = 1
 
+
+@QmlElement
+@QmlUncreatable("Use the controller supplied by the till")  # type: ignore[operator]  # PySide omits the decorator call in its stubs.
 class CorrectionController(QObject):
     """Composed QObject behind CorrectionScreen.qml, reached from a sale on the Sales screen."""
 

@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
+from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from .. import demo
 from ..devices import ReceiptPrinter
@@ -23,6 +24,12 @@ if TYPE_CHECKING:
 REFUND_PRINTER_FAILED = "The refund receipt did not print. The refund is saved."
 
 
+QML_IMPORT_NAME = "Napos"
+QML_IMPORT_MAJOR_VERSION = 1
+
+
+@QmlElement
+@QmlUncreatable("Use the controller supplied by the till")  # type: ignore[operator]  # PySide omits the decorator call in its stubs.
 class RefundController(QObject):
     """Composed QObject sub-controller behind RefundScreen.qml."""
 
