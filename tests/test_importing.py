@@ -429,3 +429,112 @@ def test_the_saved_template_reads_back_with_its_byte_order_mark(tmp_path: Path) 
     written = importing.write_template_file(tmp_path).read_bytes()
     assert written.startswith(b"\xef\xbb\xbf")
     assert parse_csv_bytes(written) == parse_csv_bytes(starter_template_csv().encode())
+
+
+def test_folder_picker_browse_missing_path_clears_cache_sets_error_and_keeps_valid_view(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    home = tmp_path / "home"
+    usb = tmp_path / "usb"
+    home.mkdir()
+    usb.mkdir()
+    (home / "catalog.csv").write_text("name,price\nTea,3.00\n", encoding="utf-8")
+
+    mounted: list[tuple[str, Path]] = [("USB: STICK", usb)]
+    monkeypatch.setattr(importing, "_usb_roots", lambda: list(mounted))
+
+    picker = importing.FolderPicker(home, files=True)
+    initial_roots = [r["label"] for r in picker.folder_view()["roots"]]
+    assert initial_roots == ["Home", "USB: STICK"]
+
+    # Simulate unplugging the USB stick, then tapping its stale button.
+    usb.rmdir()
+    mounted.clear()
+    picker.browse(usb)
+    view = picker.folder_view()
+    assert [r["label"] for r in view["roots"]] == ["Home"]
+    assert view["folder"] == str(home.resolve())
+    assert [e["name"] for e in view["entries"]] == ["catalog.csv"]
+    assert "Refresh" in view["error"]
+
+    # Also verify fallback to default_folder if current folder disappears.
+    sub = home / "sub"
+    sub.mkdir()
+    picker.browse(sub)
+    assert picker.folder == sub.resolve()
+    sub.rmdir()
+    picker.browse(sub / "gone")
+    view = picker.folder_view()
+    assert view["folder"] == str(home.resolve())
+    assert "Refresh" in view["error"]
+
+
+def test_catalog_import_desk_samples_first_non_empty_value_across_rows(tmp_path: Path) -> None:
+    csv_path = tmp_path / "samples.csv"
+    parsed = parse_csv_bytes(
+        b"key,name,price,category,weighed,unit\n"
+        b"coffee,Coffee,3.50,,,\n"
+        b"tea,Tea,2.50,Drinks,no,\n"
+        b"apples,Apples,4.00,Fruit,yes,kg\n"
+    )
+    desk = importing.CatalogImportDesk(tmp_path)
+    desk.set_parsed(csv_path, parsed)
+    rows = {row["field"]: row for row in desk.view()["mapRows"]}
+    assert rows["key"]["sample"] == "coffee"
+    assert rows["name"]["sample"] == "Coffee"
+    assert rows["category"]["sample"] == "Drinks"
+    assert rows["weighed"]["sample"] == "no"
+    desk.turn(1)
+    page2 = {row["field"]: row for row in desk.view()["mapRows"]}
+    assert page2["unit"]["sample"] == "kg"
+
+
+def test_catalog_import_desk_gates_preview_until_required_fields_mapped(tmp_path: Path) -> None:
+    csv_path = tmp_path / "custom.csv"
+    parsed = parse_csv_bytes(b"item_name,item_amount\nCoffee,3.50\n")
+    desk = importing.CatalogImportDesk(tmp_path)
+    desk.set_parsed(csv_path, parsed)
+
+    # Clear auto-mapping for price and name to test both missing and single missing.
+    desk.mapping["name"] = ""
+    desk.mapping["price"] = ""
+    view = desk.view()
+    assert not view["canPreview"]
+    assert view["missingRequired"] == ["Name (required)", "Price (required)"]
+    assert "Name (required)" in view["missingRequiredText"]
+    assert "Price (required)" in view["missingRequiredText"]
+
+    desk.mapping["name"] = "item_name"
+    view = desk.view()
+    assert not view["canPreview"]
+    assert view["missingRequired"] == ["Price (required)"]
+    assert view["missingRequiredText"] == "Map required fields before previewing: Price (required)."
+
+    desk.mapping["price"] = "item_amount"
+    view = desk.view()
+    assert view["canPreview"] is True
+    assert view["missingRequired"] == []
+    assert view["missingRequiredText"] == ""
+
+
+def test_catalog_import_desk_set_parsed_preserve_mapping_keeps_custom_columns(tmp_path: Path) -> None:
+    csv_path = tmp_path / "supplier.csv"
+    first = parse_csv_bytes(b"title_col,amount_col,group_col\nCoffee,-1.00,Drinks\n")
+    desk = importing.CatalogImportDesk(tmp_path)
+    desk.set_parsed(csv_path, first)
+    desk.mapping["name"] = "title_col"
+    desk.mapping["price"] = "amount_col"
+    desk.mapping["category"] = ""
+    desk.preset = "custom"
+
+    reloaded = parse_csv_bytes(b"title_col,amount_col,group_col\nCoffee,3.50,Drinks\n")
+    desk.set_parsed(csv_path, reloaded, preserve_mapping=True)
+    assert desk.mapping["name"] == "title_col"
+    assert desk.mapping["price"] == "amount_col"
+    assert desk.mapping["category"] == ""
+    assert desk.preset == "custom"
+
+    renamed = parse_csv_bytes(b"title_col,new_price_col\nCoffee,3.50\n")
+    desk.set_parsed(csv_path, renamed, preserve_mapping=True)
+    assert desk.mapping["name"] == "title_col"
+    assert desk.mapping.get("price", "") == ""

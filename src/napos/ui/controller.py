@@ -8150,12 +8150,36 @@ class Controller(
             self._importer.go_up()
             self._emit()
 
+    @Slot()
+    def importRefresh(self) -> None:
+        if self._elevated and self._screen == "import" and not self._importer.busy:
+            self._importer.error = ""
+            self._importer.notice = ""
+            if not self._importer.folder.is_dir() and self._importer.default_folder.is_dir():
+                self._importer.folder = self._importer.default_folder.resolve()
+                self._importer.file_page = 0
+            self._importer.refresh_entries()
+            self._emit()
+
+    @staticmethod
+    def _friendly_import_file_error(path: Path, error: OSError) -> str:
+        if isinstance(error, FileNotFoundError):
+            return f"Could not find {path.name}. Check that the file or USB drive is still connected, then tap Refresh."
+        if isinstance(error, PermissionError):
+            return (
+                f"Could not open {path.name} because permission was denied. Check the file permissions and try again."
+            )
+        if isinstance(error, IsADirectoryError):
+            return f"{path.name} is a folder, not a CSV file."
+        return f"Could not read {path.name}. Check that the file or USB drive is still connected and try again."
+
     @Slot(str)
     def importSelectFile(self, file_path: str) -> None:
         if not self._elevated or self._screen != "import" or self._importer.busy:
             return
         path = Path(file_path)
-        if path.is_dir():
+        was_dir = any(entry["path"] == file_path and entry["isDir"] for entry in self._importer._entries_cache)
+        if path.is_dir() or was_dir:
             self._importer.browse(path)
             self._emit()
             return
@@ -8171,7 +8195,11 @@ class Controller(
         def done(result: Any, error: Exception | None) -> None:
             self._importer.busy = False
             if error is not None:
-                self._importer.error = str(error)
+                if isinstance(error, OSError):
+                    self._importer.refresh_entries()
+                    self._importer.error = self._friendly_import_file_error(path, error)
+                else:
+                    self._importer.error = str(error)
             else:
                 self._importer.set_parsed(path, result)
             self._emit()
@@ -8215,11 +8243,10 @@ class Controller(
             self._importer.cycle_column(field_name, -1)
             self._emit()
 
-    @Slot()
-    def importRunPreview(self) -> None:
-        if not self._elevated or self._screen != "import" or self._importer.busy or self._importer.parsed is None:
-            return
+    def _start_import_preview(self) -> None:
         parsed = self._importer.parsed
+        if parsed is None:
+            return
         path = self._importer.file_path
         mapping = dict(self._importer.mapping)
         existing = dict(self.products)
@@ -8276,6 +8303,49 @@ class Controller(
 
         self._run_off_thread(work, done)
 
+    @Slot()
+    def importRunPreview(self) -> None:
+        if not self._elevated or self._screen != "import" or self._importer.busy or self._importer.parsed is None:
+            return
+        missing = self._importer.missing_required_fields()
+        if missing:
+            self._importer.error = f"Map required fields before previewing: {', '.join(missing)}."
+            self._emit()
+            return
+        self._start_import_preview()
+
+    @Slot()
+    def importReloadFile(self) -> None:
+        if not self._elevated or self._screen != "import" or self._importer.busy or self._importer.file_path is None:
+            return
+        path = self._importer.file_path
+        self._importer.busy = True
+        self._importer.busy_text = f"Reloading {path.name}..."
+        self._importer.error = ""
+        self._importer.notice = ""
+        self._emit()
+
+        def work() -> Any:
+            return parse_csv_bytes(path.read_bytes())
+
+        def done(result: Any, error: Exception | None) -> None:
+            if error is not None:
+                self._importer.busy = False
+                if isinstance(error, OSError):
+                    self._importer.error = self._friendly_import_file_error(path, error)
+                else:
+                    self._importer.error = str(error)
+                self._emit()
+                return
+            self._importer.set_parsed(path, result, preserve_mapping=True)
+            if self._importer.missing_required_fields():
+                self._importer.busy = False
+                self._emit()
+                return
+            self._start_import_preview()
+
+        self._run_off_thread(work, done)
+
     @Slot(str)
     def importSetFilter(self, mode: str) -> None:
         if self._elevated and self._screen == "import" and not self._importer.busy:
@@ -8290,6 +8360,7 @@ class Controller(
         if dry is None or not dry.errors:
             return
         folder = self._importer.folder
+        folder_label = self._importer._folder_label()
         self._importer.busy = True
         self._importer.busy_text = "Saving error report..."
         self._importer.error = ""
@@ -8301,7 +8372,7 @@ class Controller(
                 self._importer.error = f"Could not save error report: {error}"
             else:
                 dest: Path = result
-                self._importer.notice = f"Saved error report: {dest.name}"
+                self._importer.notice = f"Saved error report: {dest.name} in {folder_label}"
             self._emit()
 
         self._run_off_thread(lambda: write_errors_file(folder, dry), done)

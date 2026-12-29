@@ -6,19 +6,22 @@ Item {
     id: list
     property var f: ({})
     property string empty: "No folders here."
+    property bool showRefresh: false
     signal up()
+    signal refresh()
     signal root(string path)
     signal picked(string path)
     signal turned(int delta)
     width: 600; height: 640
     Row {
         spacing: 8
-        Btn { width: 88; height: 48; text: "Up"; enabled: !!list.f.canUp && !list.f.busy; onTapped: list.up() }
+        Btn { width: 72; height: 48; text: "Up"; enabled: !!list.f.canUp && !list.f.busy; onTapped: list.up() }
+        Btn { width: 96; height: 48; size: 16; visible: list.showRefresh; text: "Refresh"; enabled: !list.f.busy; onTapped: list.refresh() }
         Repeater {
             model: list.f.roots || []
             Btn {
                 required property var modelData
-                width: 162
+                width: 132
                 height: 48
                 size: 16
                 selected: list.f.folder === modelData.path

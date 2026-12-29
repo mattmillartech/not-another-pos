@@ -29,7 +29,8 @@ from .drives import removable_roots
 FILE_ROWS = 6  # folders and CSV files per page
 MAP_ROWS = 6  # product fields per page
 PREVIEW_ROWS = 6  # dry-run preview rows per page
-MAX_USB_ROOTS = 2  # FolderList.qml fits Up, Home, and two USB buttons in 600px
+MAX_USB_ROOTS = 2  # FolderList.qml fits Up, Refresh, Home, and two USB buttons in 600px
+REQUIRED_IMPORT_FIELDS: tuple[str, ...] = ("name", "price")
 
 
 def _drives() -> Iterable[Path]:
@@ -133,6 +134,12 @@ class FolderPicker:
             self.refresh_entries()
         else:
             self._roots_cache = None  # a stick pulled out: its button goes
+            if not self.folder.is_dir() and self.default_folder.is_dir():
+                self.folder = self.default_folder.resolve()
+                self.file_page = 0
+            self.refresh_entries()
+            self.notice = ""
+            self.error = "That folder or USB drive is no longer available. Reconnect the drive or tap Refresh."
 
     def go_up(self) -> None:
         parent = self.folder.parent
@@ -219,11 +226,27 @@ class CatalogImportDesk(FolderPicker):
         self.error = ""
         self.refresh_entries()
 
-    def set_parsed(self, path: Path, parsed: ParsedCsv) -> None:
+    def set_parsed(self, path: Path, parsed: ParsedCsv, *, preserve_mapping: bool = False) -> None:
+        prior_mapping = dict(self.mapping) if preserve_mapping else {}
+        prior_preset = self.preset
+        prior_source = self.source
         self.file_path = path
         self.parsed = parsed
         self.preset, self.mapping = auto_map_headers(parsed.headers)
         self.source = self.preset
+        if preserve_mapping and prior_mapping:
+            available = set(parsed.headers)
+            kept = False
+            for field_name in CANONICAL_HEADERS:
+                if field_name not in prior_mapping:
+                    continue
+                prior_col = prior_mapping[field_name]
+                if prior_col == "" or prior_col in available:
+                    self.mapping[field_name] = prior_col
+                    kept = True
+            if kept:
+                self.preset = prior_preset
+                self.source = prior_source
         self.dry_run = None
         self.map_page = 0
         self.preview_page = 0
@@ -335,13 +358,26 @@ class CatalogImportDesk(FolderPicker):
             for r in items
         ]
 
+    def _sample_value(self, col: str) -> str:
+        if not col or self.parsed is None:
+            return ""
+        for row in self.parsed.rows:
+            val = row.get(col, "").strip()
+            if val:
+                return val
+        return ""
+
+    def missing_required_fields(self) -> list[str]:
+        if self.parsed is None:
+            return []
+        return [FIELD_LABELS[field_name] for field_name in REQUIRED_IMPORT_FIELDS if not self.mapping.get(field_name)]
+
     def _map_rows(self) -> list[dict[str, str]]:
-        sample = self.parsed.rows[0] if self.parsed and self.parsed.rows else {}
         start = self.map_page * MAP_ROWS
         result: list[dict[str, str]] = []
         for field_name in CANONICAL_HEADERS[start : start + MAP_ROWS]:
             col = self.mapping.get(field_name, "")
-            val = sample.get(col, "").strip() if col else ""
+            val = self._sample_value(col)
             result.append(
                 {
                     "field": field_name,
@@ -359,6 +395,7 @@ class CatalogImportDesk(FolderPicker):
         p_page = min(self.preview_page, preview_pages - 1)
         p_start = p_page * PREVIEW_ROWS
         dry = self.dry_run
+        missing_required = self.missing_required_fields()
         return {
             **self.folder_view(),
             "step": self.step,
@@ -370,6 +407,11 @@ class CatalogImportDesk(FolderPicker):
             "mapRows": self._map_rows(),
             "mapPage": self.map_page,
             "mapPages": map_pages,
+            "canPreview": bool(self.parsed is not None and not missing_required and not self.busy),
+            "missingRequired": missing_required,
+            "missingRequiredText": (
+                f"Map required fields before previewing: {', '.join(missing_required)}." if missing_required else ""
+            ),
             "newCount": len(dry.new_products) if dry else 0,
             "updateCount": len(dry.updated_products) if dry else 0,
             "unchangedCount": dry.unchanged_count if dry else 0,
