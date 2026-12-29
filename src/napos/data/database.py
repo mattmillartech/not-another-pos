@@ -1178,6 +1178,11 @@ JOURNAL_SIZE_LIMIT = 64 * 1024 * 1024  # 64 MiB cap on retained WAL size
 MAX_PRE_MIGRATION_BACKUPS = 2
 
 
+def _casefold_compare(left: str, right: str) -> int:
+    a, b = left.casefold(), right.casefold()
+    return (a > b) - (a < b)
+
+
 def open_encrypted(target: Path | str, key: bytes, *, mode: str | None = None) -> Connection:
     """Open a SQLCipher connection with key, untrusted schema mode, in-memory temp storage, and busy timeout."""
     if mode is not None:
@@ -1190,6 +1195,7 @@ def open_encrypted(target: Path | str, key: bytes, *, mode: str | None = None) -
         connection.execute("PRAGMA trusted_schema = OFF")
         connection.execute("PRAGMA temp_store = MEMORY")
         connection.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
+        connection.create_collation("CASEFOLD", _casefold_compare)
     except BaseException:
         connection.close()
         raise
