@@ -385,7 +385,7 @@ def test_only_the_demo_simulates_devices_and_it_says_so(app: QGuiApplication, tm
     try:
         trial = controller_for(till)
         shown = sell(trial)
-        assert trial.printer is None and not till.opens_drawer
+        assert trial.printer is None and not till.has_drawer
         assert not (shown["simulated"] or shown["canReprint"] or shown["printerAlert"] or shown["drawerAlert"])
     finally:
         till.close()
@@ -1125,7 +1125,6 @@ def test_reconnected_printer_drawer_clears_fault_without_key_warning(app: QGuiAp
         with pytest.raises(DeviceError):
             drawer.open()
         assert not drawer.connected
-        assert not controller.till.opens_drawer
         assert controller.till.has_drawer
 
     def run_no_sale() -> None:
