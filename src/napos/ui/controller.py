@@ -608,6 +608,8 @@ class Controller(
         self._close_saved_counts = dict(self._close_denominations)  # as they were at the last Save count
         self._close_typing = 0  # the denomination whose count is being typed, or 0
         self._close_typing_fresh = False  # the next digit replaces the count
+        self._close_typing_prior: int | None = None  # count before row typing began, for Cancel
+        self._close_confirm_clear = False  # second tap on Clear zeroes all 12 rows
         self._close_method_page = 0
         self._confirming_close = False
         self._close_done: dict[str, Any] = {}
@@ -3330,6 +3332,8 @@ class Controller(
             "typing": self._close_typing,
             "typingLabel": denomination_label(self._close_typing) if self._close_typing else "",
             "typingCount": self._close_denominations.get(self._close_typing, 0),
+            "confirmClear": self._close_confirm_clear,
+            "hasDenominations": denom_total > 0,
             "unsaved": self._close_unsaved(),
             "canSave": True if self._close_mode == "denominations" else self._typed_cents() is not None,
             "canFinish": not blocked,
@@ -3520,7 +3524,7 @@ class Controller(
         self._drawer_action = None
         self._receipt_preview = {}
         self._confirming_close = False
-        self._close_typing = 0
+        self._reset_close_typing()
         if screen == "close" and self._screen != "close":
             self._close_method_page = 0
         if screen != "close_done":
@@ -7503,7 +7507,7 @@ class Controller(
         self._discounting, self._discount_line = "", None
         self._custom, self._custom_label, self._custom_tax = False, "", ""
         self._confirming_close = False
-        self._close_typing = 0
+        self._reset_close_typing()
         self._drawer_action = DrawerAction(kind)
         self._emit()
 
@@ -7605,13 +7609,20 @@ class Controller(
         self._dispatch_drawer(pulses, on_drawer_problem)
         return attempt, ""
 
+    def _reset_close_typing(self) -> None:
+        self._close_typing = 0
+        self._close_typing_fresh = False
+        self._close_typing_prior = None
+        self._close_confirm_clear = False
+
     @Slot(str)
     def setCloseMode(self, mode: str) -> None:
         if not self._elevated or self._screen != "close" or mode not in ("lump_sum", "denominations"):
             return
         if self._close_mode != mode:
             self._close_mode = mode
-            self._close_typing, self._entry = 0, ""  # nothing half typed stays out of sight
+            self._reset_close_typing()
+            self._entry = ""  # nothing half typed stays out of sight
             self._emit()
 
     def _set_denomination(self, cents: int, count: int) -> None:
@@ -7622,10 +7633,14 @@ class Controller(
     def stepDenomination(self, cents: int, delta: int) -> None:
         if not self._elevated or self._screen != "close" or cents not in self._close_denominations:
             return
+        was_confirm = self._close_confirm_clear
+        self._close_confirm_clear = False
         updated = max(0, min(self._close_denominations[cents] + delta, MOST_OF_A_DENOMINATION))
         if updated != self._close_denominations[cents]:
             self._set_denomination(cents, updated)
             self._close_typing_fresh = True
+            self._emit()
+        elif was_confirm:
             self._emit()
 
     @Slot(int)
@@ -7633,7 +7648,21 @@ class Controller(
         """Type how many there are of one denomination on the keypad."""
         if not self._elevated or self._screen != "close" or cents not in self._close_denominations:
             return
-        self._close_typing, self._close_typing_fresh = cents, True
+        self._close_typing = cents
+        self._close_typing_fresh = True
+        self._close_typing_prior = self._close_denominations[cents]
+        self._close_confirm_clear = False
+        self._emit()
+
+    @Slot()
+    def cancelDenomination(self) -> None:
+        """Cancel row typing and restore the denomination's prior count."""
+        cents = self._close_typing
+        if not self._elevated or self._screen != "close" or not cents:
+            return
+        if self._close_typing_prior is not None and cents in self._close_denominations:
+            self._close_denominations[cents] = self._close_typing_prior
+        self._reset_close_typing()
         self._emit()
 
     @Slot(str)
@@ -7643,14 +7672,16 @@ class Controller(
             return
         count = self._close_denominations[cents]
         if pressed == "OK":
-            self._close_typing = 0
+            self._reset_close_typing()
         elif pressed == "back":
+            self._close_confirm_clear = False
             self._set_denomination(cents, count // 10)
             self._close_typing_fresh = False
         elif pressed.isascii() and pressed.isdigit() and len(pressed) == 1:
             typed = int(pressed) + (0 if self._close_typing_fresh else count * 10)
             if typed > MOST_OF_A_DENOMINATION:
                 return
+            self._close_confirm_clear = False
             self._set_denomination(cents, typed)
             self._close_typing_fresh = False
         else:
@@ -7659,19 +7690,29 @@ class Controller(
 
     @Slot()
     def clearDenominations(self) -> None:
-        if not self._elevated or self._screen != "close":
+        if not self._elevated or self._screen != "close" or self._close_typing:
             return
-        if any(self._close_denominations.values()):
-            self._close_denominations = dict.fromkeys(DENOMINATIONS, 0)
-            self._close_typing, self._confirming_close = 0, False
+        if not any(self._close_denominations.values()):
+            if self._close_confirm_clear:
+                self._close_confirm_clear = False
+                self._emit()
+            return
+        if not self._close_confirm_clear:
+            self._close_confirm_clear = True
             self._emit()
+            return
+        self._close_denominations = dict.fromkeys(DENOMINATIONS, 0)
+        self._reset_close_typing()
+        self._confirming_close = False
+        self._emit()
 
     def _close_unsaved(self) -> bool:
-        """Whether something was counted or typed since the saved count, which finishing would not use."""
+        """Whether something was counted or typed in the active mode since Save count."""
         if self._day_close.counted is None:
             return False
-        typed = self._drawer_action is None and bool(self._entry)
-        return typed or self._close_denominations != self._close_saved_counts
+        if self._close_mode == "denominations":
+            return self._close_denominations != self._close_saved_counts
+        return self._drawer_action is None and bool(self._entry)
 
     def _close_blocked(self) -> str:
         """Why the day cannot be finished from this screen, or nothing when it can."""
@@ -7689,7 +7730,8 @@ class Controller(
             counts = {denom: qty for denom, qty in self._close_denominations.items() if qty > 0}
             if self._save(lambda: self._day_close.save_count(total, self._drawer_activity, counts)):
                 self._close_saved_counts = dict(self._close_denominations)
-                self._close_typing, self._entry = 0, ""
+                self._reset_close_typing()
+                self._entry = ""
                 self._confirming_close = False
                 self._emit()
             return
@@ -7698,6 +7740,7 @@ class Controller(
             return
         if self._save(lambda: self._day_close.save_count(typed, self._drawer_activity, None)):
             self._close_saved_counts = dict(self._close_denominations)
+            self._close_confirm_clear = False
             self._confirming_close = False
             self._entry = ""
             self._emit()
@@ -7716,6 +7759,7 @@ class Controller(
     def finishDay(self) -> None:
         if not self._elevated or self._screen != "close":
             return
+        self._close_confirm_clear = False
         problem = self._close_blocked()
         if problem or self._day_close.counted is None:
             self._emit(f"Not closed: {problem}")
@@ -7784,7 +7828,8 @@ class Controller(
         )
         self._close_denominations = dict.fromkeys(DENOMINATIONS, 0)
         self._close_saved_counts = dict(self._close_denominations)
-        self._close_mode, self._close_typing = "lump_sum", 0
+        self._close_mode = "lump_sum"
+        self._reset_close_typing()
         self._screen = "close_done"
         self._emit()
 
