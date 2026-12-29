@@ -598,6 +598,43 @@ class PayoutDesk:
         about.append(("Made", made_at.strftime("%Y-%m-%d %H:%M")))
         return self.history_export_name(), export_csv(table, about)
 
+    def prepare_history_export(self, made_at: datetime) -> Callable[[], tuple[str, str]]:
+        """Snapshot export parameters on the UI thread and return a worker callable to build the CSV."""
+        found = self._period()
+        bounds = found.bounds()
+        payee_filter = self.payee_filter
+        kind_filter = self.kind_filter
+        source_filter = self.source_filter
+        slug = re.sub(r"[^a-z0-9]+", "-", found.label.lower()).strip("-")
+        file_name = f"payouts-{slug or found.first.isoformat()}.csv"
+        about = [("Period", found.label)]
+        if payee_filter:
+            about.append(("Payee filter", payee_filter))
+        if kind_filter:
+            about.append(("Kind filter", kind_filter))
+        if source_filter:
+            about.append(("Source filter", SOURCE_NAMES[source_filter]))
+        about.append(("Made", made_at.strftime("%Y-%m-%d %H:%M")))
+        till = self.service.till
+        snapshot: list[Payout] | None = (
+            self.service.book.all_between(bounds, payee=payee_filter, kind=kind_filter, source=source_filter)
+            if till.backups is None
+            else None
+        )
+
+        def build() -> tuple[str, str]:
+            if snapshot is not None:
+                payouts = snapshot
+            else:
+                with till.open_readonly_store() as store:
+                    payouts = PayoutStore(store).all_between(
+                        bounds, payee=payee_filter, kind=kind_filter, source=source_filter
+                    )
+            table = payout_table("payout", payouts, local)
+            return file_name, export_csv(table, about)
+
+        return build
+
     def look_at(self, number: int) -> None:
         """Show one payout, or with 0 the totals again."""
         if self.tab == "history" and not self.reversing:

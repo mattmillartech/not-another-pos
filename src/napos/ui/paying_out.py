@@ -292,24 +292,29 @@ class PayingOut(ControllerHost):
 
     @Slot()
     def payoutSaveHere(self) -> None:
-        def save(picker: FolderPicker) -> None:
-            name, text = self._payouts.export_history_csv(datetime.fromtimestamp(self.now()))
-            folder = picker.folder
-            picker.busy, picker.busy_text, picker.error = True, "Saving the payouts...", ""
+        picker = self._payout_saving_to
+        if not (self._elevated or self._clerk_payouts) or self._screen != "payouts" or picker is None or picker.busy:
+            return
+        folder = picker.folder
+        build = self._payouts.prepare_history_export(datetime.fromtimestamp(self.now()))
+        picker.busy, picker.busy_text, picker.error = True, "Saving the payouts...", ""
+        self._emit()
 
-            def done(result: Any, error: Exception | None) -> None:
-                picker.busy = False
-                if error is not None:
-                    picker.error = f"Not saved: {error}"
-                    self._emit()
-                    return
-                self._payout_saving_to = None
-                self._importer.browse(folder)
-                self._emit(Good(f"Saved {result.name} in {folder.name or folder}."))
+        def work() -> Path:
+            name, text = build()
+            return write_report_file(folder, name, text)
 
-            self._run_off_thread(lambda: write_report_file(folder, name, text), done)
+        def done(result: Any, error: Exception | None) -> None:
+            picker.busy = False
+            if error is not None:
+                picker.error = f"Not saved: {error}"
+                self._emit()
+                return
+            self._payout_saving_to = None
+            self._importer.browse(folder)
+            self._emit(Good(f"Saved {result.name} in {folder.name or folder}."))
 
-        self._payout_picker_does(save)
+        self._run_off_thread(work, done)
 
     @Slot(int)
     def payoutLook(self, number: int) -> None:
