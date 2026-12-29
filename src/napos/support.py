@@ -97,11 +97,13 @@ def _runtime_checks() -> list[DoctorCheck]:
 
     try:
         from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
+
+        from .data.database import open_encrypted
     except (ImportError, OSError, RuntimeError) as error:
         checks.append(DoctorCheck("sqlcipher", "FAIL", f"SQLCipher unavailable: {error}"))
     else:
         try:
-            connection = sqlcipher.connect(":memory:")
+            connection = open_encrypted(":memory:", b"\x00" * EXPECTED_KEY_BYTES)
             try:
                 row = connection.execute("PRAGMA cipher_version").fetchone()
             finally:
@@ -186,7 +188,7 @@ def _inspect_db_header(db_path: Path) -> DoctorCheck:
         return DoctorCheck("database.header", "FAIL", "till.db is empty (0 bytes)")
 
     try:
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
         fd = os.open(db_path, flags)
         try:
             header = os.read(fd, 16)
@@ -458,7 +460,7 @@ def _is_inside_directory(candidate: Path, directory: Path) -> bool:
 
 def _read_regular_file_utf8(path: Path) -> str:
     """Read a regular file without following symlinks and decode as UTF-8."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(path, flags)
     try:
         chunks: list[bytes] = []
