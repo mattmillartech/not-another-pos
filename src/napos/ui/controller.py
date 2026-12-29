@@ -11,7 +11,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from time import monotonic, time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
 from uuid import uuid4
 
@@ -28,7 +28,7 @@ from ..devices import BarcodeScanner, CashDrawer, DeviceError, Patience, Receipt
 from ..devices.hardware import Devices, Hardware
 from ..devices.printer import EscposPrinter
 from ..domain.access import DIGITS, MAX_WAIT, Person, usable, wait_after
-from ..domain.catalog_csv import MAX_COUNT, ImportMode, PresetName, parse_csv_bytes, validate_import
+from ..domain.catalog_csv import MAX_COUNT, MAX_CSV_BYTES, ImportMode, PresetName, parse_csv_bytes, validate_import
 from ..domain.corrections import blocked as correction_blocked
 from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS
 from ..domain.discount import CODE, PERCENT_POINTS, STAFF, Discount, admin_discount_label
@@ -118,6 +118,7 @@ from .state import AdminPanel, Good, InputMode, Naming, SellPanel
 from .workers import DaemonPool
 
 SELL_KEYPAD_PANELS = frozenset({SellPanel.WEIGH, SellPanel.DISCOUNT, SellPanel.CUSTOM, SellPanel.GIFT_CARD_SELL})
+SELL_SCAN_PANELS = frozenset({SellPanel.GRID, SellPanel.SIZES})
 ADMIN_KEYPAD_PANELS = frozenset(
     {
         AdminPanel.PRICING,
@@ -653,17 +654,29 @@ class Controller(
         self._last_nav = self._nav_state()
         self._last_status = (str(self._message), isinstance(self._message, Good))
 
-    @Property(QObject, constant=True)
-    def backups(self) -> BackupController:
-        return self._backups
+    if TYPE_CHECKING:
 
-    @Property(QObject, constant=True)
-    def staff(self) -> StaffController:
-        return self._staff_ctrl
+        @property
+        def backups(self) -> BackupController: ...
 
-    @Property(QObject, constant=True)
-    def paying(self) -> PayingController:
-        return self._paying_ctrl
+        @property
+        def staff(self) -> StaffController: ...
+
+        @property
+        def paying(self) -> PayingController: ...
+    else:
+
+        @Property(QObject, constant=True)
+        def backups(self) -> BackupController:
+            return self._backups
+
+        @Property(QObject, constant=True)
+        def staff(self) -> StaffController:
+            return self._staff_ctrl
+
+        @Property(QObject, constant=True)
+        def paying(self) -> PayingController:
+            return self._paying_ctrl
 
     def _clear_good_message(self) -> None:
         if isinstance(self._message, Good):
@@ -678,118 +691,6 @@ class Controller(
     def _set_naming(self, naming: Naming) -> None:
         self._naming = naming
         self._emit()
-
-    # ----- backward-compatible Python delegates for extracted sub-controllers -----
-
-    @property
-    def backup_running(self) -> bool:
-        return self._backups.running
-
-    @property
-    def _backup_timer(self) -> QTimer:
-        return self._backups._backup_timer
-
-    def tickBackups(self) -> None:
-        self._backups.tick()
-
-    def backupChoose(self) -> None:
-        self._backups.choose()
-
-    def backupRefreshChooser(self) -> None:
-        self._backups.refreshChooser()
-
-    def backupBrowse(self, folder: str) -> None:
-        self._backups.browse(folder)
-
-    def backupUp(self) -> None:
-        self._backups.up()
-
-    def backupFolderTurn(self, by: int) -> None:
-        self._backups.folderTurn(by)
-
-    def backupCancelChoose(self) -> None:
-        self._backups.cancelChoose()
-
-    def backupUseHere(self) -> None:
-        self._backups.useHere()
-
-    def backupNow(self) -> None:
-        self._backups.backupNow()
-
-    def staffTurn(self, by: int) -> None:
-        self._staff_ctrl.turn(by)
-
-    def staffPick(self, name: str) -> None:
-        self._staff_ctrl.pick(name)
-
-    def staffAdd(self) -> None:
-        self._staff_ctrl.add()
-
-    def staffRename(self) -> None:
-        self._staff_ctrl.rename()
-
-    def staffToggleActive(self) -> None:
-        self._staff_ctrl.toggleActive()
-
-    def stageCard(self, method: str) -> None:
-        self._paying_ctrl.stageCard(method)
-
-    def cancelCard(self) -> None:
-        self._paying_ctrl.cancelCard()
-
-    def startCard(self) -> None:
-        self._paying_ctrl.startCard()
-
-    def takeException(self) -> None:
-        self._paying_ctrl.takeException()
-
-    def payOther(self, key: str) -> None:
-        self._paying_ctrl.payOther(key)
-
-    def voucherStep(self, by: int) -> None:
-        self._paying_ctrl.voucherStep(by)
-
-    def acceptOther(self) -> None:
-        self._paying_ctrl.acceptOther()
-
-    def payGiftCard(self) -> None:
-        self._paying_ctrl.payGiftCard()
-
-    def giftCardPayEnterCode(self) -> None:
-        self._paying_ctrl.giftCardPayEnterCode()
-
-    def giftCardPayLookup(self, code: str) -> None:
-        self._paying_ctrl.giftCardPayLookup(code)
-
-    def redeemGiftCard(self) -> None:
-        self._paying_ctrl.redeemGiftCard()
-
-    def payInvoice(self) -> None:
-        self._paying_ctrl.payInvoice()
-
-    def invoiceTerm(self, term: str) -> None:
-        self._paying_ctrl.invoiceTerm(term)
-
-    def invoiceCustomer(self, name: str) -> None:
-        self._paying_ctrl.invoiceCustomer(name)
-
-    def invoiceCustomersTurn(self, by: int) -> None:
-        self._paying_ctrl.invoiceCustomersTurn(by)
-
-    def invoiceFilterCustomers(self) -> None:
-        self._paying_ctrl.invoiceFilterCustomers()
-
-    def invoiceClearFilter(self) -> None:
-        self._paying_ctrl.invoiceClearFilter()
-
-    def invoiceTypeCustomer(self) -> None:
-        self._paying_ctrl.invoiceTypeCustomer()
-
-    def invoiceTypeNote(self) -> None:
-        self._paying_ctrl.invoiceTypeNote()
-
-    def acceptInvoice(self) -> None:
-        self._paying_ctrl.acceptInvoice()
 
     def field_snapshot(self) -> tuple[object, ...]:
         """What is typed in every field that physical keys reach."""
@@ -1608,6 +1509,7 @@ class Controller(
             return
         self._elevated = False
         self._admin_actor = ""
+        self._clear_receipt_preview()
         self._editing_staff_limit = False
         self._editing_payout_limit = ""
         self._drop_new_rate()
@@ -1616,7 +1518,6 @@ class Controller(
         self._new_code = None
         self._naming, self._new_name, self._new_barcode = None, "", ""
         self._drawer_action = None
-        self._clear_receipt_preview()
         self._confirming_close = False
         self._lock = Lock("admin", then=self._screen)
         self._screen = "locked"
@@ -2212,7 +2113,7 @@ class Controller(
 
     @Property(dict, notify=adminChanged)
     def admin(self) -> dict[str, Any]:
-        return self._admin_view() if self._screen == "admin" else {}
+        return self._admin_view() if self._screen == "admin" and self._elevated else {}
 
     @Property(dict, notify=changed)
     def view(self) -> dict[str, Any]:
@@ -2240,7 +2141,7 @@ class Controller(
             "cashStep": self.till.cash_step,
             "staffLimit": _percent(self.till.staff_discount_limit),
             "editingStaffLimit": self._editing_staff_limit,
-            "clerkLimits": self._clerk_limits_view() if self._screen == "staff" else {},
+            "clerkLimits": self._clerk_limits_view() if self._screen == "staff" and self._elevated else {},
             "editingPayoutLimit": self._editing_payout_limit,
             "payoutPanel": self._payout_panel,
             "payoutLimitTyped": money(self._typed_cents() or 0) if self._editing_payout_limit else "",
@@ -2262,23 +2163,25 @@ class Controller(
             "newCode": self._new_code_view(),
             "pay": self._pay_view(),
             "saved": self._saved,
-            "admin": self._admin_view() if self._screen == "admin" else {},
+            "admin": self._admin_view() if self._screen == "admin" and self._elevated else {},
             "adminHome": self._admin_home_view() if self._screen == "admin_home" and self._elevated else {},
             "hasAgent": self._agent is not None,
             "agentError": self._agent_error,
             "agent": self._agent.view() if self._screen == "agent" and self._elevated and self._agent else {},
-            "importing": self._importer.view() if self._screen == "import" else {},
-            "refund": self._refund_view() if self._screen == "refund" else {},
+            "importing": self._importer.view() if self._screen == "import" and self._elevated else {},
+            "refund": self._refund_view() if self._screen == "refund" and self._elevated else {},
             "correction": self._corrections.view() if self._screen == "correction" and self._elevated else {},
-            "close": self._close_view() if self._screen == "close" else {},
-            "closeDone": self._close_done_view() if self._screen == "close_done" else {},
-            "payouts": self._payouts_view() if self._screen == "payouts" else {},
-            "reports": self._reports_view() if self._screen == "reports" else {},
-            "invoices": self._invoices_view() if self._screen == "invoices" else {},
+            "close": self._close_view() if self._screen == "close" and self._elevated else {},
+            "closeDone": self._close_done_view() if self._screen == "close_done" and self._elevated else {},
+            "payouts": (
+                self._payouts_view() if self._screen == "payouts" and (self._elevated or self._clerk_payouts) else {}
+            ),
+            "reports": self._reports_view() if self._screen == "reports" and self._elevated else {},
+            "invoices": self._invoices_view() if self._screen == "invoices" and self._elevated else {},
             "customers": self._customers_view() if self._screen == "customers" and self._elevated else {},
-            "methods": self._methods_view() if self._screen == "methods" else {},
-            "staff": self._staff_ctrl.view() if self._screen == "staff" else {},
-            "shopSettings": self._shop_view() if self._screen == "shop" else {},
+            "methods": self._methods_view() if self._screen == "methods" and self._elevated else {},
+            "staff": self._staff_ctrl.view() if self._screen == "staff" and self._elevated else {},
+            "shopSettings": self._shop_view() if self._screen == "shop" and self._elevated else {},
             "hasHardware": self.hardware is not None,
             "devices": (
                 devices_view(
@@ -2288,7 +2191,7 @@ class Controller(
                     scanning=self._device_scan is not None and self._screen == "devices",
                     scanned=self._devices_scanned,
                 )
-                if self._screen == "devices"
+                if self._screen == "devices" and self._elevated
                 else {}
             ),
         }
@@ -3443,7 +3346,7 @@ class Controller(
 
     @Slot(str)
     def start(self, clerk: str) -> None:
-        if self.till.needs_setup or self._screen != "start" or self._elevated or self._lock:
+        if self.till.needs_setup or self._screen != "start" or self._elevated or self._lock is not None:
             return
         person = self.till.people.get(clerk)
         if person is None or person.admin or not person.active:
@@ -3452,6 +3355,8 @@ class Controller(
         if pending and clerk != pending.clerk:
             self._emit("Settle the unfinished checkout first.")
             return
+        self._elevated = False
+        self._admin_actor = ""
         if person.passcode:
             self._lock = Lock("clerk", clerk, then="sell", act=self._restore_checkout if pending else self._sign_in)
         elif pending:
@@ -3466,6 +3371,8 @@ class Controller(
         What an admin allowed on another clerk's basket is allowed again first, as when that
         clerk's held basket is resumed. Without the admin the basket is held for its own clerk.
         """
+        self._elevated = False
+        self._admin_actor = ""
         owner = self._owner
         if clerk != owner:
             self._undo = None  # what it would bring back was the other clerk's
@@ -4886,7 +4793,7 @@ class Controller(
         if mode == "card":
             if self._pay != "others":
                 self._entry = ""
-            self.startCard()
+            self._paying_ctrl.startCard()
             return
         if mode not in ("cash", "others"):
             return
@@ -5405,7 +5312,7 @@ class Controller(
             and self._lock is None
             and self._naming is None
             and self._drawer_action is None
-            and self._sell_panel == SellPanel.GRID
+            and self._sell_panel in SELL_SCAN_PANELS
         )
 
     def _scanner_problem(self) -> str:
@@ -5441,7 +5348,7 @@ class Controller(
     def _on_scan(self, code: str) -> None:
         """Add what was scanned, or say why it was not."""
         if self._screen == "pay" and self._pay == "giftcard" and not self._lock and not self._naming:
-            self.giftCardPayLookup(code)
+            self._paying_ctrl.giftCardPayLookup(code)
             return
         if (
             self._screen == "sell"
@@ -5736,7 +5643,7 @@ class Controller(
         self._emit()
 
     def _receipt_preview_view(self) -> dict[str, Any]:
-        if not self._receipt_preview:
+        if not self._elevated or not self._receipt_preview:
             return {"open": False}
         screen = str(self._receipt_preview["screen"])
         number = int(self._receipt_preview["number"])
@@ -7411,7 +7318,7 @@ class Controller(
 
     @Slot()
     def refundStoreCreditEnterCode(self) -> None:
-        if self._screen != "refund":
+        if not self._elevated or self._screen != "refund":
             return
 
         def take(text: str) -> str:
@@ -7979,7 +7886,12 @@ class Controller(
     @Slot()
     def printZReport(self) -> None:
         """Print or reprint the Z-report slip via ReceiptPrinter.print_receipt()."""
-        if self._screen != "close_done" or self.printer is None or self._close_done.get("printing"):
+        if (
+            not self._elevated
+            or self._screen != "close_done"
+            or self.printer is None
+            or self._close_done.get("printing")
+        ):
             return
         printer = self.printer
         lines = self._last_z_report
@@ -8022,7 +7934,7 @@ class Controller(
 
     @Slot(int)
     def closeDoneTurnMethods(self, by: int) -> None:
-        if self._screen != "close_done" or not self._close_done:
+        if not self._elevated or self._screen != "close_done" or not self._close_done:
             return
         count = len(self._close_done.get("byMethod", []))
         pages = max((count - 1) // CLOSE_DONE_METHOD_ROWS + 1, 1)
@@ -8032,7 +7944,7 @@ class Controller(
     @Slot()
     def closeDone(self) -> None:
         """Leave CloseDoneScreen: return to StartScreen (or Reports when opened from history)."""
-        if self._screen != "close_done":
+        if not self._elevated or self._screen != "close_done":
             return
         if self._close_done_from_history:
             self._close_done, self._last_z_report, self._close_done_method_page = {}, (), 0
@@ -8197,12 +8109,36 @@ class Controller(
             self._importer.go_up()
             self._emit()
 
+    @Slot()
+    def importRefresh(self) -> None:
+        if self._elevated and self._screen == "import" and not self._importer.busy:
+            self._importer.error = ""
+            self._importer.notice = ""
+            if not self._importer.folder.is_dir() and self._importer.default_folder.is_dir():
+                self._importer.folder = self._importer.default_folder.resolve()
+                self._importer.file_page = 0
+            self._importer.refresh_entries()
+            self._emit()
+
+    @staticmethod
+    def _friendly_import_file_error(path: Path, error: OSError) -> str:
+        if isinstance(error, FileNotFoundError):
+            return f"Could not find {path.name}. Check that the file or USB drive is still connected, then tap Refresh."
+        if isinstance(error, PermissionError):
+            return (
+                f"Could not open {path.name} because permission was denied. Check the file permissions and try again."
+            )
+        if isinstance(error, IsADirectoryError):
+            return f"{path.name} is a folder, not a CSV file."
+        return f"Could not read {path.name}. Check that the file or USB drive is still connected and try again."
+
     @Slot(str)
     def importSelectFile(self, file_path: str) -> None:
         if not self._elevated or self._screen != "import" or self._importer.busy:
             return
         path = Path(file_path)
-        if path.is_dir():
+        was_dir = any(entry["path"] == file_path and entry["isDir"] for entry in self._importer._entries_cache)
+        if path.is_dir() or was_dir:
             self._importer.browse(path)
             self._emit()
             return
@@ -8213,12 +8149,17 @@ class Controller(
         self._emit()
 
         def work() -> Any:
-            return parse_csv_bytes(path.read_bytes())
+            with path.open("rb") as stream:
+                return parse_csv_bytes(stream.read(MAX_CSV_BYTES + 1))
 
         def done(result: Any, error: Exception | None) -> None:
             self._importer.busy = False
             if error is not None:
-                self._importer.error = str(error)
+                if isinstance(error, OSError):
+                    self._importer.refresh_entries()
+                    self._importer.error = self._friendly_import_file_error(path, error)
+                else:
+                    self._importer.error = str(error)
             else:
                 self._importer.set_parsed(path, result)
             self._emit()
@@ -8262,11 +8203,10 @@ class Controller(
             self._importer.cycle_column(field_name, -1)
             self._emit()
 
-    @Slot()
-    def importRunPreview(self) -> None:
-        if not self._elevated or self._screen != "import" or self._importer.busy or self._importer.parsed is None:
-            return
+    def _start_import_preview(self) -> None:
         parsed = self._importer.parsed
+        if parsed is None:
+            return
         path = self._importer.file_path
         mapping = dict(self._importer.mapping)
         existing = dict(self.products)
@@ -8323,6 +8263,59 @@ class Controller(
 
         self._run_off_thread(work, done)
 
+    @Slot()
+    def importRunPreview(self) -> None:
+        if not self._elevated or self._screen != "import" or self._importer.busy or self._importer.parsed is None:
+            return
+        missing = self._importer.missing_required_fields()
+        if missing:
+            self._importer.error = f"Map required fields before previewing: {', '.join(missing)}."
+            self._emit()
+            return
+        self._start_import_preview()
+
+    @Slot()
+    def importReloadFile(self) -> None:
+        if not self._elevated or self._screen != "import" or self._importer.busy or self._importer.file_path is None:
+            return
+        path = self._importer.file_path
+        self._importer.dry_run = None
+        self._importer.parsed = None
+        self._importer.busy = True
+        self._importer.busy_text = f"Reloading {path.name}..."
+        self._importer.error = ""
+        self._importer.notice = ""
+        self._emit()
+
+        def work() -> Any:
+            with path.open("rb") as stream:
+                return parse_csv_bytes(stream.read(MAX_CSV_BYTES + 1))
+
+        def done(result: Any, error: Exception | None) -> None:
+            if error is not None:
+                self._importer.busy = False
+                if isinstance(error, OSError):
+                    self._importer.error = self._friendly_import_file_error(path, error)
+                else:
+                    self._importer.error = str(error)
+                self._emit()
+                return
+            prior = self._importer.mapping.copy()
+            old_headers = self._importer.headers
+            self._importer.set_parsed(path, result, preserve_mapping=True)
+            if prior != self._importer.mapping or old_headers != self._importer.headers:
+                self._importer.busy = False
+                self._importer.notice = "Columns changed. Check the mapping before previewing."
+                self._emit()
+                return
+            if self._importer.missing_required_fields():
+                self._importer.busy = False
+                self._emit()
+                return
+            self._start_import_preview()
+
+        self._run_off_thread(work, done)
+
     @Slot(str)
     def importSetFilter(self, mode: str) -> None:
         if self._elevated and self._screen == "import" and not self._importer.busy:
@@ -8337,6 +8330,7 @@ class Controller(
         if dry is None or not dry.errors:
             return
         folder = self._importer.folder
+        folder_label = self._importer._folder_label()
         self._importer.busy = True
         self._importer.busy_text = "Saving error report..."
         self._importer.error = ""
@@ -8348,7 +8342,7 @@ class Controller(
                 self._importer.error = f"Could not save error report: {error}"
             else:
                 dest: Path = result
-                self._importer.notice = f"Saved error report: {dest.name}"
+                self._importer.notice = f"Saved error report: {dest.name} in {folder_label}"
             self._emit()
 
         self._run_off_thread(lambda: write_errors_file(folder, dry), done)

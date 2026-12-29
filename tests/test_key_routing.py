@@ -145,8 +145,8 @@ def test_name_screen_physical_keyboard_typing_backspace_clear_enter_and_escape(
     controller.tap("bread")
     controller.go("pay")
     controller.payMode("others")
-    controller.payInvoice()
-    controller.invoiceTypeNote()
+    controller.paying.payInvoice()
+    controller.paying.invoiceTypeNote()
     assert controller.input_mode == "name"
 
     # Type a cheque/reference note with expanded punctuation and mixed case
@@ -176,7 +176,7 @@ def test_name_screen_physical_keyboard_typing_backspace_clear_enter_and_escape(
     assert controller.view["pay"]["invoice"]["note"] == "#1042"
 
     # Escape cancels NameScreen without saving
-    controller.invoiceTypeNote()
+    controller.paying.invoiceTypeNote()
     _send_key(view, Qt.Key.Key_Delete)
     _type_text(view, "discard me")
     _send_key(view, Qt.Key.Key_Escape)
@@ -230,8 +230,8 @@ def _open_naming_modal(controller: Controller, mode: str) -> None:
         controller.tap("bread")
         controller.go("pay")
         controller.payMode("others")
-        controller.payInvoice()
-        controller.invoiceTypeNote()
+        controller.paying.payInvoice()
+        controller.paying.invoiceTypeNote()
     assert controller.input_mode == mode
 
 

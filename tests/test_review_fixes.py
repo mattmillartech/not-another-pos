@@ -169,8 +169,8 @@ def test_the_basket_left_on_screen_follows_a_rename(tmp_path: Path, app: QGuiApp
     controller.tap("coffee")
     controller.go("start")
     admin(controller, "staff")
-    controller.staffPick("Robin")
-    controller.staffRename()
+    controller.staff.pick("Robin")
+    controller.staff.rename()
     controller.nameClear()
     for char in "Jo":
         controller.nameKey(char)
@@ -291,12 +291,12 @@ def test_owed_in_all_ignores_the_search(app: QGuiApplication) -> None:
     controller.tap("coffee")
     controller.go("pay")
     controller.payMode("others")
-    controller.payInvoice()
-    controller.invoiceTypeCustomer()
+    controller.paying.payInvoice()
+    controller.paying.invoiceTypeCustomer()
     for char in "Abc":
         controller.nameKey(char)
     controller.nameOk()
-    controller.acceptInvoice()
+    controller.paying.acceptInvoice()
     controller.newSale()
     admin(controller, "invoices")
     total = controller.view["invoices"]["totalOwed"]

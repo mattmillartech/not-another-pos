@@ -17,7 +17,7 @@ from trial import wait_for_passcode
 from napos import demo
 from napos.devices import KeyboardScanner
 from napos.domain.sale import Product
-from napos.ui.controller import ADMIN_KEYPAD_PANELS, SELL_KEYPAD_PANELS, Controller
+from napos.ui.controller import ADMIN_KEYPAD_PANELS, SELL_KEYPAD_PANELS, SELL_SCAN_PANELS, Controller
 from napos.ui.state import AdminPanel, InputMode, SellPanel
 from napos.ui.window import _KEY_HANDLERS, make_view
 
@@ -326,7 +326,7 @@ def test_add_unknown_product_preserves_barcode_into_pricing(app: QGuiApplication
 
 
 def test_sell_scan_and_keypad_gating_per_panel(app: QGuiApplication) -> None:
-    """_scan_active() is True only in GRID; _keypad_active() matches SELL_KEYPAD_PANELS."""
+    """_scan_active() matches SELL_SCAN_PANELS (GRID and SIZES); _keypad_active() matches SELL_KEYPAD_PANELS."""
     controller = Controller(scanner=KeyboardScanner())
     controller.start("Alex")
     controller.tap("bread")
@@ -345,15 +345,21 @@ def test_sell_scan_and_keypad_gating_per_panel(app: QGuiApplication) -> None:
             continue
         _open_sell_panel(controller, panel)
         assert controller._sell_panel == panel
-        assert controller._scan_active() is False, f"_scan_active() must be False in {panel}"
+        expected_scan = panel in SELL_SCAN_PANELS
+        assert controller._scan_active() is expected_scan, f"_scan_active() mismatch for {panel}"
         expected_keypad = panel in SELL_KEYPAD_PANELS
         assert controller._keypad_active() is expected_keypad, f"_keypad_active() mismatch for {panel}"
 
-        # Scanning a product barcode must NEVER add to the basket while a sub-panel is open
         lines_before = [(line.product.key, line.quantity) for line in controller.sale.lines]
         controller._on_scan(bread_barcode)
         lines_after = [(line.product.key, line.quantity) for line in controller.sale.lines]
-        assert lines_after == lines_before, f"Scan leaked into basket while in {panel}"
+        if panel == SellPanel.SIZES:
+            # Scanning while the size picker is open adds the scanned item and returns to GRID
+            assert lines_after != lines_before
+            assert controller._sell_panel == SellPanel.GRID
+        else:
+            # Scanning a product barcode must NEVER add to the basket while any other sub-panel is open
+            assert lines_after == lines_before, f"Scan leaked into basket while in {panel}"
 
 
 def test_on_scan_routes_gift_card_code_in_gift_card_sell_panel(app: QGuiApplication) -> None:
