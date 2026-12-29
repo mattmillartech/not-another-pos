@@ -201,15 +201,15 @@ class TillView(QQuickView):
         if mode == "setup":
             if is_enter:
                 if not repeated:
-                    controller.setupOk()
+                    controller._setup_ctrl.setupOk()
                 event.accept()
                 return
             if key == Qt.Key.Key_Backspace:
-                controller.setupBack()
+                controller._setup_ctrl.setupBack()
                 event.accept()
                 return
             if not ctrl and len(text) == 1 and text in "0123456789":
-                controller.setupKey(text)
+                controller._setup_ctrl.setupKey(text)
                 event.accept()
                 return
             super().keyPressEvent(event)

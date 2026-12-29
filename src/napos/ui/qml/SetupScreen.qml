@@ -3,8 +3,7 @@ import QtQuick
 Item {
     required property var app
     id: setup
-    property var v: setup.app.view
-    property var s: v.setup
+    property var s: setup.app.setup.view
     Header { app: setup.app; title: setup.s.shopName ? setup.s.shopName + "  \u00b7  Setup" : "Setup" }
 
     Column {
@@ -43,7 +42,7 @@ Item {
             size: 20
             selected: !!setup.s.confirmed
             text: setup.s.confirmed ? "\u2713 I have recorded the recovery key" : "I have recorded the recovery key"
-            onTapped: setup.app.setupToggleConfirm()
+            onTapped: setup.app.setup.setupToggleConfirm()
         }
         Column {
             width: 556
@@ -66,13 +65,13 @@ Item {
                     color: setup.s.shopName ? Theme.textPrimary : Theme.textDisabled
                     text: setup.s.shopName || "Tap to set"
                 }
-                MouseArea { id: setupShopArea; anchors.fill: parent; onClicked: setup.app.setupEditShopName() }
+                MouseArea { id: setupShopArea; anchors.fill: parent; onClicked: setup.app.setup.setupEditShopName() }
             }
             Row {
                 spacing: 11
-                Btn { width: 178; height: 52; selected: setup.s.cashStep === 1; text: "Off (1\u00a2)"; onTapped: setup.app.setupCashStep(1) }
-                Btn { width: 178; height: 52; selected: setup.s.cashStep === 5; text: "5\u00a2"; onTapped: setup.app.setupCashStep(5) }
-                Btn { width: 178; height: 52; selected: setup.s.cashStep === 10; text: "10\u00a2"; onTapped: setup.app.setupCashStep(10) }
+                Btn { width: 178; height: 52; selected: setup.s.cashStep === 1; text: "Off (1\u00a2)"; onTapped: setup.app.setup.setupCashStep(1) }
+                Btn { width: 178; height: 52; selected: setup.s.cashStep === 5; text: "5\u00a2"; onTapped: setup.app.setup.setupCashStep(5) }
+                Btn { width: 178; height: 52; selected: setup.s.cashStep === 10; text: "10\u00a2"; onTapped: setup.app.setup.setupCashStep(10) }
             }
             Label {
                 width: 556
@@ -110,7 +109,7 @@ Item {
             bottomRightKey: "OK"
             bottomRightPrimary: true
             bottomRightEnabled: !!setup.s.canSubmit
-            keyHandler: function(k) { k === "back" ? setup.app.setupBack() : k === "OK" ? setup.app.setupOk() : setup.app.setupTap(k) }
+            keyHandler: function(k) { k === "back" ? setup.app.setup.setupBack() : k === "OK" ? setup.app.setup.setupOk() : setup.app.setup.setupTap(k) }
         }
         Label {
             width: 360

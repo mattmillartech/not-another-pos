@@ -190,16 +190,16 @@ def setting_up_and_unfinished(folder: Path) -> None:
     with tempfile.TemporaryDirectory() as data:
         with trial_shop(folder, Path(data)) as shop:
             app = shop.app
-            app.setupToggleConfirm()
-            app.setupKey("1")
-            app.setupKey("2")
+            app._setup_ctrl.setupToggleConfirm()
+            app._setup_ctrl.setupKey("1")
+            app._setup_ctrl.setupKey("2")
             shop.picture("01-setup")
-            app.setupBack()
-            app.setupBack()
+            app._setup_ctrl.setupBack()
+            app._setup_ctrl.setupBack()
             for _ in range(2):
                 for digit in demo.ADMIN_PASSCODE:
-                    app.setupKey(digit)
-                app.setupOk()
+                    app._setup_ctrl.setupKey(digit)
+                app._setup_ctrl.setupOk()
             shop.wait(lambda: not app._setup_busy)
             app.start("Alex")
             for key in ("bread", "pie", "coffee"):
@@ -217,11 +217,11 @@ def setting_up_and_unfinished(folder: Path) -> None:
 def devices(folder: Path) -> None:
     with tempfile.TemporaryDirectory() as data, trial_shop(folder, Path(data)) as shop:
         app = shop.app
-        app.setupToggleConfirm()
+        app._setup_ctrl.setupToggleConfirm()
         for _ in range(2):
             for digit in demo.ADMIN_PASSCODE:
-                app.setupKey(digit)
-            app.setupOk()
+                app._setup_ctrl.setupKey(digit)
+            app._setup_ctrl.setupOk()
         shop.wait(lambda: not app._setup_busy)
         app.start("Alex")
         shop.admin("settings")

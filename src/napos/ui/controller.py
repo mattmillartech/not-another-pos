@@ -101,6 +101,7 @@ from .pictures import (
 from .pictures import picture_roots as picture_roots  # noqa: PLC0414 - re-exported for tests and scripts
 from .refunding import REFUND_PRINTER_FAILED, RefundController
 from .reporting import ReportController
+from .setup_ctrl import SetupController
 from .shop_ctrl import ShopController
 from .staff import StaffController
 from .state import Good, Naming
@@ -438,14 +439,6 @@ class Controller(QObject):
         self._restored = False  # the sale on screen was being paid when the till last stopped
         self._settling = ""  # the admin finishing it in place of its clerk
         self._screen = "setup" if self.till.needs_setup else "start"
-        self._setup_confirmed = False
-        self._setup_first = ""
-        self._setup_entry = ""
-        self._setup_message = ""
-        self._setup_shop_name = self.till.shop_profile.name
-        self._setup_cash_step = self.till.shop_profile.cash_step
-        self._setup_busy = False
-        self._setup_token = 0
         self._clashes, self._clash_until = 0, 0.0  # refused passcodes that someone else has
         self._passcode_verifying = False
         self._clerk = ""
@@ -712,6 +705,14 @@ class Controller(QObject):
             go=self.go,
             parent=self,
         )
+        self._setup_ctrl = SetupController(
+            self._shell,
+            passcode_executor=lambda: self._passcode_executor,
+            clear_locked_monotonic=self._locked_monotonic.clear,
+            apply_cash_step=self._apply_cash_step,
+            set_screen=self._set_screen,
+            parent=self,
+        )
         self._emitting = False
         self._last_screen = self._screen
         self._last_nav: tuple[Any, ...] | None = None
@@ -733,6 +734,7 @@ class Controller(QObject):
         self.changed.connect(self._devices_ctrl.changed)
         self.changed.connect(self._refunds_ctrl.changed)
         self.changed.connect(self._closing_ctrl.changed)
+        self.changed.connect(self._setup_ctrl.changed)
         self.changed.connect(self._on_external_changed)
         self._bg = _BgBridge(self)
         self._bg.done.connect(self._on_bg_done)
@@ -865,6 +867,10 @@ class Controller(QObject):
     def closing(self) -> CloseController:
         return self._closing_ctrl
 
+    @Property(QObject, constant=True)
+    def setup(self) -> SetupController:
+        return self._setup_ctrl
+
     _DELEGATED_SUBCONTROLLERS: tuple[str, ...] = (
         "_corrections_ctrl",
         "_methods_ctrl",
@@ -881,6 +887,7 @@ class Controller(QObject):
         "_devices_ctrl",
         "_refunds_ctrl",
         "_closing_ctrl",
+        "_setup_ctrl",
     )
 
     if not TYPE_CHECKING:
@@ -1115,6 +1122,70 @@ class Controller(QObject):
 
     def _open_close_history(self, close_id: int) -> str:
         return self._closing_ctrl.open_close_history(close_id)
+
+    @property
+    def _setup_confirmed(self) -> bool:
+        return self._setup_ctrl.confirmed
+
+    @_setup_confirmed.setter
+    def _setup_confirmed(self, value: bool) -> None:
+        self._setup_ctrl.confirmed = value
+
+    @property
+    def _setup_first(self) -> str:
+        return self._setup_ctrl.first
+
+    @_setup_first.setter
+    def _setup_first(self, value: str) -> None:
+        self._setup_ctrl.first = value
+
+    @property
+    def _setup_entry(self) -> str:
+        return self._setup_ctrl.entry
+
+    @_setup_entry.setter
+    def _setup_entry(self, value: str) -> None:
+        self._setup_ctrl.entry = value
+
+    @property
+    def _setup_message(self) -> str:
+        return self._setup_ctrl.message
+
+    @_setup_message.setter
+    def _setup_message(self, value: str) -> None:
+        self._setup_ctrl.message = value
+
+    @property
+    def _setup_shop_name(self) -> str:
+        return self._setup_ctrl.shop_name
+
+    @_setup_shop_name.setter
+    def _setup_shop_name(self, value: str) -> None:
+        self._setup_ctrl.shop_name = value
+
+    @property
+    def _setup_cash_step(self) -> int:
+        return self._setup_ctrl.cash_step
+
+    @_setup_cash_step.setter
+    def _setup_cash_step(self, value: int) -> None:
+        self._setup_ctrl.cash_step = value
+
+    @property
+    def _setup_busy(self) -> bool:
+        return self._setup_ctrl.busy
+
+    @_setup_busy.setter
+    def _setup_busy(self, value: bool) -> None:
+        self._setup_ctrl.busy = value
+
+    @property
+    def _setup_token(self) -> int:
+        return self._setup_ctrl.token
+
+    @_setup_token.setter
+    def _setup_token(self, value: int) -> None:
+        self._setup_ctrl.token = value
 
     @property
     def _agent(self) -> AgentReview | None:
@@ -1724,147 +1795,6 @@ class Controller(QObject):
                 then()
 
         self._run_off_thread(work, done, executor=self._drawer_executor)
-
-    # ----- first-run setup -----
-
-    def _setup_view(self) -> dict[str, Any]:
-        if not self.till.needs_setup:
-            return {}
-        groups = self.till.recovery_key.split()
-        return {
-            "recoveryKey": "\n".join("   ".join(groups[at : at + 4]) for at in range(0, len(groups), 4)),
-            "confirmed": self._setup_confirmed,
-            "confirming": bool(self._setup_first),
-            "shopName": self._setup_shop_name,
-            "cashStep": self._setup_cash_step,
-            "prompt": "Type the admin passcode again"
-            if self._setup_first
-            else "Choose an admin passcode (4 to 8 digits)",
-            "dots": "\u25cf " * len(self._setup_entry),
-            "canSubmit": len(self._setup_entry) > 0,
-            "message": self._setup_message,
-        }
-
-    @Slot()
-    def setupEditShopName(self) -> None:
-        if not self.till.needs_setup:
-            return
-
-        def done(text: str) -> str:
-            self._setup_shop_name = text
-            self._setup_message = ""
-            return ""
-
-        self._naming = Naming(
-            "setup_shop_name",
-            self._setup_shop_name,
-            title="Shop name",
-            hint="Shown on the till screens and printed receipts.",
-            done=done,
-        )
-        self._emit()
-
-    @Slot(int)
-    def setupCashStep(self, step: int) -> None:
-        if not self.till.needs_setup or step not in CASH_STEPS:
-            return
-        self._setup_cash_step = step
-        self._setup_message = ""
-        self._emit()
-
-    @Slot()
-    def setupToggleConfirm(self) -> None:
-        if not self.till.needs_setup or self._setup_busy:
-            return
-        self._setup_confirmed = not self._setup_confirmed
-        self._setup_message = ""
-        self._emit()
-
-    def setupKey(self, digit: str) -> None:
-        if (
-            self.till.needs_setup
-            and not self._setup_busy
-            and digit in "0123456789"
-            and len(digit) == 1
-            and len(self._setup_entry) < DIGITS[-1]
-        ):
-            self._setup_entry += digit
-            self._setup_message = ""
-            self._emit()
-
-    @Slot(str)
-    def setupTap(self, digit: str) -> None:
-        """A digit tapped on the screen: the one that completes a passcode sends it."""
-        self.setupKey(digit)
-        if len(self._setup_entry) == (len(self._setup_first) or DIGITS[-1]):
-            self.setupOk()
-
-    @Slot()
-    def setupBack(self) -> None:
-        if self.till.needs_setup and not self._setup_busy:
-            self._setup_entry = self._setup_entry[:-1]
-            self._setup_message = ""
-            self._emit()
-
-    @Slot()
-    def setupOk(self) -> None:
-        if not self.till.needs_setup or self._setup_busy:
-            return
-        if not self._setup_confirmed:
-            self._setup_message = "Confirm that you have recorded the recovery key first."
-            self._emit()
-            return
-        code, self._setup_entry = self._setup_entry, ""
-        if not usable(code):
-            self._setup_message = "Use 4 to 8 digits."
-            self._emit()
-            return
-        if not self._setup_first:
-            self._setup_first = code
-            self._setup_message = ""
-            self._emit()
-            return
-        if code != self._setup_first:
-            self._setup_first = ""
-            self._setup_message = "They did not match. Start again."
-            self._emit()
-            return
-        profile = replace(
-            self.till.shop_profile,
-            name=self._setup_shop_name,
-            cash_step=self._setup_cash_step,
-        )
-        self._setup_busy = True
-        self._setup_token += 1
-        token = self._setup_token
-        self._setup_message = ""
-        self._emit()
-
-        def done(hashed: Any, error: Exception | None) -> None:
-            if token != self._setup_token or not self.till.needs_setup:
-                return
-            self._setup_busy = False
-            if error is not None:
-                self._setup_first = ""
-                self._setup_message = f"Not saved: {error}"
-                self._emit()
-                return
-            try:
-                self.till.complete_setup(code, shop=profile, hashed=hashed)
-            except (SaveFailed, ValueError) as save_error:
-                self._setup_first = ""
-                self._setup_message = f"Not saved: {save_error}"
-                self._emit()
-                return
-            self._locked_monotonic.clear()
-            self._setup_confirmed = False
-            self._setup_first = ""
-            self._setup_message = ""
-            self._apply_cash_step()
-            self._screen = "start"
-            self._emit()
-
-        self._run_off_thread(lambda: hash_passcode(code), done, executor=self._passcode_executor)
 
     # ----- passcodes -----
 
@@ -2797,7 +2727,7 @@ class Controller(QObject):
             **self._status_view(),
             **self._cart_view(),
             **self._sell_view(),
-            "setup": self._setup_view(),
+            "setup": self._setup_ctrl.build_view(),
             **self._backups.shell_view(),
             "unfinished": self._unfinished_view(),
             "clerks": clerks,
