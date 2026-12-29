@@ -9,6 +9,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any
 from uuid import uuid4
 
+from ..data.keys import sync_folder
 from ..domain.catalog_csv import (
     CANONICAL_HEADERS,
     FIELD_LABELS,
@@ -407,15 +408,16 @@ def write_catalog_file(folder: Path, products: list[Product], methods: dict[str,
             written.append(dest)
             with dest.open("xb") as file:
                 file.write(product.picture)
-                file.flush()
-                os.fsync(file.fileno())
             files[product.key] = dest.relative_to(folder).as_posix()
-        return write_report_file(folder, "napos-catalogue-export.csv", export_catalog_csv(products, methods, files))
+        sync_folder(sidecars)
+        exported = write_report_file(folder, "napos-catalogue-export.csv", export_catalog_csv(products, methods, files))
     except BaseException:
         for dest in written:
             dest.unlink(missing_ok=True)
         sidecars.rmdir()
         raise
+    sync_folder(folder)
+    return exported
 
 
 def write_errors_file(folder: Path, dry_run: DryRunResult) -> Path:

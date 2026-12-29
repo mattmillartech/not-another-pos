@@ -14,6 +14,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from napos.domain.catalog_csv import DryRunResult, RowError, export_errors_csv, parse_csv_bytes, starter_template_csv
+from napos.domain.sale import Product
 from napos.ui import drives, importing
 
 
@@ -429,3 +430,133 @@ def test_the_saved_template_reads_back_with_its_byte_order_mark(tmp_path: Path) 
     written = importing.write_template_file(tmp_path).read_bytes()
     assert written.startswith(b"\xef\xbb\xbf")
     assert parse_csv_bytes(written) == parse_csv_bytes(starter_template_csv().encode())
+
+
+def _pictured_products(count: int) -> list[Product]:
+    return [
+        Product(
+            key=f"item-{index}",
+            name=f"Item {index}",
+            price=100 + index,
+            category="Coffee",
+            picture=b"\xff\xd8\xff\xe0" + f"img-{index}".encode() + b"\xff\xd9",
+        )
+        for index in range(1, count + 1)
+    ]
+
+
+@pytest.mark.parametrize("picture_count", [5, 20])
+def test_write_catalog_file_uses_constant_fsync_count(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    picture_count: int,
+) -> None:
+    real_fsync = os.fsync
+    fsync_calls = 0
+
+    def counting_fsync(fd: int) -> None:
+        nonlocal fsync_calls
+        fsync_calls += 1
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", counting_fsync)
+
+    exported = importing.write_catalog_file(tmp_path, _pictured_products(picture_count), {})
+
+    assert exported == tmp_path / "napos-catalogue-export.csv"
+    assert fsync_calls == (1 if os.name == "nt" else 3)
+
+
+def test_write_catalog_file_writes_sidecars_and_csv_picture_paths(tmp_path: Path) -> None:
+    pic_a = b"\xff\xd8\xff\xe0picture-a\xff\xd9"
+    pic_b = b"\xff\xd8\xff\xe0picture-b\xff\xd9"
+    products = [
+        Product(key="espresso", name="Espresso", price=350, category="Coffee", picture=pic_a),
+        Product(key="water", name="Still Water", price=200, category="Drinks"),
+        Product(key="latte", name="Latte", price=450, category="Coffee", picture=pic_b),
+    ]
+
+    exported = importing.write_catalog_file(tmp_path, products, {})
+
+    raw = exported.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf")
+    parsed = parse_csv_bytes(raw)
+    rows_by_key = {row["key"]: row for row in parsed.rows}
+
+    assert rows_by_key["water"]["picture"] == ""
+    for key, expected_bytes in (("espresso", pic_a), ("latte", pic_b)):
+        rel = rows_by_key[key]["picture"]
+        assert rel.startswith("napos-pictures-")
+        assert rel.endswith(".jpg")
+        assert not Path(rel).is_absolute()
+        sidecar = tmp_path / rel
+        assert sidecar.is_file()
+        assert sidecar.read_bytes() == expected_bytes
+
+
+def test_write_catalog_file_rolls_back_sidecars_on_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def failing_report(*_args: object, **_kwargs: object) -> Path:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(importing, "write_report_file", failing_report)
+
+    with pytest.raises(OSError, match="disk full"):
+        importing.write_catalog_file(tmp_path, _pictured_products(3), {})
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_write_catalog_file_keeps_export_if_post_commit_folder_sync_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_sync_folder = importing.sync_folder
+    synced: list[Path] = []
+
+    def fail_on_export_folder(folder: Path) -> None:
+        synced.append(folder)
+        if folder == tmp_path:
+            raise OSError("post-commit sync failed")
+        real_sync_folder(folder)
+
+    monkeypatch.setattr(importing, "sync_folder", fail_on_export_folder)
+
+    with pytest.raises(OSError, match="post-commit sync failed"):
+        importing.write_catalog_file(tmp_path, _pictured_products(2), {})
+
+    assert len(synced) == 2
+    assert synced[0].parent == tmp_path
+    assert synced[1] == tmp_path
+    assert (tmp_path / "napos-catalogue-export.csv").is_file()
+    assert sorted(p.name for p in synced[0].iterdir()) == ["1.jpg", "2.jpg"]
+
+
+def test_write_catalog_file_zero_picture_fast_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_fsync = os.fsync
+    fsync_calls = 0
+
+    def counting_fsync(fd: int) -> None:
+        nonlocal fsync_calls
+        fsync_calls += 1
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", counting_fsync)
+    products = [
+        Product(key="tea", name="Tea", price=250, category="Drinks"),
+        Product(key="cake", name="Cake", price=400, category="Bakery"),
+    ]
+
+    exported = importing.write_catalog_file(tmp_path, products, {})
+
+    assert exported == tmp_path / "napos-catalogue-export.csv"
+    assert fsync_calls == 1
+    assert [p.name for p in tmp_path.iterdir()] == ["napos-catalogue-export.csv"]
+    parsed = parse_csv_bytes(exported.read_bytes())
+    assert [row["key"] for row in parsed.rows] == ["tea", "cake"]
+    assert all(row["picture"] == "" for row in parsed.rows)
