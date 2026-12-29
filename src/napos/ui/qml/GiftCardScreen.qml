@@ -3,7 +3,7 @@ import QtQuick
 
 Item {
     id: screen
-    required property var app
+    required property Controller app
     property var v: screen.app.view
     property var g: v.giftCards || ({})
     property var sel: g.selected || ({})
