@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
 from pathlib import Path
 from time import monotonic
 from typing import Literal
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import QRect, Qt, QUrl
 from PySide6.QtGui import QCloseEvent, QFont, QFontDatabase, QGuiApplication, QKeyEvent, QScreen
 from PySide6.QtQuick import QQuickView
 
@@ -245,10 +246,20 @@ def make_view(controller: Controller, mode: RunMode | None = None) -> QQuickView
     return view
 
 
+def _screens_separate(first: QScreen | None, second: QScreen | None) -> bool:
+    """Whether two screens are distinct and do not share any display area."""
+    if first is None or second is None or first == second:
+        return False
+    try:
+        return not first.geometry().intersects(second.geometry())
+    except RuntimeError:
+        return False
+
+
 def other_screen(screens: list[QScreen], mine: QScreen) -> QScreen | None:
     """A screen showing something other than the clerk's, or None: a duplicated display is not one."""
     for screen in screens:
-        if screen is not mine and not screen.geometry().intersects(mine.geometry()):
+        if _screens_separate(screen, mine):
             return screen
     return None
 
@@ -259,6 +270,12 @@ class CustomerView(QQuickView):
     def __init__(self, controller: Controller, screen: QScreen) -> None:
         super().__init__()
         self.controller = controller  # must outlive the screens
+        self._closed = False
+        self._till_view: QQuickView | None = None
+        self._customer_screen: QScreen | None = None
+        self._till_screen: QScreen | None = None
+        self._watched_app: QGuiApplication | None = None
+        self._watching_screen_changes = False
         self.setTitle("Not Another POS (customer)")
         self.setFlags(
             Qt.WindowType.Window
@@ -274,9 +291,161 @@ class CustomerView(QQuickView):
         self.setScreen(screen)
         self.setGeometry(screen.geometry())
 
+    def watch_screen(self, till_view: QQuickView, screen: QScreen | None = None) -> None:
+        """Close this window if its screen disconnects, matches the till's screen, or overlaps it."""
+        if self._closed:
+            return
+        self._unwatch_screens()
+        self._till_view = till_view
+        customer_screen = self.screen() if screen is None else screen
+        till_screen = till_view.screen()
+        if not _screens_separate(customer_screen, till_screen):
+            self._dismiss()
+            return
+        app = QGuiApplication.instance()
+        if isinstance(app, QGuiApplication):
+            app.screenRemoved.connect(self._on_screen_removed)
+            self._watched_app = app
+        self.screenChanged.connect(self._on_customer_screen_changed)
+        self._watching_screen_changes = True
+        till_view.screenChanged.connect(self._on_till_screen_changed)
+        self._customer_screen = customer_screen
+        self._till_screen = till_screen
+        self._connect_customer_geometry()
+        self._connect_till_geometry()
+
+    def _connect_customer_geometry(self) -> None:
+        if self._customer_screen is not None:
+            self._customer_screen.geometryChanged.connect(self._on_customer_geometry_changed)
+
+    def _disconnect_customer_geometry(self) -> None:
+        if self._customer_screen is not None:
+            with suppress(RuntimeError, TypeError):
+                self._customer_screen.geometryChanged.disconnect(self._on_customer_geometry_changed)
+            self._customer_screen = None
+
+    def _connect_till_geometry(self) -> None:
+        if self._till_screen is not None:
+            self._till_screen.geometryChanged.connect(self._on_till_geometry_changed)
+
+    def _disconnect_till_geometry(self) -> None:
+        if self._till_screen is not None:
+            with suppress(RuntimeError, TypeError):
+                self._till_screen.geometryChanged.disconnect(self._on_till_geometry_changed)
+            self._till_screen = None
+
+    def _on_screen_removed(self, screen: QScreen) -> None:
+        if self._closed:
+            return
+        if screen == self._customer_screen or screen == self.screen():
+            self._dismiss()
+            return
+        if screen == self._till_screen:
+            self._disconnect_till_geometry()
+            new_till_screen = self._till_view.screen() if self._till_view is not None else None
+            if new_till_screen == screen or not _screens_separate(self._customer_screen, new_till_screen):
+                self._dismiss()
+                return
+            self._till_screen = new_till_screen
+            self._connect_till_geometry()
+            return
+        if not _screens_separate(self._customer_screen, self._till_screen):
+            self._dismiss()
+
+    def _on_customer_screen_changed(self, screen: QScreen | None) -> None:
+        if self._closed:
+            return
+        self._disconnect_customer_geometry()
+        if not _screens_separate(screen, self._till_screen):
+            self._dismiss()
+            return
+        self._customer_screen = screen
+        self._connect_customer_geometry()
+
+    def _on_till_screen_changed(self, screen: QScreen | None) -> None:
+        if self._closed:
+            return
+        self._disconnect_till_geometry()
+        if not _screens_separate(self._customer_screen, screen):
+            self._dismiss()
+            return
+        self._till_screen = screen
+        self._connect_till_geometry()
+
+    def _on_customer_geometry_changed(self, geometry: QRect) -> None:
+        if self._closed:
+            return
+        if self._customer_screen is None or self._till_screen is None or self._customer_screen == self._till_screen:
+            self._dismiss()
+            return
+        try:
+            overlaps = geometry.intersects(self._till_screen.geometry())
+        except RuntimeError:
+            overlaps = True
+        if overlaps:
+            self._dismiss()
+
+    def _on_till_geometry_changed(self, geometry: QRect) -> None:
+        if self._closed:
+            return
+        if self._customer_screen is None or self._till_screen is None or self._customer_screen == self._till_screen:
+            self._dismiss()
+            return
+        try:
+            overlaps = self._customer_screen.geometry().intersects(geometry)
+        except RuntimeError:
+            overlaps = True
+        if overlaps:
+            self._dismiss()
+
+    def _unwatch_screens(self) -> None:
+        self._disconnect_customer_geometry()
+        self._disconnect_till_geometry()
+        if self._watched_app is not None:
+            with suppress(RuntimeError, TypeError):
+                self._watched_app.screenRemoved.disconnect(self._on_screen_removed)
+            self._watched_app = None
+        if self._watching_screen_changes:
+            with suppress(RuntimeError, TypeError):
+                self.screenChanged.disconnect(self._on_customer_screen_changed)
+            self._watching_screen_changes = False
+        if self._till_view is not None:
+            with suppress(RuntimeError, TypeError):
+                self._till_view.screenChanged.disconnect(self._on_till_screen_changed)
+            self._till_view = None
+        self._customer_screen = None
+        self._till_screen = None
+
+    def _teardown(self) -> None:
+        self._closed = True
+        self._unwatch_screens()
+        if not self.source().isEmpty():
+            self.setSource(QUrl())
+
+    def _dismiss(self) -> None:
+        if self._closed:
+            return
+        till_view = self._till_view
+        self.close()
+        if till_view is not None:
+            with suppress(RuntimeError):
+                till_view.requestActivate()
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        self._teardown()
+        super().closeEvent(event)
+
+    def close(self) -> bool:
+        self._teardown()
+        return super().close()
+
 
 def make_customer_view(controller: Controller, till_view: QQuickView) -> CustomerView | None:
     """The customer's window on the other screen, when this computer has one."""
     screens = QGuiApplication.screens()
     screen = other_screen(screens, till_view.screen()) if len(screens) > 1 else None
-    return None if screen is None else CustomerView(controller, screen)
+    if screen is None:
+        return None
+    customer = CustomerView(controller, screen)
+    customer.watch_screen(till_view, screen)
+    return customer

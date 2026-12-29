@@ -251,7 +251,8 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             if customer is not None:
                 customer.close()
-                customer.setSource(QUrl())
+                if not customer.source().isEmpty():
+                    customer.setSource(QUrl())
             if view is not None:
                 view.setSource(QUrl())  # take the screens down while what they read still exists
             if controller is not None:

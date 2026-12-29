@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Any, cast
 
-from PySide6.QtCore import QRect
-from PySide6.QtGui import QGuiApplication
+import pytest
+from PySide6.QtCore import QObject, QRect, QUrl, Signal
+from PySide6.QtGui import QGuiApplication, QScreen
 from PySide6.QtTest import QTest
 from ui_helpers import admin, assert_no_text_overlap, sell, visible_words
 
@@ -111,4 +112,258 @@ def test_one_screen_opens_no_customer_window(app: QGuiApplication) -> None:
         assert len(QGuiApplication.screens()) == 1
         assert make_customer_view(controller, till) is None
     finally:
+        till.close()
+
+
+class _FakeScreen(QObject):
+    geometryChanged = Signal(QRect)
+
+    def __init__(self, rect: QRect) -> None:
+        super().__init__()
+        self._rect = rect
+
+    def geometry(self) -> QRect:
+        return self._rect
+
+    def set_geometry(self, rect: QRect) -> None:
+        self._rect = rect
+        self.geometryChanged.emit(rect)
+
+
+def _adjacent_rect(other: QRect) -> QRect:
+    return QRect(other.x() + other.width(), other.y(), 1024, 768)
+
+
+def test_customer_view_closes_when_its_screen_is_removed(app: QGuiApplication, monkeypatch: pytest.MonkeyPatch) -> None:
+    controller = signed_in()
+    till = make_view(controller)
+    customer_screen = app.screens()[0]
+    till_screen = _FakeScreen(_adjacent_rect(customer_screen.geometry()))
+    monkeypatch.setattr(till, "screen", lambda: till_screen)
+    monkeypatch.setattr(QGuiApplication, "screens", staticmethod(lambda: [till_screen, customer_screen]))
+
+    activated = 0
+    real_activate = till.requestActivate
+
+    def count_activate() -> None:
+        nonlocal activated
+        activated += 1
+        real_activate()
+
+    monkeypatch.setattr(till, "requestActivate", count_activate)
+
+    customer = make_customer_view(controller, till)
+    assert customer is not None
+    try:
+        till.show()
+        customer.show()
+        QTest.qWait(20)
+        assert till.isVisible()
+        assert customer.isVisible()
+        assert not customer.source().isEmpty()
+
+        app.screenRemoved.emit(customer_screen)
+        QTest.qWait(20)
+
+        assert not customer.isVisible()
+        assert customer.source().isEmpty()
+        assert till.isVisible()
+        assert activated == 1
+
+        # Handlers are disconnected and subsequent signals or close calls are safe no-ops.
+        app.screenRemoved.emit(customer_screen)
+        customer_screen.geometryChanged.emit(till_screen.geometry())
+        assert activated == 1
+        customer.close()
+    finally:
+        customer.close()
+        till.close()
+
+
+def test_customer_view_closes_when_moved_onto_till_screen(
+    app: QGuiApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller = signed_in()
+    till = make_view(controller)
+    till_screen = till.screen()
+    customer_screen = _FakeScreen(_adjacent_rect(till_screen.geometry()))
+    real_set_screen = CustomerView.setScreen
+
+    def set_screen_or_ignore(self: CustomerView, screen: QScreen) -> None:
+        if isinstance(screen, QScreen):
+            real_set_screen(self, screen)
+
+    monkeypatch.setattr(CustomerView, "setScreen", set_screen_or_ignore)
+    monkeypatch.setattr(QGuiApplication, "screens", staticmethod(lambda: [till_screen, customer_screen]))
+
+    activated = 0
+    real_activate = till.requestActivate
+
+    def count_activate() -> None:
+        nonlocal activated
+        activated += 1
+        real_activate()
+
+    monkeypatch.setattr(till, "requestActivate", count_activate)
+
+    customer = make_customer_view(controller, till)
+    assert customer is not None
+    try:
+        till.show()
+        customer.show()
+        QTest.qWait(20)
+        assert till.isVisible()
+        assert customer.isVisible()
+
+        customer.screenChanged.emit(till_screen)
+        QTest.qWait(20)
+
+        assert not customer.isVisible()
+        assert customer.source().isEmpty()
+        assert till.isVisible()
+        assert activated == 1
+    finally:
+        customer.close()
+        till.close()
+
+
+def test_customer_view_closes_when_till_moves_onto_customer_screen(
+    app: QGuiApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller = signed_in()
+    till = make_view(controller)
+    customer_screen = app.screens()[0]
+    till_screen = _FakeScreen(_adjacent_rect(customer_screen.geometry()))
+    monkeypatch.setattr(till, "screen", lambda: till_screen)
+    monkeypatch.setattr(QGuiApplication, "screens", staticmethod(lambda: [till_screen, customer_screen]))
+
+    activated = 0
+    real_activate = till.requestActivate
+
+    def count_activate() -> None:
+        nonlocal activated
+        activated += 1
+        real_activate()
+
+    monkeypatch.setattr(till, "requestActivate", count_activate)
+
+    customer = make_customer_view(controller, till)
+    assert customer is not None
+    try:
+        till.show()
+        customer.show()
+        QTest.qWait(20)
+        assert customer.isVisible()
+
+        till.screenChanged.emit(customer_screen)
+        QTest.qWait(20)
+
+        assert not customer.isVisible()
+        assert customer.source().isEmpty()
+        assert till.isVisible()
+        assert activated == 1
+    finally:
+        customer.close()
+        till.close()
+
+
+@pytest.mark.parametrize("which_screen", ["customer", "till"])
+def test_customer_view_closes_when_geometry_overlaps_till(
+    app: QGuiApplication, monkeypatch: pytest.MonkeyPatch, which_screen: str
+) -> None:
+    controller = signed_in()
+    till = make_view(controller)
+    customer_screen = app.screens()[0]
+    till_screen = _FakeScreen(_adjacent_rect(customer_screen.geometry()))
+    monkeypatch.setattr(till, "screen", lambda: till_screen)
+    monkeypatch.setattr(QGuiApplication, "screens", staticmethod(lambda: [till_screen, customer_screen]))
+
+    activated = 0
+    real_activate = till.requestActivate
+
+    def count_activate() -> None:
+        nonlocal activated
+        activated += 1
+        real_activate()
+
+    monkeypatch.setattr(till, "requestActivate", count_activate)
+
+    customer = make_customer_view(controller, till)
+    assert customer is not None
+    try:
+        till.show()
+        customer.show()
+        QTest.qWait(20)
+        assert customer.isVisible()
+
+        # A non-overlapping geometry change keeps the customer display open.
+        if which_screen == "customer":
+            customer_screen.geometryChanged.emit(
+                QRect(customer_screen.geometry().x(), customer_screen.geometry().y(), 640, 480)
+            )
+        else:
+            till_screen.set_geometry(QRect(till_screen.geometry().x() + 100, 0, 1024, 768))
+        QTest.qWait(20)
+        assert customer.isVisible()
+        assert activated == 0
+
+        # Switching into mirrored/overlapping geometry closes the customer display.
+        if which_screen == "customer":
+            customer_screen.geometryChanged.emit(till_screen.geometry())
+        else:
+            till_screen.set_geometry(customer_screen.geometry())
+        QTest.qWait(20)
+
+        assert not customer.isVisible()
+        assert customer.source().isEmpty()
+        assert till.isVisible()
+        assert activated == 1
+    finally:
+        customer.close()
+        till.close()
+
+
+def test_closing_customer_view_early_keeps_till_running_and_shuts_down_cleanly(
+    app: QGuiApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller = signed_in()
+    till = make_view(controller)
+    customer_screen = app.screens()[0]
+    till_screen = _FakeScreen(_adjacent_rect(customer_screen.geometry()))
+    monkeypatch.setattr(till, "screen", lambda: till_screen)
+    monkeypatch.setattr(QGuiApplication, "screens", staticmethod(lambda: [till_screen, customer_screen]))
+
+    quit_calls = 0
+    till.visibleChanged.connect(lambda shown: None if shown else _increment())
+
+    def _increment() -> None:
+        nonlocal quit_calls
+        quit_calls += 1
+
+    customer = make_customer_view(controller, till)
+    assert customer is not None
+    try:
+        till.show()
+        customer.show()
+        QTest.qWait(20)
+
+        app.screenRemoved.emit(customer_screen)
+        QTest.qWait(20)
+
+        assert not customer.isVisible()
+        assert till.isVisible()
+        assert quit_calls == 0
+
+        # Final cleanup mirroring __main__.py runs cleanly even after CustomerView closed earlier.
+        customer.close()
+        if not customer.source().isEmpty():
+            customer.setSource(QUrl())
+        assert customer.source().isEmpty()
+
+        # Closing TillView afterwards triggers the app quit signal.
+        till.close()
+        QTest.qWait(20)
+        assert quit_calls == 1
+    finally:
+        customer.close()
         till.close()
