@@ -61,6 +61,7 @@ if TYPE_CHECKING:
     from ..services.day_close import DaySummary
     from ..services.refunds import RefundDesk
     from ..services.till import Till
+    from .controller import _DeliveryDraft
     from .importing import CatalogImportDesk
     from .picking import Picking
     from .workers import DaemonPool
@@ -119,6 +120,10 @@ class ControllerHost:
         _admin_category: str
         _admin_group: str
         _admin_page: int
+        _delivery_lines: list[_DeliveryDraft]
+        _delivery_edit_key: str
+        _delivery_supplier: str
+        _delivery_product_page: int
         _known_categories: list[str]
         _choosing: Picking | None
         _bg_executor: DaemonPool

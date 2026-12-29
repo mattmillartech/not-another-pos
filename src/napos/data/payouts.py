@@ -301,6 +301,22 @@ class PayoutStore:
             self._unpaid = stamp, tuple(rows)
         return rows
 
+    def selected_unpaid(self, ids: set[int]) -> list[Receipt]:
+        """Include older selected stock without loading the entire delivery history."""
+        ordered = sorted(ids, reverse=True)
+        rows: list[Receipt] = []
+        for start in range(0, len(ordered), 500):
+            batch = tuple(ordered[start : start + 500])
+            marks = ",".join("?" for _ in batch)
+            rows.extend(
+                self._receipts(
+                    f"m.id IN ({marks}) AND NOT EXISTS (SELECT 1 FROM payout_receipt l WHERE l.movement_id = m.id"
+                    " AND NOT EXISTS (SELECT 1 FROM payout r WHERE r.reverses = l.payout_id)) ORDER BY m.id DESC",
+                    batch,
+                )
+            )
+        return rows
+
     def receipts_for(self, number: int) -> list[Receipt]:
         return self._receipts(
             "m.id IN (SELECT movement_id FROM payout_receipt WHERE payout_id = ?) ORDER BY m.id", (number,)
