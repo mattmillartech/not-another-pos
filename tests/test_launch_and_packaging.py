@@ -670,3 +670,26 @@ def test_linux_install_runtime_generated_launchers_isolate_env_and_forward_args(
         assert str(poison_pythonpath) not in payload["path"]
         assert str(user_site) not in payload["path"]
         assert site.getusersitepackages() not in payload["path"]
+
+
+def test_locked_runtime_dependencies_use_pyside6_essentials_only() -> None:
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    declared_deps = pyproject["project"]["dependencies"]
+    declared_names = {
+        re.sub(r"[-_.]+", "-", re.split(r"[<>=!~;\s\[]", dep, maxsplit=1)[0]).lower() for dep in declared_deps
+    }
+    assert "pyside6-essentials" in declared_names
+    assert "pyside6" not in declared_names
+
+    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    packages_by_name = {re.sub(r"[-_.]+", "-", pkg["name"]).lower(): pkg for pkg in lock["package"]}
+
+    forbidden = {"pyside6", "pyside6-webengine", "pyside6-addons", "pyside6-pdf"}
+    unexpected = sorted(forbidden & packages_by_name.keys())
+    assert not unexpected, f"Unexpected PySide6 packages in uv.lock: {unexpected}"
+
+    for required in ("pyside6-essentials", "shiboken6"):
+        assert required in packages_by_name, f"Missing {required} in uv.lock"
+        wheels = packages_by_name[required].get("wheels", [])
+        assert wheels, f"Expected wheel entries for {required} in uv.lock"
+        assert all(wheel.get("hash") for wheel in wheels), f"Missing wheel hashes for {required} in uv.lock"
