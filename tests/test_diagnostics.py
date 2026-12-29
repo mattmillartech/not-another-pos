@@ -177,6 +177,66 @@ def test_sys_and_threading_excepthooks_log_tracebacks_and_delegate(
     assert "ValueError: worker thread boom" in content
 
 
+def test_default_excepthooks_redact_secrets_on_stderr_and_preserve_keyboard_interrupt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_stderr = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", fake_stderr)
+    monkeypatch.setattr(sys, "excepthook", sys.__excepthook__)
+    monkeypatch.setattr(threading, "excepthook", threading.__excepthook__)
+
+    raw_key_bytes = bytes(range(32))
+    spaced_key = recovery_text(raw_key_bytes)
+    bearer_token = "eyJhbGciOiJIUzI1NiJ9.supersecret.signature"
+
+    session = diagnostics.bootstrap_diagnostics(trial_dir=tmp_path / "default-hook-trial")
+    try:
+        try:
+            raise RuntimeError(
+                f"ERR_SYNC_500 key={spaced_key} passcode=9876 "
+                f"customer=bob@example.com Authorization: Bearer {bearer_token}"
+            )
+        except RuntimeError:
+            exc_type, exc_value, exc_tb = sys.exc_info()
+            assert exc_type is not None and exc_value is not None
+            sys.excepthook(exc_type, exc_value, exc_tb)
+
+        def _worker() -> None:
+            raise ValueError("ERR_WORKER_502 Authorization: Basic dXNlcjpzZWNyZXQ= email=carol@example.com")
+
+        worker = threading.Thread(target=_worker, name="sync-worker")
+        worker.start()
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+
+        sys.excepthook(KeyboardInterrupt, KeyboardInterrupt("operator-stop"), None)
+    finally:
+        session.close()
+
+    stderr_text = fake_stderr.getvalue()
+    log_text = (tmp_path / "default-hook-trial" / "logs" / "napos.log").read_text(encoding="utf-8")
+
+    for output in (stderr_text, log_text):
+        assert spaced_key not in output
+        assert "9876" not in output
+        assert "bob@example.com" not in output
+        assert bearer_token not in output
+        assert "dXNlcjpzZWNyZXQ=" not in output
+        assert "carol@example.com" not in output
+        assert "ERR_SYNC_500" in output
+        assert "ERR_WORKER_502" in output
+        assert "[REDACTED_KEY]" in output
+        assert "[REDACTED_EMAIL]" in output
+        assert "Authorization: [REDACTED]" in output
+        assert "CRITICAL napos.crash Unhandled exception" in output
+        assert "CRITICAL napos.crash Unhandled exception in thread sync-worker" in output
+
+    assert stderr_text.count("Traceback (most recent call last):") == 2
+    assert "Exception in thread sync-worker:" not in stderr_text
+    assert "KeyboardInterrupt: operator-stop" in stderr_text
+    assert "KeyboardInterrupt" not in log_text
+
+
 def test_qt_message_handler_routes_warnings_to_napos_qt_logger(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "stderr", None)
     session = diagnostics.bootstrap_diagnostics(trial_dir=tmp_path / "qt-trial", install_qt=True)
@@ -206,12 +266,38 @@ def test_privacy_filter_redacts_secrets_and_preserves_error_codes(
     safe_message = "the receipt did not print: printer_offline (Errno 28)"
     assert diagnostics.sanitize_text(safe_message) == safe_message
 
+    assert (
+        diagnostics.sanitize_text("Authorization: Bearer eyJ.secret.jwt ERR_HTTP_401")
+        == "Authorization: [REDACTED] ERR_HTTP_401"
+    )
+    assert (
+        diagnostics.sanitize_text("Authorization: Basic dXNlcjpwYXNz, ERR_HTTP_401")
+        == "Authorization: [REDACTED], ERR_HTTP_401"
+    )
+    assert (
+        diagnostics.sanitize_text("Authorization: Token tok_live_abc123; ERR_TOKEN_REVOKED")
+        == "Authorization: [REDACTED]; ERR_TOKEN_REVOKED"
+    )
+    assert (
+        diagnostics.sanitize_text("Authorization: Digest opaque9876 'ERR_DIGEST_401'")
+        == "Authorization: [REDACTED] 'ERR_DIGEST_401'"
+    )
+    assert (
+        diagnostics.sanitize_text("Authorization=Bearer tok_eq_456\nERR_NEXT_LINE")
+        == "Authorization=[REDACTED]\nERR_NEXT_LINE"
+    )
+    assert diagnostics.sanitize_text("Authorization:\nERR_NEXT_LINE") == "Authorization:\nERR_NEXT_LINE"
+
     session = diagnostics.bootstrap_diagnostics(trial_dir=tmp_path / "privacy-trial")
     try:
         log = logging.getLogger("napos.services.till")
         log.warning("recovery failure key=%s spaced=%s", continuous_key, spaced_key)
         log.warning(
             "PRAGMA key = \"x'%s'\" passcode=1234 customer=alice@example.com hash=%s", continuous_key, argon_hash
+        )
+        log.warning(
+            "upstream rejected Authorization: Bearer bearer_secret_123 "
+            "Authorization: Basic basic_secret_456 Authorization: Token token_secret_789 ERR_UPSTREAM_401"
         )
         log.warning("%s", safe_message)
         try:
@@ -228,11 +314,16 @@ def test_privacy_filter_redacts_secrets_and_preserves_error_codes(
     assert argon_hash not in content
     assert "1234" not in content
     assert "alice@example.com" not in content
+    assert "bearer_secret_123" not in content
+    assert "basic_secret_456" not in content
+    assert "token_secret_789" not in content
     assert "[REDACTED_KEY]" in content
     assert "[REDACTED_HASH]" in content
     assert "[REDACTED_EMAIL]" in content
+    assert "Authorization: [REDACTED]" in content
     assert safe_message in content
     assert "ERR_KEY_INVALID" in content
+    assert "ERR_UPSTREAM_401" in content
 
 
 def test_bootstrap_degrades_gracefully_when_disk_or_permissions_fail(

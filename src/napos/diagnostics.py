@@ -37,8 +37,13 @@ _SPACED_RECOVERY_KEY_RE = re.compile(r"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{4}[\s-]){1
 _CONTINUOUS_RECOVERY_KEY_RE = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{64,}(?![0-9A-Fa-f])")
 _PRAGMA_KEY_RE = re.compile(r"(?i)(PRAGMA\s+key\s*=\s*)(?:\"[^\"]*\"|'[^']*'|[^\s;]+)")
 _ARGON2_HASH_RE = re.compile(r"\$argon2(?:id|i|d)\$[^\s'\"`]+")
+_AUTH_HEADER_RE = re.compile(
+    r"(?i)\b(authorization)([ \t]*[:=][ \t]*)"
+    r"(?:(?:bearer|basic|token|digest)[ \t]+)?"
+    r"(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s,;'\"]+)"
+)
 _SECRET_KV_RE = re.compile(
-    r"(?i)\b(passcode|password|recovery[_\s-]?key|secret|token|api[_\s-]?key|authorization)\b"
+    r"(?i)\b(passcode|password|recovery[_\s-]?key|secret|token|api[_\s-]?key)\b"
     r"(\s*[:=]\s*)"
     r"(?:\"[^\"]*\"|'[^']*'|[^\s,;'\"]\S*)"
 )
@@ -51,6 +56,7 @@ def sanitize_text(text: str) -> str:
     result = _ARGON2_HASH_RE.sub("[REDACTED_HASH]", result)
     result = _SPACED_RECOVERY_KEY_RE.sub("[REDACTED_KEY]", result)
     result = _CONTINUOUS_RECOVERY_KEY_RE.sub("[REDACTED_KEY]", result)
+    result = _AUTH_HEADER_RE.sub(r"\1\2[REDACTED]", result)
     result = _SECRET_KV_RE.sub(r"\1\2[REDACTED]", result)
     result = _EMAIL_RE.sub("[REDACTED_EMAIL]", result)
     return result
@@ -392,10 +398,13 @@ def bootstrap_diagnostics(
         exc_value: BaseException,
         exc_tb: TracebackType | None,
     ) -> None:
-        if not issubclass(exc_type, KeyboardInterrupt):
-            crash_logger.critical("Unhandled exception", exc_info=(exc_type, exc_value, exc_tb))
-            session.flush()
-        previous_sys_hook(exc_type, exc_value, exc_tb)
+        if issubclass(exc_type, KeyboardInterrupt):
+            previous_sys_hook(exc_type, exc_value, exc_tb)
+            return
+        crash_logger.critical("Unhandled exception", exc_info=(exc_type, exc_value, exc_tb))
+        session.flush()
+        if previous_sys_hook is not sys.__excepthook__:
+            previous_sys_hook(exc_type, exc_value, exc_tb)
 
     session._previous_sys_excepthook = previous_sys_hook
     session._installed_sys_excepthook = _sys_excepthook
@@ -415,7 +424,8 @@ def bootstrap_diagnostics(
             else:
                 crash_logger.critical("Unhandled exception in thread %s: %s", thread_name, args.exc_type.__name__)
             session.flush()
-        previous_threading_hook(args)
+        if previous_threading_hook is not threading.__excepthook__:
+            previous_threading_hook(args)
 
     session._previous_threading_excepthook = previous_threading_hook
     session._installed_threading_excepthook = _threading_excepthook
