@@ -101,7 +101,7 @@ from .devices import TEST_SLIP, after, devices_view, scale_line, scan_summary
 from .gift_cards import GiftCards
 from .importing import CatalogImportDesk, FolderPicker, write_catalog_file, write_errors_file, write_template_file
 from .invoicing import Invoicing
-from .methods import SettingUpMethods
+from .methods import MethodsController
 from .paying import PayingController
 from .paying_out import PayingOut, demo_payees
 from .picking import UNGROUPED, Choosing, Picking
@@ -456,7 +456,6 @@ class Controller(
     ManagingCustomers,
     Correcting,
     Reporting,
-    SettingUpMethods,
     Choosing,
     QObject,
 ):
@@ -603,7 +602,15 @@ class Controller(
         self._start_invoicing(self.till.cash_step)
         self._start_customers()
         self._start_correcting()
-        self._new_methods()
+        self._methods_ctrl = MethodsController(
+            self._shell,
+            sale=lambda: self.sale,
+            get_entry=lambda: self._entry,
+            set_entry=self._set_entry,
+            take_marks=self._take_marks,
+            parent=self,
+        )
+        self.changed.connect(self._methods_ctrl.changed)
         self._staff_ctrl = StaffController(
             self._shell,
             pending_owner=lambda: self._owner if self._restored and self.sale.lines else "",
@@ -711,6 +718,9 @@ class Controller(
         def staff(self) -> StaffController: ...
 
         @property
+        def methods(self) -> MethodsController: ...
+
+        @property
         def paying(self) -> PayingController: ...
     else:
 
@@ -722,6 +732,10 @@ class Controller(
         def staff(self) -> StaffController:
             return self._staff_ctrl
 
+        @Property(MethodsController, constant=True)
+        def methods(self) -> MethodsController:
+            return self._methods_ctrl
+
         @Property(PayingController, constant=True)
         def paying(self) -> PayingController:
             return self._paying_ctrl
@@ -732,6 +746,9 @@ class Controller(
         if isinstance(app, QGuiApplication):
             return app.styleHints().mouseDoubleClickInterval()
         return 400
+
+    def _set_entry(self, value: str) -> None:
+        self._entry = value
 
     def _clear_good_message(self) -> None:
         if isinstance(self._message, Good):
@@ -901,7 +918,7 @@ class Controller(
             self._device_scan = None
         if self.till.switched_off:
             names, self.till.switched_off = ", ".join(self.till.switched_off), []
-            self._sync_methods()
+            self._methods_ctrl.sync_methods()
             message = f"{message} {names} is now switched off: no product is marked for it.".strip()
         self._message = message
         if self._admin not in self.products:  # a till that started with no products has some after an import
@@ -2247,7 +2264,7 @@ class Controller(
             "reports": self._reports_view() if self._screen == "reports" and self._elevated else {},
             "invoices": self._invoices_view() if self._screen == "invoices" and self._elevated else {},
             "customers": self._customers_view() if self._screen == "customers" and self._elevated else {},
-            "methods": self._methods_view() if self._screen == "methods" and self._elevated else {},
+            "methods": self._methods_ctrl.build_view() if self._screen == "methods" and self._elevated else {},
             "staff": self._staff_ctrl.build_view() if self._screen == "staff" and self._elevated else {},
             "shopSettings": self._shop_view() if self._screen == "shop" and self._elevated else {},
             "hasHardware": self.hardware is not None,
@@ -3580,7 +3597,7 @@ class Controller(
         if screen == "customers" and self._screen != "customers":
             self._new_customers()
         if screen == "methods" and self._screen != "methods":
-            self._new_methods()
+            self._methods_ctrl.reset()
         if screen != "staff":
             self._payout_panel = False
         if screen == "staff" and self._screen != "staff":
@@ -5319,7 +5336,7 @@ class Controller(
                 return self._payouts.pricing
             return False
         if screen == "methods":
-            return self._methods.pricing
+            return self._methods_ctrl.desk.pricing
         return False
 
     @property
@@ -6696,7 +6713,7 @@ class Controller(
             self._emit(str(error))
             return
         if name:
-            self._sync_methods()
+            self._methods_ctrl.sync_methods()
             self._emit(f"{name} is switched on again.")
 
     @Slot()
