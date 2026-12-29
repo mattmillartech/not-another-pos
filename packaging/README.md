@@ -9,7 +9,7 @@ Packages for Not Another POS and fullscreen kiosk startup on the target operatin
 | Fedora `.rpm` (x86_64) | `fedora/not-another-pos.spec` | Fedora's `python3` | `/usr/lib/napos-runtime` |
 | Windows 10/11 installer (x64), per user | `windows/napos.iss` | Its own Python 3.15 | `%LOCALAPPDATA%\Programs\Not Another POS` |
 
-All of them carry the runtime dependencies from `uv.lock`, checked against its hashes, and install `napos` or a shortcut for it. The optional agent connector (`napos-mcp`, the `agent` extra) is not packaged. The Arch and Fedora packages must be rebuilt after the distribution moves to a new Python minor version.
+All of them carry the runtime dependencies from `uv.lock`, checked against its hashes, and install `napos` or a shortcut for it. The optional agent connector (`napos-mcp`, the `agent` extra) and local web administration (`web` extra) are not packaged. The Arch and Fedora packages must be rebuilt after the distribution moves to a new Python minor version.
 
 `pyproject.toml` is the single source of truth for the version. When cutting a release, update it, `pkgver` in the PKGBUILD, `Version` and `%changelog` in the spec and `debian/changelog`.
 

@@ -151,7 +151,7 @@ A backup of a running till does not check the log: the till did when it started.
 3. **Install.** Real peripherals, kiosk startup, backup warning, update and rollback drills. Test unplugging each device during a sale.
 4. **Trial.** Shadow the incumbent with isolated records and no duplicate charges or drawer actions. Compare sales, discounts, returns, payouts and totals per tender at close. Resolve every difference and prove restore before switching.
 
-Each gate requires passing CI, hands-on checks of its screens at 1024×768 and updated instructions. Accounting integration is out of scope. For trial tills, see [local web administration](web-admin.md) for browser edits and the [agent connector](agent-connector.md) for catalogue proposals.
+Each gate requires passing CI, hands-on checks of its screens at 1024×768 and updated instructions. Accounting integration is out of scope. For trial tills, see [local web administration](web-admin.md) for experimental browser edits and the [agent connector](agent-connector.md) for catalogue proposals.
 
 ## Install and operate
 
