@@ -1633,7 +1633,7 @@ class Controller(
         cleared = replace(person, passcode="", failures=0, locked_until=0.0)
         if self._save(lambda: self.till.keep([cleared])):
             self._locked_monotonic.pop(name, None)
-            self._emit()
+            self._emit(Good(f"{name}'s passcode removed."))
 
     # ----- what the screens read -----
 
@@ -5497,10 +5497,6 @@ class Controller(
             for line in self.sale.priced()
         ]
 
-    def _receipt_lines(self) -> list[str]:
-        """Each line of the sale on screen as the customer pays it."""
-        return format_receipt_lines(self._sale_receipt_lines())
-
     def _receipt(self, number: int, lines: list[str], change: int) -> tuple[str, ...]:
         """The whole receipt for the sale on screen, for the printer."""
         sale = self.sale
@@ -6959,7 +6955,7 @@ class Controller(
         except SaveFailed as error:
             self._emit(f"Not saved: {error}")
             return
-        self._emit()
+        self._emit(Good(f"{name} now uses everyone's payout limits."))
 
     def _limited_clerk(self) -> str:
         """The clerk picked on the Staff screen, if limits apply to them (an admin has none)."""
