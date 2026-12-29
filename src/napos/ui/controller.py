@@ -2940,10 +2940,12 @@ class Controller(
     def _stock_history_view(self, product: Product) -> dict[str, Any]:
         if product.stock is None:
             return {"rows": [], "page": 0, "pages": 1, "total": 0}
-        _, total = self.till.stock_history(product.key, limit=0, offset=0)
+        requested = max(0, self._history_page)
+        movements, total = self.till.stock_history(product.key, limit=HISTORY_ROWS, offset=requested * HISTORY_ROWS)
         pages = max((total - 1) // HISTORY_ROWS + 1, 1)
-        page = max(0, min(self._history_page, pages - 1))
-        movements, _ = self.till.stock_history(product.key, limit=HISTORY_ROWS, offset=page * HISTORY_ROWS)
+        page = min(requested, pages - 1)
+        if page != requested and total:
+            movements, total = self.till.stock_history(product.key, limit=HISTORY_ROWS, offset=page * HISTORY_ROWS)
         rows = []
         for m in movements:
             sign = "+" if m.quantity > 0 else "-" if m.quantity < 0 else ""
@@ -7796,7 +7798,7 @@ class Controller(
         ]
         cards = payments.stored_value
         total_sales = sum(sales for _, sales, _ in by_method) - cards.issued - cards.reloaded
-        total_refunds = sum(refunds for _, _, refunds in by_method)
+        total_refunds = sum(refunds for _, _, refunds in by_method) - cards.refunded
         invoices_paid = ", ".join(f"{way} {money(paid)}" for way, paid in payments.invoices)
         self._set_close_done(
             at=record.at,

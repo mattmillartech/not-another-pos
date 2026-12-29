@@ -989,32 +989,48 @@ class Store:
         """Paged stock movements for a product, newest first, with running balances matching `stock(key)`."""
         if limit < 0 or offset < 0:
             raise ValueError("limit and offset must not be negative")
-        total = int(self.db.execute("SELECT count(*) FROM stock_movement WHERE product_key = ?", (key,)).fetchone()[0])
-        if not total or limit == 0:
+        count_row = self.db.execute(
+            "SELECT count(*), coalesce(sum(quantity), 0) FROM stock_movement WHERE product_key = ?",
+            (key,),
+        ).fetchone()
+        total = int(count_row[0])
+        if not total or limit == 0 or offset >= total:
             return [], total
         rows = self.db.execute(
-            "WITH numbered AS ("
-            " SELECT id, product_key, at, kind, quantity, sale_id, note,"
-            "  sum(quantity) OVER (ORDER BY id ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS balance"
+            "SELECT id, product_key, at, kind, quantity, sale_id, note"
             " FROM stock_movement WHERE product_key = ?"
-            ")"
-            " SELECT id, product_key, at, kind, quantity, balance, sale_id, note"
-            " FROM numbered ORDER BY id DESC LIMIT ? OFFSET ?",
+            " ORDER BY id DESC LIMIT ? OFFSET ?",
             (key, limit, offset),
         ).fetchall()
-        return [
-            StockMovement(
-                int(movement_id),
-                product_key,
-                at,
-                kind,
-                int(quantity),
-                int(balance),
-                None if sale_id is None else int(sale_id),
-                note,
+        if not rows:
+            return [], total
+        balance = int(count_row[1])
+        if offset > 0:
+            first_id = int(rows[0][0])
+            newer_sum = int(
+                self.db.execute(
+                    "SELECT coalesce(sum(quantity), 0) FROM stock_movement WHERE product_key = ? AND id > ?",
+                    (key, first_id),
+                ).fetchone()[0]
             )
-            for movement_id, product_key, at, kind, quantity, balance, sale_id, note in rows
-        ], total
+            balance -= newer_sum
+        movements: list[StockMovement] = []
+        for movement_id, product_key, at, kind, quantity, sale_id, note in rows:
+            qty = int(quantity)
+            movements.append(
+                StockMovement(
+                    int(movement_id),
+                    product_key,
+                    at,
+                    kind,
+                    qty,
+                    balance,
+                    None if sale_id is None else int(sale_id),
+                    note,
+                )
+            )
+            balance -= qty
+        return movements, total
 
     def move_stock(self, key: str, kind: str, quantity: int, note: str = "") -> None:
         """Record stock received or thrown out, or a correction."""
