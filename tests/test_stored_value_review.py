@@ -144,6 +144,61 @@ def test_card_money_as_cash_leaves_the_gift_card_part_on_the_card(tmp_path: Path
     assert [(back.method, back.amount) for back in done.other] == [(GIFT_CARD, 1000)]
 
 
+def test_refund_split_cash_and_gift_card_at_nonzero_position(tmp_path: Path) -> None:
+    store = _open_store(tmp_path)
+    card = "GC-TEST1111"
+    _issue(store, amount=1000, code=card, checkout="issue-1")
+    sale = Sale()
+    sale.add(Product("mug", "Ceramic Mug", 1000, "Goods"))
+    sale.pay_cash(400)
+    sale.pay_gift_card(card, 600, 1000)
+    number = store.save_sale("split-cash-gc", "Owner", sale)
+    assert store.stored_value.balance(card) == 400
+
+    quote = store.quotes(number, [ONE])[0]
+    assert quote.handover.cash == 400
+    assert [(back.method, back.amount, back.payment, back.gift_card_code) for back in quote.handover.other] == [
+        (GIFT_CARD, 600, 1, card)
+    ]
+
+    done = store.save_refund("refund-split-cash-gc", number, "Owner", "Returned", quote)
+    assert done.cash == 400
+    assert [(back.method, back.amount, back.payment, back.gift_card_code) for back in done.other] == [
+        (GIFT_CARD, 600, 1, card)
+    ]
+    assert store.stored_value.balance(card) == 1000
+
+
+def test_refund_sale_paid_with_two_gift_cards_credits_each_card(tmp_path: Path) -> None:
+    store = _open_store(tmp_path)
+    card_one, card_two = "GC-TEST2222", "GC-TEST3333"
+    _issue(store, amount=1000, code=card_one, checkout="issue-2")
+    _issue(store, amount=1000, code=card_two, checkout="issue-3")
+    sale = Sale()
+    sale.add(Product("mug", "Ceramic Mug", 1000, "Goods"))
+    sale.pay_gift_card(card_one, 400, 1000)
+    sale.pay_gift_card(card_two, 600, 1000)
+    number = store.save_sale("two-gcs", "Owner", sale)
+    assert store.stored_value.balance(card_one) == 600
+    assert store.stored_value.balance(card_two) == 400
+
+    quote = store.quotes(number, [ONE])[0]
+    assert quote.handover.cash == 0
+    assert [(back.method, back.amount, back.payment, back.gift_card_code) for back in quote.handover.other] == [
+        (GIFT_CARD, 400, 0, card_one),
+        (GIFT_CARD, 600, 1, card_two),
+    ]
+
+    done = store.save_refund("refund-two-gcs", number, "Owner", "Returned", quote)
+    assert done.cash == 0
+    assert [(back.method, back.amount, back.payment, back.gift_card_code) for back in done.other] == [
+        (GIFT_CARD, 400, 0, card_one),
+        (GIFT_CARD, 600, 1, card_two),
+    ]
+    assert store.stored_value.balance(card_one) == 1000
+    assert store.stored_value.balance(card_two) == 1000
+
+
 def test_store_credit_on_a_part_paid_invoice_then_the_rest(tmp_path: Path) -> None:
     store = _open_store(tmp_path)
     sale = Sale()
