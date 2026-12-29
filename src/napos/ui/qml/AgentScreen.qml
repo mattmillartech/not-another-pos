@@ -4,8 +4,8 @@ import QtQuick
 Item {
     id: screen
     required property Controller app
-    property var v: screen.app.view
-    property var a: v.agent || ({})
+    property var s: screen.app.status
+    property var a: screen.app.agent.view
     property var proposal: a.item || ({})
     property var diffLines: proposal.details || []
     property int diffPageSize: 4
@@ -24,7 +24,7 @@ Item {
     readonly property bool showingBatch: batchPreview && !!a.enabled && (a.validPictures || 0) > 0
 
     Connections {
-        target: screen.app
+        target: screen.app.agent
         function onChanged() {
             if (!screen.a.enabled || (screen.a.validPictures || 0) === 0) {
                 screen.batchPreview = false
@@ -65,17 +65,17 @@ Item {
         Btn {
             width: 196; selected: !!screen.a.enabled
             text: screen.a.enabled ? "Agent access: on" : "Agent access: off"
-            onTapped: screen.app.toggleAgent()
+            onTapped: screen.app.agent.toggleAgent()
         }
         Btn {
             width: 236; enabled: !!screen.a.enabled && (screen.a.missing || 0) > 0
             text: "Ask for pictures (" + (screen.a.missing || 0) + ")"
-            onTapped: screen.app.askAgentPictures()
+            onTapped: screen.app.agent.askAgentPictures()
         }
         Btn {
             width: 176; enabled: !!screen.a.enabled && !!screen.a.request
             text: "Cancel request"
-            onTapped: screen.app.cancelAgentRequest()
+            onTapped: screen.app.agent.cancelAgentRequest()
         }
         Btn {
             width: 264; enabled: !!screen.a.enabled && (screen.a.validPictures || 0) > 0
@@ -279,15 +279,15 @@ Item {
         x: 16; y: 610; width: 992; spacing: 4
         Label {
             width: 992; font.pixelSize: Theme.fontMd; maximumLineCount: 2; wrapMode: Text.Wrap
-            visible: !!(screen.v.message)
-            color: screen.v.messageGood ? Theme.primary : Theme.danger
-            text: screen.v.message || ""
+            visible: !!(screen.s.message)
+            color: screen.s.messageGood ? Theme.primary : Theme.danger
+            text: screen.s.message || ""
         }
         Label {
             width: 992; font.pixelSize: Theme.fontMd; maximumLineCount: 2; wrapMode: Text.Wrap
-            visible: !!(screen.v.agentError)
+            visible: !!(screen.a.agentError)
             color: Theme.danger
-            text: screen.v.agentError || ""
+            text: screen.a.agentError || ""
         }
     }
 
@@ -295,7 +295,7 @@ Item {
         x: 16; y: 696; buttonWidth: 128; labelWidth: 120; barHeight: 64
         page: screen.a.page || 0; pages: screen.a.count || 1
         visible: !!screen.a.enabled && !!screen.proposal.id && !screen.showingBatch
-        onTurned: function(delta) { screen.app.turnAgent(delta) }
+        onTurned: function(delta) { screen.app.agent.turnAgent(delta) }
     }
     Row {
         x: 632; y: 696; spacing: 12
@@ -304,13 +304,13 @@ Item {
             property string pressedTicket
             width: 182; height: 64; text: "Reject"; danger: true
             onPressed: pressedTicket = screen.proposal.ticket || ""
-            onTapped: screen.app.reviewAgentProposal(pressedTicket, false)
+            onTapped: screen.app.agent.reviewAgentProposal(pressedTicket, false)
         }
         Btn {
             property string pressedTicket
             width: 182; height: 64; text: "Approve"; primary: true; enabled: !screen.proposal.problem
             onPressed: pressedTicket = screen.proposal.ticket || ""
-            onTapped: screen.app.reviewAgentProposal(pressedTicket, true)
+            onTapped: screen.app.agent.reviewAgentProposal(pressedTicket, true)
         }
     }
 
@@ -332,7 +332,7 @@ Item {
             text: (screen.a.validPictures || 0) === 1
                 ? "Approve 1 picture"
                 : "Approve " + (screen.a.validPictures || 0) + " pictures"
-            onTapped: screen.app.approveAgentPictures()
+            onTapped: screen.app.agent.approveAgentPictures()
         }
     }
 }

@@ -712,7 +712,7 @@ def test_agent_reviews_fit_and_require_a_fresh_passcode(shop: Shop, tmp_path: Pa
     shop.view.show()
     try:
         app.start("Alex")
-        app.toggleAgent()  # The controller has no admin authorization yet.
+        app.agent.toggleAgent()  # The controller has no admin authorization yet.
         assert not exchange.exists()
         shop.admin("admin_home")
         shop.tap("Agent proposals")
@@ -727,7 +727,7 @@ def test_agent_reviews_fit_and_require_a_fresh_passcode(shop: Shop, tmp_path: Pa
         shop.read(str(exchange))
         shop.read(f"napos-mcp --dir {exchange}")
         shop.clear()
-        app.askAgentPictures()
+        app.agent.askAgentPictures()
         assert app.view["agent"]["requestedCount"] == len(app.till.products)
 
         image = QImage(512, 384, QImage.Format.Format_RGB32)
@@ -744,15 +744,15 @@ def test_agent_reviews_fit_and_require_a_fresh_passcode(shop: Shop, tmp_path: Pa
             request_id=str(connector.get_request()["id"]),
         )
         connector.propose("change", "pie", "A sample price change.", {"price_cents": 878})
-        app.pollAgent()
+        app.agent.pollAgent()
         shop.read("Current picture")
         shop.read("Proposed picture")
         shop.clear()
         old_ticket = app.view["agent"]["item"]["ticket"]
-        app.turnAgent(1)
-        app.reviewAgentProposal(old_ticket, True)
+        app.agent.turnAgent(1)
+        app.agent.reviewAgentProposal(old_ticket, True)
         assert not app.view["lock"]
-        app.turnAgent(-1)
+        app.agent.turnAgent(-1)
 
         shop.tap("Approve")
         app.lockCancel()
@@ -811,7 +811,7 @@ def test_agent_diff_pages_with_buttons_and_fits_without_swiping(
         image.fill(0xFFB77543)
         path = tmp_path / "sample.png"
         assert image.save(str(path))
-        app.askAgentPictures()
+        app.agent.askAgentPictures()
         connector = Connector(exchange)
         connector.propose("change", "pie", "Updated twelve product fields for review.", {"price_cents": 878})
         connector.propose(
@@ -821,7 +821,7 @@ def test_agent_diff_pages_with_buttons_and_fits_without_swiping(
             {"image_base64": base64.b64encode(path.read_bytes()).decode("ascii")},
             request_id=str(connector.get_request()["id"]),
         )
-        app.pollAgent()
+        app.agent.pollAgent()
 
         expected = [f"Attribute {index:02d}: Old value {index:02d} → New value {index:02d}" for index in range(1, 13)]
         assert not any("Swipe" in words.text for words in shop.words())
@@ -849,7 +849,7 @@ def test_agent_diff_pages_with_buttons_and_fits_without_swiping(
         shop.clear()
 
         # A no-op poll keeps the admin on the current diff page.
-        app.pollAgent()
+        app.agent.pollAgent()
         shop.read("Page 2 of 3")
         shop.read(expected[4])
 
@@ -903,7 +903,7 @@ def test_agent_screen_cancel_request_batch_validation_and_separate_errors(
         shop.admin("admin_home")
         shop.tap("Agent proposals")
         shop.tap("Agent access: off")
-        app.askAgentPictures()
+        app.agent.askAgentPictures()
         connector = Connector(exchange)
         req_id = str(connector.get_request()["id"])
 
@@ -919,7 +919,7 @@ def test_agent_screen_cancel_request_batch_validation_and_separate_errors(
         connector.propose("picture", keys[1], "Bread note", {"image_base64": valid_b64}, request_id=req_id)
         connector.propose("picture", keys[2], "Bad image", {"image_base64": "YQ=="}, request_id=req_id)
         connector.propose("change", keys[3], "Price note", {"price_cents": 450})
-        app.pollAgent()
+        app.agent.pollAgent()
 
         agent_view = app.view["agent"]
         assert agent_view["exchangeFolder"] == str(exchange)
@@ -929,13 +929,13 @@ def test_agent_screen_cancel_request_batch_validation_and_separate_errors(
         assert all(item["proposed"].startswith("image://pictures/") for item in agent_view["pictureBatch"])
 
         # Both message (good) and agentError (red) remain visible simultaneously in separate slots.
-        app._agent_poll.stop()  # a poll would replace the injected error with the real one
-        app._agent_error = "Queue warning: 1 unreadable proposal file was skipped."
+        app.agent.poll_timer.stop()  # a poll would replace the injected error with the real one
+        app.agent.error = "Queue warning: 1 unreadable proposal file was skipped."
         app.changed.emit()
         shop.read(f"Asked for pictures for {len(keys)} products.")
         shop.read("Queue warning: 1 unreadable proposal file was skipped.")
         shop.clear()
-        app._agent_error = ""
+        app.agent.error = ""
         app.changed.emit()
 
         # Opening batch preview shows only valid pictures before passcode prompt.
@@ -948,14 +948,14 @@ def test_agent_screen_cancel_request_batch_validation_and_separate_errors(
         shop.tap("Back to single view")
 
         # Partial batch failure message reports succeeded count, failed count, and first failure reason.
-        assert app._agent is not None
+        assert app.agent.review is not None
         monkeypatch.setattr(
-            app._agent.desk,
+            app.agent.review.desk,
             "decide",
             lambda items, approve, actor, decode: (1, ["First failure reason.", "Second failure reason."]),
         )
-        all_pics = [p for p in app._agent.desk.proposals.values() if p.kind == "picture"]
-        app._decide_agent(all_pics, True, "Admin")
+        all_pics = [p for p in app.agent.review.desk.proposals.values() if p.kind == "picture"]
+        app.agent._decide_agent(all_pics, True, "Admin")
         assert app.view["message"] == "Approved 1, 2 failed. First failure reason."
         assert not app.view["messageGood"]
 

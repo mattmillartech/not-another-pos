@@ -4730,7 +4730,7 @@ def test_agent_access_turns_off_and_the_till_closes_while_the_exchange_is_busy(
     try:
         controller.start("Alex")
         admin(controller, "agent")
-        controller.toggleAgent()
+        controller.agent.toggleAgent()
         assert controller.view["agent"]["enabled"]
         monkeypatch.setattr(controller, "_close_devices", lambda: closed.append(True))
         monkeypatch.setattr(agent_service, "LOCK_WAIT", 0.2)
@@ -4745,13 +4745,13 @@ def test_agent_access_turns_off_and_the_till_closes_while_the_exchange_is_busy(
         holder.start()
         try:
             assert taken.wait(10)
-            controller.toggleAgent()
+            controller.agent.toggleAgent()
             assert not controller.view["agent"]["enabled"]
             assert controller.view["message"] == "Agent access is off. Cleanup is pending."
             assert controller.view["messageGood"] and not controller.view["agentError"]
-            controller.toggleAgent()  # the button still answers
+            controller.agent.toggleAgent()  # the button still answers
             assert controller.view["message"] == "Could not change agent access: The exchange is busy. Try again."
-            controller.pollAgent()
+            controller.agent.pollAgent()
             assert not controller.view["agentError"]
             controller.close()
             assert closed == [True]
@@ -4759,7 +4759,7 @@ def test_agent_access_turns_off_and_the_till_closes_while_the_exchange_is_busy(
         finally:
             release.set()
             holder.join()
-        controller.pollAgent()
+        controller.agent.pollAgent()
         assert not (till.agent_dir / CATALOG).exists()
     finally:
         controller.close()
