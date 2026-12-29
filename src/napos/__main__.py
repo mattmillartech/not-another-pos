@@ -199,13 +199,14 @@ def main(argv: list[str] | None = None) -> int:
     options = parse_args(sys.argv[1:] if argv is None else argv)
     if options.restore is not None and options.trial_dir is not None:
         return put_back(options.restore, options.trial_dir)
-    diagnostics = bootstrap_diagnostics(trial_dir=options.trial_dir)
+    diagnostics = bootstrap_diagnostics(defer_file_logging=True)
     log = logging.getLogger(__name__)
     try:
         try:
             till = open_till(options)
         except TillInUse as error:  # nothing is wrong, so no trace of the program either
             log.warning("could not start till: %s", error)
+            diagnostics.attach_file_logging(trial_dir=None, enable_faulthandler=False)
             if in_terminal(sys.stderr):
                 print(error, file=sys.stderr)
             else:
@@ -213,15 +214,20 @@ def main(argv: list[str] | None = None) -> int:
             return COULD_NOT_START
         except Exception as error:
             log.exception("could not start till")
+            diagnostics.attach_file_logging(trial_dir=None, enable_faulthandler=False)
             if in_terminal(sys.stderr):
                 raise
             show_problem(str(error))
             return COULD_NOT_START
+        diagnostics.attach_file_logging(trial_dir=options.trial_dir, enable_faulthandler=True)
         if options.sample_payouts and till is not None:
             try:
                 print(add_sample_payouts(till))
             finally:
-                till.close()
+                try:
+                    diagnostics.close()
+                finally:
+                    till.close()
             return 0
         diagnostics.install_qt_handler()
         controller: Controller | None = None
@@ -257,7 +263,10 @@ def main(argv: list[str] | None = None) -> int:
             if controller is not None:
                 controller.close()
             if till is not None:
-                till.close()
+                try:
+                    diagnostics.close()
+                finally:
+                    till.close()
     finally:
         diagnostics.close()
 

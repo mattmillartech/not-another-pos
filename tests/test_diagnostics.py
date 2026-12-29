@@ -5,6 +5,7 @@ from __future__ import annotations
 import faulthandler
 import io
 import logging
+import logging.handlers
 import os
 import re
 import stat
@@ -266,21 +267,244 @@ def test_bootstrap_degrades_gracefully_when_disk_or_permissions_fail(
         session2.close()
 
 
+def _isolate_fallback_log_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    if os.name == "nt":
+        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "fallback_localappdata"))
+    else:
+        monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "fallback_state"))
+    return diagnostics.fallback_log_dir()
+
+
+def test_bootstrap_deferred_buffers_until_attach_and_respects_faulthandler_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_stderr = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", fake_stderr)
+    monkeypatch.setattr(diagnostics, "DEFERRED_LOG_CAPACITY", 3)
+
+    trial_dir = tmp_path / "deferred-trial"
+    root_logger = logging.getLogger()
+    session = diagnostics.bootstrap_diagnostics(defer_file_logging=True)
+    try:
+        assert session.log_dir is None
+        assert session.log_file is None
+        assert session.crash_file_path is None
+        assert not faulthandler.is_enabled()
+        assert not trial_dir.exists()
+
+        log = logging.getLogger("napos.startup")
+        log.info("oldest-dropped-record")
+        log.info("pre-lock info")
+        log.warning("pre-lock secret passcode=9876")
+        log.warning("pre-lock warning 2")
+
+        assert not trial_dir.exists()
+        assert "pre-lock secret passcode=[REDACTED]" in fake_stderr.getvalue()
+        assert "9876" not in fake_stderr.getvalue()
+
+        session.attach_file_logging(trial_dir=trial_dir, enable_faulthandler=True)
+
+        assert session.log_dir == trial_dir / "logs"
+        assert session.log_file == trial_dir / "logs" / "napos.log"
+        assert session.crash_file_path == trial_dir / "logs" / "crash.log"
+        assert faulthandler.is_enabled()
+        assert not any(isinstance(h, logging.handlers.MemoryHandler) for h in root_logger.handlers)
+
+        log.info("post-lock info")
+        session.flush()
+    finally:
+        session.close()
+
+    assert not faulthandler.is_enabled()
+    content = (trial_dir / "logs" / "napos.log").read_text(encoding="utf-8")
+    assert "oldest-dropped-record" not in content
+    assert content.count("pre-lock info") == 1
+    assert content.count("pre-lock secret passcode=[REDACTED]") == 1
+    assert "9876" not in content
+    assert content.count("pre-lock warning 2") == 1
+    assert content.count("post-lock info") == 1
+
+    # Attaching with enable_faulthandler=False writes napos.log without creating crash.log or enabling faulthandler.
+    fallback_dir = _isolate_fallback_log_dir(tmp_path, monkeypatch)
+    monkeypatch.setattr(sys, "stderr", None)
+    session2 = diagnostics.bootstrap_diagnostics(defer_file_logging=True)
+    try:
+        logging.getLogger("napos.startup").warning("fallback-only failure")
+        session2.attach_file_logging(trial_dir=None, enable_faulthandler=False)
+        assert session2.log_dir == fallback_dir
+        assert session2.log_file == fallback_dir / "napos.log"
+        assert session2.crash_file_path is None
+        assert not faulthandler.is_enabled()
+        assert not (fallback_dir / "crash.log").exists()
+    finally:
+        session2.close()
+
+    assert "fallback-only failure" in (fallback_dir / "napos.log").read_text(encoding="utf-8")
+
+
 def test_main_logs_startup_exception_and_closes_handlers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    till, _ = open_past_setup(tmp_path)
+    trial_dir = tmp_path / "trial"
+    fallback_dir = _isolate_fallback_log_dir(tmp_path, monkeypatch)
+    till, _ = open_past_setup(trial_dir)
     till.close()
-    (tmp_path / "till.key").unlink()
+    (trial_dir / "till.key").unlink()
 
     shown: list[str] = []
     monkeypatch.setattr(start, "show_problem", shown.append)
     monkeypatch.setattr(sys, "stderr", None)
 
     root_handlers_before = list(logging.getLogger().handlers)
-    code = start.main(["--trial", str(tmp_path)])
+    code = start.main(["--trial", str(trial_dir)])
     assert code == start.COULD_NOT_START
     assert len(shown) == 1 and "Restore till.key" in shown[0]
     assert list(logging.getLogger().handlers) == root_handlers_before
+    assert not faulthandler.is_enabled()
 
-    content = (tmp_path / "logs" / "napos.log").read_text(encoding="utf-8")
+    assert not (trial_dir / "logs").exists()
+    assert not (fallback_dir / "crash.log").exists()
+    content = (fallback_dir / "napos.log").read_text(encoding="utf-8")
     assert "ERROR napos.__main__ could not start till" in content
     assert "FileNotFoundError" in content
+
+
+def test_main_unfinished_restore_preserves_oversized_crash_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    trial_dir = tmp_path / "restoring-trial"
+    fallback_dir = _isolate_fallback_log_dir(tmp_path, monkeypatch)
+    (trial_dir / "logs").mkdir(parents=True)
+    (trial_dir / "till.restoring").write_text("in progress", encoding="utf-8")
+    oversized_bytes = b"C" * 1_100_000
+    crash_log = trial_dir / "logs" / "crash.log"
+    crash_log.write_bytes(oversized_bytes)
+
+    shown: list[str] = []
+    monkeypatch.setattr(start, "show_problem", shown.append)
+    monkeypatch.setattr(sys, "stderr", None)
+
+    root_handlers_before = list(logging.getLogger().handlers)
+    code = start.main(["--trial", str(trial_dir)])
+    assert code == start.COULD_NOT_START
+    assert len(shown) == 1 and "did not finish" in shown[0]
+    assert list(logging.getLogger().handlers) == root_handlers_before
+    assert not faulthandler.is_enabled()
+
+    assert crash_log.stat().st_size == 1_100_000
+    assert crash_log.read_bytes() == oversized_bytes
+    assert not (trial_dir / "logs" / "napos.log").exists()
+    assert not (fallback_dir / "crash.log").exists()
+    content = (fallback_dir / "napos.log").read_text(encoding="utf-8")
+    assert "ERROR napos.__main__ could not start till" in content
+    assert "did not finish" in content
+
+
+def test_main_locked_folder_preserves_active_trial_logs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    trial_dir = tmp_path / "locked-trial"
+    fallback_dir = _isolate_fallback_log_dir(tmp_path, monkeypatch)
+    till, _ = open_past_setup(trial_dir)
+    try:
+        logs_dir = trial_dir / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        existing_app_log = b"2026-01-01T00:00:00.000Z INFO napos.active running\n"
+        existing_crash_log = b"X" * 1_100_000
+        app_log = logs_dir / "napos.log"
+        crash_log = logs_dir / "crash.log"
+        app_log.write_bytes(existing_app_log)
+        crash_log.write_bytes(existing_crash_log)
+
+        shown: list[str] = []
+        monkeypatch.setattr(start, "show_problem", shown.append)
+        monkeypatch.setattr(sys, "stderr", None)
+
+        root_handlers_before = list(logging.getLogger().handlers)
+        code = start.main(["--trial", str(trial_dir)])
+        assert code == start.COULD_NOT_START
+        assert len(shown) == 1
+        assert list(logging.getLogger().handlers) == root_handlers_before
+        assert not faulthandler.is_enabled()
+
+        assert app_log.read_bytes() == existing_app_log
+        assert crash_log.stat().st_size == 1_100_000
+        assert crash_log.read_bytes() == existing_crash_log
+        assert not (fallback_dir / "crash.log").exists()
+        content = (fallback_dir / "napos.log").read_text(encoding="utf-8")
+        assert "WARNING napos.__main__ could not start till:" in content
+    finally:
+        till.close()
+
+
+def test_main_valid_trial_attaches_logs_after_open_till_and_closes_before_releasing_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PySide6.QtCore import QUrl
+
+    trial_dir = tmp_path / "valid-trial"
+    _isolate_fallback_log_dir(tmp_path, monkeypatch)
+    monkeypatch.setattr(sys, "stderr", None)
+
+    events: list[str] = []
+    real_open_till = start.open_till
+    real_bootstrap = start.bootstrap_diagnostics
+
+    def wrapped_bootstrap(**kwargs: object) -> diagnostics.DiagnosticsSession:
+        session = real_bootstrap(**kwargs)  # type: ignore[arg-type]
+        real_close = session.close
+
+        def tracked_close() -> None:
+            if not session._closed:
+                events.append("diagnostics.close")
+            real_close()
+
+        session.close = tracked_close  # type: ignore[method-assign]
+        return session
+
+    def wrapped_open_till(options: start.LaunchOptions) -> object:
+        assert not (trial_dir / "logs").exists()
+        assert not faulthandler.is_enabled()
+        logging.getLogger("napos.startup").warning("pre-lock notice")
+        till = real_open_till(options)
+        assert till is not None
+        real_till_close = till.close
+
+        def tracked_till_close() -> None:
+            assert not faulthandler.is_enabled()
+            events.append("till.close")
+            real_till_close()
+
+        till.close = tracked_till_close  # type: ignore[method-assign]
+        events.append("open_till.done")
+        return till
+
+    class FakeSignal:
+        def connect(self, _callback: object) -> None:
+            pass
+
+    class FakeApp:
+        def __init__(self, _argv: list[str]) -> None:
+            self.aboutToQuit = FakeSignal()
+
+        def exec(self) -> int:
+            assert (trial_dir / "logs" / "napos.log").is_file()
+            assert (trial_dir / "logs" / "crash.log").is_file()
+            assert faulthandler.is_enabled()
+            events.append("app.exec")
+            return 0
+
+    class FakeView:
+        def showMaximized(self) -> None:
+            pass
+
+        def setSource(self, _url: QUrl) -> None:
+            pass
+
+    monkeypatch.setattr(start, "bootstrap_diagnostics", wrapped_bootstrap)
+    monkeypatch.setattr(start, "open_till", wrapped_open_till)
+    monkeypatch.setattr(start, "QGuiApplication", FakeApp)
+    monkeypatch.setattr(start, "make_view", lambda _controller, mode=None: FakeView())
+    monkeypatch.setattr(start, "make_customer_view", lambda _controller, _view: None)
+
+    code = start.main(["--trial", str(trial_dir)])
+    assert code == 0
+    assert events == ["open_till.done", "app.exec", "diagnostics.close", "till.close"]
+    assert not faulthandler.is_enabled()
+
+    content = (trial_dir / "logs" / "napos.log").read_text(encoding="utf-8")
+    assert "WARNING napos.startup pre-lock notice" in content

@@ -30,6 +30,7 @@ APP_LOG_NAME = "napos.log"
 CRASH_LOG_NAME = "crash.log"
 MAX_LOG_BYTES = 1_048_576  # 1 MiB per file
 BACKUP_COUNT = 5
+DEFERRED_LOG_CAPACITY = 256
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
 
 # Patterns redacted to enforce docs/RUNBOOK.md logging privacy rules.
@@ -96,6 +97,22 @@ def _safe_restrict_dir(path: Path) -> None:
     """Apply owner-only directory permissions without raising."""
     with suppress(OSError):
         restrict_dir(path)
+
+
+class _BoundedMemoryHandler(logging.handlers.MemoryHandler):
+    """MemoryHandler that stays bounded while buffering before a target handler is attached."""
+
+    def __init__(self, capacity: int) -> None:
+        super().__init__(capacity=capacity, flushLevel=logging.CRITICAL + 1, target=None, flushOnClose=False)
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.acquire()
+        try:
+            if self.target is None and len(self.buffer) >= self.capacity:
+                del self.buffer[0]
+            super().emit(record)
+        finally:
+            self.release()
 
 
 class _RestrictedRotatingFileHandler(logging.handlers.RotatingFileHandler):
@@ -214,6 +231,12 @@ class DiagnosticsSession:
     log_file: Path | None = None
     crash_file_path: Path | None = None
     _handlers: list[logging.Handler] = field(default_factory=list)
+    _max_bytes: int = MAX_LOG_BYTES
+    _backup_count: int = BACKUP_COUNT
+    _formatter: logging.Formatter = field(default_factory=lambda: _UtcFormatter(LOG_FORMAT))
+    _privacy_filter: logging.Filter = field(default_factory=PrivacyFilter)
+    _memory_handler: logging.handlers.MemoryHandler | None = None
+    _file_attached: bool = False
     _previous_napos_level: int = logging.NOTSET
     _crash_handle: IO[str] | None = None
     _faulthandler_enabled: bool = False
@@ -233,6 +256,69 @@ class DiagnosticsSession:
         if self._crash_handle is not None:
             with suppress(OSError, ValueError):
                 self._crash_handle.flush()
+
+    def attach_file_logging(
+        self,
+        trial_dir: Path | None,
+        *,
+        enable_faulthandler: bool = True,
+    ) -> None:
+        """Prepare the target log directory, attach rotating file logging, flush buffered records, and optionally enable faulthandler."""
+        if self._closed or self._file_attached:
+            return
+        self._file_attached = True
+
+        root_logger = logging.getLogger()
+        memory_handler = self._memory_handler
+        self._memory_handler = None
+        if memory_handler is not None:
+            root_logger.removeHandler(memory_handler)
+            if memory_handler in self._handlers:
+                self._handlers.remove(memory_handler)
+
+        file_handler: logging.Handler | None = None
+        log_dir = _prepare_log_dir(trial_dir)
+        self.log_dir = log_dir
+        if log_dir is not None:
+            log_file = log_dir / APP_LOG_NAME
+            try:
+                file_handler = _RestrictedRotatingFileHandler(
+                    log_file,
+                    maxBytes=self._max_bytes,
+                    backupCount=self._backup_count,
+                    encoding="utf-8",
+                    delay=False,
+                )
+                file_handler.setLevel(logging.INFO)
+                file_handler.setFormatter(self._formatter)
+                file_handler.addFilter(self._privacy_filter)
+                self.log_file = log_file
+            except OSError:
+                file_handler = None
+
+            if enable_faulthandler:
+                crash_handle = _open_crash_file(log_dir, max_bytes=self._max_bytes)
+                if crash_handle is not None:
+                    try:
+                        faulthandler.enable(file=crash_handle, all_threads=True)
+                        self._crash_handle = crash_handle
+                        self._faulthandler_enabled = True
+                        self.crash_file_path = log_dir / CRASH_LOG_NAME
+                    except (OSError, RuntimeError, ValueError):
+                        with suppress(OSError):
+                            crash_handle.close()
+
+        if memory_handler is not None:
+            if file_handler is not None:
+                with suppress(OSError, ValueError):
+                    memory_handler.setTarget(file_handler)
+                    memory_handler.flush()
+            with suppress(OSError, ValueError):
+                memory_handler.close()
+
+        if file_handler is not None:
+            root_logger.addHandler(file_handler)
+            self._handlers.append(file_handler)
 
     def install_qt_handler(self) -> bool:
         """Route Qt and QML warnings, critical messages, and fatal messages to the napos.qt logger."""
@@ -318,6 +404,7 @@ class DiagnosticsSession:
             with suppress(OSError, ValueError):
                 handler.close()
         self._handlers.clear()
+        self._memory_handler = None
         logging.getLogger("napos").setLevel(self._previous_napos_level)
 
 
@@ -327,14 +414,20 @@ def bootstrap_diagnostics(
     max_bytes: int = MAX_LOG_BYTES,
     backup_count: int = BACKUP_COUNT,
     install_qt: bool = False,
+    defer_file_logging: bool = False,
 ) -> DiagnosticsSession:
     """Configure rotating file logging, privacy filtering, faulthandler, and exception hooks.
 
     Degrades gracefully on permission or disk errors so the till can always start and sell offline.
     """
-    session = DiagnosticsSession()
     formatter = _UtcFormatter(LOG_FORMAT)
     privacy_filter = PrivacyFilter()
+    session = DiagnosticsSession(
+        _max_bytes=max_bytes,
+        _backup_count=backup_count,
+        _formatter=formatter,
+        _privacy_filter=privacy_filter,
+    )
 
     napos_logger = logging.getLogger("napos")
     session._previous_napos_level = napos_logger.level
@@ -342,37 +435,15 @@ def bootstrap_diagnostics(
 
     root_logger = logging.getLogger()
 
-    log_dir = _prepare_log_dir(trial_dir)
-    session.log_dir = log_dir
-    if log_dir is not None:
-        log_file = log_dir / APP_LOG_NAME
-        try:
-            file_handler = _RestrictedRotatingFileHandler(
-                log_file,
-                maxBytes=max_bytes,
-                backupCount=backup_count,
-                encoding="utf-8",
-                delay=False,
-            )
-            file_handler.setLevel(logging.INFO)
-            file_handler.setFormatter(formatter)
-            file_handler.addFilter(privacy_filter)
-            root_logger.addHandler(file_handler)
-            session._handlers.append(file_handler)
-            session.log_file = log_file
-        except OSError:
-            pass
-
-        crash_handle = _open_crash_file(log_dir, max_bytes=max_bytes)
-        if crash_handle is not None:
-            try:
-                faulthandler.enable(file=crash_handle, all_threads=True)
-                session._crash_handle = crash_handle
-                session._faulthandler_enabled = True
-                session.crash_file_path = log_dir / CRASH_LOG_NAME
-            except (OSError, RuntimeError, ValueError):
-                with suppress(OSError):
-                    crash_handle.close()
+    if defer_file_logging:
+        memory_handler = _BoundedMemoryHandler(DEFERRED_LOG_CAPACITY)
+        memory_handler.setLevel(logging.INFO)
+        memory_handler.addFilter(privacy_filter)
+        root_logger.addHandler(memory_handler)
+        session._handlers.append(memory_handler)
+        session._memory_handler = memory_handler
+    else:
+        session.attach_file_logging(trial_dir, enable_faulthandler=True)
 
     stderr = _writable_stderr()
     if stderr is not None:
