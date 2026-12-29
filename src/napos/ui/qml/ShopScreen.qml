@@ -27,81 +27,32 @@ Item {
 
         Label { font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: "Shop identity & receipt text" }
 
-        Rectangle {
-            width: 556
-            height: 60
-            radius: Theme.radiusLg
-            color: shopNameArea.pressed ? Theme.surfacePressed : Theme.surface
-            border.color: Theme.border
-            Label { x: 18; width: 170; anchors.verticalCenter: parent.verticalCenter; color: Theme.textMuted; text: "Shop name" }
-            Label {
-                x: 196
-                width: 342
-                anchors.verticalCenter: parent.verticalCenter
-                horizontalAlignment: Text.AlignRight
-                elide: Text.ElideRight
-                font.bold: !!screen.s.name
-                color: screen.s.name ? Theme.textPrimary : Theme.textDisabled
-                text: screen.s.name || "Not set"
-            }
-            MouseArea { id: shopNameArea; anchors.fill: parent; onClicked: screen.app.editShopName() }
+        SettingRow {
+            label: "Shop name"
+            value: screen.s.name || ""
+            boldWhenSet: true
+            onClicked: screen.app.editShopName()
         }
 
-        Rectangle {
-            width: 556
-            height: 60
-            radius: Theme.radiusLg
-            color: header1Area.pressed ? Theme.surfacePressed : Theme.surface
-            border.color: Theme.border
-            Label { x: 18; width: 170; anchors.verticalCenter: parent.verticalCenter; color: Theme.textMuted; text: "Receipt header" }
-            Label {
-                x: 196
-                width: 342
-                anchors.verticalCenter: parent.verticalCenter
-                horizontalAlignment: Text.AlignRight
-                elide: Text.ElideRight
-                color: screen.s.headerLine1 ? Theme.textPrimary : Theme.textDisabled
-                text: screen.s.headerLine1 || "Not set"
-            }
-            MouseArea { id: header1Area; anchors.fill: parent; onClicked: screen.app.editReceiptHeader(0) }
+        SettingRow {
+            label: "Receipt header"
+            value: screen.s.headerLine1 || ""
+            onClicked: screen.app.editReceiptHeader(0)
         }
 
-        Rectangle {
-            width: 556
+        SettingRow {
             height: 56
-            radius: Theme.radiusLg
-            color: header2Area.pressed ? Theme.surfacePressed : Theme.surface
-            border.color: Theme.border
-            Label { x: 18; width: 210; anchors.verticalCenter: parent.verticalCenter; color: Theme.textMuted; text: "Receipt header (line 2)" }
-            Label {
-                x: 236
-                width: 302
-                anchors.verticalCenter: parent.verticalCenter
-                horizontalAlignment: Text.AlignRight
-                elide: Text.ElideRight
-                color: screen.s.headerLine2 ? Theme.textPrimary : Theme.textDisabled
-                text: screen.s.headerLine2 || "Optional"
-            }
-            MouseArea { id: header2Area; anchors.fill: parent; onClicked: screen.app.editReceiptHeader(1) }
+            labelWidth: 210
+            label: "Receipt header (line 2)"
+            value: screen.s.headerLine2 || ""
+            placeholder: "Optional"
+            onClicked: screen.app.editReceiptHeader(1)
         }
 
-        Rectangle {
-            width: 556
-            height: 60
-            radius: Theme.radiusLg
-            color: footerArea.pressed ? Theme.surfacePressed : Theme.surface
-            border.color: Theme.border
-            Label { x: 18; width: 170; anchors.verticalCenter: parent.verticalCenter; color: Theme.textMuted; text: "Receipt footer" }
-            Label {
-                x: 196
-                width: 342
-                anchors.verticalCenter: parent.verticalCenter
-                horizontalAlignment: Text.AlignRight
-                elide: Text.ElideRight
-                color: screen.s.footer ? Theme.textPrimary : Theme.textDisabled
-                text: screen.s.footer || "Not set"
-            }
-            MouseArea { id: footerArea; anchors.fill: parent; onClicked: screen.app.editReceiptFooter() }
+        SettingRow {
+            label: "Receipt footer"
+            value: screen.s.footer || ""
+            onClicked: screen.app.editReceiptFooter()
         }
 
         Item { width: 1; height: 14 }
