@@ -120,13 +120,13 @@ def test_till_accepts_cash_drawer_protocol_and_preserves_events_when_unplugged()
 
     drawer = CashDrawerSimulator(connected=True)
     till = Till(store, saves=False, drawer=drawer)
-    assert till.opens_drawer
+    assert till.has_drawer and drawer.connected
 
     event, _, problem = till.record_drawer_event("req-1", "no_sale", 0, "Alex", "Check drawer", "4321", 10.0)
     assert event is not None and problem == "" and drawer.pulses == 1
 
     drawer.connected = False
-    assert not till.opens_drawer
+    assert till.has_drawer and not drawer.connected
     event2, _, problem2 = till.record_drawer_event("req-2", "no_sale", 0, "Alex", "Make change", "4321", 20.0)
     assert event2 is not None and "unplugged" in problem2.lower() and drawer.pulses == 1
     assert store.day_totals().events == 2
@@ -550,26 +550,38 @@ def test_windows_queue_probe_and_send_getprinterw_status_flags(monkeypatch: pyte
         patch.setattr(sys, "platform", "win32")
         spec.loader.exec_module(driver)
 
-    def set_flags(flags: int) -> None:
+    last_error = MagicMock(return_value=0)
+    monkeypatch.setattr(ctypes, "get_last_error", last_error, raising=False)
+
+    def set_state(flags: int, attributes: int = 0) -> None:
         def report(handle: object, level: int, buf: object, size: int, needed: object) -> bool:
-            ctypes.cast(buf, ctypes.POINTER(wintypes.DWORD)).contents.value = flags
+            assert level == 2
+            required = ctypes.sizeof(driver._PrinterInfo2)
+            if buf is None or size < required:
+                ctypes.cast(needed, ctypes.POINTER(wintypes.DWORD)).contents.value = required
+                last_error.return_value = 122  # ERROR_INSUFFICIENT_BUFFER
+                return False
+            info = driver._PrinterInfo2.from_buffer(buf)
+            info.status = flags
+            info.attributes = attributes
             return True
 
         api.GetPrinterW.side_effect = report
 
     queue = driver.WindowsQueue("Receipt")
     cases = [
-        (0x10, "paper_out", "printer_paper_out"),  # PAPER_OUT
-        (0x400000, "cover_open", "printer_cover_open"),  # DOOR_OPEN
-        (0x80, "offline", "printer_offline"),  # OFFLINE
-        (0x1, "offline", "printer_offline"),  # PAUSED
-        (0x2, "offline", "printer_offline"),  # ERROR
-        (0x8, "paper_out", "printer_paper_out"),  # PAPER_JAM
-        (0x1000, "missing", "printer_missing"),  # NOT_AVAILABLE
+        (0x10, 0, "paper_out", "printer_paper_out"),  # PAPER_OUT
+        (0x400000, 0, "cover_open", "printer_cover_open"),  # DOOR_OPEN
+        (0x80, 0, "offline", "printer_offline"),  # OFFLINE
+        (0x1, 0, "offline", "printer_offline"),  # PAUSED
+        (0x2, 0, "offline", "printer_offline"),  # ERROR
+        (0x8, 0, "paper_out", "printer_paper_out"),  # PAPER_JAM
+        (0x1000, 0, "missing", "printer_missing"),  # NOT_AVAILABLE
+        (0, 0x00000400, "offline", "printer_offline"),  # PRINTER_ATTRIBUTE_WORK_OFFLINE
     ]
-    for flags, expected_state, expected_code in cases:
+    for flags, attributes, expected_state, expected_code in cases:
         api.StartDocPrinterW.reset_mock()
-        set_flags(flags)
+        set_state(flags, attributes)
         readiness = queue.probe()
         assert readiness.state == expected_state
         with pytest.raises(DeviceError) as exc_info:
@@ -577,7 +589,7 @@ def test_windows_queue_probe_and_send_getprinterw_status_flags(monkeypatch: pyte
         assert exc_info.value.code == expected_code
         api.StartDocPrinterW.assert_not_called()
 
-    set_flags(0)
+    set_state(0)
     assert queue.probe().state == "ready"
 
 

@@ -69,8 +69,42 @@ class StoredValueStore:
             str(row[11]),
         )
 
-    def _has_request(self, request: str) -> bool:
-        return self.db.execute("SELECT 1 FROM stored_value_entry WHERE request = ?", (request,)).fetchone() is not None
+    def _retry(
+        self,
+        request: str,
+        code: str,
+        kind: str,
+        amount: int,
+        clerk: str,
+        *,
+        at: str = "",
+        sale_id: int | None = None,
+        refund_id: int | None = None,
+        checkout: str = "",
+        authorised_by: str = "",
+        note: str = "",
+        card_kind: str | None = None,
+    ) -> StoredValueEntry | None:
+        row = self.db.execute(
+            "SELECT id, request, code, at, kind, amount, sale_id, refund_id, checkout, clerk, authorised_by, note"
+            " FROM stored_value_entry WHERE request = ?",
+            (request,),
+        ).fetchone()
+        if row is None:
+            return None
+        expected = (code, at or row[3], kind, amount, sale_id, refund_id, checkout, clerk, authorised_by, note)
+        if (
+            type(amount) is not int
+            or row[2:] != expected
+            or (
+                card_kind is not None
+                and not self.db.execute(
+                    "SELECT 1 FROM stored_value_card WHERE code = ? AND kind = ?", (code, card_kind)
+                ).fetchone()
+            )
+        ):
+            raise ValueError("Request already used for a different card operation.")
+        return self._entry_from_row(row)
 
     def _card_exists(self, code: str) -> bool:
         return self.db.execute("SELECT 1 FROM stored_value_card WHERE code = ?", (code,)).fetchone() is not None
@@ -293,9 +327,9 @@ class StoredValueStore:
                 return candidate
         raise RuntimeError("could not generate a unique gift card code")
 
-    # ----- in-transaction ledger writes (caller owns transaction) -----
+    # ----- transactional ledger writes (re-entrant via savepoints) -----
 
-    def issue_in_tx(
+    def issue(
         self,
         *,
         request: str,
@@ -308,34 +342,46 @@ class StoredValueStore:
         note: str = "",
         at: str = "",
     ) -> int:
-        """Create a new card and record its initial credit entry inside an active transaction."""
+        """Create a new card and record its initial credit entry atomically."""
         normalized = validate_code(code)
         check_load_amount(amount)
-        if self._has_request(request):
+        with transaction(self.db):
+            entry_kind = ENTRY_REFUND_CREDIT if kind == KIND_STORE_CREDIT and refund_id is not None else ENTRY_ISSUE
+            if self._retry(
+                request,
+                normalized,
+                entry_kind,
+                amount,
+                clerk,
+                sale_id=sale_id,
+                refund_id=refund_id,
+                note=note,
+                at=at,
+                card_kind=kind,
+            ):
+                return self.balance(normalized)
+            if self._card_exists(normalized):
+                raise ValueError(f"Gift card {normalized} already exists. Use reload instead.")
+            timestamp = at or self.clock()
+            self.db.execute(
+                "INSERT INTO stored_value_card (code, created_at, kind, initial_amount, clerk, sale_id, refund_id)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (normalized, timestamp, kind, amount, clerk, sale_id, refund_id),
+            )
+            self._insert_entry(
+                request,
+                normalized,
+                timestamp,
+                entry_kind,
+                amount,
+                clerk,
+                sale_id=sale_id,
+                refund_id=refund_id,
+                note=note,
+            )
             return self.balance(normalized)
-        if self._card_exists(normalized):
-            raise ValueError(f"Gift card {normalized} already exists. Use reload instead.")
-        timestamp = at or self.clock()
-        self.db.execute(
-            "INSERT INTO stored_value_card (code, created_at, kind, initial_amount, clerk, sale_id, refund_id)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (normalized, timestamp, kind, amount, clerk, sale_id, refund_id),
-        )
-        entry_kind = ENTRY_REFUND_CREDIT if kind == KIND_STORE_CREDIT and refund_id is not None else ENTRY_ISSUE
-        self._insert_entry(
-            request,
-            normalized,
-            timestamp,
-            entry_kind,
-            amount,
-            clerk,
-            sale_id=sale_id,
-            refund_id=refund_id,
-            note=note,
-        )
-        return self.balance(normalized)
 
-    def reload_in_tx(
+    def reload(
         self,
         *,
         request: str,
@@ -346,27 +392,28 @@ class StoredValueStore:
         note: str = "",
         at: str = "",
     ) -> int:
-        """Add value to an existing stored-value card inside an active transaction."""
+        """Add value to an existing stored-value card atomically."""
         normalized = validate_code(code)
         check_load_amount(amount)
-        if self._has_request(request):
+        with transaction(self.db):
+            if self._retry(request, normalized, ENTRY_RELOAD, amount, clerk, sale_id=sale_id, note=note, at=at):
+                return self.balance(normalized)
+            if not self._card_exists(normalized):
+                raise ValueError(f"Gift card {normalized} was not found.")
+            timestamp = at or self.clock()
+            self._insert_entry(
+                request,
+                normalized,
+                timestamp,
+                ENTRY_RELOAD,
+                amount,
+                clerk,
+                sale_id=sale_id,
+                note=note,
+            )
             return self.balance(normalized)
-        if not self._card_exists(normalized):
-            raise ValueError(f"Gift card {normalized} was not found.")
-        timestamp = at or self.clock()
-        self._insert_entry(
-            request,
-            normalized,
-            timestamp,
-            ENTRY_RELOAD,
-            amount,
-            clerk,
-            sale_id=sale_id,
-            note=note,
-        )
-        return self.balance(normalized)
 
-    def refund_credit_in_tx(
+    def refund_credit(
         self,
         *,
         request: str,
@@ -377,32 +424,35 @@ class StoredValueStore:
         note: str = "",
         at: str = "",
     ) -> int:
-        """Credit a new or existing card from a refund inside an active transaction."""
+        """Credit a new or existing card from a refund atomically."""
         normalized = validate_code(code)
         if type(amount) is not int or amount <= 0:
             raise ValueError("Store credit amount must be above zero.")
-        if self._has_request(request):
-            return self.balance(normalized)
-        timestamp = at or self.clock()
-        if not self._card_exists(normalized):
-            self.db.execute(
-                "INSERT INTO stored_value_card (code, created_at, kind, initial_amount, clerk, sale_id, refund_id)"
-                " VALUES (?, ?, ?, ?, ?, NULL, ?)",
-                (normalized, timestamp, KIND_STORE_CREDIT, amount, clerk, refund_id),
+        with transaction(self.db):
+            if self._retry(
+                request, normalized, ENTRY_REFUND_CREDIT, amount, clerk, refund_id=refund_id, note=note, at=at
+            ):
+                return self.balance(normalized)
+            timestamp = at or self.clock()
+            if not self._card_exists(normalized):
+                self.db.execute(
+                    "INSERT INTO stored_value_card (code, created_at, kind, initial_amount, clerk, sale_id, refund_id)"
+                    " VALUES (?, ?, ?, ?, ?, NULL, ?)",
+                    (normalized, timestamp, KIND_STORE_CREDIT, amount, clerk, refund_id),
+                )
+            self._insert_entry(
+                request,
+                normalized,
+                timestamp,
+                ENTRY_REFUND_CREDIT,
+                amount,
+                clerk,
+                refund_id=refund_id,
+                note=note,
             )
-        self._insert_entry(
-            request,
-            normalized,
-            timestamp,
-            ENTRY_REFUND_CREDIT,
-            amount,
-            clerk,
-            refund_id=refund_id,
-            note=note,
-        )
-        return self.balance(normalized)
+            return self.balance(normalized)
 
-    def redeem_in_tx(
+    def redeem(
         self,
         *,
         request: str,
@@ -414,47 +464,51 @@ class StoredValueStore:
         note: str = "",
         at: str = "",
     ) -> int:
-        """Deduct `amount` (positive cents) from a card inside an active transaction. Idempotent by `request`."""
+        """Deduct `amount` (positive cents) from a card atomically. Idempotent by `request`."""
         normalized = validate_code(code)
         if type(amount) is not int or amount <= 0:
             raise ValueError("Redemption amount must be above zero.")
-        if self._has_request(request):
-            return self.balance(normalized)
-        if not self._card_exists(normalized):
-            raise ValueError(f"Gift card {normalized} was not found.")
-        current = self.balance(normalized)
-        if amount > current:
-            raise ValueError("Redemption amount exceeds the card balance.")
-        timestamp = at or self.clock()
-        self._insert_entry(
-            request,
-            normalized,
-            timestamp,
-            ENTRY_REDEEM,
-            -amount,
-            clerk,
-            sale_id=sale_id,
-            checkout=checkout,
-            note=note,
-        )
-        return current - amount
+        with transaction(self.db):
+            if self._retry(
+                request, normalized, ENTRY_REDEEM, -amount, clerk, sale_id=sale_id, checkout=checkout, note=note, at=at
+            ):
+                return self.balance(normalized)
+            if not self._card_exists(normalized):
+                raise ValueError(f"Gift card {normalized} was not found.")
+            current = self.balance(normalized)
+            if amount > current:
+                raise ValueError("Redemption amount exceeds the card balance.")
+            timestamp = at or self.clock()
+            self._insert_entry(
+                request,
+                normalized,
+                timestamp,
+                ENTRY_REDEEM,
+                -amount,
+                clerk,
+                sale_id=sale_id,
+                checkout=checkout,
+                note=note,
+            )
+            return current - amount
 
-    def refund_debit_in_tx(self, *, request: str, code: str, amount: int, clerk: str, refund_id: int) -> None:
+    def refund_debit(self, *, request: str, code: str, amount: int, clerk: str, refund_id: int) -> None:
         """Take back what a refunded gift card sale or reload put on the card."""
         normalized = validate_code(code)
-        if self._has_request(request):
-            return
-        self._insert_entry(
-            request,
-            normalized,
-            self.clock(),
-            ENTRY_REFUND_DEBIT,
-            -amount,
-            clerk,
-            refund_id=refund_id,
-        )
+        with transaction(self.db):
+            if self._retry(request, normalized, ENTRY_REFUND_DEBIT, -amount, clerk, refund_id=refund_id):
+                return
+            self._insert_entry(
+                request,
+                normalized,
+                self.clock(),
+                ENTRY_REFUND_DEBIT,
+                -amount,
+                clerk,
+                refund_id=refund_id,
+            )
 
-    def reverse_in_tx(
+    def reverse(
         self,
         *,
         request: str,
@@ -470,21 +524,32 @@ class StoredValueStore:
         normalized = validate_code(code)
         if type(amount) is not int or amount <= 0:
             raise ValueError("Reversal amount must be above zero.")
-        if self._has_request(request):
+        with transaction(self.db):
+            if self._retry(
+                request,
+                normalized,
+                ENTRY_REVERSAL,
+                amount,
+                clerk,
+                checkout=checkout,
+                authorised_by=authorised_by,
+                note=note,
+                at=at,
+            ):
+                return self.balance(normalized)
+            timestamp = at or self.clock()
+            self._insert_entry(
+                request,
+                normalized,
+                timestamp,
+                ENTRY_REVERSAL,
+                amount,
+                clerk,
+                checkout=checkout,
+                authorised_by=authorised_by,
+                note=note,
+            )
             return self.balance(normalized)
-        timestamp = at or self.clock()
-        self._insert_entry(
-            request,
-            normalized,
-            timestamp,
-            ENTRY_REVERSAL,
-            amount,
-            clerk,
-            checkout=checkout,
-            authorised_by=authorised_by,
-            note=note,
-        )
-        return self.balance(normalized)
 
     def adjust(
         self,
@@ -498,13 +563,17 @@ class StoredValueStore:
         """Record an admin-approved balance adjustment (e.g., voiding a lost card or correcting a balance)."""
         normalized = validate_code(code)
         with transaction(self.db):
-            existing = self.db.execute(
-                "SELECT id, request, code, at, kind, amount, sale_id, refund_id, checkout, clerk, authorised_by, note"
-                " FROM stored_value_entry WHERE request = ?",
-                (request,),
-            ).fetchone()
+            existing = self._retry(
+                request,
+                normalized,
+                ENTRY_ADJUSTMENT,
+                delta,
+                clerk,
+                authorised_by=authorised_by,
+                note=" ".join(reason.split()),
+            )
             if existing:
-                return self._entry_from_row(existing)
+                return existing
             if not self._card_exists(normalized):
                 raise ValueError(f"Gift card {normalized} was not found.")
             current = self.balance(normalized)

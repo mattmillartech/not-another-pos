@@ -395,28 +395,8 @@ class ReportDesk:
         ]
         return closes_table(raw, local)
 
-    def _closes_table(self) -> Table:
-        records = self.book.close_history(
-            seconds=self._closes_seconds(),
-            variance_only=self.closes_variance_only,
-        )
-        return self._closes_table_from(records)
-
     def export(self) -> tuple[str, str]:
-        """The name and the contents of the file for the report on screen."""
-        if self.report == CLOSES:
-            table = self._closes_table()
-        elif self.table is not None:
-            table = self.table
-        else:
-            raise ValueError("there is no report to export")
-        saved = self._picked()
-        about = [("Report", table.title), ("Period", self.label), ("Made", f"{self.now():%Y-%m-%d %H:%M}")]
-        if saved and not self.changed:
-            about.append(("Layout", saved.name))
-        if note := self._demo_note():
-            about.append(("Demo", note))
-        return self.file_name, export_csv(table, about)
+        return self.prepare_export()()
 
     def prepare_export(self) -> Callable[[], tuple[str, str]]:
         """Validate readiness, snapshot metadata on the UI thread, and return a worker callable to build the CSV."""

@@ -1,8 +1,9 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // Shop identity, receipt header/footer text, cash rounding, invoice terms, and live receipt preview.
 Item {
-    required property var app
+    required property Controller app
     id: screen
     property var v: screen.app.view
     property var s: v.shopSettings || ({})
@@ -129,7 +130,7 @@ Item {
             spacing: 8
             Repeater {
                 model: screen.s.terms || []
-                Btn { width: 133; height: 56; selected: modelData.on; text: modelData.label; onTapped: screen.app.setDefaultInvoiceTerm(modelData.key) }
+                Btn { required property var modelData; width: 133; height: 56; selected: modelData.on; text: modelData.label; onTapped: screen.app.setDefaultInvoiceTerm(modelData.key) }
             }
         }
     }
@@ -152,8 +153,9 @@ Item {
             Text {
                 anchors.fill: parent
                 anchors.margins: 20
-                font.family: "monospace"
-                font.pixelSize: Theme.fontBodySm
+                objectName: "shopReceiptPaper"
+                font.family: Theme.receiptFamily
+                font.pixelSize: 12  // 48 fixed-width columns inside the 360 px paper area
                 lineHeight: 1.4
                 color: Theme.textPrimary
                 textFormat: Text.PlainText
@@ -188,8 +190,8 @@ Item {
         y: 720
         width: 984
         wrapMode: Text.WordWrap
-        color: v.messageGood ? Theme.primary : Theme.danger
+        color: screen.v.messageGood ? Theme.primary : Theme.danger
         font.bold: true
-        text: v.message
+        text: screen.v.message
     }
 }

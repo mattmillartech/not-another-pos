@@ -87,8 +87,8 @@ def test_persisted_receipt_reprint_from_past_sale_and_invoice_after_new_sale(qt_
     app.tap("pie")
     app.go("pay")
     app.payMode("others")
-    app.payOther("local")
-    app.acceptOther()
+    app.paying.payOther("local")
+    app.paying.acceptOther()
     _wait_until(lambda: not app.view["saved"].get("printing"))
     first_sale = int(app.view["saved"]["receipt"])
     app.newSale()
@@ -217,8 +217,8 @@ def test_sales_list_filters_by_date_preset_and_search_text_and_resets(qt_app: QG
     app.tap("pie")
     app.go("pay")
     app.payMode("others")
-    app.payOther("cardx")
-    app.acceptOther()
+    app.paying.payOther("cardx")
+    app.paying.acceptOther()
     _wait_until(lambda: not app.view["saved"].get("printing"))
     s_today = int(app.view["saved"]["receipt"])
     app.newSale()
@@ -278,10 +278,10 @@ def test_checkout_invoice_customer_picker_filters_and_resets(
     app.tap("coffee")
     app.go("pay")
     app.payMode("others")
-    app.payInvoice()
+    app.paying.payInvoice()
     assert len(app.view["pay"]["invoice"]["saved"]) == 4
 
-    app.invoiceFilterCustomers()
+    app.paying.invoiceFilterCustomers()
     _type_name(app, "bak")
 
     customer_queries: list[tuple[str, int, int]] = []
@@ -302,11 +302,11 @@ def test_checkout_invoice_customer_picker_filters_and_resets(
     assert inv["filter"].casefold() == "bak"
     assert [c["name"] for c in inv["saved"]] == ["Oak Bakery"]
 
-    app.invoiceCustomer("Oak Bakery")
+    app.paying.invoiceCustomer("Oak Bakery")
     assert app.view["pay"]["invoice"]["customer"] == "Oak Bakery"
     assert len(customer_queries) == 1
 
-    app.invoiceClearFilter()
+    app.paying.invoiceClearFilter()
     assert app.view["pay"]["invoice"]["filter"] == ""
     assert len(app.view["pay"]["invoice"]["saved"]) == 4
     assert len(customer_queries) == 2
@@ -322,7 +322,7 @@ def test_checkout_invoice_customer_picker_caches_page_and_avoids_duplicate_queri
     app.tap("coffee")
     app.go("pay")
     app.payMode("others")
-    app.payInvoice()
+    app.paying.payInvoice()
     first_view = app.view["pay"]["invoice"]
     assert [c["name"] for c in first_view["saved"]] == ["Customer 6", "Customer 5", "Customer 4", "Customer 3"]
     assert first_view["pages"] == 2
@@ -342,8 +342,8 @@ def test_checkout_invoice_customer_picker_caches_page_and_avoids_duplicate_queri
 
     # Repeated view reads, term changes, and on-screen keyboard keystrokes run zero SQL queries.
     assert trace(lambda: None) == []
-    assert trace(lambda: app.invoiceTerm("net30")) == []
-    assert trace(app.invoiceFilterCustomers) == []
+    assert trace(lambda: app.paying.invoiceTerm("net30")) == []
+    assert trace(app.paying.invoiceFilterCustomers) == []
     for key in ("c", "u"):
         assert trace(lambda key=key: app.nameKey(key)) == []
     assert trace(app.nameShift) == []
@@ -352,31 +352,31 @@ def test_checkout_invoice_customer_picker_caches_page_and_avoids_duplicate_queri
     assert trace(app.nameCancel) == []
 
     # Turning a page runs at most 1 SQL query; clamping at the end runs 0.
-    turn_queries = trace(lambda: app.invoiceCustomersTurn(1))
+    turn_queries = trace(lambda: app.paying.invoiceCustomersTurn(1))
     assert len(turn_queries) == 1
     assert [c["name"] for c in app.view["pay"]["invoice"]["saved"]] == ["Customer 2", "Customer 1"]
-    assert trace(lambda: app.invoiceCustomersTurn(1)) == []
+    assert trace(lambda: app.paying.invoiceCustomersTurn(1)) == []
 
     # Picking a saved customer runs at most 1 indexed lookup (0 picker scans).
-    pick_queries = trace(lambda: app.invoiceCustomer("Customer 2"))
+    pick_queries = trace(lambda: app.paying.invoiceCustomer("Customer 2"))
     assert len(pick_queries) == 1
     assert app.view["pay"]["invoice"]["customer"] == "Customer 2"
 
     # Typing a new customer name runs 1 lookup on confirm, and completing resets the cache for the next checkout.
-    assert trace(app.invoiceTypeCustomer) == []
+    assert trace(app.paying.invoiceTypeCustomer) == []
     for ch in "NewCo":
         assert trace(lambda ch=ch: app.nameKey(ch)) == []
     confirm_queries = trace(app.nameOk)
     assert len(confirm_queries) == 1
     assert app.view["pay"]["invoice"]["customer"] == "NewCo"
 
-    app.acceptInvoice()
+    app.paying.acceptInvoice()
     assert app.view["screen"] == "saved"
     app.newSale()
     app.tap("coffee")
     app.go("pay")
     app.payMode("others")
-    app.payInvoice()
+    app.paying.payInvoice()
     assert app.view["pay"]["invoice"]["saved"][0]["name"] == "NewCo"
 
 
@@ -412,11 +412,11 @@ def test_invoice_ledger_filters_unpaid_and_paid_and_keeps_total_owed_accurate(qt
     assert [r["id"] for r in app.view["invoices"]["rows"]] == [n1]
 
     # Switch to Paid tab while filtered
-    app.invoicesShow(False)
+    app.invoicesTab("paid")
     assert [r["id"] for r in app.view["invoices"]["rows"]] == [n3]
 
     # Filter by note "Deliver" on Unpaid
-    app.invoicesShow(True)
+    app.invoicesTab("unpaid")
     app.invoicesResetFilters()
     app.invoicesSearch()
     _type_name(app, "Deliver")
@@ -534,9 +534,9 @@ def test_updated_screens_fit_1024x768_without_overlap(qt_app: QGuiApplication) -
         app.tap("tea")
         app.go("pay")
         app.payMode("others")
-        app.payInvoice()
+        app.paying.payInvoice()
         shop.clear()
-        app.invoiceFilterCustomers()
+        app.paying.invoiceFilterCustomers()
         shop.write("Map")
         shop.clear()
         app.payMode("cash")
@@ -754,3 +754,55 @@ def test_payout_save_here_demo_in_memory_and_error_handling(
         assert "boom during payout csv" in app.view["payouts"]["files"]["error"]
     finally:
         app.close()
+
+
+def test_payout_history_export_and_prepare_parity_with_filters() -> None:
+    from napos import demo
+    from napos.services.access import hash_passcode
+    from napos.services.payouts import SOURCE_NAMES, PayoutDesk
+    from napos.services.till import open_demo
+    from napos.ui.paying_out import demo_payees
+
+    now = datetime(2026, 12, 27, 15, 30)
+    people = demo.people()
+    people[-1].passcode = hash_passcode("1234")
+    till = open_demo(demo.PRODUCTS, demo.TAX, demo.METHODS, people)
+    try:
+        till.store.clock = lambda: now.astimezone().isoformat()
+        demo_payees(till)
+        service = PayoutService(till, 5)
+        payees = list(service.payees.values())
+        payee_a, payee_b = payees[0], payees[1]
+        kind_a_name = service.kinds[payee_a.kind_id].name if payee_a.kind_id else ""
+        assert kind_a_name
+        assert service.pay("p-1", Order(payee_a.id, 1500, CASH, "Paper"), "Alex", "1234", 0.0)[0]
+        assert service.pay("p-2", Order(payee_a.id, 2200, OTHER, "Ink"), "Alex", "1234", 0.0)[0]
+        assert service.pay("p-3", Order(payee_b.id, 3000, CASH, "Locks"), "Alex", "1234", 0.0)[0]
+
+        desk = PayoutDesk(service, lambda: now.date())
+        desk.choose_tab("history")
+        desk.set_payee_filter(payee_a.name)
+        while desk.kind_filter != kind_a_name:
+            desk.next_kind_filter()
+        while desk.source_filter != OTHER:
+            desk.next_source_filter()
+
+        sync_name, sync_csv = desk.export_history_csv(now)
+        prepared = desk.prepare_history_export(now)
+
+        # Mutating filters after prepare_history_export must not alter the snapshotted export.
+        desk.reset_history_filters()
+        prep_name, prep_csv = prepared()
+
+        assert sync_name == prep_name == desk.history_export_name()
+        assert sync_csv == prep_csv
+        rows = list(csv.reader(io.StringIO(sync_csv)))
+        assert ["Payee filter", payee_a.name] in rows
+        assert ["Kind filter", kind_a_name] in rows
+        assert ["Source filter", SOURCE_NAMES[OTHER]] in rows
+        assert ["Made", "2026-12-27 15:30"] in rows
+        assert any("Ink" in row for row in rows)
+        assert not any("Paper" in row for row in rows)
+        assert not any("Locks" in row for row in rows)
+    finally:
+        till.close()
