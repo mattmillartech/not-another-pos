@@ -21,6 +21,16 @@ Start with Python 3.15, one exact PySide6 release, sqlcipher3 and argon2-cffi. C
 
 In Windows PowerShell, run the tests with `$env:QT_QPA_PLATFORM="offscreen"; uv run --locked --extra agent pytest`.
 
+Command-line flags for `napos` (either `--demo` or `--trial DIR` is required):
+
+- `--demo`: made-up products, nothing saved.
+- `--trial DIR`: save sales in an encrypted database in `DIR`.
+- `--fullscreen`: open the till window fullscreen for kiosk displays; valid with `--demo` or `--trial DIR`.
+- `--agent-dir DIR`: set the exchange folder for agent access; requires `--trial DIR`.
+- `--restore BACKUP`: put `BACKUP` into `--trial DIR` and stop; requires `--trial DIR` and accepts no other flags.
+- `--sample-payouts`: add invented payees and payouts to a `--trial DIR` folder that has none, then stop; requires `--trial DIR` and accepts no other flags.
+- `--web-admin CONFIG`: enable the local client-certificate portal; requires a running `--trial DIR` (cannot be combined with `--demo`, `--restore` or `--sample-payouts`).
+
 After a change to a screen, run `uv run --locked python scripts/screenshots.py`, look at what changed in docs/screens and commit it with the change. It works the real screens with the made-up products, offscreen, and the recovery key it shows opens nothing. A test checks that every picture there is still made.
 
 Optionally run `pre-commit install` to check formatting and basic file hygiene locally before committing. The demo keeps everything in memory. `napos --trial DIR` creates both `till.db` and `till.key` in `DIR` and saves sales, products and tax in that encrypted database, with made-up products. Only one till can have `DIR` open: a second one says so and stops. The system holds that lock on `till.lock` and lets go of it however the till ends, so the file never needs deleting. Neither do `till.open`, `till.checking` and their `.ask` files, which tell a backup and a starting till about each other in the same way. A folder that cannot be locked, as on some network drives, is refused. The demo has a simulated receipt printer and cash drawer and says so on screen. A trial uses the real printer, drawer and scale chosen under Admin, Settings, Printer, drawer and scale, and has none until then; its receipts are headed as a trial. Printer and serial port lists refresh only when entering the Printer, drawer and scale (`Devices`) screen, so after hot-plugging a USB printer or serial adapter, leave and reopen `Devices` to see it. The printer is any ESC/POS printer, 80 or 58 mm: on Windows, an installed spooler queue that accepts `RAW` print jobs sent past its driver; on Linux, a direct USB device file `/dev/usb/lp*` (or a udev symlink in `/dev` or `/dev/usb` pointing to it) via `usblp` rather than CUPS, which needs the user in the `lp` group (and CUPS not holding the USB device). Receipts use ESC/POS code table `0` (`PC437`); characters outside `PC437` that cannot be folded to ASCII, such as `€`, are replaced with `?`. An expired job that is still waiting for the shared printer is discarded. The till closes a Linux device to cancel a pending USB transfer and asks the Windows spooler to delete a failed or timed-out job. If the till says a job or drawer pulse is unconfirmed, check the printer and clear any pending job before retrying or using the drawer key. The drawer plugs into the printer and is pulsed on pin 2. The scale is one that sends its weight over and over on a serial port (often called the CAS PD-II or AP format, 8 data bits, no parity, 1 stop bit) at one of the four supported baud rates (`9600`, `2400`, `4800`, or `19200`), and the till only listens, so it never zeroes or tares it. Readings older than `5.0` seconds are treated as stale and refused, and the scale's unit (`kg`, `lb`, `g`, or `oz`) must match the product's unit exactly (case-insensitive) with no unit conversion. On Linux the serial port needs the `dialout` group, or `uucp` on Arch, and udev symlinks (such as `/dev/scale`) are discovered alongside raw device paths. A USB barcode scanner that types like a keyboard works in both; set it to send Enter or Tab after each code. The made-up products have barcodes from 0001001 (bread) to 0001016 (cloth bag). Never copy `till.key` into database backups. The till limits both files to its own account, and `DIR` too when it was new or empty; a folder already in use keeps its permissions. On Windows 10 and Windows 11 the system and administrators keep access, and `DIR` still belongs inside the user's private profile folder. A disk that cannot hold permissions, such as a FAT USB stick, is refused for a new `till.key` but works for backups, which are encrypted. The first start of a trial shows a 64-digit recovery key on its setup screen: write it down, store it away from the till, set the shop's name and cash rounding if you wish, and choose the admin passcode. A till closed before that shows the same key at the next start, and so does one set up by an earlier version whose admin has no passcode yet. One whose admin has a passcode does not show it again. The demo's admin passcode is 1234 and its discount code is 555 (10% off). A trial uses the admin passcode chosen at setup and starts with no discount codes. Passcodes use 4 to 8 digits and discount codes use 3 to 8 digits (up to 4 codes). Admin → Settings manages the admin passcode and the discount codes, and Admin → Settings → Staff the cashiers and their passcodes. Admin screens lock after two minutes without a touch. Five wrong passcodes or discount codes trigger a 30-second wait that doubles with each further wrong try up to 15 minutes and persists across restarts. Wrong discount code counts reset only after 8 quiet hours without a wrong entry (measured from the end of the last wait); a valid code does not reset the count. On every PR, GitHub Actions runs the first five steps on Ubuntu 24.04 and Windows Server 2025, and runs `uv sync --locked --extra agent` and `uv run --locked --extra agent pytest` on Arch Linux and Fedora. It also builds each package from `packaging/`, installs it in a clean container or runner and runs the installed till; [packaging](../packaging/README.md#what-ci-verifies) lists what that checks and what still needs a real machine. Test pure rules with pytest, services with fakes, migrations and recovery with real temporary encrypted files, and controllers and loaded QML with pytest. Verify the packaged driver reports a cipher version, opens the fixture with the right key and rejects schema reads with a wrong key or plain SQLite. CI runs that check against each installed package. Test the packaged text keyboard and real touch separately.
@@ -183,17 +193,44 @@ system sees two desktops and reopen the till between sales.
 
 ## Logs and kiosk restarts
 
-Check the trial folder under `logs`. Fallback locations are `%LOCALAPPDATA%\napos\logs`
-on Windows and `$XDG_STATE_HOME/napos/logs` on Linux (default `~/.local/state/napos/logs`).
-Keep these files private.
+Runtime logs are written under `DIR/logs` for a `--trial DIR` till. When no `--trial`
+folder is active (such as `--demo`) or `DIR/logs` is not writable, `napos` falls back to
+`$XDG_STATE_HOME/napos/logs` (default `~/.local/state/napos/logs`) on Linux and
+`%LOCALAPPDATA%\napos\logs` on Windows. Keep these files private and out of public history.
 
-- `napos.log` rotates at 1 MiB and keeps five previous files.
-- `crash.log` starts fresh on opening if it has reached 1 MiB.
-- Windows kiosk supervision uses `supervisor.log` with a 256 KiB limit and two backups.
+- `DIR/logs/napos.log` records `INFO` and higher messages (including unhandled Python and
+  thread exceptions under `napos.crash`), rotates at 1 MiB per file and keeps 5 backups.
+- `DIR/logs/crash.log` receives native `faulthandler` trace dumps for all threads and is
+  truncated on startup if it has reached 1 MiB.
+- `DIR/logs/supervisor.log` (or the fallback log folder when no `--trial` folder is
+  passed) is written by the Windows kiosk watcher with bounded crash-exit records,
+  rotating at 256 KiB per file with 2 backups.
 
-Exit code 3 stops automatic restarts. Windows also stops after five consecutive runs
-shorter than 60 seconds. Linux systemd limits starts to five per 60 seconds. Check
-the displayed error, logs and disk space. Correct the cause before restarting.
-For a Linux user service that hit its start limit, run
-`systemctl --user reset-failed napos-kiosk.service` before
-`systemctl --user start napos-kiosk.service`.
+Log folders and files use owner-only permissions (`0o700` for folders and `0o600` for
+active and rotated files on Linux; private owner-only ACLs keeping `SYSTEM` and
+`Administrators` on Windows). Before writing log records or tracebacks, `napos` redacts
+64-hex recovery keys (spaced, hyphenated or continuous), SQLCipher `PRAGMA key` values,
+Argon2 hashes, secret key-value fields (`passcode`, `password`, `recovery_key`, `secret`,
+`token`, `api_key`, `authorization`) and email addresses. `WARNING` and higher messages
+are also written to `stderr` when it is attached and writable (such as a terminal or
+systemd journal pipe, not Windows `pythonw`), and Qt and QML messages are captured under
+the `napos.qt` logger.
+
+When startup fails (for example, `till.lock` is already held by another till or `till.key`
+is missing), `napos` logs the error, shows a modal error dialog when started without a
+terminal, and exits with code `3` (`COULD_NOT_START`). Both kiosk supervisors treat exit
+code `3` as final and stop automatic restarts so the error dialog does not loop:
+
+- **Linux systemd (`napos-kiosk.service`)**: configured with `Restart=on-failure`,
+  `RestartSec=3` (3-second delay between crash restarts), `RestartPreventExitStatus=3`,
+  `StartLimitIntervalSec=60` and `StartLimitBurst=5` (halts after 5 starts within
+  60 seconds). Check `journalctl --user -u napos-kiosk.service` alongside `DIR/logs/napos.log`
+  and `DIR/logs/crash.log`. After fixing the cause on a user service that hit its start
+  limit, run `systemctl --user reset-failed napos-kiosk.service` before
+  `systemctl --user start napos-kiosk.service`.
+- **Windows kiosk watcher (`napos-kiosk-watch.pyw`)**: stops restarting on exit codes `0`
+  (normal close) and `3` (`COULD_NOT_START`), waits 3 seconds between crash restarts,
+  halts after 5 consecutive runs shorter than 60 seconds, writes each crash exit to
+  `supervisor.log` (256 KiB per file, 2 backups), and shows an error dialog naming the
+  logs folder when it gives up. Check the displayed error, `napos.log`, `crash.log`,
+  `supervisor.log` and disk space, then fix the cause before restarting.
