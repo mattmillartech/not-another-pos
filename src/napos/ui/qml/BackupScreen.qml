@@ -4,8 +4,8 @@ import QtQuick
 Item {
     id: screen
     required property var app
-    property var v: screen.app.view
-    property var b: v.backups || ({})
+    property var b: screen.app.backups.view
+    property var st: screen.app.status
 
     readonly property string backTarget: topBar.backText
     Header {
@@ -76,5 +76,5 @@ Item {
         Label { width: 360; wrapMode: Text.Wrap; maximumLineCount: 6; elide: Text.ElideRight; color: Theme.danger; font.bold: true; text: (screen.b.files || {}).error || "" }
     }
 
-    Label { x: 16; y: 724; width: 992; elide: Text.ElideRight; color: screen.v.messageGood ? Theme.primary : Theme.danger; font.bold: true; visible: !screen.b.choosing && !(screen.v.messageGood && !!screen.b.error); text: screen.v.message }
+    Label { x: 16; y: 724; width: 992; elide: Text.ElideRight; color: screen.st.messageGood ? Theme.primary : Theme.danger; font.bold: true; visible: !screen.b.choosing && !(screen.st.messageGood && !!screen.b.error); text: screen.st.message }
 }

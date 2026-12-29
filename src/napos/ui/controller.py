@@ -282,8 +282,8 @@ PASSCODE_WORKERS = 2
 BG_CLOSE_WAIT = 2.0
 
 
-class _PayingBridge:
-    """Explicit adapter exposing Controller's checkout session to PayingController."""
+class _ShellBridge:
+    """Single ShellHost adapter exposing shared shell capabilities from Controller."""
 
     def __init__(self, controller: Controller) -> None:
         self._controller = controller
@@ -292,12 +292,73 @@ class _PayingBridge:
     def till(self) -> Till:
         return self._controller.till
 
+    def now(self) -> float:
+        return self._controller.now()
+
+    def screen(self) -> str:
+        return self._controller._screen
+
+    def elevated(self) -> bool:
+        return self._controller._elevated
+
+    def clerk(self) -> str:
+        return self._controller._clerk
+
+    def emit(self, message: str = "") -> None:
+        self._controller._emit(message)
+
+    def open_naming(
+        self,
+        purpose: str,
+        text: str = "",
+        *,
+        title: str = "",
+        hint: str = "",
+        done: Callable[[str], str] | None = None,
+    ) -> None:
+        self._controller._open_naming(purpose, text, title=title, hint=hint, done=done)
+
+    def ask_admin(
+        self,
+        then: str,
+        message: str = "",
+        act: Callable[[str], None] | None = None,
+        record: Callable[[tuple[Attempt, str]], tuple[Attempt, str]] | None = None,
+    ) -> None:
+        self._controller._ask_admin(then, message, act=act, record=record)
+
+    def run_action(
+        self,
+        screen: str,
+        act: Callable[[], str | None],
+        *,
+        allow: bool = True,
+        save_prefix: str = "Not saved: ",
+        before: Callable[[], None] | None = None,
+        after: Callable[[], None] | None = None,
+    ) -> None:
+        self._controller._run_action(screen, act, allow=allow, save_prefix=save_prefix, before=before, after=after)
+
+    def run_off_thread(
+        self,
+        work: Callable[[], Any],
+        on_done: Callable[[Any, Exception | None], None],
+        *,
+        executor: DaemonPool | None = None,
+        cancel: threading.Event | None = None,
+    ) -> threading.Event | None:
+        return self._controller._run_off_thread(work, on_done, executor=executor, cancel=cancel)
+
+
+class _PayingBridge:
+    """Narrow checkout-only adapter exposing Controller's checkout session to PayingController."""
+
+    def __init__(self, controller: Controller) -> None:
+        self._controller = controller
+
     @property
     def sale(self) -> Sale:
         return self._controller.sale
-
-    def now(self) -> float:
-        return self._controller.now()
 
     @property
     def pay_mode(self) -> str:
@@ -337,23 +398,6 @@ class _PayingBridge:
 
     def note_drawer_activity(self) -> None:
         self._controller._drawer_activity += 1
-
-    def emit(self, message: str = "") -> None:
-        self._controller._emit(message)
-
-    def open_naming(
-        self,
-        purpose: str,
-        text: str = "",
-        *,
-        title: str = "",
-        hint: str = "",
-        done: Callable[[str], str] | None = None,
-    ) -> None:
-        self._controller._open_naming(purpose, text, title=title, hint=hint, done=done)
-
-    def ask_admin(self, then: str, message: str = "", act: Callable[[str], None] | None = None) -> None:
-        self._controller._ask_admin(then, message, act=act)
 
     def split_amount(self) -> int:
         return self._controller._split()
@@ -500,7 +544,8 @@ class Controller(
         self._voided: set[int] = set()  # card payments the clerk says were voided on the terminal
         self._reversal = ""  # one id per reversal, so a retry cannot record it twice
         self._reversal_page = 0
-        self._paying_ctrl = PayingController(_PayingBridge(self), parent=self)
+        self._shell = _ShellBridge(self)
+        self._paying_ctrl = PayingController(self._shell, _PayingBridge(self), parent=self)
         self._init_gift_cards()
         self._saved: dict[str, Any] = {}
         self._past_reprint: dict[str, Any] = {}
@@ -531,28 +576,17 @@ class Controller(
         self._start_correcting()
         self._new_methods()
         self._staff_ctrl = StaffController(
-            till=self.till,
-            screen=lambda: self._screen,
-            elevated=lambda: self._elevated,
-            clerk=lambda: self._clerk,
+            self._shell,
             pending_owner=lambda: self._owner if self._restored and self.sale.lines else "",
             rename_owner=self._rename_pending_owner,
-            open_naming=self._set_naming,
-            emit=self._emit,
             parent=self,
         )
         self._new_reports()
         self._backups = BackupController(
-            till=self.till,
-            now=lambda: self.now(),
-            screen=lambda: self._screen,
-            elevated=lambda: self._elevated,
+            self._shell,
             clear_good_message=self._clear_good_message,
             default_folder=lambda: self._importer.default_folder,
-            emit=self._emit,
             notify_changed=self.changed.emit,
-            run_action=self._run_action,
-            run_off_thread=self._run_off_thread,
             backup_executor=lambda: self._backup_executor,
             bg_executor=lambda: self._bg_executor,
             rotate_backup_executor=self._rotate_backup_executor,
@@ -563,6 +597,8 @@ class Controller(
         self._last_nav: tuple[Any, ...] | None = None
         self._last_status: tuple[str, bool] = ("", False)
         self.changed.connect(self._backups.note_told)
+        self.changed.connect(self._backups.changed)
+        self.changed.connect(self._staff_ctrl.changed)
         self.changed.connect(self._on_external_changed)
         self._bg = _BgBridge(self)
         self._bg.done.connect(self._on_bg_done)
@@ -2192,7 +2228,7 @@ class Controller(
             **self._cart_view(),
             **self._sell_view(),
             "setup": self._setup_view(),
-            **self._backups.view(),
+            **self._backups.shell_view(),
             "unfinished": self._unfinished_view(),
             "clerks": clerks,
             "clerkRows": clerks[clerk_page * CLERK_PAGE : (clerk_page + 1) * CLERK_PAGE],
@@ -2243,7 +2279,7 @@ class Controller(
             "invoices": self._invoices_view() if self._screen == "invoices" else {},
             "customers": self._customers_view() if self._screen == "customers" and self._elevated else {},
             "methods": self._methods_view() if self._screen == "methods" else {},
-            "staff": self._staff_ctrl.view() if self._screen == "staff" else {},
+            "staff": self._staff_ctrl.build_view() if self._screen == "staff" else {},
             "shopSettings": self._shop_view() if self._screen == "shop" else {},
             "hasHardware": self.hardware is not None,
             "devices": (
@@ -6966,7 +7002,7 @@ class Controller(
 
     def _limited_clerk(self) -> str:
         """The clerk picked on the Staff screen, if limits apply to them (an admin has none)."""
-        name = str(self._staff_ctrl.view().get("one", {}).get("name", ""))
+        name = str(self._staff_ctrl.build_view().get("one", {}).get("name", ""))
         person = self.till.people.get(name)
         return name if person and not person.admin else ""
 
