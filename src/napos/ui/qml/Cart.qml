@@ -43,17 +43,18 @@ Item {
                             readonly property bool packed: !!delegateItem.modelData.packName
                             x: 8
                             y: 40
-                            spacing: packed ? 4 : 8
+                            spacing: packed ? 2 : 8
                             enabled: !componentRoot.v.frozen
-                            Btn { objectName: "dropPackBtn"; visible: lineButtons.packed; width: 72; height: 48; size: 14; text: "\u2212 " + delegateItem.modelData.packName; enabled: delegateItem.modelData.canDropPack; onTapped: componentRoot.app.stepPack(delegateItem.modelData.index, -1) }
-                            Btn { visible: !delegateItem.modelData.weighed && !delegateItem.modelData.custom && !delegateItem.modelData.giftCard; width: lineButtons.packed ? 48 : 56; height: 48; size: 24; text: "\u2212"; onTapped: componentRoot.app.step(delegateItem.modelData.index, -1) }
-                            Btn { visible: !delegateItem.modelData.custom && !delegateItem.modelData.giftCard; width: delegateItem.modelData.weighed ? 216 : lineButtons.packed ? 48 : 88; height: 48; size: delegateItem.modelData.weights ? 15 : 18; text: delegateItem.modelData.weights ? delegateItem.modelData.quantity + " net" : delegateItem.modelData.quantity; note: delegateItem.modelData.weights; onTapped: componentRoot.app.typeQuantity(delegateItem.modelData.index) }
-                            Btn { visible: !delegateItem.modelData.weighed && !delegateItem.modelData.custom && !delegateItem.modelData.giftCard; width: lineButtons.packed ? 48 : 56; height: 48; size: 24; text: "+"; onTapped: componentRoot.app.step(delegateItem.modelData.index, 1) }
-                            Btn { objectName: "addPackBtn"; visible: lineButtons.packed; width: 72; height: 48; size: 14; text: "+ " + delegateItem.modelData.packName; onTapped: componentRoot.app.stepPack(delegateItem.modelData.index, 1) }
+                            Btn { objectName: "dropPackBtn"; visible: lineButtons.packed; width: 64; height: 48; size: 14; text: "\u2212 " + delegateItem.modelData.packName; enabled: delegateItem.modelData.canDropPack; onTapped: componentRoot.app.stepPack(delegateItem.modelData.index, -1) }
+                            Btn { objectName: "stepDownBtn"; visible: !delegateItem.modelData.weighed && !delegateItem.modelData.custom && !delegateItem.modelData.giftCard; width: lineButtons.packed ? 38 : 56; height: 48; size: 24; text: "\u2212"; enabled: !!delegateItem.modelData.canStepDown; onTapped: componentRoot.app.step(delegateItem.modelData.index, -1) }
+                            Btn { visible: !delegateItem.modelData.custom && !delegateItem.modelData.giftCard; width: delegateItem.modelData.weighed ? 216 : lineButtons.packed ? 52 : 88; height: 48; size: delegateItem.modelData.weights ? 15 : lineButtons.packed ? 16 : 18; minimumLabelSize: lineButtons.packed ? 12 : Theme.fontSm; text: delegateItem.modelData.weights ? delegateItem.modelData.quantity + " net" : delegateItem.modelData.quantity; note: delegateItem.modelData.weights; onTapped: componentRoot.app.typeQuantity(delegateItem.modelData.index) }
+                            Btn { visible: !delegateItem.modelData.weighed && !delegateItem.modelData.custom && !delegateItem.modelData.giftCard; width: lineButtons.packed ? 38 : 56; height: 48; size: 24; text: "+"; onTapped: componentRoot.app.step(delegateItem.modelData.index, 1) }
+                            Btn { objectName: "addPackBtn"; visible: lineButtons.packed; width: 64; height: 48; size: 14; text: "+ " + delegateItem.modelData.packName; onTapped: componentRoot.app.stepPack(delegateItem.modelData.index, 1) }
+                            Btn { objectName: "editLineBtn"; visible: !delegateItem.modelData.custom && !delegateItem.modelData.giftCard; width: lineButtons.packed ? 48 : 68; height: 48; size: lineButtons.packed ? 15 : 18; selected: !!delegateItem.modelData.editing; text: "Edit"; onTapped: componentRoot.app.typeQuantity(delegateItem.modelData.index) }
                             Btn { visible: delegateItem.modelData.custom; width: 168; height: 48; text: "Discount item"; onTapped: componentRoot.app.discountCustom(delegateItem.modelData.index) }
                             Item { width: delegateItem.modelData.custom ? 28 : 0; height: 1; visible: delegateItem.modelData.custom }
-                            Btn { visible: !lineButtons.packed; width: 68; height: 48; selected: !!delegateItem.modelData.note; text: "Note"; onTapped: componentRoot.app.editLineNote(delegateItem.modelData.index) }
-                            Btn { width: lineButtons.packed ? 72 : 84; height: 48; text: "Remove"; onTapped: componentRoot.app.remove(delegateItem.modelData.index) }
+                            Btn { visible: delegateItem.modelData.custom || delegateItem.modelData.giftCard; width: 68; height: 48; selected: !!delegateItem.modelData.note; text: "Note"; onTapped: componentRoot.app.editLineNote(delegateItem.modelData.index) }
+                            Btn { width: lineButtons.packed ? 68 : 84; height: 48; size: lineButtons.packed ? 15 : 18; text: "Remove"; onTapped: componentRoot.app.remove(delegateItem.modelData.index) }
                         }
                     }
                 }

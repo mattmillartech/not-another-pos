@@ -314,9 +314,9 @@ def test_main_closes_controller_then_till_and_releases_folder_lock(
         assert till is not None
         real_close = till.close
 
-        def traced_till_close() -> None:
+        def traced_till_close(*, before_unlock=None) -> None:
             order.append("till.close")
-            real_close()
+            real_close(before_unlock=before_unlock)
 
         monkeypatch.setattr(till, "close", traced_till_close)
         return till

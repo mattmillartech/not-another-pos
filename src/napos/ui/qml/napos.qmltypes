@@ -354,7 +354,7 @@ Module {
             name: "customer"
             type: "QVariantMap"
             read: "customer"
-            notify: "changed"
+            notify: "customerChanged"
             index: 20
             isReadonly: true
         }
@@ -399,11 +399,19 @@ Module {
             isReadonly: true
         }
         Property {
+            name: "pay"
+            type: "QVariantMap"
+            read: "pay"
+            notify: "payChanged"
+            index: 26
+            isReadonly: true
+        }
+        Property {
             name: "admin"
             type: "QVariantMap"
             read: "admin"
             notify: "adminChanged"
-            index: 26
+            index: 27
             isReadonly: true
         }
         Property {
@@ -411,7 +419,7 @@ Module {
             type: "QVariantMap"
             read: "view"
             notify: "changed"
-            index: 27
+            index: 28
             isReadonly: true
         }
         Property {
@@ -419,7 +427,7 @@ Module {
             type: "QString"
             read: "scaleLine"
             notify: "weighingChanged"
-            index: 28
+            index: 29
             isReadonly: true
         }
         Signal { name: "changed" }
@@ -427,8 +435,10 @@ Module {
         Signal { name: "navigationChanged" }
         Signal { name: "sellChanged" }
         Signal { name: "cartChanged" }
+        Signal { name: "payChanged" }
         Signal { name: "adminChanged" }
         Signal { name: "statusChanged" }
+        Signal { name: "customerChanged" }
         Method {
             name: "_on_bg_done"
             Parameter { name: "a1"; type: "int" }
@@ -662,6 +672,27 @@ Module {
         Method { name: "openAdminSearch" }
         Method { name: "clearAdminFilters" }
         Method { name: "toggleAdminLowStock" }
+        Method { name: "toggleBulkMode" }
+        Method {
+            name: "toggleBulkProduct"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "selectVisibleBulk" }
+        Method { name: "clearBulkSelection" }
+        Method { name: "resetBulkFields" }
+        Method { name: "cycleBulkTax" }
+        Method {
+            name: "setBulkVisibility"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "editBulkPrice"
+            Parameter { name: "a1"; type: "QString" }
+            Parameter { name: "a2"; type: "int" }
+        }
+        Method { name: "reviewBulkEdit" }
+        Method { name: "cancelBulkEdit" }
+        Method { name: "applyBulkEdit" }
         Method { name: "editPrice" }
         Method { name: "editCost" }
         Method { name: "saveCost" }
@@ -713,6 +744,7 @@ Module {
         Method { name: "editPackName" }
         Method { name: "savePack" }
         Method { name: "removePack" }
+        Method { name: "closeSelling" }
         Method { name: "openMarks" }
         Method { name: "closeMarks" }
         Method {

@@ -44,8 +44,10 @@ class Picking:
 
 TITLES = {
     "category": "Category for {}",
+    "bulk_category": "Category for bulk edit",
     "filter_category": "Show one category",
     "supplier": "Supplier of {}",
+    "bulk_supplier": "Supplier for bulk edit",
     "group": "Group for {}",
     "filter_group": "Show one group",
     "groups": "Groups: tap one to change it",
@@ -53,13 +55,15 @@ TITLES = {
 # What a picker of each sort offers beside the names: to choose none, and to type a new one.
 BESIDE = {
     "category": ("", "New category"),
+    "bulk_category": ("No change", "New category"),
     "filter_category": ("All categories", ""),
     "supplier": ("No supplier", "New supplier"),
+    "bulk_supplier": ("No supplier", "New supplier"),
     "group": ("No group", "New group"),
     "filter_group": ("All groups", ""),
     "groups": ("", "New group"),
 }
-NO_KEY = ("filter_category", "filter_group", "groups")  # not about one product
+NO_KEY = ("filter_category", "filter_group", "groups", "bulk_category", "bulk_supplier")  # not about one product
 
 
 def counted(number: int) -> str:
@@ -99,6 +103,11 @@ class PickerController(QObject):
         get_admin_panel: Callable[[], AdminPanel],
         set_admin_panel: Callable[[AdminPanel], None],
         set_admin_panel_raw: Callable[[AdminPanel], None],
+        get_bulk_category: Callable[[], str | None] = lambda: None,
+        set_bulk_category: Callable[[str | None], None] = lambda _: None,
+        get_bulk_supplier: Callable[[], str | None] = lambda: None,
+        set_bulk_supplier: Callable[[str | None], None] = lambda _: None,
+        clear_bulk_confirming: Callable[[], None] = lambda: None,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -121,6 +130,11 @@ class PickerController(QObject):
         self._get_admin_panel = get_admin_panel
         self._set_admin_panel = set_admin_panel
         self._set_admin_panel_raw = set_admin_panel_raw
+        self._get_bulk_category = get_bulk_category
+        self._set_bulk_category = set_bulk_category
+        self._get_bulk_supplier = get_bulk_supplier
+        self._set_bulk_supplier = set_bulk_supplier
+        self._clear_bulk_confirming = clear_bulk_confirming
         self._choosing: Picking | None = None
 
     def _in_products(self) -> bool:
@@ -149,11 +163,11 @@ class PickerController(QObject):
 
     def _choices(self, picking: Picking) -> list[tuple[str, str, str]]:
         """What can be chosen, as value, words and a note under them."""
-        if picking.purpose == "category":
+        if picking.purpose in ("category", "bulk_category"):
             found = [(name, name, "") for name in self._category_names()]
         elif picking.purpose == "filter_category":
             found = [(name, name, "") for name in alphabetical(p.category for p in self._products().values())]
-        elif picking.purpose == "supplier":
+        elif picking.purpose in ("supplier", "bulk_supplier"):
             found = [(name, name, "") for name in alphabetical(self._supplier_names())]
         else:
             groups = self._groups_by_key()
@@ -171,6 +185,10 @@ class PickerController(QObject):
             return self._get_admin_category()
         if picking.purpose == "filter_group":
             return self._get_admin_group()
+        if picking.purpose == "bulk_category":
+            return self._get_bulk_category() or ""
+        if picking.purpose == "bulk_supplier":
+            return self._get_bulk_supplier() or ""
         product = self._products().get(picking.key)
         if product is None:
             return ""
@@ -234,6 +252,23 @@ class PickerController(QObject):
         elif picking.purpose == "filter_group":
             self._set_admin_group(value)
             self._reset_admin_page()
+        elif picking.purpose == "bulk_category":
+            if not value:
+                self._set_bulk_category(None)
+            else:
+                names = self._category_names()
+                self._set_bulk_category(as_known(value, names))
+                self._set_known_categories(names)
+            self._clear_bulk_confirming()
+        elif picking.purpose == "bulk_supplier":
+            if value:
+                if problem := supplier_problem(value):
+                    self._host.emit(problem)
+                    return
+                self._set_bulk_supplier(as_known(value, self._supplier_names()))
+            else:
+                self._set_bulk_supplier("")
+            self._clear_bulk_confirming()
         elif picking.purpose == "groups":
             if value:
                 self._edit_group(picking, value)
@@ -263,8 +298,22 @@ class PickerController(QObject):
             return
         if picking.purpose == "category":
             self._new_category()
+        elif picking.purpose == "bulk_category":
+            self._host.open_naming(
+                "bulk_category",
+                title="New category for bulk edit",
+                hint="Type a category name for the selected products.",
+                done=self._new_bulk_category,
+            )
         elif picking.purpose == "supplier":
             self._edit_supplier(True)
+        elif picking.purpose == "bulk_supplier":
+            self._host.open_naming(
+                "bulk_supplier",
+                title="New supplier for bulk edit",
+                hint="Where the selected products come from.",
+                done=self._new_bulk_supplier,
+            )
         elif picking.purpose in ("group", "groups"):
             self._host.open_naming(
                 "group_new",
@@ -272,6 +321,29 @@ class PickerController(QObject):
                 hint="The products in a group share one tile on Sell.",
                 done=lambda name: self._new_group(picking, name),
             )
+
+    def _new_bulk_category(self, name: str) -> str:
+        if not name:
+            return "Type a category name."
+        if name.casefold() == "favourites":
+            return "Favourites is the till's own tab. Choose another name."
+        names = self._category_names()
+        self._set_known_categories(names)
+        category = as_known(name, names)
+        self._set_bulk_category(category)
+        self._clear_bulk_confirming()
+        self._set_admin_panel(AdminPanel.DETAIL)
+        return ""
+
+    def _new_bulk_supplier(self, name: str) -> str:
+        if not name:
+            return "Type a supplier name."
+        if problem := supplier_problem(name):
+            return problem
+        self._set_bulk_supplier(as_known(name, self._supplier_names()))
+        self._clear_bulk_confirming()
+        self._set_admin_panel(AdminPanel.DETAIL)
+        return ""
 
     def _new_group(self, picking: Picking, name: str) -> str:
         """What is wrong with the name typed, if anything. A name in use is that group."""
@@ -465,7 +537,11 @@ class PickerController(QObject):
             "query": picking.query,
             "empty": "No matches" if picking.query else "There are none yet.",
             "noneLabel": none_label,
-            "noneOn": not chosen,
+            "noneOn": self._get_bulk_supplier() == ""
+            if picking.purpose == "bulk_supplier"
+            else self._get_bulk_category() is None
+            if picking.purpose == "bulk_category"
+            else not chosen,
             "newLabel": new_label,
             "canManage": picking.purpose == "group",
         }
