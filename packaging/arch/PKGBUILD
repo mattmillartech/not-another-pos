@@ -12,6 +12,7 @@ depends=(
   'libxkbcommon'
   'libxkbcommon-x11'
   'fontconfig'
+  'ttf-dejavu'
   'freetype2'
   'dbus'
   'glib2'

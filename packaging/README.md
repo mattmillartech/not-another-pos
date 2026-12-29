@@ -47,16 +47,19 @@ Each CI package artifact includes a `SHA256SUMS` file. After unzipping the downl
 
 - Linux:
   ```bash
-  sha256sum -c SHA256SUMS
+  # Use the exact filename of the package you intend to install.
+  package='your-package.deb'
+  actual=$(sha256sum -- "$package") && test "$actual" = "$(cat SHA256SUMS)" && echo "Verified $package"
   ```
 - Windows (PowerShell):
   ```powershell
-  Get-Content SHA256SUMS | ForEach-Object {
-      $expected, $name = $_ -split '  ', 2
-      $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $name).Hash.ToLowerInvariant()
-      if ($actual -ne $expected.ToLowerInvariant()) { throw "Checksum mismatch for $name" }
-      "OK: $name"
-  }
+  $ErrorActionPreference = 'Stop'
+  $files = @(Get-ChildItem -File -Filter '*.exe')
+  $lines = @(Get-Content -LiteralPath SHA256SUMS)
+  if ($files.Count -ne 1 -or $lines.Count -ne 1) { throw 'Expected one installer and one checksum' }
+  $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $files[0].FullName).Hash.ToLowerInvariant()
+  if ($lines[0] -cne "$actual  $($files[0].Name)") { throw 'Installer or checksum mismatch' }
+  "Verified $($files[0].Name)"
   ```
 
 Packages built from `main` also publish a GitHub build provenance attestation, which can be verified with the GitHub CLI:
