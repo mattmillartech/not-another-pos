@@ -102,6 +102,19 @@ class ParsedCsv:
     numbers: tuple[int, ...] = ()  # the spreadsheet row of each; blank rows are left out but still counted
     too_long: Mapping[int, int] = field(default_factory=dict)  # spreadsheet row: cells, where more than headers
 
+    samples: dict[str, str] = field(default_factory=dict, init=False, compare=False, repr=False)
+
+    def __post_init__(self) -> None:
+        """Collect mapping hints once on the CSV parsing thread."""
+        remaining = set(self.headers)
+        for row in self.rows:
+            if not remaining:
+                break
+            for column in tuple(remaining):
+                if value := row.get(column, "").strip():
+                    self.samples[column] = value
+                    remaining.remove(column)
+
     def number(self, index: int) -> int:
         return self.numbers[index] if self.numbers else index + 2
 
