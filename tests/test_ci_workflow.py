@@ -515,3 +515,90 @@ def test_mypy_targets_match_across_ci_pre_commit_and_agents_md() -> None:
         )
     ]
     assert not uncovered, f"Packaging Python files missing from mypy targets ({ci_targets}): {uncovered}"
+
+
+def _parse_pre_commit_local_hook(hook_id: str) -> dict[str, str]:
+    """Return key -> value fields for a hook under `repo: local` in `.pre-commit-config.yaml`."""
+    lines = PRE_COMMIT_CONFIG.read_text(encoding="utf-8").splitlines()
+    in_local_repo = False
+    repo_indent = 0
+    in_target_hook = False
+    hook_indent = 0
+    fields: dict[str, str] = {}
+
+    for raw_line in lines:
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+
+        if not in_local_repo:
+            if re.match(r"^\s*-\s+repo:\s*local\s*(?:#.*)?$", raw_line):
+                in_local_repo = True
+                repo_indent = indent
+            continue
+
+        if indent <= repo_indent and stripped.startswith("- "):
+            break
+
+        if not in_target_hook:
+            if re.match(rf"^\s*-\s+id:\s*{re.escape(hook_id)}\s*(?:#.*)?$", raw_line):
+                in_target_hook = True
+                hook_indent = indent
+                fields["id"] = hook_id
+            continue
+
+        if indent <= hook_indent and stripped.startswith("- "):
+            break
+
+        match = re.match(r"^(?P<key>[A-Za-z0-9_-]+):\s*(?P<value>.*)$", stripped)
+        if match:
+            fields[match.group("key")] = _strip_yaml_comment(match.group("value")).strip("\"'")
+
+    return fields
+
+
+def test_actionlint_matches_across_ci_pre_commit_and_agents_md() -> None:
+    pyproject = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
+    dev_deps = pyproject.get("dependency-groups", {}).get("dev", [])
+    assert any(
+        dep == "actionlint-py" or dep.startswith(("actionlint-py=", "actionlint-py>", "actionlint-py<"))
+        for dep in dev_deps
+    ), f"Expected `actionlint-py` in [dependency-groups].dev, got: {dev_deps}"
+
+    jobs = _parse_workflow_jobs(CI_WORKFLOW.read_text(encoding="utf-8"))
+    test_steps = _iter_step_blocks(jobs["test"])
+
+    shellcheck_indices: list[int] = []
+    actionlint_steps: list[tuple[int, list[tuple[int, str]]]] = []
+    for index, step in enumerate(test_steps):
+        step_body = "\n".join(line for _, line in step)
+        if "shellcheck" in step_body:
+            shellcheck_indices.append(index)
+        if any(re.match(r"^\s*(?:-\s+)?run:\s*uv run --locked actionlint\s*(?:#.*)?$", line) for _, line in step):
+            actionlint_steps.append((index, step))
+
+    assert len(shellcheck_indices) == 1, (
+        f"Expected exactly one shellcheck step in CI test job, found: {shellcheck_indices}"
+    )
+    assert len(actionlint_steps) == 1, (
+        f"Expected exactly one `uv run --locked actionlint` step in CI test job, found: {len(actionlint_steps)}"
+    )
+
+    actionlint_index, actionlint_step = actionlint_steps[0]
+    assert actionlint_index > shellcheck_indices[0], (
+        "Expected `actionlint` step in CI test job to run after `shellcheck` so shellcheck is on PATH"
+    )
+    assert any(re.match(r"^\s*if:\s*runner\.os == 'Linux'\s*(?:#.*)?$", line) for _, line in actionlint_step), (
+        "Expected `actionlint` step in CI test job to declare `if: runner.os == 'Linux'`"
+    )
+
+    hook = _parse_pre_commit_local_hook("actionlint")
+    assert hook, "Expected a local `actionlint` hook under `repo: local` in .pre-commit-config.yaml"
+    assert hook.get("entry") == "uv run --locked actionlint"
+    assert hook.get("language") == "system"
+    assert hook.get("files") == r"^\.github/workflows/.*\.ya?ml$"
+    assert hook.get("pass_filenames") == "false"
+
+    agents_text = AGENTS_MD.read_text(encoding="utf-8")
+    assert "uv run --locked actionlint" in agents_text, "Expected `uv run --locked actionlint` in AGENTS.md"

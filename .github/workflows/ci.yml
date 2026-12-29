@@ -36,6 +36,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libxkbcommon-x11-0 libfontconfig1 libdbus-1-3 libglib2.0-0t64 libgssapi-krb5-2 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 libxcb-util1 libwayland-client0 libwayland-cursor0 libwayland-egl1
       - name: Exclude CI paths from Windows Defender
         if: runner.os == 'Windows'
+        shell: pwsh
         run: |
           [string[]]$paths = @(
             $env:GITHUB_WORKSPACE,
@@ -81,6 +82,9 @@ jobs:
             sh -n "$script"
           done
           shellcheck "${scripts[@]}"
+      - name: Lint GitHub Actions workflows
+        if: runner.os == 'Linux'
+        run: uv run --locked actionlint
       - name: Lint packaging PowerShell scripts
         if: runner.os == 'Windows'
         shell: pwsh
