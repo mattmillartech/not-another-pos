@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -43,7 +44,14 @@ def _run_windows_tool(tool: str, *arguments: str) -> str:
     return (completed.stdout or b"").decode(errors="replace")
 
 
+def _is_link(path: Path) -> bool:
+    """Whether `path` is a symlink or a Windows NTFS directory junction."""
+    return path.is_symlink() or bool(getattr(path, "is_junction", lambda: False)())
+
+
 def _fallback_windows_acl(path: Path, grant: str) -> None:
+    if _is_link(path):
+        return
     found = re.search(r'"(S-1-[0-9-]+)"', _run_windows_tool("whoami.exe", "/user", "/fo", "csv", "/nh"))
     if not found:
         return
@@ -57,6 +65,8 @@ def _fallback_windows_acl(path: Path, grant: str) -> None:
 
 def _restrict_path(path: Path, *, is_dir: bool) -> None:
     """Restrict a log directory or file to the till user; stays self-contained if napos cannot import."""
+    if _is_link(path):
+        return
     with suppress(ImportError, OSError):
         from napos.data.permissions import restrict_dir, restrict_file
 
@@ -69,7 +79,7 @@ def _restrict_path(path: Path, *, is_dir: bool) -> None:
     with suppress(OSError, subprocess.SubprocessError):
         if os.name == "nt":
             _fallback_windows_acl(path, "(OI)(CI)(F)" if is_dir else "(F)")
-        elif not path.is_symlink():
+        elif not _is_link(path):
             os.chmod(path, 0o700 if is_dir else 0o600)
 
 
@@ -111,27 +121,47 @@ def resolve_log_dir(args: list[str]) -> Path:
 
 
 def _rotate_if_needed(log_file: Path, *, max_bytes: int, backup_count: int) -> None:
-    if max_bytes <= 0 or not log_file.exists():
-        return
+    if _is_link(log_file):
+        raise OSError(f"{log_file} is a link; its target is left alone")
     try:
-        if log_file.stat().st_size < max_bytes:
-            return
-    except OSError:
+        info = log_file.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(info.st_mode):
+        raise OSError(f"{log_file} is not a regular file")
+    if max_bytes <= 0 or info.st_size < max_bytes:
         return
 
     if backup_count <= 0:
         log_file.unlink(missing_ok=True)
         return
 
+    for index in range(1, backup_count + 1):
+        backup = log_file.with_name(f"{log_file.name}.{index}")
+        if _is_link(backup):
+            raise OSError(f"{backup} is a link")
+        try:
+            mode = backup.lstat().st_mode
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(mode):
+            raise OSError(f"{backup} is not a regular file")
+
     oldest = log_file.with_name(f"{log_file.name}.{backup_count}")
+    if _is_link(oldest):
+        raise OSError(f"{oldest} is a link; its target is left alone")
     oldest.unlink(missing_ok=True)
     for step in range(backup_count - 1, 0, -1):
         source = log_file.with_name(f"{log_file.name}.{step}")
         target = log_file.with_name(f"{log_file.name}.{step + 1}")
+        if _is_link(source) or _is_link(target):
+            raise OSError(f"rotation path for {log_file} is a link; its target is left alone")
         if source.exists():
             os.replace(source, target)
             _restrict_path(target, is_dir=False)
     first_backup = log_file.with_name(f"{log_file.name}.1")
+    if _is_link(first_backup):
+        raise OSError(f"{first_backup} is a link; its target is left alone")
     os.replace(log_file, first_backup)
     _restrict_path(first_backup, is_dir=False)
 
@@ -148,21 +178,39 @@ def record_crash_exit(
 ) -> Path | None:
     """Append one bounded crash-exit record to the restricted supervisor log file."""
     try:
+        if _is_link(log_dir.parent) or _is_link(log_dir):
+            return None
         log_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if _is_link(log_dir.parent) or _is_link(log_dir):
+            return None
         _restrict_path(log_dir, is_dir=True)
         log_file = log_dir / SUPERVISOR_LOG_NAME
+        if _is_link(log_file):
+            return None
         _rotate_if_needed(log_file, max_bytes=max_bytes, backup_count=backup_count)
+        if _is_link(log_file):
+            return None
         timestamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
         line = (
             f"{timestamp} exit_code={exit_code} run_seconds={run_seconds:.1f} "
             f"quick_restarts={quick_restarts}/{MAX_QUICK_RUNS} action={action}\n"
         )
         if os.name != "nt":
-            fd = os.open(log_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-            with os.fdopen(fd, "a", encoding="utf-8") as handle:
+            flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            fd = os.open(log_file, flags, 0o600)
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    raise OSError(f"{log_file} is not a regular file")
+                handle = os.fdopen(fd, "a", encoding="utf-8")
+            except BaseException:
+                os.close(fd)
+                raise
+            with handle:
                 handle.write(line)
         else:
             with open(log_file, "a", encoding="utf-8") as handle:
+                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                    return None
                 handle.write(line)
         _restrict_path(log_file, is_dir=False)
         return log_file

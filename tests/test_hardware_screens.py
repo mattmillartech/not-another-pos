@@ -19,7 +19,7 @@ from napos.devices.hardware import Devices, Hardware
 from napos.devices.printer import EscposPrinter
 from napos.domain.devices import DeviceSettings
 from napos.domain.sale import Payment
-from napos.domain.scale import ScaleReading
+from napos.domain.scale import ScaleReading, scale_time
 from napos.services.till import SaveFailed
 from napos.ui.controller import Controller
 from napos.ui.devices import devices_view, scan_summary
@@ -43,7 +43,7 @@ class Scale:
         return True
 
     def read(self) -> ScaleReading:
-        return ScaleReading(self.weight, "lb", True, time.time())
+        return ScaleReading(self.weight, "lb", True, scale_time())
 
     def close(self) -> None:
         self.closed = True

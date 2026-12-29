@@ -144,8 +144,8 @@ def test_non_cash_sale_prints_receipt_without_pulsing_drawer(app: QGuiApplicatio
         controller.tap("bread")
         controller.go("pay")
         controller.payMode("card")
-        controller.stageCard("Debit")
-        controller.startCard()
+        controller.paying.stageCard("Debit")
+        controller.paying.startCard()
         controller.cardResult("approved")
         printed(controller)
 
@@ -385,7 +385,7 @@ def test_only_the_demo_simulates_devices_and_it_says_so(app: QGuiApplication, tm
     try:
         trial = controller_for(till)
         shown = sell(trial)
-        assert trial.printer is None and not till.opens_drawer
+        assert trial.printer is None and not till.has_drawer
         assert not (shown["simulated"] or shown["canReprint"] or shown["printerAlert"] or shown["drawerAlert"])
     finally:
         till.close()
@@ -605,7 +605,13 @@ def test_an_unknown_code_is_given_to_a_product_already_there(app: QGuiApplicatio
         scanner.scan("777888")
         controller.attachUnknownCode()
         unlock(controller)
+        controller.openPicker("filter_category")
+        controller.choose("")
+        assert controller.view["admin"]["attaching"]
         controller.pick("bread")
+        controller.openPicker("filter_group")
+        controller.closePicker()
+        assert controller.view["admin"]["attaching"]
         controller.cancelAttach()
         controller.saveAttached()
         assert controller.products["bread"].barcode == "0001001"
@@ -789,7 +795,7 @@ def test_a_cash_refund_without_a_drawer_says_to_open_it_with_the_key(app: QGuiAp
             controller.tap("coffee")
             controller.go("pay")
             if debit:
-                controller.startCard()
+                controller.paying.startCard()
                 controller.cardResult("approved")
             else:
                 controller.quickCash(0)
@@ -920,12 +926,12 @@ def test_drawer_pulses_run_off_the_qt_thread_across_all_cash_workflows(
     controller.go("sell")
     controller.tap("bread")
     controller.go("pay")
-    controller.payInvoice()
-    controller.invoiceTypeCustomer()
+    controller.paying.payInvoice()
+    controller.paying.invoiceTypeCustomer()
     for ch in "alice":
         controller.nameKey(ch)
     controller.nameOk()
-    controller.acceptInvoice()
+    controller.paying.acceptInvoice()
     invoice_number = int(controller.view["saved"]["receipt"])
     controller.newSale()
     controller.go("invoices")
@@ -1073,12 +1079,12 @@ def test_disconnected_drawer_commits_and_surfaces_alerts_across_all_cash_workflo
     controller.go("sell")
     controller.tap("bread")
     controller.go("pay")
-    controller.payInvoice()
-    controller.invoiceTypeCustomer()
+    controller.paying.payInvoice()
+    controller.paying.invoiceTypeCustomer()
     for ch in "bob":
         controller.nameKey(ch)
     controller.nameOk()
-    controller.acceptInvoice()
+    controller.paying.acceptInvoice()
     invoice_number = int(controller.view["saved"]["receipt"])
     controller.newSale()
     controller.go("invoices")
@@ -1125,7 +1131,6 @@ def test_reconnected_printer_drawer_clears_fault_without_key_warning(app: QGuiAp
         with pytest.raises(DeviceError):
             drawer.open()
         assert not drawer.connected
-        assert not controller.till.opens_drawer
         assert controller.till.has_drawer
 
     def run_no_sale() -> None:
@@ -1148,12 +1153,12 @@ def test_reconnected_printer_drawer_clears_fault_without_key_warning(app: QGuiAp
         controller.go("sell")
         controller.tap("bread")
         controller.go("pay")
-        controller.payInvoice()
-        controller.invoiceTypeCustomer()
+        controller.paying.payInvoice()
+        controller.paying.invoiceTypeCustomer()
         for ch in name:
             controller.nameKey(ch)
         controller.nameOk()
-        controller.acceptInvoice()
+        controller.paying.acceptInvoice()
         number = int(controller.view["saved"]["receipt"])
         controller.newSale()
         return number
@@ -1322,12 +1327,12 @@ def test_drawer_guidance_without_drawer_and_with_simulated_drawer(
     # Cash invoice payment
     controller.tap("bread")
     controller.go("pay")
-    controller.payInvoice()
-    controller.invoiceTypeCustomer()
+    controller.paying.payInvoice()
+    controller.paying.invoiceTypeCustomer()
     for ch in "dana":
         controller.nameKey(ch)
     controller.nameOk()
-    controller.acceptInvoice()
+    controller.paying.acceptInvoice()
     invoice_number = int(controller.view["saved"]["receipt"])
     controller.newSale()
     controller.go("invoices")

@@ -4,11 +4,17 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import date
+from typing import TYPE_CHECKING
 
 from ..domain.invoices import Invoice, InvoicePayment
 from ..domain.refunds import INVOICE
 from .database import transaction
-from .store import STANDING, Store
+
+if TYPE_CHECKING:
+    from .store import Store
+
+# The row that says an invoice is paid: one that no later row has undone.
+STANDING = "i.reverses IS NULL AND NOT EXISTS (SELECT 1 FROM invoice_payment u WHERE u.reverses = i.id)"
 
 # An invoice is owed while its net amount (after invoice-credited refunds) exceeds all standing payments.
 OWED = "amount > returned + settled"
@@ -216,11 +222,51 @@ class InvoiceStore:
                 return str(saved)
         return None
 
+    def create(
+        self,
+        sale_id: int,
+        customer: str,
+        note: str,
+        amount: int,
+        due_at: str = "",
+        customer_id: int | None = None,
+    ) -> None:
+        """Record an invoice for a saved sale."""
+        with transaction(self.db):
+            self.db.execute(
+                "INSERT INTO invoice (sale_id, customer, note, amount, due_at, customer_id) VALUES (?, ?, ?, ?, ?, ?)",
+                (sale_id, customer, note, amount, due_at, customer_id),
+            )
+
     def invoice(self, number: int) -> Invoice:
         rows = self.db.execute(SINGLE, (number,)).fetchall()
         if not rows:
             raise ValueError("there is no such invoice")
         return _invoices(rows)[0]
+
+    def position(self, number: int, tab: str, *, query: str, bounds: tuple[int, int] | None, today: date) -> int | None:
+        """Rank a filtered invoice in one pass without loading payment rows."""
+        source, params = self._source(query, bounds)
+        order = "number DESC"
+        if tab == "overdue":
+            where = OVERDUE
+            order = "due_at, number"
+            params.append(today.isoformat())
+        else:
+            where = OWED if tab == "unpaid" else f"NOT ({OWED})"
+        sql = f"""
+            WITH base AS (
+                SELECT v.sale_id AS number, v.amount, v.due_at,
+                    {_returned("v.sale_id")} AS returned, {_settled("v.sale_id")} AS settled
+                {source}
+            ), ranked AS (
+                SELECT number, row_number() OVER (ORDER BY {order}) - 1 AS position
+                FROM base WHERE {where}
+            )
+            SELECT position FROM ranked WHERE number = ?
+        """
+        row = self.db.execute(sql, (*params, number)).fetchone()
+        return int(row[0]) if row else None
 
     def invoices(
         self,

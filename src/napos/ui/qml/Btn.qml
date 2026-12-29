@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 Rectangle {
@@ -5,8 +6,8 @@ Rectangle {
     property alias text: label.text
     property string rightText: ""
     property string badgeText: ""
-    property color badgeColor: "#ffdbcf"
-    property color badgeTextColor: "#7b2e10"
+    property color badgeColor: Theme.warningSurface
+    property color badgeTextColor: Theme.warningText
     property string note: ""  // a smaller second line under the words
     property string reason: ""
     readonly property bool showReason: !enabled && reason !== ""
@@ -15,6 +16,7 @@ Rectangle {
     property bool danger: false
     property bool warning: false
     property int size: Theme.fontBody
+    property int minimumLabelSize: Theme.fontSm
     signal tapped()
     signal pressed()
     width: 120
@@ -27,13 +29,13 @@ Rectangle {
     readonly property int noteBottomMargin: height <= 48 ? 5 : 6
     color: !enabled ? Theme.surfaceDisabled
         : armed ? (down ? Theme.dangerPressed : Theme.danger)
-        : warned ? (down ? "#f5c5b3" : "#ffdbcf")
+        : warned ? (down ? Theme.warningSurfacePressed : Theme.warningSurface)
         : primary ? (down ? Theme.primaryPressed : Theme.primary)
         : selected ? (down ? Theme.selectedPressed : Theme.selected)
         : danger ? (down ? Theme.dangerSurfacePressed : Theme.surface)
         : down ? Theme.surfacePressed : Theme.surface
     readonly property color edge: armed ? Theme.dangerEdge : danger ? Theme.danger
-        : warned ? "#ffb59c"
+        : warned ? Theme.warningBorder
         : primary ? Theme.primaryEdge : selected ? Theme.selectedEdge : Theme.border
     border.color: !enabled ? Theme.disabledBorder : edge
     border.width: danger ? 2 : 1
@@ -68,9 +70,9 @@ Rectangle {
         elide: Text.ElideRight
         font.pixelSize: btn.size
         fontSizeMode: btn.rightText ? Text.FixedSize : Text.Fit
-        minimumPixelSize: btn.compactNote ? Theme.fontXs : Theme.fontSm
+        minimumPixelSize: btn.compactNote ? Theme.fontXs : btn.minimumLabelSize
         font.bold: btn.primary || btn.armed || btn.warned
-        color: !btn.enabled ? Theme.textDisabled : btn.warned ? "#7b2e10" : btn.primary || btn.selected ? Theme.textOnDark : btn.danger ? Theme.danger : Theme.textPrimary
+        color: !btn.enabled ? Theme.textDisabled : btn.warned ? Theme.warningText : btn.primary || btn.selected ? Theme.textOnDark : btn.danger ? Theme.danger : Theme.textPrimary
     }
     Rectangle {
         id: badgePill
@@ -126,7 +128,7 @@ Rectangle {
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
         font.pixelSize: Theme.fontXs
-        color: !btn.enabled ? Theme.textDisabled : btn.primary || btn.selected ? Theme.textOnDark : Theme.textMuted
+        color: !btn.enabled ? Theme.textDisabled : btn.warned ? Theme.warningText : btn.primary || btn.selected ? Theme.textOnDark : Theme.textMuted
         text: btn.note
     }
     Text {

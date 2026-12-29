@@ -1,10 +1,11 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // The one way of choosing a category, group or supplier: it covers the screen under the header,
 // lists them in pages of large buttons, and offers none, a new one and a search of the list.
 Rectangle {
     id: picker
-    required property var app
+    required property Controller app
     property var p: ({})
     y: 64
     width: 1024

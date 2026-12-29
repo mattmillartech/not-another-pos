@@ -40,9 +40,15 @@ function Wait-ChildTillWindow {
         if ($Supervisor.HasExited) {
             throw "The kiosk supervisor exited with $($Supervisor.ExitCode) before starting the till."
         }
+        # Ignore short-lived helper subprocesses (e.g. whoami.exe / icacls.exe during crash logging).
         $children = @(
             Get-CimInstance Win32_Process -Filter "ParentProcessId = $($Supervisor.Id)" |
-                Where-Object { $_.ProcessId -ne $ExcludePid }
+                Where-Object {
+                    $_.ProcessId -ne $ExcludePid -and
+                    $_.Name -ieq "pythonw.exe" -and
+                    -not [string]::IsNullOrWhiteSpace($_.CommandLine) -and
+                    $_.CommandLine -match '(^|\s)-m\s+napos(\s|$)'
+                }
         )
         if ($children.Count -gt 0) {
             $child = Get-Process -Id $children[0].ProcessId -ErrorAction SilentlyContinue

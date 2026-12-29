@@ -6,12 +6,18 @@ from collections.abc import Callable
 from typing import Any
 
 from PySide6.QtCore import QObject, Slot
+from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from ..services.staff import StaffDesk
 from ..services.till import SaveFailed, Till
-from .state import Naming
+from .state import Good, Naming
+
+QML_IMPORT_NAME = "Napos"
+QML_IMPORT_MAJOR_VERSION = 1
 
 
+@QmlElement
+@QmlUncreatable("Use the controller supplied by the till")  # type: ignore[operator]  # PySide omits the decorator call in its stubs.
 class StaffController(QObject):
     """Composed QObject behind StaffScreen.qml."""
 
@@ -101,4 +107,17 @@ class StaffController(QObject):
 
     @Slot()
     def toggleActive(self) -> None:
-        self._staff_does(lambda: self._desk.toggle_active(signed_in=self._clerk(), pending_owner=self._pending_owner()))
+        if not (self._elevated() and self._screen() == "staff"):
+            return
+        one = self._desk.one
+        if one is None:
+            self._emit("")
+            return
+        name, was_active = one.name, one.active
+        problem = self._change_staff(
+            lambda: self._desk.toggle_active(signed_in=self._clerk(), pending_owner=self._pending_owner())
+        )
+        if problem:
+            self._emit(problem)
+        else:
+            self._emit(Good(f"{name} deactivated." if was_active else f"{name} reactivated."))

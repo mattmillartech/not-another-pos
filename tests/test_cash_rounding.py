@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -62,16 +63,16 @@ def test_till_cash_step_loads_saves_through_writing_and_demo_defaults(monkeypatc
     assert demo_till.cash_step == demo.CASH_STEP == 5
     assert demo_till.store.cash_step() == 5
 
-    demo_till.set_cash_step(10)
+    demo_till.set_shop_profile(replace(demo_till.shop_profile, cash_step=10))
     assert demo_till.cash_step == 10
     assert demo_till.store.cash_step() == 10
 
-    def broken(_step: int) -> None:
+    def broken(_profile: object) -> None:
         raise sqlcipher.OperationalError("disk full")
 
-    monkeypatch.setattr(demo_till.store, "put_cash_step", broken)
+    monkeypatch.setattr(demo_till.store, "put_shop_profile", broken)
     with pytest.raises(SaveFailed):
-        demo_till.set_cash_step(1)
+        demo_till.set_shop_profile(replace(demo_till.shop_profile, cash_step=1))
     assert demo_till.cash_step == 10
 
 
