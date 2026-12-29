@@ -257,8 +257,8 @@ def agent_proposals(folder: Path) -> None:
             app = shop.app
             app.start("Alex")
             shop.admin("agent")
-            app.toggleAgent()
-            app.askAgentPictures()
+            app._agent_ctrl.toggleAgent()
+            app._agent_ctrl.askAgentPictures()
             image = QImage(480, 360, QImage.Format.Format_RGB32)
             image.fill(QColor("#f4f1ea"))
             painter = QPainter(image)
@@ -277,7 +277,7 @@ def agent_proposals(folder: Path) -> None:
                 {"image_base64": base64.b64encode(path.read_bytes()).decode("ascii")},
                 request_id=str(connector.get_request()["id"]),
             )
-            app.pollAgent()
+            app._agent_ctrl.pollAgent()
 
             def preview_ready() -> bool:
                 pixel = shop.view.grabWindow().pixelColor(390, 380)
@@ -662,16 +662,16 @@ def administration(folder: Path) -> None:
         path.write_text(CSV, encoding="utf-8")
         app.set_import_folder(path.parent)
         app.go("import")
-        app.importSelectFile(str(path))
+        app._import_ctrl.importSelectFile(str(path))
         shop.wait(lambda: not shop.state["importing"]["busy"])
         shop.picture("27-import-columns")
-        app.importRunPreview()
+        app._import_ctrl.importRunPreview()
         shop.wait(lambda: not shop.state["importing"]["busy"])
         shop.picture("28-import-preview")
 
         app.go("settings")
         shop.picture("35-settings")
-        app.toggleTax()
+        app._tax_ctrl.toggleTax()
         shop.picture("36-tax-settings")
         app.go("admin")
         app.pick("candle")
@@ -711,7 +711,7 @@ def reporting(folder: Path) -> None:
         app = shop.app
         app.start("Alex")
         shop.admin("settings")
-        app.toggleTax()
+        app._tax_ctrl.toggleTax()
         app.go("sell")
         for keys, vouchers in (
             (("bread", "jam", "pie"), 2),

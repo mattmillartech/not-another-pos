@@ -18,8 +18,6 @@ from uuid import uuid4
 from PySide6.QtCore import Property, QCoreApplication, QObject, QTimer, Signal, Slot
 
 from .. import demo
-from ..agent.exchange import ExchangeBusy
-from ..agent.protocol import Proposal
 from ..data.invoices import InvoiceStore
 from ..data.reports import ReportStore
 from ..data.reports import local as local_time
@@ -28,11 +26,11 @@ from ..devices import BarcodeScanner, CashDrawer, DeviceError, Patience, Receipt
 from ..devices.hardware import Devices, Hardware
 from ..devices.printer import EscposPrinter
 from ..domain.access import DIGITS, MAX_WAIT, Person, usable, wait_after
-from ..domain.catalog_csv import MAX_COUNT, ImportMode, PresetName, parse_csv_bytes, validate_import
+from ..domain.catalog_csv import MAX_COUNT
 from ..domain.corrections import blocked as correction_blocked
 from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS
 from ..domain.discount import CODE, PERCENT_POINTS, STAFF, Discount, admin_discount_label
-from ..domain.invoices import TERM_DAYS, TERMS, WAYS
+from ..domain.invoices import WAYS
 from ..domain.money import CASH_STEPS, ONE, line_total, money, pack_text, parse_decimal, quantity_text
 from ..domain.payouts import MAX_RATE, clock_minutes
 from ..domain.receipt import (
@@ -42,7 +40,6 @@ from ..domain.receipt import (
     format_receipt_line_parts,
     format_receipt_lines,
     format_refund_receipt,
-    sample_receipt,
 )
 from ..domain.refunds import CARDS, GIFT_CARD, INVOICE
 from ..domain.reports import Corrected
@@ -73,9 +70,8 @@ from ..domain.scale import (
 )
 from ..domain.shop import ShopProfile
 from ..domain.stored_value import StoredValueSummary, mask_code, validate_code
-from ..domain.tax import NO_TAX, TaxRate, TaxSettings, tax_on
+from ..domain.tax import NO_TAX, TaxSettings, tax_on
 from ..services.access import Attempt, check, hash_passcode, in_use, length
-from ..services.agent import AgentDesk
 from ..services.catalog import filter_products
 from ..services.day_close import (
     DENOMINATIONS,
@@ -91,13 +87,14 @@ from ..services.day_close import (
 from ..services.names import unique
 from ..services.refunds import RefundDesk
 from ..services.till import Resumed, SaveFailed, Till, open_demo
-from .agent_review import AgentReview
+from .agent_ctrl import AgentController
 from .backing_up import BackupController
 from .correcting import CorrectionController
 from .customers import CustomerController
 from .devices import TEST_SLIP, after, devices_view, scale_line, scan_summary
 from .gift_cards import GiftCardController
-from .importing import CatalogImportDesk, FolderPicker, write_catalog_file, write_errors_file, write_template_file
+from .importing import CatalogImportDesk, FolderPicker, write_catalog_file, write_template_file
+from .importing_ctrl import MAX_IMPORT_PICTURE_BYTES, MAX_IMPORT_PICTURES, ImportController
 from .invoicing import InvoiceController
 from .methods import MethodsController
 from .paying import PayingController
@@ -105,7 +102,6 @@ from .paying_out import PayoutController, demo_payees
 from .picking import UNGROUPED, PickerController, Picking
 from .pictures import (
     PICTURES_PER_PAGE,
-    decode_picture,
     find_pictures,
     picker_picture_url,
     product_picture_url,
@@ -113,8 +109,10 @@ from .pictures import (
 )
 from .pictures import picture_roots as picture_roots  # noqa: PLC0414 - re-exported for tests and scripts
 from .reporting import ReportController
+from .shop_ctrl import ShopController
 from .staff import StaffController
 from .state import Good, Naming
+from .tax_ctrl import TaxController
 from .workers import DaemonPool
 
 if TYPE_CHECKING:
@@ -124,6 +122,7 @@ if TYPE_CHECKING:
     from ..services.methods import MethodDesk
     from ..services.payouts import PayoutDesk, PayoutService
     from ..services.reports import ReportDesk
+    from .agent_review import AgentReview
 
 PAGE = 16  # product tiles on one page
 CLERK_PAGE = 6  # active clerks on one page of the start screen
@@ -172,16 +171,12 @@ ADMIN_SCREENS = (
 CLOSE_METHOD_ROWS = 4  # payment methods on one page of CloseScreen
 MOST_OF_A_DENOMINATION = 9999  # notes or coins of one kind in a drawer count
 CLOSE_DONE_METHOD_ROWS = 5  # payment methods on one page of CloseDoneScreen
-AGENT_POLL = 2000  # milliseconds between checks for newly submitted proposals
 SCALE_POLL = 250  # milliseconds between looks at the scale while something is weighed
 PRINTER_FAILED = "The receipt did not print. The sale is saved."
 REFUND_PRINTER_FAILED = "The refund receipt did not print. The refund is saved."
 PRINTER_WAIT = 5.0  # seconds before the clerk is told that the printer does not answer
 RECEIPT_ROWS = 6  # lines listed on the saved screen
 IDLE_SECONDS = 120  # an unattended admin screen locks after this
-MAX_IMPORT_PICTURES = 512  # bound decoder calls per CSV preview, including failed reads
-MAX_IMPORT_PICTURE_MIB = 16  # bound the JPEG data retained across the preview and commit
-MAX_IMPORT_PICTURE_BYTES = MAX_IMPORT_PICTURE_MIB * 1024 * 1024
 STAFF_DISCOUNTS_CLEARED = "Staff discounts cleared because they exceed the limit."
 
 
@@ -498,8 +493,6 @@ class Controller(QObject):
         self._setup_token = 0
         self._clashes, self._clash_until = 0, 0.0  # refused passcodes that someone else has
         self._passcode_verifying = False
-        self._rate: str | None = None  # tax rate whose percentage is being typed
-        self._rate_added = False  # it was added just now, so Cancel takes it away again
         self._clerk = ""
         self._clerk_page = 0
         self._owner = ""  # the clerk whose basket is on screen, also after a switch of clerks
@@ -592,9 +585,19 @@ class Controller(QObject):
         self._picture_error = ""
         self._desk = self._new_desk()
         self._refund_return = ""  # "customers" when a receipt was opened from CustomersScreen
-        self._importer = CatalogImportDesk()
-        self._admin_export_picker: FolderPicker | None = None
-        self._admin_export_kind = ""
+        self._import_ctrl = ImportController(
+            self._shell,
+            products=lambda: self.products,
+            tax=lambda: self.tax,
+            set_admin_notice=self._set_admin_notice,
+            go=self.go,
+            write_template=lambda folder: write_template_file(folder),
+            write_catalog=lambda folder, products, methods: write_catalog_file(folder, products, methods),
+            read_picture=lambda folder, name: read_csv_picture(folder, name),
+            max_pictures=lambda: MAX_IMPORT_PICTURES,
+            max_picture_bytes=lambda: MAX_IMPORT_PICTURE_BYTES,
+            parent=self,
+        )
         self._payouts_ctrl = PayoutController(
             self._shell,
             self.till.cash_step,
@@ -673,6 +676,27 @@ class Controller(QObject):
             rotate_backup_executor=self._rotate_backup_executor,
             parent=self,
         )
+        self._tax_ctrl = TaxController(
+            self._shell,
+            sale=lambda: self.sale,
+            get_entry=lambda: self._entry,
+            set_entry=self._set_entry,
+            typed_cents=self._typed_cents,
+            clear_new_code=self._clear_new_code,
+            save=self._save,
+            parent=self,
+        )
+        self._shop_ctrl = ShopController(
+            self._shell,
+            seller=lambda: self._seller,
+            printer=lambda: self.printer,
+            get_test_print=lambda: self._test_print,
+            set_test_print=self._set_test_print,
+            printer_gate=self._printer_gate,
+            send_receipt=self._send_receipt,
+            apply_cash_step=self._apply_cash_step,
+            parent=self,
+        )
         self._emitting = False
         self._last_screen = self._screen
         self._last_nav: tuple[Any, ...] | None = None
@@ -688,6 +712,9 @@ class Controller(QObject):
         self.changed.connect(self._payouts_ctrl.changed)
         self.changed.connect(self._picker_ctrl.changed)
         self.changed.connect(self._gift_cards_ctrl.changed)
+        self.changed.connect(self._import_ctrl.changed)
+        self.changed.connect(self._tax_ctrl.changed)
+        self.changed.connect(self._shop_ctrl.changed)
         self.changed.connect(self._on_external_changed)
         self._bg = _BgBridge(self)
         self._bg.done.connect(self._on_bg_done)
@@ -754,15 +781,14 @@ class Controller(QObject):
         self._note_for: int | None = None
         self._note_line: int | None = None
 
-        self._agent = AgentReview(AgentDesk(self.till, self.till.agent_dir)) if self.till.agent_dir else None
-        self._agent_error = ""
-        self._agent_reset_needed = self._agent is not None
-        self._agent_poll = QTimer(self)
-        self._agent_poll.setInterval(AGENT_POLL)
-        self._agent_poll.timeout.connect(self.pollAgent)
-        self.pollAgent()
-        if self._agent is not None and QCoreApplication.instance() is not None:
-            self._agent_poll.start()
+        self._agent_ctrl = AgentController(
+            self._shell,
+            products=lambda: self.products,
+            is_locked=lambda: self._lock is not None,
+            notify_changed=self.changed.emit,
+            parent=self,
+        )
+        self.changed.connect(self._agent_ctrl.changed)
         self._backups.start()
         self._last_nav = self._nav_state()
         self._last_status = (str(self._message), isinstance(self._message, Good))
@@ -811,6 +837,22 @@ class Controller(QObject):
     def giftCards(self) -> GiftCardController:
         return self._gift_cards_ctrl
 
+    @Property(QObject, constant=True)
+    def agent(self) -> AgentController:
+        return self._agent_ctrl
+
+    @Property(QObject, constant=True)
+    def importing(self) -> ImportController:
+        return self._import_ctrl
+
+    @Property(QObject, constant=True)
+    def taxSettings(self) -> TaxController:
+        return self._tax_ctrl
+
+    @Property(QObject, constant=True)
+    def shop(self) -> ShopController:
+        return self._shop_ctrl
+
     _DELEGATED_SUBCONTROLLERS: tuple[str, ...] = (
         "_corrections_ctrl",
         "_methods_ctrl",
@@ -820,6 +862,10 @@ class Controller(QObject):
         "_payouts_ctrl",
         "_picker_ctrl",
         "_gift_cards_ctrl",
+        "_agent_ctrl",
+        "_import_ctrl",
+        "_tax_ctrl",
+        "_shop_ctrl",
     )
 
     if not TYPE_CHECKING:
@@ -852,6 +898,73 @@ class Controller(QObject):
 
     def _set_known_categories(self, value: list[str]) -> None:
         self._known_categories = value
+
+    def _set_admin_notice(self, value: str) -> None:
+        self._admin_notice = value
+
+    def _clear_new_code(self) -> None:
+        self._new_code = None
+
+    def _set_test_print(self, value: object | None) -> None:
+        self._test_print = value
+
+    @property
+    def _agent(self) -> AgentReview | None:
+        return self._agent_ctrl.review
+
+    @property
+    def _agent_error(self) -> str:
+        return self._agent_ctrl.error
+
+    @_agent_error.setter
+    def _agent_error(self, value: str) -> None:
+        self._agent_ctrl.error = value
+
+    @property
+    def _agent_poll(self) -> QTimer:
+        return self._agent_ctrl.poll_timer
+
+    @property
+    def _importer(self) -> CatalogImportDesk:
+        return self._import_ctrl.desk
+
+    @property
+    def _admin_export_picker(self) -> FolderPicker | None:
+        return self._import_ctrl.admin_export_picker
+
+    @_admin_export_picker.setter
+    def _admin_export_picker(self, value: FolderPicker | None) -> None:
+        self._import_ctrl.admin_export_picker = value
+
+    @property
+    def _admin_export_kind(self) -> str:
+        return self._import_ctrl.admin_export_kind
+
+    @_admin_export_kind.setter
+    def _admin_export_kind(self, value: str) -> None:
+        self._import_ctrl.admin_export_kind = value
+
+    @property
+    def _rate(self) -> str | None:
+        return self._tax_ctrl.rate
+
+    @_rate.setter
+    def _rate(self, value: str | None) -> None:
+        self._tax_ctrl.rate = value
+
+    @property
+    def _rate_added(self) -> bool:
+        return self._tax_ctrl.rate_added
+
+    @_rate_added.setter
+    def _rate_added(self, value: bool) -> None:
+        self._tax_ctrl.rate_added = value
+
+    def _drop_new_rate(self) -> None:
+        self._tax_ctrl.drop_new_rate()
+
+    def set_import_folder(self, folder: Path) -> None:
+        self._import_ctrl.set_import_folder(folder)
 
     @property
     def _customer_service(self) -> CustomerService:
@@ -2528,7 +2641,7 @@ class Controller(QObject):
             "customerId": sale.customer_id or 0,
             "taxAdded": money(sale.tax_added),
             "taxIncluded": money(sale.tax_included),
-            "taxSettings": self._tax_view(),
+            "taxSettings": self._tax_ctrl.build_view(),
             "weighSettings": {
                 "manualWeightAdmin": self.till.weigh.manual_weight_admin,
                 "manualTareAdmin": self.till.weigh.manual_tare_admin,
@@ -2560,7 +2673,7 @@ class Controller(QObject):
             "customers": self._customers_ctrl.build_view() if self._screen == "customers" and self._elevated else {},
             "methods": self._methods_ctrl.build_view() if self._screen == "methods" else {},
             "staff": self._staff_ctrl.build_view() if self._screen == "staff" else {},
-            "shopSettings": self._shop_view() if self._screen == "shop" else {},
+            "shopSettings": self._shop_ctrl.build_view() if self._screen == "shop" else {},
             "hasHardware": self.hardware is not None,
             "devices": (
                 devices_view(
@@ -3548,22 +3661,6 @@ class Controller(QObject):
         key = choice or self.tax.default
         name = next((r.name + " " + _percent(r.points) for r in self.tax.rates if r.key == key), "none")
         return name if choice else f"default ({name})"
-
-    def _tax_view(self) -> dict[str, Any]:
-        rate_typed = self._typed_cents() if self._rate is not None else None
-        rate_invalid = self._rate is not None and self._entry != "" and (rate_typed is None or rate_typed > 10000)
-        return {
-            "enabled": self.tax.enabled,
-            "included": self.tax.included,
-            "noDefault": not self.tax.default,
-            "editing": next((r.name for r in self.tax.rates if r.key == self._rate), ""),
-            "canSaveRate": self._rate is not None and rate_typed is not None and 0 <= rate_typed <= 10000,
-            "rateHint": "Type a percentage from 0 to 100, such as 7.25." if rate_invalid else "",
-            "rates": [
-                {"key": r.key, "name": r.name, "percent": _percent(r.points), "isDefault": r.key == self.tax.default}
-                for r in self.tax.rates
-            ],
-        }
 
     def _day(self) -> DaySummary:
         """The day so far. Cash taken for the sale on screen is in the drawer before that sale is saved."""
@@ -5275,7 +5372,7 @@ class Controller(QObject):
         """Stop the UI timers so a closed window does not leave active timers behind."""
         self._idle.stop()
         self._poll.stop()
-        self._agent_poll.stop()
+        self._agent_ctrl.stop()
         self._backups.stop_timer()
 
     def close(self) -> None:
@@ -5432,138 +5529,6 @@ class Controller(QObject):
         gate = self._printer_gate()
         self._emit()
         self._run_off_thread(lambda: self._send_receipt(printer, gate, TEST_SLIP), done)
-
-    # ----- shop & receipts -----
-
-    def _shop_preview_lines(self) -> tuple[str, ...]:
-        when = datetime.fromtimestamp(self.now()).strftime("%Y-%m-%d %H:%M")
-        clerk = self._seller or next(iter(self.till.clerks()), "Alex")
-        return sample_receipt(self.till.shop_profile, when=when, clerk=clerk)
-
-    def _shop_view(self) -> dict[str, Any]:
-        profile = self.till.shop_profile
-        headers = profile.header_lines
-        return {
-            "name": profile.name,
-            "headerLine1": headers[0] if len(headers) > 0 else "",
-            "headerLine2": headers[1] if len(headers) > 1 else "",
-            "footer": profile.receipt_footer,
-            "cashStep": profile.cash_step,
-            "terms": [
-                {"key": key, "label": label, "on": key == self.till.invoice_default_terms} for key, label, _ in TERMS
-            ],
-            "preview": "\n".join(self._shop_preview_lines()),
-            "hasPrinter": self.printer is not None,
-            "printing": self._test_print is not None and self._screen == "shop",
-        }
-
-    def _save_shop_profile(self, profile: ShopProfile) -> str:
-        before_step = self.till.shop_profile.cash_step
-        try:
-            self.till.set_shop_profile(profile)
-        except (SaveFailed, ValueError) as error:
-            return f"Not saved: {error}"
-        if self.till.shop_profile.cash_step != before_step:
-            self._apply_cash_step()
-        return ""
-
-    @Slot()
-    def editShopName(self) -> None:
-        if not (self._elevated and self._screen == "shop"):
-            return
-
-        def done(text: str) -> str:
-            if not text:
-                return "Type a shop name."
-            return self._save_shop_profile(replace(self.till.shop_profile, name=text))
-
-        self._naming = Naming(
-            "shop_profile",
-            self.till.shop_profile.name,
-            title="Shop name",
-            hint="Shown on the till screens and printed receipts.",
-            done=done,
-        )
-        self._emit()
-
-    @Slot(int)
-    def editReceiptHeader(self, line_index: int) -> None:
-        if not (self._elevated and self._screen == "shop") or line_index not in (0, 1):
-            return
-        headers = list(self.till.shop_profile.header_lines)
-        while len(headers) < 2:
-            headers.append("")
-
-        def done(text: str) -> str:
-            updated = list(headers)
-            updated[line_index] = text
-            header = "\n".join(line for line in updated if line)
-            return self._save_shop_profile(replace(self.till.shop_profile, receipt_header=header))
-
-        self._naming = Naming(
-            "shop_profile",
-            headers[line_index],
-            title="Receipt header" if line_index == 0 else "Receipt header (line 2)",
-            hint="Optional address, phone number, or tax ID. Leave blank to remove.",
-            done=done,
-        )
-        self._emit()
-
-    @Slot()
-    def editReceiptFooter(self) -> None:
-        if not (self._elevated and self._screen == "shop"):
-            return
-
-        def done(text: str) -> str:
-            return self._save_shop_profile(replace(self.till.shop_profile, receipt_footer=text))
-
-        self._naming = Naming(
-            "shop_profile",
-            self.till.shop_profile.receipt_footer,
-            title="Receipt footer",
-            hint="Optional return policy or thank-you note. Leave blank to remove.",
-            done=done,
-        )
-        self._emit()
-
-    @Slot(int)
-    def setCashStep(self, step: int) -> None:
-        if not (self._elevated and self._screen == "shop") or step not in CASH_STEPS:
-            return
-        problem = self._save_shop_profile(replace(self.till.shop_profile, cash_step=step))
-        self._emit(problem)
-
-    @Slot(str)
-    def setDefaultInvoiceTerm(self, term: str) -> None:
-        if not (self._elevated and self._screen == "shop") or term not in TERM_DAYS:
-            return
-        problem = ""
-        try:
-            self.till.set_invoice_default_terms(term)
-        except (SaveFailed, ValueError) as error:
-            problem = f"Not saved: {error}"
-        self._emit(problem)
-
-    @Slot()
-    def printTestReceipt(self) -> None:
-        printer = self.printer
-        if not (self._elevated and self._screen == "shop") or printer is None or self._test_print is not None:
-            return
-        lines = self._shop_preview_lines()
-        request = self._test_print = object()
-
-        def done(_result: Any, error: Exception | None) -> None:
-            if self._test_print is not request:
-                return
-            self._test_print = None
-            if error is None:
-                self._emit(Good("Test receipt sent to printer."))
-            else:
-                self._emit(str(error) if isinstance(error, DeviceError) else "The test receipt did not print.")
-
-        gate = self._printer_gate()
-        self._emit()
-        self._run_off_thread(lambda: self._send_receipt(printer, gate, lines), done)
 
     # ----- scanner, receipt printer -----
 
@@ -6260,121 +6225,6 @@ class Controller(QObject):
         self._screen = "sell" if self._clerk else "start"  # nobody is signed in after an admin settled a checkout
         self._staged_card, self._reversing, self._note_for = "", False, None
         self._emit()
-
-    # ----- agent connector -----
-
-    @Slot()
-    def pollAgent(self) -> None:
-        if self._agent is None:
-            return
-        old_error, changed = self._agent_error, False
-        try:
-            if self._agent_reset_needed:
-                with suppress(ExchangeBusy):  # access is revoked; refresh() clears the files later
-                    self._agent.desk.reset()
-                self._agent_reset_needed = False
-            changed = self._agent.desk.refresh()
-            self._agent_error = self._agent.desk.problem
-        except (ValueError, OSError, SaveFailed) as error:
-            self._agent_error = str(error)
-        if changed or old_error != self._agent_error:
-            self.changed.emit()  # an agent cannot extend the administrator's idle timer
-
-    def _agent_admin(self) -> AgentReview | None:
-        if self._screen == "agent" and self._elevated and not self._lock and not self._agent_reset_needed:
-            return self._agent
-        return None
-
-    @Slot()
-    def toggleAgent(self) -> None:
-        panel = self._agent_admin()
-        if panel is None:
-            return
-        try:
-            if panel.desk.epoch:
-                self._agent_reset_needed = True
-                self.pollAgent()
-                if not panel.desk.epoch:
-                    later = " Cleanup is pending." if panel.desk.cleanup_pending else ""
-                    self._emit(Good(f"Agent access is off.{later}"))
-            else:
-                panel.desk.enable()
-                self._emit(Good("Agent access is on."))
-        except (ValueError, OSError, SaveFailed) as error:
-            self._emit(f"Could not change agent access: {error}")
-
-    @Slot()
-    def askAgentPictures(self) -> None:
-        panel = self._agent_admin()
-        if panel is None or not panel.desk.epoch:
-            return
-        try:
-            panel.desk.ask()
-            self._emit(Good(f"Asked for pictures for {len(panel.desk.requested)} products."))
-        except (ValueError, OSError, SaveFailed) as error:
-            self._emit(f"Could not request pictures: {error}")
-
-    @Slot()
-    def cancelAgentRequest(self) -> None:
-        panel = self._agent_admin()
-        if panel is None or not panel.desk.epoch or not panel.desk.request:
-            return
-        try:
-            panel.desk.cancel_request()
-            self._emit(Good("Cancelled the open picture request."))
-        except (ValueError, OSError, SaveFailed) as error:
-            self._emit(f"Could not cancel the picture request: {error}")
-
-    @Slot(int)
-    def turnAgent(self, step: int) -> None:
-        panel = self._agent_admin()
-        if panel is not None:
-            panel.turn(step)
-            self._emit()
-
-    @Slot(str, bool)
-    def reviewAgentProposal(self, ticket: str, approve: bool) -> None:
-        panel = self._agent_admin()
-        if panel is not None and (item := panel.reviewed(ticket)) is not None:
-            self._authorize_agent_decision([item], approve)
-
-    @Slot()
-    def approveAgentPictures(self) -> None:
-        panel = self._agent_admin()
-        if panel is not None:
-            pictures = panel.valid_pictures()
-            if pictures:
-                self._authorize_agent_decision(pictures, True)
-
-    def _authorize_agent_decision(self, items: list[Proposal], approve: bool) -> None:
-        action = "Approve" if approve else "Reject"
-        if len(items) == 1:
-            item = items[0]
-            product = self.products.get(item.product_key)
-            name = product.display_name if product else str(item.fields.get("name", "unavailable product"))
-            kind = {"picture": "picture for", "change": "changes to", "product": "new product"}[item.kind]
-            target = f"{kind} {name}"
-        else:
-            target = f"{len(items)} picture proposals"
-        self._ask_admin("agent", f"{action} {target}.", act=lambda actor: self._decide_agent(items, approve, actor))
-
-    def _decide_agent(self, items: list[Proposal], approve: bool, actor: str) -> None:
-        panel = self._agent_admin()
-        if panel is None:
-            return
-        try:
-            count, problems = panel.desk.decide(items, approve, actor, decode_picture)
-        except (ValueError, OSError, SaveFailed) as error:
-            self.pollAgent()
-            self._emit(f"Could not finish the review: {error}")
-            return
-        self.pollAgent()
-        action = "Approved" if approve else "Rejected"
-        if problems:
-            failed = len(items) - count or len(problems)
-            self._emit(f"{action} {count}, {failed} failed. {problems[0]}")
-        else:
-            self._emit(Good(f"{action} {count} proposal(s)."))
 
     # ----- admin, refund, close -----
 
@@ -7344,23 +7194,7 @@ class Controller(QObject):
         if self._elevated and self._save(lambda: self.till.put_code(code, None)):
             self._emit()
 
-    # ----- tax settings -----
-
-    def _set_tax(self, **changes: object) -> None:
-        if not self._elevated:
-            return
-        settings = replace(self.tax, **changes)  # type: ignore[arg-type]
-        if self._save(lambda: self.till.set_tax(settings)):
-            self.sale.tax = self.tax  # lines already in the basket keep their rate
-            self._emit()
-
-    @Slot()
-    def toggleTax(self) -> None:
-        self._set_tax(enabled=not self.tax.enabled)
-
-    @Slot()
-    def toggleTaxIncluded(self) -> None:
-        self._set_tax(included=not self.tax.included)
+    # ----- weigh & stock settings -----
 
     @Slot()
     def toggleManualWeightAdmin(self) -> None:
@@ -7377,57 +7211,6 @@ class Controller(QObject):
         changed = replace(self.till.weigh, manual_tare_admin=not self.till.weigh.manual_tare_admin)
         if self._save(lambda: self.till.set_weigh(changed)):
             self._emit()
-
-    @Slot(str)
-    def defaultRate(self, key: str) -> None:
-        self._set_tax(default=key)
-
-    @Slot(str)
-    def editRate(self, key: str) -> None:
-        self._rate, self._rate_added, self._entry, self._new_code = key, False, "", None
-        self._emit()
-
-    @Slot()
-    def cancelRate(self) -> None:
-        """Leave the rate as it was. One added just now goes again, unless it is the default already."""
-        key, added = self._rate, self._rate_added
-        self._rate, self._rate_added, self._entry = None, False, ""
-        if added and key != self.tax.default:
-            self._set_tax(rates=tuple(r for r in self.tax.rates if r.key != key))
-        else:
-            self._emit()
-
-    def _drop_new_rate(self) -> None:
-        """Stop typing a rate. One added just now and never saved goes again, as with Cancel."""
-        key, added = self._rate, self._rate_added
-        self._rate, self._rate_added = None, False
-        if key is None or not added or key == self.tax.default:
-            return
-        settings = replace(self.tax, rates=tuple(r for r in self.tax.rates if r.key != key))
-        if self._save(lambda: self.till.set_tax(settings)):
-            self.sale.tax = self.tax
-
-    @Slot()
-    def saveRate(self) -> None:
-        typed = self._typed_cents()  # two decimals of a percent are hundredths of it
-        if self._rate is None:
-            return
-        if typed is None or typed > 10000:
-            self._emit("Type a percentage from 0 to 100, such as 7.25.")
-            return
-        key, self._rate, self._entry = self._rate, None, ""
-        self._set_tax(rates=tuple(replace(r, points=typed) if r.key == key else r for r in self.tax.rates))
-
-    @Slot()
-    def addRate(self) -> None:
-        if not self._elevated:
-            return
-        number = len(self.tax.rates) + 1
-        if number > 5:
-            return
-        rate = TaxRate(f"rate{number}", f"Rate {number}", 0)
-        self._rate, self._rate_added, self._entry, self._new_code = rate.key, True, "", None
-        self._set_tax(rates=(*self.tax.rates, rate))
 
     @Slot()
     def toggleCounted(self) -> None:
@@ -8365,343 +8148,3 @@ class Controller(QObject):
         self.go("start")  # clears transient close state and signs out clerk
         off = f", {diff}" if has_var else ", as expected"
         self._emit(Good(f"Day closed with {counted} in the drawer{off}."))
-
-    # ----- CSV catalog import and export -----
-
-    def set_import_folder(self, folder: Path) -> None:
-        """Set the starting folder for CSV import/export (used by tests and configuration)."""
-        self._importer.default_folder = folder.resolve()
-        self._importer.browse(folder)
-
-    def _open_admin_export_picker(self, kind: str) -> None:
-        if self._admin_export_busy or self._admin_export_picker is not None:
-            return
-        picker = FolderPicker(self._importer.default_folder)
-        picker.browse(self._importer.folder)
-        self._admin_export_picker = picker
-        self._admin_export_kind = kind
-        self._emit()
-
-    def _admin_export_picker_does(self, act: Callable[[FolderPicker], None]) -> None:
-        picker = self._admin_export_picker
-        if not self._elevated or self._screen != "admin" or self._admin_export_busy or picker is None:
-            return
-        act(picker)
-        self._emit()
-
-    @Slot(str)
-    def adminExportBrowse(self, folder: str) -> None:
-        self._admin_export_picker_does(lambda picker: picker.browse(Path(folder)))
-
-    @Slot()
-    def adminExportUp(self) -> None:
-        self._admin_export_picker_does(lambda picker: picker.go_up())
-
-    @Slot(int)
-    def adminExportFolderTurn(self, by: int) -> None:
-        self._admin_export_picker_does(lambda picker: picker.turn(by))
-
-    @Slot()
-    def adminExportCancel(self) -> None:
-        def cancel(_picker: FolderPicker) -> None:
-            self._admin_export_picker = None
-            self._admin_export_kind = ""
-
-        self._admin_export_picker_does(cancel)
-
-    @Slot()
-    def adminExportSaveHere(self) -> None:
-        picker = self._admin_export_picker
-        if not self._elevated or self._screen != "admin" or picker is None or picker.busy:
-            return
-        kind = self._admin_export_kind
-        folder = picker.folder
-        if kind == "template":
-            picker.busy, picker.busy_text, picker.error = True, "Exporting template...", ""
-            err_prefix = "Could not export template"
-
-            def work() -> Path:
-                return write_template_file(folder)
-
-        else:
-            snapshot, methods = list(self.products.values()), self.till.for_marked
-            picker.busy, picker.busy_text, picker.error = True, "Exporting catalogue...", ""
-            err_prefix = "Could not export catalogue"
-
-            def work() -> Path:
-                return write_catalog_file(folder, snapshot, methods)
-
-        self._emit()
-
-        def done(result: Any, error: Exception | None) -> None:
-            picker.busy = False
-            if error is not None:
-                picker.error = f"{err_prefix}: {error}"
-                self._emit()
-                return
-            dest: Path = result
-            self._admin_export_picker = None
-            self._admin_export_kind = ""
-            self._importer.browse(folder)
-            self._admin_notice = f"Saved {dest.name} in {dest.parent.name or dest.parent}"
-            self._emit()
-
-        self._run_off_thread(work, done)
-
-    @Slot()
-    def exportTemplate(self) -> None:
-        if not self._elevated or self._screen not in ("admin", "import"):
-            return
-        if self._screen == "admin":
-            self._open_admin_export_picker("template")
-            return
-        if self._importer.busy:
-            return
-        folder = self._importer.folder
-        self._importer.busy, self._importer.busy_text = True, "Exporting template..."
-        self._importer.error, self._importer.notice = "", ""
-        self._emit()
-
-        def done(result: Any, error: Exception | None) -> None:
-            self._importer.busy = False
-            if error is not None:
-                self._importer.error = f"Could not export template: {error}"
-                self._emit()
-                return
-            dest: Path = result
-            self._importer.refresh_entries()
-            self._importer.notice = f"Saved template: {dest.name}"
-            self._emit()
-
-        self._run_off_thread(lambda: write_template_file(folder), done)
-
-    @Slot()
-    def exportCatalog(self) -> None:
-        if not self._elevated or self._screen not in ("admin", "import"):
-            return
-        if self._screen == "admin":
-            self._open_admin_export_picker("catalogue")
-            return
-        if self._importer.busy:
-            return
-        folder = self._importer.folder
-        snapshot, methods = list(self.products.values()), self.till.for_marked
-        self._importer.busy, self._importer.busy_text = True, "Exporting catalogue..."
-        self._importer.error, self._importer.notice = "", ""
-        self._emit()
-
-        def done(result: Any, error: Exception | None) -> None:
-            self._importer.busy = False
-            if error is not None:
-                self._importer.error = f"Could not export catalogue: {error}"
-                self._emit()
-                return
-            dest: Path = result
-            self._importer.refresh_entries()
-            self._importer.notice = f"Exported {len(snapshot)} products to {dest.name}"
-            self._emit()
-
-        self._run_off_thread(lambda: write_catalog_file(folder, snapshot, methods), done)
-
-    @Slot(str)
-    def importBrowse(self, folder_path: str) -> None:
-        if self._elevated and self._screen == "import" and not self._importer.busy:
-            self._importer.browse(Path(folder_path))
-            self._emit()
-
-    @Slot()
-    def importUp(self) -> None:
-        if self._elevated and self._screen == "import" and not self._importer.busy:
-            self._importer.go_up()
-            self._emit()
-
-    @Slot(str)
-    def importSelectFile(self, file_path: str) -> None:
-        if not self._elevated or self._screen != "import" or self._importer.busy:
-            return
-        path = Path(file_path)
-        if path.is_dir():
-            self._importer.browse(path)
-            self._emit()
-            return
-        self._importer.busy = True
-        self._importer.busy_text = f"Reading {path.name}..."
-        self._importer.error = ""
-        self._importer.notice = ""
-        self._emit()
-
-        def work() -> Any:
-            return parse_csv_bytes(path.read_bytes())
-
-        def done(result: Any, error: Exception | None) -> None:
-            self._importer.busy = False
-            if error is not None:
-                self._importer.error = str(error)
-            else:
-                self._importer.set_parsed(path, result)
-            self._emit()
-
-        self._run_off_thread(work, done)
-
-    @Slot(int)
-    def importTurn(self, by: int) -> None:
-        if self._elevated and self._screen == "import" and not self._importer.busy:
-            self._importer.turn(by)
-            self._emit()
-
-    @Slot(str)
-    def importSetMode(self, mode: str) -> None:
-        if self._elevated and self._screen == "import" and not self._importer.busy and mode in ("upsert", "add_only"):
-            typed_mode: ImportMode = "add_only" if mode == "add_only" else "upsert"
-            self._importer.set_mode(typed_mode)
-            self._emit()
-
-    @Slot(str)
-    def importSetPreset(self, preset: str) -> None:
-        if (
-            self._elevated
-            and self._screen == "import"
-            and not self._importer.busy
-            and preset in ("native", "square", "shopify", "custom")
-        ):
-            typed_preset: PresetName = preset  # type: ignore[assignment]
-            self._importer.set_preset(typed_preset)
-            self._emit()
-
-    @Slot(str)
-    def importCycleColumn(self, field_name: str) -> None:
-        if self._elevated and self._screen == "import" and not self._importer.busy:
-            self._importer.cycle_column(field_name)
-            self._emit()
-
-    @Slot(str)
-    def importCycleColumnBack(self, field_name: str) -> None:
-        if self._elevated and self._screen == "import" and not self._importer.busy:
-            self._importer.cycle_column(field_name, -1)
-            self._emit()
-
-    @Slot()
-    def importRunPreview(self) -> None:
-        if not self._elevated or self._screen != "import" or self._importer.busy or self._importer.parsed is None:
-            return
-        parsed = self._importer.parsed
-        path = self._importer.file_path
-        mapping = dict(self._importer.mapping)
-        existing = dict(self.products)
-        tax_keys = tuple(r.key for r in self.tax.rates)
-        mode = self._importer.mode
-        source, methods = self._importer.source, self.till.for_marked
-        self._importer.busy = True
-        self._importer.busy_text = "Validating rows..."
-        self._importer.error = ""
-        self._emit()
-
-        def work() -> Any:
-            folder = path.resolve().parent if path else None
-            pictures: dict[str, bytes | str] = {}
-            picture_bytes = 0
-            byte_limit_reached = False
-
-            def load_picture(name: str) -> bytes:
-                nonlocal picture_bytes, byte_limit_reached
-                if folder is None:
-                    raise ValueError("Picture files need a CSV folder.")
-                too_big = f"Pictures exceed {MAX_IMPORT_PICTURE_MIB} MiB per CSV. Split the import."
-                cached = pictures.get(name)
-                if cached is None:
-                    if len(pictures) >= MAX_IMPORT_PICTURES:
-                        raise ValueError(
-                            f"Use at most {MAX_IMPORT_PICTURES} different pictures per CSV. Split the import."
-                        )
-                    if byte_limit_reached:
-                        raise ValueError(too_big)
-                    try:
-                        cached = read_csv_picture(folder, name)
-                    except ValueError as error:
-                        cached = str(error)
-                    pictures[name] = cached
-                if isinstance(cached, str):
-                    raise ValueError(cached)  # noqa: TRY004  (a remembered failure, not a wrong type)
-                # Each product stores its own copy, so a picture counts once for every row that uses it.
-                if picture_bytes + len(cached) > MAX_IMPORT_PICTURE_BYTES:
-                    byte_limit_reached = True
-                    raise ValueError(too_big)
-                picture_bytes += len(cached)
-                return cached
-
-            return validate_import(parsed, mapping, existing, tax_keys, mode, source, methods, load_picture)
-
-        def done(result: Any, error: Exception | None) -> None:
-            self._importer.busy = False
-            if error is not None:
-                self._importer.error = str(error)
-            else:
-                self._importer.set_dry_run(result)
-            self._emit()
-
-        self._run_off_thread(work, done)
-
-    @Slot(str)
-    def importSetFilter(self, mode: str) -> None:
-        if self._elevated and self._screen == "import" and not self._importer.busy:
-            self._importer.set_filter(mode)
-            self._emit()
-
-    @Slot()
-    def importExportErrors(self) -> None:
-        if not self._elevated or self._screen != "import" or self._importer.busy:
-            return
-        dry = self._importer.dry_run
-        if dry is None or not dry.errors:
-            return
-        folder = self._importer.folder
-        self._importer.busy = True
-        self._importer.busy_text = "Saving error report..."
-        self._importer.error = ""
-        self._emit()
-
-        def done(result: Any, error: Exception | None) -> None:
-            self._importer.busy = False
-            if error is not None:
-                self._importer.error = f"Could not save error report: {error}"
-            else:
-                dest: Path = result
-                self._importer.notice = f"Saved error report: {dest.name}"
-            self._emit()
-
-        self._run_off_thread(lambda: write_errors_file(folder, dry), done)
-
-    @Slot()
-    def importCommit(self) -> None:
-        if not self._elevated or self._screen != "import" or self._importer.busy:
-            return
-        dry = self._importer.dry_run
-        if dry is None or not dry.can_commit:
-            return
-        batch, counts = dry.commit_products, dry.stock_counts
-        add_only = self._importer.mode == "add_only"
-        self._importer.busy = True
-        self._importer.busy_text = f"Importing {len(batch)} products..."
-        self._importer.error = ""
-        self._emit()
-
-        # On this thread: the database connection belongs to it, and nothing else can write meanwhile.
-        try:
-            added, updated = self.till.import_products(batch, counts, add_only=add_only)
-        except SaveFailed as error:
-            self._importer.error = f"Nothing was imported: {error}"
-        else:
-            self._importer.set_done(added, updated)
-            if off := ", ".join(self.till.switched_off):
-                self._importer.done_notice = f"{off} is now switched off: no product is marked for it."
-        self._importer.busy = False
-        self._emit()
-
-    @Slot()
-    def importBack(self) -> None:
-        if not self._elevated or self._screen != "import" or self._importer.busy:
-            return
-        if not self._importer.back_step():
-            self.go("admin")
-        else:
-            self._emit()

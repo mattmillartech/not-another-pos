@@ -28,10 +28,10 @@ Item {
             : componentRoot.exporting || componentRoot.picturing || componentRoot.pkr.open || a.viewingHistory ? "Products" : "Admin"
         navEnabled: !componentRoot.exportBusy
         onBack: {
-            if (componentRoot.exporting) componentRoot.app.adminExportCancel()
+            if (componentRoot.exporting) componentRoot.app.importing.adminExportCancel()
             else if (componentRoot.picturing) componentRoot.app.closePictures()
-            else if (componentRoot.grp.open) componentRoot.app.closeGroup()
-            else if (componentRoot.pkr.open) componentRoot.app.closePicker()
+            else if (componentRoot.grp.open) componentRoot.app.picker.closeGroup()
+            else if (componentRoot.pkr.open) componentRoot.app.picker.closePicker()
             else if (a.viewingHistory) componentRoot.app.closeStockHistory()
             else componentRoot.app.go("admin_home")
         }
@@ -155,8 +155,8 @@ Item {
             visible: !detail.busy
             Btn { width: 112; height: 64; primary: true; size: 16; text: "New product"; onTapped: componentRoot.app.newProduct() }
             Btn { width: 91; height: 64; size: 16; text: "Import CSV"; onTapped: componentRoot.app.go("import") }
-            Btn { width: 91; height: 64; size: 16; text: "Export template"; onTapped: componentRoot.app.exportTemplate() }
-            Btn { width: 91; height: 64; size: 16; text: "Export CSV"; onTapped: componentRoot.app.exportCatalog() }
+            Btn { width: 91; height: 64; size: 16; text: "Export template"; onTapped: componentRoot.app.importing.exportTemplate() }
+            Btn { width: 91; height: 64; size: 16; text: "Export CSV"; onTapped: componentRoot.app.importing.exportCatalog() }
             Btn { width: 91; height: 64; size: 16; text: "Groups"; onTapped: componentRoot.app.picker.openPicker("groups") }
         }
         Pager {
@@ -600,10 +600,10 @@ Item {
             empty: a.exportKind === "template"
                 ? "No folders in here. The template can still be saved here."
                 : "No folders in here. The catalogue can still be saved here."
-            onUp: componentRoot.app.adminExportUp()
-            onPicked: function(path) { componentRoot.app.adminExportBrowse(path) }
-            onRoot: function(path) { componentRoot.app.adminExportBrowse(path) }
-            onTurned: function(delta) { componentRoot.app.adminExportFolderTurn(delta) }
+            onUp: componentRoot.app.importing.adminExportUp()
+            onPicked: function(path) { componentRoot.app.importing.adminExportBrowse(path) }
+            onRoot: function(path) { componentRoot.app.importing.adminExportBrowse(path) }
+            onTurned: function(delta) { componentRoot.app.importing.adminExportFolderTurn(delta) }
         }
         Column {
             x: 624
@@ -620,8 +620,8 @@ Item {
             Label { width: 392; wrapMode: Text.WordWrap; color: Theme.textMuted; text: "The file is not encrypted: anyone who has it can read it." }
             Label { width: 392; wrapMode: Text.WordWrap; font.bold: true; color: Theme.danger; text: a.exportFiles ? a.exportFiles.error : "" }
         }
-        Btn { x: 624; y: 392; width: 392; height: 64; text: "Cancel"; enabled: !componentRoot.exportBusy; onTapped: componentRoot.app.adminExportCancel() }
-        Btn { x: 624; y: 480; width: 392; height: 64; primary: true; text: "Save here"; enabled: !componentRoot.exportBusy; onTapped: componentRoot.app.adminExportSaveHere() }
+        Btn { x: 624; y: 392; width: 392; height: 64; text: "Cancel"; enabled: !componentRoot.exportBusy; onTapped: componentRoot.app.importing.adminExportCancel() }
+        Btn { x: 624; y: 480; width: 392; height: 64; primary: true; text: "Save here"; enabled: !componentRoot.exportBusy; onTapped: componentRoot.app.importing.adminExportSaveHere() }
     }
 
     // Busy overlay while off-UI-thread work runs

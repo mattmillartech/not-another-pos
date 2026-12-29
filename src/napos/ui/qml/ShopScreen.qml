@@ -4,8 +4,8 @@ import QtQuick
 Item {
     required property var app
     id: screen
-    property var v: screen.app.view
-    property var s: v.shopSettings || ({})
+    property var st: screen.app.status
+    property var s: screen.app.shop.view
 
     readonly property string backTarget: topBar.backText
     Header {
@@ -44,7 +44,7 @@ Item {
                 color: screen.s.name ? Theme.textPrimary : Theme.textDisabled
                 text: screen.s.name || "Not set"
             }
-            MouseArea { id: shopNameArea; anchors.fill: parent; onClicked: screen.app.editShopName() }
+            MouseArea { id: shopNameArea; anchors.fill: parent; onClicked: screen.app.shop.editShopName() }
         }
 
         Rectangle {
@@ -63,7 +63,7 @@ Item {
                 color: screen.s.headerLine1 ? Theme.textPrimary : Theme.textDisabled
                 text: screen.s.headerLine1 || "Not set"
             }
-            MouseArea { id: header1Area; anchors.fill: parent; onClicked: screen.app.editReceiptHeader(0) }
+            MouseArea { id: header1Area; anchors.fill: parent; onClicked: screen.app.shop.editReceiptHeader(0) }
         }
 
         Rectangle {
@@ -82,7 +82,7 @@ Item {
                 color: screen.s.headerLine2 ? Theme.textPrimary : Theme.textDisabled
                 text: screen.s.headerLine2 || "Optional"
             }
-            MouseArea { id: header2Area; anchors.fill: parent; onClicked: screen.app.editReceiptHeader(1) }
+            MouseArea { id: header2Area; anchors.fill: parent; onClicked: screen.app.shop.editReceiptHeader(1) }
         }
 
         Rectangle {
@@ -101,7 +101,7 @@ Item {
                 color: screen.s.footer ? Theme.textPrimary : Theme.textDisabled
                 text: screen.s.footer || "Not set"
             }
-            MouseArea { id: footerArea; anchors.fill: parent; onClicked: screen.app.editReceiptFooter() }
+            MouseArea { id: footerArea; anchors.fill: parent; onClicked: screen.app.shop.editReceiptFooter() }
         }
 
         Item { width: 1; height: 14 }
@@ -110,9 +110,9 @@ Item {
 
         Row {
             spacing: 11
-            Btn { width: 178; height: 60; selected: screen.s.cashStep === 1; text: "Off (1\u00a2)"; onTapped: screen.app.setCashStep(1) }
-            Btn { width: 178; height: 60; selected: screen.s.cashStep === 5; text: "5\u00a2"; onTapped: screen.app.setCashStep(5) }
-            Btn { width: 178; height: 60; selected: screen.s.cashStep === 10; text: "10\u00a2"; onTapped: screen.app.setCashStep(10) }
+            Btn { width: 178; height: 60; selected: screen.s.cashStep === 1; text: "Off (1\u00a2)"; onTapped: screen.app.shop.setCashStep(1) }
+            Btn { width: 178; height: 60; selected: screen.s.cashStep === 5; text: "5\u00a2"; onTapped: screen.app.shop.setCashStep(5) }
+            Btn { width: 178; height: 60; selected: screen.s.cashStep === 10; text: "10\u00a2"; onTapped: screen.app.shop.setCashStep(10) }
         }
 
         Label {
@@ -129,7 +129,7 @@ Item {
             spacing: 8
             Repeater {
                 model: screen.s.terms || []
-                Btn { width: 133; height: 56; selected: modelData.on; text: modelData.label; onTapped: screen.app.setDefaultInvoiceTerm(modelData.key) }
+                Btn { width: 133; height: 56; selected: modelData.on; text: modelData.label; onTapped: screen.app.shop.setDefaultInvoiceTerm(modelData.key) }
             }
         }
     }
@@ -170,7 +170,7 @@ Item {
             size: 18
             enabled: !!screen.s.hasPrinter && !screen.s.printing
             text: screen.s.printing ? "Printing..." : "Print test receipt"
-            onTapped: screen.app.printTestReceipt()
+            onTapped: screen.app.shop.printTestReceipt()
         }
 
         Label {
@@ -188,8 +188,8 @@ Item {
         y: 720
         width: 984
         wrapMode: Text.WordWrap
-        color: v.messageGood ? Theme.primary : Theme.danger
+        color: screen.st.messageGood ? Theme.primary : Theme.danger
         font.bold: true
-        text: v.message
+        text: screen.st.message
     }
 }
