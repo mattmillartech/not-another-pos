@@ -108,10 +108,10 @@ def test_picture_provider_serves_and_caches_product_picker_and_proposal_images(t
             assert admin_url_2 != admin_url_1
 
             # Proposal previews use image:// URLs and resolve through controller.picture_bytes.
-            assert controller._agent is not None
+            assert controller.agent.review is not None
             controller.go("agent")
-            controller.toggleAgent()
-            controller.askAgentPictures()
+            controller.agent.toggleAgent()
+            controller.agent.askAgentPictures()
             connector = Connector(till.agent_dir)  # type: ignore[arg-type]
             req_id = str(connector.get_request()["id"])
             connector.propose(
@@ -121,7 +121,7 @@ def test_picture_provider_serves_and_caches_product_picker_and_proposal_images(t
                 {"image_base64": base64.b64encode(other_jpeg).decode("ascii")},
                 request_id=req_id,
             )
-            controller.pollAgent()
+            controller.agent.pollAgent()
             controller.go("agent")
             agent_view = controller.view["agent"]
             assert not _contains_base64_jpeg(agent_view)

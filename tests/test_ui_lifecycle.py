@@ -182,11 +182,11 @@ def test_controller_close_stops_all_timers_shuts_down_executors_and_is_idempoten
     try:
         controller._idle.start()
         controller._poll.start()
-        controller._agent_poll.start()
+        controller.agent.poll_timer.start()
         controller.backups._backup_timer.start()
         assert controller._idle.isActive()
         assert controller._poll.isActive()
-        assert controller._agent_poll.isActive()
+        assert controller.agent.poll_timer.isActive()
         assert controller.backups._backup_timer.isActive()
 
         controller._bg_callbacks[999] = lambda _r, _e: None
@@ -195,20 +195,20 @@ def test_controller_close_stops_all_timers_shuts_down_executors_and_is_idempoten
         view._teardown()
         assert not controller._idle.isActive()
         assert not controller._poll.isActive()
-        assert not controller._agent_poll.isActive()
+        assert not controller.agent.poll_timer.isActive()
         assert not controller.backups._backup_timer.isActive()
 
         # Restart timers to verify close() itself stops all four even if _teardown wasn't called.
         controller._idle.start()
         controller._poll.start()
-        controller._agent_poll.start()
+        controller.agent.poll_timer.start()
         controller.backups._backup_timer.start()
 
         controller.close()
         assert controller._closed is True
         assert not controller._idle.isActive()
         assert not controller._poll.isActive()
-        assert not controller._agent_poll.isActive()
+        assert not controller.agent.poll_timer.isActive()
         assert not controller.backups._backup_timer.isActive()
         assert controller._bg_callbacks == {}
         assert controller._bg_jobs == {}
