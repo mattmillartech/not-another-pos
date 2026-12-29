@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from contextlib import suppress
 from pathlib import Path
 from time import monotonic
@@ -28,6 +29,16 @@ def use_bundled_font() -> str:
     Each system has its own default font, and a wider one pushes text into the
     buttons. The screens are fixed at 1024x768, so they need one set of widths.
     """
+    # The offscreen Windows platform plugin may not enumerate system fonts.
+    # Register the installed files in-process, without copying or redistributing them.
+    windows = os.environ.get("SYSTEMROOT")
+    if os.name == "nt" and windows and Path(windows).is_absolute():
+        for filename, family in (("consola.ttf", "Consolas"), ("cour.ttf", "Courier New")):
+            if family in QFontDatabase.families():
+                break
+            path = Path(windows) / "Fonts" / filename
+            if path.is_file() and QFontDatabase.addApplicationFont(str(path)) >= 0:
+                break
     families: list[str] = []
     for name in ("Inter-Regular.otf", "Inter-Bold.otf"):
         number = QFontDatabase.addApplicationFont(str(FONTS / name))
