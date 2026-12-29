@@ -1089,6 +1089,37 @@ MIGRATIONS = (
         UPDATE customer SET latest_sale = NEW.id WHERE id = NEW.customer_id AND latest_sale < NEW.id;
     END;
     """,
+    # 48: trigger-maintained index of unpaid received stock movements for payout picking.
+    """
+    CREATE TABLE unpaid_stock_receipt (
+        movement_id INTEGER PRIMARY KEY REFERENCES stock_movement(id)
+    );
+    INSERT INTO unpaid_stock_receipt (movement_id)
+    SELECT m.id
+    FROM stock_movement m
+    WHERE m.kind = 'received'
+      AND NOT EXISTS (
+          SELECT 1 FROM payout_receipt l
+          WHERE l.movement_id = m.id
+            AND NOT EXISTS (SELECT 1 FROM payout r WHERE r.reverses = l.payout_id)
+      );
+    CREATE TRIGGER unpaid_stock_receipt_on_receive AFTER INSERT ON stock_movement
+    WHEN NEW.kind = 'received'
+    BEGIN
+        INSERT INTO unpaid_stock_receipt (movement_id) VALUES (NEW.id);
+    END;
+    CREATE TRIGGER unpaid_stock_receipt_on_pay AFTER INSERT ON payout_receipt
+    WHEN NOT EXISTS (SELECT 1 FROM payout r WHERE r.reverses = NEW.payout_id)
+    BEGIN
+        DELETE FROM unpaid_stock_receipt WHERE movement_id = NEW.movement_id;
+    END;
+    CREATE TRIGGER unpaid_stock_receipt_on_reverse AFTER INSERT ON payout
+    WHEN NEW.reverses IS NOT NULL
+    BEGIN
+        INSERT OR IGNORE INTO unpaid_stock_receipt (movement_id)
+        SELECT movement_id FROM payout_receipt WHERE payout_id = NEW.reverses;
+    END;
+    """,
 )
 
 
@@ -1117,6 +1148,11 @@ JOURNAL_SIZE_LIMIT = 64 * 1024 * 1024  # 64 MiB cap on retained WAL size
 MAX_PRE_MIGRATION_BACKUPS = 2
 
 
+def _casefold_compare(left: str, right: str) -> int:
+    a, b = left.casefold(), right.casefold()
+    return (a > b) - (a < b)
+
+
 def open_encrypted(target: Path | str, key: bytes, *, mode: str | None = None) -> Connection:
     """Open a SQLCipher connection with key, untrusted schema mode, in-memory temp storage, and busy timeout."""
     if mode is not None:
@@ -1129,6 +1165,7 @@ def open_encrypted(target: Path | str, key: bytes, *, mode: str | None = None) -
         connection.execute("PRAGMA trusted_schema = OFF")
         connection.execute("PRAGMA temp_store = MEMORY")
         connection.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
+        connection.create_collation("CASEFOLD", _casefold_compare)
     except BaseException:
         connection.close()
         raise

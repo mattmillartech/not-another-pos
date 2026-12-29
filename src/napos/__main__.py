@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import json
 import logging
+import os
 import sys
 from contextlib import suppress
 from dataclasses import dataclass
@@ -21,7 +23,7 @@ from typing import TYPE_CHECKING, Literal, TextIO
 
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QInputDialog, QLineEdit, QMessageBox
 
 if TYPE_CHECKING:
     from PySide6.QtQuick import QQuickView
@@ -30,16 +32,17 @@ from . import demo
 from .data.lock import TillInUse
 from .devices import CashDrawerSimulator, KeyboardScanner, ReceiptPrinterSimulator
 from .devices.hardware import Hardware
-from .diagnostics import bootstrap_diagnostics
+from .diagnostics import bootstrap_diagnostics, fallback_log_dir
 from .domain.money import money
 from .domain.scale import ScaleSimulator
-from .services.restore import Finished, RestoreError, Unfinished, restore
+from .services.health import check_health
+from .services.restore import Finished, RestoreError, Unfinished, restore, resume_pending, rotate_key, verify_backup
 from .services.till import Till, open_trial
 from .ui.controller import Controller, demo_till
 from .ui.paying_out import add_sample_payouts, demo_payouts
 from .ui.window import make_customer_view, make_view, use_bundled_font
 
-RunMode = Literal["demo", "trial"]
+RunMode = Literal["demo", "trial", "verify", "rotate", "health", "resume"]
 
 
 COULD_NOT_START = 3  # the till said why and gave up; the kiosk supervisor does not start it again
@@ -55,12 +58,19 @@ class LaunchOptions:
     agent_dir: Path | None = None
     restore: Path | None = None  # a backup to put back into trial_dir, instead of starting the till
     web_admin: Path | None = None
+    verify: Path | None = None
     sample_payouts: bool = False  # add invented payees and payouts to trial_dir, instead of starting the till
 
 
 def parse_args(arguments: list[str]) -> LaunchOptions:
     parser = argparse.ArgumentParser(prog="napos", description="Not Another POS")
     mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument(
+        "--health", type=Path, metavar="DIR", help="inspect a closed till and print safe JSON diagnostics"
+    )
+    mode.add_argument("--resume", type=Path, metavar="DIR", help="finish only a pending restore or key change")
+    mode.add_argument("--rotate-key", type=Path, metavar="DIR", help="change a closed till's database key")
+    mode.add_argument("--verify-backup", type=Path, metavar="FILE", help="check a backup with its recovery key")
     mode.add_argument("--demo", action="store_true", help="made-up products, nothing saved")
     mode.add_argument("--trial", type=Path, metavar="DIR", help="save sales in an encrypted database in DIR")
     parser.add_argument(
@@ -81,6 +91,22 @@ def parse_args(arguments: list[str]) -> LaunchOptions:
     chosen = parser.parse_args(arguments)
     if chosen.web_admin is not None and (chosen.trial is None or chosen.restore or chosen.sample_payouts):
         parser.error("--web-admin requires a running trial")
+    if chosen.resume is not None:
+        if chosen.fullscreen or chosen.agent_dir is not None or chosen.restore is not None or chosen.sample_payouts:
+            parser.error("--resume takes only the till directory")
+        return LaunchOptions(mode="resume", trial_dir=chosen.resume)
+    if chosen.health is not None:
+        if chosen.fullscreen or chosen.agent_dir is not None or chosen.restore is not None or chosen.sample_payouts:
+            parser.error("--health takes only the till directory")
+        return LaunchOptions(mode="health", trial_dir=chosen.health)
+    if chosen.rotate_key is not None:
+        if chosen.fullscreen or chosen.agent_dir is not None or chosen.restore is not None or chosen.sample_payouts:
+            parser.error("--rotate-key takes only the till directory")
+        return LaunchOptions(mode="rotate", trial_dir=chosen.rotate_key)
+    if chosen.verify_backup is not None:
+        if chosen.fullscreen or chosen.agent_dir is not None or chosen.restore is not None or chosen.sample_payouts:
+            parser.error("--verify-backup takes only a backup file")
+        return LaunchOptions(mode="verify", verify=chosen.verify_backup)
     if chosen.sample_payouts:
         if chosen.trial is None or chosen.fullscreen or chosen.agent_dir is not None or chosen.restore is not None:
             parser.error("--sample-payouts takes --trial DIR and nothing else")
@@ -103,6 +129,8 @@ def parse_args(arguments: list[str]) -> LaunchOptions:
 
 
 def open_till(options: LaunchOptions) -> Till | None:
+    if options.mode not in ("trial", "demo"):
+        raise ValueError("Maintenance cannot open a selling till.")
     if options.trial_dir is None:
         return None
     return open_trial(options.trial_dir, demo.PRODUCTS, demo.TAX, demo.people(), agent_dir=options.agent_dir)
@@ -163,6 +191,8 @@ def controller_for(till: Till | None, hardware: Hardware | None = None) -> Contr
 def ask_recovery_key() -> str:
     """Read the recovery key from the keyboard without showing it, or from a pipe. Never from the arguments."""
     prompt = "Recovery key of the till that made the backup: "
+    if sys.stdin is None or sys.stdin.closed:
+        raise RestoreError("No recovery key input available.")
     if in_terminal(sys.stdin):
         try:
             return getpass.getpass(prompt)
@@ -171,10 +201,10 @@ def ask_recovery_key() -> str:
     return sys.stdin.readline()
 
 
-def put_back(source: Path, folder: Path) -> int:
+def put_back(source: Path | None, folder: Path) -> int:
     """Restore a backup, and say what is in it so that it can be set beside what was taken."""
     try:
-        done = restore(source, folder, ask_recovery_key)
+        done = resume_pending(folder) if source is None else restore(source, folder, ask_recovery_key)
     except (Unfinished, Finished) as error:  # something was changed, and it says what
         print(error, file=sys.stderr)
         return 1
@@ -184,12 +214,16 @@ def put_back(source: Path, folder: Path) -> int:
     except KeyboardInterrupt:  # before anything was committed to
         print("Nothing was restored. It was stopped.", file=sys.stderr)
         return 1
-    if done.resumed:
-        print(
-            "An earlier restore had not finished, and is finished now. The backup named this time was not read:"
-            " if it is a different one, run the restore again."
-        )
-    print(f"Restored {done.sales} sales, {money(done.total)} in all, into {folder}.")
+    if done.rotated:
+        print("Key change completed. Keep the new recovery key. The named backup was not read.")
+        print("Make a fresh backup before trading. Secure the previous files and their recovery key.")
+    elif done.rotated is None:
+        print("An earlier operation had not finished. The named backup was not read.")
+        print("If changing keys, keep the new recovery key. Check the till and make a fresh backup before trading.")
+    elif done.resumed:
+        print("An earlier restore had not finished and is now complete. The named backup was not read.")
+    action = "Restored" if done.rotated is False else "Verified"
+    print(f"{action} {done.sales} sales, {money(done.total)} in all, into {folder}.")
     if done.last_sale:
         print(f"The last of them was saved at {done.last_sale} (UTC).")
     for method, amount in done.tenders:
@@ -205,17 +239,77 @@ def put_back(source: Path, folder: Path) -> int:
     return 0
 
 
+def _separate_logs(folder: Path) -> bool:
+    try:
+        return not fallback_log_dir().resolve().is_relative_to(folder.resolve())
+    except (OSError, RuntimeError):
+        return False
+
+
 def main(argv: list[str] | None = None) -> int:
     options = parse_args(sys.argv[1:] if argv is None else argv)
+    if options.mode == "resume":
+        assert options.trial_dir is not None
+        return put_back(None, options.trial_dir)
+    if options.mode == "health":
+        assert options.trial_dir is not None
+        status, counts = check_health(options.trial_dir)
+        print(json.dumps({"status": status, "log_counts": counts}))
+        return int(status != "ok")
+    if options.mode == "rotate":
+        assert options.trial_dir is not None
+        if not in_terminal(sys.stdin) or not in_terminal(sys.stderr):
+            print("Key rotation requires a private terminal.", file=sys.stderr)
+            return 1
+
+        if sys.platform.startswith("linux") and not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
+            print("Key rotation requires a private graphical desktop.", file=sys.stderr)
+            return 1
+        desktop = QApplication.instance() or QApplication(sys.argv[:1])
+        if not isinstance(desktop, QApplication) or desktop.platformName() in ("offscreen", "minimal"):
+            print("Key rotation requires a private graphical desktop.", file=sys.stderr)
+            return 1
+
+        def confirm(phrase: str) -> str:
+            entered, accepted = QInputDialog.getText(
+                None,
+                "Change till recovery key",
+                f"Record the new recovery key privately.\n{phrase}\nRetype it to confirm, or cancel to keep the old key.",
+                QLineEdit.EchoMode.Password,
+            )
+            if not accepted:
+                raise RestoreError("Key change cancelled.")
+            return entered
+
+        try:
+            kept = rotate_key(options.trial_dir, confirm)
+        except (Unfinished, Finished) as error:
+            print(error, file=sys.stderr)
+            return 1
+        except (Exception, KeyboardInterrupt):  # noqa: BLE001 - never print driver errors containing key material
+            print("Key change failed. Check the folder, free space and key confirmation.", file=sys.stderr)
+            return 1
+        print(f"Key changed. Secure the previous files in {kept}. Older backups still require the previous key.")
+        return 0
+    if options.mode == "verify":
+        assert options.verify is not None
+        try:
+            sales = verify_backup(options.verify, ask_recovery_key)
+        except (RestoreError, OSError, KeyboardInterrupt):
+            print("Backup verification failed. Check the file and recovery key.", file=sys.stderr)
+            return 1
+        print(f"Backup verified. Sales recorded: {sales}.")
+        return 0
     if options.restore is not None and options.trial_dir is not None:
         return put_back(options.restore, options.trial_dir)
-    diagnostics = bootstrap_diagnostics(trial_dir=options.trial_dir)
+    diagnostics = bootstrap_diagnostics(defer_file_logging=True)
     log = logging.getLogger(__name__)
     try:
         try:
             till = open_till(options)
         except TillInUse as error:  # nothing is wrong, so no trace of the program either
             log.warning("could not start till: %s", error)
+            # The active process may own either the local or fallback logs.
             if in_terminal(sys.stderr):
                 print(error, file=sys.stderr)
             else:
@@ -223,21 +317,21 @@ def main(argv: list[str] | None = None) -> int:
             return COULD_NOT_START
         except Exception as error:
             log.exception("could not start till")
+            if options.trial_dir is None or _separate_logs(options.trial_dir):
+                diagnostics.attach_file_logging(trial_dir=None, enable_faulthandler=False)
             if in_terminal(sys.stderr):
                 raise
             show_problem(str(error))
             return COULD_NOT_START
-        if options.sample_payouts and till is not None:
-            try:
-                print(add_sample_payouts(till))
-            finally:
-                till.close()
-            return 0
-        diagnostics.install_qt_handler()
         controller: Controller | None = None
         view: QQuickView | None = None
         customer: QQuickView | None = None
         try:
+            diagnostics.attach_file_logging(trial_dir=options.trial_dir, enable_faulthandler=True)
+            if options.sample_payouts and till is not None:
+                print(add_sample_payouts(till))
+                return 0
+            diagnostics.install_qt_handler()
             app = QGuiApplication(sys.argv[:1])
             controller = controller_for(till)
             if options.web_admin is not None:
@@ -271,13 +365,14 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             if customer is not None:
                 customer.close()
-                customer.setSource(QUrl())
+                if not customer.source().isEmpty():
+                    customer.setSource(QUrl())
             if view is not None:
                 view.setSource(QUrl())  # take the screens down while what they read still exists
             if controller is not None:
                 controller.close()
             if till is not None:
-                till.close()
+                till.close(before_unlock=diagnostics.close)
     finally:
         diagnostics.close()
 

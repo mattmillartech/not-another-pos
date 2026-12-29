@@ -91,7 +91,7 @@ def test_receipt_preview_qml_uses_theme_mono_font_and_ships_licenses() -> None:
     theme_text = (QML_DIR / "Theme.qml").read_text(encoding="utf-8")
     assert f'readonly property string monoFont: "{ui_window.MONO_FONT_FAMILY}"' in theme_text
 
-    for name in ("ReceiptPreviewModal.qml", "ShopScreen.qml"):
+    for name in ("BarcodePreview.qml", "ReceiptPreviewModal.qml", "ShopScreen.qml"):
         qml_text = (QML_DIR / name).read_text(encoding="utf-8")
         assert "font.family: Theme.monoFont" in qml_text
         assert 'font.family: "monospace"' not in qml_text
