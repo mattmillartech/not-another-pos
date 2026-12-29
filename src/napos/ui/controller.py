@@ -7796,7 +7796,7 @@ class Controller(
         ]
         cards = payments.stored_value
         total_sales = sum(sales for _, sales, _ in by_method) - cards.issued - cards.reloaded
-        total_refunds = sum(refunds for _, _, refunds in by_method)
+        total_refunds = sum(refunds for _, _, refunds in by_method) - cards.refunded
         invoices_paid = ", ".join(f"{way} {money(paid)}" for way, paid in payments.invoices)
         self._set_close_done(
             at=record.at,
