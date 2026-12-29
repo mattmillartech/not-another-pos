@@ -1243,6 +1243,10 @@ def test_saved_screen_pins_actions_and_scrolls_overflowing_receipt(shop: Shop) -
     assert thumb.isVisible()
     assert divider.isVisible()
     thumb_y_top = thumb.y()
+    shop.tap("Sale down")
+    assert float(flickable.property("contentY")) > 0
+    shop.tap("Sale up")
+    assert float(flickable.property("contentY")) == pytest.approx(0.0)
 
     # Scrolling to the bottom reveals the sale note, moves the thumb, hides the bottom divider, and keeps footer pinned.
     max_scroll = content_height - viewport_height
