@@ -6,16 +6,20 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from PySide6.QtCore import QRectF
 from PySide6.QtGui import QGuiApplication
+from PySide6.QtQuick import QQuickItem
+from PySide6.QtTest import QTest
 from sqlcipher3 import dbapi2 as sqlcipher
 from trial import open_past_setup
-from ui_helpers import ScreenHarness, admin, wait_out_shield
+from ui_helpers import ScreenHarness, admin, assert_no_text_overlap, wait_out_shield
 
 from napos.data.customers import CustomerStore
 from napos.data.database import MIGRATIONS, connect
 from napos.data.invoices import InvoiceStore
 from napos.services.customers import CustomerService
 from napos.ui.controller import Controller, demo_till
+from napos.ui.state import Good
 
 
 def _type_in_naming(app: Controller, text: str) -> None:
@@ -571,3 +575,126 @@ def test_a_part_paid_invoice_is_one_purchase_and_still_owed() -> None:
     assert book.mark_paid("rest", number, "Debit", owed, owed, "", "Alex", "Admin")
     assert [p.invoice_state for p in store.history(hannah.id, 10)] == ["Paid"]
     assert store.summary(hannah.id).unpaid_invoices == 0
+
+
+def test_customers_screen_status_pill_empty_state_footer_and_multiline_message(shop: ScreenHarness) -> None:
+    app = shop.app
+    root = shop.view.rootObject()
+    assert root is not None
+
+    # Open Admin -> Customers with no customers yet -> empty state shown, New customer anchored at (520, 704)
+    admin(app, "customers")
+    wait_out_shield(shop.view)
+    QTest.qWait(50)
+
+    empty_state = root.findChild(QQuickItem, "customerEmptyState")
+    new_btn = root.findChild(QQuickItem, "customerNewBtn")
+    toggle_btn = root.findChild(QQuickItem, "customerToggleActiveBtn")
+    pager = root.findChild(QQuickItem, "customersPager")
+    assert empty_state is not None
+    assert new_btn is not None
+    assert toggle_btn is not None
+    assert pager is not None
+
+    assert root.findChild(QQuickItem, "customerActiveStatusBtn") is None
+    assert empty_state.isVisible()
+    assert not toggle_btn.isVisible()
+    shop.read("Select a customer")
+
+    new_rect_empty = new_btn.mapRectToScene(QRectF(0, 0, new_btn.width(), new_btn.height()))
+    pager_rect = pager.mapRectToScene(QRectF(0, 0, pager.width(), pager.height()))
+    assert new_rect_empty.x() == 520
+    assert new_rect_empty.y() == 704
+    assert new_rect_empty.height() == 56
+    assert pager_rect.y() == 704
+    assert pager_rect.height() == 56
+    assert_no_text_overlap(shop.view)
+
+    # Create a customer with 5 sales so purchase history paginates (historyPages > 1)
+    cs = CustomerService(app.till)
+    hannah = cs.create("Hannah Brooks", "0412 555 019", "hannah@example.com", "Prefers sourdough unsliced")
+    app.go("sell")
+    app.start("Alex")
+    for _ in range(5):
+        app.tap("coffee")
+        app.openSellCustomer()
+        app.sellCustomerPick(hannah.id)
+        app.go("pay")
+        app.quickCash(0)
+        app.acceptCash()
+        app.newSale()
+
+    admin(app, "customers")
+    wait_out_shield(shop.view)
+    QTest.qWait(50)
+
+    # Refresh references after screen reload
+    empty_state = root.findChild(QQuickItem, "customerEmptyState")
+    pill = root.findChild(QQuickItem, "customerStatusPill")
+    pill_label = root.findChild(QQuickItem, "customerStatusLabel")
+    new_btn = root.findChild(QQuickItem, "customerNewBtn")
+    toggle_btn = root.findChild(QQuickItem, "customerToggleActiveBtn")
+    pager = root.findChild(QQuickItem, "customersPager")
+    history_pager = root.findChild(QQuickItem, "customerHistoryPager")
+    message = root.findChild(QQuickItem, "customersMessage")
+    assert empty_state is not None
+    assert pill is not None
+    assert pill_label is not None
+    assert new_btn is not None
+    assert toggle_btn is not None
+    assert pager is not None
+    assert history_pager is not None
+    assert message is not None
+
+    assert not empty_state.isVisible()
+    assert pill.isVisible()
+    assert pill_label.property("text") == "Active"
+    assert toggle_btn.isVisible()
+    assert toggle_btn.property("text") == "Deactivate"
+
+    # Status pill is read-only: tapping it does not toggle active state
+    pill_center = pill.mapRectToScene(QRectF(0, 0, pill.width(), pill.height())).center().toPoint()
+    shop.tap_at(pill_center.x(), pill_center.y())
+    assert app.view["customers"]["one"]["active"] is True
+    assert pill_label.property("text") == "Active"
+
+    # Footer controls align flush with left Pager at y: 704, height: 56, width: 244 each with 8px gap
+    new_rect = new_btn.mapRectToScene(QRectF(0, 0, new_btn.width(), new_btn.height()))
+    toggle_rect = toggle_btn.mapRectToScene(QRectF(0, 0, toggle_btn.width(), toggle_btn.height()))
+    pager_rect = pager.mapRectToScene(QRectF(0, 0, pager.width(), pager.height()))
+    assert new_rect.x() == 520
+    assert new_rect.y() == 704
+    assert new_rect.width() == 244
+    assert new_rect.height() == 56
+    assert toggle_rect.x() == 772
+    assert toggle_rect.y() == 704
+    assert toggle_rect.width() == 244
+    assert toggle_rect.height() == 56
+    assert pager_rect.y() == 704
+    assert pager_rect.height() == 56
+
+    # Multi-line Message wraps cleanly above footer without overlapping history Pager
+    assert history_pager.isVisible()
+    assert int(message.property("maximumLineCount")) > 1
+    app._emit(Good("Customer profile updated. Future receipts and invoices will use the new contact details."))
+    QTest.qWait(50)
+    assert int(message.property("lineCount")) >= 2
+    history_pager_rect = history_pager.mapRectToScene(QRectF(0, 0, history_pager.width(), history_pager.height()))
+    message_rect = message.mapRectToScene(QRectF(0, 0, message.width(), message.height()))
+    assert history_pager_rect.bottom() <= message_rect.top()
+    assert message_rect.bottom() <= new_rect.top()
+    assert_no_text_overlap(shop.view)
+
+    # Toggling via customerToggleActiveBtn switches status pill to Inactive and back to Active
+    toggle_center = toggle_rect.center().toPoint()
+    shop.tap_at(toggle_center.x(), toggle_center.y())
+    QTest.qWait(50)
+    assert app.view["customers"]["one"]["active"] is False
+    assert pill_label.property("text") == "Inactive"
+    assert toggle_btn.property("text") == "Reactivate"
+
+    shop.tap_at(toggle_center.x(), toggle_center.y())
+    QTest.qWait(50)
+    assert app.view["customers"]["one"]["active"] is True
+    assert pill_label.property("text") == "Active"
+    assert toggle_btn.property("text") == "Deactivate"
