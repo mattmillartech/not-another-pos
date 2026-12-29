@@ -6,6 +6,7 @@ Nothing here imports Qt.
 
 from __future__ import annotations
 
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -14,7 +15,7 @@ from typing import Protocol
 
 def scale_time() -> float:
     """Elapsed seconds including suspend on platforms with a boot clock."""
-    if hasattr(time, "CLOCK_BOOTTIME"):
+    if sys.platform == "linux" and hasattr(time, "CLOCK_BOOTTIME"):
         return time.clock_gettime(time.CLOCK_BOOTTIME)
     return time.monotonic()
 
