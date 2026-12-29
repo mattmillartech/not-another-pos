@@ -8,12 +8,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from PySide6.QtCore import QObject, QSize, Qt
+from PySide6.QtCore import QObject, QSize, Qt, QUrl
 from PySide6.QtGui import QGuiApplication, QImage
+from PySide6.QtQuick import QQuickView
 from ui_helpers import admin
 
 from napos import demo
 from napos.agent.sdk import Connector
+from napos.devices.hardware import Devices, Hardware
+from napos.domain.devices import DeviceSettings
 from napos.domain.sale import Payment, Product, Sale
 from napos.services.till import open_trial
 from napos.ui.backing_up import BackupController
@@ -22,7 +25,7 @@ from napos.ui.paying import PayingController
 from napos.ui.pictures import PICTURE_PROVIDER, PictureProvider, decode_picture
 from napos.ui.staff import StaffController
 from napos.ui.state import ControllerHost, Naming
-from napos.ui.window import make_view
+from napos.ui.window import CUSTOMER_QML, make_view
 from napos.ui.workers import DaemonPool
 
 
@@ -145,10 +148,13 @@ def test_controller_view_calls_shown_once_and_skips_admin_off_screen(monkeypatch
             real_shown = controller._shown
             real_admin = controller._admin_view
 
-            def spy_shown(visible_groups: dict[str, list[Product]] | None = None) -> list[list[Product]]:
+            def spy_shown(
+                visible_groups: dict[str, list[Product]] | None = None,
+                categories: list[str] | None = None,
+            ) -> list[list[Product]]:
                 nonlocal shown_calls
                 shown_calls += 1
-                return real_shown(visible_groups)
+                return real_shown(visible_groups, categories)
 
             def spy_admin() -> dict[str, Any]:
                 nonlocal admin_calls
@@ -232,6 +238,79 @@ def test_scoped_signals_do_not_rebuild_navigation_or_admin_on_cart_edits(monkeyp
         till.close()
 
 
+class FakeShellHost:
+    """Minimal ShellHost fake for testing composed QObject sub-controllers standalone."""
+
+    def __init__(self, till: Any, *, screen: str = "sell", elevated: bool = True, clerk: str = "Alex") -> None:
+        self._till = till
+        self._screen = screen
+        self._elevated = elevated
+        self._clerk = clerk
+        self.timestamp = 1_700_000_000.0
+        self.messages: list[str] = []
+        self.named: list[Naming] = []
+        self.admin_prompts: list[tuple[str, str, Any, Any]] = []
+
+    @property
+    def till(self) -> Any:
+        return self._till
+
+    def now(self) -> float:
+        return self.timestamp
+
+    def screen(self) -> str:
+        return self._screen
+
+    def elevated(self) -> bool:
+        return self._elevated
+
+    def clerk(self) -> str:
+        return self._clerk
+
+    def emit(self, message: str = "") -> None:
+        self.messages.append(message)
+
+    def open_naming(
+        self,
+        purpose: str,
+        text: str = "",
+        *,
+        title: str = "",
+        hint: str = "",
+        done: Any = None,
+    ) -> None:
+        self.named.append(Naming(purpose, text, title=title, hint=hint, done=done))
+
+    def ask_admin(self, then: str, message: str = "", act: Any = None, record: Any = None) -> None:
+        self.admin_prompts.append((then, message, act, record))
+
+    def run_action(
+        self,
+        screen: str,
+        act: Any,
+        *,
+        allow: bool = True,
+        save_prefix: str = "Not saved: ",
+        before: Any = None,
+        after: Any = None,
+    ) -> None:
+        if not self._elevated or self._screen != screen or not allow:
+            return
+        if before is not None:
+            before()
+        try:
+            problem = act() or ""
+        except ValueError as error:
+            problem = str(error)
+        finally:
+            if after is not None:
+                after()
+        self.emit(problem)
+
+    def run_off_thread(self, work: Any, on_done: Any, *, executor: Any = None, cancel: Any = None) -> None:
+        on_done(work(), None)
+
+
 def test_wave1_subcontrollers_are_composed_qobjects_without_controller_host(tmp_path: Path) -> None:
     QGuiApplication.instance() or QGuiApplication([])
 
@@ -241,93 +320,68 @@ def test_wave1_subcontrollers_are_composed_qobjects_without_controller_host(tmp_
         assert not issubclass(cls, ControllerHost)
         assert not issubclass(Controller, cls)
 
-    # 1. StaffController works standalone with explicit dependencies.
+    # 1. StaffController works standalone with ShellHost.
     till = demo_till()
     try:
-        opened: list[Naming] = []
-        emitted: list[str] = []
+        host = FakeShellHost(till, screen="staff")
         renamed_owners: list[tuple[str, str]] = []
         staff = StaffController(
-            till=till,
-            screen=lambda: "staff",
-            elevated=lambda: True,
-            clerk=lambda: "Alex",
+            host,
             pending_owner=lambda: "",
             rename_owner=lambda old, new: renamed_owners.append((old, new)),
-            open_naming=opened.append,
-            emit=emitted.append,
         )
         staff.add()
-        assert len(opened) == 1 and opened[0].done is not None
-        assert opened[0].done("Jordan") == ""
+        assert len(host.named) == 1 and host.named[0].done is not None
+        assert host.named[0].done("Jordan") == ""
         staff.pick("Jordan")
-        assert staff.view()["one"]["name"] == "Jordan"
+        assert staff.view["one"]["name"] == "Jordan"
         staff.toggleActive()
-        assert staff.view()["one"]["active"] is False
+        assert staff.view["one"]["active"] is False
     finally:
         till.close()
 
-    # 2. BackupController works standalone with explicit dependencies.
+    # 2. BackupController works standalone with ShellHost.
     trial_dir = tmp_path / "trial"
     trial = open_trial(trial_dir, demo.PRODUCTS, demo.TAX, demo.people())
     try:
-        now = 1_700_000_000.0
+        host = FakeShellHost(trial, screen="backups")
         changes: list[int] = []
         pool = DaemonPool(max_workers=1, thread_name_prefix="test")
         backup = BackupController(
-            till=trial,
-            now=lambda: now,
-            screen=lambda: "backups",
-            elevated=lambda: True,
+            host,
             clear_good_message=lambda: None,
             default_folder=lambda: tmp_path,
-            emit=lambda _msg: changes.append(1),
             notify_changed=lambda: changes.append(1),
-            run_action=lambda _s, act, **_kw: act(),
-            run_off_thread=lambda work, done, **_: done(work(), None),
             backup_executor=lambda: pool,
             bg_executor=lambda: pool,
             rotate_backup_executor=lambda: None,
         )
         backup.choose()
-        assert backup.view()["backups"]["choosing"] is True
+        assert backup.view["choosing"] is True
         backup.cancelChoose()
-        assert backup.view()["backups"]["choosing"] is False
+        assert backup.view["choosing"] is False
         pool.shutdown(wait=True, cancel_futures=True)
     finally:
         trial.close()
 
-    # 3. PayingController works standalone with an explicit PayingSession fake.
+    # 3. PayingController works standalone with ShellHost + narrow PayingSession fake.
     till2 = demo_till()
     try:
         sale = Sale(cash_step=till2.cash_step, tax=till2.tax, methods=till2.methods)
         sale.add(till2.products["bread"], 1000)
+        host = FakeShellHost(till2, screen="pay")
 
         class FakeSession:
             def __init__(self) -> None:
-                self.till = till2
                 self.sale = sale
                 self.pay_mode = "others"
                 self.entry = ""
                 self.staged_card = ""
                 self.reversing = False
                 self.unsaved: int | None = None
-                self.messages: list[str] = []
                 self.finished_change: list[int] = []
 
-            def now(self) -> float:
-                return 1_700_000_000.0
-
             def note_drawer_activity(self) -> None:
-                pass
-
-            def emit(self, message: str = "") -> None:
-                self.messages.append(message)
-
-            def open_naming(self, purpose: str, text: str = "", **kwargs: Any) -> None:
-                pass
-
-            def ask_admin(self, then: str, message: str = "", act: Any = None, record: Any = None) -> None:
                 pass
 
             def split_amount(self) -> int:
@@ -348,7 +402,7 @@ def test_wave1_subcontrollers_are_composed_qobjects_without_controller_host(tmp_
                 self.finished_change.append(change)
 
         session = FakeSession()
-        paying = PayingController(session, session)
+        paying = PayingController(host, session)
         paying.stageCard("Debit")
         assert session.staged_card == "Debit"
         paying.startCard()
@@ -430,6 +484,13 @@ def test_scoped_properties_match_controller_view_for_all_shared_keys() -> None:
                         else:
                             assert value == full[key], f"{name}.{key} diverged from Controller.view"
                 assert controller.admin == full["admin"]
+                if full["screen"] == "admin":
+                    assert controller.admin["entry"] == full["entry"]
+                    assert controller.admin["adminNotice"] == full["adminNotice"]
+                if full["screen"] == "pay":
+                    assert controller.pay == {**full["pay"], "clerk": full["clerk"]}
+                else:
+                    assert controller.pay == {}
 
             # Start screen
             assert_parity()
@@ -445,9 +506,333 @@ def test_scoped_properties_match_controller_view_for_all_shared_keys() -> None:
             controller.go("pay")
             assert_parity()
 
-            # Admin Products screen
+            # Admin Products screen (including numeric entry state)
             admin(controller)
             assert_parity()
+            controller.editPrice()
+            controller.key("5")
+            assert_parity()
+        finally:
+            controller.close()
+    finally:
+        till.close()
+
+
+def test_pay_and_admin_hot_taps_avoid_monolithic_view_and_unrelated_signals(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = QGuiApplication.instance() or QGuiApplication([])
+    till = demo_till()
+
+    class _FakeHardware(Hardware):
+        def printers(self) -> list[str]:
+            return []
+
+        def ports(self) -> list[str]:
+            return []
+
+        def open(self, settings: DeviceSettings) -> Devices:
+            return Devices(None, None, None)
+
+    try:
+        controller = Controller(till, hardware=_FakeHardware())
+        till_view = make_view(controller)
+        cust_view = QQuickView()
+        cust_view.setInitialProperties({"app": controller})
+        cust_view.setSource(QUrl.fromLocalFile(str(CUSTOMER_QML)))
+        assert cust_view.status() == QQuickView.Status.Ready
+        try:
+            view_calls = 0
+            sell_view_calls = 0
+            customer_evals = 0
+            pay_emits = 0
+            customer_emits = 0
+            weighing_emits = 0
+
+            real_unfinished = controller._unfinished_view
+            real_sell_view = controller._sell_view
+
+            def spy_unfinished() -> dict[str, Any]:
+                nonlocal view_calls
+                view_calls += 1
+                return real_unfinished()
+
+            def spy_sell_view() -> dict[str, Any]:
+                nonlocal sell_view_calls
+                sell_view_calls += 1
+                return real_sell_view()
+
+            def reset_counts() -> None:
+                nonlocal view_calls, sell_view_calls, customer_evals, pay_emits, customer_emits, weighing_emits
+                view_calls = 0
+                sell_view_calls = 0
+                customer_evals = 0
+                pay_emits = 0
+                customer_emits = 0
+                weighing_emits = 0
+
+            def inc_customer_eval() -> None:
+                nonlocal customer_evals
+                customer_evals += 1
+
+            def inc_pay() -> None:
+                nonlocal pay_emits
+                pay_emits += 1
+
+            def inc_customer() -> None:
+                nonlocal customer_emits
+                customer_emits += 1
+
+            def inc_weighing() -> None:
+                nonlocal weighing_emits
+                weighing_emits += 1
+
+            monkeypatch.setattr(controller, "_unfinished_view", spy_unfinished)
+            monkeypatch.setattr(controller, "_sell_view", spy_sell_view)
+            cust_root = cust_view.rootObject()
+            assert cust_root is not None
+            cust_root.cChanged.connect(inc_customer_eval)
+            controller.payChanged.connect(inc_pay)
+            controller.customerChanged.connect(inc_customer)
+            controller.cartChanged.connect(lambda: controller.customer)
+            controller.weighingChanged.connect(inc_weighing)
+
+            # 1. Start sale -> customerChanged fires once.
+            controller.start("Alex")
+            app.processEvents()
+            reset_counts()
+            controller.tap("bread")
+            app.processEvents()
+            assert customer_emits == 1
+            assert customer_evals >= 1
+            assert weighing_emits == 0
+
+            # 2. PayScreen keypad digit -> 0 Controller.view, 0 _sell_view, 0 customerChanged, 0 weighingChanged.
+            controller.go("pay")
+            app.processEvents()
+            reset_counts()
+            controller.key("5")
+            app.processEvents()
+            assert view_calls == 0
+            assert sell_view_calls == 0
+            assert customer_emits == 0
+            assert customer_evals == 0
+            assert weighing_emits == 0
+            assert pay_emits == 1
+
+            # 3. Partial payment and finishing to "saved" DO emit customerChanged.
+            reset_counts()
+            controller.quickCash(100)
+            controller.acceptCash()
+            app.processEvents()
+            assert customer_emits == 1
+            reset_counts()
+            controller.quickCash(0)
+            controller.acceptCash()
+            app.processEvents()
+            assert controller.navigation["screen"] == "saved"
+            assert customer_emits == 1
+            assert controller.customer["mode"] == "done"
+
+            # 4. AdminScreen.pick -> 0 Controller.view, 0 _sell_view, 0 customerChanged/evals, 0 weighingChanged.
+            controller.newSale()
+            admin(controller)
+            app.processEvents()
+            reset_counts()
+            controller.pick("coffee")
+            app.processEvents()
+            assert view_calls == 0
+            assert sell_view_calls == 0
+            assert customer_evals == 0
+            assert customer_emits == 0
+            assert weighing_emits == 0
+            assert pay_emits == 0
+
+            # 5. Weighing lifecycle and Devices screen DO emit weighingChanged.
+            controller.go("sell")
+            app.processEvents()
+            reset_counts()
+            controller.tap("cheese")
+            app.processEvents()
+            assert weighing_emits == 1
+            reset_counts()
+            controller.key("1")
+            app.processEvents()
+            assert weighing_emits == 1
+            reset_counts()
+            controller.cancelEntry()
+            app.processEvents()
+            assert weighing_emits == 1
+            reset_counts()
+            controller.tap("bread")
+            app.processEvents()
+            assert weighing_emits == 0
+
+            reset_counts()
+            admin(controller, "devices")
+            app.processEvents()
+            assert controller.navigation["screen"] == "devices"
+            assert weighing_emits >= 1
+            reset_counts()
+            controller.go("admin_home")
+            app.processEvents()
+            assert weighing_emits == 1
+
+            # 6. Shop name change emits customerChanged.
+            reset_counts()
+            till.set_shop_profile(replace(till.shop_profile, name="Corner Bakery"))
+            controller._emit()
+            app.processEvents()
+            assert customer_emits == 1
+            assert controller.customer["shop"] == "Corner Bakery"
+        finally:
+            cust_view.setSource(QUrl())
+            cust_view.close()
+            till_view.close()
+            controller.close()
+    finally:
+        till.close()
+
+
+def test_sell_view_scan_count_caching_and_uncounted_tap_signals(monkeypatch) -> None:
+    QGuiApplication.instance() or QGuiApplication([])
+
+    class CountingProducts(dict[str, Product]):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            self.values_calls = 0
+
+        def values(self) -> Any:
+            self.values_calls += 1
+            return super().values()
+
+    till = demo_till()
+    try:
+        products: list[Product] = []
+        for idx in range(40):
+            category = f"Category {idx % 10}"
+            products.append(
+                Product(
+                    key=f"uncounted-{idx:02d}",
+                    name=f"Uncounted {idx:02d}",
+                    price=300 + idx,
+                    category=category,
+                    stock=None,
+                    favourite=(idx < 20),
+                    favourite_order=idx if idx < 20 else 0,
+                )
+            )
+        products.append(
+            Product(
+                key="counted-item",
+                name="Counted Loaf",
+                price=450,
+                category="Category 0",
+                stock=5000,
+                favourite=True,
+                favourite_order=21,
+            )
+        )
+        counting = CountingProducts({p.key: p for p in products})
+        till.products = counting
+
+        controller = Controller(till)
+        try:
+            controller.start("Alex")
+            sell_emits: list[int] = []
+            cart_emits: list[int] = []
+            controller.sellChanged.connect(lambda: sell_emits.append(1))
+            controller.cartChanged.connect(lambda: cart_emits.append(1))
+
+            # 1) Single _sell_view() call with 10 categories performs at most 2 products.values() scans.
+            counting.values_calls = 0
+            built = controller._sell_view()
+            assert counting.values_calls == 2
+            assert built["moreCategories"] != ""
+
+            # 2) Duplicate Controller.sell reads reuse the cache with zero extra scans.
+            counting.values_calls = 0
+            first_sell = controller.sell
+            assert counting.values_calls == 2
+            second_sell = controller.sell
+            assert counting.values_calls == 2
+            assert second_sell is first_sell
+
+            # External changed signal invalidates the sell cache before _sync_scoped_signals().
+            sell_emits.clear()
+            counting.values_calls = 0
+            controller.changed.emit()
+            assert len(sell_emits) == 1
+            refreshed_sell = controller.sell
+            assert counting.values_calls == 2
+            assert refreshed_sell is not first_sell
+
+            # 3) Uncounted product tap on clean grid emits cartChanged without sellChanged (0 scans).
+            sell_emits.clear()
+            cart_emits.clear()
+            counting.values_calls = 0
+            controller.tap("uncounted-00")
+            assert len(cart_emits) == 1
+            assert sell_emits == []
+            assert counting.values_calls == 0
+
+            # 4) Counted product tap still emits sellChanged so remaining stock updates.
+            sell_emits.clear()
+            cart_emits.clear()
+            controller.tap("counted-item")
+            assert len(cart_emits) == 1
+            assert len(sell_emits) == 1
+
+            # 5) Search-clearing uncounted tap still emits sellChanged.
+            controller._search_for("Uncounted 01")
+            controller._emit()
+            sell_emits.clear()
+            cart_emits.clear()
+            controller.tap("uncounted-01")
+            assert len(cart_emits) == 1
+            assert len(sell_emits) == 1
+            assert controller.sell["search"] == ""
+
+            # 6) Non-zero page uncounted tap still emits sellChanged when resetting to page 0.
+            controller.turnPage(1)
+            assert controller.sell["page"] == 1
+            sell_emits.clear()
+            cart_emits.clear()
+            controller.tap("uncounted-02")
+            assert len(cart_emits) == 1
+            assert len(sell_emits) == 1
+            assert controller.sell["page"] == 0
+
+            # 7) Custom-panel-closing uncounted tap still emits sellChanged.
+            till.set_custom_passcode(False)
+            controller.openCustomAmount()
+            assert controller.sell["activePanel"] == "custom"
+            sell_emits.clear()
+            cart_emits.clear()
+            controller.tap("uncounted-03")
+            assert len(cart_emits) == 1
+            assert len(sell_emits) == 1
+            assert controller.sell["activePanel"] == "grid"
+
+            # 8) Clearing an existing status message on an uncounted tap still emits sellChanged.
+            controller.tap("missing-product-key")
+            assert controller.sell["message"] != ""
+            sell_emits.clear()
+            cart_emits.clear()
+            controller.tap("uncounted-04")
+            assert len(cart_emits) == 1
+            assert len(sell_emits) == 1
+            assert controller.sell["message"] == ""
+
+            sell_emits.clear()
+            monkeypatch.setattr(controller, "_scanner_problem", lambda: "Scanner disconnected")
+            controller.tap("uncounted-05")
+            assert len(sell_emits) == 1
+            assert controller.sell["scannerProblem"] == "Scanner disconnected"
+            monkeypatch.setattr(controller, "_scanner_problem", lambda: "")
+            assert controller.sell["scannerProblem"] == ""
+            before = controller.sell
+            controller._line_shown = "old reading"
+            controller.refreshScale()
+            assert controller.sell is not before
         finally:
             controller.close()
     finally:

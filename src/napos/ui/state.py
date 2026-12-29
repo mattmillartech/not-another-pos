@@ -4,7 +4,53 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol
+
+
+class SellPanel(StrEnum):
+    """Mutually exclusive left-hand panels on the Sell screen."""
+
+    GRID = "grid"
+    WEIGH = "weigh"
+    SIZES = "sizes"
+    DISCOUNT = "discount"
+    CUSTOM = "custom"
+    PARKED = "parked"
+    CUSTOMER = "customer"
+    TAX_EXEMPT = "tax_exempt"
+    GIFT_CARD_SELL = "gift_card_sell"
+
+
+class AdminPanel(StrEnum):
+    """Mutually exclusive detail and overlay sub-panels on the Admin Products screen."""
+
+    DETAIL = "detail"
+    PRICING = "pricing"
+    COST = "cost"
+    RECEIVING = "receiving"
+    CORRECTING = "correcting"
+    TARE = "tare"
+    THRESHOLD = "threshold"
+    SELLING = "selling"
+    HISTORY = "history"
+    ATTACHING = "attaching"
+    MARKING = "marking"
+    PICKER = "picker"
+    PICTURES = "pictures"
+
+
+class InputMode(StrEnum):
+    """Physical keyboard input routing mode for the active screen."""
+
+    LOCK = "lock"
+    BARCODE = "barcode"
+    NAME = "name"
+    SETUP = "setup"
+    SCAN = "scan"
+    KEYPAD = "keypad"
+    NONE = "none"
+
 
 if TYPE_CHECKING:
     import threading
@@ -60,7 +106,10 @@ class ControllerHost:
         _drawer_activity: int
         _message: str
         _entry: str
-        _gc_sell_open: bool
+        _sell_panel: SellPanel
+        _admin_panel: AdminPanel
+        _attaching: str
+        _attach_picked: bool
         _active: int | None
         _checkout: str
         _gc_adjust_open: bool
@@ -72,6 +121,11 @@ class ControllerHost:
         _admin_page: int
         _known_categories: list[str]
         _choosing: Picking | None
+        _bulk_mode: bool
+        _bulk_keys: set[str]
+        _bulk_category: str | None
+        _bulk_supplier: str | None
+        _bulk_confirming: bool
         _bg_executor: DaemonPool
         _passcode_executor: DaemonPool
         _backup_executor: DaemonPool
@@ -141,6 +195,8 @@ class ControllerHost:
         def _save(self, write: Callable[[], None]) -> bool: ...
         def newCategory(self) -> None: ...
         def editSupplier(self, new: bool = False) -> None: ...
+        def _set_sell_panel(self, panel: SellPanel) -> None: ...
+        def _set_admin_panel(self, panel: AdminPanel) -> None: ...
         def _close_sell_panels(self) -> None: ...
         def _open_sale_from_customers(self, number: int) -> None: ...
 
