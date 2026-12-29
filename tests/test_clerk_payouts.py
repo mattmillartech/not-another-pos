@@ -109,6 +109,14 @@ def test_clerk_daily_limit_sums_rounded_cash_payouts(tmp_path: Path) -> None:
                 first = payout
 
         assert service.paid_today(clerk.name) == 1000
+        till.rename_clerk(clerk.name, "Renamed")
+        assert service.paid_today("Renamed") == 1000
+        assert service.paid_today(clerk.name) == 0
+        assert service.refusal("Renamed", 5)
+        till.rename_clerk("Renamed", "Second")
+        assert service.paid_today("Second") == 1000
+        till.rename_clerk("Second", clerk.name)
+        assert service.paid_today(clerk.name) == 1000
         with pytest.raises(ValueError, match="admin"):
             service.pay("over-daily", Order(payee, 5, CASH, ""), clerk.name, "", 0.0, verified=verified)
 

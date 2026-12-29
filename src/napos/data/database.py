@@ -1068,6 +1068,18 @@ MIGRATIONS = (
       OR EXISTS (SELECT 1 FROM payout_receipt WHERE payout_id = NEW.payout_id AND movement_id = NEW.movement_id)
     BEGIN SELECT RAISE(ABORT, 'payout receipts are never replaced'); END;
     """,
+    """
+    CREATE TABLE payout_limit_owner (
+        payout_id INTEGER PRIMARY KEY REFERENCES payout(id),
+        name TEXT NOT NULL
+    );
+    INSERT INTO payout_limit_owner SELECT id, authorised_by FROM payout;
+    CREATE TRIGGER payout_record_owner AFTER INSERT ON payout
+    BEGIN
+        INSERT INTO payout_limit_owner(payout_id, name) VALUES (NEW.id, NEW.authorised_by);
+    END;
+    CREATE INDEX payout_limit_by_name ON payout_limit_owner(name);
+    """,
 )
 
 
