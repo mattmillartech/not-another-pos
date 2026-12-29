@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls as Controls
 
 // Shop identity, receipt header/footer text, cash rounding, invoice terms, and live receipt preview.
 Item {
@@ -6,6 +7,16 @@ Item {
     id: screen
     property var v: screen.app.view
     property var s: v.shopSettings || ({})
+    property bool ready: false
+    readonly property string receiptFooter: screen.s.footer || ""
+
+    Component.onCompleted: screen.ready = true
+    onReceiptFooterChanged: {
+        if (screen.ready) {
+            previewFlick.scrollToBottomPending = true
+            Qt.callLater(previewFlick.applyScroll)
+        }
+    }
 
     readonly property string backTarget: topBar.backText
     Header {
@@ -149,17 +160,67 @@ Item {
             radius: Theme.radiusLg
             color: Theme.surface
             border.color: Theme.border
-            Text {
+            clip: true
+
+            Flickable {
+                id: previewFlick
+                objectName: "shopPreviewFlickable"
+                property bool scrollToBottomPending: false
+
+                function applyScroll() {
+                    const maxY = Math.max(0, contentHeight - height)
+                    if (scrollToBottomPending) {
+                        contentY = maxY
+                        scrollToBottomPending = false
+                    } else if (contentY > maxY) {
+                        contentY = maxY
+                    } else if (contentY < 0) {
+                        contentY = 0
+                    }
+                }
+
                 anchors.fill: parent
-                anchors.margins: 20
-                font.family: "monospace"
-                font.pixelSize: Theme.fontBodySm
-                lineHeight: 1.4
-                color: Theme.textPrimary
-                textFormat: Text.PlainText
-                wrapMode: Text.Wrap
+                anchors.leftMargin: 20
+                anchors.topMargin: 20
+                anchors.bottomMargin: 20
+                anchors.rightMargin: 10
+                contentWidth: width
+                contentHeight: previewText.implicitHeight
                 clip: true
-                text: screen.s.preview || ""
+                boundsBehavior: Flickable.StopAtBounds
+                onContentHeightChanged: applyScroll()
+                onHeightChanged: applyScroll()
+
+                Text {
+                    id: previewText
+                    width: previewFlick.width - 16
+                    font.family: "monospace"
+                    font.pixelSize: Theme.fontBodySm
+                    lineHeight: 1.4
+                    color: Theme.textPrimary
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    text: screen.s.preview || ""
+                }
+
+                Controls.ScrollBar.vertical: Controls.ScrollBar {
+                    id: previewScrollBar
+                    objectName: "shopPreviewScrollBar"
+                    policy: previewFlick.contentHeight > previewFlick.height
+                            ? Controls.ScrollBar.AlwaysOn
+                            : Controls.ScrollBar.AlwaysOff
+                    implicitWidth: 10
+                    contentItem: Rectangle {
+                        implicitWidth: 6
+                        radius: width / 2
+                        color: previewScrollBar.pressed ? Theme.selected : Theme.border
+                    }
+                    background: Rectangle {
+                        implicitWidth: 10
+                        radius: width / 2
+                        color: Theme.surfaceMuted
+                    }
+                }
             }
         }
 
