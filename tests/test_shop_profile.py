@@ -292,10 +292,10 @@ def test_one_cent_rounding_allows_exact_cent_cash_across_workflows(tmp_path: Pat
     controller.tap("soap")
     controller.go("pay")
     controller.payMode("others")
-    controller.payInvoice()
-    controller.invoiceTypeCustomer()
+    controller.paying.payInvoice()
+    controller.paying.invoiceTypeCustomer()
     _type_name(controller, "Pat")
-    controller.acceptInvoice()
+    controller.paying.acceptInvoice()
     if controller.view["lock"]:
         _type_lock(controller, "1234")
     assert controller.view["screen"] == "saved"
