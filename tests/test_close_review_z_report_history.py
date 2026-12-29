@@ -19,12 +19,16 @@ from ui_helpers import ScreenHarness, header_buttons, wait_out_shield
 
 from napos.__main__ import till_for
 from napos.data import database
+from napos.data.corrections import CorrectionStore
 from napos.data.reports import ReportStore
 from napos.data.store import Store
+from napos.devices.base import DeviceError
 from napos.devices.printer import REPRINT_MARKER, ReceiptPrinterSimulator
 from napos.domain.money import ONE
 from napos.domain.sale import Product, Sale
-from napos.services.day_close import DENOMINATIONS, denomination_total, format_z_report
+from napos.domain.stored_value import StoredValueSummary
+from napos.domain.tax import TaxRate, TaxSettings
+from napos.services.day_close import DENOMINATIONS, denomination_total, format_x_report, format_z_report
 from napos.services.till import Till
 from napos.ui.controller import Controller
 from napos.ui.window import make_view
@@ -1110,3 +1114,277 @@ def test_report_save_here_demo_in_memory_and_error_handling(
         assert "boom during report csv" in app.view["reports"]["files"]["error"]
     finally:
         app.close()
+
+
+def test_format_x_report_contents_and_edge_cases() -> None:
+    sv = StoredValueSummary(issued=2500, reloaded=1000, redeemed=1500, outstanding=2000)
+    lines = format_x_report(
+        shop="Corner Shop",
+        when="Dec 29, 2026  \u00b7  12:30",
+        by_method=[("Cash", 42635, 1250), ("Debit", 31800, 0)],
+        total_sales=74435,
+        total_refunds=1250,
+        tax_net=5210,
+        opening_float=15000,
+        cash_sales=42635,
+        invoice_cash=2000,
+        top_ups=5000,
+        cash_refunds=1250,
+        payouts=6000,
+        drops=10000,
+        expected=47385,
+        invoices_paid="Cash $20.00",
+        cash_corrections=-500,
+        corrections="Payments corrected: Cash -$5.00, Debit +$5.00",
+        stored_value=sv,
+        parked_count=2,
+        trial=True,
+    )
+    assert lines[0] == "TRIAL: not a real close"
+    assert "Corner Shop" in lines
+    assert "X-REPORT (MID-DAY SNAPSHOT - NOT CLOSED)" in lines
+    assert "Dec 29, 2026  \u00b7  12:30" in lines
+    assert "Cash  Sales $426.35  Ref $12.50" in lines
+    assert "Debit  Sales $318.00  Ref $0.00" in lines
+    assert "Total  Sales $744.35  Ref $12.50" in lines
+    assert "Net tax  $52.10" in lines
+    assert "Invoices paid: Cash $20.00" in lines
+    assert "Payments corrected: Cash -$5.00, Debit +$5.00" in lines
+    assert "Invoices paid in cash  $20.00" in lines
+    assert "Cash corrections  -$5.00" in lines
+    assert "Cash payouts  $60.00" in lines
+    assert "Expected in drawer  $473.85" in lines
+    assert "Gift cards & store credit" in lines
+    assert "Issued  $25.00" in lines
+    assert "Reloaded  $10.00" in lines
+    assert "Redeemed  $15.00" in lines
+    assert "Outstanding liability  $20.00" in lines
+    assert "2 parked baskets held" in lines
+
+    # Closing-only fields must be omitted
+    for forbidden in ("Closed by", "Counted", "Difference", "Next opening float", "Z-REPORT"):
+        assert not any(forbidden in line for line in lines), (forbidden, lines)
+
+    # Zero-sales open day and negative net tax
+    empty = format_x_report(
+        shop="Corner Shop",
+        when="Dec 29, 2026  \u00b7  08:05",
+        by_method=[],
+        total_sales=0,
+        total_refunds=0,
+        tax_net=-125,
+        opening_float=15000,
+        cash_sales=0,
+        invoice_cash=0,
+        top_ups=0,
+        cash_refunds=0,
+        payouts=0,
+        drops=0,
+        expected=15000,
+        trial=False,
+    )
+    assert "TRIAL: not a real close" not in empty
+    assert "No sales or refunds" in empty
+    assert "Net tax  -$1.25" in empty
+    assert "Expected in drawer  $150.00" in empty
+
+
+def test_day_totals_open_day_net_tax(tmp_path: Path) -> None:
+    app, _ = _trial_controller(tmp_path, printer=ReceiptPrinterSimulator(connected=True))
+    try:
+        # Enable 10% tax (1000 basis points, tax-excluded)
+        tax = TaxSettings(enabled=True, included=False, rates=(TaxRate("std", "Tax", 1000),), default="std")
+        app.till.set_tax(tax)
+        app.sale.tax = tax
+
+        # Zero-sales open day starts at 0 net tax
+        assert app.till.day_totals().tax_net == 0
+
+        # Sell two coffees in two sales ($2.75 each -> $0.28 tax each)
+        for _ in range(2):
+            app.tap("coffee")
+            app.go("pay")
+            app.quickCash(0)
+            app.acceptCash()
+            app.newSale()
+
+        totals_after_sale = app.till.day_totals()
+        sale_tax = app.till.store.db.execute("SELECT sum(tax) FROM sale_line").fetchone()[0]
+        assert sale_tax == 56
+        assert totals_after_sale.tax_net == sale_tax
+
+        # Refund sale 1 -> net tax decreases by refund_line.tax
+        _cash_refund_all(app, "x-tax-ref-1", 1)
+
+        totals_after_refund = app.till.day_totals()
+        refund_tax = app.till.store.db.execute("SELECT sum(tax) FROM refund_line").fetchone()[0]
+        assert refund_tax == 28
+        assert totals_after_refund.tax_net == sale_tax - refund_tax
+
+        # Close day -> next open day resets net tax to 0
+        _admin(app, "close")
+        expected = app.view["close"]["expected"].strip("$").replace(",", "")
+        _type_and_save_count(app, expected)
+        app.finishDay()
+        app.closeDone()
+        assert app.till.day_totals().tax_net == 0
+    finally:
+        app.till.close()
+
+
+def test_print_x_report_off_thread_non_closing_and_preserves_counts(
+    qt_app: QGuiApplication, monkeypatch, tmp_path: Path
+) -> None:
+    import threading
+
+    assert qt_app
+    printer = ReceiptPrinterSimulator(connected=True)
+    app, _ = _trial_controller(tmp_path, printer=printer)
+    app._simulated = False
+    started = threading.Event()
+    release = threading.Event()
+    print_threads: list[int] = []
+    main_thread = threading.get_ident()
+    original_print = printer.print_receipt
+
+    def slow_print(lines, *, reprint=False):
+        print_threads.append(threading.get_ident())
+        started.set()
+        release.wait(timeout=5)
+        original_print(lines, reprint=reprint)
+
+    try:
+        tax = TaxSettings(enabled=True, included=False, rates=(TaxRate("std", "Tax", 1000),), default="std")
+        app.till.set_tax(tax)
+        app.sale.tax = tax
+
+        app.tap("coffee")
+        app.go("pay")
+        app.quickCash(0)
+        app.acceptCash()
+        app.newSale()
+        _wait_bg(lambda: len(printer.printed) >= 1)
+
+        _admin(app, "close")
+        # Type an unsaved drawer count before printing X-report
+        for ch in "12.34":
+            app.key(ch)
+        assert app.view["entry"] == "12.34"
+        assert app.view["close"]["canPrint"] is True
+        assert app.view["close"]["printingXReport"] is False
+
+        printer.printed.clear()
+        monkeypatch.setattr(printer, "print_receipt", slow_print)
+        app.printXReport()
+        assert started.wait(timeout=3)
+        assert app.view["close"]["printingXReport"] is True
+        assert len(print_threads) == 1
+        assert print_threads[0] != main_thread
+
+        release.set()
+        _wait_bg(lambda: not app.view["close"]["printingXReport"])
+
+        assert len(printer.printed) == 1
+        slip = printer.printed[0]
+        assert slip.reprint is False
+        assert REPRINT_MARKER not in slip.lines
+        assert any("X-REPORT (MID-DAY SNAPSHOT - NOT CLOSED)" in line for line in slip.lines)
+        assert any("Net tax  $0.28" in line for line in slip.lines)
+        assert any("Expected in drawer  $3.03" in line for line in slip.lines)
+        assert not any("Closed by" in line for line in slip.lines)
+        assert not any("Counted" in line for line in slip.lines)
+        assert not any("Next opening float" in line for line in slip.lines)
+
+        # Must not close the day, sign out, or clear unsaved entry
+        assert app.till.store.db.execute("SELECT count(*) FROM day_close").fetchone() == (0,)
+        assert app.view["screen"] == "close"
+        assert app.view["clerk"] == "Alex"
+        assert app.view["entry"] == "12.34"
+        assert app.view["message"] == "X-report printed."
+        assert app.view["messageGood"] is True
+    finally:
+        release.set()
+        app.close()
+        app.till.close()
+
+
+def test_print_x_report_error_preserves_unsaved_count_and_no_printer_hides_button(
+    qt_app: QGuiApplication, monkeypatch, tmp_path: Path
+) -> None:
+    assert qt_app
+    printer = ReceiptPrinterSimulator(connected=True)
+    app, _ = _trial_controller(tmp_path, printer=printer)
+
+    def fail_print(lines, *, reprint=False):
+        raise DeviceError("The printer is out of paper.", code="printer_paper")
+
+    monkeypatch.setattr(printer, "print_receipt", fail_print)
+    try:
+        _admin(app, "close")
+        for ch in "45.67":
+            app.key(ch)
+        assert app.view["entry"] == "45.67"
+
+        app.printXReport()
+        _wait_bg(lambda: not app.view["close"]["printingXReport"])
+        assert app.view["screen"] == "close"
+        assert app.view["clerk"] == "Alex"
+        assert app.view["entry"] == "45.67"
+        assert app.view["message"] == "The printer is out of paper."
+        assert app.view["messageGood"] is False
+        assert app.till.store.db.execute("SELECT count(*) FROM day_close").fetchone() == (0,)
+
+        # Without a configured printer, canPrint is False and printXReport is a no-op
+        app.printer = None
+        app._emit()
+        assert app.view["close"]["canPrint"] is False
+        app.printXReport()
+        assert app.view["close"]["printingXReport"] is False
+    finally:
+        app.close()
+        app.till.close()
+
+
+def test_close_screen_x_report_button_visibility_and_layout_1024x768(qshop: ScreenHarness) -> None:
+    app = qshop.app
+    # Make a cash sale and correct its payment so "Payments corrected" is also visible
+    app.tap("coffee")
+    app.go("pay")
+    app.quickCash(0)
+    app.acceptCash()
+    app.newSale()
+    book = CorrectionStore(app.till.store)
+    book.correct("x-corr-1", 1, book.standing(1)[0], "Debit", "Wrong tender", "Alex", "Admin")
+    app.till.saved()
+
+    # Hidden when no printer is configured
+    app.printer = None
+    qshop.admin("close")
+    assert app.view["close"]["canPrint"] is False
+    qshop.clear()
+    shown_without_printer = [word.text for word in qshop.words()]
+    assert "Print X-report" not in shown_without_printer
+
+    # Visible beside "Payments corrected" when printer is configured, with no overlap on 1024x768
+    printer = ReceiptPrinterSimulator(connected=True)
+    app.printer = printer
+    app._simulated = True
+    app._emit()
+    qshop.clear()
+
+    x_btn = qshop.read("Print X-report")
+    corr_btn = qshop.read("Payments corrected")
+    assert x_btn.at.right() < corr_btn.at.left()
+    assert corr_btn.at.right() <= 1024
+    assert x_btn.at.bottom() <= 768
+    assert corr_btn.at.bottom() <= 768
+
+    # Tapping prints X-report without closing the day or leaving CloseScreen
+    qshop.tap("Print X-report")
+    _wait_bg(lambda: not app.view["close"]["printingXReport"])
+    assert len(printer.printed) == 1
+    assert any("X-REPORT (MID-DAY SNAPSHOT - NOT CLOSED)" in line for line in printer.printed[0].lines)
+    assert app.view["screen"] == "close"
+    assert app.till.store.db.execute("SELECT count(*) FROM day_close").fetchone() == (0,)
+    assert app.view["message"] == "Simulated X-report sent to printer (demo mode)."
+    assert app.view["messageGood"] is True
