@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // Clickable label-and-value setting card used on shop and setup screens.
