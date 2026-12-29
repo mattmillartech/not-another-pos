@@ -21,7 +21,7 @@ from napos.ui.controller import Controller, demo_till
 from napos.ui.paying import PayingController
 from napos.ui.pictures import PICTURE_PROVIDER, PictureProvider, decode_picture
 from napos.ui.staff import StaffController
-from napos.ui.state import Naming
+from napos.ui.state import Naming, SellPanel
 from napos.ui.window import make_view
 from napos.ui.workers import DaemonPool
 
@@ -616,7 +616,8 @@ def test_extracted_subcontrollers_work_standalone_with_fake_shell_host(tmp_path:
         cust_ctrl = CustomerController(
             cust_host,
             sale=lambda: sale,
-            close_sell_panels=lambda: None,
+            get_sell_panel=lambda: SellPanel.GRID,
+            set_sell_panel=lambda _p: None,
             open_sale_from_customers=lambda _n: None,
         )
         cust_ctrl.customerNew()

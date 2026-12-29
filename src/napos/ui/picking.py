@@ -15,7 +15,7 @@ from PySide6.QtQml import QmlElement, QmlUncreatable
 from ..domain.sale import Product, supplier_problem
 from ..services.catalog import filter_products
 from ..services.names import alphabetical, as_known
-from .state import ShellHost
+from .state import AdminPanel, ShellHost
 
 CHOICES = 21  # one page of the picker: three across and seven down
 UNGROUPED = "\x01"  # the choice that shows the products in no group; no name can be typed like it
@@ -38,6 +38,7 @@ class Picking:
     key: str = ""  # the product it is chosen for, when it is not a filter of the list
     page: int = 0
     query: str = ""
+    covered: AdminPanel | None = None
     editing: GroupEdit | None = None  # opened from the list of groups, and covers it
 
 
@@ -95,6 +96,9 @@ class PickerController(QObject):
         new_category: Callable[[], None],
         edit_supplier: Callable[[bool], None],
         get_message: Callable[[], str],
+        get_admin_panel: Callable[[], AdminPanel],
+        set_admin_panel: Callable[[AdminPanel], None],
+        set_admin_panel_raw: Callable[[AdminPanel], None],
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -114,6 +118,9 @@ class PickerController(QObject):
         self._new_category = new_category
         self._edit_supplier = edit_supplier
         self._get_message = get_message
+        self._get_admin_panel = get_admin_panel
+        self._set_admin_panel = set_admin_panel
+        self._set_admin_panel_raw = set_admin_panel_raw
         self._choosing: Picking | None = None
 
     def _in_products(self) -> bool:
@@ -184,12 +191,26 @@ class PickerController(QObject):
         chosen = self._chosen(picking).casefold()
         at = next((i for i, c in enumerate(self._choices(picking)) if c[0].casefold() == chosen), 0)
         picking.page = at // CHOICES
+        if picking.purpose in ("filter_category", "filter_group"):
+            if self._get_admin_panel() == AdminPanel.PICKER:
+                return
+            picking.covered = self._get_admin_panel()
+            self._set_admin_panel_raw(AdminPanel.PICKER)
+        else:
+            self._set_admin_panel(AdminPanel.PICKER)
         self._choosing = picking
         self._host.emit()
 
     @Slot()
     def closePicker(self) -> None:
-        self._choosing = None
+        picking = self._choosing
+        if picking is None or not self._in_products():
+            return
+        if picking.covered is None:
+            self._set_admin_panel(AdminPanel.DETAIL)
+        else:
+            self._set_admin_panel_raw(picking.covered)
+            self._choosing = None
         self._host.emit()
 
     @Slot(int)
@@ -233,8 +254,7 @@ class PickerController(QObject):
                 return
             if not self._change_product(supplier=value):
                 return
-        self._choosing = None
-        self._host.emit()
+        self.closePicker()
 
     @Slot()
     def newChoice(self) -> None:
@@ -263,7 +283,7 @@ class PickerController(QObject):
             return ""
         if not self._set_group([picking.key], name):
             return str(self._get_message())
-        self._choosing = None
+        self._set_admin_panel(AdminPanel.DETAIL)
         return ""
 
     @Slot()

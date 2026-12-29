@@ -4,7 +4,53 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol
+
+
+class SellPanel(StrEnum):
+    """Mutually exclusive left-hand panels on the Sell screen."""
+
+    GRID = "grid"
+    WEIGH = "weigh"
+    SIZES = "sizes"
+    DISCOUNT = "discount"
+    CUSTOM = "custom"
+    PARKED = "parked"
+    CUSTOMER = "customer"
+    TAX_EXEMPT = "tax_exempt"
+    GIFT_CARD_SELL = "gift_card_sell"
+
+
+class AdminPanel(StrEnum):
+    """Mutually exclusive detail and overlay sub-panels on the Admin Products screen."""
+
+    DETAIL = "detail"
+    PRICING = "pricing"
+    COST = "cost"
+    RECEIVING = "receiving"
+    CORRECTING = "correcting"
+    TARE = "tare"
+    THRESHOLD = "threshold"
+    SELLING = "selling"
+    HISTORY = "history"
+    ATTACHING = "attaching"
+    MARKING = "marking"
+    PICKER = "picker"
+    PICTURES = "pictures"
+
+
+class InputMode(StrEnum):
+    """Physical keyboard input routing mode for the active screen."""
+
+    LOCK = "lock"
+    BARCODE = "barcode"
+    NAME = "name"
+    SETUP = "setup"
+    SCAN = "scan"
+    KEYPAD = "keypad"
+    NONE = "none"
+
 
 if TYPE_CHECKING:
     import threading

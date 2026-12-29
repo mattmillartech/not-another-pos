@@ -12,7 +12,7 @@ from ..domain.customers import tidy_customer_name, tidy_customer_note, tidy_emai
 from ..domain.sale import Sale
 from ..services.customers import CustomerDesk, CustomerService
 from ..services.till import SaveFailed
-from .state import Good, ShellHost
+from .state import Good, SellPanel, ShellHost
 
 SELL_CUSTOMER_ROWS = 6  # active customers on one page of the Sell inline picker
 
@@ -33,14 +33,16 @@ class CustomerController(QObject):
         host: ShellHost,
         *,
         sale: Callable[[], Sale],
-        close_sell_panels: Callable[[], None],
+        get_sell_panel: Callable[[], SellPanel],
+        set_sell_panel: Callable[[SellPanel], None],
         open_sale_from_customers: Callable[[int], None],
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
         self._host = host
         self._sale = sale
-        self._close_sell_panels = close_sell_panels
+        self._get_sell_panel = get_sell_panel
+        self._set_sell_panel = set_sell_panel
         self._open_sale_from_customers = open_sale_from_customers
         self.service = CustomerService(host.till)
         self.reset()
@@ -50,7 +52,6 @@ class CustomerController(QObject):
         self.desk = CustomerDesk(self.service)
 
     def reset_sell_customer(self) -> None:
-        self.sell_open = False
         self._sell_customer_query = ""
         self._sell_customer_page = 0
         self._sell_customer_creating = False
@@ -168,7 +169,7 @@ class CustomerController(QObject):
     # ----- Sell inline customer picker -----
 
     def sell_customer_view(self) -> dict[str, Any]:
-        if not self.sell_open:
+        if self._get_sell_panel() != SellPanel.CUSTOMER:
             return {"open": False}
         total = self.service.count_customers(self._sell_customer_query, active_only=True)
         pages = max((total - 1) // SELL_CUSTOMER_ROWS + 1, 1)
@@ -204,21 +205,20 @@ class CustomerController(QObject):
     def openSellCustomer(self) -> None:
         if self._host.screen() != "sell" or self._sale().frozen:
             return
-        self._close_sell_panels()
-        self.sell_open = True
+        self._set_sell_panel(SellPanel.CUSTOMER)
         self._sell_customer_creating = False
         self._sell_customer_page = 0
         self._host.emit()
 
     @Slot()
     def closeSellCustomer(self) -> None:
-        if self.sell_open:
-            self.reset_sell_customer()
+        if self._get_sell_panel() == SellPanel.CUSTOMER:
+            self._set_sell_panel(SellPanel.GRID)
             self._host.emit()
 
     @Slot()
     def sellCustomerSearch(self) -> None:
-        if self._host.screen() != "sell" or not self.sell_open:
+        if self._host.screen() != "sell" or self._get_sell_panel() != SellPanel.CUSTOMER:
             return
 
         def take(query: str) -> str:
@@ -236,14 +236,14 @@ class CustomerController(QObject):
 
     @Slot()
     def sellCustomerClearSearch(self) -> None:
-        if self._host.screen() == "sell" and self.sell_open:
+        if self._host.screen() == "sell" and self._get_sell_panel() == SellPanel.CUSTOMER:
             self._sell_customer_query = ""
             self._sell_customer_page = 0
             self._host.emit()
 
     @Slot(int)
     def sellCustomerTurn(self, by: int) -> None:
-        if self._host.screen() != "sell" or not self.sell_open:
+        if self._host.screen() != "sell" or self._get_sell_panel() != SellPanel.CUSTOMER:
             return
         total = self.service.count_customers(self._sell_customer_query, active_only=True)
         pages = max((total - 1) // SELL_CUSTOMER_ROWS + 1, 1)
@@ -260,7 +260,7 @@ class CustomerController(QObject):
             self._host.emit("That customer is no longer available.")
             return
         sale.set_customer(customer.id, customer.name)
-        self.reset_sell_customer()
+        self._set_sell_panel(SellPanel.GRID)
         self._host.emit(Good(f"Customer: {customer.name}"))
 
     @Slot()
@@ -269,12 +269,12 @@ class CustomerController(QObject):
         if self._host.screen() != "sell" or sale.frozen:
             return
         sale.set_customer(None)
-        self.reset_sell_customer()
+        self._set_sell_panel(SellPanel.GRID)
         self._host.emit()
 
     @Slot()
     def sellCustomerStartNew(self) -> None:
-        if self._host.screen() != "sell" or not self.sell_open or self._sale().frozen:
+        if self._host.screen() != "sell" or self._get_sell_panel() != SellPanel.CUSTOMER or self._sale().frozen:
             return
         self._sell_customer_creating = True
         self._sell_customer_new_name = ""
@@ -338,5 +338,5 @@ class CustomerController(QObject):
             self._host.emit(str(error))
             return
         sale.set_customer(customer.id, customer.name)
-        self.reset_sell_customer()
+        self._set_sell_panel(SellPanel.GRID)
         self._host.emit(Good(f"Customer added: {customer.name}"))

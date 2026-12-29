@@ -20,7 +20,7 @@ from ..domain.stored_value import (
     entry_kind_label,
     validate_code,
 )
-from .state import Good, ShellHost
+from .state import Good, SellPanel, ShellHost
 
 GC_LIST_ROWS = 7
 GC_HISTORY_ROWS = 6
@@ -48,6 +48,8 @@ class GiftCardController(QObject):
         typed_cents: Callable[[], int | None],
         active_parked: Callable[[], int | None],
         checkout_id: Callable[[], str],
+        get_sell_panel: Callable[[], SellPanel],
+        set_sell_panel: Callable[[SellPanel], None],
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -58,8 +60,9 @@ class GiftCardController(QObject):
         self._typed_cents = typed_cents
         self._active_parked = active_parked
         self._checkout_id = checkout_id
+        self._get_sell_panel = get_sell_panel
+        self._set_sell_panel = set_sell_panel
         self._gc_unknown, self._gc_wait_until = 0, 0.0
-        self.sell_open = False
         self._gc_sell_action = "issue"
         self.sell_code = ""
         self._gc_query = ""
@@ -84,12 +87,11 @@ class GiftCardController(QObject):
     # ----- Sell screen: issue / reload gift card -----
 
     def reset_sell(self) -> None:
-        self.sell_open = False
         self._gc_sell_action = "issue"
         self.sell_code = ""
 
     def sell_view(self) -> dict[str, Any]:
-        if not self.sell_open:
+        if self._get_sell_panel() != SellPanel.GIFT_CARD_SELL:
             return {"open": False}
         typed = self._typed_cents() or 0
         code = self.sell_code
@@ -122,7 +124,7 @@ class GiftCardController(QObject):
     def openGiftCardSell(self) -> None:
         if self._sale().frozen:
             return
-        self.sell_open = True
+        self._set_sell_panel(SellPanel.GIFT_CARD_SELL)
         self._gc_sell_action = "issue"
         self.sell_code = self._host.till.generate_gift_card_code("GC")
         self._set_entry("")
@@ -130,15 +132,14 @@ class GiftCardController(QObject):
 
     @Slot()
     def cancelGiftCardSell(self) -> None:
-        if not self.sell_open:
+        if self._get_sell_panel() != SellPanel.GIFT_CARD_SELL:
             return
-        self.reset_sell()
-        self._set_entry("")
+        self._set_sell_panel(SellPanel.GRID)
         self._host.emit()
 
     @Slot(str)
     def giftCardSellMode(self, action: str) -> None:
-        if not self.sell_open or action not in ("issue", "reload"):
+        if self._get_sell_panel() != SellPanel.GIFT_CARD_SELL or action not in ("issue", "reload"):
             return
         self._gc_sell_action = action
         if action == "issue" and (not self.sell_code or self._host.till.gift_card_summary(self.sell_code)):
@@ -149,7 +150,7 @@ class GiftCardController(QObject):
 
     @Slot()
     def giftCardSellNewCode(self) -> None:
-        if not self.sell_open:
+        if self._get_sell_panel() != SellPanel.GIFT_CARD_SELL:
             return
         self._gc_sell_action = "issue"
         self.sell_code = self._host.till.generate_gift_card_code("GC")
@@ -157,7 +158,7 @@ class GiftCardController(QObject):
 
     @Slot()
     def giftCardSellEnterCode(self) -> None:
-        if not self.sell_open:
+        if self._get_sell_panel() != SellPanel.GIFT_CARD_SELL:
             return
 
         def take(text: str) -> str:
@@ -180,7 +181,7 @@ class GiftCardController(QObject):
 
     @Slot(int)
     def giftCardSellQuick(self, cents: int) -> None:
-        if not self.sell_open or cents <= 0 or cents > MAX_LOAD:
+        if self._get_sell_panel() != SellPanel.GIFT_CARD_SELL or cents <= 0 or cents > MAX_LOAD:
             return
         whole, part = divmod(cents, 100)
         self._set_entry(f"{whole}.{part:02d}" if part else str(whole))
@@ -189,7 +190,7 @@ class GiftCardController(QObject):
     @Slot()
     def acceptGiftCardSell(self) -> None:
         sale = self._sale()
-        if not self.sell_open or sale.frozen:
+        if self._get_sell_panel() != SellPanel.GIFT_CARD_SELL or sale.frozen:
             return
         typed = self._typed_cents() or 0
         try:
@@ -212,8 +213,7 @@ class GiftCardController(QObject):
             self._host.emit(f"Card {code} is in a held basket. Finish or discard that one first.")
             return
         sale.add_gift_card(typed, code, reload=(self._gc_sell_action == "reload"))
-        self.reset_sell()
-        self._set_entry("")
+        self._set_sell_panel(SellPanel.GRID)
         self._host.emit()
 
     # ----- Admin screen: Gift cards & store credit ledger -----
