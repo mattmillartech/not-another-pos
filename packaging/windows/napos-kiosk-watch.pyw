@@ -128,7 +128,7 @@ def _rotate_if_needed(log_file: Path, *, max_bytes: int, backup_count: int) -> N
     for step in range(backup_count - 1, 0, -1):
         source = log_file.with_name(f"{log_file.name}.{step}")
         target = log_file.with_name(f"{log_file.name}.{step + 1}")
-        if source.exists():
+        if source.exists() and not source.is_symlink():
             os.replace(source, target)
             _restrict_path(target, is_dir=False)
     first_backup = log_file.with_name(f"{log_file.name}.1")
@@ -149,8 +149,12 @@ def record_crash_exit(
     """Append one bounded crash-exit record to the restricted supervisor log file."""
     try:
         log_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if log_dir.is_symlink() or log_dir.is_junction():
+            return None
         _restrict_path(log_dir, is_dir=True)
         log_file = log_dir / SUPERVISOR_LOG_NAME
+        if log_file.is_symlink():
+            return None
         _rotate_if_needed(log_file, max_bytes=max_bytes, backup_count=backup_count)
         timestamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
         line = (
@@ -158,7 +162,7 @@ def record_crash_exit(
             f"quick_restarts={quick_restarts}/{MAX_QUICK_RUNS} action={action}\n"
         )
         if os.name != "nt":
-            fd = os.open(log_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            fd = os.open(log_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o600)
             with os.fdopen(fd, "a", encoding="utf-8") as handle:
                 handle.write(line)
         else:

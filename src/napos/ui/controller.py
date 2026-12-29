@@ -68,6 +68,7 @@ from ..domain.scale import (
     TARE_SCALE,
     Scale,
     check_reading,
+    scale_time,
     tare_source_label,
 )
 from ..domain.shop import ShopProfile
@@ -424,6 +425,7 @@ class Controller(
             self.scanner.subscribe(self._on_scan)
         self.now: Callable[[], float] = time
         self.monotonic: Callable[[], float] = monotonic
+        self.scale_clock: Callable[[], float] = scale_time
         self._locked_monotonic: dict[str, float] = {}
         self._lock: Lock | None = None
         self._elevated = False  # the admin passcode has been given
@@ -2577,7 +2579,7 @@ class Controller(
         product = self._weighing_product()
         if product is None or not product.weighed or self.scale is None or not self.scale.connected:
             return False, None, ""
-        return True, *check_reading(self.scale.read(), product.unit, self.now())
+        return True, *check_reading(self.scale.read(), product.unit, self.scale_clock())
 
     def _weigh_by(self, mode: str) -> None:
         """Start a weighing, or start it again from the scale or the keypad, with the tare it opened with."""
@@ -2940,10 +2942,12 @@ class Controller(
     def _stock_history_view(self, product: Product) -> dict[str, Any]:
         if product.stock is None:
             return {"rows": [], "page": 0, "pages": 1, "total": 0}
-        _, total = self.till.stock_history(product.key, limit=0, offset=0)
+        requested = max(0, self._history_page)
+        movements, total = self.till.stock_history(product.key, limit=HISTORY_ROWS, offset=requested * HISTORY_ROWS)
         pages = max((total - 1) // HISTORY_ROWS + 1, 1)
-        page = max(0, min(self._history_page, pages - 1))
-        movements, _ = self.till.stock_history(product.key, limit=HISTORY_ROWS, offset=page * HISTORY_ROWS)
+        page = min(requested, pages - 1)
+        if page != requested and total:
+            movements, total = self.till.stock_history(product.key, limit=HISTORY_ROWS, offset=page * HISTORY_ROWS)
         rows = []
         for m in movements:
             sign = "+" if m.quantity > 0 else "-" if m.quantity < 0 else ""
@@ -7796,7 +7800,7 @@ class Controller(
         ]
         cards = payments.stored_value
         total_sales = sum(sales for _, sales, _ in by_method) - cards.issued - cards.reloaded
-        total_refunds = sum(refunds for _, _, refunds in by_method)
+        total_refunds = sum(refunds for _, _, refunds in by_method) - cards.refunded
         invoices_paid = ", ".join(f"{way} {money(paid)}" for way, paid in payments.invoices)
         self._set_close_done(
             at=record.at,
