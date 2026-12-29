@@ -1464,6 +1464,19 @@ class Store:
         rows = self.db.execute("SELECT id FROM refund WHERE sale_id = ? ORDER BY id DESC", (number,)).fetchall()
         return tuple(int(row[0]) for row in rows)
 
+    def sale_refund_summaries(self, number: int) -> tuple[tuple[int, str, int], ...]:
+        """Saved refunds for sale `number` as `(id, at, total_cents)`, newest first."""
+        rows = self.db.execute(
+            "SELECT r.id, r.at, coalesce(sum(l.amount), 0)"
+            " FROM refund r"
+            " LEFT JOIN refund_line l ON l.refund_id = r.id"
+            " WHERE r.sale_id = ?"
+            " GROUP BY r.id, r.at"
+            " ORDER BY r.id DESC",
+            (number,),
+        ).fetchall()
+        return tuple((int(row[0]), str(row[1]), int(row[2])) for row in rows)
+
     def refund_receipt(self, refund_id: int) -> SavedRefundReceipt:
         """Load all persisted fields needed to rebuild a refund receipt for `refund_id`."""
         row = self.db.execute(
