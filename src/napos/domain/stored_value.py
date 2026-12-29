@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 import secrets
-from collections.abc import Iterable
 from dataclasses import dataclass
 
 GIFT_CARD = "Gift card"
@@ -12,7 +11,6 @@ STORE_CREDIT = "Store credit"
 
 KIND_GIFT_CARD = "gift_card"
 KIND_STORE_CREDIT = "store_credit"
-CARD_KINDS = (KIND_GIFT_CARD, KIND_STORE_CREDIT)
 
 ENTRY_ISSUE = "issue"
 ENTRY_RELOAD = "reload"
@@ -91,10 +89,6 @@ class StoredValueSummary:
     refunded: int = 0  # positive cents taken off cards whose own sale was refunded
 
     @property
-    def total_loaded(self) -> int:
-        return self.issued + self.reloaded
-
-    @property
     def net_redeemed(self) -> int:
         return self.redeemed - self.reversed_amount
 
@@ -144,24 +138,6 @@ def generate_code(prefix: str = "GC") -> str:
     first = secrets.randbelow(10_000)
     second = secrets.randbelow(10_000)
     return f"{clean_prefix}-{first:04d}-{second:04d}"
-
-
-def compute_balance(entries: Iterable[StoredValueEntry]) -> int:
-    """Compute a card's current balance from its chronological ledger entries."""
-    balance = 0
-    for entry in entries:
-        if entry.kind not in ENTRY_KINDS:
-            raise ValueError(f"unknown stored-value entry kind: {entry.kind!r}")
-        if type(entry.amount) is not int or entry.amount == 0:
-            raise ValueError("stored-value entry amount must be a non-zero integer")
-        if entry.kind in (ENTRY_ISSUE, ENTRY_RELOAD, ENTRY_REFUND_CREDIT, ENTRY_REVERSAL) and entry.amount <= 0:
-            raise ValueError(f"{entry.kind} entry amount must be positive")
-        if entry.kind in (ENTRY_REDEEM, ENTRY_REFUND_DEBIT) and entry.amount >= 0:
-            raise ValueError(f"{entry.kind} entry amount must be negative")
-        balance += entry.amount
-        if balance < 0:
-            raise ValueError("stored-value balance cannot go below zero")
-    return balance
 
 
 def check_load_amount(cents: int) -> None:

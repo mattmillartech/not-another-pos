@@ -219,6 +219,97 @@ def test_barcode_naming_accepts_fast_scan_and_manual_typing(mounted: tuple[Contr
     assert controller.products["coffee"].barcode == "5901239"
 
 
+def _open_naming_modal(controller: Controller, mode: str) -> None:
+    controller.start("Alex")
+    if mode == "barcode":
+        controller.go("admin")
+        _unlock(controller)
+        controller.pick("coffee")
+        controller.editBarcode()
+    else:
+        controller.tap("bread")
+        controller.go("pay")
+        controller.payMode("others")
+        controller.paying.payInvoice()
+        controller.paying.invoiceTypeNote()
+    assert controller.input_mode == mode
+
+
+@pytest.mark.parametrize("mode", ["name", "barcode"])
+def test_naming_modal_cursor_navigation_and_auto_repeat(
+    mounted: tuple[Controller, QQuickView],
+    mode: str,
+) -> None:
+    controller, view = mounted
+    _open_naming_modal(controller, mode)
+
+    _send_key(view, Qt.Key.Key_Delete)
+    _type_text(view, "1234", gap=120)
+    assert controller.view["naming"]["text"] == "1234"
+
+    # Left/Right move the insertion point one character at a time
+    _send_key(view, Qt.Key.Key_Left)
+    _send_key(view, Qt.Key.Key_Left)
+    _type_text(view, "X", gap=120)
+    assert controller.view["naming"]["text"] == "12X34"
+
+    _send_key(view, Qt.Key.Key_Right)
+    _type_text(view, "Y", gap=120)
+    assert controller.view["naming"]["text"] == "12X3Y4"
+
+    # Home/End jump to the start and end of the field
+    _send_key(view, Qt.Key.Key_Home)
+    _type_text(view, "A", gap=120)
+    assert controller.view["naming"]["text"] == "A12X3Y4"
+
+    _send_key(view, Qt.Key.Key_End)
+    _type_text(view, "Z", gap=120)
+    assert controller.view["naming"]["text"] == "A12X3Y4Z"
+
+    # Auto-repeated Escape and Return are ignored (modal stays open)
+    _send_key(view, Qt.Key.Key_Escape, repeated=True)
+    assert controller.view["naming"]
+    assert controller.view["naming"]["text"] == "A12X3Y4Z"
+
+    _send_key(view, Qt.Key.Key_Return, "\r", repeated=True)
+    assert controller.view["naming"]
+    assert controller.view["naming"]["text"] == "A12X3Y4Z"
+
+    # Non-repeated Return confirms the edit
+    _send_key(view, Qt.Key.Key_Return, "\r", repeated=False)
+    assert not controller.view["naming"]
+
+
+@pytest.mark.parametrize("mode", ["name", "barcode"])
+def test_naming_modal_tab_handling_differs_between_barcode_and_name(
+    mounted: tuple[Controller, QQuickView],
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+) -> None:
+    controller, view = mounted
+    _open_naming_modal(controller, mode)
+    _send_key(view, Qt.Key.Key_Delete)
+    _type_text(view, "1234", gap=120)
+
+    super_calls: list[tuple[Qt.Key, str]] = []
+    original_key_press = QQuickView.keyPressEvent
+
+    def _spy_super(self: QQuickView, event: QKeyEvent) -> None:
+        super_calls.append((Qt.Key(event.key()), event.text()))
+        original_key_press(self, event)
+
+    monkeypatch.setattr(QQuickView, "keyPressEvent", _spy_super)
+
+    _send_key(view, Qt.Key.Key_Tab, "\t", gap=120)
+
+    assert controller.view["naming"]
+    assert controller.view["naming"]["text"] == "1234"
+    if mode == "barcode":
+        assert super_calls == []
+    else:
+        assert super_calls == [(Qt.Key.Key_Tab, "\t")]
+
+
 # ----- LockScreen and SetupScreen physical keyboard routing -----
 
 
