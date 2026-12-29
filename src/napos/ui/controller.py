@@ -2671,8 +2671,7 @@ class Controller(
                 "name": product.name,
                 "price": price,
                 "allowDecimal": product.decimals,
-                # A pack line has no room for its Note button in the basket, so it is here.
-                "noteLine": self._line if existing is not None and existing.product.pack_size else -1,
+                "noteLine": self._line if existing is not None else -1,
                 "unit": product.unit,
                 "weighed": False,
                 "replacing": replacing,
@@ -2711,6 +2710,7 @@ class Controller(
         return {
             "name": product.name,
             "price": money(product.price) + f" / {unit}",
+            "noteLine": self._line if existing is not None else -1,
             "unit": unit,
             "weighed": True,
             "replacing": replacing,

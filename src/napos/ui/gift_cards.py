@@ -119,7 +119,7 @@ class GiftCards(ControllerHost):
 
     @Slot()
     def giftCardSellNewCode(self) -> None:
-        if not self._gc_sell_open:
+        if not self._gc_sell_open or self._gc_sell_action == "reload":
             return
         self._gc_sell_action = "issue"
         self._gc_sell_code = self.till.generate_gift_card_code("GC")

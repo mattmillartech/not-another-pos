@@ -626,3 +626,97 @@ def test_ui_sell_redeem_refund_and_admin_gift_card_workflow(
     finally:
         harness.close()
         till.close()
+
+
+def test_ui_gift_card_reload_hides_new_code_fits_amount_and_tightens_gap(
+    tmp_path: Path,
+    qt_app: object,
+    qt_messages: list[str],
+) -> None:
+    del qt_app
+    from PySide6.QtCore import QRectF
+    from ui_helpers import assert_no_text_overlap
+
+    def find_visible_btn(root: QQuickItem, text: str) -> QQuickItem | None:
+        stack: list[QQuickItem] = [root]
+        while stack:
+            item = stack.pop()
+            if item.isVisible() and item.metaObject().className().startswith("Btn_") and item.property("text") == text:
+                return item
+            stack.extend(item.childItems())
+        return None
+
+    def find_visible_keypad(root: QQuickItem) -> QQuickItem:
+        stack: list[QQuickItem] = [root]
+        while stack:
+            item = stack.pop()
+            if item.isVisible() and item.metaObject().className().startswith("Keypad_"):
+                return item
+            stack.extend(item.childItems())
+        raise AssertionError("Visible Keypad not found")
+
+    till = _open_till(tmp_path)
+    ctrl = Controller(till)
+    harness = ScreenHarness(ctrl, messages=qt_messages)
+    try:
+        ctrl.start("Alex")
+        QTest.qWait(50)
+        root = cast(QQuickItem, harness.view.rootObject())
+        assert root is not None
+
+        # Issue a card first so we can reload it.
+        ctrl.openGiftCardSell()
+        QTest.qWait(30)
+        assert find_visible_btn(root, "New code") is not None
+        ctrl.giftCardSellEnterCode()
+        ctrl.nameClear()
+        for ch in "GC-4829-1037":
+            ctrl.nameKey(ch)
+        ctrl.nameOk()
+        ctrl.giftCardSellQuick(2500)
+        ctrl.acceptGiftCardSell()
+        ctrl.go("pay")
+        ctrl.quickCash(0)
+        ctrl.acceptCash()
+        ctrl.newSale()
+
+        # Open Gift card panel, switch to Reload existing card, and enter card + $1,000.00.
+        ctrl.openGiftCardSell()
+        ctrl.giftCardSellMode("reload")
+        ctrl.giftCardSellEnterCode()
+        ctrl.nameClear()
+        for ch in "GC-4829-1037":
+            ctrl.nameKey(ch)
+        ctrl.nameOk()
+        for ch in "1000":
+            ctrl.key(ch)
+        QTest.qWait(40)
+
+        # New code button is hidden in reload mode, and calling giftCardSellNewCode is a no-op.
+        assert find_visible_btn(root, "New code") is None
+        assert find_visible_btn(root, "Enter code") is not None
+        ctrl.giftCardSellNewCode()
+        assert ctrl._gc_sell_action == "reload"
+        assert ctrl._gc_sell_code == "GC-4829-1037"
+
+        # $1,000.00 fits inside the 264px amount card (panel x=8..272) with zero overlap against Keypad.
+        keypad = find_visible_keypad(root)
+        keypad_rect = keypad.mapRectToScene(QRectF(0, 0, keypad.width(), keypad.height()))
+        amount_words = [w for w in harness.words() if w.text == "$1,000.00"]
+        assert amount_words
+        amount_word = amount_words[0]
+        assert not amount_word.cut
+        assert amount_word.at.right() <= 8 + 264
+        assert amount_word.at.right() < keypad_rect.left()
+
+        # Vertical gap between Keypad bottom and Cancel/Reload action row top is under 48px.
+        add_btn = _find_visible(root, "sellGiftCardAddBtn")
+        add_rect = add_btn.mapRectToScene(QRectF(0, 0, add_btn.width(), add_btn.height()))
+        gap = add_rect.top() - keypad_rect.bottom()
+        assert 0 <= gap < 48, f"Expected gap < 48px, got {gap}px"
+
+        assert_no_text_overlap(harness.view)
+        assert not qt_messages
+    finally:
+        harness.close()
+        till.close()
