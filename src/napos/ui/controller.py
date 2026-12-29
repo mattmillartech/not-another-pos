@@ -5092,8 +5092,12 @@ class Controller(
         carried = self._message if keep_message else ""
         request = self._device_scan = object()
 
-        def scan() -> tuple[list[str], list[str]]:
-            return list(hardware.printers()), list(hardware.ports())
+        def scan() -> tuple[list[str], list[str], str]:
+            try:
+                printers = list(hardware.printers())
+            except DeviceError as problem:
+                return [], list(hardware.ports()), str(problem)
+            return printers, list(hardware.ports()), ""
 
         def done(result: Any, error: Exception | None) -> None:
             if self._device_scan is not request:
@@ -5103,13 +5107,16 @@ class Controller(
                 return
             keep = carried if carried and self._message == carried else ""
             if error is not None:
-                problem = "Could not scan for devices."
+                problem = str(error) if isinstance(error, DeviceError) else "Could not scan for devices."
                 self._emit(f"{keep} {problem}" if keep else problem)
                 return
-            printers, ports = result
+            printers, ports, warning = result
             self._found_printers = list(printers)
             self._found_ports = list(ports)
             self._devices_scanned = True
+            if warning:
+                self._emit(f"{keep} {warning}" if keep else warning)
+                return
             summary = scan_summary(len(self._found_printers), len(self._found_ports))
             self._emit(f"{keep} {summary}" if keep else Good(summary))
 
