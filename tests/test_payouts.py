@@ -459,12 +459,127 @@ def test_payout_desk_stock_lines_skips_unpaid_receipts_query_when_empty(
     ]
 
 
+def test_payout_desk_caches_unpaid_receipts_and_invalidates_on_state_changes(
+    till: Till, service: PayoutService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    receipt_ids = [till.store.receive("jam", 1000, f"lot {i}") for i in range(10)]
+    calls = 0
+    real_unpaid = service.book.unpaid_receipts
+
+    def counted_unpaid(limit: int = 100) -> list[object]:
+        nonlocal calls
+        calls += 1
+        return real_unpaid(limit)
+
+    monkeypatch.setattr(service.book, "unpaid_receipts", counted_unpaid)
+
+    desk = PayoutDesk(service, lambda: date(2026, 3, 14))
+    desk.choose_payee(2)
+    desk.choose_rate(0)
+    desk.typed = "50"
+    desk.open_stock()
+    desk.stock_by("before")
+
+    # Initial stock render populates the cache once.
+    first_view = desk.view()
+    assert calls == 1
+    assert first_view["stock"]["pages"] == 2
+
+    # Toggles, page turns, mode switches, and review renders all reuse the cached list.
+    desk.toggle_receipt(receipt_ids[-1])
+    desk.view()
+    desk.turn("stock", 1)
+    page2 = desk.view()
+    assert page2["stock"]["page"] == 1
+    desk.toggle_receipt(receipt_ids[0])
+    desk.view()
+    desk.turn("stock", -1)
+    desk.view()
+    desk.stock_by("now")
+    desk.view()
+    desk.stock_by("before")
+    desk.view()
+    assert desk.review() == ""
+    review_view = desk.view()
+    assert len(review_view["lines"]) == 2
+    assert calls == 1
+
+    # A failed confirm (wrong passcode) does not invalidate the cache.
+    desk.confirm("Alex", "0000", 0.0)
+    desk.view()
+    assert calls == 1
+
+    # Re-opening stock invalidates the cache so fresh receipts are loaded.
+    desk.change()
+    desk.open_stock()
+    desk.stock_by("before")
+    desk.view()
+    assert calls == 2
+
+    # Switching tabs invalidates the cache.
+    desk.choose_tab("history")
+    desk.choose_tab("pay")
+    desk.view()
+    assert calls == 3
+
+    # Confirming a payout invalidates the cache; after finish(), paid receipts are gone.
+    desk.close_stock()
+    assert desk.review() == ""
+    assert calls == 3
+    desk.confirm("Alex", "1234", 0.0)
+    assert desk.done is not None
+    desk.finish()
+    desk.choose_payee(2)
+    desk.choose_rate(0)
+    desk.typed = "25"
+    desk.open_stock()
+    desk.stock_by("before")
+    after_pay = desk.view()
+    assert calls == 4
+    shown_ids = {int(row["id"]) for row in after_pay["stock"]["rows"]}
+    assert receipt_ids[-1] not in shown_ids
+    assert len(real_unpaid()) == 8
+
+    # Reversing the payout in history invalidates the cache and restores the receipts.
+    paid_id = service.book.between((0, 2**40), 5)[0].id
+    desk.choose_tab("history")
+    desk.look_at(paid_id)
+    desk.start_reversal()
+    desk.set_reason("Wrong amount")
+    desk.confirm("Alex", "1234", 0.0)
+    desk.finish()
+    desk.choose_tab("pay")
+    desk.open_stock()
+    desk.stock_by("before")
+    after_reverse = desk.view()
+    assert receipt_ids[-1] in {int(row["id"]) for row in after_reverse["stock"]["rows"]}
+    assert len(real_unpaid()) == 10
+
+
+def test_unpaid_delivery_snapshot_survives_repaint_and_invalidates_on_writes(
+    till: Till, service: PayoutService
+) -> None:
+    book = service.book
+    spy = _PlanSpy(till.store.db)
+    book.db = spy
+    till.receive_stock("jam", 6000, "back door")
+    first = book.unpaid_receipts()
+    assert len(first) == 1
+    first.clear()
+    assert len(book.unpaid_receipts()) == 1
+    assert len(spy.plans) == 1
+    till.receive_stock("jam", 3000, "second")
+    assert len(book.unpaid_receipts()) == 2
+    assert len(spy.plans) == 2
+    assert len(book.unpaid_receipts(1)) == 1
+
+
 def test_migration_backfills_unpaid_stock_receipt_and_triggers_stay_in_sync(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     key = create_key(tmp_path / "till.key")
     db_path = tmp_path / "till.db"
-    before_unpaid_table = len(database.MIGRATIONS) - 1
+    before_unpaid_table = 47
     with monkeypatch.context() as old:
         old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:before_unpaid_table])
         db = database.connect(db_path, key)
@@ -619,118 +734,3 @@ def test_failed_payout_transaction_rolls_back_unpaid_stock_receipt_trigger_write
     with pytest.raises(SaveFailed, match="not paid for"):
         pay(service, Order(2, 2000, OTHER, received=(("jam", 1000),), receipts=(r1,)), "p3")
     assert [r.id for r in service.book.unpaid_receipts()] == [r2]
-
-
-def test_payout_desk_caches_unpaid_receipts_and_invalidates_on_state_changes(
-    till: Till, service: PayoutService, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    receipt_ids = [till.store.receive("jam", 1000, f"lot {i}") for i in range(10)]
-    calls = 0
-    real_unpaid = service.book.unpaid_receipts
-
-    def counted_unpaid(limit: int = 100) -> list[object]:
-        nonlocal calls
-        calls += 1
-        return real_unpaid(limit)
-
-    monkeypatch.setattr(service.book, "unpaid_receipts", counted_unpaid)
-
-    desk = PayoutDesk(service, lambda: date(2026, 3, 14))
-    desk.choose_payee(2)
-    desk.choose_rate(0)
-    desk.typed = "50"
-    desk.open_stock()
-    desk.stock_by("before")
-
-    # Initial stock render populates the cache once.
-    first_view = desk.view()
-    assert calls == 1
-    assert first_view["stock"]["pages"] == 2
-
-    # Toggles, page turns, mode switches, and review renders all reuse the cached list.
-    desk.toggle_receipt(receipt_ids[-1])
-    desk.view()
-    desk.turn("stock", 1)
-    page2 = desk.view()
-    assert page2["stock"]["page"] == 1
-    desk.toggle_receipt(receipt_ids[0])
-    desk.view()
-    desk.turn("stock", -1)
-    desk.view()
-    desk.stock_by("now")
-    desk.view()
-    desk.stock_by("before")
-    desk.view()
-    assert desk.review() == ""
-    review_view = desk.view()
-    assert len(review_view["lines"]) == 2
-    assert calls == 1
-
-    # A failed confirm (wrong passcode) does not invalidate the cache.
-    desk.confirm("Alex", "0000", 0.0)
-    desk.view()
-    assert calls == 1
-
-    # Re-opening stock invalidates the cache so fresh receipts are loaded.
-    desk.change()
-    desk.open_stock()
-    desk.stock_by("before")
-    desk.view()
-    assert calls == 2
-
-    # Switching tabs invalidates the cache.
-    desk.choose_tab("history")
-    desk.choose_tab("pay")
-    desk.view()
-    assert calls == 3
-
-    # Confirming a payout invalidates the cache; after finish(), paid receipts are gone.
-    desk.close_stock()
-    assert desk.review() == ""
-    assert calls == 3
-    desk.confirm("Alex", "1234", 0.0)
-    assert desk.done is not None
-    desk.finish()
-    desk.choose_payee(2)
-    desk.choose_rate(0)
-    desk.typed = "25"
-    desk.open_stock()
-    desk.stock_by("before")
-    after_pay = desk.view()
-    assert calls == 4
-    shown_ids = {int(row["id"]) for row in after_pay["stock"]["rows"]}
-    assert receipt_ids[-1] not in shown_ids
-    assert len(real_unpaid()) == 8
-
-    # Reversing the payout in history invalidates the cache and restores the receipts.
-    paid_id = service.book.between((0, 2**40), 5)[0].id
-    desk.choose_tab("history")
-    desk.look_at(paid_id)
-    desk.start_reversal()
-    desk.set_reason("Wrong amount")
-    desk.confirm("Alex", "1234", 0.0)
-    desk.finish()
-    desk.choose_tab("pay")
-    desk.open_stock()
-    desk.stock_by("before")
-    after_reverse = desk.view()
-    assert receipt_ids[-1] in {int(row["id"]) for row in after_reverse["stock"]["rows"]}
-    assert len(real_unpaid()) == 10
-
-
-def test_unpaid_delivery_snapshot_survives_repaint_and_invalidates_on_writes(
-    till: Till, service: PayoutService
-) -> None:
-    book = service.book
-    spy = _PlanSpy(till.store.db)
-    book.db = spy
-    till.receive_stock("jam", 6000, "back door")
-    first = book.unpaid_receipts()
-    assert len(first) == 1
-    first.clear()
-    assert len(book.unpaid_receipts()) == 1
-    assert len(spy.plans) == 1
-    till.receive_stock("jam", 3000, "second")
-    assert len(book.unpaid_receipts()) == 2
-    assert len(spy.plans) == 2
-    assert len(book.unpaid_receipts(1)) == 1
