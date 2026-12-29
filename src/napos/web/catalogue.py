@@ -1,0 +1,149 @@
+"""Review and apply a small catalogue batch on the till's owning thread."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from time import monotonic
+from uuid import uuid4
+
+from ..agent.protocol import MAX_PENDING, MAX_PRICE, mapping, text
+from ..data.database import transaction
+from ..domain.sale import Product
+from ..domain.shop import ShopProfile
+from ..services.till import Till
+
+
+def _edited(value: object, original: str, label: str, *, optional: bool = False) -> str:
+    if value == original:
+        return original
+    return text(value, label, 40, optional=optional)
+
+
+@dataclass(frozen=True)
+class Draft:
+    token: str
+    expires: float
+    revisions: dict[str, str]
+    original: ShopProfile
+    profile: ShopProfile
+    products: tuple[Product, ...]
+
+
+class Catalogue:
+    def __init__(self, till: Till, administrator: str) -> None:
+        self.till = till
+        self.administrator = administrator
+        self.draft: Draft | None = None
+
+    def _authorize(self) -> None:
+        if self.till.needs_setup or self.administrator not in {p.name for p in self.till.admins()}:
+            raise ValueError("Web administration is unavailable.")
+
+    def snapshot(self) -> dict[str, object]:
+        self._authorize()
+        return {
+            "shop": self.till.shop_profile.name,
+            "footer": self.till.shop_profile.receipt_footer,
+            "products": [
+                {
+                    "key": p.key,
+                    "name": p.name,
+                    "category": p.category,
+                    "variant": p.size_label,
+                    "cents": p.price,
+                    "packSize": p.pack_size,
+                    "packCents": p.pack_price,
+                    "unit": p.unit if p.weighed else "item",
+                    "revision": self.till.catalog_revisions[p.key],
+                }
+                for p in self.till.products.values()
+                if not p.hidden
+            ],
+        }
+
+    def review(self, raw: object) -> dict[str, object]:
+        self._authorize()
+        body = mapping(raw)
+        rows = body.get("products")
+        if not isinstance(rows, list) or len(rows) > MAX_PENDING:
+            raise ValueError("Review up to 16 products together.")
+        current = self.till.shop_profile
+        if body.get("previous") != [current.name, current.receipt_footer]:
+            raise ValueError("Settings changed. Reload first.")
+        profile = replace(
+            current,
+            name=_edited(body.get("shop"), current.name, "shop name", optional=not current.name.strip()),
+            receipt_footer=_edited(body.get("footer"), current.receipt_footer, "footer", optional=True),
+        )
+        profile.check()
+        updates: dict[str, Product] = {}
+        summary = []
+        for label, before, after in (
+            ("Shop", current.name, profile.name),
+            ("Footer", current.receipt_footer, profile.receipt_footer),
+        ):
+            if before != after:
+                summary.append(f"{label} · {before} → {after}")
+        seen: set[str] = set()
+        for row in rows:
+            record = mapping(row)
+            key, cents = record.get("key"), record.get("cents")
+            if not isinstance(key, str) or key in seen or key not in self.till.products:
+                raise ValueError("Unknown or repeated product.")
+            seen.add(key)
+            old = self.till.products[key]
+            if old.hidden or record.get("revision") != self.till.catalog_revisions[key]:
+                raise ValueError("Product changed. Reload first.")
+            if type(cents) is not int or not (1 <= cents <= MAX_PRICE or cents == old.price):
+                raise ValueError("Enter a positive price in whole cents.")
+            name = _edited(record.get("name"), old.name, "name")
+            changed = replace(old, name=name, price=cents)
+            if changed != old:
+                updates[key] = changed
+                unit = old.unit if old.weighed else "item"
+                pack = f" · Unchanged pack: {old.pack_size} for {old.pack_price}¢" if old.pack_size else ""
+                summary.append(
+                    f"{key} · Size {old.size_label or '—'} · {old.name!r} "
+                    f"({old.price}¢ per {unit}) → {name!r} ({cents}¢ per {unit}){pack}"
+                )
+        for key, updated in updates.items():
+            if updated.name.casefold() == self.till.products[key].name.casefold():
+                continue
+            if any(
+                other != key and updates.get(other, product).display_name.casefold() == updated.display_name.casefold()
+                for other, product in self.till.products.items()
+            ):
+                raise ValueError("Choose a distinct product and size.")
+        if not summary:
+            raise ValueError("There are no changes to review.")
+        self.draft = Draft(
+            uuid4().hex,
+            monotonic() + 120,
+            self.till.catalog_revisions.copy(),
+            current,
+            profile,
+            tuple(updates.values()),
+        )
+        return {"token": self.draft.token, "summary": summary}
+
+    def approve(self, token: object) -> dict[str, object]:
+        self._authorize()
+        draft = self.draft
+        if not draft or token != draft.token or monotonic() >= draft.expires:
+            raise ValueError("Review this batch again.")
+        self.draft = None
+        till = self.till
+        if draft.revisions != till.catalog_revisions or draft.original != till.shop_profile:
+            raise ValueError("Catalogue or settings changed. Reload first.")
+        # Preserve stock counts which may have changed since the preview.
+        products = [replace(till.products[p.key], name=p.name, price=p.price) for p in draft.products]
+        with transaction(till.store.db):
+            for product in products:
+                till.store.put_product(product, actor=self.administrator)
+            if draft.original != draft.profile:
+                till.store.put_shop_profile(draft.profile)
+        till.shop_profile = draft.profile
+        for product in products:
+            till.products[product.key] = product
+            till.catalog_revisions[product.key] = uuid4().hex
+        return {"saved": True}
