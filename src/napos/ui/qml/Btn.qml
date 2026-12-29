@@ -6,8 +6,8 @@ Rectangle {
     property alias text: label.text
     property string rightText: ""
     property string badgeText: ""
-    property color badgeColor: "#ffdbcf"
-    property color badgeTextColor: "#7b2e10"
+    property color badgeColor: Theme.warningSurface
+    property color badgeTextColor: Theme.warningText
     property string note: ""  // a smaller second line under the words
     property string reason: ""
     readonly property bool showReason: !enabled && reason !== ""
@@ -16,6 +16,7 @@ Rectangle {
     property bool danger: false
     property bool warning: false
     property int size: Theme.fontBody
+    property int minimumLabelSize: Theme.fontSm
     signal tapped()
     signal pressed()
     width: 120
@@ -24,15 +25,17 @@ Rectangle {
     readonly property bool down: enabled && area.pressed
     readonly property bool armed: danger && selected
     readonly property bool warned: warning && selected
+    readonly property bool compactNote: note !== "" && !showReason && height <= 48
+    readonly property int noteBottomMargin: height <= 48 ? 5 : 6
     color: !enabled ? Theme.surfaceDisabled
         : armed ? (down ? Theme.dangerPressed : Theme.danger)
-        : warned ? (down ? "#f5c5b3" : "#ffdbcf")
+        : warned ? (down ? Theme.warningSurfacePressed : Theme.warningSurface)
         : primary ? (down ? Theme.primaryPressed : Theme.primary)
         : selected ? (down ? Theme.selectedPressed : Theme.selected)
         : danger ? (down ? Theme.dangerSurfacePressed : Theme.surface)
         : down ? Theme.surfacePressed : Theme.surface
     readonly property color edge: armed ? Theme.dangerEdge : danger ? Theme.danger
-        : warned ? "#ffb59c"
+        : warned ? Theme.warningBorder
         : primary ? Theme.primaryEdge : selected ? Theme.selectedEdge : Theme.border
     border.color: !enabled ? Theme.disabledBorder : edge
     border.width: danger ? 2 : 1
@@ -58,18 +61,18 @@ Rectangle {
         anchors.right: btn.badgeText !== "" ? badgePill.left : btn.rightText ? rightLabel.left : parent.right
         anchors.leftMargin: btn.rightText ? 12 : 4
         anchors.rightMargin: (btn.rightText || btn.badgeText !== "") ? 8 : 4
-        anchors.topMargin: btn.down ? 6 : 4
-        anchors.bottomMargin: (btn.showReason ? reasonLabel.height + 6 : btn.note ? noteLabel.height + 3 : 4) - (btn.down ? 2 : 0)
+        anchors.topMargin: (btn.compactNote ? 3 : 4) + (btn.down ? 2 : 0)
+        anchors.bottomMargin: (btn.showReason ? reasonLabel.height + 6 : btn.note !== "" ? btn.noteBottomMargin + noteLabel.height + (btn.compactNote ? 1 : 2) : 4) - (btn.down ? 2 : 0)
         horizontalAlignment: btn.rightText ? Text.AlignLeft : Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
         wrapMode: btn.rightText ? Text.NoWrap : Text.WordWrap
-        maximumLineCount: btn.rightText ? 1 : btn.showReason || btn.note ? 2 : 3
+        maximumLineCount: btn.rightText || btn.compactNote ? 1 : btn.showReason || btn.note ? 2 : 3
         elide: Text.ElideRight
         font.pixelSize: btn.size
         fontSizeMode: btn.rightText ? Text.FixedSize : Text.Fit
-        minimumPixelSize: Theme.fontSm
+        minimumPixelSize: btn.compactNote ? Theme.fontXs : btn.minimumLabelSize
         font.bold: btn.primary || btn.armed || btn.warned
-        color: !btn.enabled ? Theme.textDisabled : btn.warned ? "#7b2e10" : btn.primary || btn.selected ? Theme.textOnDark : btn.danger ? Theme.danger : Theme.textPrimary
+        color: !btn.enabled ? Theme.textDisabled : btn.warned ? Theme.warningText : btn.primary || btn.selected ? Theme.textOnDark : btn.danger ? Theme.danger : Theme.textPrimary
     }
     Rectangle {
         id: badgePill
@@ -119,13 +122,13 @@ Rectangle {
         anchors.left: label.left
         anchors.right: label.right
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: 3
-        height: 17
+        anchors.bottomMargin: btn.noteBottomMargin - (btn.down ? 2 : 0)
+        height: btn.height <= 48 ? 14 : 15
         horizontalAlignment: label.horizontalAlignment
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
         font.pixelSize: Theme.fontXs
-        color: !btn.enabled ? Theme.textDisabled : btn.primary || btn.selected ? Theme.textOnDark : Theme.textMuted
+        color: !btn.enabled ? Theme.textDisabled : btn.warned ? Theme.warningText : btn.primary || btn.selected ? Theme.textOnDark : Theme.textMuted
         text: btn.note
     }
     Text {

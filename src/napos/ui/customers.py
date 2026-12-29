@@ -10,7 +10,7 @@ from PySide6.QtCore import Slot
 from ..domain.customers import tidy_customer_name, tidy_customer_note, tidy_email, tidy_phone
 from ..services.customers import CustomerDesk, CustomerService
 from ..services.till import SaveFailed
-from .state import ControllerHost, Good
+from .state import ControllerHost, Good, SellPanel
 
 SELL_CUSTOMER_ROWS = 6  # active customers on one page of the Sell inline picker
 
@@ -27,7 +27,6 @@ class ManagingCustomers(ControllerHost):
         self._customer_desk = CustomerDesk(self._customer_service)
 
     def _reset_sell_customer(self) -> None:
-        self._sell_customer_open = False
         self._sell_customer_query = ""
         self._sell_customer_page = 0
         self._sell_customer_creating = False
@@ -141,7 +140,7 @@ class ManagingCustomers(ControllerHost):
     # ----- Sell inline customer picker -----
 
     def _sell_customer_view(self) -> dict[str, Any]:
-        if not self._sell_customer_open:
+        if self._sell_panel != SellPanel.CUSTOMER:
             return {"open": False}
         total = self._customer_service.count_customers(self._sell_customer_query, active_only=True)
         pages = max((total - 1) // SELL_CUSTOMER_ROWS + 1, 1)
@@ -176,21 +175,20 @@ class ManagingCustomers(ControllerHost):
     def openSellCustomer(self) -> None:
         if self._screen != "sell" or self.sale.frozen:
             return
-        self._close_sell_panels()
-        self._sell_customer_open = True
+        self._set_sell_panel(SellPanel.CUSTOMER)
         self._sell_customer_creating = False
         self._sell_customer_page = 0
         self._emit()
 
     @Slot()
     def closeSellCustomer(self) -> None:
-        if self._sell_customer_open:
-            self._reset_sell_customer()
+        if self._sell_panel == SellPanel.CUSTOMER:
+            self._set_sell_panel(SellPanel.GRID)
             self._emit()
 
     @Slot()
     def sellCustomerSearch(self) -> None:
-        if self._screen != "sell" or not self._sell_customer_open:
+        if self._screen != "sell" or self._sell_panel != SellPanel.CUSTOMER:
             return
 
         def take(query: str) -> str:
@@ -208,14 +206,14 @@ class ManagingCustomers(ControllerHost):
 
     @Slot()
     def sellCustomerClearSearch(self) -> None:
-        if self._screen == "sell" and self._sell_customer_open:
+        if self._screen == "sell" and self._sell_panel == SellPanel.CUSTOMER:
             self._sell_customer_query = ""
             self._sell_customer_page = 0
             self._emit()
 
     @Slot(int)
     def sellCustomerTurn(self, by: int) -> None:
-        if self._screen != "sell" or not self._sell_customer_open:
+        if self._screen != "sell" or self._sell_panel != SellPanel.CUSTOMER:
             return
         total = self._customer_service.count_customers(self._sell_customer_query, active_only=True)
         pages = max((total - 1) // SELL_CUSTOMER_ROWS + 1, 1)
@@ -231,7 +229,7 @@ class ManagingCustomers(ControllerHost):
             self._emit("That customer is no longer available.")
             return
         self.sale.set_customer(customer.id, customer.name)
-        self._reset_sell_customer()
+        self._set_sell_panel(SellPanel.GRID)
         self._emit(Good(f"Customer: {customer.name}"))
 
     @Slot()
@@ -239,12 +237,12 @@ class ManagingCustomers(ControllerHost):
         if self._screen != "sell" or self.sale.frozen:
             return
         self.sale.set_customer(None)
-        self._reset_sell_customer()
+        self._set_sell_panel(SellPanel.GRID)
         self._emit()
 
     @Slot()
     def sellCustomerStartNew(self) -> None:
-        if self._screen != "sell" or not self._sell_customer_open or self.sale.frozen:
+        if self._screen != "sell" or self._sell_panel != SellPanel.CUSTOMER or self.sale.frozen:
             return
         self._sell_customer_creating = True
         self._sell_customer_new_name = ""
@@ -307,5 +305,5 @@ class ManagingCustomers(ControllerHost):
             self._emit(str(error))
             return
         self.sale.set_customer(customer.id, customer.name)
-        self._reset_sell_customer()
+        self._set_sell_panel(SellPanel.GRID)
         self._emit(Good(f"Customer added: {customer.name}"))

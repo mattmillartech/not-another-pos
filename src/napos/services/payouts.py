@@ -174,11 +174,7 @@ class PayoutService:
     def paid_today(self, clerk: str) -> int:
         """What this clerk has paid out today on their own passcode, reversed payouts left out."""
         today = local(self.till.store.clock()).date()
-        return sum(
-            payout.paid
-            for payout in self.book.all_between(period("day", today).bounds())
-            if payout.authorised_by == clerk and not payout.reverses and not payout.reversed_by
-        )
+        return self.book.paid_by(clerk, period("day", today).bounds())
 
     def refusal(self, clerk: str, amount: int) -> str:
         """Why this clerk may not pay this amount without an admin, or nothing when they may."""

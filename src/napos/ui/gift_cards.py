@@ -17,7 +17,7 @@ from ..domain.stored_value import (
     entry_kind_label,
     validate_code,
 )
-from .state import ControllerHost, Good
+from .state import ControllerHost, Good, SellPanel
 
 GC_LIST_ROWS = 7
 GC_HISTORY_ROWS = 6
@@ -29,7 +29,6 @@ class GiftCards(ControllerHost):
 
     def _init_gift_cards(self) -> None:
         self._gc_unknown, self._gc_wait_until = 0, 0.0
-        self._gc_sell_open = False
         self._gc_sell_action = "issue"
         self._gc_sell_code = ""
         self._gc_query = ""
@@ -54,12 +53,11 @@ class GiftCards(ControllerHost):
     # ----- Sell screen: issue / reload gift card -----
 
     def _reset_gc_sell(self) -> None:
-        self._gc_sell_open = False
         self._gc_sell_action = "issue"
         self._gc_sell_code = ""
 
     def _gc_sell_view(self) -> dict[str, Any]:
-        if not self._gc_sell_open:
+        if self._sell_panel != SellPanel.GIFT_CARD_SELL:
             return {"open": False}
         typed = self._typed_cents() or 0
         code = self._gc_sell_code
@@ -92,7 +90,7 @@ class GiftCards(ControllerHost):
     def openGiftCardSell(self) -> None:
         if self.sale.frozen:
             return
-        self._gc_sell_open = True
+        self._set_sell_panel(SellPanel.GIFT_CARD_SELL)
         self._gc_sell_action = "issue"
         self._gc_sell_code = self.till.generate_gift_card_code("GC")
         self._entry = ""
@@ -100,15 +98,14 @@ class GiftCards(ControllerHost):
 
     @Slot()
     def cancelGiftCardSell(self) -> None:
-        if not self._gc_sell_open:
+        if self._sell_panel != SellPanel.GIFT_CARD_SELL:
             return
-        self._reset_gc_sell()
-        self._entry = ""
+        self._set_sell_panel(SellPanel.GRID)
         self._emit()
 
     @Slot(str)
     def giftCardSellMode(self, action: str) -> None:
-        if not self._gc_sell_open or action not in ("issue", "reload"):
+        if self._sell_panel != SellPanel.GIFT_CARD_SELL or action not in ("issue", "reload"):
             return
         self._gc_sell_action = action
         if action == "issue" and (not self._gc_sell_code or self.till.gift_card_summary(self._gc_sell_code)):
@@ -119,7 +116,7 @@ class GiftCards(ControllerHost):
 
     @Slot()
     def giftCardSellNewCode(self) -> None:
-        if not self._gc_sell_open:
+        if self._sell_panel != SellPanel.GIFT_CARD_SELL:
             return
         self._gc_sell_action = "issue"
         self._gc_sell_code = self.till.generate_gift_card_code("GC")
@@ -127,7 +124,7 @@ class GiftCards(ControllerHost):
 
     @Slot()
     def giftCardSellEnterCode(self) -> None:
-        if not self._gc_sell_open:
+        if self._sell_panel != SellPanel.GIFT_CARD_SELL:
             return
 
         def take(text: str) -> str:
@@ -150,7 +147,7 @@ class GiftCards(ControllerHost):
 
     @Slot(int)
     def giftCardSellQuick(self, cents: int) -> None:
-        if not self._gc_sell_open or cents <= 0 or cents > MAX_LOAD:
+        if self._sell_panel != SellPanel.GIFT_CARD_SELL or cents <= 0 or cents > MAX_LOAD:
             return
         whole, part = divmod(cents, 100)
         self._entry = f"{whole}.{part:02d}" if part else str(whole)
@@ -158,7 +155,7 @@ class GiftCards(ControllerHost):
 
     @Slot()
     def acceptGiftCardSell(self) -> None:
-        if not self._gc_sell_open or self.sale.frozen:
+        if self._sell_panel != SellPanel.GIFT_CARD_SELL or self.sale.frozen:
             return
         typed = self._typed_cents() or 0
         try:
@@ -181,8 +178,7 @@ class GiftCards(ControllerHost):
             self._emit(f"Card {code} is in a held basket. Finish or discard that one first.")
             return
         self.sale.add_gift_card(typed, code, reload=(self._gc_sell_action == "reload"))
-        self._reset_gc_sell()
-        self._entry = ""
+        self._set_sell_panel(SellPanel.GRID)
         self._emit()
 
     # ----- Admin screen: Gift cards & store credit ledger -----

@@ -605,7 +605,13 @@ def test_an_unknown_code_is_given_to_a_product_already_there(app: QGuiApplicatio
         scanner.scan("777888")
         controller.attachUnknownCode()
         unlock(controller)
+        controller.openPicker("filter_category")
+        controller.choose("")
+        assert controller.view["admin"]["attaching"]
         controller.pick("bread")
+        controller.openPicker("filter_group")
+        controller.closePicker()
+        assert controller.view["admin"]["attaching"]
         controller.cancelAttach()
         controller.saveAttached()
         assert controller.products["bread"].barcode == "0001001"

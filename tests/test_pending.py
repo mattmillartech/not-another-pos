@@ -66,6 +66,9 @@ def test_a_saved_or_reversed_checkout_is_not_kept(tmp_path: Path) -> None:
     sale.pay_cash(500)
     till.save_pending("c1", "Alex", sale)
     store.save_reversal("r1", "c1", "Alex", "Admin", sale)
+    store.save_reversal("r1", "c1", "Alex", "Admin", sale)
+    with pytest.raises(ValueError, match="already used"):
+        store.save_reversal("r1", "c2", "Alex", "Admin", sale)
     assert store.pending_checkouts() == []
     sale.reverse_payments()
     sale.pay_cash(sale.cash_due)
