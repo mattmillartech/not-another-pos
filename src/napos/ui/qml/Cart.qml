@@ -41,15 +41,16 @@ Item {
                             y: 40
                             spacing: packed ? 4 : 8
                             enabled: !v.frozen
-                            Btn { objectName: "dropPackBtn"; visible: lineButtons.packed; width: 72; height: 48; size: 14; text: "\u2212 " + modelData.packName; enabled: modelData.canDropPack; onTapped: componentRoot.app.stepPack(modelData.index, -1) }
-                            Btn { visible: !modelData.weighed && !modelData.custom && !modelData.giftCard; width: lineButtons.packed ? 48 : 56; height: 48; size: 24; text: "\u2212"; onTapped: componentRoot.app.step(modelData.index, -1) }
-                            Btn { visible: !modelData.custom && !modelData.giftCard; width: modelData.weighed ? 216 : lineButtons.packed ? 48 : 88; height: 48; size: modelData.weights ? 15 : 18; text: modelData.weights ? modelData.quantity + " net" : modelData.quantity; note: modelData.weights; onTapped: componentRoot.app.typeQuantity(modelData.index) }
-                            Btn { visible: !modelData.weighed && !modelData.custom && !modelData.giftCard; width: lineButtons.packed ? 48 : 56; height: 48; size: 24; text: "+"; onTapped: componentRoot.app.step(modelData.index, 1) }
-                            Btn { objectName: "addPackBtn"; visible: lineButtons.packed; width: 72; height: 48; size: 14; text: "+ " + modelData.packName; onTapped: componentRoot.app.stepPack(modelData.index, 1) }
+                            Btn { objectName: "dropPackBtn"; visible: lineButtons.packed; width: 64; height: 48; size: 14; text: "\u2212 " + modelData.packName; enabled: modelData.canDropPack; onTapped: componentRoot.app.stepPack(modelData.index, -1) }
+                            Btn { objectName: "stepDownBtn"; visible: !modelData.weighed && !modelData.custom && !modelData.giftCard; width: lineButtons.packed ? 38 : 56; height: 48; size: 24; text: "\u2212"; enabled: !!modelData.canStepDown; onTapped: componentRoot.app.step(modelData.index, -1) }
+                            Btn { visible: !modelData.custom && !modelData.giftCard; width: modelData.weighed ? 216 : lineButtons.packed ? 40 : 88; height: 48; size: modelData.weights ? 15 : lineButtons.packed ? 16 : 18; text: modelData.weights ? modelData.quantity + " net" : modelData.quantity; note: modelData.weights; onTapped: componentRoot.app.typeQuantity(modelData.index) }
+                            Btn { visible: !modelData.weighed && !modelData.custom && !modelData.giftCard; width: lineButtons.packed ? 38 : 56; height: 48; size: 24; text: "+"; onTapped: componentRoot.app.step(modelData.index, 1) }
+                            Btn { objectName: "addPackBtn"; visible: lineButtons.packed; width: 64; height: 48; size: 14; text: "+ " + modelData.packName; onTapped: componentRoot.app.stepPack(modelData.index, 1) }
+                            Btn { objectName: "editLineBtn"; visible: !modelData.custom && !modelData.giftCard; width: lineButtons.packed ? 48 : 68; height: 48; size: lineButtons.packed ? 15 : 18; selected: !!modelData.editing; text: "Edit"; onTapped: componentRoot.app.typeQuantity(modelData.index) }
                             Btn { visible: modelData.custom; width: 168; height: 48; text: "Discount item"; onTapped: componentRoot.app.discountCustom(modelData.index) }
                             Item { width: modelData.custom ? 28 : 0; height: 1; visible: modelData.custom }
-                            Btn { visible: !lineButtons.packed; width: 68; height: 48; selected: !!modelData.note; text: "Note"; onTapped: componentRoot.app.editLineNote(modelData.index) }
-                            Btn { width: lineButtons.packed ? 72 : 84; height: 48; text: "Remove"; onTapped: componentRoot.app.remove(modelData.index) }
+                            Btn { visible: modelData.custom || modelData.giftCard; width: 68; height: 48; selected: !!modelData.note; text: "Note"; onTapped: componentRoot.app.editLineNote(modelData.index) }
+                            Btn { width: lineButtons.packed ? 68 : 84; height: 48; size: lineButtons.packed ? 15 : 18; text: "Remove"; onTapped: componentRoot.app.remove(modelData.index) }
                         }
                     }
                 }

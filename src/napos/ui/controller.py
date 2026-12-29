@@ -2537,6 +2537,11 @@ class Controller(
             "weighed": line.product.weighed,
             "packName": line.product.pack_name,
             "canDropPack": bool(line.product.pack_size) and line.quantity > line.product.pack_size * ONE,
+            "canStepDown": not line.product.weighed
+            and not line.custom
+            and not line.is_gift_card
+            and line.quantity > ONE,
+            "editing": self._line == index,
             "custom": line.custom,
             "taxExempt": line.tax_exempt or self.sale.tax_exempt,
             "giftCard": line.is_gift_card,
@@ -2671,8 +2676,8 @@ class Controller(
                 "name": product.name,
                 "price": price,
                 "allowDecimal": product.decimals,
-                # A pack line has no room for its Note button in the basket, so it is here.
-                "noteLine": self._line if existing is not None and existing.product.pack_size else -1,
+                "noteLine": self._line if existing is not None else -1,
+                "hasNote": bool(existing is not None and existing.note),
                 "unit": product.unit,
                 "weighed": False,
                 "replacing": replacing,
@@ -2712,6 +2717,8 @@ class Controller(
             "name": product.name,
             "price": money(product.price) + f" / {unit}",
             "unit": unit,
+            "noteLine": self._line if existing is not None else -1,
+            "hasNote": bool(existing is not None and existing.note),
             "weighed": True,
             "replacing": replacing,
             "scaleConnected": self._live[0],

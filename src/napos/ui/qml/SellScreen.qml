@@ -689,28 +689,50 @@ Item {
             Label { y: 120; font.pixelSize: Theme.fontDisplayLg; text: (v.entry || "0") + " " + (w.unit || "") }
             Label { x: 340; y: 132; width: 260; horizontalAlignment: Text.AlignRight; font.pixelSize: Theme.fontDisplaySm; text: w.total || "" }
             Keypad { app: componentRoot.app; x: 136; y: 200; allowDecimal: !!w.allowDecimal }
-            Btn { objectName: "entryNoteBtn"; x: 472; y: 360; width: 128; height: 72; visible: w.noteLine >= 0; text: "Note"; onTapped: componentRoot.app.editLineNote(w.noteLine) }
+            Column {
+                objectName: "pieceLineActions"
+                x: 472
+                y: 200
+                width: 128
+                spacing: 8
+                visible: !!w.replacing
+                Btn {
+                    width: 128
+                    height: 72
+                    size: 16
+                    selected: !!w.discount
+                    text: "Discount item"
+                    onTapped: componentRoot.app.openLineDiscount()
+                }
+                Btn {
+                    width: 128
+                    height: 72
+                    size: 16
+                    visible: !!w.canToggleTax || !!w.saleTaxExempt
+                    selected: !!w.taxExempt
+                    enabled: !!w.canToggleTax
+                    reason: w.saleTaxExempt ? "Sale is exempt" : ""
+                    text: w.taxExempt ? "Tax exempt: on" : "Tax exempt"
+                    onTapped: componentRoot.app.toggleLineTaxExempt()
+                }
+                Btn {
+                    objectName: "entryNoteBtn"
+                    width: 128
+                    height: 72
+                    size: 16
+                    visible: w.noteLine >= 0
+                    selected: !!w.hasNote
+                    text: "Note"
+                    onTapped: componentRoot.app.editLineNote(w.noteLine)
+                }
+            }
             Row {
                 y: 536
                 spacing: 8
-                Btn { width: w.replacing ? 160 : 240; height: 72; text: "Cancel"; onTapped: componentRoot.app.cancelEntry() }
-                Btn { width: w.replacing ? 240 : 352; height: 72; primary: true; text: w.action || "Add"; enabled: !!w.valid; reason: v.entry === "" ? "Enter a quantity" : w.allowDecimal ? "Above zero required" : "Whole number required"; onTapped: componentRoot.app.acceptEntry() }
-                Btn { width: 184; height: 72; visible: !!w.replacing; text: "Discount item"; onTapped: componentRoot.app.openLineDiscount() }
+                Btn { width: 240; height: 72; text: "Cancel"; onTapped: componentRoot.app.cancelEntry() }
+                Btn { width: 352; height: 72; primary: true; text: w.action || "Add"; enabled: !!w.valid; reason: v.entry === "" ? "Enter a quantity" : w.allowDecimal ? "Above zero required" : "Whole number required"; onTapped: componentRoot.app.acceptEntry() }
             }
             Label { y: 624; width: 600; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: v.message || (v.entry ? w.blocked || "" : "") }
-            Btn {
-                x: 472
-                y: 440
-                width: 128
-                height: 72
-                size: 16
-                visible: !!w.replacing && (!!w.canToggleTax || !!w.saleTaxExempt)
-                selected: !!w.taxExempt
-                enabled: !!w.canToggleTax
-                reason: w.saleTaxExempt ? "Sale is exempt" : ""
-                text: w.taxExempt ? "Tax exempt: on" : "Tax exempt"
-                onTapped: componentRoot.app.toggleLineTaxExempt()
-            }
         }
 
         // Weighed product panel (live scale + manual gross + preset/live/manual tare)
@@ -782,28 +804,44 @@ Item {
             }
 
             Label { y: 188; width: 600; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: w.help || "" }
-            Btn { y: 648; width: (w.canToggleTax || w.saleTaxExempt) ? 196 : 328; height: 48; visible: !!w.replacing; text: "Discount item"; onTapped: componentRoot.app.openLineDiscount() }
-            Btn {
-                x: 204
+            Row {
+                id: weighedLineActions
+                objectName: "weighedLineActions"
                 y: 648
-                width: 196
-                height: 48
-                visible: !!w.replacing && (!!w.canToggleTax || !!w.saleTaxExempt)
-                selected: !!w.taxExempt
-                enabled: !!w.canToggleTax
-                reason: w.saleTaxExempt ? "Sale is exempt" : ""
-                text: w.taxExempt ? "Tax exempt: on" : "Tax exempt"
-                onTapped: componentRoot.app.toggleLineTaxExempt()
-            }
-            Label {
-                x: (w.canToggleTax || w.saleTaxExempt) ? 408 : 340
-                y: 661
-                width: (w.canToggleTax || w.saleTaxExempt) ? 192 : 260
-                fontSizeMode: Text.HorizontalFit
-                minimumPixelSize: 12
-                color: Theme.textMuted
-                visible: !!w.discount
-                text: "Line discount: " + (w.discount || "")
+                width: 600
+                spacing: 8
+                visible: !!w.replacing
+                readonly property bool showTax: !!w.canToggleTax || !!w.saleTaxExempt
+                Btn {
+                    width: weighedLineActions.showTax ? 212 : 296
+                    height: 48
+                    size: 16
+                    selected: !!w.discount
+                    note: w.discount || ""
+                    text: "Discount item"
+                    onTapped: componentRoot.app.openLineDiscount()
+                }
+                Btn {
+                    width: 212
+                    height: 48
+                    size: 16
+                    visible: weighedLineActions.showTax
+                    selected: !!w.taxExempt
+                    enabled: !!w.canToggleTax
+                    reason: w.saleTaxExempt ? "Sale is exempt" : ""
+                    text: w.taxExempt ? "Tax exempt: on" : "Tax exempt"
+                    onTapped: componentRoot.app.toggleLineTaxExempt()
+                }
+                Btn {
+                    objectName: "weighedNoteBtn"
+                    width: weighedLineActions.showTax ? 160 : 296
+                    height: 48
+                    size: 16
+                    visible: w.noteLine >= 0
+                    selected: !!w.hasNote
+                    text: "Note"
+                    onTapped: componentRoot.app.editLineNote(w.noteLine)
+                }
             }
 
             // Live scale mode

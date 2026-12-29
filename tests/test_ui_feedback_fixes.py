@@ -508,11 +508,18 @@ def test_sell_screen_inline_keypads_centered_with_full_width_action_rows(
         controller.closeDiscount()
         controller.till.set_staff_discount_limit(10)
 
-        # 2. Piece quantity panel (3 buttons when replacing a cart line)
+        # 2. Piece quantity panel (Cancel and Replace span bottom row; line actions sit beside keypad)
         controller.typeQuantity(0)
         QTest.qWait(40)
         assert round(_find_visible_keypad(view).mapToScene(QPoint(0, 0)).x()) == 144
-        _assert_action_row_spans_left_pane(view, ["Cancel", controller.weighing["action"], "Discount item"])
+        _assert_action_row_spans_left_pane(view, ["Cancel", controller.weighing["action"]])
+        discount_btn = _find_visible_btn(view, "Discount item")
+        note_btn = _find_visible_btn(view, "Note")
+        keys_rect = _find_visible_keypad(view).mapRectToScene(
+            QRectF(0, 0, _find_visible_keypad(view).width(), _find_visible_keypad(view).height())
+        )
+        assert discount_btn.mapToScene(QPoint(0, 0)).x() >= keys_rect.right() + 8
+        assert note_btn.mapToScene(QPoint(0, 0)).x() >= keys_rect.right() + 8
         _assert_no_text_overlap(view)
         controller.cancelEntry()
 
