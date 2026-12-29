@@ -589,33 +589,24 @@ class Controller(
         self._start_correcting()
         self._new_methods()
         self._staff_ctrl = StaffController(
-            till=self.till,
-            screen=lambda: self._screen,
-            elevated=lambda: self._elevated,
-            clerk=lambda: self._clerk,
+            self._shell,
             pending_owner=lambda: self._owner if self._restored and self.sale.lines else "",
             rename_owner=self._rename_pending_owner,
-            open_naming=self._set_naming,
-            emit=self._emit,
             parent=self,
         )
         self._new_reports()
         self._backups = BackupController(
-            till=self.till,
-            now=lambda: self.now(),
-            screen=lambda: self._screen,
-            elevated=lambda: self._elevated,
+            self._shell,
             clear_good_message=self._clear_good_message,
             default_folder=lambda: self._importer.default_folder,
-            emit=self._emit,
             notify_changed=self.changed.emit,
-            run_action=self._run_action,
-            run_off_thread=self._run_off_thread,
             backup_executor=lambda: self._backup_executor,
             bg_executor=lambda: self._bg_executor,
             rotate_backup_executor=self._rotate_backup_executor,
             parent=self,
         )
+        self.changed.connect(self._staff_ctrl.changed)
+        self.changed.connect(self._backups.changed)
         self._emitting = False
         self._last_screen = self._screen
         self._last_nav: tuple[Any, ...] | None = None
@@ -2182,7 +2173,7 @@ class Controller(
             **self._cart_view(),
             **self._sell_view(),
             "setup": self._setup_view(),
-            **self._backups.view(),
+            **self._backups.shell_view(),
             "unfinished": self._unfinished_view(),
             "clerks": clerks,
             "clerkRows": clerks[clerk_page * CLERK_PAGE : (clerk_page + 1) * CLERK_PAGE],
@@ -2235,7 +2226,7 @@ class Controller(
             "invoices": self._invoices_view() if self._screen == "invoices" and self._elevated else {},
             "customers": self._customers_view() if self._screen == "customers" and self._elevated else {},
             "methods": self._methods_view() if self._screen == "methods" and self._elevated else {},
-            "staff": self._staff_ctrl.view() if self._screen == "staff" and self._elevated else {},
+            "staff": self._staff_ctrl.build_view() if self._screen == "staff" and self._elevated else {},
             "shopSettings": self._shop_view() if self._screen == "shop" and self._elevated else {},
             "hasHardware": self.hardware is not None,
             "devices": (
@@ -6978,7 +6969,7 @@ class Controller(
 
     def _limited_clerk(self) -> str:
         """The clerk picked on the Staff screen, if limits apply to them (an admin has none)."""
-        name = str(self._staff_ctrl.view().get("one", {}).get("name", ""))
+        name = str(self._staff_ctrl.build_view().get("one", {}).get("name", ""))
         person = self.till.people.get(name)
         return name if person and not person.admin else ""
 
