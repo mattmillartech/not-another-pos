@@ -122,7 +122,7 @@ Item {
                 enabled: !!(screen.r.canCorrect)
                 reason: screen.r.correctReason || ""
                 text: "Correct payment"
-                onTapped: screen.app.correctionOpen()
+                onTapped: screen.app.corrections.correctionOpen()
             }
         }
         Pager {

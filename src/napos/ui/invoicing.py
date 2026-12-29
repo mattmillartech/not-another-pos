@@ -1,4 +1,4 @@
-"""The Invoices screen: what its buttons do, mixed into the controller. The rules are in services/invoices.py."""
+"""The Invoices screen as a composed QObject sub-controller. The rules are in services/invoices.py."""
 
 from __future__ import annotations
 
@@ -6,32 +6,63 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
-from PySide6.QtCore import Slot
+from PySide6.QtCore import Property, QObject, Signal, Slot
 
 from ..services.access import Attempt
 from ..services.invoices import InvoiceDesk, InvoiceService
-from .state import ControllerHost
+from .state import ShellHost
 
 
-class Invoicing(ControllerHost):
-    """The part of the controller behind InvoiceScreen.qml."""
+class InvoiceController(QObject):
+    """Composed QObject behind InvoiceScreen.qml."""
 
-    def _start_invoicing(self, cash_step: int) -> None:
-        self._invoice_service = InvoiceService(self.till, cash_step)
-        self._new_invoices()
+    changed = Signal()
 
-    def _new_invoices(self) -> None:
-        self._invoices = InvoiceDesk(self._invoice_service, lambda: datetime.fromtimestamp(self.now()).date())
+    def __init__(
+        self,
+        host: ShellHost,
+        *,
+        cash_step: int,
+        clear_past_reprint: Callable[[], None],
+        clear_receipt_preview: Callable[[], None],
+        open_receipt_preview: Callable[[int, str], None],
+        reprint_past: Callable[[int, str], None],
+        past_reprint_view: Callable[[str, int | None], dict[str, Any]],
+        note_drawer_activity: Callable[[], None],
+        dispatch_drawer: Callable[[list[Callable[[], str]], Callable[[str], None]], None],
+        emit_drawer_fallback: Callable[[str], None],
+        current_message: Callable[[], str],
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._host = host
+        self._clear_past_reprint = clear_past_reprint
+        self._clear_receipt_preview = clear_receipt_preview
+        self._open_receipt_preview = open_receipt_preview
+        self._reprint_past = reprint_past
+        self._past_reprint_view = past_reprint_view
+        self._note_drawer_activity = note_drawer_activity
+        self._dispatch_drawer = dispatch_drawer
+        self._emit_drawer_fallback = emit_drawer_fallback
+        self._current_message = current_message
+        self.start(cash_step)
+
+    def start(self, cash_step: int) -> None:
+        self.service = InvoiceService(self._host.till, cash_step)
+        self.reset()
+
+    def reset(self) -> None:
+        self.desk = InvoiceDesk(self.service, lambda: datetime.fromtimestamp(self._host.now()).date())
 
     def _invoice_does(self, act: Callable[[], None]) -> None:
         """Run one action on the Invoices screen, which needs the admin passcode."""
-        self._run_action("invoices", act, save_prefix="")
+        self._host.run_action("invoices", act, save_prefix="")
 
     @Slot(str)
     def invoicesTab(self, tab: str) -> None:
         self._clear_past_reprint()
         self._clear_receipt_preview()
-        self._invoice_does(lambda: self._invoices.show(tab))
+        self._invoice_does(lambda: self.desk.show(tab))
 
     def invoicesShow(self, owed: bool) -> None:
         self.invoicesTab("unpaid" if owed else "paid")
@@ -40,82 +71,82 @@ class Invoicing(ControllerHost):
     def invoicesDatePreset(self, preset: str) -> None:
         self._clear_past_reprint()
         self._clear_receipt_preview()
-        self._invoice_does(lambda: self._invoices.set_date_preset(preset))
+        self._invoice_does(lambda: self.desk.set_date_preset(preset))
 
     @Slot()
     def invoicesSearch(self) -> None:
         self._clear_past_reprint()
         self._clear_receipt_preview()
-        self._invoice_note("Search invoices", self._invoices.query, self._invoices.set_query)
+        self._invoice_note("Search invoices", self.desk.query, self.desk.set_query)
 
     @Slot()
     def invoicesResetFilters(self) -> None:
         self._clear_past_reprint()
         self._clear_receipt_preview()
-        self._invoice_does(self._invoices.reset_filters)
+        self._invoice_does(self.desk.reset_filters)
 
     @Slot(int)
     def invoicesTurn(self, by: int) -> None:
-        self._invoice_does(lambda: self._invoices.turn(by))
+        self._invoice_does(lambda: self.desk.turn(by))
 
     @Slot(int)
     def invoiceLook(self, number: int) -> None:
         self._clear_past_reprint()
         self._clear_receipt_preview()
-        self._invoice_does(lambda: self._invoices.look_at(number))
+        self._invoice_does(lambda: self.desk.look_at(number))
 
     @Slot()
     def invoiceViewReceipt(self) -> None:
-        if self._elevated and self._screen == "invoices" and self._invoices.mode == "list" and self._invoices.one:
-            self._open_receipt_preview(self._invoices.one.number, "invoices")
+        if self._host.elevated() and self._host.screen() == "invoices" and self.desk.mode == "list" and self.desk.one:
+            self._open_receipt_preview(self.desk.one.number, "invoices")
 
     @Slot()
     def invoiceReprint(self) -> None:
-        if self._elevated and self._screen == "invoices" and self._invoices.mode == "list" and self._invoices.one:
-            self._reprint_past(self._invoices.one.number, "invoices")
+        if self._host.elevated() and self._host.screen() == "invoices" and self.desk.mode == "list" and self.desk.one:
+            self._reprint_past(self.desk.one.number, "invoices")
 
     @Slot()
     def invoicePay(self) -> None:
         self._clear_receipt_preview()
-        self._invoice_does(self._invoices.start_paying)
+        self._invoice_does(self.desk.start_paying)
 
     @Slot()
     def invoiceUndo(self) -> None:
         self._clear_receipt_preview()
-        self._invoice_does(self._invoices.start_undoing)
+        self._invoice_does(self.desk.start_undoing)
 
     @Slot(int)
     def invoiceUndoPayment(self, payment_id: int) -> None:
         self._clear_receipt_preview()
-        self._invoice_does(lambda: self._invoices.start_undoing(payment_id))
+        self._invoice_does(lambda: self.desk.start_undoing(payment_id))
 
     @Slot(str)
     def invoiceAmountPreset(self, preset: str) -> None:
-        self._invoice_does(lambda: self._invoices.choose_amount_preset(preset))
+        self._invoice_does(lambda: self.desk.choose_amount_preset(preset))
 
     @Slot(str)
     def invoiceAmountKey(self, pressed: str) -> None:
-        self._invoice_does(lambda: self._invoices.type_amount_key(pressed))
+        self._invoice_does(lambda: self.desk.type_amount_key(pressed))
 
     @Slot()
     def invoiceCancel(self) -> None:
-        self._invoice_does(self._invoices.cancel)
+        self._invoice_does(self.desk.cancel)
 
     @Slot(str)
     def invoiceWay(self, way: str) -> None:
-        self._invoice_does(lambda: self._invoices.choose_way(way))
+        self._invoice_does(lambda: self.desk.choose_way(way))
 
     @Slot(str)
     def invoiceReason(self, reason: str) -> None:
-        self._invoice_does(lambda: self._invoices.set_reason(reason))
+        self._invoice_does(lambda: self.desk.set_reason(reason))
 
     @Slot()
     def invoicePaymentNote(self) -> None:
-        self._invoice_note("Note, such as a cheque number", self._invoices.note, self._invoices.set_note)
+        self._invoice_note("Note, such as a cheque number", self.desk.note, self.desk.set_note)
 
     @Slot()
     def invoiceTypeReason(self) -> None:
-        self._invoice_note("Why is it undone?", "", self._invoices.set_reason)
+        self._invoice_note("Why is it undone?", "", self.desk.set_reason)
 
     def _invoice_note(self, title: str, text: str, done: Callable[[str], None]) -> None:
         def take(name: str) -> str:
@@ -125,29 +156,29 @@ class Invoicing(ControllerHost):
                 return str(error)
             return ""
 
-        if self._elevated and self._screen == "invoices":
-            self._open_naming("invoices", text, title=title, done=take)
+        if self._host.elevated() and self._host.screen() == "invoices":
+            self._host.open_naming("invoices", text, title=title, done=take)
 
     @Slot()
     def invoiceConfirm(self) -> None:
         """Record what is on screen. The till checks the passcode again for each one."""
-        if self._elevated and self._screen == "invoices" and (question := self._invoices.question()):
-            self._ask_admin("", question, record=self._record_invoice)
+        if self._host.elevated() and self._host.screen() == "invoices" and (question := self.desk.question()):
+            self._host.ask_admin("", question, record=self._record_invoice)
 
     def _record_invoice(self, verified: tuple[Attempt, str]) -> tuple[Attempt, str]:
         pulses: list[Callable[[], str]] = []
-        with self.till.defer_drawer(pulses.append):
-            attempt, problem = self._invoices.confirm(
-                self._clerk or self.till.admins()[0].name, "", self.now(), verified=verified
+        with self._host.till.defer_drawer(pulses.append):
+            attempt, problem = self.desk.confirm(
+                self._host.clerk() or self._host.till.admins()[0].name, "", self._host.now(), verified=verified
             )
-        if self._invoices.moved_cash:
-            self._drawer_activity += 1
-        done = self._invoices.done
+        if self.desk.moved_cash:
+            self._note_drawer_activity()
+        done = self.desk.done
 
         def on_invoice_drawer_problem(drawer_problem: str) -> None:
-            if self._screen == "invoices" and self._invoices.mode == "done" and self._invoices.done is done:
-                self._invoices.done["drawer"] = drawer_problem
-                self._emit(self._message)
+            if self._host.screen() == "invoices" and self.desk.mode == "done" and self.desk.done is done:
+                self.desk.done["drawer"] = drawer_problem
+                self._host.emit(self._current_message())
             else:
                 self._emit_drawer_fallback(drawer_problem)
 
@@ -156,10 +187,14 @@ class Invoicing(ControllerHost):
 
     @Slot()
     def invoiceDone(self) -> None:
-        self._invoice_does(self._invoices.finish)
+        self._invoice_does(self.desk.finish)
 
-    def _invoices_view(self) -> dict[str, Any]:
-        view = self._invoices.view()
-        number = self._invoices.one.number if self._invoices.one and self._invoices.mode == "list" else None
+    def build_view(self) -> dict[str, Any]:
+        view = self.desk.view()
+        number = self.desk.one.number if self.desk.one and self.desk.mode == "list" else None
         view.update(self._past_reprint_view("invoices", number))
         return view
+
+    @Property(dict, notify=changed)
+    def view(self) -> dict[str, Any]:
+        return self.build_view() if self._host.screen() == "invoices" else {}

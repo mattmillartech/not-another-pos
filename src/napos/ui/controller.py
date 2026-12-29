@@ -11,7 +11,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from time import monotonic, time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
 from uuid import uuid4
 
@@ -93,13 +93,13 @@ from ..services.refunds import RefundDesk
 from ..services.till import Resumed, SaveFailed, Till, open_demo
 from .agent_review import AgentReview
 from .backing_up import BackupController
-from .correcting import Correcting
+from .correcting import CorrectionController
 from .customers import ManagingCustomers
 from .devices import TEST_SLIP, after, devices_view, scale_line, scan_summary
 from .gift_cards import GiftCards
 from .importing import CatalogImportDesk, FolderPicker, write_catalog_file, write_errors_file, write_template_file
-from .invoicing import Invoicing
-from .methods import SettingUpMethods
+from .invoicing import InvoiceController
+from .methods import MethodsController
 from .paying import PayingController
 from .paying_out import PayingOut, demo_payees
 from .picking import UNGROUPED, Choosing, Picking
@@ -112,10 +112,16 @@ from .pictures import (
     read_csv_picture,
 )
 from .pictures import picture_roots as picture_roots  # noqa: PLC0414 - re-exported for tests and scripts
-from .reporting import Reporting
+from .reporting import ReportController
 from .staff import StaffController
 from .state import Good, Naming
 from .workers import DaemonPool
+
+if TYPE_CHECKING:
+    from ..services.corrections import CorrectionDesk
+    from ..services.invoices import InvoiceDesk, InvoiceService
+    from ..services.methods import MethodDesk
+    from ..services.reports import ReportDesk
 
 PAGE = 16  # product tiles on one page
 CLERK_PAGE = 6  # active clerks on one page of the start screen
@@ -418,11 +424,7 @@ class _PayingBridge:
 class Controller(
     GiftCards,
     PayingOut,
-    Invoicing,
     ManagingCustomers,
-    Correcting,
-    Reporting,
-    SettingUpMethods,
     Choosing,
     QObject,
 ):
@@ -571,17 +573,51 @@ class Controller(
         self._admin_export_picker: FolderPicker | None = None
         self._admin_export_kind = ""
         self._start_paying_out(self.till.cash_step)
-        self._start_invoicing(self.till.cash_step)
+        self._invoices_ctrl = InvoiceController(
+            self._shell,
+            cash_step=self.till.cash_step,
+            clear_past_reprint=self._clear_past_reprint,
+            clear_receipt_preview=self._clear_receipt_preview,
+            open_receipt_preview=self._open_receipt_preview,
+            reprint_past=self._reprint_past,
+            past_reprint_view=self._past_reprint_view,
+            note_drawer_activity=self._note_drawer_activity,
+            dispatch_drawer=self._dispatch_drawer,
+            emit_drawer_fallback=self._emit_drawer_fallback,
+            current_message=lambda: self._message,
+            parent=self,
+        )
         self._start_customers()
-        self._start_correcting()
-        self._new_methods()
+        self._corrections_ctrl = CorrectionController(
+            self._shell,
+            refund_desk=lambda: self._desk,
+            set_screen=self._set_screen,
+            parent=self,
+        )
+        self._methods_ctrl = MethodsController(
+            self._shell,
+            sale=lambda: self.sale,
+            get_entry=lambda: self._entry,
+            set_entry=self._set_entry,
+            take_marks=self._take_marks,
+            parent=self,
+        )
         self._staff_ctrl = StaffController(
             self._shell,
             pending_owner=lambda: self._owner if self._restored and self.sale.lines else "",
             rename_owner=self._rename_pending_owner,
             parent=self,
         )
-        self._new_reports()
+        self._reports_ctrl = ReportController(
+            self._shell,
+            method_name=self._method_name,
+            unfinished=self._unfinished,
+            open_close_history=self._open_close_history,
+            default_folder=lambda: self._importer.default_folder,
+            current_folder=lambda: self._importer.folder,
+            browse_folder=self._importer.browse,
+            parent=self,
+        )
         self._backups = BackupController(
             self._shell,
             clear_good_message=self._clear_good_message,
@@ -599,6 +635,10 @@ class Controller(
         self.changed.connect(self._backups.note_told)
         self.changed.connect(self._backups.changed)
         self.changed.connect(self._staff_ctrl.changed)
+        self.changed.connect(self._corrections_ctrl.changed)
+        self.changed.connect(self._methods_ctrl.changed)
+        self.changed.connect(self._invoices_ctrl.changed)
+        self.changed.connect(self._reports_ctrl.changed)
         self.changed.connect(self._on_external_changed)
         self._bg = _BgBridge(self)
         self._bg.done.connect(self._on_bg_done)
@@ -689,6 +729,83 @@ class Controller(
     @Property(QObject, constant=True)
     def paying(self) -> PayingController:
         return self._paying_ctrl
+
+    @Property(QObject, constant=True)
+    def corrections(self) -> CorrectionController:
+        return self._corrections_ctrl
+
+    @Property(QObject, constant=True)
+    def methods(self) -> MethodsController:
+        return self._methods_ctrl
+
+    @Property(QObject, constant=True)
+    def invoices(self) -> InvoiceController:
+        return self._invoices_ctrl
+
+    @Property(QObject, constant=True)
+    def reports(self) -> ReportController:
+        return self._reports_ctrl
+
+    _DELEGATED_SUBCONTROLLERS: tuple[str, ...] = (
+        "_corrections_ctrl",
+        "_methods_ctrl",
+        "_invoices_ctrl",
+        "_reports_ctrl",
+    )
+
+    if not TYPE_CHECKING:
+
+        def __getattr__(self, name: str) -> Any:
+            if not name.startswith("__") and name not in self._DELEGATED_SUBCONTROLLERS:
+                for attr in self._DELEGATED_SUBCONTROLLERS:
+                    sub = self.__dict__.get(attr)
+                    if sub is not None and hasattr(sub, name):
+                        return getattr(sub, name)
+            raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+
+    def _set_screen(self, screen: str) -> None:
+        self._screen = screen
+
+    def _set_entry(self, value: str) -> None:
+        self._entry = value
+
+    def _note_drawer_activity(self) -> None:
+        self._drawer_activity += 1
+
+    @property
+    def _corrections(self) -> CorrectionDesk:
+        return self._corrections_ctrl.desk
+
+    @property
+    def _methods(self) -> MethodDesk:
+        return self._methods_ctrl.desk
+
+    def _sync_methods(self) -> None:
+        self._methods_ctrl.sync_methods()
+
+    @property
+    def _invoices(self) -> InvoiceDesk:
+        return self._invoices_ctrl.desk
+
+    @property
+    def _invoice_service(self) -> InvoiceService:
+        return self._invoices_ctrl.service
+
+    @property
+    def _reports(self) -> ReportDesk:
+        return self._reports_ctrl.desk
+
+    @property
+    def _saving_to(self) -> FolderPicker | None:
+        return self._reports_ctrl.saving_to
+
+    @_saving_to.setter
+    def _saving_to(self, value: FolderPicker | None) -> None:
+        self._reports_ctrl.saving_to = value
+
+    @property
+    def _report_busy(self) -> bool:
+        return self._reports_ctrl.busy
 
     def _clear_good_message(self) -> None:
         if isinstance(self._message, Good):
@@ -862,7 +979,7 @@ class Controller(
         step = self.till.shop_profile.cash_step
         self._desk = self._new_desk()
         self._start_paying_out(step)
-        self._start_invoicing(step)
+        self._invoices_ctrl.start(step)
         if not self.sale.frozen and not self._restored:
             self.sale.cash_step = step
 
@@ -2271,14 +2388,16 @@ class Controller(
             "agent": self._agent.view() if self._screen == "agent" and self._elevated and self._agent else {},
             "importing": self._importer.view() if self._screen == "import" else {},
             "refund": self._refund_view() if self._screen == "refund" else {},
-            "correction": self._corrections.view() if self._screen == "correction" and self._elevated else {},
+            "correction": self._corrections_ctrl.build_view()
+            if self._screen == "correction" and self._elevated
+            else {},
             "close": self._close_view() if self._screen == "close" else {},
             "closeDone": self._close_done_view() if self._screen == "close_done" else {},
             "payouts": self._payouts_view() if self._screen == "payouts" else {},
-            "reports": self._reports_view() if self._screen == "reports" else {},
-            "invoices": self._invoices_view() if self._screen == "invoices" else {},
+            "reports": self._reports_ctrl.build_view() if self._screen == "reports" else {},
+            "invoices": self._invoices_ctrl.build_view() if self._screen == "invoices" else {},
             "customers": self._customers_view() if self._screen == "customers" and self._elevated else {},
-            "methods": self._methods_view() if self._screen == "methods" else {},
+            "methods": self._methods_ctrl.build_view() if self._screen == "methods" else {},
             "staff": self._staff_ctrl.build_view() if self._screen == "staff" else {},
             "shopSettings": self._shop_view() if self._screen == "shop" else {},
             "hasHardware": self.hardware is not None,
@@ -3581,7 +3700,7 @@ class Controller(
         if screen != "refund" or self._screen != "refund":
             self._refund_return = ""
         if screen == "reports" and self._screen != "reports":
-            self._new_reports()  # before the passcode, so that an old report never comes back as today's
+            self._reports_ctrl.reset()  # before the passcode, so that an old report never comes back as today's
         entering_devices = screen == "devices" and self._screen != "devices"
         if entering_devices and self.hardware is None:
             return
@@ -3603,11 +3722,11 @@ class Controller(
             self._new_payouts()
             self._payouts.clerk_only = self._clerk_payouts
         if screen == "invoices" and self._screen != "invoices":
-            self._new_invoices()
+            self._invoices_ctrl.reset()
         if screen == "customers" and self._screen != "customers":
             self._new_customers()
         if screen == "methods" and self._screen != "methods":
-            self._new_methods()
+            self._methods_ctrl.reset()
         if screen != "staff":
             self._payout_panel = False
         if screen == "staff" and self._screen != "staff":

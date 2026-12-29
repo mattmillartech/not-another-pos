@@ -4,8 +4,8 @@ import QtQuick
 Item {
     required property var app
     id: screen
-    property var v: screen.app.view
-    property var c: v.correction
+    property var c: screen.app.corrections.view
+    property var st: screen.app.status
     property bool done: !!(c.done && c.done.title)
     readonly property string backTarget: topBar.backText
     Header {
@@ -15,7 +15,7 @@ Item {
         section: true
         title: screen.c.title || ""
         backText: screen.done ? "" : "Sale " + screen.c.sale
-        onBack: screen.app.correctionBack()
+        onBack: screen.app.corrections.correctionBack()
     }
 
     Item {
@@ -36,7 +36,7 @@ Item {
                     selected: modelData.on
                     enabled: modelData.enabled !== false
                     text: modelData.text
-                    onTapped: screen.app.correctionPayment(modelData.position)
+                    onTapped: screen.app.corrections.correctionPayment(modelData.position)
                 }
             }
             Pager {
@@ -44,7 +44,7 @@ Item {
                 barHeight: 48
                 page: screen.c.page || 0
                 pages: screen.c.pages || 1
-                onTurned: function(delta) { screen.app.correctionTurn(delta) }
+                onTurned: function(delta) { screen.app.corrections.correctionTurn(delta) }
             }
             Label { width: 600; visible: !!screen.c.problem; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: screen.c.problem || "" }
             Label { visible: (screen.c.history || []).length > 0; font.pixelSize: Theme.fontBody; font.bold: true; color: Theme.textMuted; text: "Corrected before" }
@@ -65,7 +65,7 @@ Item {
                 barHeight: 48
                 page: screen.c.historyPage || 0
                 pages: screen.c.historyPages || 1
-                onTurned: function(delta) { screen.app.correctionHistoryTurn(delta) }
+                onTurned: function(delta) { screen.app.corrections.correctionHistoryTurn(delta) }
             }
         }
 
@@ -78,7 +78,7 @@ Item {
                 columns: 3; spacing: 8
                 Repeater {
                     model: screen.c.targets || []
-                    Btn { width: 125; height: 48; size: 16; selected: modelData.on; text: modelData.name; onTapped: screen.app.correctionMethod(modelData.key) }
+                    Btn { width: 125; height: 48; size: 16; selected: modelData.on; text: modelData.name; onTapped: screen.app.corrections.correctionMethod(modelData.key) }
                 }
             }
             Label { width: 392; visible: !!screen.c.cashNote; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: screen.c.cashNote || "" }
@@ -88,8 +88,8 @@ Item {
                 reason: screen.c.reason || ""
                 buttonHeight: 48
                 buttonSize: 16
-                onReasonPicked: function(value) { screen.app.correctionReason(value) }
-                onCustomTapped: screen.app.correctionTypeReason()
+                onReasonPicked: function(value) { screen.app.corrections.correctionReason(value) }
+                onCustomTapped: screen.app.corrections.correctionTypeReason()
             }
         }
 
@@ -100,14 +100,14 @@ Item {
             Label { width: 1008; font.pixelSize: Theme.fontHeading; font.bold: true; wrapMode: Text.WordWrap; text: screen.c.preview || "" }
             Label { width: 1008; font.pixelSize: Theme.fontMd; wrapMode: Text.WordWrap; maximumLineCount: 3; text: screen.c.notes || "" }
         }
-        Label { x: 464; y: 696; width: 552; wrapMode: Text.WordWrap; maximumLineCount: 3; color: Theme.danger; font.bold: true; text: screen.v.message }
+        Label { x: 464; y: 696; width: 552; wrapMode: Text.WordWrap; maximumLineCount: 3; color: Theme.danger; font.bold: true; text: screen.st.message }
         Btn {
             x: 8; y: 688; width: 440; height: 72; primary: true; size: 22
             visible: (screen.c.targets || []).length > 0
             text: "Record correction"
             enabled: !!screen.c.ready
             reason: screen.c.preview ? "Choose a reason" : "Choose how it was paid"
-            onTapped: screen.app.correctionConfirm()
+            onTapped: screen.app.corrections.correctionConfirm()
         }
     }
 
@@ -120,5 +120,5 @@ Item {
         Label { width: 800; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontLg; text: screen.done ? screen.c.done.cash : "" }
         Message { app: screen.app; width: 800; horizontalAlignment: Text.AlignHCenter; visible: text !== "" }
     }
-    Btn { x: 348; y: 560; width: 328; height: 72; visible: screen.done; primary: true; size: 22; text: "Done"; onTapped: screen.app.correctionBack() }
+    Btn { x: 348; y: 560; width: 328; height: 72; visible: screen.done; primary: true; size: 22; text: "Done"; onTapped: screen.app.corrections.correctionBack() }
 }

@@ -4,8 +4,8 @@ import QtQuick
 Item {
     required property var app
     id: screen
-    property var v: screen.app.view
-    property var r: v.reports || ({})
+    property var r: screen.app.reports.view
+    property var st: screen.app.status
     property var heads: r.heads || []
     property int count: Math.max(heads.length - 1, 1)
     property int cellWidth: Math.min(132, Math.floor(700 / count))
@@ -16,9 +16,9 @@ Item {
     Label {
         x: 520; y: 62; width: 492; height: 58
         wrapMode: Text.WordWrap; fontSizeMode: Text.Fit; minimumPixelSize: 12; font.pixelSize: Theme.fontMd
-        font.bold: !!screen.r.problem || !!screen.v.message
-        color: screen.r.problem || (screen.v.message && !screen.v.messageGood) ? Theme.danger : screen.v.message ? Theme.primary : Theme.textMuted
-        text: screen.r.problem || screen.v.message || [screen.r.notes, screen.r.unfinished].filter(Boolean).join(" ")
+        font.bold: !!screen.r.problem || !!screen.st.message
+        color: screen.r.problem || (screen.st.message && !screen.st.messageGood) ? Theme.danger : screen.st.message ? Theme.primary : Theme.textMuted
+        text: screen.r.problem || screen.st.message || [screen.r.notes, screen.r.unfinished].filter(Boolean).join(" ")
     }
 
     component Line: Item {
@@ -88,14 +88,14 @@ Item {
                 }
             }
         }
-        Btn { x: 890; y: 9; width: 108; height: 84; visible: sums.paged; size: 16; text: "More\n" + ((screen.r.linePage || 0) + 1) + " of " + screen.r.linePages; onTapped: screen.app.reportMoreLines() }
+        Btn { x: 890; y: 9; width: 108; height: 84; visible: sums.paged; size: 16; text: "More\n" + ((screen.r.linePage || 0) + 1) + " of " + screen.r.linePages; onTapped: screen.app.reports.reportMoreLines() }
     }
 
     Pager {
         x: 8; y: 696; barHeight: 64; buttonWidth: 144; labelWidth: 168
         page: screen.r.page || 0
         pages: screen.r.pages || 1
-        onTurned: function(delta) { screen.app.reportTurn(delta) }
+        onTurned: function(delta) { screen.app.reports.reportTurn(delta) }
     }
-    Btn { x: 696; y: 696; width: 320; height: 64; primary: true; size: 20; text: "Export CSV"; onTapped: screen.app.reportExport() }
+    Btn { x: 696; y: 696; width: 320; height: 64; primary: true; size: 20; text: "Export CSV"; onTapped: screen.app.reports.reportExport() }
 }
