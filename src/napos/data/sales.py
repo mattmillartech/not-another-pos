@@ -1025,8 +1025,13 @@ class SaleStore:
         everything = all(
             line.returned + q == line.quantity for line, q in zip(context.past.lines, quantities, strict=True)
         )
-        if everything and any(one.way == CASH_KEY for one in context.past.invoice_parts):
-            left = self._taken(context) - on_cards - context.paid_before
+        if (
+            everything
+            and not to_store_credit
+            and (cash_now or context.cash_before)
+            and any(one.way == CASH_KEY for one in context.past.invoice_parts)
+        ):
+            left = most - context.paid_before
             if abs(left - cash) < abs(context.past.invoice_rounding) + max(CASH_STEPS):
                 cash = max(left, 0)
         return Handover(cash, tuple(other), choice.vouchers, choice.forfeited)
