@@ -284,8 +284,8 @@ PASSCODE_WORKERS = 2
 BG_CLOSE_WAIT = 2.0
 
 
-class _PayingBridge:
-    """Explicit adapter exposing Controller's checkout session to PayingController."""
+class _ShellBridge:
+    """Single ShellHost adapter exposing shared shell capabilities from Controller."""
 
     def __init__(self, controller: Controller) -> None:
         self._controller = controller
@@ -294,12 +294,78 @@ class _PayingBridge:
     def till(self) -> Till:
         return self._controller.till
 
+    def now(self) -> float:
+        return self._controller.now()
+
+    def screen(self) -> str:
+        return self._controller._screen
+
+    def elevated(self) -> bool:
+        return self._controller._elevated
+
+    def clerk(self) -> str:
+        return self._controller._clerk
+
+    def emit(self, message: str = "") -> None:
+        self._controller._emit(message)
+
+    def open_naming(
+        self,
+        purpose: str,
+        text: str = "",
+        *,
+        title: str = "",
+        hint: str = "",
+        done: Callable[[str], str] | None = None,
+    ) -> None:
+        self._controller._open_naming(purpose, text, title=title, hint=hint, done=done)
+
+    def ask_admin(
+        self,
+        then: str,
+        message: str = "",
+        act: Callable[[str], None] | None = None,
+        record: Callable[[tuple[Attempt, str]], tuple[Attempt, str]] | None = None,
+    ) -> None:
+        self._controller._ask_admin(then, message, act=act, record=record)
+
+    def run_action(
+        self,
+        screen: str,
+        act: Callable[[], str | None],
+        *,
+        allow: bool = True,
+        save_prefix: str = "Not saved: ",
+        before: Callable[[], None] | None = None,
+        after: Callable[[], None] | None = None,
+    ) -> None:
+        self._controller._run_action(screen, act, allow=allow, save_prefix=save_prefix, before=before, after=after)
+
+    def run_off_thread(
+        self,
+        work: Callable[[], Any],
+        on_done: Callable[[Any, Exception | None], None],
+        *,
+        executor: DaemonPool | None = None,
+        cancel: threading.Event | None = None,
+    ) -> threading.Event | None:
+        kwargs: dict[str, Any] = {}
+        if executor is not None:
+            kwargs["executor"] = executor
+        if cancel is not None:
+            kwargs["cancel"] = cancel
+        return self._controller._run_off_thread(work, on_done, **kwargs)
+
+
+class _PayingBridge:
+    """Narrow checkout-only adapter exposing Controller's checkout session to PayingController."""
+
+    def __init__(self, controller: Controller) -> None:
+        self._controller = controller
+
     @property
     def sale(self) -> Sale:
         return self._controller.sale
-
-    def now(self) -> float:
-        return self._controller.now()
 
     @property
     def pay_mode(self) -> str:
@@ -339,23 +405,6 @@ class _PayingBridge:
 
     def note_drawer_activity(self) -> None:
         self._controller._drawer_activity += 1
-
-    def emit(self, message: str = "") -> None:
-        self._controller._emit(message)
-
-    def open_naming(
-        self,
-        purpose: str,
-        text: str = "",
-        *,
-        title: str = "",
-        hint: str = "",
-        done: Callable[[str], str] | None = None,
-    ) -> None:
-        self._controller._open_naming(purpose, text, title=title, hint=hint, done=done)
-
-    def ask_admin(self, then: str, message: str = "", act: Callable[[str], None] | None = None) -> None:
-        self._controller._ask_admin(then, message, act=act)
 
     def split_amount(self) -> int:
         return self._controller._split()
@@ -508,7 +557,8 @@ class Controller(
         self._voided: set[int] = set()  # card payments the clerk says were voided on the terminal
         self._reversal = ""  # one id per reversal, so a retry cannot record it twice
         self._reversal_page = 0
-        self._paying_ctrl = PayingController(_PayingBridge(self), parent=self)
+        self._shell = _ShellBridge(self)
+        self._paying_ctrl = PayingController(self._shell, _PayingBridge(self), parent=self)
         self._init_gift_cards()
         self._saved: dict[str, Any] = {}
         self._past_reprint: dict[str, Any] = {}
