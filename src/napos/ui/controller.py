@@ -4195,7 +4195,8 @@ class Controller(
             if self._screen == "payouts" and self._drawer_action is None and self._payouts.wants_time:
                 try:
                     clock_minutes(candidate)
-                except ValueError:
+                except ValueError as error:
+                    self._emit(str(error))
                     return
                 self._entry = candidate
                 self._emit()

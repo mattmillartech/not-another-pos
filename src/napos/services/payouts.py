@@ -426,6 +426,17 @@ class PayoutDesk:
         """The amount or quantity: on the keypad while it is typed, and kept apart from it after that."""
         return self.typed if self.stage == "amount" and not self.reviewing else self.amount_text
 
+    def _time_hint(self) -> str:
+        """Clarify single-digit minutes like 7:5 without blocking the user from typing a second digit."""
+        if not self.wants_time:
+            return ""
+        hours, sep, mins = self._amount_text().partition(":")
+        if not sep or not hours.isdigit() or len(mins) != 1 or not mins.isascii() or not mins.isdigit():
+            return ""
+        if "1" <= mins <= "5":
+            return f"Counts as {hours} h 0{mins} min — type two digits for minutes (like {hours}:0{mins} or {hours}:{mins}0)."
+        return f"Counts as {hours} h 0{mins} min — type two digits for minutes (like {hours}:0{mins})."
+
     def _order(self) -> tuple[Order | None, str]:
         """The payout as entered, or what is still missing."""
         if not self.payee:
@@ -835,8 +846,9 @@ class PayoutDesk:
             "byHand": self.by_hand,
             "chosen": rate is not None or self.by_hand,
             "timeKey": self.wants_time,
+            "timeHint": self._time_hint(),
             "shown": f"{text} \u00d7 {money(rate.cents)}" if rate else f"${text}",
-            "asks": "Hours, or hours:minutes"
+            "asks": "Hours, or H:MM (for example, 7:20)"
             if rate and by_time(rate.unit)
             else f"Number of units ({rate.unit})"
             if rate

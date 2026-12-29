@@ -355,6 +355,51 @@ def test_keypad_physical_keyboard_across_screens(mounted: tuple[Controller, QQui
     controller.drawerCancel()
 
 
+def test_physical_keyboard_colon_routing_for_hourly_payouts_and_other_keypads(
+    mounted: tuple[Controller, QQuickView],
+) -> None:
+    controller, view = mounted
+    controller.start("Alex")
+
+    # Non-time integer keypad (piece quantity) rejects ':' without changing entry or raising an error message
+    controller.tap("bread")
+    controller.typeQuantity(0)
+    assert controller.input_mode == "keypad"
+    _type_text(view, "7:2", gap=120)
+    assert controller.view["entry"] == "72"
+    assert controller.view["message"] == ""
+    controller.cancelEntry()
+
+    # Non-time decimal keypad (cash payment) rejects ':' without changing entry
+    controller.go("pay")
+    assert controller.input_mode == "keypad"
+    _type_text(view, "12:50", gap=120)
+    assert controller.view["entry"] == "1250"
+    assert controller.view["message"] == ""
+
+    # Hourly payout keypad forwards ':' so physical keyboard typing matches the on-screen ':' key
+    controller.go("payouts")
+    _unlock(controller)
+    sam_id = next(p.id for p in controller._payout_service.payees.values() if p.name == "Sam")
+    hour_rate_id = next(r.id for r in controller._payout_service.rates.values() if r.unit == "hour")
+    controller.payoutPayee(sam_id)
+    controller.payoutRate(hour_rate_id)
+    assert controller.input_mode == "keypad"
+    _type_text(view, "7:20", gap=120)
+    assert controller.view["entry"] == "7:20"
+    payout = controller.view["payouts"]
+    assert payout["shown"].startswith("7:20 ")
+    assert payout["sum"].startswith("7 h 20 min ")
+    assert controller.view["message"] == ""
+
+    # Non-time payout keypad ("Type an amount") still rejects ':'
+    controller.payoutRate(0)
+    assert controller.input_mode == "keypad"
+    _type_text(view, "15:25", gap=120)
+    assert controller.view["entry"] == "1525"
+    assert controller.view["message"] == ""
+
+
 def test_fast_typing_on_non_selling_screens_types_nothing_and_says_so_where_it_should(
     mounted: tuple[Controller, QQuickView],
 ) -> None:

@@ -382,7 +382,7 @@ def test_a_rate_asks_for_the_number_of_units(shop: Shop) -> None:
     shop.admin("payouts")
     app.payoutPayee(1)
     app.payoutRate(1)  # by the hour
-    shop.read("Hours, or hours:minutes")
+    shop.read("Hours, or H:MM (for example, 7:20)")
     shop.read("Type the hours, then : and the minutes.")
     app.payoutRate(2)
     unit = app._payout_service.rates[2].unit
