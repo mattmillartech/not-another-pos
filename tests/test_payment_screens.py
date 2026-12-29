@@ -30,6 +30,11 @@ class Shop(ScreenHarness):
     def tap(self, at: tuple[int, int]) -> None:  # type: ignore[override]
         self.tap_at(at[0], at[1], before_ms=30)  # let what was just changed be laid out
 
+    def tap_button(self, text: str) -> None:
+        item = self.button(text)
+        center = item.mapRectToScene(item.boundingRect()).center().toPoint()
+        self.tap((center.x(), center.y()))
+
     def twice(self, at: tuple[int, int]) -> None:
         self.tap(at)
         self.tap(at)
@@ -176,7 +181,8 @@ def test_a_part_goes_on_an_invoice_and_it_is_paid_in_cash_later(shop: Shop) -> N
     shop.enter()
     assert "Put $20.00 in the drawer" in app.view["invoices"]["done"]["do"]
     assert shop.drawer.pulses == pulses + 1  # type: ignore[attr-defined]
-    shop.tap((512, 596))
+    shop.tap_button("Done")
+    assert app.view["invoices"]["mode"] == "list"
     assert app.view["invoices"]["tabs"] == ["Unpaid (0)", "Overdue (0)", "Paid (1)"]
     close = shop.admin("close")
     cents = [round(float(text.replace("$", "").replace(",", "")) * 100) for text in (before, close["expected"])]
@@ -191,7 +197,7 @@ def test_a_part_goes_on_an_invoice_and_it_is_paid_in_cash_later(shop: Shop) -> N
     app.go("invoices")
     app.invoicesShow(False)
     app.invoiceLook(1)
-    shop.tap((820, 648))  # This was not paid
+    shop.tap_button("Undo")  # per-row undo payment button
     app.invoiceReason("Wrong invoice")
     QTest.qWait(30)
     app.invoiceConfirm()
