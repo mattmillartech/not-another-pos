@@ -1,7 +1,8 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 Item {
-    required property var app
+    required property Controller app
     Component { id: payoutEntryComponent; PayoutEntry { app: screen.app } }
     Component { id: payoutReviewComponent; PayoutReview { app: screen.app } }
     Component { id: payoutDoneComponent; PayoutDone { app: screen.app } }
@@ -38,7 +39,7 @@ Item {
         visible: !screen.v.clerkPayouts && screen.mode !== "done" && screen.mode !== "reverse" && screen.mode !== "export"
         Repeater {
             model: [["pay", "Pay out"], ["history", "History"], ["payees", "Payees"], ["kinds", "Kinds"], ["rates", "Rates"]]
-            Btn { width: 195; selected: screen.p.tab === modelData[0]; text: modelData[1]; onTapped: screen.app.payoutTab(modelData[0]) }
+            Btn { required property var modelData; width: 195; selected: screen.p.tab === modelData[0]; text: modelData[1]; onTapped: screen.app.payoutTab(modelData[0]) }
         }
     }
     Loader {
