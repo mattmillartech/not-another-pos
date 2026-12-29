@@ -547,7 +547,8 @@ def test_invoice_queries_drive_from_invoice_table_and_use_composite_index(till: 
     assert not any(step == "SCAN s" or step.startswith("SCAN s ") for step in one_plan)
 
     page_plan = plan_for(lambda: book.customer_page("", limit=4, offset=0))
-    assert any("SEARCH s USING COVERING INDEX sale_by_customer" in step for step in page_plan)
+    assert any("customer_recent" in step for step in page_plan)
+    assert not any("TEMP B-TREE" in step or "CORRELATED" in step for step in page_plan)
     assert not any("LEFT-JOIN" in step for step in page_plan)
 
     canonical_plan = plan_for(lambda: book.canonical_customer("Maple Hall"))

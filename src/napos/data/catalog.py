@@ -369,9 +369,11 @@ class CatalogStore:
         if not cleaned:
             raise ValueError("a stock correction needs a reason")
         with transaction(self.db):
+            if not self._counted(key):
+                return
             self._check_quantity(key, counted)
             difference = counted - self.stock(key)
-            if difference and self._counted(key):
+            if difference:
                 self._movement(key, "corrected", difference, None, cleaned)
 
     def receive(self, key: str, quantity: int, note: str) -> int:

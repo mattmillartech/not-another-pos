@@ -5190,64 +5190,64 @@ class Controller(
             self._apply_cash_step()
         return ""
 
-    @Slot()
-    def editShopName(self) -> None:
+    def _edit_shop_profile_field(
+        self,
+        text: str,
+        *,
+        title: str,
+        hint: str,
+        update: Callable[[ShopProfile, str], ShopProfile],
+        empty_error: str = "",
+    ) -> None:
         if not (self._elevated and self._screen == "shop"):
             return
 
-        def done(text: str) -> str:
-            if not text:
-                return "Type a shop name."
-            return self._save_shop_profile(replace(self.till.shop_profile, name=text))
+        def done(value: str) -> str:
+            if empty_error and not value:
+                return empty_error
+            return self._save_shop_profile(update(self.till.shop_profile, value))
 
-        self._naming = Naming(
-            "shop_profile",
+        self._open_naming("shop_profile", text, title=title, hint=hint, done=done)
+
+    @Slot()
+    def editShopName(self) -> None:
+        self._edit_shop_profile_field(
             self.till.shop_profile.name,
             title="Shop name",
             hint="Shown on the till screens and printed receipts.",
-            done=done,
+            update=lambda profile, text: replace(profile, name=text),
+            empty_error="Type a shop name.",
         )
-        self._emit()
 
     @Slot(int)
     def editReceiptHeader(self, line_index: int) -> None:
-        if not (self._elevated and self._screen == "shop") or line_index not in (0, 1):
+        if line_index not in (0, 1):
             return
         headers = list(self.till.shop_profile.header_lines)
         while len(headers) < 2:
             headers.append("")
 
-        def done(text: str) -> str:
+        def update(profile: ShopProfile, text: str) -> ShopProfile:
             updated = list(headers)
             updated[line_index] = text
             header = "\n".join(line for line in updated if line)
-            return self._save_shop_profile(replace(self.till.shop_profile, receipt_header=header))
+            return replace(profile, receipt_header=header)
 
-        self._naming = Naming(
-            "shop_profile",
+        self._edit_shop_profile_field(
             headers[line_index],
             title="Receipt header" if line_index == 0 else "Receipt header (line 2)",
             hint="Optional address, phone number, or tax ID. Leave blank to remove.",
-            done=done,
+            update=update,
         )
-        self._emit()
 
     @Slot()
     def editReceiptFooter(self) -> None:
-        if not (self._elevated and self._screen == "shop"):
-            return
-
-        def done(text: str) -> str:
-            return self._save_shop_profile(replace(self.till.shop_profile, receipt_footer=text))
-
-        self._naming = Naming(
-            "shop_profile",
+        self._edit_shop_profile_field(
             self.till.shop_profile.receipt_footer,
             title="Receipt footer",
             hint="Optional return policy or thank-you note. Leave blank to remove.",
-            done=done,
+            update=lambda profile, text: replace(profile, receipt_footer=text),
         )
-        self._emit()
 
     @Slot(int)
     def setCashStep(self, step: int) -> None:
