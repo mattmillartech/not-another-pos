@@ -43,21 +43,36 @@ Rectangle {
                 anchors.fill: parent
                 anchors.margins: 16
                 contentWidth: width
-                contentHeight: receiptText.implicitHeight
+                contentHeight: receiptCol.implicitHeight
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
 
-                Text {
-                    id: receiptText
+                Column {
+                    id: receiptCol
                     width: parent.width
-                    objectName: "modalReceiptPaper"
-                    font.family: Theme.receiptFamily
-                    font.pixelSize: Theme.fontBodySm
-                    lineHeight: 1.4
-                    color: Theme.textPrimary
-                    textFormat: Text.PlainText
-                    wrapMode: Text.Wrap
-                    text: modal.p.text || ""
+                    spacing: 14
+
+                    Text {
+                        id: receiptText
+                        width: parent.width
+                        objectName: "modalReceiptPaper"
+                        font.family: Theme.receiptFamily
+                        font.pixelSize: Theme.fontBodySm
+                        lineHeight: 1.4
+                        color: Theme.textPrimary
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        text: modal.p.text || ""
+                    }
+
+                    BarcodePreview {
+                        objectName: "modalReceiptBarcode"
+                        width: parent.width
+                        code: modal.p.barcode || ""
+                        bars: modal.p.barcodeBars || []
+                        totalModules: modal.p.barcodeModules || 0
+                        barHeight: 44
+                    }
                 }
             }
         }
