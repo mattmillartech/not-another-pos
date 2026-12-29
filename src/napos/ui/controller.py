@@ -1596,6 +1596,7 @@ class Controller(
             return
         self._elevated = False
         self._admin_actor = ""
+        self._clear_receipt_preview()
         self._editing_staff_limit = False
         self._editing_payout_limit = ""
         self._drop_new_rate()
@@ -2178,7 +2179,7 @@ class Controller(
 
     @Property(dict, notify=adminChanged)
     def admin(self) -> dict[str, Any]:
-        return self._admin_view() if self._screen == "admin" else {}
+        return self._admin_view() if self._screen == "admin" and self._elevated else {}
 
     @Property(dict, notify=changed)
     def view(self) -> dict[str, Any]:
@@ -2206,7 +2207,7 @@ class Controller(
             "cashStep": self.till.cash_step,
             "staffLimit": _percent(self.till.staff_discount_limit),
             "editingStaffLimit": self._editing_staff_limit,
-            "clerkLimits": self._clerk_limits_view() if self._screen == "staff" else {},
+            "clerkLimits": self._clerk_limits_view() if self._screen == "staff" and self._elevated else {},
             "editingPayoutLimit": self._editing_payout_limit,
             "payoutPanel": self._payout_panel,
             "payoutLimitTyped": money(self._typed_cents() or 0) if self._editing_payout_limit else "",
@@ -2228,23 +2229,25 @@ class Controller(
             "newCode": self._new_code_view(),
             "pay": self._pay_view(),
             "saved": self._saved,
-            "admin": self._admin_view() if self._screen == "admin" else {},
+            "admin": self._admin_view() if self._screen == "admin" and self._elevated else {},
             "adminHome": self._admin_home_view() if self._screen == "admin_home" and self._elevated else {},
             "hasAgent": self._agent is not None,
             "agentError": self._agent_error,
             "agent": self._agent.view() if self._screen == "agent" and self._elevated and self._agent else {},
-            "importing": self._importer.view() if self._screen == "import" else {},
-            "refund": self._refund_view() if self._screen == "refund" else {},
+            "importing": self._importer.view() if self._screen == "import" and self._elevated else {},
+            "refund": self._refund_view() if self._screen == "refund" and self._elevated else {},
             "correction": self._corrections.view() if self._screen == "correction" and self._elevated else {},
-            "close": self._close_view() if self._screen == "close" else {},
-            "closeDone": self._close_done_view() if self._screen == "close_done" else {},
-            "payouts": self._payouts_view() if self._screen == "payouts" else {},
-            "reports": self._reports_view() if self._screen == "reports" else {},
-            "invoices": self._invoices_view() if self._screen == "invoices" else {},
+            "close": self._close_view() if self._screen == "close" and self._elevated else {},
+            "closeDone": self._close_done_view() if self._screen == "close_done" and self._elevated else {},
+            "payouts": (
+                self._payouts_view() if self._screen == "payouts" and (self._elevated or self._clerk_payouts) else {}
+            ),
+            "reports": self._reports_view() if self._screen == "reports" and self._elevated else {},
+            "invoices": self._invoices_view() if self._screen == "invoices" and self._elevated else {},
             "customers": self._customers_view() if self._screen == "customers" and self._elevated else {},
-            "methods": self._methods_view() if self._screen == "methods" else {},
-            "staff": self._staff_ctrl.view() if self._screen == "staff" else {},
-            "shopSettings": self._shop_view() if self._screen == "shop" else {},
+            "methods": self._methods_view() if self._screen == "methods" and self._elevated else {},
+            "staff": self._staff_ctrl.view() if self._screen == "staff" and self._elevated else {},
+            "shopSettings": self._shop_view() if self._screen == "shop" and self._elevated else {},
             "hasHardware": self.hardware is not None,
             "devices": (
                 devices_view(
@@ -2254,7 +2257,7 @@ class Controller(
                     scanning=self._device_scan is not None and self._screen == "devices",
                     scanned=self._devices_scanned,
                 )
-                if self._screen == "devices"
+                if self._screen == "devices" and self._elevated
                 else {}
             ),
         }
@@ -3399,7 +3402,7 @@ class Controller(
 
     @Slot(str)
     def start(self, clerk: str) -> None:
-        if self.till.needs_setup:
+        if self.till.needs_setup or self._screen != "start" or self._lock is not None:
             return
         person = self.till.people.get(clerk)
         if person is None or person.admin or not person.active:
@@ -3408,6 +3411,8 @@ class Controller(
         if pending and clerk != pending.clerk:
             self._emit("Settle the unfinished checkout first.")
             return
+        self._elevated = False
+        self._admin_actor = ""
         if person.passcode:
             self._lock = Lock("clerk", clerk, then="sell", act=self._restore_checkout if pending else self._sign_in)
         elif pending:
@@ -3422,6 +3427,8 @@ class Controller(
         What an admin allowed on another clerk's basket is allowed again first, as when that
         clerk's held basket is resumed. Without the admin the basket is held for its own clerk.
         """
+        self._elevated = False
+        self._admin_actor = ""
         owner = self._owner
         if clerk != owner:
             self._undo = None  # what it would bring back was the other clerk's
@@ -5721,7 +5728,7 @@ class Controller(
         self._emit()
 
     def _receipt_preview_view(self) -> dict[str, Any]:
-        if not self._receipt_preview:
+        if not self._elevated or not self._receipt_preview:
             return {"open": False}
         screen = str(self._receipt_preview["screen"])
         number = int(self._receipt_preview["number"])
@@ -6064,6 +6071,8 @@ class Controller(
 
     @Slot(str)
     def pick(self, key: str) -> None:
+        if not self._elevated or self._screen != "admin":
+            return
         self._admin, self._pricing, self._editing_cost, self._editing_tare, self._entry = key, False, False, False, ""
         self._editing_threshold, self._viewing_history, self._history_page = False, False, 0
         self._editing_selling = False
@@ -6075,6 +6084,8 @@ class Controller(
 
     @Slot(int)
     def turnAdmin(self, by: int) -> None:
+        if not self._elevated or self._screen != "admin":
+            return
         last = self._admin_pages(len(self._admin_products())) - 1
         self._admin_page = max(0, min(min(self._admin_page, last) + by, last))
         self._emit()
@@ -7410,7 +7421,7 @@ class Controller(
 
     @Slot()
     def refundStoreCreditEnterCode(self) -> None:
-        if self._screen != "refund":
+        if not self._elevated or self._screen != "refund":
             return
 
         def take(text: str) -> str:
@@ -7981,7 +7992,12 @@ class Controller(
     @Slot()
     def printZReport(self) -> None:
         """Print or reprint the Z-report slip via ReceiptPrinter.print_receipt()."""
-        if self._screen != "close_done" or self.printer is None or self._close_done.get("printing"):
+        if (
+            not self._elevated
+            or self._screen != "close_done"
+            or self.printer is None
+            or self._close_done.get("printing")
+        ):
             return
         printer = self.printer
         lines = self._last_z_report
@@ -8024,7 +8040,7 @@ class Controller(
 
     @Slot(int)
     def closeDoneTurnMethods(self, by: int) -> None:
-        if self._screen != "close_done" or not self._close_done:
+        if not self._elevated or self._screen != "close_done" or not self._close_done:
             return
         count = len(self._close_done.get("byMethod", []))
         pages = max((count - 1) // CLOSE_DONE_METHOD_ROWS + 1, 1)
@@ -8034,7 +8050,7 @@ class Controller(
     @Slot()
     def closeDone(self) -> None:
         """Leave CloseDoneScreen: return to StartScreen (or Reports when opened from history)."""
-        if self._screen != "close_done":
+        if not self._elevated or self._screen != "close_done":
             return
         if self._close_done_from_history:
             self._close_done, self._last_z_report, self._close_done_method_page = {}, (), 0
