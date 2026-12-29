@@ -367,7 +367,23 @@ class InvoiceDesk:
             number = self.one.number
             self._leave()
             self.one = self.service.book.invoice(number)
-            self.page = max(0, min(self.page, self._pages() - 1))
+            if self.one.owed == 0:
+                self.tab = "paid"
+            elif self.tab == "paid":
+                self.tab = "unpaid"
+            self.page = self._page_of(number)
+
+    def _page_of(self, number: int) -> int:
+        today = self.today()
+        bounds = self._bounds()
+        pages = self._pages()
+        for page in range(pages):
+            found = self.service.book.invoices(
+                self.tab, ROWS, page * ROWS, query=self.query, bounds=bounds, today=today
+            )
+            if any(inv.number == number for inv in found):
+                return page
+        return max(0, min(self.page, pages - 1))
 
     # ----- what the screen reads -----
 
