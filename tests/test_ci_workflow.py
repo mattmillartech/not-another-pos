@@ -24,6 +24,36 @@ def _strip_yaml_comment(value: str) -> str:
     return value.split("#", 1)[0].strip()
 
 
+def _parse_workflow_concurrency(text: str) -> dict[str, str]:
+    """Return key -> value pairs from a workflow's top-level `concurrency` block."""
+    concurrency: dict[str, str] = {}
+    in_concurrency = False
+    concurrency_indent = 0
+
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+
+        if not in_concurrency:
+            if indent == 0 and re.match(r"^concurrency:\s*(?:#.*)?$", raw_line):
+                in_concurrency = True
+                concurrency_indent = indent
+            continue
+
+        if indent <= concurrency_indent:
+            break
+
+        match = re.match(r"^(?P<key>[A-Za-z0-9_-]+):\s*(?P<value>.*)$", stripped)
+        assert match, f"Expected key: value under concurrency:, got: {raw_line!r}"
+        value = _strip_yaml_comment(match.group("value")).strip("\"'")
+        concurrency[match.group("key")] = value
+
+    return concurrency
+
+
 def _parse_workflow_jobs(text: str) -> dict[str, list[str]]:
     """Return a mapping of job key -> raw body lines from a GitHub Actions workflow."""
     lines = text.splitlines()
@@ -388,3 +418,17 @@ def test_ci_workflow_limits_upload_artifact_retention_and_compression() -> None:
     assert not missing_zero_compression, (
         f"actions/upload-artifact steps missing `with: compression-level: 0` at lines: {missing_zero_compression}"
     )
+
+
+def test_ci_workflow_concurrency_groups_by_ref_and_only_cancels_pull_requests() -> None:
+    concurrency = _parse_workflow_concurrency(CI_WORKFLOW.read_text(encoding="utf-8"))
+    assert "group" in concurrency, "Expected top-level `concurrency.group` in .github/workflows/ci.yml"
+    assert "cancel-in-progress" in concurrency, (
+        "Expected top-level `concurrency.cancel-in-progress` in .github/workflows/ci.yml"
+    )
+
+    group = concurrency["group"]
+    assert "github.ref" in group, f"Expected `concurrency.group` to key on `github.ref`, got: {group!r}"
+    assert "github.sha" not in group, f"Expected `concurrency.group` not to reference `github.sha`, got: {group!r}"
+    assert group == "${{ github.workflow }}-${{ github.ref }}"
+    assert concurrency["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
