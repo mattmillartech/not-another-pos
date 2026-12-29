@@ -5876,6 +5876,21 @@ class Controller(
                 return
             self.refundOpen(sale_number)
             return
+        if (
+            self._screen == "refund"
+            and self._elevated
+            and self._desk.number is not None
+            and not self._desk.reviewing
+            and self._desk.done is None
+            and self._desk.typing is None
+            and not (self._lock or self._naming or self._drawer_action or self._receipt_preview)
+        ):
+            self._emit(
+                "Go back to Sales list to scan another receipt."
+                if parse_receipt_barcode(code) is not None
+                else "Scan products on the selling screen."
+            )
+            return
         if not self._scan_active():
             if self._screen == "sell":
                 first = "finish this first"
