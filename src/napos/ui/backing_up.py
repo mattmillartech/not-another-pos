@@ -14,13 +14,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QCoreApplication, QObject, QTimer, Slot
+from PySide6.QtCore import Property, QCoreApplication, QObject, QTimer, Signal, Slot
 from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from ..services import backups
-from ..services.till import SaveFailed, Till, writing
+from ..services.till import SaveFailed, writing
 from .importing import FolderPicker
-from .state import Good
+from .state import Good, ShellHost
 from .workers import DaemonPool
 
 # How often the till looks whether a backup is due or overdue: milliseconds. Looking costs nothing,
@@ -40,35 +40,25 @@ QML_IMPORT_MAJOR_VERSION = 1
 class BackupController(QObject):
     """Composed QObject behind BackupScreen.qml and the warning in the header."""
 
+    changed = Signal()
+
     def __init__(
         self,
+        host: ShellHost,
         *,
-        till: Till,
-        now: Callable[[], float],
-        screen: Callable[[], str],
-        elevated: Callable[[], bool],
         clear_good_message: Callable[[], None],
         default_folder: Callable[[], Path],
-        emit: Callable[[str], None],
         notify_changed: Callable[[], None],
-        run_action: Callable[..., None],
-        run_off_thread: Callable[..., object],
         backup_executor: Callable[[], DaemonPool],
         bg_executor: Callable[[], DaemonPool],
         rotate_backup_executor: Callable[[], None],
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
-        self._till = till
-        self._now = now
-        self._screen = screen
-        self._elevated = elevated
+        self._host = host
         self._clear_good_message = clear_good_message
         self._default_folder = default_folder
-        self._emit = emit
         self._notify_changed = notify_changed
-        self._run_action = run_action
-        self._run_off_thread = run_off_thread
         # Asked for each time: choosing another folder replaces the backup pool.
         self._backup_executor = backup_executor
         self._bg_executor = bg_executor
@@ -85,7 +75,7 @@ class BackupController(QObject):
         self._backup_timer.timeout.connect(self.tick)
 
     def start(self) -> None:
-        if self._till.backups is None:
+        if self._host.till.backups is None:
             return
         if QCoreApplication.instance() is not None:
             self._backup_timer.start()
@@ -106,26 +96,26 @@ class BackupController(QObject):
 
     @property
     def running(self) -> bool:
-        kept, picker = self._till.backups, self._backup_picker
+        kept, picker = self._host.till.backups, self._backup_picker
         return (kept is not None and kept.folder in self._copying) or (picker is not None and picker.busy)
 
     def warning(self) -> str:
-        kept = self._till.backups
-        if kept is None or self._till.needs_setup or not kept.overdue(self._now()):
+        kept = self._host.till.backups
+        if kept is None or self._host.till.needs_setup or not kept.overdue(self._host.now()):
             return ""
         return "NO BACKUP SET UP" if kept.folder is None else "BACKUP OVERDUE"
 
     @Slot()
     def tick(self) -> None:
-        kept = self._till.backups
-        if kept is None or self._till.needs_setup:
+        kept = self._host.till.backups
+        if kept is None or self._host.till.needs_setup:
             return
-        if kept.folder not in self._copying and kept.due(self._now()):  # choosing another holds up nothing
+        if kept.folder not in self._copying and kept.due(self._host.now()):  # choosing another holds up nothing
             self._back_up()
         self._tell_backups()
 
     def _backup_state(self) -> tuple[str, dict[str, Any]]:
-        return self.warning(), self._backups_view() if self._screen() == "backups" else {}
+        return self.warning(), self._backups_view() if self._host.screen() == "backups" else {}
 
     def note_told(self) -> None:
         """Remember what a redraw shows. Only `changed` makes every binding read again; a read alone does not.
@@ -133,13 +123,17 @@ class BackupController(QObject):
         Every change of screen comes through here. A folder picker lasts only while its screen is
         open and unlocked, and with it any choice still being made.
         """
-        if self._screen() != "backups" or not self._elevated():
+        if self._host.screen() != "backups" or not self._host.elevated():
             self._backup_picker = None
         self._told = self._backup_state()
 
-    def view(self) -> dict[str, Any]:
+    def shell_view(self) -> dict[str, Any]:
         warning, shown = self._backup_state()
-        return {"backupWarning": warning, "canBackUp": self._till.backups is not None, "backups": shown}
+        return {"backupWarning": warning, "canBackUp": self._host.till.backups is not None, "backups": shown}
+
+    @Property(dict, notify=changed)
+    def view(self) -> dict[str, Any]:
+        return self._backups_view() if self._host.screen() == "backups" and self._host.elevated() else {}
 
     def _tell_backups(self) -> None:
         if self._backup_state() != self._told:
@@ -151,11 +145,11 @@ class BackupController(QObject):
         It runs on the managed backup executor with cooperative cancellation and a bounded wait:
         a drive that has stopped answering must not keep the till from closing.
         """
-        kept = self._till.backups
-        if kept is None or kept.folder is None or self._till.needs_setup or self._last_copied:
+        kept = self._host.till.backups
+        if kept is None or kept.folder is None or self._host.till.needs_setup or self._last_copied:
             return
         self._last_copied = True
-        started = self._now()
+        started = self._host.now()
         job = kept.job(started)  # waits its turn behind one already being made
         cancelled = threading.Event()
 
@@ -190,7 +184,7 @@ class BackupController(QObject):
             self._backup_timed_out = True
             logging.getLogger(__name__).warning("the till closed without waiting any longer for its last backup")
         else:
-            kept.finished(started, error, self._now())
+            kept.finished(started, error, self._host.now())
 
     def _off_thread(
         self,
@@ -210,12 +204,12 @@ class BackupController(QObject):
             finally:
                 thread.name = previous
 
-        self._run_off_thread(named, done, executor=self._backup_executor() if executor is None else executor)
+        self._host.run_off_thread(named, done, executor=self._backup_executor() if executor is None else executor)
 
     def _back_up(self, *, manual: bool = False) -> None:
-        kept = self._till.backups
+        kept = self._host.till.backups
         assert kept is not None
-        started, folder = self._now(), kept.folder
+        started, folder = self._host.now(), kept.folder
         job = kept.job(started)
         assert folder is not None
         self._copying.add(folder)
@@ -224,11 +218,11 @@ class BackupController(QObject):
             self._copying.discard(folder)
             same_folder = kept.folder == folder
             if same_folder:  # not if the admin has chosen another since
-                kept.finished(started, error, self._now())
-                if error is not None and self._screen() == "backups":
+                kept.finished(started, error, self._host.now())
+                if error is not None and self._host.screen() == "backups":
                     self._clear_good_message()
-            if manual and error is None and same_folder and self._screen() == "backups" and self._elevated():
-                self._emit(Good("Backup saved."))
+            if manual and error is None and same_folder and self._host.screen() == "backups" and self._host.elevated():
+                self._host.emit(Good("Backup saved."))
             else:
                 self._tell_backups()
 
@@ -238,8 +232,8 @@ class BackupController(QObject):
     # ----- Admin > Backups -----
 
     def _backups_view(self) -> dict[str, Any]:
-        kept = self._till.backups
-        if kept is None or not self._elevated():
+        kept = self._host.till.backups
+        if kept is None or not self._host.elevated():
             return {}
         last = "Never"
         if kept.last_good is not None:
@@ -264,7 +258,7 @@ class BackupController(QObject):
     def _backup_does(self, act: Callable[[], str | None]) -> None:
         picker = self._backup_picker
         waiting = picker is not None and picker.busy
-        self._run_action("backups", act, allow=self._till.backups is not None and not waiting)
+        self._host.run_action("backups", act, allow=self._host.till.backups is not None and not waiting)
 
     def _picking(self, act: Callable[[FolderPicker], None]) -> None:
         picker = self._backup_picker
@@ -280,7 +274,7 @@ class BackupController(QObject):
     @Slot()
     def choose(self) -> None:
         def ask() -> None:
-            kept = self._till.backups
+            kept = self._host.till.backups
             start = kept.folder.parent if kept is not None and kept.folder is not None else None
             self._backup_picker = FolderPicker(self._default_folder())
             if start is not None and start.is_dir():
@@ -314,12 +308,12 @@ class BackupController(QObject):
         def cancel() -> None:
             self._backup_picker = None
 
-        self._run_action("backups", cancel, allow=self._till.backups is not None)
+        self._host.run_action("backups", cancel, allow=self._host.till.backups is not None)
 
     @Slot()
     def useHere(self) -> None:
         def use(picker: FolderPicker) -> None:
-            kept = self._till.backups
+            kept = self._host.till.backups
             assert kept is not None
             try:
                 with writing():
@@ -338,17 +332,17 @@ class BackupController(QObject):
                 if not problem:
                     try:
                         with writing():
-                            kept.chosen(folder, self._now())
+                            kept.chosen(folder, self._host.now())
                     except SaveFailed as failed:
                         problem = f"Not saved: {failed}"
                 if problem:
                     picker.error = problem
-                    self._emit(problem)
+                    self._host.emit(problem)
                     return
                 if self._copying:
                     self._rotate_backup_executor()
                 self._backup_picker = None
-                self._emit(Good("Backup folder chosen."))
+                self._host.emit(Good("Backup folder chosen."))
                 self.tick()
 
             self._off_thread(
@@ -362,7 +356,7 @@ class BackupController(QObject):
     @Slot()
     def backupNow(self) -> None:
         def now() -> None:
-            kept = self._till.backups
+            kept = self._host.till.backups
             assert kept is not None
             if kept.folder is not None and kept.folder not in self._copying:
                 self._back_up(manual=True)

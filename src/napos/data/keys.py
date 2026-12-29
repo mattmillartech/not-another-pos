@@ -80,7 +80,7 @@ def _tighten_key_permissions(path: Path, handle: int, info: os.stat_result) -> N
     raise PermissionError(f"{path} has unsafe permissions ({mode:04o}); restrict it to 0600 before continuing")
 
 
-def read_key(path: Path) -> bytes:
+def read_key(path: Path, *, repair_permissions: bool = True) -> bytes:
     """Read a private database key file without following links or reading unbounded data."""
     if os.name == "nt" and path.is_symlink():
         raise OSError(f"{path} is a link; its target is left alone")
@@ -95,6 +95,8 @@ def read_key(path: Path) -> bytes:
         if info.st_size != LENGTH:
             raise ValueError(f"{path} is not a database key")
         if os.name != "nt":
+            if not repair_permissions and info.st_mode & 0o077:
+                raise PermissionError("Unsafe key permissions")
             _tighten_key_permissions(path, handle, info)
     except BaseException:
         os.close(handle)

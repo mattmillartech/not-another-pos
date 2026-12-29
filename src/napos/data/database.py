@@ -1068,6 +1068,58 @@ MIGRATIONS = (
       OR EXISTS (SELECT 1 FROM payout_receipt WHERE payout_id = NEW.payout_id AND movement_id = NEW.movement_id)
     BEGIN SELECT RAISE(ABORT, 'payout receipts are never replaced'); END;
     """,
+    """
+    CREATE TABLE payout_limit_owner (
+        payout_id INTEGER PRIMARY KEY REFERENCES payout(id),
+        name TEXT NOT NULL
+    );
+    INSERT INTO payout_limit_owner SELECT id, authorised_by FROM payout;
+    CREATE TRIGGER payout_record_owner AFTER INSERT ON payout
+    BEGIN
+        INSERT INTO payout_limit_owner(payout_id, name) VALUES (NEW.id, NEW.authorised_by);
+    END;
+    CREATE INDEX payout_limit_by_name ON payout_limit_owner(name);
+    """,
+    """
+    ALTER TABLE customer ADD COLUMN latest_sale INTEGER NOT NULL DEFAULT 0;
+    UPDATE customer SET latest_sale = coalesce((SELECT max(id) FROM sale WHERE customer_id = customer.id), 0);
+    CREATE INDEX customer_recent ON customer(active, latest_sale DESC, name COLLATE NOCASE);
+    CREATE TRIGGER customer_note_sale AFTER INSERT ON sale WHEN NEW.customer_id IS NOT NULL
+    BEGIN
+        UPDATE customer SET latest_sale = NEW.id WHERE id = NEW.customer_id AND latest_sale < NEW.id;
+    END;
+    """,
+    # 48: trigger-maintained index of unpaid received stock movements for payout picking.
+    """
+    CREATE TABLE unpaid_stock_receipt (
+        movement_id INTEGER PRIMARY KEY REFERENCES stock_movement(id)
+    );
+    INSERT INTO unpaid_stock_receipt (movement_id)
+    SELECT m.id
+    FROM stock_movement m
+    WHERE m.kind = 'received'
+      AND NOT EXISTS (
+          SELECT 1 FROM payout_receipt l
+          WHERE l.movement_id = m.id
+            AND NOT EXISTS (SELECT 1 FROM payout r WHERE r.reverses = l.payout_id)
+      );
+    CREATE TRIGGER unpaid_stock_receipt_on_receive AFTER INSERT ON stock_movement
+    WHEN NEW.kind = 'received'
+    BEGIN
+        INSERT INTO unpaid_stock_receipt (movement_id) VALUES (NEW.id);
+    END;
+    CREATE TRIGGER unpaid_stock_receipt_on_pay AFTER INSERT ON payout_receipt
+    WHEN NOT EXISTS (SELECT 1 FROM payout r WHERE r.reverses = NEW.payout_id)
+    BEGIN
+        DELETE FROM unpaid_stock_receipt WHERE movement_id = NEW.movement_id;
+    END;
+    CREATE TRIGGER unpaid_stock_receipt_on_reverse AFTER INSERT ON payout
+    WHEN NEW.reverses IS NOT NULL
+    BEGIN
+        INSERT OR IGNORE INTO unpaid_stock_receipt (movement_id)
+        SELECT movement_id FROM payout_receipt WHERE payout_id = NEW.reverses;
+    END;
+    """,
 )
 
 
@@ -1096,6 +1148,11 @@ JOURNAL_SIZE_LIMIT = 64 * 1024 * 1024  # 64 MiB cap on retained WAL size
 MAX_PRE_MIGRATION_BACKUPS = 2
 
 
+def _casefold_compare(left: str, right: str) -> int:
+    a, b = left.casefold(), right.casefold()
+    return (a > b) - (a < b)
+
+
 def open_encrypted(target: Path | str, key: bytes, *, mode: str | None = None) -> Connection:
     """Open a SQLCipher connection with key, untrusted schema mode, in-memory temp storage, and busy timeout."""
     if mode is not None:
@@ -1108,6 +1165,7 @@ def open_encrypted(target: Path | str, key: bytes, *, mode: str | None = None) -
         connection.execute("PRAGMA trusted_schema = OFF")
         connection.execute("PRAGMA temp_store = MEMORY")
         connection.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
+        connection.create_collation("CASEFOLD", _casefold_compare)
     except BaseException:
         connection.close()
         raise
@@ -1464,6 +1522,9 @@ def check_copy(path: Path, key: bytes) -> tuple[int, int]:
         except sqlcipher.OperationalError:
             raise
         except sqlcipher.DatabaseError as error:
+            # A later schema page may be damaged even after the key opened page one.
+            if getattr(error, "sqlite_errorcode", None) != sqlcipher.SQLITE_NOTADB:
+                raise RuntimeError("the backup does not read back") from error
             raise WrongKey(f"{path} cannot be read with this key") from error
         if (
             check.execute("PRAGMA cipher_integrity_check").fetchall()

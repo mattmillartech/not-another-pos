@@ -90,6 +90,8 @@ class StaffStore:
             # Baskets still to be sold are theirs under the new name. Saved sales keep the name they had.
             for table in ("parked_cart", "pending_checkout"):
                 self.db.execute(f"UPDATE {table} SET clerk = ? WHERE clerk = ?", (new_name, old_name))
+            # Follow the person without rewriting the immutable authorisation record.
+            self.db.execute("UPDATE payout_limit_owner SET name = ? WHERE name = ?", (new_name, old_name))
             # Their own payout limits move with them.
             row = self.db.execute("SELECT value FROM setting WHERE name = 'payouts.clerk_own'").fetchone()
             own = json.loads(str(row[0]) if row and row[0] else "{}")
