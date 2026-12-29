@@ -15,6 +15,15 @@ Module {
         exports: ["Napos/BackupController 1.0"]
         isCreatable: false
         exportMetaObjectRevisions: [256]
+        Property {
+            name: "view"
+            type: "QVariantMap"
+            read: "view"
+            notify: "changed"
+            index: 0
+            isReadonly: true
+        }
+        Signal { name: "changed" }
         Method { name: "tick" }
         Method { name: "choose" }
         Method { name: "refreshChooser" }
@@ -1182,6 +1191,15 @@ Module {
         exports: ["Napos/StaffController 1.0"]
         isCreatable: false
         exportMetaObjectRevisions: [256]
+        Property {
+            name: "view"
+            type: "QVariantMap"
+            read: "view"
+            notify: "changed"
+            index: 0
+            isReadonly: true
+        }
+        Signal { name: "changed" }
         Method {
             name: "turn"
             Parameter { name: "a1"; type: "int" }

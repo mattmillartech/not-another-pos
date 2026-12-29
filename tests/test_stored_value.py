@@ -1233,3 +1233,21 @@ def test_entries_page_and_gift_cards_view_pagination(tmp_path: Path, qt_app: obj
     finally:
         ctrl.close()
         till.close()
+
+
+def test_retries_must_match_the_original_card_entry(tmp_path: Path) -> None:
+    store = _open_store(tmp_path)
+    sv = store.stored_value
+    code = "GC-1000-0001"
+    assert sv.issue(request="one", code=code, amount=500, clerk="Alex") == 500
+    assert sv.issue(request="one", code=code, amount=500, clerk="Alex") == 500
+    with pytest.raises(ValueError, match="already used"):
+        sv.issue(request="one", code=code, amount=501, clerk="Alex")
+    with pytest.raises(ValueError, match="already used"):
+        sv.issue(request="one", code=code, amount=500, clerk="Alex", kind="")
+    with pytest.raises(ValueError, match="already used"):
+        sv.reload(request="one", code=code, amount=500, clerk="Alex")
+    with pytest.raises(ValueError, match="already used"):
+        sv.issue(request="one", code="GC-1000-0002", amount=500, clerk="Alex")
+    assert sv.balance(code) == 500
+    store.db.close()

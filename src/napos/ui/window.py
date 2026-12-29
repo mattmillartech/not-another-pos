@@ -5,7 +5,7 @@ from __future__ import annotations
 from contextlib import suppress
 from pathlib import Path
 from time import monotonic
-from typing import Literal
+from typing import Literal, Protocol
 
 from PySide6.QtCore import QRect, Qt, QUrl
 from PySide6.QtGui import QCloseEvent, QFont, QFontDatabase, QGuiApplication, QKeyEvent, QScreen
@@ -14,6 +14,7 @@ from PySide6.QtQuick import QQuickView
 from ..devices import KeyboardScanner
 from .controller import Controller
 from .pictures import PICTURE_PROVIDER, PictureProvider
+from .state import InputMode
 
 RunMode = Literal["demo", "trial"]
 
@@ -98,7 +99,7 @@ class TillView(QQuickView):
                     self._scan_ended = at
                     event.accept()
                     return
-            elif editing and mode not in ("scan", "none"):
+            elif editing and mode not in (InputMode.SCAN, InputMode.NONE):
                 kb_scanner.reset()
             elif text:
                 if kb_scanner.starts_burst(at):
@@ -106,95 +107,174 @@ class TillView(QQuickView):
                     self._before_burst = controller.field_snapshot()
                 kb_scanner.key(text, at, repeated)
 
-        if mode in ("barcode", "name"):
-            if key == Qt.Key.Key_Escape:
-                if not repeated:
-                    controller.nameCancel()
-                event.accept()
-                return
-            if is_clear:
-                controller.nameClear()
-                event.accept()
-                return
-            if key == Qt.Key.Key_Backspace:
-                controller.nameBack()
-                event.accept()
-                return
-            if key in (Qt.Key.Key_Left, Qt.Key.Key_Right):
-                controller.nameStep(-1 if key == Qt.Key.Key_Left else 1)
-                event.accept()
-                return
-            if key in (Qt.Key.Key_Home, Qt.Key.Key_End):
-                controller.nameCursor(0 if key == Qt.Key.Key_Home else 1 << 30)
-                event.accept()
-                return
-            if is_enter:
-                if not repeated:
-                    controller.nameOk()
-                event.accept()
-                return
-            if mode == "barcode" and text == "\t":
-                event.accept()
-                return
-            if not ctrl and len(text) == 1 and text.isprintable():
-                controller.nameKey(text)
-                event.accept()
-                return
-            super().keyPressEvent(event)
+        handler = _KEY_HANDLERS.get(mode)
+        if handler is not None and handler(
+            controller, key, text, ctrl=ctrl, repeated=repeated, is_enter=is_enter, is_clear=is_clear
+        ):
+            event.accept()
             return
-
-        if mode == "lock":
-            if key == Qt.Key.Key_Escape:
-                if not repeated:
-                    controller.lockCancel()
-                event.accept()
-                return
-            if is_enter:
-                if not repeated:
-                    controller.lockOk()
-                event.accept()
-                return
-            if key == Qt.Key.Key_Backspace:
-                controller.lockBack()
-                event.accept()
-                return
-            if not ctrl and len(text) == 1 and text in "0123456789":
-                controller.lockKey(text)
-                event.accept()
-                return
-            super().keyPressEvent(event)
-            return
-
-        if mode == "setup":
-            if is_enter:
-                if not repeated:
-                    controller.setupOk()
-                event.accept()
-                return
-            if key == Qt.Key.Key_Backspace:
-                controller.setupBack()
-                event.accept()
-                return
-            if not ctrl and len(text) == 1 and text in "0123456789":
-                controller.setupKey(text)
-                event.accept()
-                return
-            super().keyPressEvent(event)
-            return
-
-        if mode == "keypad":
-            if key == Qt.Key.Key_Backspace:
-                controller.key("back")
-                event.accept()
-                return
-            if not ctrl and len(text) == 1 and text in "0123456789.:":
-                controller.key(text)
-                event.accept()
-                return
-            super().keyPressEvent(event)
-            return
-
         super().keyPressEvent(event)
+
+
+class _KeyHandler(Protocol):
+    def __call__(
+        self,
+        controller: Controller,
+        key: int,
+        text: str,
+        *,
+        ctrl: bool,
+        repeated: bool,
+        is_enter: bool,
+        is_clear: bool,
+    ) -> bool: ...
+
+
+def _handle_text_input(
+    controller: Controller,
+    key: int,
+    text: str,
+    *,
+    ctrl: bool,
+    repeated: bool,
+    is_enter: bool,
+    is_clear: bool,
+    absorb_tab: bool = False,
+) -> bool:
+    if key == Qt.Key.Key_Escape:
+        if not repeated:
+            controller.nameCancel()
+        return True
+    if is_clear:
+        controller.nameClear()
+        return True
+    if key == Qt.Key.Key_Backspace:
+        controller.nameBack()
+        return True
+    if key in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+        controller.nameStep(-1 if key == Qt.Key.Key_Left else 1)
+        return True
+    if key in (Qt.Key.Key_Home, Qt.Key.Key_End):
+        controller.nameCursor(0 if key == Qt.Key.Key_Home else 1 << 30)
+        return True
+    if is_enter:
+        if not repeated:
+            controller.nameOk()
+        return True
+    if absorb_tab and text == "\t":
+        return True
+    if not ctrl and len(text) == 1 and text.isprintable():
+        controller.nameKey(text)
+        return True
+    return False
+
+
+def _handle_barcode_input(
+    controller: Controller,
+    key: int,
+    text: str,
+    *,
+    ctrl: bool,
+    repeated: bool,
+    is_enter: bool,
+    is_clear: bool,
+) -> bool:
+    return _handle_text_input(
+        controller, key, text, ctrl=ctrl, repeated=repeated, is_enter=is_enter, is_clear=is_clear, absorb_tab=True
+    )
+
+
+def _handle_name_input(
+    controller: Controller,
+    key: int,
+    text: str,
+    *,
+    ctrl: bool,
+    repeated: bool,
+    is_enter: bool,
+    is_clear: bool,
+) -> bool:
+    return _handle_text_input(
+        controller, key, text, ctrl=ctrl, repeated=repeated, is_enter=is_enter, is_clear=is_clear, absorb_tab=False
+    )
+
+
+def _handle_lock_input(
+    controller: Controller,
+    key: int,
+    text: str,
+    *,
+    ctrl: bool,
+    repeated: bool,
+    is_enter: bool,
+    is_clear: bool,
+) -> bool:
+    if key == Qt.Key.Key_Escape:
+        if not repeated:
+            controller.lockCancel()
+        return True
+    if is_enter:
+        if not repeated:
+            controller.lockOk()
+        return True
+    if key == Qt.Key.Key_Backspace:
+        controller.lockBack()
+        return True
+    if not ctrl and len(text) == 1 and text in "0123456789":
+        controller.lockKey(text)
+        return True
+    return False
+
+
+def _handle_setup_input(
+    controller: Controller,
+    key: int,
+    text: str,
+    *,
+    ctrl: bool,
+    repeated: bool,
+    is_enter: bool,
+    is_clear: bool,
+) -> bool:
+    if is_enter:
+        if not repeated:
+            controller.setupOk()
+        return True
+    if key == Qt.Key.Key_Backspace:
+        controller.setupBack()
+        return True
+    if not ctrl and len(text) == 1 and text in "0123456789":
+        controller.setupKey(text)
+        return True
+    return False
+
+
+def _handle_keypad_input(
+    controller: Controller,
+    key: int,
+    text: str,
+    *,
+    ctrl: bool,
+    repeated: bool,
+    is_enter: bool,
+    is_clear: bool,
+) -> bool:
+    if key == Qt.Key.Key_Backspace:
+        controller.key("back")
+        return True
+    if not ctrl and len(text) == 1 and text in "0123456789.:":
+        controller.key(text)
+        return True
+    return False
+
+
+_KEY_HANDLERS: dict[InputMode, _KeyHandler] = {
+    InputMode.BARCODE: _handle_barcode_input,
+    InputMode.NAME: _handle_name_input,
+    InputMode.LOCK: _handle_lock_input,
+    InputMode.SETUP: _handle_setup_input,
+    InputMode.KEYPAD: _handle_keypad_input,
+}
 
 
 def make_view(controller: Controller, mode: RunMode | None = None) -> QQuickView:
