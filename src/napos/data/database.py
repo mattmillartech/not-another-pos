@@ -1089,7 +1089,38 @@ MIGRATIONS = (
         UPDATE customer SET latest_sale = NEW.id WHERE id = NEW.customer_id AND latest_sale < NEW.id;
     END;
     """,
-    # 48: local automatic promotion rules with schedules and bundles, plus parked/pending auto-promo snapshots
+    # 48: trigger-maintained index of unpaid received stock movements for payout picking.
+    """
+    CREATE TABLE unpaid_stock_receipt (
+        movement_id INTEGER PRIMARY KEY REFERENCES stock_movement(id)
+    );
+    INSERT INTO unpaid_stock_receipt (movement_id)
+    SELECT m.id
+    FROM stock_movement m
+    WHERE m.kind = 'received'
+      AND NOT EXISTS (
+          SELECT 1 FROM payout_receipt l
+          WHERE l.movement_id = m.id
+            AND NOT EXISTS (SELECT 1 FROM payout r WHERE r.reverses = l.payout_id)
+      );
+    CREATE TRIGGER unpaid_stock_receipt_on_receive AFTER INSERT ON stock_movement
+    WHEN NEW.kind = 'received'
+    BEGIN
+        INSERT INTO unpaid_stock_receipt (movement_id) VALUES (NEW.id);
+    END;
+    CREATE TRIGGER unpaid_stock_receipt_on_pay AFTER INSERT ON payout_receipt
+    WHEN NOT EXISTS (SELECT 1 FROM payout r WHERE r.reverses = NEW.payout_id)
+    BEGIN
+        DELETE FROM unpaid_stock_receipt WHERE movement_id = NEW.movement_id;
+    END;
+    CREATE TRIGGER unpaid_stock_receipt_on_reverse AFTER INSERT ON payout
+    WHEN NEW.reverses IS NOT NULL
+    BEGIN
+        INSERT OR IGNORE INTO unpaid_stock_receipt (movement_id)
+        SELECT movement_id FROM payout_receipt WHERE payout_id = NEW.reverses;
+    END;
+    """,
+    # 49: local automatic promotion rules with schedules and bundles, plus parked/pending auto-promo snapshots
     """
     CREATE TABLE promotion (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
