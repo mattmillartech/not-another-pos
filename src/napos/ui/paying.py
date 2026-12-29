@@ -27,6 +27,13 @@ MOST_VOUCHERS = 40  # in one payment
 CUSTOMERS = 4  # saved customers on one page
 
 
+def split_error(amount: int, due: int) -> str:
+    """Plain-language validation message when a typed split exceeds the remaining balance."""
+    if due > 0 and amount > due:
+        return f"Split amount cannot exceed {money(due)}."
+    return ""
+
+
 @dataclass
 class Billing:
     """An invoice being made out for the sale on screen, or for part of it."""
@@ -104,6 +111,12 @@ class PayingController(QObject):
         self._vouchers = 1
         self._billing: Billing | None = None
         self._gc_code = ""
+        self._gc_amount_edited = False
+
+    def note_gift_card_edit(self) -> None:
+        """Record that the clerk explicitly edited or cleared the gift card split amount."""
+        if self._session.pay_mode == "giftcard":
+            self._gc_amount_edited = True
 
     # ----- cards -----
 
@@ -133,6 +146,9 @@ class PayingController(QObject):
         if self._session.pay_mode != "others":
             self._session.pay_mode = "others"
             self._session.entry = ""
+        if problem := split_error(self._session.split_amount(), self._session.sale.due):
+            self._host.emit(problem)
+            return
         self._session.staged_card = method
         self._session.reversing = False
         self._host.emit()
@@ -150,6 +166,9 @@ class PayingController(QObject):
         """Start the card payment, once a card that is an exception has been agreed to."""
         if self._settle_first() or not self._can_stage:
             return
+        if problem := split_error(self._session.split_amount(), self._session.sale.due):
+            self._host.emit(problem)
+            return
         method = self._session.staged_card or CARDS[0]
         if method in EXCEPTIONS:
             self._session.pay_mode = "exception"
@@ -164,6 +183,9 @@ class PayingController(QObject):
 
     def _start_card(self, method: str) -> None:
         amount = self._session.split_amount()
+        if problem := split_error(amount, self._session.sale.due):
+            self._host.emit(problem)
+            return
         problem = self._session.pay_step(lambda: self._session.sale.start_card(method, amount))
         if problem:  # nothing may go into the terminal that a restart would not know of
             self._host.emit(f"Card payment not started, because it could not be saved: {problem}")
@@ -322,6 +344,8 @@ class PayingController(QObject):
                 return str(error)
             if problem := self._session.gc_guess(code):
                 return problem
+            if self._gc_code and code != self._gc_code and not self._session.entry:
+                self._gc_amount_edited = False
             self._gc_code = code
             return ""
 
@@ -346,6 +370,8 @@ class PayingController(QObject):
         if problem := self._session.gc_guess(code):
             self._host.emit(problem)
             return
+        if self._gc_code and code != self._gc_code and not self._session.entry:
+            self._gc_amount_edited = False
         self._gc_code = code
         self._host.emit()
 
@@ -363,8 +389,9 @@ class PayingController(QObject):
         balance = summary.balance
         if balance <= 0:
             return code, 0, 0, f"Gift card {code} has $0.00 remaining."
+        entry = self._session.entry
         typed = self._session.typed_cents()
-        applying = typed if typed is not None and typed > 0 else min(balance, sale.due)
+        applying = (typed if typed is not None else 0) if entry or self._gc_amount_edited else min(balance, sale.due)
         try:
             check_redemption(balance, applying, sale.due)
         except ValueError as error:
@@ -378,14 +405,29 @@ class PayingController(QObject):
         found = bool(code) and (balance > 0 or problem.endswith("$0.00 remaining."))
         ready = found and applying > 0 and not problem
         remaining = max(balance - applying, 0) if found else 0
+        entry = self._session.entry
+        typed_cents = self._session.typed_cents()
+        typed_text = (
+            money(typed_cents) if typed_cents is not None else ("$0.00" if (entry or self._gc_amount_edited) else "")
+        )
+        if ready:
+            reason = ""
+        elif not found:
+            reason = "Enter a gift card code"
+        elif balance <= 0:
+            reason = "Card has no balance"
+        else:
+            reason = "Check amount"
         return {
             "code": code,
             "found": found,
+            "typed": typed_text,
             "balance": money(balance),
             "applying": money(applying),
             "remaining": money(remaining),
             "ready": ready,
-            "action": f"Redeem {money(applying)} from gift card" if ready else "Enter a gift card code",
+            "action": f"Redeem {money(applying)} from gift card" if ready else "Redeem gift card",
+            "reason": reason,
             "problem": problem,
         }
 
@@ -419,6 +461,9 @@ class PayingController(QObject):
             self._host.emit("This sale has an invoice already. Reverse the payments to change it.")
             return
         amount = self._session.split_amount() if self._session.pay_mode == "others" else self._session.sale.due
+        if problem := split_error(amount, self._session.sale.due):
+            self._host.emit(problem)
+            return
         self.reset()
         self._session.pay_mode = "invoice"
         self._billing = Billing(
