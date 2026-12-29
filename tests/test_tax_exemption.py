@@ -614,8 +614,13 @@ def test_qml_tax_exemption_panel_renders_without_overlap_or_clipping(
         root = cast(QQuickItem, shop.view.rootObject())
         assert root is not None
 
-        # Tapping long reason tiles keeps them centered without rightText or clipping.
-        for reason in ("Charity / non-profit", "School / government", "Reseller"):
+        # Verify all five preset reason buttons render without clipping, including the full-width fifth button.
+        words = shop.words()
+        for reason in TAX_EXEMPT_REASONS:
+            assert any(w.text == reason and not w.cut for w in words), reason
+
+        # Tapping reason tiles keeps them centered without rightText or clipping.
+        for reason in ("Charity / non-profit", "School / government", "Other", "Reseller"):
             shop.tap(reason)
             assert cast(dict[str, Any], shop.app.view)["taxExemptPanel"]["reason"] == reason
             words = shop.words()
@@ -625,7 +630,6 @@ def test_qml_tax_exemption_panel_renders_without_overlap_or_clipping(
             assert tile is not None
             assert tile.property("rightText") == ""
             assert tile.property("selected") is True
-
         words = shop.words()
         assert any(w.text == "Tax exemption" and not w.cut for w in words)
         assert any(w.text == "Apply tax-exempt" and not w.cut for w in words)
