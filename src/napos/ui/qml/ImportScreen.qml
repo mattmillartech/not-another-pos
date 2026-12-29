@@ -1,8 +1,9 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 Item {
     id: componentRoot
-    required property var app
+    required property Controller app
     property var v: componentRoot.app.view
     property var imp: v.importing
 
@@ -13,8 +14,8 @@ Item {
         admin: true
         section: true
         title: "Import CSV"
-        backText: imp.step === "done" ? "" : "Products"
-        navEnabled: !imp.busy
+        backText: componentRoot.imp.step === "done" ? "" : "Products"
+        navEnabled: !componentRoot.imp.busy
         onBack: componentRoot.app.go("admin")
     }
 
@@ -32,6 +33,8 @@ Item {
             ]
             // Plain text over a line: nothing here can be tapped, so nothing looks like a button.
             Item {
+                id: delegateItem
+                required property var modelData
                 width: 246
                 height: 48
                 Label {
@@ -39,15 +42,15 @@ Item {
                     height: 38
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
-                    font.bold: imp.step === modelData.key
-                    color: imp.step === modelData.key ? Theme.selected : Theme.textMuted
-                    text: modelData.label
+                    font.bold: componentRoot.imp.step === delegateItem.modelData.key
+                    color: componentRoot.imp.step === delegateItem.modelData.key ? Theme.selected : Theme.textMuted
+                    text: delegateItem.modelData.label
                 }
                 Rectangle {
                     y: 40
                     width: 246
-                    height: imp.step === modelData.key ? 4 : 1
-                    color: imp.step === modelData.key ? Theme.selected : Theme.border
+                    height: componentRoot.imp.step === delegateItem.modelData.key ? 4 : 1
+                    color: componentRoot.imp.step === delegateItem.modelData.key ? Theme.selected : Theme.border
                 }
             }
         }
@@ -55,14 +58,16 @@ Item {
 
     // STEP 1: Choose CSV file from local or USB storage
     Item {
-        visible: imp.step === "files"
+        visible: componentRoot.imp.step === "files"
         x: 0; y: 120; width: 1024; height: 648
 
         FolderList {
             x: 8
-            f: imp
+            f: componentRoot.imp
+            showRefresh: true
             empty: "No CSV files or folders here. Tap Export starter template to create a sample file, or choose another folder."
             onUp: componentRoot.app.importUp()
+            onRefresh: componentRoot.app.importRefresh()
             onPicked: function(path) { componentRoot.app.importSelectFile(path) }
             onRoot: function(path) { componentRoot.app.importBrowse(path) }
             onTurned: function(delta) { componentRoot.app.importTurn(delta) }
@@ -73,15 +78,15 @@ Item {
             Label { font.bold: true; text: "Import mode" }
             Btn {
                 y: 32; width: 400; height: 64
-                selected: imp.mode === "upsert"
-                enabled: !imp.busy
+                selected: componentRoot.imp.mode === "upsert"
+                enabled: !componentRoot.imp.busy
                 text: "Update and add (upsert by key)"
                 onTapped: componentRoot.app.importSetMode("upsert")
             }
             Btn {
                 y: 104; width: 400; height: 64
-                selected: imp.mode === "add_only"
-                enabled: !imp.busy
+                selected: componentRoot.imp.mode === "add_only"
+                enabled: !componentRoot.imp.busy
                 text: "Add new only (reject existing keys)"
                 onTapped: componentRoot.app.importSetMode("add_only")
             }
@@ -89,13 +94,13 @@ Item {
             Label { y: 188; font.bold: true; text: "Templates & export" }
             Btn {
                 y: 220; width: 400; height: 64
-                enabled: !imp.busy
+                enabled: !componentRoot.imp.busy
                 text: "Export starter template (.csv)"
                 onTapped: componentRoot.app.exportTemplate()
             }
             Btn {
                 y: 292; width: 400; height: 64
-                enabled: !imp.busy
+                enabled: !componentRoot.imp.busy
                 text: "Export current catalogue (.csv)"
                 onTapped: componentRoot.app.exportCatalog()
             }
@@ -105,15 +110,15 @@ Item {
                 width: 400
                 wrapMode: Text.WordWrap
                 font.bold: true
-                color: imp.error ? Theme.danger : Theme.primary
-                text: imp.error || imp.notice || ""
+                color: componentRoot.imp.error ? Theme.danger : Theme.primary
+                text: componentRoot.imp.error || componentRoot.imp.notice || ""
             }
         }
     }
 
     // STEP 2: Auto-mapped columns with touch-friendly paged controls
     Item {
-        visible: imp.step === "mapping"
+        visible: componentRoot.imp.step === "mapping"
         x: 0; y: 120; width: 1024; height: 648
 
         Row {
@@ -123,50 +128,52 @@ Item {
                 verticalAlignment: Text.AlignVCenter
                 wrapMode: Text.WordWrap
                 font.bold: true
-                text: (imp.fileName || "") + " (" + (imp.rowCount || 0) + " rows) \u00b7 " + (imp.presetLabel || "")
+                text: (componentRoot.imp.fileName || "") + " (" + (componentRoot.imp.rowCount || 0) + " rows) \u00b7 " + (componentRoot.imp.presetLabel || "")
             }
-            Btn { width: 112; height: 56; size: 16; selected: imp.preset === "native"; text: "Native"; enabled: !imp.busy; onTapped: componentRoot.app.importSetPreset("native") }
-            Btn { width: 112; height: 56; size: 16; selected: imp.preset === "square"; text: "Square"; enabled: !imp.busy; onTapped: componentRoot.app.importSetPreset("square") }
-            Btn { width: 112; height: 56; size: 16; selected: imp.preset === "shopify"; text: "Shopify"; enabled: !imp.busy; onTapped: componentRoot.app.importSetPreset("shopify") }
+            Btn { width: 112; height: 56; size: 16; selected: componentRoot.imp.preset === "native"; text: "Native"; enabled: !componentRoot.imp.busy; onTapped: componentRoot.app.importSetPreset("native") }
+            Btn { width: 112; height: 56; size: 16; selected: componentRoot.imp.preset === "square"; text: "Square"; enabled: !componentRoot.imp.busy; onTapped: componentRoot.app.importSetPreset("square") }
+            Btn { width: 112; height: 56; size: 16; selected: componentRoot.imp.preset === "shopify"; text: "Shopify"; enabled: !componentRoot.imp.busy; onTapped: componentRoot.app.importSetPreset("shopify") }
             Btn {
                 width: 260; height: 56; size: 16
-                selected: imp.mode === "add_only"
-                enabled: !imp.busy
-                text: imp.mode === "upsert" ? "Mode: Update & add" : "Mode: Add new only"
-                onTapped: componentRoot.app.importSetMode(imp.mode === "upsert" ? "add_only" : "upsert")
+                selected: componentRoot.imp.mode === "add_only"
+                enabled: !componentRoot.imp.busy
+                text: componentRoot.imp.mode === "upsert" ? "Mode: Update & add" : "Mode: Add new only"
+                onTapped: componentRoot.app.importSetMode(componentRoot.imp.mode === "upsert" ? "add_only" : "upsert")
             }
         }
 
         Label { x: 8; y: 64; width: 252; font.bold: true; color: Theme.textSecondary; text: "Product field" }
         Label { x: 268; y: 64; width: 400; font.bold: true; color: Theme.textSecondary; text: "CSV column (< and > to change)" }
-        Label { x: 680; y: 64; width: 336; font.bold: true; color: Theme.textSecondary; text: "First row sample" }
+        Label { x: 680; y: 64; width: 336; font.bold: true; color: Theme.textSecondary; text: "Sample value" }
 
         Column {
             x: 8; y: 96; spacing: 8
             Repeater {
-                model: imp.mapRows || []
+                model: componentRoot.imp.mapRows || []
                 Item {
+                    id: delegateItem2
+                    required property var modelData
                     width: 1008; height: 64
                     Label {
                         width: 252; height: 64
                         verticalAlignment: Text.AlignVCenter
                         font.bold: true
-                        text: modelData.label
+                        text: delegateItem2.modelData.label
                     }
-                    Btn { x: 260; width: 64; height: 64; size: 24; enabled: !imp.busy; text: "<"; onTapped: componentRoot.app.importCycleColumnBack(modelData.field) }
-                    Btn { x: 596; width: 64; height: 64; size: 24; enabled: !imp.busy; text: ">"; onTapped: componentRoot.app.importCycleColumn(modelData.field) }
+                    Btn { x: 260; width: 64; height: 64; size: 24; enabled: !componentRoot.imp.busy; text: "<"; onTapped: componentRoot.app.importCycleColumnBack(delegateItem2.modelData.field) }
+                    Btn { x: 596; width: 64; height: 64; size: 24; enabled: !componentRoot.imp.busy; text: ">"; onTapped: componentRoot.app.importCycleColumn(delegateItem2.modelData.field) }
                     Btn {
                         x: 332; width: 256; height: 64
-                        selected: modelData.column !== "(unmapped)"
-                        enabled: !imp.busy
-                        text: modelData.column
-                        onTapped: componentRoot.app.importCycleColumn(modelData.field)
+                        selected: delegateItem2.modelData.column !== "(unmapped)"
+                        enabled: !componentRoot.imp.busy
+                        text: delegateItem2.modelData.column
+                        onTapped: componentRoot.app.importCycleColumn(delegateItem2.modelData.field)
                     }
                     Label {
                         x: 672; width: 336; height: 64
                         verticalAlignment: Text.AlignVCenter
                         color: Theme.textSecondary
-                        text: modelData.sample
+                        text: delegateItem2.modelData.sample
                     }
                 }
             }
@@ -176,28 +183,28 @@ Item {
             x: 8; y: 540; width: 1008
             color: Theme.danger
             font.bold: true
-            text: imp.error || ""
+            text: componentRoot.imp.error || componentRoot.imp.missingRequiredText || componentRoot.imp.notice || ""
         }
 
         Row {
             x: 8; y: 576; spacing: 8
-            Btn { width: 140; height: 64; text: "Previous step"; enabled: !imp.busy; onTapped: componentRoot.app.importBack() }
+            Btn { width: 140; height: 64; text: "Previous step"; enabled: !componentRoot.imp.busy; onTapped: componentRoot.app.importBack() }
             Pager {
-                page: imp.mapPage || 0
-                pages: imp.mapPages || 1
+                page: componentRoot.imp.mapPage || 0
+                pages: componentRoot.imp.mapPages || 1
                 buttonWidth: 140
                 labelWidth: 160
                 barHeight: 64
-                controlsEnabled: !imp.busy
+                controlsEnabled: !componentRoot.imp.busy
                 onTurned: function(delta) { componentRoot.app.importTurn(delta) }
             }
-            Btn { width: 396; height: 64; primary: true; text: "Preview import"; enabled: !imp.busy; onTapped: componentRoot.app.importRunPreview() }
+            Btn { width: 396; height: 64; primary: true; text: "Preview import"; enabled: !!componentRoot.imp.canPreview; onTapped: componentRoot.app.importRunPreview() }
         }
     }
 
     // STEP 3: Dry-run preview and atomic commit
     Item {
-        visible: imp.step === "preview"
+        visible: componentRoot.imp.step === "preview"
         x: 0; y: 120; width: 1024; height: 648
 
         Row {
@@ -206,16 +213,16 @@ Item {
                 width: 520; height: 56
                 verticalAlignment: Text.AlignVCenter
                 font.bold: true
-                text: "New: " + (imp.newCount || 0) + "   Update: " + (imp.updateCount || 0) + "   Same: " + (imp.unchangedCount || 0) + "   Errors: " + (imp.errorCount || 0)
+                text: "New: " + (componentRoot.imp.newCount || 0) + "   Update: " + (componentRoot.imp.updateCount || 0) + "   Same: " + (componentRoot.imp.unchangedCount || 0) + "   Errors: " + (componentRoot.imp.errorCount || 0)
             }
-            Btn { width: 120; height: 56; size: 16; selected: imp.filterMode === "all"; text: "All"; enabled: !imp.busy; onTapped: componentRoot.app.importSetFilter("all") }
-            Btn { width: 160; height: 56; size: 16; selected: imp.filterMode === "changes"; text: "Changes"; enabled: !imp.busy; onTapped: componentRoot.app.importSetFilter("changes") }
+            Btn { width: 120; height: 56; size: 16; selected: componentRoot.imp.filterMode === "all"; text: "All"; enabled: !componentRoot.imp.busy; onTapped: componentRoot.app.importSetFilter("all") }
+            Btn { width: 160; height: 56; size: 16; selected: componentRoot.imp.filterMode === "changes"; text: "Changes"; enabled: !componentRoot.imp.busy; onTapped: componentRoot.app.importSetFilter("changes") }
             Btn {
                 width: 184; height: 56; size: 16
-                selected: imp.filterMode === "errors"
-                danger: (imp.errorCount || 0) > 0
-                text: "Errors (" + (imp.errorCount || 0) + ")"
-                enabled: !imp.busy
+                selected: componentRoot.imp.filterMode === "errors"
+                danger: (componentRoot.imp.errorCount || 0) > 0
+                text: "Errors (" + (componentRoot.imp.errorCount || 0) + ")"
+                enabled: !componentRoot.imp.busy
                 onTapped: componentRoot.app.importSetFilter("errors")
             }
         }
@@ -223,8 +230,10 @@ Item {
         Column {
             x: 8; y: 68; spacing: 8
             Repeater {
-                model: imp.previewRows || []
+                model: componentRoot.imp.previewRows || []
                 Rectangle {
+                    id: delegateItem3
+                    required property var modelData
                     width: 1008
                     height: 72
                     radius: Theme.radiusMd
@@ -234,36 +243,50 @@ Item {
 
                     Rectangle {
                         x: 10; y: 16; width: 92; height: 40; radius: Theme.radiusSm
-                        color: modelData.action === "add" ? Theme.primary : modelData.action === "update" ? Theme.selected : modelData.action === "error" ? Theme.danger : Theme.textSubtle
+                        color: delegateItem3.modelData.action === "add" ? Theme.primary : delegateItem3.modelData.action === "update" ? Theme.selected : delegateItem3.modelData.action === "error" ? Theme.danger : Theme.textSubtle
                         Label {
                             anchors.centerIn: parent
                             font.pixelSize: Theme.fontBodySm
                             font.bold: true
                             color: Theme.textOnDark
-                            text: modelData.badge
+                            text: delegateItem3.modelData.badge
                         }
                     }
                     Label {
                         x: 114; y: 8; width: 760
                         font.pixelSize: Theme.fontBody
                         font.bold: true
-                        text: modelData.title
+                        text: delegateItem3.modelData.title
                     }
                     Label {
                         x: 880; y: 8; width: 116
                         horizontalAlignment: Text.AlignRight
                         font.pixelSize: Theme.fontBody
                         font.bold: true
-                        text: modelData.price
+                        text: delegateItem3.modelData.price
                     }
                     Label {
                         x: 114; y: 38; width: 882
                         font.pixelSize: Theme.fontMd
-                        color: modelData.action === "error" ? Theme.danger : Theme.textSecondary
-                        text: modelData.detail
+                        color: delegateItem3.modelData.action === "error" ? Theme.danger : Theme.textSecondary
+                        text: delegateItem3.modelData.detail
                     }
                 }
             }
+        }
+
+        Label {
+            visible: !!componentRoot.imp.hasPreview && (componentRoot.imp.previewRows || []).length === 0
+            x: 8; y: 120; width: 1008
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.WordWrap
+            font.pixelSize: Theme.fontBody
+            color: Theme.textMuted
+            text: componentRoot.imp.filterMode === "errors"
+                ? "No errors found in this CSV."
+                : componentRoot.imp.filterMode === "changes"
+                    ? "No additions or updates in this view."
+                    : "No rows to preview."
         }
 
         Label {
@@ -271,40 +294,46 @@ Item {
             verticalAlignment: Text.AlignVCenter
             font.pixelSize: Theme.fontMd
             font.bold: true
-            color: (imp.error || ((imp.errorCount || 0) > 0 && !imp.notice)) ? Theme.danger : Theme.primary
-            text: imp.error || imp.notice || (
-                (imp.errorCount || 0) > 0
-                    ? ("Commit blocked: fix " + imp.errorCount + " error(s) in the CSV, or export the error report.")
-                    : (!imp.canCommit ? "Nothing to import: all rows match the current catalogue." : "Ready to import."
-                        + (imp.stockCount ? " " + imp.stockCount + " stock count(s) will be corrected." : "")
-                        + (imp.skippedCount ? " " + imp.skippedCount + " picture-only row(s) left out." : ""))
+            color: (componentRoot.imp.error || ((componentRoot.imp.errorCount || 0) > 0 && !componentRoot.imp.notice)) ? Theme.danger : Theme.primary
+            text: componentRoot.imp.error || componentRoot.imp.notice || (!componentRoot.imp.hasPreview ? "Reload the file to review changes." :
+                (componentRoot.imp.errorCount || 0) > 0
+                    ? ("Commit blocked: fix " + componentRoot.imp.errorCount + " error(s) in the CSV, or export the error report.")
+                    : (!componentRoot.imp.canCommit ? "Nothing to import: all rows match the current catalogue." : "Ready to import."
+                        + (componentRoot.imp.stockCount ? " " + componentRoot.imp.stockCount + " stock count(s) will be corrected." : "")
+                        + (componentRoot.imp.skippedCount ? " " + componentRoot.imp.skippedCount + " picture-only row(s) left out." : ""))
             )
         }
 
         Row {
             x: 8; y: 576; spacing: 8
-            Btn { width: 120; height: 64; text: "Previous step"; enabled: !imp.busy; onTapped: componentRoot.app.importBack() }
+            Btn { width: 116; height: 64; text: "Previous step"; enabled: !componentRoot.imp.busy; onTapped: componentRoot.app.importBack() }
             Pager {
-                page: imp.previewPage || 0
-                pages: imp.previewPages || 1
-                buttonWidth: 120
-                labelWidth: 116
+                page: componentRoot.imp.previewPage || 0
+                pages: componentRoot.imp.previewPages || 1
+                buttonWidth: 96
+                labelWidth: 104
                 barHeight: 64
-                controlsEnabled: !imp.busy
-                pageText: ((imp.previewPage || 0) + 1) + " / " + (imp.previewPages || 1)
+                controlsEnabled: !componentRoot.imp.busy
+                pageText: ((componentRoot.imp.previewPage || 0) + 1) + " / " + (componentRoot.imp.previewPages || 1)
                 onTurned: function(delta) { componentRoot.app.importTurn(delta) }
             }
             Btn {
-                width: 196; height: 64
-                danger: (imp.errorCount || 0) > 0
-                enabled: (imp.errorCount || 0) > 0 && !imp.busy
+                width: 132; height: 64
+                enabled: !componentRoot.imp.busy
+                text: "Reload CSV"
+                onTapped: componentRoot.app.importReloadFile()
+            }
+            Btn {
+                width: 164; height: 64
+                danger: (componentRoot.imp.errorCount || 0) > 0
+                enabled: (componentRoot.imp.errorCount || 0) > 0 && !componentRoot.imp.busy
                 text: "Export errors"
                 onTapped: componentRoot.app.importExportErrors()
             }
             Btn {
-                width: 296; height: 64
+                width: 252; height: 64
                 primary: true
-                enabled: !!imp.canCommit
+                enabled: !!componentRoot.imp.canCommit
                 text: "Commit import"
                 onTapped: componentRoot.app.importCommit()
             }
@@ -313,7 +342,7 @@ Item {
 
     // STEP 4: Done
     Item {
-        visible: imp.step === "done"
+        visible: componentRoot.imp.step === "done"
         x: 0; y: 120; width: 1024; height: 648
 
         Rectangle {
@@ -327,7 +356,7 @@ Item {
                 Label { font.pixelSize: Theme.fontH1; font.bold: true; color: Theme.primary; text: "Catalogue import complete" }
                 Label {
                     font.pixelSize: Theme.fontHeading
-                    text: "Added: " + (imp.doneAdded || 0) + "    Updated: " + (imp.doneUpdated || 0) + "    Unchanged: " + (imp.doneUnchanged || 0)
+                    text: "Added: " + (componentRoot.imp.doneAdded || 0) + "    Updated: " + (componentRoot.imp.doneUpdated || 0) + "    Unchanged: " + (componentRoot.imp.doneUnchanged || 0)
                 }
                 Label {
                     width: 636
@@ -342,7 +371,7 @@ Item {
                     wrapMode: Text.WordWrap
                     font.bold: true
                     color: Theme.danger
-                    text: imp.doneNotice || ""
+                    text: componentRoot.imp.doneNotice || ""
                 }
             }
         }
@@ -356,7 +385,7 @@ Item {
 
     // Busy overlay while off-UI-thread work runs
     BusyOverlay {
-        visible: !!imp.busy
-        text: imp.busyText || "Working..."
+        visible: !!componentRoot.imp.busy
+        text: componentRoot.imp.busyText || "Working..."
     }
 }

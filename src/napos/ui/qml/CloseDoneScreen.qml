@@ -197,6 +197,7 @@ Item {
 
             id: drawer
             Column {
+                id: drawerRows
                 y: 38
                 width: 400
                 spacing: 0
@@ -222,32 +223,67 @@ Item {
                     Label { x: 250; width: 150; height: drawer.expectedHeight; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; font.bold: true; text: d.expected || "" }
                 }
                 Rectangle { visible: drawer.hasBreakdown; width: 400; height: 1; color: Theme.surfaceRowAlt }
-                Column {
-                    visible: drawer.hasBreakdown
-                    width: 400
-                    topPadding: 6
-                    spacing: 2
+            }
+            Item {
+                visible: drawer.hasBreakdown
+                anchors.top: drawerRows.bottom
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.topMargin: 6
+
+                Label {
+                    id: breakdownHeading
+                    width: parent.width
+                    font.pixelSize: Theme.fontSm
+                    font.bold: true
+                    color: Theme.textMuted
+                    text: "Cash breakdown"
+                }
+                Flickable {
+                    id: breakdownScroll
+                    objectName: "closeDoneDenominationScroll"
+                    anchors.top: breakdownHeading.bottom
+                    anchors.topMargin: 2
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    contentWidth: width
+                    contentHeight: breakdownText.implicitHeight
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+
                     Label {
-                        width: 400
-                        font.pixelSize: Theme.fontSm
-                        font.bold: true
-                        color: Theme.textMuted
-                        text: "Cash breakdown"
-                    }
-                    Label {
-                        width: 400
+                        id: breakdownText
+                        objectName: "closeDoneDenominationSummary"
+                        width: breakdownScroll.width - 8
                         wrapMode: Text.WordWrap
-                        maximumLineCount: 3
-                        elide: Text.ElideRight
                         font.pixelSize: Theme.fontSm
                         color: Theme.textPrimary
                         text: d.denominationSummary || ""
                     }
                 }
+                Rectangle {
+                    visible: breakdownScroll.contentHeight > breakdownScroll.height && breakdownScroll.height > 0
+                    anchors.right: parent.right
+                    y: breakdownScroll.y + breakdownScroll.visibleArea.yPosition * breakdownScroll.height
+                    width: 4
+                    height: Math.max(16, breakdownScroll.visibleArea.heightRatio * breakdownScroll.height)
+                    radius: 2
+                    color: Theme.borderSubtle
+                }
             }
         }
     }
 
+    ScrollButtons {
+        x: 12
+        y: 688
+        height: 64
+        width: parent.width - 24
+        subject: "Cash"
+        viewport: breakdownScroll
+    }
     // Bottom primary actions
     Row {
         visible: !screen.listing

@@ -198,21 +198,30 @@ class Reporting(ControllerHost):
 
     @Slot()
     def reportSaveHere(self) -> None:
-        def save(picker: FolderPicker) -> None:
-            name, text = self._reports.export()
-            folder = picker.folder
-            picker.busy, picker.busy_text, picker.error = True, "Saving the report...", ""
+        picker = self._saving_to
+        if not self._elevated or self._screen != "reports" or picker is None or picker.busy:
+            return
+        folder = picker.folder
+        try:
+            build = self._reports.prepare_export()
+        except ValueError as error:
+            self._emit(str(error))
+            return
+        picker.busy, picker.busy_text, picker.error = True, "Saving the report...", ""
+        self._emit()
 
-            def done(result: Any, error: Exception | None) -> None:
-                picker.busy = False
-                if error is not None:
-                    picker.error = f"Not saved: {error}"
-                    self._emit()
-                    return
-                self._saving_to = None
-                self._importer.browse(folder)  # the next one starts here
-                self._emit(Good(f"Saved {result.name} in {folder.name or folder}."))
+        def work() -> Path:
+            name, text = build()
+            return write_report_file(folder, name, text)
 
-            self._run_off_thread(lambda: write_report_file(folder, name, text), done)
+        def done(result: Any, error: Exception | None) -> None:
+            picker.busy = False
+            if error is not None:
+                picker.error = f"Not saved: {error}"
+                self._emit()
+                return
+            self._saving_to = None
+            self._importer.browse(folder)  # the next one starts here
+            self._emit(Good(f"Saved {result.name} in {folder.name or folder}."))
 
-        self._picker_does(save)
+        self._run_off_thread(work, done)

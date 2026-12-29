@@ -511,7 +511,14 @@ class RefundDesk:
             "mode": "review" if self.reviewing else "sale",
             "sale": self.number,
             "title": title,
-            "pastRefunds": [{"id": rid} for rid in self.till.sale_refund_ids(self.number)],
+            "pastRefunds": [
+                {
+                    "id": rid,
+                    "when": datetime.fromisoformat(at).astimezone().strftime("%b %d, %H:%M"),
+                    "total": money(total_cents),
+                }
+                for rid, at, total_cents in self.till.sale_refund_summaries(self.number)
+            ],
             "paid": "Paid with " + paid if paid else "Nothing was paid",
             "saleNote": self.past.note,
             "rows": self._rows(amounts),
