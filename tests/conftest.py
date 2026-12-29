@@ -58,12 +58,24 @@ def app(qt_app: QGuiApplication) -> QGuiApplication:
     return qt_app
 
 
+_IGNORABLE_QT_MESSAGE_PREFIXES = ("QFontDatabase: Cannot find font directory",)
+
+
+def _is_ignorable_qt_message(text: str) -> bool:
+    return text.startswith(_IGNORABLE_QT_MESSAGE_PREFIXES)
+
+
 @pytest.fixture
 def qt_messages() -> Iterator[list[str]]:
     from PySide6.QtCore import qInstallMessageHandler
 
     messages: list[str] = []
-    before = qInstallMessageHandler(lambda kind, context, text: messages.append(text))
+
+    def _record(kind: object, context: object, text: str) -> None:
+        if not _is_ignorable_qt_message(text):
+            messages.append(text)
+
+    before = qInstallMessageHandler(_record)
     try:
         yield messages
     finally:

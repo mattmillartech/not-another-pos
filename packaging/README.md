@@ -74,7 +74,7 @@ Install with the distribution's package manager, for example `sudo apt-get insta
 
 Run the installer as the till user. It installs to a fixed folder, and it and the uninstaller ask you to close a running till first. It adds a Start menu entry, registers `napos.cmd` on the user's `PATH` (for terminal commands such as `napos --restore`), and ticking "Start the till fullscreen when this account signs in" adds a Startup shortcut that launches the till under `napos-kiosk-watch.pyw` (which starts it again 3 seconds after a crash, but not after it is closed, nor after it exits with code 3, as it does when it could not start; after 5 starts in a row that each ended within a minute it gives up and says so). No separate Python is needed.
 
-To run from source instead, `windows/install-kiosk.ps1` installs into a private virtual environment (it needs Python 3.12 or newer and does not use `uv.lock`), and `windows/napos-kiosk-startup.cmd` is a Startup launcher for that environment. Do not use either alongside the installer.
+To run from source instead, `windows/install-kiosk.ps1` installs into a private virtual environment (it needs Python 3.12 or newer and `uv`, and verifies dependency wheels against `uv.lock`), and `windows/napos-kiosk-startup.cmd` is a Startup launcher for that environment. Do not use either alongside the installer.
 
 ## Security Rules
 

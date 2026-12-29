@@ -65,7 +65,8 @@ jobs:
           done
       - run: uv run --locked ruff check .
       - run: uv run --locked ruff format --check .
-      - run: uv run --locked --extra agent mypy src/napos scripts packaging/ci/check_installed.py
+      - run: uv run --locked python scripts/lint_qml.py
+      - run: uv run --locked --extra agent mypy src/napos scripts packaging/ci/check_installed.py packaging/windows/napos-kiosk-watch.pyw
       - name: Lint packaging shell scripts
         if: runner.os == 'Linux'
         shell: bash

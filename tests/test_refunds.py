@@ -4,7 +4,7 @@ from dataclasses import replace
 import pytest
 
 from napos.domain.money import ONE
-from napos.domain.refunds import Method, Refunded, SoldLine, Tender, line_refund, plan_refund
+from napos.domain.refunds import GIFT_CARD, Method, Refunded, SoldLine, Tender, line_refund, plan_refund
 
 CASH = Method("cash")
 VOUCHER = Method("voucher", denomination=500, restricted=True, same_form=True)
@@ -119,6 +119,33 @@ def test_two_cards_are_refunded_separately() -> None:
     tenders = [Tender(Method("Debit"), 500, payment=0), Tender(Method("Debit"), 500, payment=1)]
     choice = plan_refund([SoldLine(1000, 1000)], tenders, [1000]).choices[0]
     assert [(p.key, p.amount, p.payment) for p in choice.money_parts] == [("Debit", 500, 0), ("Debit", 500, 1)]
+
+
+def test_two_gift_cards_are_refunded_separately() -> None:
+    tenders = [Tender(Method(GIFT_CARD), 400, payment=0), Tender(Method(GIFT_CARD), 600, payment=1)]
+    choice = plan_refund([SoldLine(1000, 1000)], tenders, [1000]).choices[0]
+    assert [(p.key, p.amount, p.payment) for p in choice.money_parts] == [(GIFT_CARD, 400, 0), (GIFT_CARD, 600, 1)]
+
+
+def test_sequential_partial_refunds_across_two_gift_cards() -> None:
+    tenders = [Tender(Method(GIFT_CARD), 400, payment=0), Tender(Method(GIFT_CARD), 600, payment=1)]
+    lines = [SoldLine(300, 1000), SoldLine(300, 1000), SoldLine(400, 1000)]
+
+    first = plan_refund(lines, tenders, [1000, 0, 0]).choices[0]
+    assert [(p.key, p.amount, p.payment) for p in first.money_parts] == [(GIFT_CARD, 300, 0)]
+
+    lines[0] = replace(lines[0], returned=1000, returned_amount=300)
+    second = plan_refund(lines, tenders, [0, 1000, 0], [Refunded(first.money_parts)]).choices[0]
+    assert [(p.key, p.amount, p.payment) for p in second.money_parts] == [(GIFT_CARD, 100, 0), (GIFT_CARD, 200, 1)]
+
+    lines[1] = replace(lines[1], returned=1000, returned_amount=300)
+    third = plan_refund(
+        lines,
+        tenders,
+        [0, 0, 1000],
+        [Refunded(first.money_parts), Refunded(second.money_parts)],
+    ).choices[0]
+    assert [(p.key, p.amount, p.payment) for p in third.money_parts] == [(GIFT_CARD, 400, 1)]
 
 
 def test_a_card_is_refunded_before_anything_handed_back_as_cash() -> None:

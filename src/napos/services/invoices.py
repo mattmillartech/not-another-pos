@@ -374,16 +374,10 @@ class InvoiceDesk:
             self.page = self._page_of(number)
 
     def _page_of(self, number: int) -> int:
-        today = self.today()
-        bounds = self._bounds()
-        pages = self._pages()
-        for page in range(pages):
-            found = self.service.book.invoices(
-                self.tab, ROWS, page * ROWS, query=self.query, bounds=bounds, today=today
-            )
-            if any(inv.number == number for inv in found):
-                return page
-        return max(0, min(self.page, pages - 1))
+        position = self.service.book.position(
+            number, self.tab, query=self.query, bounds=self._bounds(), today=self.today()
+        )
+        return position // ROWS if position is not None else max(0, min(self.page, self._pages() - 1))
 
     # ----- what the screen reads -----
 

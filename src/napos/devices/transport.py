@@ -54,6 +54,26 @@ def _open_error(path: str, error: OSError) -> DeviceError:
     return DeviceError(f"The printer at {path} cannot be opened.", code="printer_failed")
 
 
+def _check_usb_status(number: int) -> None:
+    """Read the Linux printer status byte when supported by the device."""
+    if sys.platform != "linux":
+        return
+    import fcntl
+    from array import array
+
+    status = array("i", [0])
+    try:
+        fcntl.ioctl(number, 0x060B, status, True)  # LPGETSTATUS
+    except OSError as error:
+        if error.errno in (errno.ENOTTY, errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP):
+            return  # write-only adapters cannot report readiness
+        raise
+    if status[0] & 0x20:
+        raise DeviceError("The printer is out of paper.", code="printer_paper")
+    if status[0] & 0x18 != 0x18:  # selected and no error
+        raise DeviceError("Check the printer cover and connection.", code="printer_offline")
+
+
 class DeviceFile:
     """A printer that Linux shows as a file, such as /dev/usb/lp0. The user needs the right to write to it."""
 
@@ -75,6 +95,7 @@ class DeviceFile:
                 raise _open_error(self.path, error) from error
             try:
                 if data:
+                    _check_usb_status(number)
                     self._write(number, data, deadline)
             except OSError as error:
                 raise DeviceError("The printer stopped taking data.", code="printer_failed") from error
@@ -138,6 +159,13 @@ if sys.platform == "win32":
 
     _spooler = ctypes.WinDLL("winspool.drv", use_last_error=True)
     _spooler.OpenPrinterW.argtypes = [wintypes.LPWSTR, ctypes.POINTER(wintypes.HANDLE), ctypes.c_void_p]
+    _spooler.GetPrinterW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
     _spooler.ClosePrinter.argtypes = [wintypes.HANDLE]
     _spooler.StartDocPrinterW.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(_DocInfo)]
     _spooler.StartDocPrinterW.restype = wintypes.DWORD
@@ -168,7 +196,12 @@ if sys.platform == "win32":
     _INSUFFICIENT_BUFFER = 122  # ERROR_INSUFFICIENT_BUFFER
     _DELETE_JOB = 5  # JOB_CONTROL_DELETE
     _PRINTED = 0x80  # JOB_STATUS_PRINTED: done, on a queue that keeps finished jobs
-    _FAILED = 0x2 | 0x20 | 0x40 | 0x200 | 0x400  # error, offline, out of paper, blocked, needs a person
+    # Paused, error, deleting, offline, out of paper, deleted, blocked or awaiting intervention.
+    _INTERRUPTED = 0x1 | 0x2 | 0x4 | 0x20 | 0x40 | 0x100 | 0x200 | 0x400
+
+    # GetPrinter level 6. Allow normal activity, warm-up, low toner and power saving.
+    # Stop on faults (including server offline), or any state we cannot interpret.
+    _NORMAL_PRINTER_STATES = 0x100 | 0x200 | 0x400 | 0x2000 | 0x4000 | 0x8000 | 0x10000 | 0x20000 | 0x1000000
 
     class WindowsQueue:
         """A printer installed in Windows, sent its own bytes, past the driver (the RAW data type)."""
@@ -188,6 +221,17 @@ if sys.platform == "win32":
                 if not _spooler.OpenPrinterW(self.name, ctypes.byref(handle), None):
                     raise DeviceError(f"Windows has no printer named {self.name}.", code="printer_missing")
                 try:
+                    _time_left(deadline)
+                    status, needed = wintypes.DWORD(), wintypes.DWORD()
+                    if not _spooler.GetPrinterW(
+                        handle, 6, ctypes.byref(status), ctypes.sizeof(status), ctypes.byref(needed)
+                    ):
+                        raise DeviceError("Windows could not check the printer.", code="printer_status")
+                    if status.value & (0x10 | 0x20):
+                        raise DeviceError("The printer needs paper.", code="printer_paper")
+                    if status.value & ~_NORMAL_PRINTER_STATES:
+                        raise DeviceError("Check the printer cover and connection.", code="printer_offline")
+                    _time_left(deadline)
                     job = self._submit(handle, data, deadline)
                     self._follow(handle, job, deadline)
                 finally:
@@ -235,9 +279,11 @@ if sys.platform == "win32":
                     status = self._status(handle, job)
                     if status is None or status & _PRINTED:
                         return
-                    if status & _FAILED:
+                    if status & _INTERRUPTED:
+                        # A successful cancellation cannot retract bytes already delivered.
                         raise DeviceError(
-                            "The printer did not take the job. Check power and paper.", code="printer_failed"
+                            "Delivery is unconfirmed. Check the printer and queue before retrying.",
+                            code="printer_status_unknown",
                         )
                     sleep(min(LOOK_EVERY, _time_left(deadline)))
             except DeviceError as error:
