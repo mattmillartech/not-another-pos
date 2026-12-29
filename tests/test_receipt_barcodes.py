@@ -262,6 +262,40 @@ def test_refund_screen_scan_opens_sale_and_handles_missing_and_invalid_codes(qt_
     assert app.view["refund"]["sale"] == sale_number
 
 
+def test_admin_home_receipt_scan_opens_sale_without_second_pin(qt_app: QGuiApplication) -> None:
+    assert qt_app
+    app = Controller(scanner=KeyboardScanner())
+    view = make_view(app)
+    view.show()
+    QTest.qWait(40)
+    try:
+        app.start("Alex")
+        sale_number = _make_cash_sale(app, "bread")
+        app.go("admin_home")
+        _unlock(app)
+        assert app.view["screen"] == "admin_home" and app._elevated
+        _scan_burst(view, "0001001")
+        assert app.view["screen"] == "admin_home"
+        assert "Open Products" in app.view["message"]
+        _scan_burst(view, "R-SAMPLE")
+        assert app.view["screen"] == "admin_home"
+        assert "sample test receipt" in app.view["message"]
+        _scan_burst(view, f"R-{sale_number}")
+        assert app.view["screen"] == "refund"
+        assert app.view["refund"]["sale"] == sale_number
+        assert app._elevated and not app.view["lock"]
+        app.go("admin_home")
+        app.idle()
+        assert app.view["screen"] == "locked" and app.view["lock"]
+        _scan_burst(view, f"R-{sale_number}")
+        assert app.view["screen"] == "locked" and app.view["lock"]
+        assert not app._elevated
+    finally:
+        view.setSource(QUrl())
+        view.close()
+        QTest.qWait(20)
+
+
 def test_open_refund_scan_gives_feedback_without_reauth_or_mutation(qt_app: QGuiApplication) -> None:
     assert qt_app
     scanner = BarcodeScannerSimulator()
