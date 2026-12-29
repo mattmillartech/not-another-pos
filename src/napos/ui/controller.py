@@ -113,6 +113,7 @@ from .gift_cards import GiftCards
 from .importing import CatalogImportDesk, FolderPicker, write_catalog_file, write_errors_file, write_template_file
 from .invoicing import Invoicing
 from .methods import MethodsController
+from .models import CartListModel, CategoryListModel, TileListModel
 from .paying import PayingController, split_error
 from .paying_out import PayingOut, demo_payees
 from .picking import UNGROUPED, Choosing, Picking, counted
@@ -742,6 +743,11 @@ class Controller(
         self.pollAgent()
         if self._agent is not None and QCoreApplication.instance() is not None:
             self._agent_poll.start()
+        self._tile_model = TileListModel(self)
+        self._cart_model = CartListModel(self)
+        self._category_model = CategoryListModel(self)
+        self._sync_cart_model()
+        self._sync_sell_models()
         self._backups.start()
         self._last_nav = self._nav_state()
         self._last_status = (str(self._message), isinstance(self._message, Good))
@@ -760,6 +766,15 @@ class Controller(
 
         @property
         def paying(self) -> PayingController: ...
+
+        @property
+        def tileModel(self) -> TileListModel: ...
+
+        @property
+        def cartModel(self) -> CartListModel: ...
+
+        @property
+        def categoryModel(self) -> CategoryListModel: ...
     else:
 
         @Property(BackupController, constant=True)
@@ -777,6 +792,18 @@ class Controller(
         @Property(PayingController, constant=True)
         def paying(self) -> PayingController:
             return self._paying_ctrl
+
+        @Property(TileListModel, constant=True)
+        def tileModel(self) -> TileListModel:
+            return self._tile_model
+
+        @Property(CartListModel, constant=True)
+        def cartModel(self) -> CartListModel:
+            return self._cart_model
+
+        @Property(CategoryListModel, constant=True)
+        def categoryModel(self) -> CategoryListModel:
+            return self._category_model
 
     @Property(int, constant=True)
     def doubleClickInterval(self) -> int:
@@ -939,8 +966,10 @@ class Controller(
         if not cart_only:
             self._invalidate_sell_cache()
         if self._screen in ("sell", "pay") or prev_screen in ("sell", "pay"):
+            self._sync_cart_model()
             self.cartChanged.emit()
         if not cart_only and (self._screen == "sell" or prev_screen == "sell"):
+            self._sync_sell_models()
             self.sellChanged.emit()
         if self._screen == "pay" or prev_screen == "pay":
             self.payChanged.emit()
@@ -2208,6 +2237,20 @@ class Controller(
             "messageGood": isinstance(self._message, Good),
         }
 
+    def _visible_cart_rows(self) -> list[dict[str, Any]]:
+        count = len(self.sale.lines)
+        end = max(count - self._cart_back, min(ROWS, count))
+        first = max(end - ROWS, 0)
+        return [self._row(i) | {"lineIdentity": self.sale.lines[i]} for i in range(first, end)]
+
+    def _sync_cart_model(self) -> None:
+        self._cart_model.sync(self._visible_cart_rows())
+
+    def _sync_sell_models(self) -> None:
+        snapshot = self._cached_sell()
+        self._category_model.sync(snapshot["categories"])
+        self._tile_model.sync(snapshot["tiles"])
+
     def _cart_view(self) -> dict[str, Any]:
         sale = self.sale
         count = len(sale.lines)
@@ -2294,6 +2337,9 @@ class Controller(
 
     @Property(dict, notify=sellChanged)
     def sell(self) -> dict[str, Any]:
+        return self._cached_sell()
+
+    def _cached_sell(self) -> dict[str, Any]:
         if self._sell_cache is None or self._sell_cache_rev != self._sell_rev:
             self._sell_cache = self._sell_view()
             self._sell_cache_rev = self._sell_rev
@@ -2534,6 +2580,8 @@ class Controller(
                 "picture": self._product_picture_url(pictured) if pictured is not None else "",
                 "name": first.group_name,
                 "price": f"{choices} choices",
+                "unitPrice": "",
+                "packPrice": "",
                 "left": "",
                 "lowStock": False,
                 "grouped": True,
