@@ -248,9 +248,9 @@ def test_a_voucher_sale_offers_one_voucher_fewer(screen) -> None:
     for key in ("bread", "bread", "jam"):
         controller.tap(key)
     controller.go("pay")
-    controller.payOther("")
-    controller.voucherStep(1)
-    controller.acceptOther()
+    controller.paying.payOther("")
+    controller.paying.voucherStep(1)
+    controller.paying.acceptOther()
     controller.quickCash(0)
     controller.acceptCash()
     controller.newSale()
@@ -468,7 +468,15 @@ def test_an_unattended_admin_screen_locks(screen) -> None:
     admin(controller)
     controller.editPrice()
     controller.idle()
-    assert controller.view["lock"]["title"] == "Admin passcode" and not controller.view["admin"]["pricing"]
+    assert controller.view["lock"]["title"] == "Admin passcode" and controller.view["admin"] == {}
+    assert controller.admin == {}
+    controller.start("Sam")
+    assert controller.view["screen"] == "locked"
+    enter(controller)
+    assert (
+        controller.view["screen"] == "admin" and not controller.view["lock"] and not controller.view["admin"]["pricing"]
+    )
+    controller.idle()
     controller.lockCancel()
     assert controller.view["screen"] == "sell"
     admin(controller)
@@ -608,8 +616,8 @@ def test_passcode_set_remove_and_staff_rename_manage_monotonic_lockout(screen) -
 
     # Renaming Sam to Jordan preserves the active monotonic lockout under Jordan.
     admin(controller, "staff")
-    controller.staffPick("Sam")
-    controller.staffRename()
+    controller.staff.pick("Sam")
+    controller.staff.rename()
     for _ in range(len("Sam")):
         controller.nameBack()
     for ch in "Jordan":
@@ -1438,9 +1446,9 @@ def test_pay_screen_shows_payment_summary_and_blocks_sell_once_frozen(screen) ->
     assert controller.view["screen"] == "sell"
     # Take a partial voucher payment and verify the basket is locked.
     controller.go("pay")
-    controller.payOther("")
-    controller.voucherStep(1)  # two $5 vouchers = $10.00
-    controller.acceptOther()
+    controller.paying.payOther("")
+    controller.paying.voucherStep(1)  # two $5 vouchers = $10.00
+    controller.paying.acceptOther()
     assert controller.view["screen"] == "pay" and controller.sale.frozen
     pay = controller.view["pay"]
     assert pay["locked"]
@@ -1499,8 +1507,8 @@ def part_paid_by_debit(controller: Controller, cents: int = 500) -> None:
     controller.go("pay")
     controller.payMode("others")
     type_keys(controller, f"{cents // 100}.{cents % 100:02d}")
-    controller.stageCard("Debit")
-    controller.startCard()
+    controller.paying.stageCard("Debit")
+    controller.paying.startCard()
     controller.cardResult("approved")
 
 
@@ -1582,8 +1590,8 @@ def test_every_payment_can_be_paged_through_before_reversing(screen) -> None:
     controller.tap("pie")
     controller.tap("bread")
     controller.go("pay")
-    controller.payOther("")
-    controller.acceptOther()
+    controller.paying.payOther("")
+    controller.paying.acceptOther()
     for _ in range(5):
         controller.quickCash(100)
         controller.acceptCash()
@@ -2354,8 +2362,8 @@ def test_hold_disabled_when_frozen_and_auto_park_on_resume(screen) -> None:
 
     # Partial tender freezes the basket: Hold is disabled and resume is blocked
     controller.go("pay")
-    controller.payOther("")
-    controller.acceptOther()
+    controller.paying.payOther("")
+    controller.paying.acceptOther()
     controller.go("sell")
     assert controller.view["frozen"] and not controller.view["canHold"]
     controller.holdCart()
@@ -3032,15 +3040,15 @@ def test_exact_cash_does_not_become_the_split_amount(screen) -> None:
         controller.payMode(mode)
         assert controller.view["entry"] == ""
     controller.quickCash(0)
-    controller.payOther("")
+    controller.paying.payOther("")
     assert controller.view["entry"] == ""
-    controller.stageCard("Debit")
+    controller.paying.stageCard("Debit")
     assert controller.view["pay"]["splitAmount"] == "$17.32"
-    controller.startCard()
+    controller.paying.startCard()
     assert controller.view["pay"]["pending"] == "$17.32"
     controller.cardResult("declined")
     controller.quickCash(0)
-    controller.stageCard("Debit")
+    controller.paying.stageCard("Debit")
     assert controller.view["pay"]["splitAmount"] == "$17.32"
 
 
@@ -3244,8 +3252,8 @@ def test_primary_button_labels_fit_in_bundled_font(screen) -> None:
     controller.tap("bread")
     controller.go("pay")
     controller.payMode("others")
-    controller.payOther("")
-    controller.voucherStep(1)
+    controller.paying.payOther("")
+    controller.paying.voucherStep(1)
     check_nothing_covered(view)
     voucher_labels = [
         item for item in shown(view, "Accept $10.00 in vouchers") if item.property("lineCount") is not None
@@ -3443,14 +3451,14 @@ def check_nothing_covered(view) -> None:
 def pay_by(controller: Controller, vouchers: int, debits: list[int]) -> None:
     """Vouchers, then card amounts, then the rest in cash."""
     controller.go("pay")
-    controller.payOther("")
-    controller.voucherStep(vouchers - 1)
-    controller.acceptOther()
+    controller.paying.payOther("")
+    controller.paying.voucherStep(vouchers - 1)
+    controller.paying.acceptOther()
     for cents in debits:
         controller.payMode("others")
         type_keys(controller, f"{cents / 100:.2f}")
-        controller.stageCard("Debit")
-        controller.startCard()
+        controller.paying.stageCard("Debit")
+        controller.paying.startCard()
         controller.cardResult("approved")
     controller.quickCash(0)
     controller.acceptCash()
@@ -4526,8 +4534,8 @@ def test_voucher_count_is_readonly_without_press_highlight(screen) -> None:
     controller.start("Alex")
     controller.tap("bread")
     controller.go("pay")
-    controller.payOther("")
-    controller.voucherStep(1)
+    controller.paying.payOther("")
+    controller.paying.voucherStep(1)
     assert controller.view["pay"]["other"]["count"] == 2
     QTest.qWait(40)
 
@@ -5148,3 +5156,183 @@ def test_a_refund_receipt_counts_a_voucher_for_what_it_settled(app) -> None:
         assert any(line.endswith("$4.97") for line in receipt)
     finally:
         controller.close()
+
+
+def test_import_refresh_reloads_usb_roots_and_missing_file_shows_friendly_error(
+    screen, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from napos.ui import importing as ui_importing
+
+    controller, _, _ = screen
+    home = tmp_path / "home"
+    usb = tmp_path / "usb"
+    home.mkdir()
+    mounted: list[tuple[str, Path]] = []
+    monkeypatch.setattr(ui_importing, "_usb_roots", lambda: list(mounted))
+
+    controller.set_import_folder(home)
+    admin(controller, "import")
+    assert [r["label"] for r in controller.view["importing"]["roots"]] == ["Home"]
+
+    # Plug in a USB stick and add a CSV file, then tap Refresh.
+    usb.mkdir()
+    mounted.append(("USB: STICK", usb))
+    added_csv = home / "fresh.csv"
+    added_csv.write_text("name,price\nTea,3.00\n", encoding="utf-8")
+
+    controller.importRefresh()
+    imp = controller.view["importing"]
+    assert [r["label"] for r in imp["roots"]] == ["Home", "USB: STICK"]
+    assert any(entry["name"] == "fresh.csv" for entry in imp["entries"])
+
+    # Selecting a deleted CSV file must report a friendly message without raw OS text.
+    added_csv.unlink()
+    controller.importSelectFile(str(added_csv))
+    wait_idle(controller)
+    imp = controller.view["importing"]
+    assert imp["step"] == "files"
+    assert "fresh.csv" in imp["error"]
+    assert "Errno" not in imp["error"]
+    assert "No such file or directory" not in imp["error"]
+
+
+def test_import_step2_gates_preview_until_required_fields_mapped(screen, tmp_path: Path) -> None:
+    controller, _, _ = screen
+    csv_path = tmp_path / "unmapped.csv"
+    csv_path.write_text("item_name,mystery_col\nCoffee,3.50\n", encoding="utf-8")
+    controller.set_import_folder(tmp_path)
+    admin(controller, "import")
+
+    controller.importSelectFile(str(csv_path))
+    wait_idle(controller)
+    imp = controller.view["importing"]
+    assert imp["step"] == "mapping"
+    assert imp["canPreview"] is False
+    assert "Price (required)" in imp["missingRequiredText"]
+
+    controller.importRunPreview()
+    wait_idle(controller)
+    assert controller.view["importing"]["step"] == "mapping"
+
+    # Map name and price via cycling until canPreview becomes True.
+    for field, target in (("name", "item_name"), ("price", "mystery_col")):
+        while next(r["column"] for r in controller.view["importing"]["mapRows"] if r["field"] == field) != target:
+            controller.importCycleColumn(field)
+    assert controller.view["importing"]["canPreview"] is True
+
+    controller.importRunPreview()
+    wait_idle(controller)
+    assert controller.view["importing"]["step"] == "preview"
+
+
+def test_import_step3_empty_filter_state_export_folder_and_mapping_safe_reload(
+    screen, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from napos.ui import importing as ui_importing
+
+    monkeypatch.setattr(ui_importing, "_usb_roots", list)
+    controller, view, _ = screen
+    csv_path = tmp_path / "supplier.csv"
+    csv_path.write_text("prod_title,prod_price\nMatcha,-2.00\n", encoding="utf-8")
+    controller.set_import_folder(tmp_path)
+    admin(controller, "import")
+
+    controller.importSelectFile(str(csv_path))
+    wait_idle(controller)
+    for field, target in (("name", "prod_title"), ("price", "prod_price")):
+        while next(r["column"] for r in controller.view["importing"]["mapRows"] if r["field"] == field) != target:
+            controller.importCycleColumn(field)
+
+    controller.importRunPreview()
+    wait_idle(controller)
+    imp = controller.view["importing"]
+    assert imp["step"] == "preview"
+    assert imp["errorCount"] == 1
+
+    # Export errors and verify notice includes both filename and destination folder label.
+    controller.importExportErrors()
+    wait_idle(controller)
+    imp = controller.view["importing"]
+    assert "napos-import-errors.csv" in imp["notice"]
+    assert "Home" in imp["notice"]
+
+    # Fix the CSV externally and tap Reload CSV; custom mappings must survive.
+    csv_path.write_text("prod_title,prod_price\nMatcha,4.50\n", encoding="utf-8")
+    controller.importReloadFile()
+    wait_idle(controller)
+    imp = controller.view["importing"]
+    assert imp["step"] == "preview"
+    assert imp["errorCount"] == 0
+    assert imp["newCount"] == 1
+    assert imp["canCommit"] is True
+    assert controller._importer.mapping["name"] == "prod_title"
+    assert controller._importer.mapping["price"] == "prod_price"
+
+    # Switch to Errors (0) filter and verify empty-state message renders visibly.
+    controller.importSetFilter("errors")
+    QTest.qWait(30)
+    assert controller.view["importing"]["previewRows"] == []
+
+    def has_visible_text(item, needle: str) -> bool:
+        text = item.property("text")
+        if item.isVisible() and isinstance(text, str) and needle in text:
+            return True
+        return any(has_visible_text(child, needle) for child in item.childItems())
+
+    assert has_visible_text(view.rootObject(), "No errors found in this CSV.")
+
+
+def test_reload_does_not_commit_old_preview_or_silently_drop_keys(screen, tmp_path: Path) -> None:
+    controller, _, _ = screen
+    path = tmp_path / "reload.csv"
+    path.write_text("key,name,price\nnew-item,Example,2.00\n")
+    controller.set_import_folder(tmp_path)
+    admin(controller, "import")
+    controller.importSelectFile(str(path))
+    wait_idle(controller)
+    controller.importRunPreview()
+    wait_idle(controller)
+    assert controller.view["importing"]["canCommit"]
+    path.unlink()
+    controller.importReloadFile()
+    wait_idle(controller)
+    controller.importCommit()
+    assert "new-item" not in controller.till.products
+    assert not controller.view["importing"]["canCommit"]
+    path.write_text("other,name,price\nnew-item,Example,2.00\n")
+    controller.importReloadFile()
+    wait_idle(controller)
+    assert controller.view["importing"]["step"] == "mapping"
+    assert not controller.view["importing"]["canCommit"]
+
+
+def test_receipt_font_fits_both_paper_previews(screen) -> None:
+    from PySide6.QtQuick import QQuickItem
+
+    controller, view, _ = screen
+
+    def check_paper(name: str) -> None:
+        QTest.qWait(50)
+        paper = view.rootObject().findChild(QQuickItem, name)
+        assert paper is not None and paper.isVisible()
+        font = paper.property("font")
+        # The Windows font database may not mark Consolas as fixed pitch.
+        # Exercise the actual resolved glyphs, including any Qt substitution.
+        metrics = QFontMetrics(font)
+        widths = {metrics.horizontalAdvance(char * 48) for char in "iW1.0 $"}
+        assert len(widths) == 1 and 0 < max(widths) <= paper.width()
+
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.go("pay")
+    controller.quickCash(0)
+    controller.acceptCash()
+    receipt = int(controller.view["saved"]["receipt"])
+    controller.newSale()
+    admin(controller, "refund")
+    controller.refundOpen(receipt)
+    controller.refundViewReceipt()
+    check_paper("modalReceiptPaper")
+    controller.closeReceiptPreview()
+    admin(controller, "shop")
+    check_paper("shopReceiptPaper")

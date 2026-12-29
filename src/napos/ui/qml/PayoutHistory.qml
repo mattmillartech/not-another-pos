@@ -1,8 +1,9 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // The payouts of a day, week or month, with what each payee got in it. A payout tapped shows in full.
 Item {
-    required property var app
+    required property Controller app
     id: screen
     property var v: screen.app.view
     property var p: v.payouts
@@ -16,7 +17,7 @@ Item {
             x: 8; y: 128; spacing: 8
             Repeater {
                 model: [["day", "Day"], ["week", "Week"], ["month", "Month"]]
-                Btn { width: 80; height: 48; selected: screen.p.unit === modelData[0]; text: modelData[1]; onTapped: screen.app.payoutsBy(modelData[0]) }
+                Btn { required property var modelData; width: 80; height: 48; selected: screen.p.unit === modelData[0]; text: modelData[1]; onTapped: screen.app.payoutsBy(modelData[0]) }
             }
             Btn { width: 56; height: 48; size: 24; text: "<"; onTapped: screen.app.payoutsBack(1) }
             Label { width: 208; height: 48; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontMd; text: screen.p.period || "" }
@@ -55,13 +56,15 @@ Item {
             Repeater {
                 model: screen.p.rows || []
                 ListRow {
+                    id: delegateItem
+                    required property var modelData
                     width: 600; height: 57
                     selected: !!modelData.on
                     onTapped: screen.app.payoutLook(modelData.on ? 0 : modelData.id)
-                    Label { x: 12; y: 6; width: 392; font.bold: true; text: modelData.payee + (modelData.state ? "  (" + modelData.state + ")" : "") }
-                    Label { x: 12; y: 31; width: 392; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: modelData.when + "   " + modelData.what }
-                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 6; font.pixelSize: Theme.fontLg; font.bold: true; text: modelData.paid }
-                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 32; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: modelData.source }
+                    Label { x: 12; y: 6; width: 392; font.bold: true; text: delegateItem.modelData.payee + (delegateItem.modelData.state ? "  (" + delegateItem.modelData.state + ")" : "") }
+                    Label { x: 12; y: 31; width: 392; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: delegateItem.modelData.when + "   " + delegateItem.modelData.what }
+                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 6; font.pixelSize: Theme.fontLg; font.bold: true; text: delegateItem.modelData.paid }
+                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 32; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: delegateItem.modelData.source }
                 }
             }
         }
@@ -87,11 +90,13 @@ Item {
             Repeater {
                 model: screen.p.totals || []
                 Item {
+                    id: delegateItem2
+                    required property var modelData
                     width: 392; height: 42
-                    Label { width: 392; text: modelData.payee }
-                    Label { y: 22; width: 156; height: 20; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: modelData.kind }
-                    Label { x: 160; y: 21; width: 112; horizontalAlignment: Text.AlignRight; font.pixelSize: Theme.fontMd; text: modelData.cash }
-                    Label { x: 280; y: 21; width: 112; horizontalAlignment: Text.AlignRight; font.pixelSize: Theme.fontMd; text: modelData.other }
+                    Label { width: 392; text: delegateItem2.modelData.payee }
+                    Label { y: 22; width: 156; height: 20; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: delegateItem2.modelData.kind }
+                    Label { x: 160; y: 21; width: 112; horizontalAlignment: Text.AlignRight; font.pixelSize: Theme.fontMd; text: delegateItem2.modelData.cash }
+                    Label { x: 280; y: 21; width: 112; horizontalAlignment: Text.AlignRight; font.pixelSize: Theme.fontMd; text: delegateItem2.modelData.other }
                 }
             }
         }
@@ -122,10 +127,12 @@ Item {
         Repeater {
             model: screen.one.rows || []
             Item {
+                id: delegateItem3
+                required property var modelData
                 width: parent.width
                 height: said.height
-                Label { width: 132; color: Theme.textMuted; text: modelData.label }
-                Label { id: said; x: 136; width: parent.width - 136; wrapMode: Text.WordWrap; maximumLineCount: 2; text: modelData.text }
+                Label { width: 132; color: Theme.textMuted; text: delegateItem3.modelData.label }
+                Label { id: said; x: 136; width: parent.width - 136; wrapMode: Text.WordWrap; maximumLineCount: 2; text: delegateItem3.modelData.text }
             }
         }
     }

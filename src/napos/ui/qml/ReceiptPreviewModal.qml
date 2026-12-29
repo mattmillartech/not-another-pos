@@ -1,10 +1,11 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls as Controls
 
 // Centered monospace receipt preview modal for saved sales and invoices.
 ModalOverlay {
     id: modal
-    required property var app
+    required property Controller app
     property var p: modal.app.view.receiptPreview || ({})
     dialogWidth: 520
     dialogHeight: 660
@@ -45,8 +46,9 @@ ModalOverlay {
 
             Text {
                 id: receiptText
+                objectName: "modalReceiptPaper"
                 width: receiptFlick.width - 16
-                font.family: "monospace"
+                font.family: Theme.receiptFamily
                 font.pixelSize: Theme.fontBodySm
                 lineHeight: 1.4
                 color: Theme.textPrimary

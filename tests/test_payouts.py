@@ -449,3 +449,21 @@ def test_payout_desk_stock_lines_skips_unpaid_receipts_query_when_empty(
         "Already received: 3 \u00d7 Honey jar",
         "Already received: 2 \u00d7 Jam",
     ]
+
+
+def test_unpaid_delivery_snapshot_survives_repaint_and_invalidates_on_writes(
+    till: Till, service: PayoutService
+) -> None:
+    book = service.book
+    spy = _PlanSpy(till.store.db)
+    book.db = spy
+    till.receive_stock("jam", 6000, "back door")
+    first = book.unpaid_receipts()
+    assert len(first) == 1
+    first.clear()
+    assert len(book.unpaid_receipts()) == 1
+    assert len(spy.plans) == 1
+    till.receive_stock("jam", 3000, "second")
+    assert len(book.unpaid_receipts()) == 2
+    assert len(spy.plans) == 2
+    assert len(book.unpaid_receipts(1)) == 1

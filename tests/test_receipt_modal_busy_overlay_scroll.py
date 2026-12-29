@@ -183,8 +183,11 @@ def test_shop_screen_live_preview_scrolls_and_reveals_footer_after_edit(
         app = harness.app
         app.till.set_shop_profile(
             ShopProfile(
-                name="Corner Bakery & Cafe",
-                receipt_header="142 High Street, Melbourne\nABN 12 345 678 901",
+                name="Corner Artisan Bakery, Roastery & Neighbourhood General Store",
+                receipt_header=(
+                    "142 High Street, Northcote, Melbourne VIC 3070 — Open Daily 7am to 6pm, Sat & Sun 8am to 4pm\n"
+                    "ABN 12 345 678 901 · Phone (03) 9000 1234 · hello@cornerbakery.example.com · Wholesale & Catering"
+                ),
                 receipt_footer="",
                 cash_step=10,
             )

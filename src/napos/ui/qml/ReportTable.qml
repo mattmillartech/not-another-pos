@@ -1,8 +1,9 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // A report on screen, a page at a time, with its total and what that adds up to.
 Item {
-    required property var app
+    required property Controller app
     id: screen
     property var v: screen.app.view
     property var r: v.reports || ({})
@@ -31,6 +32,8 @@ Item {
         Repeater {
             model: line.row.cells || []
             Label {
+                required property var modelData
+                required property int index
                 x: screen.nameWidth + index * screen.cellWidth; width: screen.cellWidth - 6; height: 42
                 horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter
                 font.pixelSize: Theme.fontMd; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 10; font.bold: line.strong
@@ -42,6 +45,8 @@ Item {
     Repeater {
         model: screen.heads
         Label {
+            required property var modelData
+            required property int index
             x: index === 0 ? 12 : 8 + screen.nameWidth + (index - 1) * screen.cellWidth
             y: 120; width: index === 0 ? screen.nameWidth - 12 : screen.cellWidth - 6; height: 30
             horizontalAlignment: index === 0 ? Text.AlignLeft : Text.AlignRight; verticalAlignment: Text.AlignVCenter
@@ -57,9 +62,12 @@ Item {
         Repeater {
             model: screen.r.rows || []
             Rectangle {
+                id: delegateItem
+                required property var modelData
+                required property int index
                 width: 1008; height: 42
                 color: index % 2 ? Theme.surfaceRowAlt : "transparent"
-                Line { row: modelData }
+                Line { row: delegateItem.modelData }
             }
         }
     }
@@ -82,9 +90,11 @@ Item {
             Repeater {
                 model: screen.r.lines || []
                 Item {
+                    id: delegateItem2
+                    required property var modelData
                     width: sums.lineWidth; height: 22
-                    Label { width: parent.width - 112; font.pixelSize: Theme.fontMd; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 13; color: Theme.textMuted; text: modelData.label }
-                    Label { x: parent.width - 108; width: 108; horizontalAlignment: Text.AlignRight; font.pixelSize: Theme.fontMd; text: modelData.amount }
+                    Label { width: parent.width - 112; font.pixelSize: Theme.fontMd; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 13; color: Theme.textMuted; text: delegateItem2.modelData.label }
+                    Label { x: parent.width - 108; width: 108; horizontalAlignment: Text.AlignRight; font.pixelSize: Theme.fontMd; text: delegateItem2.modelData.amount }
                 }
             }
         }

@@ -24,6 +24,7 @@ from napos.domain.scale import (
     ScaleSimulator,
     WeighSettings,
     check_reading,
+    scale_time,
 )
 from napos.domain.tax import TaxRate, TaxSettings
 
@@ -111,6 +112,8 @@ def test_scale_reading_validation() -> None:
     now = 1000.0
     assert check_reading(None, "kg", now)[1] == "No reading from the scale."
     assert check_reading(ScaleReading(500, "kg", True, now - 6.0), "kg", now)[1] == "Scale reading is stale."
+    assert check_reading(ScaleReading(500, "kg", True, now + 0.1), "kg", now) == (None, "Scale reading is stale.")
+    assert check_reading(ScaleReading(500, "kg", True, now - MAX_READING_AGE), "kg", now) == (500, "")
     assert check_reading(ScaleReading(500, "kg", False, now), "kg", now)[1] == "Wait for the scale to settle."
     assert check_reading(ScaleReading(500, "lb", True, now), "kg", now)[1] == "Scale is in lb, expected kg."
     assert check_reading(ScaleReading(0, "kg", True, now), "kg", now)[1] == "Place item on the scale."
@@ -145,6 +148,17 @@ def test_scale_simulator_live_mode_refreshes_timestamp() -> None:
     live_sim.set_reading(350, unit="kg", stable=True)
     live_sim.set_connected(False)
     assert live_sim.read() is None
+
+
+def test_scale_simulator_defaults_to_monotonic_clock() -> None:
+    before = scale_time()
+    sim = ScaleSimulator()
+    sim.set_reading(425, unit="kg", stable=True)
+    reading = sim.read()
+    after = scale_time()
+    assert sim._clock is scale_time
+    assert reading is not None
+    assert before <= reading.at <= after
 
 
 def test_migration_from_v4_preserves_catalog_and_sales(tmp_path: Path) -> None:
