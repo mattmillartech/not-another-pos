@@ -19,8 +19,11 @@ from napos.services.till import open_demo
 INVALID_PARAMETER = 87
 INSUFFICIENT_BUFFER = 122
 RPC_UNAVAILABLE = 1722
+PAUSED = 0x1
+DELETING = 0x4
 PRINTER_OFFLINE = 0x20
 PRINTED = 0x80
+DELETED = 0x100
 
 
 @pytest.fixture
@@ -103,7 +106,7 @@ def test_a_failed_job_reports_whether_cancellation_was_confirmed(
     with pytest.raises(DeviceError) as failure:
         driver.WindowsQueue("fake").send(b"receipt")
     api.SetJobW.assert_called_once()
-    assert failure.value.code == ("printer_failed" if cancelled else "printer_cancel_unconfirmed")
+    assert failure.value.code == ("printer_status_unknown" if cancelled else "printer_cancel_unconfirmed")
     if not cancelled:
         assert "may still run" in str(failure.value)
 
@@ -123,6 +126,7 @@ def test_a_drawer_job_delayed_opening_the_queue_does_not_submit_bytes(
     queue = driver.WindowsQueue("fake")
     with pytest.raises(DeviceError, match="not taking data"):
         queue.send(b"drawer", deadline=1.0)
+    api.GetPrinterW.assert_not_called()
     api.StartDocPrinterW.assert_not_called()
     api.WritePrinter.assert_not_called()
     api.ClosePrinter.assert_called_once()
@@ -178,3 +182,93 @@ def test_a_job_that_finishes_during_the_last_polling_sleep_is_kept(
     monkeypatch.setattr(driver, "sleep", sleep)
     driver.WindowsQueue("fake", wait=0.01).send(b"receipt")
     api.SetJobW.assert_not_called()
+
+
+@pytest.mark.parametrize("status", [PAUSED, DELETING, DELETED, DELETED | 0x1000])
+def test_a_paused_or_deleted_job_fails_immediately(
+    spooler: tuple[ModuleType, MagicMock, MagicMock], status: int
+) -> None:
+    driver, api, last_error = spooler
+    report_job(driver, api, last_error, status)
+    with pytest.raises(DeviceError) as failure:
+        driver.WindowsQueue("fake").send(b"receipt")
+    assert failure.value.code == "printer_status_unknown"
+    assert api.GetJobW.call_count == 2
+    api.SetJobW.assert_called_once()
+
+
+@pytest.mark.parametrize("status", [PRINTED | DELETING, PRINTED | DELETED])
+def test_a_printed_job_being_removed_is_still_success(
+    spooler: tuple[ModuleType, MagicMock, MagicMock], status: int
+) -> None:
+    driver, api, last_error = spooler
+    report_job(driver, api, last_error, status)
+    driver.WindowsQueue("fake").send(b"receipt")
+    api.SetJobW.assert_not_called()
+
+
+def test_cancelling_a_job_that_already_left_the_queue_reports_uncertain_delivery(
+    spooler: tuple[ModuleType, MagicMock, MagicMock],
+) -> None:
+    driver, api, last_error = spooler
+    report_job(driver, api, last_error, DELETING)
+
+    def delete_job(*args: object) -> bool:
+        last_error.return_value = INVALID_PARAMETER
+        return False
+
+    api.SetJobW.side_effect = delete_job
+    with pytest.raises(DeviceError) as failure:
+        driver.WindowsQueue("fake").send(b"receipt")
+    api.SetJobW.assert_called_once()
+    assert failure.value.code == "printer_cancel_unconfirmed"
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        1,
+        2,
+        4,
+        8,
+        0x10,
+        0x20,
+        0x40,
+        0x80,
+        0x800,
+        0x1000,
+        0x40000,
+        0x100000,
+        0x400000,
+        0x02000000,
+        0x02000400,
+        0x80000000,
+    ],
+)
+def test_unready_printer_never_starts_a_job(spooler, flags) -> None:
+    driver, api, _ = spooler
+
+    def report(handle, level, buffer, size, needed):
+        assert level == 6
+        ctypes.cast(buffer, ctypes.POINTER(wintypes.DWORD)).contents.value = flags
+        return True
+
+    api.GetPrinterW.side_effect = report
+    with pytest.raises(DeviceError):
+        driver.WindowsQueue("fake").send(b"receipt")
+    api.StartDocPrinterW.assert_not_called()
+    api.ClosePrinter.assert_called_once()
+
+
+@pytest.mark.parametrize("flags", [0, 0x400, 0x20000, 0x1000000])
+def test_available_windows_queues_accept_jobs(spooler, flags) -> None:
+    driver, api, last_error = spooler
+
+    def report(handle, level, buffer, size, needed):
+        ctypes.cast(buffer, ctypes.POINTER(wintypes.DWORD)).contents.value = flags
+        return True
+
+    api.GetPrinterW.side_effect = report
+    report_job(driver, api, last_error, PRINTED)
+    driver.WindowsQueue("fake").send(b"receipt")
+    api.StartDocPrinterW.assert_called_once()
