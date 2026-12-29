@@ -148,10 +148,13 @@ def test_controller_view_calls_shown_once_and_skips_admin_off_screen(monkeypatch
             real_shown = controller._shown
             real_admin = controller._admin_view
 
-            def spy_shown(visible_groups: dict[str, list[Product]] | None = None) -> list[list[Product]]:
+            def spy_shown(
+                visible_groups: dict[str, list[Product]] | None = None,
+                categories: list[str] | None = None,
+            ) -> list[list[Product]]:
                 nonlocal shown_calls
                 shown_calls += 1
-                return real_shown(visible_groups)
+                return real_shown(visible_groups, categories)
 
             def spy_admin() -> dict[str, Any]:
                 nonlocal admin_calls
@@ -683,6 +686,153 @@ def test_pay_and_admin_hot_taps_avoid_monolithic_view_and_unrelated_signals(monk
             cust_view.setSource(QUrl())
             cust_view.close()
             till_view.close()
+            controller.close()
+    finally:
+        till.close()
+
+
+def test_sell_view_scan_count_caching_and_uncounted_tap_signals(monkeypatch) -> None:
+    QGuiApplication.instance() or QGuiApplication([])
+
+    class CountingProducts(dict[str, Product]):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            self.values_calls = 0
+
+        def values(self) -> Any:
+            self.values_calls += 1
+            return super().values()
+
+    till = demo_till()
+    try:
+        products: list[Product] = []
+        for idx in range(40):
+            category = f"Category {idx % 10}"
+            products.append(
+                Product(
+                    key=f"uncounted-{idx:02d}",
+                    name=f"Uncounted {idx:02d}",
+                    price=300 + idx,
+                    category=category,
+                    stock=None,
+                    favourite=(idx < 20),
+                    favourite_order=idx if idx < 20 else 0,
+                )
+            )
+        products.append(
+            Product(
+                key="counted-item",
+                name="Counted Loaf",
+                price=450,
+                category="Category 0",
+                stock=5000,
+                favourite=True,
+                favourite_order=21,
+            )
+        )
+        counting = CountingProducts({p.key: p for p in products})
+        till.products = counting
+
+        controller = Controller(till)
+        try:
+            controller.start("Alex")
+            sell_emits: list[int] = []
+            cart_emits: list[int] = []
+            controller.sellChanged.connect(lambda: sell_emits.append(1))
+            controller.cartChanged.connect(lambda: cart_emits.append(1))
+
+            # 1) Single _sell_view() call with 10 categories performs at most 2 products.values() scans.
+            counting.values_calls = 0
+            built = controller._sell_view()
+            assert counting.values_calls == 2
+            assert built["moreCategories"] != ""
+
+            # 2) Duplicate Controller.sell reads reuse the cache with zero extra scans.
+            counting.values_calls = 0
+            first_sell = controller.sell
+            assert counting.values_calls == 2
+            second_sell = controller.sell
+            assert counting.values_calls == 2
+            assert second_sell is first_sell
+
+            # External changed signal invalidates the sell cache before _sync_scoped_signals().
+            sell_emits.clear()
+            counting.values_calls = 0
+            controller.changed.emit()
+            assert len(sell_emits) == 1
+            refreshed_sell = controller.sell
+            assert counting.values_calls == 2
+            assert refreshed_sell is not first_sell
+
+            # 3) Uncounted product tap on clean grid emits cartChanged without sellChanged (0 scans).
+            sell_emits.clear()
+            cart_emits.clear()
+            counting.values_calls = 0
+            controller.tap("uncounted-00")
+            assert len(cart_emits) == 1
+            assert sell_emits == []
+            assert counting.values_calls == 0
+
+            # 4) Counted product tap still emits sellChanged so remaining stock updates.
+            sell_emits.clear()
+            cart_emits.clear()
+            controller.tap("counted-item")
+            assert len(cart_emits) == 1
+            assert len(sell_emits) == 1
+
+            # 5) Search-clearing uncounted tap still emits sellChanged.
+            controller._search_for("Uncounted 01")
+            controller._emit()
+            sell_emits.clear()
+            cart_emits.clear()
+            controller.tap("uncounted-01")
+            assert len(cart_emits) == 1
+            assert len(sell_emits) == 1
+            assert controller.sell["search"] == ""
+
+            # 6) Non-zero page uncounted tap still emits sellChanged when resetting to page 0.
+            controller.turnPage(1)
+            assert controller.sell["page"] == 1
+            sell_emits.clear()
+            cart_emits.clear()
+            controller.tap("uncounted-02")
+            assert len(cart_emits) == 1
+            assert len(sell_emits) == 1
+            assert controller.sell["page"] == 0
+
+            # 7) Custom-panel-closing uncounted tap still emits sellChanged.
+            till.set_custom_passcode(False)
+            controller.openCustomAmount()
+            assert controller.sell["activePanel"] == "custom"
+            sell_emits.clear()
+            cart_emits.clear()
+            controller.tap("uncounted-03")
+            assert len(cart_emits) == 1
+            assert len(sell_emits) == 1
+            assert controller.sell["activePanel"] == "grid"
+
+            # 8) Clearing an existing status message on an uncounted tap still emits sellChanged.
+            controller.tap("missing-product-key")
+            assert controller.sell["message"] != ""
+            sell_emits.clear()
+            cart_emits.clear()
+            controller.tap("uncounted-04")
+            assert len(cart_emits) == 1
+            assert len(sell_emits) == 1
+            assert controller.sell["message"] == ""
+
+            sell_emits.clear()
+            monkeypatch.setattr(controller, "_scanner_problem", lambda: "Scanner disconnected")
+            controller.tap("uncounted-05")
+            assert len(sell_emits) == 1
+            assert controller.sell["scannerProblem"] == "Scanner disconnected"
+            monkeypatch.setattr(controller, "_scanner_problem", lambda: "")
+            assert controller.sell["scannerProblem"] == ""
+            before = controller.sell
+            controller._line_shown = "old reading"
+            controller.refreshScale()
+            assert controller.sell is not before
+        finally:
             controller.close()
     finally:
         till.close()
