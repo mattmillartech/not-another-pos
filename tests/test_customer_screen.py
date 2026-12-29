@@ -269,8 +269,8 @@ def test_cash_rounding_and_pending_card_payload() -> None:
         # Switching to card turns off cash rounding; starting card exposes pending state.
         controller.payMode("card")
         assert shown(controller)["cashRounded"] is False
-        controller.stageCard("Debit")
-        controller.startCard()
+        controller.paying.stageCard("Debit")
+        controller.paying.startCard()
         pending = shown(controller)
         assert pending["hasPending"] is True
         assert pending["pendingMethod"] == "Debit"
@@ -372,8 +372,8 @@ def test_rich_layout_and_stress_states_have_no_text_overlap(app: QGuiApplication
 
         # 4. Pending card terminal cue with split payment already recorded.
         controller.payMode("card")
-        controller.stageCard("Debit")
-        controller.startCard()
+        controller.paying.stageCard("Debit")
+        controller.paying.startCard()
         pay_card = words()
         assert any(w.startswith("Waiting for Debit") for w in pay_card)
         assert any(w.startswith("Paid $50,000.00") for w in pay_card)

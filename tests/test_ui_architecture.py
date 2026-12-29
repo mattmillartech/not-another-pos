@@ -361,6 +361,55 @@ def test_wave1_subcontrollers_are_composed_qobjects_without_controller_host(tmp_
         till2.close()
 
 
+def test_controller_does_not_expose_removed_wave1_delegates() -> None:
+    removed_delegates = (
+        # BackupController delegates (11)
+        "backup_running",
+        "_backup_timer",
+        "tickBackups",
+        "backupChoose",
+        "backupRefreshChooser",
+        "backupBrowse",
+        "backupUp",
+        "backupFolderTurn",
+        "backupCancelChoose",
+        "backupUseHere",
+        "backupNow",
+        # StaffController delegates (5)
+        "staffTurn",
+        "staffPick",
+        "staffAdd",
+        "staffRename",
+        "staffToggleActive",
+        # PayingController delegates (20)
+        "stageCard",
+        "cancelCard",
+        "startCard",
+        "takeException",
+        "payOther",
+        "voucherStep",
+        "acceptOther",
+        "payGiftCard",
+        "giftCardPayEnterCode",
+        "giftCardPayLookup",
+        "redeemGiftCard",
+        "payInvoice",
+        "invoiceTerm",
+        "invoiceCustomer",
+        "invoiceCustomersTurn",
+        "invoiceFilterCustomers",
+        "invoiceClearFilter",
+        "invoiceTypeCustomer",
+        "invoiceTypeNote",
+        "acceptInvoice",
+    )
+    assert len(removed_delegates) == 36
+    for prop in ("backups", "staff", "paying"):
+        assert hasattr(Controller, prop), f"Controller must keep constant Qt property {prop!r}"
+    leaked = [name for name in removed_delegates if hasattr(Controller, name)]
+    assert leaked == [], f"Controller still exposes removed Wave-1 delegates: {leaked}"
+
+
 def test_scoped_properties_match_controller_view_for_all_shared_keys() -> None:
     QGuiApplication.instance() or QGuiApplication([])
     till = demo_till()

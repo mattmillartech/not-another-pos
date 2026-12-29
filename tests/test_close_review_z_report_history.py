@@ -254,8 +254,8 @@ def test_day_closes_history_tab_csv_export_and_past_z_report_reprint(qt_app: QGu
         app.tap("bread")
         app.go("pay")
         app.payMode("others")
-        app.stageCard("Debit")
-        app.startCard()
+        app.paying.stageCard("Debit")
+        app.paying.startCard()
         app.cardResult("approved")
         app.newSale()
         _admin(app, "close")
@@ -748,6 +748,14 @@ def test_close_done_renders_all_twelve_denominations_without_truncation(qshop: S
     assert summary is not None
     assert scroll is not None
     assert summary.property("truncated") is False
+    original = summary.property("text")
+    summary.setProperty("text", "Cash breakdown " * 100)
+    QTest.qWait(50)
+    qshop.tap("Cash down")
+    assert scroll.property("contentY") > 0
+    qshop.tap("Cash up")
+    assert scroll.property("contentY") == pytest.approx(0.0)
+    summary.setProperty("text", original)
     text = summary.property("text")
     for label in ("$100", "$50", "$20", "$10", "$5", "$2", "$1", "50c", "25c", "10c", "5c", "1c"):
         assert f"{label} \u00d7 " in text
