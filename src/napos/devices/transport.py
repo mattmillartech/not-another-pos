@@ -168,7 +168,8 @@ if sys.platform == "win32":
     _INSUFFICIENT_BUFFER = 122  # ERROR_INSUFFICIENT_BUFFER
     _DELETE_JOB = 5  # JOB_CONTROL_DELETE
     _PRINTED = 0x80  # JOB_STATUS_PRINTED: done, on a queue that keeps finished jobs
-    _FAILED = 0x2 | 0x20 | 0x40 | 0x200 | 0x400  # error, offline, out of paper, blocked, needs a person
+    # paused, error, deleting, offline, out of paper, deleted, blocked, needs a person
+    _FAILED = 0x1 | 0x2 | 0x4 | 0x20 | 0x40 | 0x100 | 0x200 | 0x400
 
     class WindowsQueue:
         """A printer installed in Windows, sent its own bytes, past the driver (the RAW data type)."""
@@ -270,6 +271,8 @@ if sys.platform == "win32":
 
         def _cancel(self, handle: wintypes.HANDLE, job: int) -> None:
             if not _spooler.SetJobW(handle, job, 0, None, _DELETE_JOB):
+                if ctypes.get_last_error() == _INVALID_PARAMETER:
+                    return
                 raise DeviceError(
                     "Windows could not confirm cancellation. The job may still run. Check the print queue.",
                     code="printer_cancel_unconfirmed",

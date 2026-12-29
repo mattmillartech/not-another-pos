@@ -19,8 +19,11 @@ from napos.services.till import open_demo
 INVALID_PARAMETER = 87
 INSUFFICIENT_BUFFER = 122
 RPC_UNAVAILABLE = 1722
+PAUSED = 0x1
+DELETING = 0x4
 PRINTER_OFFLINE = 0x20
 PRINTED = 0x80
+DELETED = 0x100
 
 
 @pytest.fixture
@@ -178,3 +181,43 @@ def test_a_job_that_finishes_during_the_last_polling_sleep_is_kept(
     monkeypatch.setattr(driver, "sleep", sleep)
     driver.WindowsQueue("fake", wait=0.01).send(b"receipt")
     api.SetJobW.assert_not_called()
+
+
+@pytest.mark.parametrize("status", [PAUSED, DELETING, DELETED])
+def test_a_paused_or_deleted_job_fails_immediately(
+    spooler: tuple[ModuleType, MagicMock, MagicMock], status: int
+) -> None:
+    driver, api, last_error = spooler
+    report_job(driver, api, last_error, status)
+    with pytest.raises(DeviceError) as failure:
+        driver.WindowsQueue("fake").send(b"receipt")
+    assert failure.value.code == "printer_failed"
+    assert api.GetJobW.call_count == 2
+    api.SetJobW.assert_called_once()
+
+
+@pytest.mark.parametrize("status", [PRINTED | DELETING, PRINTED | DELETED])
+def test_a_printed_job_being_removed_is_still_success(
+    spooler: tuple[ModuleType, MagicMock, MagicMock], status: int
+) -> None:
+    driver, api, last_error = spooler
+    report_job(driver, api, last_error, status)
+    driver.WindowsQueue("fake").send(b"receipt")
+    api.SetJobW.assert_not_called()
+
+
+def test_cancelling_a_job_that_already_left_the_queue_keeps_the_original_failure(
+    spooler: tuple[ModuleType, MagicMock, MagicMock],
+) -> None:
+    driver, api, last_error = spooler
+    report_job(driver, api, last_error, DELETING)
+
+    def delete_job(*args: object) -> bool:
+        last_error.return_value = INVALID_PARAMETER
+        return False
+
+    api.SetJobW.side_effect = delete_job
+    with pytest.raises(DeviceError) as failure:
+        driver.WindowsQueue("fake").send(b"receipt")
+    api.SetJobW.assert_called_once()
+    assert failure.value.code == "printer_failed"
