@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import itertools
 import logging
 import os
 import re
@@ -1327,19 +1328,22 @@ def _statements(script: str) -> Iterator[str]:
         raise ValueError("a migration ends in the middle of a statement")
 
 
+_savepoint_ids = itertools.count(1)
+
+
 @contextmanager
 def transaction(connection: Connection) -> Iterator[None]:
     """All of it is written, or none of it."""
     if connection.in_transaction:
-        # SQLite resolves a repeated name to the innermost savepoint.
-        connection.execute("SAVEPOINT nested_write")
+        savepoint = f"napos_sp_{next(_savepoint_ids)}"
+        connection.execute(f"SAVEPOINT {savepoint}")
         try:
             yield
-            connection.execute("RELEASE nested_write")
+            connection.execute(f"RELEASE SAVEPOINT {savepoint}")
         except BaseException:
             if connection.in_transaction:
-                connection.execute("ROLLBACK TO nested_write")
-                connection.execute("RELEASE nested_write")
+                connection.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                connection.execute(f"RELEASE SAVEPOINT {savepoint}")
             raise
         return
     connection.execute("BEGIN IMMEDIATE")

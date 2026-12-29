@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from ..domain.customers import (
     Customer,
     CustomerPurchase,
@@ -13,7 +15,9 @@ from ..domain.customers import (
 )
 from .database import transaction
 from .invoices import OWED, _returned, _settled
-from .store import Store
+
+if TYPE_CHECKING:
+    from .store import Store
 
 _UNSET = object()
 

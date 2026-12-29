@@ -4,11 +4,17 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import date
+from typing import TYPE_CHECKING
 
 from ..domain.invoices import Invoice, InvoicePayment
 from ..domain.refunds import INVOICE
 from .database import transaction
-from .store import STANDING, Store
+
+if TYPE_CHECKING:
+    from .store import Store
+
+# The row that says an invoice is paid: one that no later row has undone.
+STANDING = "i.reverses IS NULL AND NOT EXISTS (SELECT 1 FROM invoice_payment u WHERE u.reverses = i.id)"
 
 # An invoice is owed while its net amount (after invoice-credited refunds) exceeds all standing payments.
 OWED = "amount > returned + settled"
@@ -215,6 +221,22 @@ class InvoiceStore:
             if str(saved).casefold() == needle:
                 return str(saved)
         return None
+
+    def create(
+        self,
+        sale_id: int,
+        customer: str,
+        note: str,
+        amount: int,
+        due_at: str = "",
+        customer_id: int | None = None,
+    ) -> None:
+        """Record an invoice for a saved sale."""
+        with transaction(self.db):
+            self.db.execute(
+                "INSERT INTO invoice (sale_id, customer, note, amount, due_at, customer_id) VALUES (?, ?, ?, ?, ?, ?)",
+                (sale_id, customer, note, amount, due_at, customer_id),
+            )
 
     def invoice(self, number: int) -> Invoice:
         rows = self.db.execute(SINGLE, (number,)).fetchall()

@@ -207,13 +207,12 @@ def test_stored_value_tables_are_append_only_and_prevent_overdraw(tmp_path: Path
     store = _open_store(tmp_path)
     conn = store.db
 
-    with store.db:
-        store.stored_value.issue_in_tx(
-            request="test:issue:1",
-            code="GC-1001-2002",
-            amount=5000,
-            clerk="Owner",
-        )
+    store.stored_value.issue(
+        request="test:issue:1",
+        code="GC-1001-2002",
+        amount=5000,
+        clerk="Owner",
+    )
 
     # UPDATE on stored_value_card is blocked
     with pytest.raises(sqlcipher.IntegrityError, match="never changed"):
@@ -830,28 +829,28 @@ def test_migration_44_backfills_populated_database_and_preserves_ledger(
             assert prior_db.execute("PRAGMA user_version").fetchone()[0] == mig_44
             prior_store = Store(prior_db)
             with transaction(prior_db):
-                prior_store.stored_value.issue_in_tx(
+                prior_store.stored_value.issue(
                     request="m44:issue:1",
                     code="GC-1111-1111",
                     amount=5000,
                     clerk="Owner",
                     at="2026-01-01T10:00:00+00:00",
                 )
-                prior_store.stored_value.reload_in_tx(
+                prior_store.stored_value.reload(
                     request="m44:reload:1",
                     code="GC-1111-1111",
                     amount=2500,
                     clerk="Owner",
                     at="2026-01-01T11:00:00+00:00",
                 )
-                prior_store.stored_value.redeem_in_tx(
+                prior_store.stored_value.redeem(
                     request="m44:redeem:1",
                     code="GC-1111-1111",
                     amount=1200,
                     clerk="Owner",
                     at="2026-01-01T12:00:00+00:00",
                 )
-                prior_store.stored_value.issue_in_tx(
+                prior_store.stored_value.issue(
                     request="m44:issue:2",
                     code="GC-2222-2222",
                     amount=3000,
@@ -917,30 +916,26 @@ def test_trigger_tracks_all_entry_kinds_and_rollbacks(tmp_path: Path) -> None:
         assert_summary_matches_ledger()
 
         # Issue
-        with transaction(db):
-            sv.issue_in_tx(request="tr:issue:1", code="GC-1000-0001", amount=5000, clerk="Owner")
+        sv.issue(request="tr:issue:1", code="GC-1000-0001", amount=5000, clerk="Owner")
         assert_summary_matches_ledger()
 
         # Reload
-        with transaction(db):
-            sv.reload_in_tx(request="tr:reload:1", code="GC-1000-0001", amount=2000, clerk="Owner")
+        sv.reload(request="tr:reload:1", code="GC-1000-0001", amount=2000, clerk="Owner")
         assert_summary_matches_ledger()
 
         # Redeem
-        with transaction(db):
-            sv.redeem_in_tx(request="tr:redeem:1", code="GC-1000-0001", amount=1500, clerk="Owner", checkout="chk-1")
+        sv.redeem(request="tr:redeem:1", code="GC-1000-0001", amount=1500, clerk="Owner", checkout="chk-1")
         assert_summary_matches_ledger()
 
         # Reversal
-        with transaction(db):
-            sv.reverse_in_tx(
-                request="tr:rev:1",
-                code="GC-1000-0001",
-                amount=1500,
-                clerk="Owner",
-                authorised_by="Owner",
-                checkout="chk-1",
-            )
+        sv.reverse(
+            request="tr:rev:1",
+            code="GC-1000-0001",
+            amount=1500,
+            clerk="Owner",
+            authorised_by="Owner",
+            checkout="chk-1",
+        )
         assert_summary_matches_ledger()
 
         # Refund credit (store credit on a real refund)
@@ -986,7 +981,7 @@ def test_trigger_tracks_all_entry_kinds_and_rollbacks(tmp_path: Path) -> None:
 
         # Rolled-back transaction must leave summary unchanged
         with pytest.raises(RuntimeError, match="abort tx"), transaction(db):
-            sv.reload_in_tx(request="tr:rollback:1", code="GC-1000-0001", amount=3333, clerk="Owner")
+            sv.reload(request="tr:rollback:1", code="GC-1000-0001", amount=3333, clerk="Owner")
             raise RuntimeError("abort tx")
         assert_summary_matches_ledger()
     finally:
@@ -999,16 +994,14 @@ def test_period_summary_outstanding_exact_across_as_of_slices(tmp_path: Path) ->
     sv = store.stored_value
     try:
         with transaction(db):
-            sv.issue_in_tx(
-                request="ps:1", code="GC-3000-0001", amount=5000, clerk="Owner", at="2026-01-01T10:00:00+00:00"
-            )
+            sv.issue(request="ps:1", code="GC-3000-0001", amount=5000, clerk="Owner", at="2026-01-01T10:00:00+00:00")
             for idx in range(2, 11):
                 amount = 1000 if idx % 2 == 0 else 400
                 at = f"2026-01-{idx:02d}T10:00:00+00:00"
                 if idx % 2 == 0:
-                    sv.reload_in_tx(request=f"ps:{idx}", code="GC-3000-0001", amount=amount, clerk="Owner", at=at)
+                    sv.reload(request=f"ps:{idx}", code="GC-3000-0001", amount=amount, clerk="Owner", at=at)
                 else:
-                    sv.redeem_in_tx(request=f"ps:{idx}", code="GC-3000-0001", amount=amount, clerk="Owner", at=at)
+                    sv.redeem(request=f"ps:{idx}", code="GC-3000-0001", amount=amount, clerk="Owner", at=at)
 
         # Default open-day as_of=("1", ())
         expected_all = int(db.execute("SELECT coalesce(sum(amount), 0) FROM stored_value_entry").fetchone()[0])
@@ -1047,7 +1040,7 @@ def test_query_plans_use_card_index_and_summary_tables(tmp_path: Path) -> None:
     try:
         with transaction(db):
             for i in range(20):
-                sv.issue_in_tx(
+                sv.issue(
                     request=f"qp:issue:{i}",
                     code=f"GC-4000-{i:04d}",
                     amount=1000,
@@ -1109,11 +1102,11 @@ def test_entries_page_and_gift_cards_view_pagination(tmp_path: Path, qt_app: obj
     try:
         code = "GC-5555-6666"
         with transaction(till.store.db):
-            till.store.stored_value.issue_in_tx(
+            till.store.stored_value.issue(
                 request="pg:0", code=code, amount=1000, clerk="Owner", at="2026-03-01T10:00:00+00:00"
             )
             for idx in range(1, 11):
-                till.store.stored_value.reload_in_tx(
+                till.store.stored_value.reload(
                     request=f"pg:{idx}",
                     code=code,
                     amount=100 * idx,
