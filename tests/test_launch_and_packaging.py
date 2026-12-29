@@ -670,3 +670,44 @@ def test_linux_install_runtime_generated_launchers_isolate_env_and_forward_args(
         assert str(poison_pythonpath) not in payload["path"]
         assert str(user_site) not in payload["path"]
         assert site.getusersitepackages() not in payload["path"]
+
+
+def test_uv_lock_uses_pyside6_essentials_without_disallowed_qt_wheels() -> None:
+    disallowed = {"pyside6", "pyside6-addons", "pyside6-pdf", "pyside6-webengine"}
+
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    declared_deps = {
+        re.split(r"[<>=!~;\s\[]", dep, maxsplit=1)[0].strip().lower().replace("_", "-")
+        for dep in pyproject["project"]["dependencies"]
+    }
+    assert "pyside6-essentials" in declared_deps
+    assert declared_deps.isdisjoint(disallowed)
+
+    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    packages_by_name: dict[str, list[dict[str, object]]] = {}
+    for pkg in lock["package"]:
+        name = str(pkg["name"]).lower().replace("_", "-")
+        packages_by_name.setdefault(name, []).append(pkg)
+
+    assert set(packages_by_name).isdisjoint(disallowed)
+
+    root_entries = packages_by_name["not-another-pos"]
+    runtime_closure: set[str] = set()
+    queue = [
+        str(dep["name"]).lower().replace("_", "-")
+        for entry in root_entries
+        for dep in entry.get("dependencies", [])  # type: ignore[attr-defined]
+    ]
+    while queue:
+        pkg_name = queue.pop()
+        if pkg_name in runtime_closure:
+            continue
+        runtime_closure.add(pkg_name)
+        for entry in packages_by_name.get(pkg_name, []):
+            for dep in entry.get("dependencies", []):  # type: ignore[attr-defined]
+                dep_name = str(dep["name"]).lower().replace("_", "-")
+                if dep_name not in runtime_closure:
+                    queue.append(dep_name)
+
+    assert {"pyside6-essentials", "shiboken6"} <= runtime_closure
+    assert runtime_closure.isdisjoint(disallowed)
