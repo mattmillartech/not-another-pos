@@ -1502,3 +1502,45 @@ def test_large_payout_and_voucher_reports_bound_rows_and_memory(till: Till) -> N
         assert len(desk.table.rows) == ROWS
         assert desk.view()["pages"] == expected_pages
         assert peak_bytes < 1024 * 1024, (report, group, peak_bytes)
+
+
+def test_report_export_and_prepare_parity_with_layouts_and_missing_guard(till: Till, desk: ReportDesk) -> None:
+    # Missing-report guard must trigger eagerly in both export() and prepare_export().
+    assert desk.table is None
+    with pytest.raises(ValueError, match="there is no report to export"):
+        desk.export()
+    with pytest.raises(ValueError, match="there is no report to export"):
+        desk.prepare_export()
+
+    # Build a sales report and save a layout.
+    sale = new_sale(till, "bread")
+    sale.pay_exact("Debit", sale.due)
+    ring(till, "parity-1", sale)
+    desk.choose_group("product")
+    assert desk.save_as("Daily Sales") == ""
+    desk.show()
+
+    sync_name, sync_csv = desk.export()
+    prepared = desk.prepare_export()
+    # Modifying layout after prepare_export must not affect the snapshotted metadata.
+    desk.change()
+    desk.choose_period("month")
+    prep_name, prep_csv = prepared()
+
+    assert (sync_name, sync_csv) == (prep_name, prep_csv)
+    rows = list(csv.reader(io.StringIO(sync_csv)))
+    assert ["Layout", "Daily Sales"] in rows
+
+    # With unsaved layout edits, Layout metadata row is omitted in both paths.
+    desk.show()
+    changed_sync = desk.export()
+    changed_prep = desk.prepare_export()()
+    assert changed_sync == changed_prep
+    changed_rows = list(csv.reader(io.StringIO(changed_sync[1])))
+    assert not any(row and row[0] == "Layout" for row in changed_rows)
+
+    # CLOSES report parity without needing desk.table.
+    _insert_day_close(till, NOON.astimezone().isoformat(timespec="seconds"), expected=1000, counted=995)
+    desk.choose_report("closes")
+    assert desk.table is None
+    assert desk.export() == desk.prepare_export()()

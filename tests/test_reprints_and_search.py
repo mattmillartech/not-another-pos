@@ -754,3 +754,55 @@ def test_payout_save_here_demo_in_memory_and_error_handling(
         assert "boom during payout csv" in app.view["payouts"]["files"]["error"]
     finally:
         app.close()
+
+
+def test_payout_history_export_and_prepare_parity_with_filters() -> None:
+    from napos import demo
+    from napos.services.access import hash_passcode
+    from napos.services.payouts import SOURCE_NAMES, PayoutDesk
+    from napos.services.till import open_demo
+    from napos.ui.paying_out import demo_payees
+
+    now = datetime(2026, 12, 27, 15, 30)
+    people = demo.people()
+    people[-1].passcode = hash_passcode("1234")
+    till = open_demo(demo.PRODUCTS, demo.TAX, demo.METHODS, people)
+    try:
+        till.store.clock = lambda: now.astimezone().isoformat()
+        demo_payees(till)
+        service = PayoutService(till, 5)
+        payees = list(service.payees.values())
+        payee_a, payee_b = payees[0], payees[1]
+        kind_a_name = service.kinds[payee_a.kind_id].name if payee_a.kind_id else ""
+        assert kind_a_name
+        assert service.pay("p-1", Order(payee_a.id, 1500, CASH, "Paper"), "Alex", "1234", 0.0)[0]
+        assert service.pay("p-2", Order(payee_a.id, 2200, OTHER, "Ink"), "Alex", "1234", 0.0)[0]
+        assert service.pay("p-3", Order(payee_b.id, 3000, CASH, "Locks"), "Alex", "1234", 0.0)[0]
+
+        desk = PayoutDesk(service, lambda: now.date())
+        desk.choose_tab("history")
+        desk.set_payee_filter(payee_a.name)
+        while desk.kind_filter != kind_a_name:
+            desk.next_kind_filter()
+        while desk.source_filter != OTHER:
+            desk.next_source_filter()
+
+        sync_name, sync_csv = desk.export_history_csv(now)
+        prepared = desk.prepare_history_export(now)
+
+        # Mutating filters after prepare_history_export must not alter the snapshotted export.
+        desk.reset_history_filters()
+        prep_name, prep_csv = prepared()
+
+        assert sync_name == prep_name == desk.history_export_name()
+        assert sync_csv == prep_csv
+        rows = list(csv.reader(io.StringIO(sync_csv)))
+        assert ["Payee filter", payee_a.name] in rows
+        assert ["Kind filter", kind_a_name] in rows
+        assert ["Source filter", SOURCE_NAMES[OTHER]] in rows
+        assert ["Made", "2026-12-27 15:30"] in rows
+        assert any("Ink" in row for row in rows)
+        assert not any("Paper" in row for row in rows)
+        assert not any("Locks" in row for row in rows)
+    finally:
+        till.close()
