@@ -16,6 +16,8 @@ from urllib.parse import unquote
 from uuid import uuid4
 
 from PySide6.QtCore import Property, QCoreApplication, QObject, QTimer, Signal, Slot
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from .. import demo
 from ..agent.exchange import ExchangeBusy
@@ -371,6 +373,12 @@ class _PayingBridge:
         self._controller._finish_or_stay(change)
 
 
+QML_IMPORT_NAME = "Napos"
+QML_IMPORT_MAJOR_VERSION = 1
+
+
+@QmlElement
+@QmlUncreatable("Use the controller supplied by the till")  # type: ignore[operator]  # PySide omits the decorator call in its stubs.
 class Controller(
     GiftCards,
     PayingOut,
@@ -654,17 +662,24 @@ class Controller(
         def paying(self) -> PayingController: ...
     else:
 
-        @Property(QObject, constant=True)
+        @Property(BackupController, constant=True)
         def backups(self) -> BackupController:
             return self._backups
 
-        @Property(QObject, constant=True)
+        @Property(StaffController, constant=True)
         def staff(self) -> StaffController:
             return self._staff_ctrl
 
-        @Property(QObject, constant=True)
+        @Property(PayingController, constant=True)
         def paying(self) -> PayingController:
             return self._paying_ctrl
+
+    @Property(int, constant=True)
+    def doubleClickInterval(self) -> int:
+        app = QGuiApplication.instance()
+        if isinstance(app, QGuiApplication):
+            return app.styleHints().mouseDoubleClickInterval()
+        return 400
 
     def _clear_good_message(self) -> None:
         if isinstance(self._message, Good):
