@@ -14,7 +14,7 @@ from ui_helpers import ScreenHarness, admin, wait_out_shield
 from napos.data.customers import CustomerStore
 from napos.data.database import MIGRATIONS, connect
 from napos.data.invoices import InvoiceStore
-from napos.services.customers import CustomerService
+from napos.services.customers import CUSTOMER_ROWS, CustomerDesk, CustomerService
 from napos.ui.controller import Controller, demo_till
 
 
@@ -571,3 +571,174 @@ def test_a_part_paid_invoice_is_one_purchase_and_still_owed() -> None:
     assert book.mark_paid("rest", number, "Debit", owed, owed, "", "Alex", "Admin")
     assert [p.invoice_state for p in store.history(hannah.id, 10)] == ["Paid"]
     assert store.summary(hannah.id).unpaid_invoices == 0
+
+
+# ----- Indexed customer point-match, position, and summary regressions -----
+
+
+def test_customer_matches_and_position_match_list_customers() -> None:
+    store = CustomerStore(demo_till().store)
+    created = [
+        store.create("charlie", "0400 111 111", "charlie@example.com"),
+        store.create("Alice", "0400 222 222", "alice@example.com"),
+        store.create("bob_50%", "0400 333 333", "bob@example.com"),
+        store.create("Delta", "0400 444 444", "delta@example.com"),
+    ]
+    store.update(created[3].id, active=False)
+
+    for query in ("", "   ", "alice", "333", "@example.com", "50%", "nonexistent"):
+        for active_only in (False, True):
+            expected_ids = [c.id for c in store.list_customers(query, active_only=active_only)]
+            for customer in created:
+                expected_match = customer.id in expected_ids
+                assert store.customer_matches(customer.id, query, active_only=active_only) is expected_match
+                expected_pos = expected_ids.index(customer.id) if expected_match else None
+                assert store.customer_position(customer.id, query, active_only=active_only) == expected_pos
+            assert store.customer_matches(999_999, query, active_only=active_only) is False
+            assert store.customer_position(999_999, query, active_only=active_only) is None
+
+
+def test_customer_desk_filtered_view_and_jumps_avoid_unbounded_scans(monkeypatch: pytest.MonkeyPatch) -> None:
+    till = demo_till()
+    service = CustomerService(till)
+    for i in range(1, 17):
+        service.create(f"Customer {i:02d}", f"0400 000 {i:03d}", f"c{i:02d}@example.com")
+    # Create an inactive customer early in the alphabet so deactivating an active customer jumps accurately.
+    inactive = service.create("Aardvark Old")
+    service.set_active(inactive.id, False)
+
+    original_list = CustomerStore.list_customers
+
+    def bounded_only(
+        self: CustomerStore,
+        query: str = "",
+        *,
+        active_only: bool = False,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[object]:
+        assert limit is not None, "CustomerDesk must not perform unbounded list_customers() scans"
+        return list(original_list(self, query, active_only=active_only, limit=limit, offset=offset))
+
+    monkeypatch.setattr(CustomerStore, "list_customers", bounded_only)
+
+    desk = CustomerDesk(service)
+    # Filtered selection stays on a matching customer even when on a later page.
+    c15 = service.find_by_name("Customer 15")
+    assert c15 is not None
+    desk.pick(c15.id)
+    desk.set_query("Customer")
+    view = desk.view()
+    assert view["one"]["id"] == c15.id
+    assert desk.picked_id == c15.id
+
+    # Filtered selection falls back to the first visible row when the query excludes the selected customer.
+    desk.set_query("Customer 03")
+    view = desk.view()
+    assert view["one"]["name"] == "Customer 03"
+    assert desk.picked_id == view["one"]["id"]
+    assert desk.history_page == 0
+
+    # Empty search result clears selection cleanly.
+    desk.set_query("No Such Customer")
+    view = desk.view()
+    assert view["rows"] == []
+    assert view["one"] == {}
+    assert desk.picked_id is None
+
+    # Create clears query and jumps straight to the new customer's page.
+    zebra = desk.create("Zebra Last")
+    assert desk.query == ""
+    assert desk.picked_id == zebra.id
+    assert desk.page == 16 // CUSTOMER_ROWS
+    assert any(r["id"] == zebra.id and r["on"] for r in desk.view()["rows"])
+
+    # Rename jumps to the updated alphabetical position.
+    desk.rename("Aaron First")
+    assert desk.page == 0
+    assert desk.view()["rows"][0]["id"] == zebra.id
+
+    # Deactivating while active_only=True turns active_only off and jumps to the customer's page.
+    c15 = service.find_by_name("Customer 15")
+    assert c15 is not None
+    desk.pick(c15.id)
+    desk.toggle_active()
+    assert desk.active_only is False
+    expected_pos = service.customer_position(c15.id, "", active_only=False)
+    assert expected_pos is not None
+    assert desk.page == expected_pos // CUSTOMER_ROWS
+    assert any(r["id"] == c15.id and r["on"] for r in desk.view()["rows"])
+
+
+def test_customer_summary_counts_direct_and_historical_invoices_using_indexes() -> None:
+    till = demo_till()
+    store = CustomerStore(till.store)
+    hannah = store.create("Hannah Brooks")
+    other = store.create("Other Customer")
+    db = till.store.db
+
+    with db:
+        # Sale 1: direct unpaid invoice (both sale.customer_id and invoice.customer_id populated -> must count once)
+        db.execute(
+            "INSERT INTO sale (id, checkout, at, clerk, total, rounding, customer_id, customer_name)"
+            " VALUES (101, 'chk-101', '2026-01-01T10:00:00Z', 'Alex', 1000, 0, ?, 'Hannah Brooks')",
+            (hannah.id,),
+        )
+        db.execute(
+            "INSERT INTO invoice (sale_id, customer, note, amount, customer_id)"
+            " VALUES (101, 'Hannah Brooks', 'Direct unpaid', 1000, ?)",
+            (hannah.id,),
+        )
+        # Sale 2: historical backfilled unpaid invoice (invoice.customer_id IS NULL, sale.customer_id populated)
+        db.execute(
+            "INSERT INTO sale (id, checkout, at, clerk, total, rounding, customer_id, customer_name)"
+            " VALUES (102, 'chk-102', '2026-01-02T10:00:00Z', 'Alex', 2000, 0, ?, 'Hannah Brooks')",
+            (hannah.id,),
+        )
+        db.execute(
+            "INSERT INTO invoice (sale_id, customer, note, amount, customer_id)"
+            " VALUES (102, 'Hannah Brooks', 'Historical unpaid', 2000, NULL)"
+        )
+        # Sale 3: historical backfilled paid invoice -> should not count as unpaid
+        db.execute(
+            "INSERT INTO sale (id, checkout, at, clerk, total, rounding, customer_id, customer_name)"
+            " VALUES (103, 'chk-103', '2026-01-03T10:00:00Z', 'Alex', 1500, 0, ?, 'Hannah Brooks')",
+            (hannah.id,),
+        )
+        db.execute(
+            "INSERT INTO invoice (sale_id, customer, note, amount, customer_id)"
+            " VALUES (103, 'Hannah Brooks', 'Historical paid', 1500, NULL)"
+        )
+        # Sale 4: another customer's direct and historical unpaid invoices -> must not affect Hannah
+        db.execute(
+            "INSERT INTO sale (id, checkout, at, clerk, total, rounding, customer_id, customer_name)"
+            " VALUES (104, 'chk-104', '2026-01-04T10:00:00Z', 'Alex', 500, 0, ?, 'Other Customer')",
+            (other.id,),
+        )
+        db.execute(
+            "INSERT INTO invoice (sale_id, customer, note, amount, customer_id)"
+            " VALUES (104, 'Other Customer', 'Other unpaid', 500, NULL)"
+        )
+
+    InvoiceStore(till.store).mark_paid("settle-103", 103, "Debit", 1500, 1500, "", "Alex", "Admin")
+
+    traced_sql: list[str] = []
+    db.set_trace_callback(traced_sql.append)
+    try:
+        summary = store.summary(hannah.id)
+    finally:
+        db.set_trace_callback(None)
+
+    assert summary.sale_count == 3
+    assert summary.unpaid_invoices == 2
+    assert store.summary(other.id).unpaid_invoices == 1
+
+    invoice_queries = [sql for sql in traced_sql if "FROM invoice" in sql or "JOIN invoice" in sql]
+    assert len(invoice_queries) == 1
+    invoice_sql = invoice_queries[0]
+    assert "coalesce(v.customer_id" not in invoice_sql.lower()
+
+    plan_details = [str(row[3]) for row in db.execute(f"EXPLAIN QUERY PLAN {invoice_sql}").fetchall()]
+    assert any("invoice_by_customer" in line for line in plan_details), plan_details
+    assert any("sale_by_customer" in line for line in plan_details), plan_details
+    assert not any("SCAN v" in line or "SCAN invoice" in line for line in plan_details), plan_details
