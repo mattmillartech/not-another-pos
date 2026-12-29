@@ -232,6 +232,79 @@ def test_scoped_signals_do_not_rebuild_navigation_or_admin_on_cart_edits(monkeyp
         till.close()
 
 
+class FakeShellHost:
+    """Minimal ShellHost fake for testing composed QObject sub-controllers standalone."""
+
+    def __init__(self, till: Any, *, screen: str = "sell", elevated: bool = True, clerk: str = "Alex") -> None:
+        self._till = till
+        self._screen = screen
+        self._elevated = elevated
+        self._clerk = clerk
+        self.timestamp = 1_700_000_000.0
+        self.messages: list[str] = []
+        self.named: list[Naming] = []
+        self.admin_prompts: list[tuple[str, str, Any, Any]] = []
+
+    @property
+    def till(self) -> Any:
+        return self._till
+
+    def now(self) -> float:
+        return self.timestamp
+
+    def screen(self) -> str:
+        return self._screen
+
+    def elevated(self) -> bool:
+        return self._elevated
+
+    def clerk(self) -> str:
+        return self._clerk
+
+    def emit(self, message: str = "") -> None:
+        self.messages.append(message)
+
+    def open_naming(
+        self,
+        purpose: str,
+        text: str = "",
+        *,
+        title: str = "",
+        hint: str = "",
+        done: Any = None,
+    ) -> None:
+        self.named.append(Naming(purpose, text, title=title, hint=hint, done=done))
+
+    def ask_admin(self, then: str, message: str = "", act: Any = None, record: Any = None) -> None:
+        self.admin_prompts.append((then, message, act, record))
+
+    def run_action(
+        self,
+        screen: str,
+        act: Any,
+        *,
+        allow: bool = True,
+        save_prefix: str = "Not saved: ",
+        before: Any = None,
+        after: Any = None,
+    ) -> None:
+        if not self._elevated or self._screen != screen or not allow:
+            return
+        if before is not None:
+            before()
+        try:
+            problem = act() or ""
+        except ValueError as error:
+            problem = str(error)
+        finally:
+            if after is not None:
+                after()
+        self.emit(problem)
+
+    def run_off_thread(self, work: Any, on_done: Any, *, executor: Any = None, cancel: Any = None) -> None:
+        on_done(work(), None)
+
+
 def test_wave1_subcontrollers_are_composed_qobjects_without_controller_host(tmp_path: Path) -> None:
     QGuiApplication.instance() or QGuiApplication([])
 
@@ -241,93 +314,68 @@ def test_wave1_subcontrollers_are_composed_qobjects_without_controller_host(tmp_
         assert not issubclass(cls, ControllerHost)
         assert not issubclass(Controller, cls)
 
-    # 1. StaffController works standalone with explicit dependencies.
+    # 1. StaffController works standalone with ShellHost.
     till = demo_till()
     try:
-        opened: list[Naming] = []
-        emitted: list[str] = []
+        host = FakeShellHost(till, screen="staff")
         renamed_owners: list[tuple[str, str]] = []
         staff = StaffController(
-            till=till,
-            screen=lambda: "staff",
-            elevated=lambda: True,
-            clerk=lambda: "Alex",
+            host,
             pending_owner=lambda: "",
             rename_owner=lambda old, new: renamed_owners.append((old, new)),
-            open_naming=opened.append,
-            emit=emitted.append,
         )
         staff.add()
-        assert len(opened) == 1 and opened[0].done is not None
-        assert opened[0].done("Jordan") == ""
+        assert len(host.named) == 1 and host.named[0].done is not None
+        assert host.named[0].done("Jordan") == ""
         staff.pick("Jordan")
-        assert staff.view()["one"]["name"] == "Jordan"
+        assert staff.view["one"]["name"] == "Jordan"
         staff.toggleActive()
-        assert staff.view()["one"]["active"] is False
+        assert staff.view["one"]["active"] is False
     finally:
         till.close()
 
-    # 2. BackupController works standalone with explicit dependencies.
+    # 2. BackupController works standalone with ShellHost.
     trial_dir = tmp_path / "trial"
     trial = open_trial(trial_dir, demo.PRODUCTS, demo.TAX, demo.people())
     try:
-        now = 1_700_000_000.0
+        host = FakeShellHost(trial, screen="backups")
         changes: list[int] = []
         pool = DaemonPool(max_workers=1, thread_name_prefix="test")
         backup = BackupController(
-            till=trial,
-            now=lambda: now,
-            screen=lambda: "backups",
-            elevated=lambda: True,
+            host,
             clear_good_message=lambda: None,
             default_folder=lambda: tmp_path,
-            emit=lambda _msg: changes.append(1),
             notify_changed=lambda: changes.append(1),
-            run_action=lambda _s, act, **_kw: act(),
-            run_off_thread=lambda work, done, **_: done(work(), None),
             backup_executor=lambda: pool,
             bg_executor=lambda: pool,
             rotate_backup_executor=lambda: None,
         )
         backup.choose()
-        assert backup.view()["backups"]["choosing"] is True
+        assert backup.view["choosing"] is True
         backup.cancelChoose()
-        assert backup.view()["backups"]["choosing"] is False
+        assert backup.view["choosing"] is False
         pool.shutdown(wait=True, cancel_futures=True)
     finally:
         trial.close()
 
-    # 3. PayingController works standalone with an explicit PayingSession fake.
+    # 3. PayingController works standalone with ShellHost + narrow PayingSession fake.
     till2 = demo_till()
     try:
         sale = Sale(cash_step=till2.cash_step, tax=till2.tax, methods=till2.methods)
         sale.add(till2.products["bread"], 1000)
+        host = FakeShellHost(till2, screen="pay")
 
         class FakeSession:
             def __init__(self) -> None:
-                self.till = till2
                 self.sale = sale
                 self.pay_mode = "others"
                 self.entry = ""
                 self.staged_card = ""
                 self.reversing = False
                 self.unsaved: int | None = None
-                self.messages: list[str] = []
                 self.finished_change: list[int] = []
 
-            def now(self) -> float:
-                return 1_700_000_000.0
-
             def note_drawer_activity(self) -> None:
-                pass
-
-            def emit(self, message: str = "") -> None:
-                self.messages.append(message)
-
-            def open_naming(self, purpose: str, text: str = "", **kwargs: Any) -> None:
-                pass
-
-            def ask_admin(self, then: str, message: str = "", act: Any = None, record: Any = None) -> None:
                 pass
 
             def split_amount(self) -> int:
@@ -348,7 +396,7 @@ def test_wave1_subcontrollers_are_composed_qobjects_without_controller_host(tmp_
                 self.finished_change.append(change)
 
         session = FakeSession()
-        paying = PayingController(session, session)
+        paying = PayingController(host, session)
         paying.stageCard("Debit")
         assert session.staged_card == "Debit"
         paying.startCard()
