@@ -1,0 +1,176 @@
+"""Hardware device settings (printer, drawer, scale) as a composed QObject sub-controller."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import replace
+from typing import Any
+
+from PySide6.QtCore import Property, QObject, Signal, Slot
+
+from ..devices import DeviceError, Patience, ReceiptPrinter
+from ..devices.hardware import Hardware
+from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS
+from .devices import TEST_SLIP, after, devices_view, scan_summary
+from .state import Good, ShellHost
+
+
+class DevicesController(QObject):
+    """Composed QObject sub-controller behind DevicesScreen.qml."""
+
+    changed = Signal()
+
+    def __init__(
+        self,
+        host: ShellHost,
+        *,
+        hardware: Callable[[], Hardware | None],
+        printer: Callable[[], ReceiptPrinter | None],
+        open_devices: Callable[[], None],
+        save: Callable[[Callable[[], Any]], bool],
+        get_message: Callable[[], str],
+        get_test_print: Callable[[], object | None],
+        set_test_print: Callable[[object | None], None],
+        printer_gate: Callable[[], Patience],
+        send_receipt: Callable[[ReceiptPrinter, Patience, tuple[str, ...]], None],
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._host = host
+        self._hardware = hardware
+        self._printer = printer
+        self._open_devices = open_devices
+        self._save = save
+        self._get_message = get_message
+        self._get_test_print = get_test_print
+        self._set_test_print = set_test_print
+        self._printer_gate = printer_gate
+        self._send_receipt = send_receipt
+        self.found_printers: list[str] = []
+        self.found_ports: list[str] = []
+        self.scanned = False
+        self.scan_token: object | None = None
+
+    def build_view(self) -> dict[str, Any]:
+        if self._host.screen() != "devices":
+            return {}
+        return devices_view(
+            self._host.till.devices,
+            self._host.till.weigh.unit,
+            printing=self._get_test_print() is not None,
+            scanning=self.scan_token is not None,
+            scanned=self.scanned,
+        )
+
+    @Property(dict, notify=changed)
+    def view(self) -> dict[str, Any]:
+        return self.build_view()
+
+    def _set_devices(self, **changes: Any) -> None:
+        if not (self._host.elevated() and self._host.screen() == "devices"):
+            return
+        before = self._host.till.devices
+        settings = replace(before, **changes)
+        printer_changed = (settings.printer, settings.columns) != (before.printer, before.columns)
+        if self._save(lambda: self._host.till.set_devices(settings)):
+            if printer_changed:
+                self._set_test_print(None)
+            self._open_devices()
+            self._host.emit()
+
+    @Slot()
+    def nextPrinter(self) -> None:
+        if not self.scanned or self.scan_token is not None:
+            return
+        self._set_devices(printer=after(self._host.till.devices.printer, ["", *self.found_printers]))
+
+    @Slot()
+    def togglePaper(self) -> None:
+        self._set_devices(columns=after(self._host.till.devices.columns, PAPER_COLUMNS))
+
+    @Slot()
+    def toggleDrawerPluggedIn(self) -> None:
+        self._set_devices(drawer=not self._host.till.devices.drawer)
+
+    @Slot()
+    def nextScalePort(self) -> None:
+        if not self.scanned or self.scan_token is not None:
+            return
+        self._set_devices(scale_port=after(self._host.till.devices.scale_port, ["", *self.found_ports]))
+
+    @Slot()
+    def nextScaleSpeed(self) -> None:
+        self._set_devices(scale_baud=after(self._host.till.devices.scale_baud, SCALE_SPEEDS))
+
+    @Slot()
+    def toggleWeightUnit(self) -> None:
+        if not (self._host.elevated() and self._host.screen() == "devices"):
+            return
+        changed = replace(self._host.till.weigh, unit=after(self._host.till.weigh.unit, ("kg", "lb")))
+        if self._save(lambda: self._host.till.set_weigh(changed)):
+            self._host.emit()
+
+    @Slot()
+    def rescanDevices(self) -> None:
+        self.scan_devices()
+
+    def scan_devices(self, *, keep_message: bool = False) -> None:
+        hardware = self._hardware()
+        if (
+            not (self._host.elevated() and self._host.screen() == "devices")
+            or hardware is None
+            or self.scan_token is not None
+        ):
+            return
+        carried = self._get_message() if keep_message else ""
+        request = self.scan_token = object()
+
+        def scan() -> tuple[list[str], list[str]]:
+            return list(hardware.printers()), list(hardware.ports())
+
+        def done(result: Any, error: Exception | None) -> None:
+            if self.scan_token is not request:
+                return
+            self.scan_token = None
+            if not (self._host.elevated() and self._host.screen() == "devices"):
+                return
+            keep = carried if carried and self._get_message() == carried else ""
+            if error is not None:
+                problem = "Could not scan for devices."
+                self._host.emit(f"{keep} {problem}" if keep else problem)
+                return
+            printers, ports = result
+            self.found_printers = list(printers)
+            self.found_ports = list(ports)
+            self.scanned = True
+            summary = scan_summary(len(self.found_printers), len(self.found_ports))
+            self._host.emit(f"{keep} {summary}" if keep else Good(summary))
+
+        self._host.emit(carried)
+        self._host.run_off_thread(scan, done)
+
+    @Slot()
+    def testPrinter(self) -> None:
+        printer = self._printer()
+        if (
+            not (self._host.elevated() and self._host.screen() == "devices")
+            or printer is None
+            or self._get_test_print() is not None
+        ):
+            return
+
+        request = object()
+        self._set_test_print(request)
+
+        def done(_result: Any, error: Exception | None) -> None:
+            if self._get_test_print() is not request:
+                return
+            self._set_test_print(None)
+            if error is None:
+                self._host.emit(Good("Sent to the printer. Check the paper."))
+            else:
+                self._host.emit(str(error) if isinstance(error, DeviceError) else "The test slip did not print.")
+
+        gate = self._printer_gate()
+        self._host.emit()
+        self._host.run_off_thread(lambda: self._send_receipt(printer, gate, TEST_SLIP), done)
