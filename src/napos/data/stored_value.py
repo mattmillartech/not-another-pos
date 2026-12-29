@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import UTC, datetime
+from typing import Any
 
 from ..domain.stored_value import (
     ENTRY_ADJUSTMENT,
@@ -38,6 +39,64 @@ class StoredValueStore:
         self.db = connection
         self.clock = clock
 
+    @staticmethod
+    def _card_from_row(row: tuple[Any, ...]) -> StoredValueCard:
+        return StoredValueCard(
+            str(row[0]),
+            str(row[1]),
+            str(row[2]),
+            int(row[3]),
+            str(row[4]),
+            int(row[5]) if row[5] is not None else None,
+            int(row[6]) if row[6] is not None else None,
+        )
+
+    @staticmethod
+    def _entry_from_row(row: tuple[Any, ...]) -> StoredValueEntry:
+        return StoredValueEntry(
+            int(row[0]),
+            str(row[1]),
+            str(row[2]),
+            str(row[3]),
+            str(row[4]),
+            int(row[5]),
+            int(row[6]) if row[6] is not None else None,
+            int(row[7]) if row[7] is not None else None,
+            str(row[8]),
+            str(row[9]),
+            str(row[10]),
+            str(row[11]),
+        )
+
+    def _has_request(self, request: str) -> bool:
+        return self.db.execute("SELECT 1 FROM stored_value_entry WHERE request = ?", (request,)).fetchone() is not None
+
+    def _card_exists(self, code: str) -> bool:
+        return self.db.execute("SELECT 1 FROM stored_value_card WHERE code = ?", (code,)).fetchone() is not None
+
+    def _insert_entry(
+        self,
+        request: str,
+        code: str,
+        at: str,
+        kind: str,
+        amount: int,
+        clerk: str,
+        *,
+        sale_id: int | None = None,
+        refund_id: int | None = None,
+        checkout: str = "",
+        authorised_by: str = "",
+        note: str = "",
+    ) -> int:
+        cursor = self.db.execute(
+            "INSERT INTO stored_value_entry"
+            " (request, code, at, kind, amount, sale_id, refund_id, checkout, clerk, authorised_by, note)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (request, code, at, kind, amount, sale_id, refund_id, checkout, clerk, authorised_by, note),
+        )
+        return int(cursor.lastrowid)
+
     def card(self, code: str) -> StoredValueCard | None:
         try:
             normalized = validate_code(code)
@@ -50,15 +109,7 @@ class StoredValueStore:
         ).fetchone()
         if not row:
             return None
-        return StoredValueCard(
-            str(row[0]),
-            str(row[1]),
-            str(row[2]),
-            int(row[3]),
-            str(row[4]),
-            int(row[5]) if row[5] is not None else None,
-            int(row[6]) if row[6] is not None else None,
-        )
+        return self._card_from_row(row)
 
     def balance(self, code: str) -> int:
         normalized = validate_code(code)
@@ -97,23 +148,7 @@ class StoredValueStore:
             " FROM stored_value_entry WHERE code = ? ORDER BY id ASC",
             (normalized,),
         ).fetchall()
-        return [
-            StoredValueEntry(
-                int(row[0]),
-                str(row[1]),
-                str(row[2]),
-                str(row[3]),
-                str(row[4]),
-                int(row[5]),
-                int(row[6]) if row[6] is not None else None,
-                int(row[7]) if row[7] is not None else None,
-                str(row[8]),
-                str(row[9]),
-                str(row[10]),
-                str(row[11]),
-            )
-            for row in rows
-        ]
+        return [self._entry_from_row(row) for row in rows]
 
     def summary(self, code: str) -> CardSummary | None:
         card = self.card(code)
@@ -154,21 +189,7 @@ class StoredValueStore:
             " ORDER BY c.created_at DESC, c.code ASC LIMIT ? OFFSET ?",
             (*params, limit, offset),
         ).fetchall()
-        return [
-            (
-                StoredValueCard(
-                    str(row[0]),
-                    str(row[1]),
-                    str(row[2]),
-                    int(row[3]),
-                    str(row[4]),
-                    int(row[5]) if row[5] is not None else None,
-                    int(row[6]) if row[6] is not None else None,
-                ),
-                int(row[7]),
-            )
-            for row in rows
-        ]
+        return [(self._card_from_row(row), int(row[7])) for row in rows]
 
     def total_liability(self) -> int:
         """Total unredeemed stored-value balance across all cards."""
@@ -230,9 +251,9 @@ class StoredValueStore:
         """Create a new card and record its initial credit entry inside an active transaction."""
         normalized = validate_code(code)
         check_load_amount(amount)
-        if self.db.execute("SELECT 1 FROM stored_value_entry WHERE request = ?", (request,)).fetchone():
+        if self._has_request(request):
             return self.balance(normalized)
-        if self.db.execute("SELECT 1 FROM stored_value_card WHERE code = ?", (normalized,)).fetchone():
+        if self._card_exists(normalized):
             raise ValueError(f"Gift card {normalized} already exists. Use reload instead.")
         timestamp = at or self.clock()
         self.db.execute(
@@ -241,11 +262,16 @@ class StoredValueStore:
             (normalized, timestamp, kind, amount, clerk, sale_id, refund_id),
         )
         entry_kind = ENTRY_REFUND_CREDIT if kind == KIND_STORE_CREDIT and refund_id is not None else ENTRY_ISSUE
-        self.db.execute(
-            "INSERT INTO stored_value_entry"
-            " (request, code, at, kind, amount, sale_id, refund_id, checkout, clerk, authorised_by, note)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, '', ?)",
-            (request, normalized, timestamp, entry_kind, amount, sale_id, refund_id, clerk, note),
+        self._insert_entry(
+            request,
+            normalized,
+            timestamp,
+            entry_kind,
+            amount,
+            clerk,
+            sale_id=sale_id,
+            refund_id=refund_id,
+            note=note,
         )
         return self.balance(normalized)
 
@@ -263,16 +289,20 @@ class StoredValueStore:
         """Add value to an existing stored-value card inside an active transaction."""
         normalized = validate_code(code)
         check_load_amount(amount)
-        if self.db.execute("SELECT 1 FROM stored_value_entry WHERE request = ?", (request,)).fetchone():
+        if self._has_request(request):
             return self.balance(normalized)
-        if not self.db.execute("SELECT 1 FROM stored_value_card WHERE code = ?", (normalized,)).fetchone():
+        if not self._card_exists(normalized):
             raise ValueError(f"Gift card {normalized} was not found.")
         timestamp = at or self.clock()
-        self.db.execute(
-            "INSERT INTO stored_value_entry"
-            " (request, code, at, kind, amount, sale_id, refund_id, checkout, clerk, authorised_by, note)"
-            " VALUES (?, ?, ?, ?, ?, ?, NULL, '', ?, '', ?)",
-            (request, normalized, timestamp, ENTRY_RELOAD, amount, sale_id, clerk, note),
+        self._insert_entry(
+            request,
+            normalized,
+            timestamp,
+            ENTRY_RELOAD,
+            amount,
+            clerk,
+            sale_id=sale_id,
+            note=note,
         )
         return self.balance(normalized)
 
@@ -291,20 +321,24 @@ class StoredValueStore:
         normalized = validate_code(code)
         if type(amount) is not int or amount <= 0:
             raise ValueError("Store credit amount must be above zero.")
-        if self.db.execute("SELECT 1 FROM stored_value_entry WHERE request = ?", (request,)).fetchone():
+        if self._has_request(request):
             return self.balance(normalized)
         timestamp = at or self.clock()
-        if not self.db.execute("SELECT 1 FROM stored_value_card WHERE code = ?", (normalized,)).fetchone():
+        if not self._card_exists(normalized):
             self.db.execute(
                 "INSERT INTO stored_value_card (code, created_at, kind, initial_amount, clerk, sale_id, refund_id)"
                 " VALUES (?, ?, ?, ?, ?, NULL, ?)",
                 (normalized, timestamp, KIND_STORE_CREDIT, amount, clerk, refund_id),
             )
-        self.db.execute(
-            "INSERT INTO stored_value_entry"
-            " (request, code, at, kind, amount, sale_id, refund_id, checkout, clerk, authorised_by, note)"
-            " VALUES (?, ?, ?, ?, ?, NULL, ?, '', ?, '', ?)",
-            (request, normalized, timestamp, ENTRY_REFUND_CREDIT, amount, refund_id, clerk, note),
+        self._insert_entry(
+            request,
+            normalized,
+            timestamp,
+            ENTRY_REFUND_CREDIT,
+            amount,
+            clerk,
+            refund_id=refund_id,
+            note=note,
         )
         return self.balance(normalized)
 
@@ -324,32 +358,40 @@ class StoredValueStore:
         normalized = validate_code(code)
         if type(amount) is not int or amount <= 0:
             raise ValueError("Redemption amount must be above zero.")
-        if self.db.execute("SELECT 1 FROM stored_value_entry WHERE request = ?", (request,)).fetchone():
+        if self._has_request(request):
             return self.balance(normalized)
-        if not self.db.execute("SELECT 1 FROM stored_value_card WHERE code = ?", (normalized,)).fetchone():
+        if not self._card_exists(normalized):
             raise ValueError(f"Gift card {normalized} was not found.")
         current = self.balance(normalized)
         if amount > current:
             raise ValueError("Redemption amount exceeds the card balance.")
         timestamp = at or self.clock()
-        self.db.execute(
-            "INSERT INTO stored_value_entry"
-            " (request, code, at, kind, amount, sale_id, refund_id, checkout, clerk, authorised_by, note)"
-            " VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, '', ?)",
-            (request, normalized, timestamp, ENTRY_REDEEM, -amount, sale_id, checkout, clerk, note),
+        self._insert_entry(
+            request,
+            normalized,
+            timestamp,
+            ENTRY_REDEEM,
+            -amount,
+            clerk,
+            sale_id=sale_id,
+            checkout=checkout,
+            note=note,
         )
         return current - amount
 
     def refund_debit_in_tx(self, *, request: str, code: str, amount: int, clerk: str, refund_id: int) -> None:
         """Take back what a refunded gift card sale or reload put on the card."""
         normalized = validate_code(code)
-        if self.db.execute("SELECT 1 FROM stored_value_entry WHERE request = ?", (request,)).fetchone():
+        if self._has_request(request):
             return
-        self.db.execute(
-            "INSERT INTO stored_value_entry"
-            " (request, code, at, kind, amount, sale_id, refund_id, checkout, clerk, authorised_by, note)"
-            " VALUES (?, ?, ?, ?, ?, NULL, ?, '', ?, '', '')",
-            (request, normalized, self.clock(), ENTRY_REFUND_DEBIT, -amount, refund_id, clerk),
+        self._insert_entry(
+            request,
+            normalized,
+            self.clock(),
+            ENTRY_REFUND_DEBIT,
+            -amount,
+            clerk,
+            refund_id=refund_id,
         )
 
     def reverse_in_tx(
@@ -368,14 +410,19 @@ class StoredValueStore:
         normalized = validate_code(code)
         if type(amount) is not int or amount <= 0:
             raise ValueError("Reversal amount must be above zero.")
-        if self.db.execute("SELECT 1 FROM stored_value_entry WHERE request = ?", (request,)).fetchone():
+        if self._has_request(request):
             return self.balance(normalized)
         timestamp = at or self.clock()
-        self.db.execute(
-            "INSERT INTO stored_value_entry"
-            " (request, code, at, kind, amount, sale_id, refund_id, checkout, clerk, authorised_by, note)"
-            " VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?)",
-            (request, normalized, timestamp, ENTRY_REVERSAL, amount, checkout, clerk, authorised_by, note),
+        self._insert_entry(
+            request,
+            normalized,
+            timestamp,
+            ENTRY_REVERSAL,
+            amount,
+            clerk,
+            checkout=checkout,
+            authorised_by=authorised_by,
+            note=note,
         )
         return self.balance(normalized)
 
@@ -397,32 +444,21 @@ class StoredValueStore:
                 (request,),
             ).fetchone()
             if existing:
-                return StoredValueEntry(
-                    int(existing[0]),
-                    str(existing[1]),
-                    str(existing[2]),
-                    str(existing[3]),
-                    str(existing[4]),
-                    int(existing[5]),
-                    int(existing[6]) if existing[6] is not None else None,
-                    int(existing[7]) if existing[7] is not None else None,
-                    str(existing[8]),
-                    str(existing[9]),
-                    str(existing[10]),
-                    str(existing[11]),
-                )
-            if not self.db.execute("SELECT 1 FROM stored_value_card WHERE code = ?", (normalized,)).fetchone():
+                return self._entry_from_row(existing)
+            if not self._card_exists(normalized):
                 raise ValueError(f"Gift card {normalized} was not found.")
             current = self.balance(normalized)
             cleaned = check_adjustment(current, delta, reason, authorised_by)
             timestamp = self.clock()
-            entry_id = int(
-                self.db.execute(
-                    "INSERT INTO stored_value_entry"
-                    " (request, code, at, kind, amount, sale_id, refund_id, checkout, clerk, authorised_by, note)"
-                    " VALUES (?, ?, ?, ?, ?, NULL, NULL, '', ?, ?, ?)",
-                    (request, normalized, timestamp, ENTRY_ADJUSTMENT, delta, clerk, authorised_by, cleaned),
-                ).lastrowid
+            entry_id = self._insert_entry(
+                request,
+                normalized,
+                timestamp,
+                ENTRY_ADJUSTMENT,
+                delta,
+                clerk,
+                authorised_by=authorised_by,
+                note=cleaned,
             )
         return StoredValueEntry(
             entry_id,
