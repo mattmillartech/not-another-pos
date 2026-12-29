@@ -395,7 +395,27 @@ class SaleStore:
         if not sale.reversible:
             raise ValueError("there are no payments to reverse")
         with transaction(self.db):
-            if self.db.execute("SELECT 1 FROM payment_reversal WHERE request = ?", (request,)).fetchone():
+            saved = self.db.execute(
+                "SELECT position, checkout, clerk, method, amount, received, authorised_by, gift_card_code"
+                " FROM payment_reversal WHERE request = ? ORDER BY position",
+                (request,),
+            ).fetchall()
+            if saved:
+                expected = [
+                    (
+                        index,
+                        checkout,
+                        clerk,
+                        payment.method,
+                        payment.applied,
+                        payment.received,
+                        authorised_by,
+                        payment.gift_card_code,
+                    )
+                    for index, payment in enumerate(sale.payments)
+                ]
+                if saved != expected:
+                    raise ValueError("Request already used for a different payment reversal.")
                 return
             if self.db.execute("SELECT 1 FROM sale WHERE checkout = ?", (checkout,)).fetchone():
                 raise ValueError("this sale is already saved; refund it instead")

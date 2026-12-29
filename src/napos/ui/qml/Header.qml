@@ -1,7 +1,8 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 Rectangle {
-    required property var app
+    required property Controller app
     id: header
     property string title: ""
     property bool admin: false

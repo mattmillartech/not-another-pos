@@ -1,8 +1,9 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // Historical day closes, newest first, with CSV export and Z-report view/reprint.
 Item {
-    required property var app
+    required property Controller app
     id: screen
     property var v: screen.app.view
     property var r: v.reports || ({})
@@ -53,28 +54,31 @@ Item {
         Repeater {
             model: screen.r.rows || []
             ListRow {
+                id: delegateItem
+                required property var modelData
+                required property int index
                 width: 1008
                 height: 54
                 radius: 0
                 bordered: false
                 baseColor: index % 2 ? Theme.surfaceRowAlt : "transparent"
                 onTapped: screen.app.reportOpenClose(modelData.id)
-                Label { x: 8; width: 224; height: 54; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: Theme.fontBody; text: modelData.when }
-                Label { x: 240; width: 150; height: 54; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: Theme.fontBody; text: modelData.admin }
-                Label { x: 398; width: 136; height: 54; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; text: modelData.expected }
-                Label { x: 542; width: 136; height: 54; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; text: modelData.counted }
+                Label { x: 8; width: 224; height: 54; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: Theme.fontBody; text: delegateItem.modelData.when }
+                Label { x: 240; width: 150; height: 54; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: Theme.fontBody; text: delegateItem.modelData.admin }
+                Label { x: 398; width: 136; height: 54; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; text: delegateItem.modelData.expected }
+                Label { x: 542; width: 136; height: 54; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; text: delegateItem.modelData.counted }
                 Label {
                     x: 686; width: 170; height: 54
                     horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter
-                    font.pixelSize: Theme.fontBody; font.bold: !!modelData.hasVariance
-                    color: modelData.hasVariance ? Theme.danger : Theme.textPrimary
-                    text: modelData.difference
+                    font.pixelSize: Theme.fontBody; font.bold: !!delegateItem.modelData.hasVariance
+                    color: delegateItem.modelData.hasVariance ? Theme.danger : Theme.textPrimary
+                    text: delegateItem.modelData.difference
                 }
                 Btn {
                     x: 876; y: 3; width: 124; height: 48
                     size: 16
                     text: "Z-report"
-                    onTapped: screen.app.reportOpenClose(modelData.id)
+                    onTapped: screen.app.reportOpenClose(delegateItem.modelData.id)
                 }
             }
         }

@@ -1,10 +1,11 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 
 // The screen facing the customer. It reads only app.customer and the weight being taken.
 Rectangle {
     id: screen
-    required property var app
+    required property Controller app
     readonly property var c: screen.app.customer
     readonly property var w: screen.app.weighing
     readonly property bool weighingNow: !!w.weighed && c.mode !== "done"
@@ -98,6 +99,7 @@ Rectangle {
                     Repeater {
                         model: screen.c.lines || []
                         Item {
+                            id: lineRow
                             required property var modelData
                             required property int index
                             readonly property string subText: modelData.detail && modelData.weights
@@ -106,7 +108,7 @@ Rectangle {
                             width: 976
                             height: 68
                             Rectangle {
-                                visible: index > 0
+                                visible: lineRow.index > 0
                                 x: 20
                                 width: 936
                                 height: 1
@@ -114,21 +116,21 @@ Rectangle {
                             }
                             Label {
                                 x: 20
-                                y: subText ? 8 : 19
+                                y: lineRow.subText ? 8 : 19
                                 width: 560
                                 font.pixelSize: 24
                                 font.bold: true
-                                text: modelData.name || ""
+                                text: lineRow.modelData.name || ""
                             }
                             Label {
-                                visible: !!subText
+                                visible: !!lineRow.subText
                                 x: 20
                                 y: 39
                                 width: 560
                                 font.pixelSize: 17
                                 color: Theme.textMuted
                                 font.features: ({ "tnum": 1 })
-                                text: subText
+                                text: lineRow.subText
                             }
                             Label {
                                 x: 596
@@ -140,7 +142,7 @@ Rectangle {
                                 minimumPixelSize: 14
                                 color: Theme.textMuted
                                 font.features: ({ "tnum": 1 })
-                                text: modelData.quantity || ""
+                                text: lineRow.modelData.quantity || ""
                             }
                             Label {
                                 anchors.right: parent.right
@@ -153,7 +155,7 @@ Rectangle {
                                 fontSizeMode: Text.HorizontalFit
                                 minimumPixelSize: 16
                                 font.features: ({ "tnum": 1 })
-                                text: modelData.total || ""
+                                text: lineRow.modelData.total || ""
                             }
                         }
                     }
