@@ -102,8 +102,8 @@ Item {
                     rightText: modelData.price
                     note: modelData.note
                     badgeText: modelData.badge || ""
-                    badgeColor: modelData.outOfStock ? "#ffdad6" : "#ffdbcf"
-                    badgeTextColor: modelData.outOfStock ? "#93000a" : "#7b2e10"
+                    badgeColor: modelData.outOfStock ? Theme.dangerSurface : Theme.warningSurface
+                    badgeTextColor: modelData.outOfStock ? Theme.danger : Theme.warningText
                     onTapped: componentRoot.app.pick(modelData.key)
                 }
             }
@@ -438,13 +438,13 @@ Item {
                 visible: !!a.viewingHistory
                 Label {
                     x: 0; y: 0; width: 360
-                    font.pixelSize: 22; font.bold: true
+                    font.pixelSize: Theme.fontTitle; font.bold: true
                     maximumLineCount: 1; elide: Text.ElideRight
                     text: a.name
                 }
                 Label {
                     x: 0; y: 28; width: 360
-                    font.pixelSize: 14; color: "#43474e"
+                    font.pixelSize: Theme.fontSm; color: Theme.textMuted
                     maximumLineCount: 1; elide: Text.ElideRight
                     text: "In stock: " + a.stock + (a.unit ? " " + a.unit : "") + "  \u00b7  Low alert: " + (a.threshold || "off")
                 }
@@ -452,18 +452,18 @@ Item {
 
                 Rectangle {
                     x: 0; y: 60; width: 480; height: 488
-                    radius: 10; color: "#ffffff"; border.color: "#c4c6cf"
+                    radius: Theme.radiusMd; color: Theme.surface; border.color: Theme.borderSubtle
                     clip: true
                     Rectangle {
-                        x: 1; y: 1; width: 478; height: 38; radius: 9
-                        color: "#f0f4f8"
-                        Label { x: 10; y: 0; width: 106; height: 38; verticalAlignment: Text.AlignVCenter; font.pixelSize: 13; font.bold: true; color: "#43474e"; text: "Date/Time" }
-                        Label { x: 120; y: 0; width: 76; height: 38; verticalAlignment: Text.AlignVCenter; font.pixelSize: 13; font.bold: true; color: "#43474e"; text: "Type" }
-                        Label { x: 200; y: 0; width: 58; height: 38; verticalAlignment: Text.AlignVCenter; horizontalAlignment: Text.AlignRight; font.pixelSize: 13; font.bold: true; color: "#43474e"; text: "Change" }
-                        Label { x: 264; y: 0; width: 58; height: 38; verticalAlignment: Text.AlignVCenter; horizontalAlignment: Text.AlignRight; font.pixelSize: 13; font.bold: true; color: "#43474e"; text: "Balance" }
-                        Label { x: 332; y: 0; width: 138; height: 38; verticalAlignment: Text.AlignVCenter; font.pixelSize: 13; font.bold: true; color: "#43474e"; text: "Note" }
+                        x: 1; y: 1; width: 478; height: 38; radius: Theme.radiusMd
+                        color: Theme.surfaceMuted
+                        Label { x: 10; y: 0; width: 106; height: 38; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.textMuted; text: "Date/Time" }
+                        Label { x: 120; y: 0; width: 76; height: 38; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.textMuted; text: "Type" }
+                        Label { x: 200; y: 0; width: 58; height: 38; verticalAlignment: Text.AlignVCenter; horizontalAlignment: Text.AlignRight; font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.textMuted; text: "Change" }
+                        Label { x: 264; y: 0; width: 58; height: 38; verticalAlignment: Text.AlignVCenter; horizontalAlignment: Text.AlignRight; font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.textMuted; text: "Balance" }
+                        Label { x: 332; y: 0; width: 138; height: 38; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.textMuted; text: "Note" }
                     }
-                    Rectangle { x: 1; y: 39; width: 478; height: 1; color: "#c4c6cf" }
+                    Rectangle { x: 1; y: 39; width: 478; height: 1; color: Theme.borderSubtle }
                     Column {
                         objectName: "stockHistoryRows"
                         x: 1; y: 40; width: 478
@@ -471,52 +471,54 @@ Item {
                             model: a.history ? a.history.rows : []
                             Item {
                                 width: 478; height: 63
-                                Label { x: 10; y: 0; width: 106; height: 62; verticalAlignment: Text.AlignVCenter; font.pixelSize: 13; color: "#171c1f"; elide: Text.ElideRight; text: modelData.at }
-                                Label { x: 120; y: 0; width: 76; height: 62; verticalAlignment: Text.AlignVCenter; font.pixelSize: 13; color: "#171c1f"; elide: Text.ElideRight; text: modelData.kind }
+                                Label { x: 10; y: 0; width: 106; height: 62; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontSm; color: Theme.textPrimary; elide: Text.ElideRight; text: modelData.at }
+                                Label { x: 120; y: 0; width: 76; height: 62; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontSm; color: Theme.textPrimary; elide: Text.ElideRight; text: modelData.kind }
                                 Label {
                                     x: 200; y: 0; width: 58; height: 62
                                     verticalAlignment: Text.AlignVCenter; horizontalAlignment: Text.AlignRight
-                                    font.pixelSize: 14; font.bold: true
-                                    color: modelData.positive ? "#09522f" : modelData.negative ? "#ba1a1a" : "#171c1f"
+                                    font.pixelSize: Theme.fontSm; font.bold: true
+                                    fontSizeMode: Text.HorizontalFit; minimumPixelSize: Theme.fontXs; elide: Text.ElideRight
+                                    color: modelData.positive ? Theme.successText : modelData.negative ? Theme.danger : Theme.textPrimary
                                     text: modelData.delta
                                 }
-                                Label { x: 264; y: 0; width: 58; height: 62; verticalAlignment: Text.AlignVCenter; horizontalAlignment: Text.AlignRight; font.pixelSize: 13; color: "#171c1f"; text: modelData.balance }
+                                Label {
+                                    x: 264; y: 0; width: 58; height: 62
+                                    verticalAlignment: Text.AlignVCenter; horizontalAlignment: Text.AlignRight
+                                    font.pixelSize: Theme.fontSm; color: Theme.textPrimary
+                                    fontSizeMode: Text.HorizontalFit; minimumPixelSize: Theme.fontXs; elide: Text.ElideRight
+                                    text: modelData.balance
+                                }
                                 Label {
                                     x: 332; y: 4; width: 138; height: 54
                                     verticalAlignment: Text.AlignVCenter
                                     wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight
-                                    font.pixelSize: 13; color: "#43474e"
+                                    font.pixelSize: Theme.fontSm; color: Theme.textMuted
                                     text: modelData.note
                                 }
-                                Rectangle { x: 0; y: 62; width: 478; height: 1; color: "#dfe3e7" }
+                                Rectangle { x: 0; y: 62; width: 478; height: 1; color: Theme.divider }
                             }
                         }
                     }
                     Label {
                         anchors.centerIn: parent
                         visible: !a.history || a.history.rows.length === 0
-                        font.pixelSize: 18; color: "#5b6670"
+                        font.pixelSize: Theme.fontBody; color: Theme.textSubtle
                         text: "No stock movements yet"
                     }
                 }
 
-                Btn {
-                    x: 0; y: 560; width: 100; height: 64; size: 16
-                    text: "Older"
-                    enabled: !!a.history && a.history.page + 1 < a.history.pages
-                    onTapped: componentRoot.app.turnStockHistory(1)
-                }
-                Btn {
-                    x: 108; y: 560; width: 100; height: 64; size: 16
-                    text: "Newer"
-                    enabled: !!a.history && a.history.page > 0
-                    onTapped: componentRoot.app.turnStockHistory(-1)
-                }
-                Label {
-                    x: 212; y: 560; width: 94; height: 64
-                    horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
-                    font.pixelSize: 13; color: "#43474e"
-                    text: a.history ? ("Page " + (a.history.page + 1) + " of " + a.history.pages) : "Page 1 of 1"
+                Pager {
+                    objectName: "stockHistoryPager"
+                    x: 0; y: 560
+                    buttonWidth: 96
+                    labelWidth: 96
+                    barHeight: 64
+                    prevText: "Newer"
+                    nextText: "Older"
+                    controlsEnabled: !!a.history
+                    page: a.history ? a.history.page : 0
+                    pages: a.history ? a.history.pages : 1
+                    onTurned: function(delta) { componentRoot.app.turnStockHistory(delta) }
                 }
                 Btn {
                     x: 312; y: 560; width: 168; height: 64; primary: true; size: 16

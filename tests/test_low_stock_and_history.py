@@ -15,7 +15,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
 from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QGuiApplication, QImage
+from PySide6.QtGui import QColor, QGuiApplication, QImage
+from PySide6.QtQml import QQmlComponent, QQmlEngine
+from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 from ui_helpers import ScreenHarness, admin, sell, type_keys
@@ -590,3 +592,61 @@ def test_a_scan_leaves_the_saved_alert_to_be_replaced() -> None:
     finally:
         controller.close()
         controller.till.close()
+
+
+def test_warned_button_note_uses_warning_text_color(qt_app: QGuiApplication) -> None:
+    assert qt_app
+    qml_dir = Path(__file__).resolve().parent.parent / "src" / "napos" / "ui" / "qml"
+    engine = QQmlEngine()
+    component = QQmlComponent(engine, QUrl.fromLocalFile(str(qml_dir / "Btn.qml")))
+    assert component.status() == QQmlComponent.Status.Ready, component.errorString()
+    obj = component.createWithInitialProperties(
+        {
+            "text": "Low stock (2)",
+            "note": "Below alert",
+            "warning": True,
+            "selected": True,
+        }
+    )
+    assert isinstance(obj, QQuickItem)
+    try:
+        note = obj.findChild(QQuickItem, "btnNote")
+        label = obj.findChild(QQuickItem, "btnLabel")
+        assert note is not None and label is not None
+        assert QColor(obj.property("color")) == QColor("#fff8eb")
+        assert QColor(label.property("color")) == QColor("#8a4b08")
+        assert QColor(note.property("color")) == QColor("#8a4b08")
+    finally:
+        obj.deleteLater()
+        QTest.qWait(10)
+
+
+def test_stock_history_uses_pager_with_left_to_right_navigation(screen: ScreenHarness) -> None:
+    screen.admin()
+    screen.app.pick("bread")
+    for i in range(HISTORY_ROWS):
+        screen.app.till.receive_stock("bread", 1 * ONE, f"Delivery #{i + 1}")
+    screen.app.openStockHistory()
+    screen.clear()
+
+    newer = screen.button("Newer")
+    older = screen.button("Older")
+    receive = screen.button("Receive stock")
+    newer_box = newer.mapRectToScene(newer.boundingRect())
+    older_box = older.mapRectToScene(older.boundingRect())
+    receive_box = receive.mapRectToScene(receive.boundingRect())
+
+    assert newer_box.right() < older_box.left()
+    assert older_box.right() <= receive_box.left() - 8
+    assert not newer.isEnabled()
+    assert older.isEnabled()
+
+    screen.tap("Older")
+    assert _admin_view(screen.app)["history"]["page"] == 1
+    assert newer.isEnabled()
+    assert not older.isEnabled()
+
+    screen.tap("Newer")
+    assert _admin_view(screen.app)["history"]["page"] == 0
+    assert not newer.isEnabled()
+    assert older.isEnabled()

@@ -145,9 +145,9 @@ Item {
                             visible: !modelData.picture && !!modelData.lowStock && !!modelData.left
                             anchors.horizontalCenter: parent.horizontalCenter
                             y: 84; width: Math.min(lowText.implicitWidth + 14, 132); height: 22; radius: 11
-                            color: "#ffdbcf"
-                            border.color: "#ffb59c"
-                            Label { id: lowText; anchors.centerIn: parent; font.pixelSize: 13; font.bold: true; color: "#7b2e10"; text: modelData.left || "" }
+                            color: Theme.warningSurface
+                            border.color: Theme.warningBorder
+                            Label { id: lowText; anchors.centerIn: parent; font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.warningText; text: modelData.left || "" }
                         }
                         Label {
                             visible: !modelData.picture && !modelData.lowStock
@@ -158,13 +158,13 @@ Item {
                         }
                         Rectangle {
                             visible: !!modelData.picture && !!modelData.left
-                            x: 140 - width; y: 4; width: corner.implicitWidth + 8; height: 18; radius: Theme.radiusSm
-                            color: modelData.lowStock ? "#ffdbcf" : Theme.surface
-                            border.color: modelData.left === "0 left" ? Theme.danger : modelData.lowStock ? "#ffb59c" : Theme.border
+                            x: 140 - width; y: 4; width: corner.implicitWidth + 8; height: 20; radius: Theme.radiusSm
+                            color: modelData.lowStock ? Theme.warningSurface : Theme.surface
+                            border.color: modelData.left === "0 left" ? Theme.danger : modelData.lowStock ? Theme.warningBorder : Theme.border
                             Label {
-                                id: corner; anchors.centerIn: parent; font.pixelSize: 13
+                                id: corner; anchors.centerIn: parent; font.pixelSize: Theme.fontSm
                                 font.bold: modelData.left === "0 left" || !!modelData.lowStock
-                                color: modelData.left === "0 left" ? Theme.danger : modelData.lowStock ? "#7b2e10" : Theme.textMuted
+                                color: modelData.left === "0 left" ? Theme.danger : modelData.lowStock ? Theme.warningText : Theme.textMuted
                                 text: modelData.left || ""
                             }
                         }
@@ -364,7 +364,7 @@ Item {
                         horizontalAlignment: Text.AlignHCenter
                         font.pixelSize: Theme.fontBodySm
                         font.bold: modelData.left === "0 left" || !!modelData.lowStock
-                        color: modelData.left === "0 left" ? Theme.danger : modelData.lowStock ? "#9a4525" : Theme.textMuted
+                        color: modelData.left === "0 left" ? Theme.danger : modelData.lowStock ? Theme.warningText : Theme.textMuted
                         text: modelData.left
                     }
                     MouseArea {

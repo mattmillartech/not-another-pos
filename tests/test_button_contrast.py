@@ -36,6 +36,9 @@ def _ratio(one: str, other: str) -> float:
         ("textDisabled", "surfaceDisabled"),
         ("textPrimary", "surfaceSelected"),
         ("textPrimary", "surfaceSelectedPressed"),
+        ("warningText", "warningSurface"),
+        ("warningText", "warningSurfacePressed"),
+        ("danger", "dangerSurface"),
     ],
 )
 def test_button_text_contrast(text: str, face: str) -> None:
@@ -44,3 +47,8 @@ def test_button_text_contrast(text: str, face: str) -> None:
 
 def test_button_outline_stands_off_the_screen() -> None:
     assert _ratio("border", "canvasBg") >= 3
+
+
+@pytest.mark.parametrize("surface", ["canvasBg", "surface", "warningSurface"])
+def test_warning_border_stands_out_against_surfaces(surface: str) -> None:
+    assert _ratio("warningBorder", surface) >= 3
