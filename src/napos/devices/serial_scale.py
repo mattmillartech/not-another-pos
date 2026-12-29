@@ -83,9 +83,7 @@ class Link(Protocol):
 
 
 def open_port(port: str, baud: int) -> Link:
-    return serial.Serial(
-        port, baud, timeout=READ_WAIT, exclusive=True if os.name == "posix" else None
-    )  # 8 data bits, no parity, 1 stop bit
+    return serial.Serial(port, baud, timeout=READ_WAIT, exclusive=True)  # 8 data bits, no parity, 1 stop bit
 
 
 # How pyserial's Windows backend begins what it says when a port it had open stops working.
@@ -94,6 +92,7 @@ _LOST_ON_WINDOWS = ("ClearCommError failed", "ReadFile failed", "GetOverlappedRe
 
 def _port_fault(port: str, error: BaseException) -> str:
     unplugged = f"{port} was not found or the scale was unplugged."
+    in_use = f"{port} cannot be read. Another program may be using it."
     # pyserial raises its own error inside the handler for the system's, mostly without `from`.
     cause = error.__cause__ or error.__context__
     code = getattr(error, "errno", None)
@@ -122,7 +121,7 @@ def _port_fault(port: str, error: BaseException) -> str:
         or ": FileNotFoundError(" in detail
     ):
         return unplugged
-    return f"{port} cannot be read. Another program may be using it."
+    return in_use
 
 
 class SerialScale:

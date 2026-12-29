@@ -2,15 +2,15 @@
 
 The connector lets an MCP client read the product catalogue and submit proposals to a
 till administrator. Access starts off each time the till opens. An administrator can
-turn it on under **Admin → Products → Agent proposals**. The Products screen shows the
-number of proposals waiting for review.
+turn it on in trial mode under **Admin → Agent proposals**. On Start and Sell, the
+number in parentheses on **Admin** shows how many proposals await review.
 
 **Ask for pictures** opens a request for the visible products that have no picture.
 A new request replaces the previous one. The agent uses its own image tool and submits
 the result. The till makes no requests to an AI service. Review the current and proposed
 picture side by side, or view the old and new values for a product change. Approve or
 reject with an administrator passcode. **Review picture batch** shows the proposed pictures
-six to a page, and its **Approve** button applies them after the passcode. **Cancel request**
+six to a page, and its **Approve N pictures** button applies the batch after the passcode. **Cancel request**
 closes an open request. A batch approval applies only the picture
 proposals present when you tap the button. Product changes and new products are reviewed
 individually. The till skips stale or invalid proposals and explains what happened.
