@@ -184,6 +184,7 @@ class DayTotals:
     last_payment_correction: int = 0
     last_stored_value_entry: int = 0
     stored_value: StoredValueSummary = field(default_factory=StoredValueSummary)
+    tax_net: int = 0
 
     @property
     def invoice_cash(self) -> int:
@@ -274,6 +275,9 @@ class Store:
 
     def put_product(self, product: Product, *, actor: str = "", proposal: CatalogDecision | None = None) -> None:
         self.catalog.put_product(product, actor=actor, proposal=proposal)
+
+    def bulk_update_products(self, products: Iterable[Product], *, actor: str = "") -> int:
+        return self.catalog.bulk_update_products(products, actor=actor)
 
     def reject_product_proposal(self, actor: str, proposal: CatalogDecision) -> None:
         self.catalog.reject_product_proposal(actor, proposal)
@@ -771,6 +775,12 @@ class Store:
         paid_out = self.db.execute(
             "SELECT coalesce(sum(paid), 0) FROM payout WHERE id > ? AND source = 'cash'", (payout,)
         ).fetchone()[0]
+        sale_tax = self.db.execute("SELECT coalesce(sum(tax), 0) FROM sale_line WHERE sale_id > ?", (sale,)).fetchone()[
+            0
+        ]
+        refund_tax = self.db.execute(
+            "SELECT coalesce(sum(tax), 0) FROM refund_line WHERE refund_id > ?", (refund,)
+        ).fetchone()[0]
 
         def last(table: str, before: int) -> int:
             return int(self.db.execute(f"SELECT max(coalesce(max(id), 0), ?) FROM {table}", (before,)).fetchone()[0])
@@ -796,6 +806,7 @@ class Store:
             last("payment_correction", correction),
             last("stored_value_entry", sv_entry),
             self.stored_value.period_summary("e.id > ?", (sv_entry,)),
+            int(sale_tax) - int(refund_tax),
         )
 
     def drawer_count(self) -> DrawerCount | None:

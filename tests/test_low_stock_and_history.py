@@ -826,3 +826,31 @@ def test_stock_history_view_makes_single_store_call_and_clamps_out_of_range_page
     finally:
         controller.close()
         controller.till.close()
+
+
+def test_direct_stock_writes_follow_product_quantity_steps() -> None:
+    store = _memory_store()
+    try:
+        store.initialise(
+            [
+                Product("piece", "Piece", 100, "Food", stock=0),
+                Product("decimal", "Decimal", 100, "Food", stock=0, decimals=True),
+                Product("weight", "Weight", 100, "Food", stock=0, weighed=True, unit="kg"),
+            ],
+            TaxSettings(),
+        )
+        for key, step in (("piece", ONE), ("decimal", 10)):
+            for kind, sign in (("received", 1), ("thrown out", -1), ("corrected", 1)):
+                with pytest.raises(ValueError, match="quantity"):
+                    store.move_stock(key, kind, sign * (step // 2))
+            with pytest.raises(ValueError, match="quantity"):
+                store.correct_stock(key, step // 2, "Recount")
+            with pytest.raises(ValueError, match="quantity"):
+                store.receive(key, step // 2, "Delivery")
+            assert store.stock(key) == 0
+            store.receive(key, step, "Delivery")
+            assert store.stock(key) == step
+        store.receive("weight", 1, "Delivery")
+        assert store.stock("weight") == 1
+    finally:
+        store.db.close()
