@@ -310,7 +310,7 @@ Item {
     }
 
     // Inline confirmation panel when closing with a cash variance or open parked baskets.
-    // Keep editing occupies the exact slot of Finish day (x: 816, y: 508) so a double tap cancels.
+    // Positioned at y: 424 (above Finish day at y: 508) so a double tap on Finish day confirms nothing.
     Item {
         visible: !!screen.c.confirming && !screen.listing
         Rectangle {
@@ -362,7 +362,7 @@ Item {
                 }
             }
         }
-        Btn { x: 608; y: 508; width: 200; height: 64; primary: true; text: "Confirm close"; onTapped: screen.app.confirmClose() }
-        Btn { x: 816; y: 508; width: 200; height: 64; text: "Keep editing"; onTapped: screen.app.cancelClose() }
+        Btn { x: 608; y: 424; width: 200; height: 64; text: "Keep editing"; onTapped: screen.app.cancelClose() }
+        Btn { x: 816; y: 424; width: 200; height: 64; primary: true; text: "Confirm close"; onTapped: screen.app.confirmClose() }
     }
 }
