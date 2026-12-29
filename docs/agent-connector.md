@@ -56,13 +56,13 @@ request and pending proposals. Approved changes and the private audit remain in 
 
 ## Run locally
 
-Install the optional SDK extra in the environment used by the connector.
+From the root of a source checkout, install the optional SDK extra with uv.
 
 ```sh
-pip install 'not-another-pos[agent]'
+uv sync --locked --extra agent
 ```
 
-From a source checkout, use `pip install '.[agent]'`. The till can be installed without
+Use the connector executable in the checkout’s virtual environment. The till can run without
 this extra. The default exchange is the `agent` subfolder of the till's data directory.
 To choose a dedicated directory, start the till with
 `napos --trial /path/to/data --agent-dir /path/to/exchange`.

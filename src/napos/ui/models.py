@@ -82,6 +82,8 @@ _TILE_KEYS, _TILE_ROLE_IDS, _TILE_ROLE_NAMES, _TILE_ROLE_TO_COL = _build_roles(
         ("picture", b"picture"),
         ("name", b"name"),
         ("price", b"price"),
+        ("unitPrice", b"unitPrice"),
+        ("packPrice", b"packPrice"),
         # Named stockLeft in QML so it does not collide with QQuickItem.left anchor line.
         ("left", b"stockLeft"),
         ("lowStock", b"lowStock"),
@@ -90,6 +92,7 @@ _TILE_KEYS, _TILE_ROLE_IDS, _TILE_ROLE_NAMES, _TILE_ROLE_TO_COL = _build_roles(
         ("category", b"category"),
     )
 )
+_TILE_DEFAULTS: dict[str, Any] = {"unitPrice": "", "packPrice": ""}
 
 _CART_KEYS, _CART_ROLE_IDS, _CART_ROLE_NAMES, _CART_ROLE_TO_COL = _build_roles(
     (
@@ -103,12 +106,15 @@ _CART_KEYS, _CART_ROLE_IDS, _CART_ROLE_NAMES, _CART_ROLE_TO_COL = _build_roles(
         ("weighed", b"weighed"),
         ("packName", b"packName"),
         ("canDropPack", b"canDropPack"),
+        ("canStepDown", b"canStepDown"),
+        ("editing", b"editing"),
         ("custom", b"custom"),
         ("taxExempt", b"taxExempt"),
         ("giftCard", b"giftCard"),
         ("total", b"total"),
     )
 )
+_CART_DEFAULTS: dict[str, Any] = {"canStepDown": False, "editing": False}
 
 _CATEGORY_ROLE_ID = _USER_ROLE + 1
 _CATEGORY_ROLE_IDS = (_CATEGORY_ROLE_ID,)
@@ -150,7 +156,10 @@ class TileListModel(QAbstractListModel):
         return _TILE_ROLE_NAMES
 
     def sync(self, tiles: Sequence[Mapping[str, Any]]) -> None:
-        incoming = [tuple(tile[k] for k in _TILE_KEYS) for tile in tiles]
+        incoming = [
+            tuple(tile.get(k, _TILE_DEFAULTS[k]) if k in _TILE_DEFAULTS else tile[k] for k in _TILE_KEYS)
+            for tile in tiles
+        ]
         _sync_rows(self, self._rows, incoming, _TILE_ROLE_IDS, self.countChanged)
 
 
@@ -189,7 +198,9 @@ class CartListModel(QAbstractListModel):
         return _CART_ROLE_NAMES
 
     def sync(self, rows: Sequence[Mapping[str, Any]]) -> None:
-        incoming = [tuple(row[k] for k in _CART_KEYS) for row in rows]
+        incoming = [
+            tuple(row.get(k, _CART_DEFAULTS[k]) if k in _CART_DEFAULTS else row[k] for k in _CART_KEYS) for row in rows
+        ]
         _sync_rows(self, self._rows, incoming, _CART_ROLE_IDS, self.countChanged)
 
 

@@ -38,6 +38,8 @@ Item {
                         required property bool weighed
                         required property string packName
                         required property bool canDropPack
+                        required property bool canStepDown
+                        required property bool editing
                         required property bool custom
                         required property bool giftCard
                         width: 400
@@ -53,17 +55,18 @@ Item {
                             readonly property bool packed: !!delegateItem.packName
                             x: 8
                             y: 40
-                            spacing: packed ? 4 : 8
+                            spacing: packed ? 2 : 8
                             enabled: !componentRoot.v.frozen
-                            Btn { objectName: "dropPackBtn"; visible: lineButtons.packed; width: 72; height: 48; size: 14; text: "\u2212 " + delegateItem.packName; enabled: delegateItem.canDropPack; onTapped: componentRoot.app.stepPack(delegateItem.lineIndex, -1) }
-                            Btn { visible: !delegateItem.weighed && !delegateItem.custom && !delegateItem.giftCard; width: lineButtons.packed ? 48 : 56; height: 48; size: 24; text: "\u2212"; onTapped: componentRoot.app.step(delegateItem.lineIndex, -1) }
-                            Btn { visible: !delegateItem.custom && !delegateItem.giftCard; width: delegateItem.weighed ? 216 : lineButtons.packed ? 48 : 88; height: 48; size: delegateItem.weights ? 15 : 18; text: delegateItem.weights ? delegateItem.quantity + " net" : delegateItem.quantity; note: delegateItem.weights; onTapped: componentRoot.app.typeQuantity(delegateItem.lineIndex) }
-                            Btn { visible: !delegateItem.weighed && !delegateItem.custom && !delegateItem.giftCard; width: lineButtons.packed ? 48 : 56; height: 48; size: 24; text: "+"; onTapped: componentRoot.app.step(delegateItem.lineIndex, 1) }
-                            Btn { objectName: "addPackBtn"; visible: lineButtons.packed; width: 72; height: 48; size: 14; text: "+ " + delegateItem.packName; onTapped: componentRoot.app.stepPack(delegateItem.lineIndex, 1) }
+                            Btn { objectName: "dropPackBtn"; visible: lineButtons.packed; width: 64; height: 48; size: 14; text: "\u2212 " + delegateItem.packName; enabled: delegateItem.canDropPack; onTapped: componentRoot.app.stepPack(delegateItem.lineIndex, -1) }
+                            Btn { objectName: "stepDownBtn"; visible: !delegateItem.weighed && !delegateItem.custom && !delegateItem.giftCard; width: lineButtons.packed ? 38 : 56; height: 48; size: 24; text: "\u2212"; enabled: delegateItem.canStepDown; onTapped: componentRoot.app.step(delegateItem.lineIndex, -1) }
+                            Btn { visible: !delegateItem.custom && !delegateItem.giftCard; width: delegateItem.weighed ? 216 : lineButtons.packed ? 52 : 88; height: 48; size: delegateItem.weights ? 15 : lineButtons.packed ? 16 : 18; minimumLabelSize: lineButtons.packed ? 12 : Theme.fontSm; text: delegateItem.weights ? delegateItem.quantity + " net" : delegateItem.quantity; note: delegateItem.weights; onTapped: componentRoot.app.typeQuantity(delegateItem.lineIndex) }
+                            Btn { visible: !delegateItem.weighed && !delegateItem.custom && !delegateItem.giftCard; width: lineButtons.packed ? 38 : 56; height: 48; size: 24; text: "+"; onTapped: componentRoot.app.step(delegateItem.lineIndex, 1) }
+                            Btn { objectName: "addPackBtn"; visible: lineButtons.packed; width: 64; height: 48; size: 14; text: "+ " + delegateItem.packName; onTapped: componentRoot.app.stepPack(delegateItem.lineIndex, 1) }
+                            Btn { objectName: "editLineBtn"; visible: !delegateItem.custom && !delegateItem.giftCard; width: lineButtons.packed ? 48 : 68; height: 48; size: lineButtons.packed ? 15 : 18; selected: delegateItem.editing; text: "Edit"; onTapped: componentRoot.app.typeQuantity(delegateItem.lineIndex) }
                             Btn { visible: delegateItem.custom; width: 168; height: 48; text: "Discount item"; onTapped: componentRoot.app.discountCustom(delegateItem.lineIndex) }
                             Item { width: delegateItem.custom ? 28 : 0; height: 1; visible: delegateItem.custom }
-                            Btn { visible: !lineButtons.packed; width: 68; height: 48; selected: !!delegateItem.note; text: "Note"; onTapped: componentRoot.app.editLineNote(delegateItem.lineIndex) }
-                            Btn { width: lineButtons.packed ? 72 : 84; height: 48; text: "Remove"; onTapped: componentRoot.app.remove(delegateItem.lineIndex) }
+                            Btn { visible: delegateItem.custom || delegateItem.giftCard; width: 68; height: 48; selected: !!delegateItem.note; text: "Note"; onTapped: componentRoot.app.editLineNote(delegateItem.lineIndex) }
+                            Btn { width: lineButtons.packed ? 68 : 84; height: 48; size: lineButtons.packed ? 15 : 18; text: "Remove"; onTapped: componentRoot.app.remove(delegateItem.lineIndex) }
                         }
                     }
                 }

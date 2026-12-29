@@ -28,7 +28,7 @@ Grid {
                 visible: !parent.blank
                 size: 26
                 primary: delegateItem.index === 11 && keypad.bottomRightPrimary
-                enabled: !parent.blank && (delegateItem.index !== 11 || keypad.bottomRightEnabled)
+                enabled: keypad.enabled && !parent.blank && (delegateItem.index !== 11 || keypad.bottomRightEnabled)
                 text: delegateItem.modelData === "back" ? "\u232b" : delegateItem.modelData
                 onTapped: keypad.keyHandler ? keypad.keyHandler(delegateItem.modelData) : keypad.app.key(delegateItem.modelData)
             }
