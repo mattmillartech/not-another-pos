@@ -735,11 +735,11 @@ def test_ui_sell_redeem_refund_and_admin_gift_card_workflow(
         QTest.qWait(30)
         _find_visible(root, "payGiftCardBtn")
 
-        ctrl.payGiftCard()
+        ctrl.paying.payGiftCard()
         QTest.qWait(30)
         _find_visible(root, "payGiftCardView")
 
-        ctrl.giftCardPayLookup("GC-4829-1037")
+        ctrl.paying.giftCardPayLookup("GC-4829-1037")
         QTest.qWait(30)
         gc_view = cast(dict[str, Any], ctrl.view)["pay"]["giftCard"]
         assert gc_view["code"] == "GC-4829-1037"
@@ -749,7 +749,7 @@ def test_ui_sell_redeem_refund_and_admin_gift_card_workflow(
         assert gc_view["ready"] is True
 
         # Redeem -> completes sale and leaves $26.26 on card
-        ctrl.redeemGiftCard()
+        ctrl.paying.redeemGiftCard()
         QTest.qWait(30)
         assert till.gift_card_balance("GC-4829-1037") == 2626
         ctrl.newSale()

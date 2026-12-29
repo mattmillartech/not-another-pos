@@ -332,16 +332,16 @@ def test_checkout_terms_and_invoice_screen_part_payment_ui_flow() -> None:
     app.tap("pie")  # $33.00
     app.go("pay")
     app.payMode("others")
-    app.payInvoice()
+    app.paying.payInvoice()
     inv_panel: dict[str, Any] = app.view["pay"]["invoice"]
     assert inv_panel["term"] == "net_7"
-    app.invoiceTerm("net_15")
+    app.paying.invoiceTerm("net_15")
     assert app.view["pay"]["invoice"]["term"] == "net_15"
-    app.invoiceTypeCustomer()
+    app.paying.invoiceTypeCustomer()
     for ch in "harbour cafe":
         app.nameKey(ch)
     app.nameOk()
-    app.acceptInvoice()
+    app.paying.acceptInvoice()
     QTest.qWait(20)
     app.newSale()
 
@@ -627,7 +627,7 @@ def test_the_default_terms_are_set_under_shop_and_receipts() -> None:
         shop.app.tap("pie")
         shop.app.go("pay")
         shop.app.payMode("others")
-        shop.app.payInvoice()
+        shop.app.paying.payInvoice()
         assert shop.app.view["pay"]["invoice"]["term"] == "net_7"
     finally:
         shop.close()

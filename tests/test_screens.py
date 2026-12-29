@@ -248,9 +248,9 @@ def test_a_voucher_sale_offers_one_voucher_fewer(screen) -> None:
     for key in ("bread", "bread", "jam"):
         controller.tap(key)
     controller.go("pay")
-    controller.payOther("")
-    controller.voucherStep(1)
-    controller.acceptOther()
+    controller.paying.payOther("")
+    controller.paying.voucherStep(1)
+    controller.paying.acceptOther()
     controller.quickCash(0)
     controller.acceptCash()
     controller.newSale()
@@ -611,8 +611,8 @@ def test_passcode_set_remove_and_staff_rename_manage_monotonic_lockout(screen) -
 
     # Renaming Sam to Jordan preserves the active monotonic lockout under Jordan.
     admin(controller, "staff")
-    controller.staffPick("Sam")
-    controller.staffRename()
+    controller.staff.pick("Sam")
+    controller.staff.rename()
     for _ in range(len("Sam")):
         controller.nameBack()
     for ch in "Jordan":
@@ -1441,9 +1441,9 @@ def test_pay_screen_shows_payment_summary_and_blocks_sell_once_frozen(screen) ->
     assert controller.view["screen"] == "sell"
     # Take a partial voucher payment and verify the basket is locked.
     controller.go("pay")
-    controller.payOther("")
-    controller.voucherStep(1)  # two $5 vouchers = $10.00
-    controller.acceptOther()
+    controller.paying.payOther("")
+    controller.paying.voucherStep(1)  # two $5 vouchers = $10.00
+    controller.paying.acceptOther()
     assert controller.view["screen"] == "pay" and controller.sale.frozen
     pay = controller.view["pay"]
     assert pay["locked"]
@@ -1502,8 +1502,8 @@ def part_paid_by_debit(controller: Controller, cents: int = 500) -> None:
     controller.go("pay")
     controller.payMode("others")
     type_keys(controller, f"{cents // 100}.{cents % 100:02d}")
-    controller.stageCard("Debit")
-    controller.startCard()
+    controller.paying.stageCard("Debit")
+    controller.paying.startCard()
     controller.cardResult("approved")
 
 
@@ -1585,8 +1585,8 @@ def test_every_payment_can_be_paged_through_before_reversing(screen) -> None:
     controller.tap("pie")
     controller.tap("bread")
     controller.go("pay")
-    controller.payOther("")
-    controller.acceptOther()
+    controller.paying.payOther("")
+    controller.paying.acceptOther()
     for _ in range(5):
         controller.quickCash(100)
         controller.acceptCash()
@@ -2357,8 +2357,8 @@ def test_hold_disabled_when_frozen_and_auto_park_on_resume(screen) -> None:
 
     # Partial tender freezes the basket: Hold is disabled and resume is blocked
     controller.go("pay")
-    controller.payOther("")
-    controller.acceptOther()
+    controller.paying.payOther("")
+    controller.paying.acceptOther()
     controller.go("sell")
     assert controller.view["frozen"] and not controller.view["canHold"]
     controller.holdCart()
@@ -3035,15 +3035,15 @@ def test_exact_cash_does_not_become_the_split_amount(screen) -> None:
         controller.payMode(mode)
         assert controller.view["entry"] == ""
     controller.quickCash(0)
-    controller.payOther("")
+    controller.paying.payOther("")
     assert controller.view["entry"] == ""
-    controller.stageCard("Debit")
+    controller.paying.stageCard("Debit")
     assert controller.view["pay"]["splitAmount"] == "$17.32"
-    controller.startCard()
+    controller.paying.startCard()
     assert controller.view["pay"]["pending"] == "$17.32"
     controller.cardResult("declined")
     controller.quickCash(0)
-    controller.stageCard("Debit")
+    controller.paying.stageCard("Debit")
     assert controller.view["pay"]["splitAmount"] == "$17.32"
 
 
@@ -3247,8 +3247,8 @@ def test_primary_button_labels_fit_in_bundled_font(screen) -> None:
     controller.tap("bread")
     controller.go("pay")
     controller.payMode("others")
-    controller.payOther("")
-    controller.voucherStep(1)
+    controller.paying.payOther("")
+    controller.paying.voucherStep(1)
     check_nothing_covered(view)
     voucher_labels = [
         item for item in shown(view, "Accept $10.00 in vouchers") if item.property("lineCount") is not None
@@ -3446,14 +3446,14 @@ def check_nothing_covered(view) -> None:
 def pay_by(controller: Controller, vouchers: int, debits: list[int]) -> None:
     """Vouchers, then card amounts, then the rest in cash."""
     controller.go("pay")
-    controller.payOther("")
-    controller.voucherStep(vouchers - 1)
-    controller.acceptOther()
+    controller.paying.payOther("")
+    controller.paying.voucherStep(vouchers - 1)
+    controller.paying.acceptOther()
     for cents in debits:
         controller.payMode("others")
         type_keys(controller, f"{cents / 100:.2f}")
-        controller.stageCard("Debit")
-        controller.startCard()
+        controller.paying.stageCard("Debit")
+        controller.paying.startCard()
         controller.cardResult("approved")
     controller.quickCash(0)
     controller.acceptCash()
@@ -4529,8 +4529,8 @@ def test_voucher_count_is_readonly_without_press_highlight(screen) -> None:
     controller.start("Alex")
     controller.tap("bread")
     controller.go("pay")
-    controller.payOther("")
-    controller.voucherStep(1)
+    controller.paying.payOther("")
+    controller.paying.voucherStep(1)
     assert controller.view["pay"]["other"]["count"] == 2
     QTest.qWait(40)
 
