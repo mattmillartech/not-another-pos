@@ -1,8 +1,9 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // Cashiers who can sign in on the till: add, rename, passcodes, and soft deactivation.
 Item {
-    required property var app
+    required property Controller app
     id: screen
     property var v: screen.app.view
     property var s: v.staff || ({})
@@ -36,6 +37,8 @@ Item {
         Repeater {
             model: screen.s.rows || []
             ListRow {
+                id: delegateItem
+                required property var modelData
                 width: 488; height: 68
                 selected: !!modelData.on
                 onTapped: screen.app.staff.pick(modelData.name)
@@ -44,14 +47,14 @@ Item {
                     font.pixelSize: Theme.fontBody; font.bold: true
                     elide: Text.ElideRight
                     color: Theme.textPrimary
-                    text: modelData.name
+                    text: delegateItem.modelData.name
                 }
                 Label {
                     x: 14; y: 38; width: 460
                     font.pixelSize: Theme.fontBodySm
                     elide: Text.ElideRight
                     color: Theme.textMuted
-                    text: modelData.detail
+                    text: delegateItem.modelData.detail
                 }
             }
         }

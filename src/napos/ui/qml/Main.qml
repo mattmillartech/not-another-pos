@@ -3,31 +3,32 @@ import QtQuick
 
 Rectangle {
     id: componentRoot
-    required property var app
+    required property Controller app
+    property string activeBackTarget: ""
     Component { id: setupScreenComponent; SetupScreen { app: componentRoot.app } }
-    Component { id: backupScreenComponent; BackupScreen { app: componentRoot.app } }
+    Component { id: backupScreenComponent; BackupScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
     Component { id: startScreenComponent; StartScreen { app: componentRoot.app } }
     Component { id: payScreenComponent; PayScreen { app: componentRoot.app } }
     Component { id: savedScreenComponent; SavedScreen { app: componentRoot.app } }
-    Component { id: adminHomeScreenComponent; AdminHomeScreen { app: componentRoot.app } }
-    Component { id: adminScreenComponent; AdminScreen { app: componentRoot.app } }
-    Component { id: agentScreenComponent; AgentScreen { app: componentRoot.app } }
-    Component { id: importScreenComponent; ImportScreen { app: componentRoot.app } }
-    Component { id: refundScreenComponent; RefundScreen { app: componentRoot.app } }
-    Component { id: correctionScreenComponent; CorrectionScreen { app: componentRoot.app } }
-    Component { id: closeScreenComponent; CloseScreen { app: componentRoot.app } }
-    Component { id: closeDoneScreenComponent; CloseDoneScreen { app: componentRoot.app } }
-    Component { id: payoutScreenComponent; PayoutScreen { app: componentRoot.app } }
-    Component { id: reportScreenComponent; ReportScreen { app: componentRoot.app } }
-    Component { id: invoiceScreenComponent; InvoiceScreen { app: componentRoot.app } }
-    Component { id: customersScreenComponent; CustomersScreen { app: componentRoot.app } }
-    Component { id: methodScreenComponent; MethodScreen { app: componentRoot.app } }
-    Component { id: staffScreenComponent; StaffScreen { app: componentRoot.app } }
-    Component { id: settingsScreenComponent; SettingsScreen { app: componentRoot.app } }
-    Component { id: taxScreenComponent; TaxScreen { app: componentRoot.app } }
-    Component { id: shopScreenComponent; ShopScreen { app: componentRoot.app } }
-    Component { id: devicesScreenComponent; DevicesScreen { app: componentRoot.app } }
-    Component { id: giftCardScreenComponent; GiftCardScreen { app: componentRoot.app } }
+    Component { id: adminHomeScreenComponent; AdminHomeScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
+    Component { id: adminScreenComponent; AdminScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
+    Component { id: agentScreenComponent; AgentScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
+    Component { id: importScreenComponent; ImportScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
+    Component { id: refundScreenComponent; RefundScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
+    Component { id: correctionScreenComponent; CorrectionScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
+    Component { id: closeScreenComponent; CloseScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
+    Component { id: closeDoneScreenComponent; CloseDoneScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
+    Component { id: payoutScreenComponent; PayoutScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
+    Component { id: reportScreenComponent; ReportScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
+    Component { id: invoiceScreenComponent; InvoiceScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
+    Component { id: customersScreenComponent; CustomersScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
+    Component { id: methodScreenComponent; MethodScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
+    Component { id: staffScreenComponent; StaffScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
+    Component { id: settingsScreenComponent; SettingsScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
+    Component { id: taxScreenComponent; TaxScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
+    Component { id: shopScreenComponent; ShopScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
+    Component { id: devicesScreenComponent; DevicesScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
+    Component { id: giftCardScreenComponent; GiftCardScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
     Component { id: sellScreenComponent; SellScreen { app: componentRoot.app } }
     Component { id: drawerScreenComponent; DrawerScreen { app: componentRoot.app } }
     Component { id: receiptPreviewModalComponent; ReceiptPreviewModal { app: componentRoot.app } }
@@ -39,16 +40,16 @@ Rectangle {
 
     // Where an admin screen stands: the screen, and where its Back leads.
     readonly property var nav: componentRoot.app.navigation
-    readonly property string place: nav.screen + "|" + (screenLoader.item && screenLoader.item.backTarget !== undefined ? screenLoader.item.backTarget : "") // qmllint disable missing-property
+    readonly property string place: componentRoot.nav.screen + "|" + componentRoot.activeBackTarget
     property bool wasAdmin: false
     onPlaceChanged: {
-        const admin = !!nav.adminScreen
-        if (admin || wasAdmin) shieldTimer.restart()
-        wasAdmin = admin
+        const admin = !!componentRoot.nav.adminScreen
+        if (admin || componentRoot.wasAdmin) shieldTimer.restart()
+        componentRoot.wasAdmin = admin
     }
-    Timer { id: shieldTimer; interval: Qt.styleHints.mouseDoubleClickInterval } // qmllint disable missing-property
+    Timer { id: shieldTimer; interval: componentRoot.app.doubleClickInterval }
     // The passcode asked from the unknown-code card opens, and cancels back, under the same finger.
-    readonly property bool askedFromCard: !!nav.lock.title && !!nav.unknownCode
+    readonly property bool askedFromCard: !!componentRoot.nav.lock.title && !!componentRoot.nav.unknownCode
     onAskedFromCardChanged: shieldTimer.restart()
 
     Rectangle {

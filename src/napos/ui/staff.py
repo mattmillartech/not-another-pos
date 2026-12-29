@@ -6,12 +6,17 @@ from collections.abc import Callable
 from typing import Any
 
 from PySide6.QtCore import QObject, Slot
+from PySide6.QtQml import QmlElement
 
 from ..services.staff import StaffDesk
 from ..services.till import SaveFailed, Till
 from .state import Naming
 
+QML_IMPORT_NAME = "Napos"
+QML_IMPORT_MAJOR_VERSION = 1
 
+
+@QmlElement
 class StaffController(QObject):
     """Composed QObject behind StaffScreen.qml."""
 

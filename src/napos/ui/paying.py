@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Any, Protocol
 
 from PySide6.QtCore import QObject, Slot
+from PySide6.QtQml import QmlElement
 
 from ..data.customers import CustomerStore
 from ..data.invoices import InvoiceStore
@@ -98,6 +99,11 @@ class PayingSession(Protocol):
     def finish_or_stay(self, change: int) -> None: ...
 
 
+QML_IMPORT_NAME = "Napos"
+QML_IMPORT_MAJOR_VERSION = 1
+
+
+@QmlElement
 class PayingController(QObject):
     """Composed QObject behind the panels of PayScreen.qml that open from Other payment methods."""
 

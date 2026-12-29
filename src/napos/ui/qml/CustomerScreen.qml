@@ -1,9 +1,10 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // The screen facing the customer. It reads only app.customer and the weight being taken.
 Rectangle {
     id: screen
-    required property var app
+    required property Controller app
     readonly property var c: screen.app.customer
     readonly property var w: screen.app.weighing
     readonly property bool weighingNow: !!w.weighed && c.mode !== "done"
@@ -52,12 +53,13 @@ Rectangle {
             Repeater {
                 model: screen.c.lines || []
                 Item {
+                    id: delegateItem
                     required property var modelData
                     width: 976
                     height: 48
-                    Label { y: 8; width: 560; font.pixelSize: 28; text: modelData.name }
-                    Label { y: 8; x: 576; width: 200; font.pixelSize: 28; color: Theme.textMuted; text: modelData.quantity }
-                    Label { y: 8; anchors.right: parent.right; font.pixelSize: 28; font.bold: true; text: modelData.total }
+                    Label { y: 8; width: 560; font.pixelSize: 28; text: delegateItem.modelData.name }
+                    Label { y: 8; x: 576; width: 200; font.pixelSize: 28; color: Theme.textMuted; text: delegateItem.modelData.quantity }
+                    Label { y: 8; anchors.right: parent.right; font.pixelSize: 28; font.bold: true; text: delegateItem.modelData.total }
                 }
             }
         }
