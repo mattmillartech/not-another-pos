@@ -66,12 +66,22 @@ class Invoicing(ControllerHost):
 
     @Slot()
     def invoiceViewReceipt(self) -> None:
-        if self._elevated and self._screen == "invoices" and self._invoices.mode == "list" and self._invoices.one:
+        if (
+            self._elevated
+            and self._screen == "invoices"
+            and self._invoices.mode in ("list", "done")
+            and self._invoices.one
+        ):
             self._open_receipt_preview(self._invoices.one.number, "invoices")
 
     @Slot()
     def invoiceReprint(self) -> None:
-        if self._elevated and self._screen == "invoices" and self._invoices.mode == "list" and self._invoices.one:
+        if (
+            self._elevated
+            and self._screen == "invoices"
+            and self._invoices.mode in ("list", "done")
+            and self._invoices.one
+        ):
             self._reprint_past(self._invoices.one.number, "invoices")
 
     @Slot()
@@ -156,10 +166,12 @@ class Invoicing(ControllerHost):
 
     @Slot()
     def invoiceDone(self) -> None:
+        self._clear_past_reprint()
+        self._clear_receipt_preview()
         self._invoice_does(self._invoices.finish)
 
     def _invoices_view(self) -> dict[str, Any]:
         view = self._invoices.view()
-        number = self._invoices.one.number if self._invoices.one and self._invoices.mode == "list" else None
+        number = self._invoices.one.number if self._invoices.one and self._invoices.mode in ("list", "done") else None
         view.update(self._past_reprint_view("invoices", number))
         return view

@@ -205,6 +205,9 @@ Item {
 
             Label {
                 objectName: "giftCardCodeLabel"
+                fontSizeMode: Text.HorizontalFit
+                minimumPixelSize: 10
+                elide: Text.ElideNone
                 x: 16
                 y: 12
                 width: Math.max(0, balanceLabel.x - x - 12)

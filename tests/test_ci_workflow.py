@@ -5,15 +5,20 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import textwrap
+import tomllib
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
+PYPROJECT = ROOT / "pyproject.toml"
+PRE_COMMIT_CONFIG = ROOT / ".pre-commit-config.yaml"
+AGENTS_MD = ROOT / "AGENTS.md"
 
 USES_LINE_RE = re.compile(r"^(?P<indent>\s*)(?:-\s+)?uses:\s*(?P<value>.+?)\s*$")
 PINNED_ACTION_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}(?:\s+#.*)?$")
@@ -22,6 +27,36 @@ JOB_KEY_RE = re.compile(r"^(?P<key>[A-Za-z0-9_-]+):\s*(?:#.*)?$")
 
 def _strip_yaml_comment(value: str) -> str:
     return value.split("#", 1)[0].strip()
+
+
+def _parse_workflow_concurrency(text: str) -> dict[str, str]:
+    """Return key -> value pairs from a workflow's top-level `concurrency` block."""
+    concurrency: dict[str, str] = {}
+    in_concurrency = False
+    concurrency_indent = 0
+
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+
+        if not in_concurrency:
+            if indent == 0 and re.match(r"^concurrency:\s*(?:#.*)?$", raw_line):
+                in_concurrency = True
+                concurrency_indent = indent
+            continue
+
+        if indent <= concurrency_indent:
+            break
+
+        match = re.match(r"^(?P<key>[A-Za-z0-9_-]+):\s*(?P<value>.*)$", stripped)
+        assert match, f"Expected key: value under concurrency:, got: {raw_line!r}"
+        value = _strip_yaml_comment(match.group("value")).strip("\"'")
+        concurrency[match.group("key")] = value
+
+    return concurrency
 
 
 def _parse_workflow_jobs(text: str) -> dict[str, list[str]]:
@@ -388,3 +423,95 @@ def test_ci_workflow_limits_upload_artifact_retention_and_compression() -> None:
     assert not missing_zero_compression, (
         f"actions/upload-artifact steps missing `with: compression-level: 0` at lines: {missing_zero_compression}"
     )
+
+
+def test_ci_workflow_concurrency_retains_distinct_main_pushes() -> None:
+    concurrency = _parse_workflow_concurrency(CI_WORKFLOW.read_text(encoding="utf-8"))
+    assert "group" in concurrency, "Expected top-level `concurrency.group` in .github/workflows/ci.yml"
+    assert "cancel-in-progress" in concurrency, (
+        "Expected top-level `concurrency.cancel-in-progress` in .github/workflows/ci.yml"
+    )
+
+    group = concurrency["group"]
+    assert "github.ref" in group, f"Expected `concurrency.group` to key on `github.ref`, got: {group!r}"
+    assert group == "${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}"
+    assert concurrency["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
+
+
+def _extract_mypy_targets(command: str) -> list[str]:
+    """Return positional target paths passed to `mypy` in a shell command."""
+    tokens = shlex.split(command)
+    mypy_index = tokens.index("mypy")
+    return [token for token in tokens[mypy_index + 1 :] if not token.startswith("-")]
+
+
+def _ci_mypy_targets() -> list[str]:
+    jobs = _parse_workflow_jobs(CI_WORKFLOW.read_text(encoding="utf-8"))
+    test_lines = jobs["test"]
+    commands = [
+        match.group("cmd")
+        for line in test_lines
+        if (match := re.match(r"^\s*(?:-\s+)?run:\s*(?P<cmd>.*\bmypy\b.+?)\s*$", line))
+    ]
+    assert len(commands) == 1, f"Expected exactly one mypy command in CI test job, found: {commands}"
+    return _extract_mypy_targets(commands[0])
+
+
+def _pre_commit_mypy_targets() -> list[str]:
+    lines = PRE_COMMIT_CONFIG.read_text(encoding="utf-8").splitlines()
+    entries = [
+        match.group("cmd") for line in lines if (match := re.match(r"^\s*entry:\s*(?P<cmd>.*\bmypy\b.+?)\s*$", line))
+    ]
+    assert len(entries) == 1, f"Expected exactly one mypy entry in .pre-commit-config.yaml, found: {entries}"
+    return _extract_mypy_targets(entries[0])
+
+
+def _agents_md_mypy_target_lists() -> list[list[str]]:
+    text = AGENTS_MD.read_text(encoding="utf-8")
+    commands = [match.group(0) for match in re.finditer(r"uv run --locked --extra agent mypy\s+[^`\n]+", text)]
+    assert len(commands) >= 2, f"Expected at least two mypy commands in AGENTS.md, found: {commands}"
+    return [_extract_mypy_targets(command) for command in commands]
+
+
+def test_ruff_config_includes_pyw_files() -> None:
+    pyproject = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
+    ruff_config = pyproject.get("tool", {}).get("ruff", {})
+    included_patterns = [
+        *ruff_config.get("include", []),
+        *ruff_config.get("extend-include", []),
+    ]
+    assert "*.pyw" in included_patterns, (
+        f"Expected [tool.ruff] in pyproject.toml to include '*.pyw', got: {included_patterns}"
+    )
+
+
+def test_mypy_targets_match_across_ci_pre_commit_and_agents_md() -> None:
+    ci_targets = _ci_mypy_targets()
+    pre_commit_targets = _pre_commit_mypy_targets()
+    agents_target_lists = _agents_md_mypy_target_lists()
+
+    assert pre_commit_targets == ci_targets, (
+        f"Mypy targets in .pre-commit-config.yaml ({pre_commit_targets}) "
+        f"do not match .github/workflows/ci.yml ({ci_targets})"
+    )
+    for targets in agents_target_lists:
+        assert targets == ci_targets, (
+            f"Mypy targets in AGENTS.md ({targets}) do not match .github/workflows/ci.yml ({ci_targets})"
+        )
+
+    packaging_python_files = sorted(
+        path.relative_to(ROOT).as_posix()
+        for path in (ROOT / "packaging").rglob("*")
+        if path.is_file() and path.suffix in {".py", ".pyw"}
+    )
+    assert packaging_python_files, "Expected at least one .py or .pyw file under packaging/"
+
+    uncovered = [
+        rel_path
+        for rel_path in packaging_python_files
+        if rel_path not in ci_targets
+        and (
+            rel_path.endswith(".pyw") or not any(rel_path.startswith(f"{target.rstrip('/')}/") for target in ci_targets)
+        )
+    ]
+    assert not uncovered, f"Packaging Python files missing from mypy targets ({ci_targets}): {uncovered}"

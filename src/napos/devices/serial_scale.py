@@ -19,13 +19,12 @@ from functools import reduce
 from operator import xor
 from pathlib import Path
 from sys import platform
-from time import time
 from typing import Protocol
 
 import serial
 from serial.tools import list_ports
 
-from ..domain.scale import MAX_READING_AGE, ScaleReading
+from ..domain.scale import MAX_READING_AGE, ScaleReading, scale_time
 from .base import DeviceStatus
 
 HEAD = b"\x01\x02"
@@ -84,7 +83,9 @@ class Link(Protocol):
 
 
 def open_port(port: str, baud: int) -> Link:
-    return serial.Serial(port, baud, timeout=READ_WAIT)  # 8 data bits, no parity, 1 stop bit
+    return serial.Serial(
+        port, baud, timeout=READ_WAIT, exclusive=True if os.name == "posix" else None
+    )  # 8 data bits, no parity, 1 stop bit
 
 
 # How pyserial's Windows backend begins what it says when a port it had open stops working.
@@ -131,7 +132,7 @@ class SerialScale:
         self,
         port: str,
         baud: int,
-        clock: Callable[[], float] = time,
+        clock: Callable[[], float] = scale_time,
         opener: Callable[[str, int], Link] = open_port,
     ) -> None:
         self.port = port
@@ -175,7 +176,10 @@ class SerialScale:
 
     def read(self) -> ScaleReading | None:
         reading = self._reading
-        return reading if reading and self._clock() - reading.at <= MAX_READING_AGE else None
+        if reading is None:
+            return None
+        age = self._clock() - reading.at
+        return reading if 0 <= age <= MAX_READING_AGE else None
 
     def status(self) -> DeviceStatus:
         if self.connected:

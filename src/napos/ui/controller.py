@@ -68,6 +68,7 @@ from ..domain.scale import (
     TARE_SCALE,
     Scale,
     check_reading,
+    scale_time,
     tare_source_label,
 )
 from ..domain.shop import ShopProfile
@@ -118,7 +119,7 @@ from .workers import DaemonPool
 
 PAGE = 16  # product tiles on one page
 CLERK_PAGE = 6  # active clerks on one page of the start screen
-CUSTOMER_ROWS = 7  # the newest lines; 7 rows of 52 px end above the weighing box at y 536
+CUSTOMER_ROWS = 5  # the newest lines; 5 two-line 68 px rows end above the weighing card at y 506
 SIZE_ROWS = 8  # choices on one page of an open group
 GROUP_PREFIX = "__group__:"
 ROWS = 4  # cart rows on one page
@@ -424,6 +425,7 @@ class Controller(
             self.scanner.subscribe(self._on_scan)
         self.now: Callable[[], float] = time
         self.monotonic: Callable[[], float] = monotonic
+        self.scale_clock: Callable[[], float] = scale_time
         self._locked_monotonic: dict[str, float] = {}
         self._lock: Lock | None = None
         self._elevated = False  # the admin passcode has been given
@@ -606,6 +608,8 @@ class Controller(
         self._close_saved_counts = dict(self._close_denominations)  # as they were at the last Save count
         self._close_typing = 0  # the denomination whose count is being typed, or 0
         self._close_typing_fresh = False  # the next digit replaces the count
+        self._close_typing_prior: int | None = None  # count before row typing began, for Cancel
+        self._close_confirm_clear = False  # second tap on Clear zeroes all 12 rows
         self._close_method_page = 0
         self._confirming_close = False
         self._close_done: dict[str, Any] = {}
@@ -1303,7 +1307,9 @@ class Controller(
         if lock.instead:
             lock.instead()
             return
-        if self._screen in ADMIN_SCREENS and not self._elevated and not self._clerk_payouts:
+        if self._screen == "locked" or (
+            self._screen in ADMIN_SCREENS and not self._elevated and not self._clerk_payouts
+        ):
             # the screen had locked itself
             self._screen = "pay" if self.sale.frozen else "sell" if self._clerk else "start"
         self._emit()
@@ -1603,7 +1609,10 @@ class Controller(
         self._attaching, self._attach_picked = "", False
         self._receiving, self._correcting, self._correction_reason = False, False, ""
         self._drawer_action, self._marking, self._choosing = None, False, None
+        self._clear_receipt_preview()
+        self._confirming_close = False
         self._lock = Lock("admin", then=self._screen)
+        self._screen = "locked"
         self._emit()
 
     @Slot(str)
@@ -1633,7 +1642,7 @@ class Controller(
         cleared = replace(person, passcode="", failures=0, locked_until=0.0)
         if self._save(lambda: self.till.keep([cleared])):
             self._locked_monotonic.pop(name, None)
-            self._emit()
+            self._emit(Good(f"{name}'s passcode removed."))
 
     # ----- what the screens read -----
 
@@ -1953,23 +1962,43 @@ class Controller(
         if self._screen == "saved" and self._saved:
             return view | {
                 "mode": "done",
-                "total": self._saved["total"],
+                "total": self._saved["roundedTotal"] if self._saved["cashRounded"] else self._saved["total"],
+                "cashRounded": self._saved["cashRounded"],
+                "roundedNote": self._saved["roundedNote"],
                 "change": self._saved["change"],
                 "hasChange": self._saved["hasChange"],
             }
         if not sale.lines:
             return view
-        rows = [self._row(i) for i in range(max(len(sale.lines) - CUSTOMER_ROWS, 0), len(sale.lines))]
+        rows = [
+            self._row(i, for_customer=True) for i in range(max(len(sale.lines) - CUSTOMER_ROWS, 0), len(sale.lines))
+        ]
+        cash_rounded = self._screen == "pay" and self._pay == "cash" and sale.cash_due != sale.due
         return view | {
             "mode": "sale",
-            "lines": [{"name": r["name"], "quantity": r["quantity"], "total": r["total"]} for r in rows],
+            "lines": [
+                {
+                    "name": r["name"],
+                    "quantity": r["quantity"],
+                    "total": r["total"],
+                    "detail": r["detail"],
+                    "weights": r["weights"],
+                }
+                for r in rows
+            ],
             "earlier": len(sale.lines) - len(rows),
             "subtotal": money(self._shown_subtotal()),
             "discount": self._discount_text(),
             "tax": self._tax_text(),
             "total": money(sale.total),
             "paid": money(sale.paid) if sale.paid else "",
-            "due": money(sale.due) if sale.paid else "",
+            "due": money(sale.cash_due if cash_rounded else sale.due) if sale.paid else "",
+            "cashDue": money(sale.cash_due),
+            "cashRounded": cash_rounded,
+            "roundedNote": f"{money(sale.due)} before rounding" if cash_rounded else "",
+            "hasPending": sale.pending is not None,
+            "pendingMethod": self._method_name(sale.pending.method) if sale.pending else "",
+            "pending": money(sale.pending.applied if sale.pending else 0),
         }
 
     @Property(dict, notify=weighingChanged)
@@ -2500,7 +2529,7 @@ class Controller(
             "action": "Sell anyway" if self._short else "Carry on",
         }
 
-    def _row(self, index: int) -> dict[str, Any]:
+    def _row(self, index: int, *, for_customer: bool = False) -> dict[str, Any]:
         line = self.sale.lines[index]
         unit = f" {line.product.unit}" if line.product.weighed else ""
         parts = self._price_parts(line)
@@ -2515,17 +2544,23 @@ class Controller(
         if line.custom:
             parts.append("Custom")
         if line.is_gift_card:
-            parts.append(f"Card {line.gift_card_code}")
+            if not for_customer:
+                parts.append(f"Card {line.gift_card_code}")
             parts.append("No tax")
         line_off = self._line_discount_text(line)
         if line_off:
             parts.append(line_off)
         if line.tax_exempt and not self.sale.tax_exempt:
-            parts.append(f"Tax exempt ({line.tax_exempt_reason})" if line.tax_exempt_reason else "Tax exempt")
-        if not line.custom and not line.is_gift_card and self._product_removed(line.product.key):
-            parts.append("Removed from catalogue")
-        if line.note:
-            parts.append(f"Note: {line.note}")
+            parts.append(
+                f"Tax exempt ({line.tax_exempt_reason})"
+                if line.tax_exempt_reason and not for_customer
+                else "Tax exempt"
+            )
+        if not for_customer:
+            if not line.custom and not line.is_gift_card and self._product_removed(line.product.key):
+                parts.append("Removed from catalogue")
+            if line.note:
+                parts.append(f"Note: {line.note}")
         shown_total = self._line_shown_subtotal(line)
         return {
             "index": index,
@@ -2577,7 +2612,7 @@ class Controller(
         product = self._weighing_product()
         if product is None or not product.weighed or self.scale is None or not self.scale.connected:
             return False, None, ""
-        return True, *check_reading(self.scale.read(), product.unit, self.now())
+        return True, *check_reading(self.scale.read(), product.unit, self.scale_clock())
 
     def _weigh_by(self, mode: str) -> None:
         """Start a weighing, or start it again from the scale or the keypad, with the tare it opened with."""
@@ -2940,10 +2975,12 @@ class Controller(
     def _stock_history_view(self, product: Product) -> dict[str, Any]:
         if product.stock is None:
             return {"rows": [], "page": 0, "pages": 1, "total": 0}
-        _, total = self.till.stock_history(product.key, limit=0, offset=0)
+        requested = max(0, self._history_page)
+        movements, total = self.till.stock_history(product.key, limit=HISTORY_ROWS, offset=requested * HISTORY_ROWS)
         pages = max((total - 1) // HISTORY_ROWS + 1, 1)
-        page = max(0, min(self._history_page, pages - 1))
-        movements, _ = self.till.stock_history(product.key, limit=HISTORY_ROWS, offset=page * HISTORY_ROWS)
+        page = min(requested, pages - 1)
+        if page != requested and total:
+            movements, total = self.till.stock_history(product.key, limit=HISTORY_ROWS, offset=page * HISTORY_ROWS)
         rows = []
         for m in movements:
             sign = "+" if m.quantity > 0 else "-" if m.quantity < 0 else ""
@@ -3326,6 +3363,8 @@ class Controller(
             "typing": self._close_typing,
             "typingLabel": denomination_label(self._close_typing) if self._close_typing else "",
             "typingCount": self._close_denominations.get(self._close_typing, 0),
+            "confirmClear": self._close_confirm_clear,
+            "hasDenominations": denom_total > 0,
             "unsaved": self._close_unsaved(),
             "canSave": True if self._close_mode == "denominations" else self._typed_cents() is not None,
             "canFinish": not blocked,
@@ -3391,7 +3430,7 @@ class Controller(
 
     @Slot(str)
     def start(self, clerk: str) -> None:
-        if self.till.needs_setup:
+        if self.till.needs_setup or self._screen != "start" or self._elevated or self._lock:
             return
         person = self.till.people.get(clerk)
         if person is None or person.admin or not person.active:
@@ -3516,7 +3555,7 @@ class Controller(
         self._drawer_action = None
         self._receipt_preview = {}
         self._confirming_close = False
-        self._close_typing = 0
+        self._reset_close_typing()
         if screen == "close" and self._screen != "close":
             self._close_method_page = 0
         if screen != "close_done":
@@ -4183,6 +4222,10 @@ class Controller(
 
     @Slot(str)
     def key(self, pressed: str) -> None:
+        if pressed == ":" and not (
+            self._screen == "payouts" and self._drawer_action is None and self._payouts.wants_time
+        ):
+            return
         if self._drawer_action is not None and self._drawer_action.kind == "no_sale":
             return
         prefilled, self._threshold_prefilled = self._editing_threshold and self._threshold_prefilled, False
@@ -4195,7 +4238,8 @@ class Controller(
             if self._screen == "payouts" and self._drawer_action is None and self._payouts.wants_time:
                 try:
                     clock_minutes(candidate)
-                except ValueError:
+                except ValueError as error:
+                    self._emit(str(error))
                     return
                 self._entry = candidate
                 self._emit()
@@ -5492,10 +5536,6 @@ class Controller(
             for line in self.sale.priced()
         ]
 
-    def _receipt_lines(self) -> list[str]:
-        """Each line of the sale on screen as the customer pays it."""
-        return format_receipt_lines(self._sale_receipt_lines())
-
     def _receipt(self, number: int, lines: list[str], change: int) -> tuple[str, ...]:
         """The whole receipt for the sale on screen, for the printer."""
         sale = self.sale
@@ -5881,6 +5921,9 @@ class Controller(
             "receipt": receipt_no,
             "customer": self.sale.customer_name,
             "total": money(self.sale.total),
+            "roundedTotal": money(self.sale.total + self.sale.rounding),
+            "cashRounded": self.sale.rounding != 0,
+            "roundedNote": f"{money(self.sale.total)} before rounding" if self.sale.rounding else "",
             "change": money(change),
             "hasChange": change > 0,
             "invoice": f"{money(bill.applied)} on an invoice to {bill.customer}, not paid yet" if bill else "",
@@ -6056,6 +6099,8 @@ class Controller(
 
     @Slot(str)
     def pick(self, key: str) -> None:
+        if not self._elevated or self._screen != "admin":
+            return
         self._admin, self._pricing, self._editing_cost, self._editing_tare, self._entry = key, False, False, False, ""
         self._editing_threshold, self._viewing_history, self._history_page = False, False, 0
         self._editing_selling = False
@@ -6067,6 +6112,8 @@ class Controller(
 
     @Slot(int)
     def turnAdmin(self, by: int) -> None:
+        if not self._elevated or self._screen != "admin":
+            return
         last = self._admin_pages(len(self._admin_products())) - 1
         self._admin_page = max(0, min(min(self._admin_page, last) + by, last))
         self._emit()
@@ -6098,6 +6145,8 @@ class Controller(
 
     @Slot()
     def editPrice(self) -> None:
+        if not self._elevated or self._screen != "admin":
+            return
         self._pricing, self._editing_cost, self._editing_tare, self._receiving, self._correcting, self._entry = (
             True,
             False,
@@ -6954,7 +7003,7 @@ class Controller(
         except SaveFailed as error:
             self._emit(f"Not saved: {error}")
             return
-        self._emit()
+        self._emit(Good(f"{name} now uses everyone's payout limits."))
 
     def _limited_clerk(self) -> str:
         """The clerk picked on the Staff screen, if limits apply to them (an admin has none)."""
@@ -7499,7 +7548,7 @@ class Controller(
         self._discounting, self._discount_line = "", None
         self._custom, self._custom_label, self._custom_tax = False, "", ""
         self._confirming_close = False
-        self._close_typing = 0
+        self._reset_close_typing()
         self._drawer_action = DrawerAction(kind)
         self._emit()
 
@@ -7601,13 +7650,20 @@ class Controller(
         self._dispatch_drawer(pulses, on_drawer_problem)
         return attempt, ""
 
+    def _reset_close_typing(self) -> None:
+        self._close_typing = 0
+        self._close_typing_fresh = False
+        self._close_typing_prior = None
+        self._close_confirm_clear = False
+
     @Slot(str)
     def setCloseMode(self, mode: str) -> None:
         if not self._elevated or self._screen != "close" or mode not in ("lump_sum", "denominations"):
             return
         if self._close_mode != mode:
             self._close_mode = mode
-            self._close_typing, self._entry = 0, ""  # nothing half typed stays out of sight
+            self._reset_close_typing()
+            self._entry = ""  # nothing half typed stays out of sight
             self._emit()
 
     def _set_denomination(self, cents: int, count: int) -> None:
@@ -7618,10 +7674,14 @@ class Controller(
     def stepDenomination(self, cents: int, delta: int) -> None:
         if not self._elevated or self._screen != "close" or cents not in self._close_denominations:
             return
+        was_confirm = self._close_confirm_clear
+        self._close_confirm_clear = False
         updated = max(0, min(self._close_denominations[cents] + delta, MOST_OF_A_DENOMINATION))
         if updated != self._close_denominations[cents]:
             self._set_denomination(cents, updated)
             self._close_typing_fresh = True
+            self._emit()
+        elif was_confirm:
             self._emit()
 
     @Slot(int)
@@ -7629,7 +7689,21 @@ class Controller(
         """Type how many there are of one denomination on the keypad."""
         if not self._elevated or self._screen != "close" or cents not in self._close_denominations:
             return
-        self._close_typing, self._close_typing_fresh = cents, True
+        self._close_typing = cents
+        self._close_typing_fresh = True
+        self._close_typing_prior = self._close_denominations[cents]
+        self._close_confirm_clear = False
+        self._emit()
+
+    @Slot()
+    def cancelDenomination(self) -> None:
+        """Cancel row typing and restore the denomination's prior count."""
+        cents = self._close_typing
+        if not self._elevated or self._screen != "close" or not cents:
+            return
+        if self._close_typing_prior is not None and cents in self._close_denominations:
+            self._close_denominations[cents] = self._close_typing_prior
+        self._reset_close_typing()
         self._emit()
 
     @Slot(str)
@@ -7639,14 +7713,16 @@ class Controller(
             return
         count = self._close_denominations[cents]
         if pressed == "OK":
-            self._close_typing = 0
+            self._reset_close_typing()
         elif pressed == "back":
+            self._close_confirm_clear = False
             self._set_denomination(cents, count // 10)
             self._close_typing_fresh = False
         elif pressed.isascii() and pressed.isdigit() and len(pressed) == 1:
             typed = int(pressed) + (0 if self._close_typing_fresh else count * 10)
             if typed > MOST_OF_A_DENOMINATION:
                 return
+            self._close_confirm_clear = False
             self._set_denomination(cents, typed)
             self._close_typing_fresh = False
         else:
@@ -7655,19 +7731,29 @@ class Controller(
 
     @Slot()
     def clearDenominations(self) -> None:
-        if not self._elevated or self._screen != "close":
+        if not self._elevated or self._screen != "close" or self._close_typing:
             return
-        if any(self._close_denominations.values()):
-            self._close_denominations = dict.fromkeys(DENOMINATIONS, 0)
-            self._close_typing, self._confirming_close = 0, False
+        if not any(self._close_denominations.values()):
+            if self._close_confirm_clear:
+                self._close_confirm_clear = False
+                self._emit()
+            return
+        if not self._close_confirm_clear:
+            self._close_confirm_clear = True
             self._emit()
+            return
+        self._close_denominations = dict.fromkeys(DENOMINATIONS, 0)
+        self._reset_close_typing()
+        self._confirming_close = False
+        self._emit()
 
     def _close_unsaved(self) -> bool:
-        """Whether something was counted or typed since the saved count, which finishing would not use."""
+        """Whether something was counted or typed in the active mode since Save count."""
         if self._day_close.counted is None:
             return False
-        typed = self._drawer_action is None and bool(self._entry)
-        return typed or self._close_denominations != self._close_saved_counts
+        if self._close_mode == "denominations":
+            return self._close_denominations != self._close_saved_counts
+        return self._drawer_action is None and bool(self._entry)
 
     def _close_blocked(self) -> str:
         """Why the day cannot be finished from this screen, or nothing when it can."""
@@ -7685,7 +7771,8 @@ class Controller(
             counts = {denom: qty for denom, qty in self._close_denominations.items() if qty > 0}
             if self._save(lambda: self._day_close.save_count(total, self._drawer_activity, counts)):
                 self._close_saved_counts = dict(self._close_denominations)
-                self._close_typing, self._entry = 0, ""
+                self._reset_close_typing()
+                self._entry = ""
                 self._confirming_close = False
                 self._emit()
             return
@@ -7694,6 +7781,7 @@ class Controller(
             return
         if self._save(lambda: self._day_close.save_count(typed, self._drawer_activity, None)):
             self._close_saved_counts = dict(self._close_denominations)
+            self._close_confirm_clear = False
             self._confirming_close = False
             self._entry = ""
             self._emit()
@@ -7712,6 +7800,7 @@ class Controller(
     def finishDay(self) -> None:
         if not self._elevated or self._screen != "close":
             return
+        self._close_confirm_clear = False
         problem = self._close_blocked()
         if problem or self._day_close.counted is None:
             self._emit(f"Not closed: {problem}")
@@ -7780,7 +7869,8 @@ class Controller(
         )
         self._close_denominations = dict.fromkeys(DENOMINATIONS, 0)
         self._close_saved_counts = dict(self._close_denominations)
-        self._close_mode, self._close_typing = "lump_sum", 0
+        self._close_mode = "lump_sum"
+        self._reset_close_typing()
         self._screen = "close_done"
         self._emit()
 
@@ -7796,7 +7886,7 @@ class Controller(
         ]
         cards = payments.stored_value
         total_sales = sum(sales for _, sales, _ in by_method) - cards.issued - cards.reloaded
-        total_refunds = sum(refunds for _, _, refunds in by_method)
+        total_refunds = sum(refunds for _, _, refunds in by_method) - cards.refunded
         invoices_paid = ", ".join(f"{way} {money(paid)}" for way, paid in payments.invoices)
         self._set_close_done(
             at=record.at,
