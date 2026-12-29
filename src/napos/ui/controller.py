@@ -8050,94 +8050,57 @@ class Controller(
         picker = self._admin_export_picker
         if not self._elevated or self._screen != "admin" or picker is None or picker.busy:
             return
-        kind = self._admin_export_kind
-        folder = picker.folder
-        if kind == "template":
-            picker.busy, picker.busy_text, picker.error = True, "Exporting template...", ""
-            err_prefix = "Could not export template"
-
-            def work() -> Path:
-                return write_template_file(folder)
-
-        else:
-            snapshot, methods = list(self.products.values()), self.till.for_marked
-            picker.busy, picker.busy_text, picker.error = True, "Exporting catalogue...", ""
-            err_prefix = "Could not export catalogue"
-
-            def work() -> Path:
-                return write_catalog_file(folder, snapshot, methods)
-
-        self._emit()
-
-        def done(result: Any, error: Exception | None) -> None:
-            picker.busy = False
-            if error is not None:
-                picker.error = f"{err_prefix}: {error}"
-                self._emit()
-                return
-            dest: Path = result
-            self._admin_export_picker = None
-            self._admin_export_kind = ""
-            self._importer.browse(folder)
-            self._admin_notice = f"Saved {dest.name} in {dest.parent.name or dest.parent}"
-            self._emit()
-
-        self._run_off_thread(work, done)
+        self._export_products(self._admin_export_kind, picker)
 
     @Slot()
     def exportTemplate(self) -> None:
-        if not self._elevated or self._screen not in ("admin", "import"):
-            return
-        if self._screen == "admin":
-            self._open_admin_export_picker("template")
-            return
-        if self._importer.busy:
-            return
-        folder = self._importer.folder
-        self._importer.busy, self._importer.busy_text = True, "Exporting template..."
-        self._importer.error, self._importer.notice = "", ""
-        self._emit()
-
-        def done(result: Any, error: Exception | None) -> None:
-            self._importer.busy = False
-            if error is not None:
-                self._importer.error = f"Could not export template: {error}"
-                self._emit()
-                return
-            dest: Path = result
-            self._importer.refresh_entries()
-            self._importer.notice = f"Saved template: {dest.name}"
-            self._emit()
-
-        self._run_off_thread(lambda: write_template_file(folder), done)
+        self._export_products("template")
 
     @Slot()
     def exportCatalog(self) -> None:
-        if not self._elevated or self._screen not in ("admin", "import"):
+        self._export_products("catalogue")
+
+    def _export_products(self, kind: str, picker: FolderPicker | None = None) -> None:
+        if not self._elevated or self._screen not in ("admin", "import") or kind not in ("template", "catalogue"):
             return
-        if self._screen == "admin":
-            self._open_admin_export_picker("catalogue")
+        if picker is None and self._screen == "admin":
+            self._open_admin_export_picker(kind)
             return
-        if self._importer.busy:
+        target = picker if picker is not None else self._importer
+        if target.busy:
             return
-        folder = self._importer.folder
-        snapshot, methods = list(self.products.values()), self.till.for_marked
-        self._importer.busy, self._importer.busy_text = True, "Exporting catalogue..."
-        self._importer.error, self._importer.notice = "", ""
+        folder = target.folder
+        snapshot = list(self.products.values()) if kind == "catalogue" else []
+        methods = self.till.for_marked
+        target.busy, target.busy_text, target.error = True, f"Exporting {kind}...", ""
+        if picker is None:
+            self._importer.notice = ""
         self._emit()
 
-        def done(result: Any, error: Exception | None) -> None:
-            self._importer.busy = False
+        def work() -> Path:
+            if kind == "template":
+                return write_template_file(folder)
+            return write_catalog_file(folder, snapshot, methods)
+
+        def done(dest: Any, error: Exception | None) -> None:
+            target.busy = False
             if error is not None:
-                self._importer.error = f"Could not export catalogue: {error}"
-                self._emit()
-                return
-            dest: Path = result
-            self._importer.refresh_entries()
-            self._importer.notice = f"Exported {len(snapshot)} products to {dest.name}"
+                target.error = f"Could not export {kind}: {error}"
+            elif picker is not None:
+                self._admin_export_picker = None
+                self._admin_export_kind = ""
+                self._importer.browse(folder)
+                self._admin_notice = f"Saved {dest.name} in {dest.parent.name or dest.parent}"
+            else:
+                self._importer.refresh_entries()
+                self._importer.notice = (
+                    f"Saved template: {dest.name}"
+                    if kind == "template"
+                    else f"Exported {len(snapshot)} products to {dest.name}"
+                )
             self._emit()
 
-        self._run_off_thread(lambda: write_catalog_file(folder, snapshot, methods), done)
+        self._run_off_thread(work, done)
 
     @Slot(str)
     def importBrowse(self, folder_path: str) -> None:
