@@ -136,6 +136,17 @@ def _rotate_if_needed(log_file: Path, *, max_bytes: int, backup_count: int) -> N
         log_file.unlink(missing_ok=True)
         return
 
+    for index in range(1, backup_count + 1):
+        backup = log_file.with_name(f"{log_file.name}.{index}")
+        if _is_link(backup):
+            raise OSError(f"{backup} is a link")
+        try:
+            mode = backup.lstat().st_mode
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(mode):
+            raise OSError(f"{backup} is not a regular file")
+
     oldest = log_file.with_name(f"{log_file.name}.{backup_count}")
     if _is_link(oldest):
         raise OSError(f"{oldest} is a link; its target is left alone")

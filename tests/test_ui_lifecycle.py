@@ -182,11 +182,11 @@ def test_controller_close_stops_all_timers_shuts_down_executors_and_is_idempoten
         controller._idle.start()
         controller._poll.start()
         controller._agent_poll.start()
-        controller._backup_timer.start()
+        controller.backups._backup_timer.start()
         assert controller._idle.isActive()
         assert controller._poll.isActive()
         assert controller._agent_poll.isActive()
-        assert controller._backup_timer.isActive()
+        assert controller.backups._backup_timer.isActive()
 
         controller._bg_callbacks[999] = lambda _r, _e: None
 
@@ -195,20 +195,20 @@ def test_controller_close_stops_all_timers_shuts_down_executors_and_is_idempoten
         assert not controller._idle.isActive()
         assert not controller._poll.isActive()
         assert not controller._agent_poll.isActive()
-        assert not controller._backup_timer.isActive()
+        assert not controller.backups._backup_timer.isActive()
 
         # Restart timers to verify close() itself stops all four even if _teardown wasn't called.
         controller._idle.start()
         controller._poll.start()
         controller._agent_poll.start()
-        controller._backup_timer.start()
+        controller.backups._backup_timer.start()
 
         controller.close()
         assert controller._closed is True
         assert not controller._idle.isActive()
         assert not controller._poll.isActive()
         assert not controller._agent_poll.isActive()
-        assert not controller._backup_timer.isActive()
+        assert not controller.backups._backup_timer.isActive()
         assert controller._bg_callbacks == {}
         assert controller._bg_jobs == {}
 
@@ -395,6 +395,11 @@ def test_passcode_sign_in_does_not_stall_when_bg_pool_is_saturated_and_close_is_
         controller.close()
 
 
+COLD_START_TIMEOUT = 90.0  # includes initial key setup and Windows ACL calls on cold runners
+EXIT_TIMEOUT = 10.0
+START_POLL_INTERVAL = 0.05
+
+
 @pytest.mark.parametrize("kind", ["bg", "backup"])
 def test_subprocess_exits_in_time_with_hung_job_that_never_returns(tmp_path: Path, kind: str) -> None:
     if kind == "bg":
@@ -417,6 +422,9 @@ def test_subprocess_exits_in_time_with_hung_job_that_never_returns(tmp_path: Pat
 
             controller._run_off_thread(stuck, lambda _r, _e: None)
             assert started.wait(5.0)
+            from pathlib import Path
+            import sys
+            Path(sys.argv[1]).touch()
             controller.close()
             """
         )
@@ -460,6 +468,9 @@ def test_subprocess_exits_in_time_with_hung_job_that_never_returns(tmp_path: Pat
             controller.now = lambda: 2_000.0
             assert started.wait(5.0)
             controller.now = lambda: 2_060.0
+            from pathlib import Path
+            import sys
+            Path(sys.argv[1]).touch()
             controller.close()
             assert controller._backup_timed_out is True
             till.close()
@@ -467,15 +478,27 @@ def test_subprocess_exits_in_time_with_hung_job_that_never_returns(tmp_path: Pat
         )
 
     env = {**os.environ, "QT_QPA_PLATFORM": "offscreen"}
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=10.0,
-        check=False,
-    )
-    assert result.returncode == 0, f"subprocess failed:\nstdout={result.stdout}\nstderr={result.stderr}"
+    ready = tmp_path / "closing"
+    log = tmp_path / "child.log"
+    with (
+        log.open("wb") as output,
+        subprocess.Popen(
+            [sys.executable, "-c", script, str(ready)], env=env, stdout=output, stderr=subprocess.STDOUT
+        ) as child,
+    ):
+        try:
+            deadline = time.monotonic() + COLD_START_TIMEOUT
+            while not ready.exists() and child.poll() is None:
+                if time.monotonic() >= deadline:
+                    pytest.fail("Child did not reach shutdown during cold startup")
+                time.sleep(START_POLL_INTERVAL)
+            child.wait(timeout=EXIT_TIMEOUT)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+    assert child.returncode == 0, log.read_text(encoding="utf-8", errors="replace")
+    assert ready.exists(), "Child never exercised shutdown"
 
     if kind == "backup":
         # FolderLock was released cleanly even though the hung backup thread never returned.
