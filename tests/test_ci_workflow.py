@@ -19,6 +19,10 @@ CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 PYPROJECT = ROOT / "pyproject.toml"
 PRE_COMMIT_CONFIG = ROOT / ".pre-commit-config.yaml"
 AGENTS_MD = ROOT / "AGENTS.md"
+README_MD = ROOT / "README.md"
+DEBIAN_CONTROL = ROOT / "packaging" / "debian" / "control"
+ARCH_PKGBUILD = ROOT / "packaging" / "arch" / "PKGBUILD"
+FEDORA_SPEC = ROOT / "packaging" / "fedora" / "not-another-pos.spec"
 
 USES_LINE_RE = re.compile(r"^(?P<indent>\s*)(?:-\s+)?uses:\s*(?P<value>.+?)\s*$")
 PINNED_ACTION_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}(?:\s+#.*)?$")
@@ -515,3 +519,156 @@ def test_mypy_targets_match_across_ci_pre_commit_and_agents_md() -> None:
         )
     ]
     assert not uncovered, f"Packaging Python files missing from mypy targets ({ci_targets}): {uncovered}"
+
+
+def _extract_install_packages(command: str, *, manager: str) -> list[str]:
+    """Return package names installed by an apt-get, pacman, or dnf shell command."""
+    for part in command.split("&&"):
+        tokens = shlex.split(part, comments=True)
+        if manager not in tokens:
+            continue
+        start = tokens.index(manager) + 1
+        rest = tokens[start:]
+        if manager in {"apt-get", "dnf"}:
+            if "install" not in rest:
+                continue
+            rest = rest[rest.index("install") + 1 :]
+        elif manager == "pacman":
+            if not any(token.startswith("-S") for token in rest):
+                continue
+        else:
+            raise AssertionError(f"Unsupported package manager: {manager}")
+        return [token for token in rest if not token.startswith("-")]
+    raise AssertionError(f"Expected a `{manager}` install command in: {command!r}")
+
+
+def _readme_linux_setup_packages() -> dict[str, list[str]]:
+    """Parse the Ubuntu, Arch, and Fedora library install commands from README.md."""
+    lines = README_MD.read_text(encoding="utf-8").splitlines()
+    specs = (
+        ("ubuntu", "apt-get"),
+        ("arch", "pacman"),
+        ("fedora", "dnf"),
+    )
+    packages: dict[str, list[str]] = {}
+    for distro, manager in specs:
+        matches = [line for line in lines if manager in line and "libxkbcommon" in line]
+        assert len(matches) == 1, f"Expected one {distro} ({manager}) setup command in README.md, found: {matches}"
+        packages[distro] = _extract_install_packages(matches[0], manager=manager)
+    return packages
+
+
+def _ci_display_library_packages() -> dict[str, list[str]]:
+    """Parse the `Display libraries` steps from .github/workflows/ci.yml."""
+    jobs = _parse_workflow_jobs(CI_WORKFLOW.read_text(encoding="utf-8"))
+    specs = (
+        ("ubuntu", "test", "apt-get", set()),
+        ("arch", "arch", "pacman", {"git"}),
+        ("fedora", "fedora", "dnf", {"git"}),
+    )
+    packages: dict[str, list[str]] = {}
+    for distro, job_name, manager, ci_only in specs:
+        assert job_name in jobs, f"Expected `{job_name}` job in .github/workflows/ci.yml"
+        run_commands: list[str] = []
+        for step in _iter_step_blocks(jobs[job_name]):
+            if not any(re.match(r"^\s*-\s+name:\s*Display libraries\s*(?:#.*)?$", line) for _, line in step):
+                continue
+            for _, line in step:
+                match = re.match(r"^\s*run:\s*(?P<cmd>.+?)\s*$", line)
+                if match:
+                    run_commands.append(match.group("cmd"))
+                    break
+        assert len(run_commands) == 1, (
+            f"Expected one `Display libraries` run command in CI job `{job_name}`, found: {run_commands}"
+        )
+        extracted = _extract_install_packages(run_commands[0], manager=manager)
+        packages[distro] = [pkg for pkg in extracted if pkg not in ci_only]
+    return packages
+
+
+def _debian_control_depends() -> set[str]:
+    """Parse binary package runtime dependencies from packaging/debian/control."""
+    lines = DEBIAN_CONTROL.read_text(encoding="utf-8").splitlines()
+    raw_items: list[str] = []
+    in_depends = False
+    for line in lines:
+        if not in_depends:
+            if line.startswith("Depends:"):
+                in_depends = True
+                raw_items.append(line.split(":", 1)[1])
+            continue
+        if not line.startswith((" ", "\t")):
+            break
+        raw_items.append(line)
+    assert raw_items, "Expected a Depends: field in packaging/debian/control"
+    packages: set[str] = set()
+    for entry in ",".join(raw_items).split(","):
+        token = entry.strip()
+        if not token or token.startswith("${"):
+            continue
+        packages.add(token.split()[0])
+    return packages
+
+
+def _arch_pkgbuild_depends() -> set[str]:
+    """Parse top-level depends=(...) entries from packaging/arch/PKGBUILD."""
+    text = ARCH_PKGBUILD.read_text(encoding="utf-8")
+    match = re.search(r"(?ms)^depends=\((?P<body>.*?)\)", text)
+    assert match, "Expected a top-level depends=(...) array in packaging/arch/PKGBUILD"
+    packages: set[str] = set()
+    for token in shlex.split(match.group("body"), comments=True):
+        name = re.split(r"[<>=]", token, maxsplit=1)[0].strip()
+        if name:
+            packages.add(name)
+    return packages
+
+
+def _fedora_spec_requires() -> set[str]:
+    """Parse Requires: entries from packaging/fedora/not-another-pos.spec."""
+    packages: set[str] = set()
+    for line in FEDORA_SPEC.read_text(encoding="utf-8").splitlines():
+        match = re.match(r"^Requires:\s*(?P<value>.+?)\s*$", line)
+        if not match:
+            continue
+        packages.add(match.group("value").split()[0])
+    assert packages, "Expected Requires: entries in packaging/fedora/not-another-pos.spec"
+    return packages
+
+
+def test_linux_setup_ci_and_manifests_stay_aligned() -> None:
+    readme_packages = _readme_linux_setup_packages()
+    ci_packages = _ci_display_library_packages()
+    manifest_packages = {
+        "ubuntu": _debian_control_depends(),
+        "arch": _arch_pkgbuild_depends(),
+        "fedora": _fedora_spec_requires(),
+    }
+    required_qt_runtime = {
+        "ubuntu": {"libglib2.0-0t64", "libgssapi-krb5-2"},
+        "arch": {"glib2", "krb5"},
+        "fedora": {"glib2", "krb5-libs"},
+    }
+
+    for distro, required in required_qt_runtime.items():
+        readme_list = readme_packages[distro]
+        ci_list = ci_packages[distro]
+        readme_set = set(readme_list)
+        ci_set = set(ci_list)
+        manifest_set = manifest_packages[distro]
+
+        assert len(readme_list) == len(readme_set), f"Duplicate {distro} packages in README.md: {readme_list}"
+        assert len(ci_list) == len(ci_set), f"Duplicate {distro} packages in .github/workflows/ci.yml: {ci_list}"
+        assert readme_set == ci_set, (
+            f"{distro} packages in README.md ({sorted(readme_set)}) "
+            f"do not match .github/workflows/ci.yml ({sorted(ci_set)})"
+        )
+        assert required <= readme_set, (
+            f"{distro} README.md missing required Qt6 runtime packages: {required - readme_set}"
+        )
+        assert required <= ci_set, f"{distro} CI step missing required Qt6 runtime packages: {required - ci_set}"
+        assert required <= manifest_set, (
+            f"{distro} packaging manifest missing required Qt6 runtime packages: {required - manifest_set}"
+        )
+        assert readme_set <= manifest_set, (
+            f"{distro} setup packages missing from packaging manifest: {sorted(readme_set - manifest_set)}"
+        )
