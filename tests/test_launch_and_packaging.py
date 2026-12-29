@@ -836,3 +836,16 @@ def test_locked_runtime_dependencies_use_pyside6_essentials_only() -> None:
         wheels = packages_by_name[required].get("wheels", [])
         assert wheels, f"Expected wheel entries for {required} in uv.lock"
         assert all(wheel.get("hash") for wheel in wheels), f"Missing wheel hashes for {required} in uv.lock"
+
+
+def test_source_install_and_ci_include_qt_runtime_dependencies() -> None:
+    root = Path(__file__).resolve().parents[1]
+    for source in ("README.md", ".github/workflows/ci.yml"):
+        lines = (root / source).read_text(encoding="utf-8").splitlines()
+        for tool, packages in (
+            ("apt-get", {"libglib2.0-0t64", "libgssapi-krb5-2"}),
+            ("pacman", {"glib2", "krb5"}),
+            ("dnf", {"glib2", "krb5-libs"}),
+        ):
+            command = next(line for line in lines if tool in line and "libxkbcommon" in line)
+            assert packages <= set(command.split())

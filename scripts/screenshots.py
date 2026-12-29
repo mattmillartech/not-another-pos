@@ -547,7 +547,7 @@ def other_ways(folder: Path) -> None:
         shop.passcode()
         shop.picture("67-invoice-paid-in-cash")
         app._invoices_ctrl.invoiceDone()
-        app._invoices_ctrl.invoicesShow(False)
+        app._invoices_ctrl.invoicesTab("paid")
         app._invoices_ctrl.invoiceLook(2)
         shop.picture("68-invoices-paid")
         app.go("close")

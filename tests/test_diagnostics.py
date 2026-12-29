@@ -63,7 +63,7 @@ def test_bootstrap_demo_uses_user_private_state_dir(tmp_path: Path, monkeypatch:
         monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
         expected = tmp_path / "state" / "napos" / "logs"
 
-    assert diagnostics.resolve_log_dir(None) == expected
+    assert diagnostics.fallback_log_dir() == expected
 
     session = diagnostics.bootstrap_diagnostics(trial_dir=None)
     try:
