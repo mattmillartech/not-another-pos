@@ -5304,3 +5304,33 @@ def test_reload_does_not_commit_old_preview_or_silently_drop_keys(screen, tmp_pa
     wait_idle(controller)
     assert controller.view["importing"]["step"] == "mapping"
     assert not controller.view["importing"]["canCommit"]
+
+
+def test_receipt_font_fits_both_paper_previews(screen) -> None:
+    from PySide6.QtQuick import QQuickItem
+
+    controller, view, _ = screen
+
+    def check_paper(name: str) -> None:
+        QTest.qWait(50)
+        paper = view.rootObject().findChild(QQuickItem, name)
+        assert paper is not None and paper.isVisible()
+        font = paper.property("font")
+        assert QFontDatabase.isFixedPitch(font.family())
+        metrics = QFontMetrics(font)
+        assert metrics.horizontalAdvance("i" * 48) == metrics.horizontalAdvance("W" * 48) <= paper.width()
+
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.go("pay")
+    controller.quickCash(0)
+    controller.acceptCash()
+    receipt = int(controller.view["saved"]["receipt"])
+    controller.newSale()
+    admin(controller, "refund")
+    controller.refundOpen(receipt)
+    controller.refundViewReceipt()
+    check_paper("modalReceiptPaper")
+    controller.closeReceiptPreview()
+    admin(controller, "shop")
+    check_paper("shopReceiptPaper")
