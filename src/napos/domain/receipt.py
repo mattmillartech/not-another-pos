@@ -9,6 +9,195 @@ from .money import ONE, money, pack_text, quantity_text, round_cash
 from .scale import tare_source_label
 from .shop import ShopProfile
 
+RECEIPT_BARCODE_PREFIX = "R-"
+SAMPLE_RECEIPT_NUMBER = 104
+SAMPLE_RECEIPT_BARCODE = "R-SAMPLE"
+
+# ISO/IEC 15417 Code 128 bar/space module patterns (values 0..106: data 0..94, Start B = 104, Stop = 106).
+_CODE128_PATTERNS: tuple[str, ...] = (
+    "212222",
+    "222122",
+    "222221",
+    "121223",
+    "121322",
+    "131222",
+    "122213",
+    "122312",
+    "132212",
+    "221213",
+    "221312",
+    "231212",
+    "112232",
+    "122132",
+    "122231",
+    "113222",
+    "123122",
+    "123221",
+    "223211",
+    "221132",
+    "221231",
+    "213212",
+    "223112",
+    "312131",
+    "311222",
+    "321122",
+    "321221",
+    "312212",
+    "322112",
+    "322211",
+    "212123",
+    "212321",
+    "232121",
+    "111323",
+    "131123",
+    "131321",
+    "112313",
+    "132113",
+    "132311",
+    "211313",
+    "231113",
+    "231311",
+    "112133",
+    "112331",
+    "132131",
+    "113123",
+    "113321",
+    "133121",
+    "313121",
+    "211331",
+    "231131",
+    "213113",
+    "213311",
+    "213131",
+    "311123",
+    "311321",
+    "331121",
+    "312113",
+    "312311",
+    "332111",
+    "314111",
+    "221411",
+    "431111",
+    "111224",
+    "111422",
+    "121124",
+    "121421",
+    "141122",
+    "141221",
+    "112214",
+    "112412",
+    "122114",
+    "122411",
+    "142112",
+    "142211",
+    "241211",
+    "221114",
+    "413111",
+    "241112",
+    "134111",
+    "111242",
+    "121142",
+    "121241",
+    "114212",
+    "124112",
+    "124211",
+    "411212",
+    "421112",
+    "421211",
+    "212141",
+    "214121",
+    "412121",
+    "111143",
+    "111341",
+    "131141",
+    "114113",
+    "114311",
+    "411113",
+    "411311",
+    "113141",
+    "114131",
+    "311141",
+    "411131",
+    "211412",
+    "211214",
+    "211232",
+    "2331112",
+)
+_CODE128_START_B = 104
+_CODE128_STOP = 106
+
+
+@dataclass(frozen=True)
+class FormattedReceipt:
+    """Plain-text receipt lines paired with their deterministic scannable barcode token."""
+
+    lines: tuple[str, ...]
+    barcode: str
+
+
+def receipt_barcode(sale_number: int) -> str:
+    """Deterministic Code 128 barcode token for a sale or refund receipt (e.g. 'R-104')."""
+    if sale_number <= 0:
+        raise ValueError("sale_number must be positive")
+    return f"{RECEIPT_BARCODE_PREFIX}{sale_number}"
+
+
+def parse_receipt_barcode(code: str, *, allow_plain_number: bool = False) -> int | None:
+    """Extract the sale number from an 'R-<number>' barcode (or plain digits when allowed)."""
+    cleaned = code.strip()
+    if not cleaned:
+        return None
+    if allow_plain_number and cleaned.isascii() and cleaned.isdigit():
+        number = int(cleaned)
+        return number if number > 0 else None
+    if (
+        len(cleaned) > len(RECEIPT_BARCODE_PREFIX)
+        and cleaned[: len(RECEIPT_BARCODE_PREFIX)].upper() == RECEIPT_BARCODE_PREFIX
+    ):
+        rest = cleaned[len(RECEIPT_BARCODE_PREFIX) :]
+        if rest.isascii() and rest.isdigit():
+            number = int(rest)
+            return number if number > 0 else None
+    return None
+
+
+def code128b_bars(data: str) -> tuple[list[dict[str, int]], int]:
+    """Encode printable ASCII `data` as Code 128B black bar spans `[{x, w}, ...]` and total module width."""
+    cleaned = "".join(ch for ch in data.strip() if 0x20 <= ord(ch) <= 0x7E)
+    if not cleaned:
+        return [], 0
+    values = [_CODE128_START_B]
+    checksum = _CODE128_START_B
+    for position, ch in enumerate(cleaned, start=1):
+        val = ord(ch) - 32
+        values.append(val)
+        checksum += val * position
+    values.append(checksum % 103)
+    values.append(_CODE128_STOP)
+    bars: list[dict[str, int]] = []
+    cursor = 0
+    for code_val in values:
+        for idx, digit in enumerate(_CODE128_PATTERNS[code_val]):
+            width = int(digit)
+            if idx % 2 == 0:
+                bars.append({"x": cursor, "w": width})
+            cursor += width
+    return bars, cursor
+
+
+def sample_receipt_barcode() -> str:
+    """Reserved, visibly marked sample-only barcode for live previews and test prints.
+
+    Never parses as a real receipt number so scanning a test print cannot open an
+    unrelated genuine sale (such as sale #104).
+    """
+    return SAMPLE_RECEIPT_BARCODE
+
+
+def is_sample_receipt_barcode(code: str) -> bool:
+    """Return True when `code` matches the reserved sample/test receipt barcode."""
+    return code.strip().upper() == SAMPLE_RECEIPT_BARCODE
+
 
 @dataclass(frozen=True)
 class ReceiptLine:
@@ -217,7 +406,7 @@ def sample_receipt(shop: ShopProfile, *, when: str = "2026-12-27 14:20", clerk: 
     change = tendered - rounded
     return format_receipt(
         clean,
-        number=104,
+        number=SAMPLE_RECEIPT_NUMBER,
         clerk=clerk,
         when=when,
         lines=[format_receipt_line(item, currency=clean.currency_code) for item in items],

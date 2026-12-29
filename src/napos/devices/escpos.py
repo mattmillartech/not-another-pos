@@ -13,6 +13,12 @@ GS = b"\x1d"
 RESET = ESC + b"@"
 TABLE_437 = ESC + b"t\x00"  # code table 0 is PC437 on every ESC/POS printer, so cp437 text matches it
 TABLE_858 = ESC + b"t\x13"  # code table 19 is PC858 (CP850 + Euro sign at 0xD5, Pound at 0x9C)
+ALIGN_LEFT = ESC + b"a\x00"
+ALIGN_CENTER = ESC + b"a\x01"
+BARCODE_HEIGHT = GS + b"h\x3c"  # 60 dots (~7.5 mm at 203 dpi): compact and reliably scanned
+BARCODE_WIDTH = GS + b"w\x02"  # 2 dots/module: fits both 58 mm (384 dots) and 80 mm (576 dots) paper
+BARCODE_HRI_BELOW = GS + b"H\x02"  # print human-readable code underneath the bars
+CODE128 = 73  # GS k Function B symbology identifier for Code 128
 FEED_AND_CUT = GS + b"V\x42\x00"  # feed to the cutter and leave the paper hanging by a point
 DRAWER_PIN = 0  # pin 2 of the drawer socket, which single drawers use
 PULSE_ON = 25  # units of 2 ms: a 50 ms pulse, the value in Epson's ESC p examples
@@ -89,15 +95,42 @@ def lay_out(
     return rows
 
 
+def code128(data: str) -> bytes:
+    """Centered ESC/POS Code 128 (Code Set B) barcode commands for printable ASCII `data`."""
+    cleaned = "".join(ch for ch in data.strip() if 0x20 <= ord(ch) <= 0x7E)
+    if not cleaned:
+        return b""
+    escaped = cleaned.replace("{", "{{")
+    payload = b"{B" + escaped.encode("ascii")
+    if len(payload) > 255:
+        return b""
+    return (
+        b"\n"
+        + ALIGN_CENTER
+        + BARCODE_HEIGHT
+        + BARCODE_WIDTH
+        + BARCODE_HRI_BELOW
+        + GS
+        + b"k"
+        + bytes((CODE128, len(payload)))
+        + payload
+        + b"\n"
+        + ALIGN_LEFT
+    )
+
+
 def receipt(
     lines: Sequence[str],
     columns: int,
     *,
     currency: CurrencySpec | str | None = None,
+    barcode: str = "",
 ) -> bytes:
     spec = currency_spec(currency)
     encoding = spec.escpos_codepage if spec.escpos_codepage in CODEPAGE_TABLES else "cp437"
     table = CODEPAGE_TABLES[encoding]
     fallbacks = {**CURRENCY_FALLBACKS, spec.symbol: spec.escpos_fallback}
     rows = [row for line in lines for row in lay_out(line, columns, encoding=encoding, fallbacks=fallbacks)]
-    return RESET + table + "".join(row + "\n" for row in rows).encode(encoding) + FEED_AND_CUT
+    body = "".join(row + "\n" for row in rows).encode(encoding)
+    tail = code128(barcode) if barcode else b""
+    return RESET + table + body + tail + FEED_AND_CUT
