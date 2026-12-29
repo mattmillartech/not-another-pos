@@ -183,6 +183,102 @@ def corrections_text(
     return f"{note} {text}" if note else text
 
 
+def _stored_value_lines(stored_value: StoredValueSummary | None) -> list[str]:
+    if stored_value is None or not stored_value.any_activity:
+        return []
+    lines = [
+        "-" * 32,
+        "Gift cards & store credit",
+    ]
+    if stored_value.issued:
+        lines.append(f"Issued  {money(stored_value.issued)}")
+    if stored_value.reloaded:
+        lines.append(f"Reloaded  {money(stored_value.reloaded)}")
+    if stored_value.refunded:
+        lines.append(f"Card sales refunded  {money(stored_value.refunded)}")
+    if stored_value.refund_credited:
+        lines.append(f"Refund credit  {money(stored_value.refund_credited)}")
+    if stored_value.redeemed:
+        lines.append(f"Redeemed  {money(stored_value.redeemed)}")
+    if stored_value.reversed_amount:
+        lines.append(f"Reversed  {money(stored_value.reversed_amount)}")
+    if stored_value.adjusted:
+        sign = "-" if stored_value.adjusted < 0 else "+"
+        lines.append(f"Adjustments  {sign}{money(abs(stored_value.adjusted))}")
+    lines.append(f"Outstanding liability  {money(stored_value.outstanding)}")
+    return lines
+
+
+def format_x_report(
+    *,
+    shop: str,
+    when: str,
+    by_method: Sequence[tuple[str, int, int]],
+    total_sales: int,
+    total_refunds: int,
+    tax_net: int,
+    opening_float: int,
+    cash_sales: int,
+    invoice_cash: int,
+    top_ups: int,
+    cash_refunds: int,
+    payouts: int,
+    drops: int,
+    expected: int,
+    invoices_paid: str = "",
+    cash_corrections: int = 0,
+    corrections: str = "",
+    stored_value: StoredValueSummary | None = None,
+    parked_count: int = 0,
+    trial: bool = False,
+) -> tuple[str, ...]:
+    """Format a plain-text non-closing mid-day X-report slip for ReceiptPrinter.print_receipt()."""
+    tax_text = f"-{money(abs(tax_net))}" if tax_net < 0 else money(tax_net)
+    lines: list[str] = ["TRIAL: not a real close"] if trial else []
+    lines += [
+        shop,
+        "X-REPORT (MID-DAY SNAPSHOT - NOT CLOSED)",
+        when,
+        "-" * 32,
+        "Sales & refunds",
+    ]
+    if by_method:
+        for name, sales, refunds in by_method:
+            lines.append(f"{name}  Sales {money(sales)}  Ref {money(refunds)}")
+    else:
+        lines.append("No sales or refunds")
+    lines += [
+        f"Total  Sales {money(total_sales)}  Ref {money(total_refunds)}",
+        f"Net tax  {tax_text}",
+    ]
+    if invoices_paid:
+        lines.append(f"Invoices paid: {invoices_paid}")
+    if corrections:
+        lines.append(corrections)
+    lines += [
+        "-" * 32,
+        "Cash drawer",
+        f"Opening float  {money(opening_float)}",
+        f"Cash sales  {money(cash_sales)}",
+    ]
+    if invoice_cash:
+        lines.append(f"Invoices paid in cash  {money(invoice_cash)}")
+    if cash_corrections:
+        lines.append(f"Cash corrections  {money(cash_corrections)}")
+    lines += [
+        f"Float top-ups  {money(top_ups)}",
+        f"Cash refunds  {money(cash_refunds)}",
+        f"Cash payouts  {money(payouts)}",
+        f"Cash drops  {money(drops)}",
+        f"Expected in drawer  {money(expected)}",
+    ]
+    lines += _stored_value_lines(stored_value)
+    if parked_count:
+        noun = "parked basket" if parked_count == 1 else "parked baskets"
+        lines.append(f"{parked_count} {noun} held")
+    return tuple(lines)
+
+
 def format_z_report(
     *,
     shop: str,
@@ -253,27 +349,7 @@ def format_z_report(
         f"Difference  {diff_text}",
         f"Next opening float  {money(counted)}",
     ]
-    if stored_value is not None and stored_value.any_activity:
-        lines += [
-            "-" * 32,
-            "Gift cards & store credit",
-        ]
-        if stored_value.issued:
-            lines.append(f"Issued  {money(stored_value.issued)}")
-        if stored_value.reloaded:
-            lines.append(f"Reloaded  {money(stored_value.reloaded)}")
-        if stored_value.refunded:
-            lines.append(f"Card sales refunded  {money(stored_value.refunded)}")
-        if stored_value.refund_credited:
-            lines.append(f"Refund credit  {money(stored_value.refund_credited)}")
-        if stored_value.redeemed:
-            lines.append(f"Redeemed  {money(stored_value.redeemed)}")
-        if stored_value.reversed_amount:
-            lines.append(f"Reversed  {money(stored_value.reversed_amount)}")
-        if stored_value.adjusted:
-            sign = "-" if stored_value.adjusted < 0 else "+"
-            lines.append(f"Adjustments  {sign}{money(abs(stored_value.adjusted))}")
-        lines.append(f"Outstanding liability  {money(stored_value.outstanding)}")
+    lines += _stored_value_lines(stored_value)
     if parked_count:
         noun = "parked basket" if parked_count == 1 else "parked baskets"
         lines.append(f"{parked_count} {noun} held")

@@ -677,6 +677,7 @@ Module {
         Method { name: "finishDay" }
         Method { name: "cancelClose" }
         Method { name: "confirmClose" }
+        Method { name: "printXReport" }
         Method { name: "printZReport" }
         Method {
             name: "closeDoneTurnMethods"
