@@ -1476,6 +1476,9 @@ def check_copy(path: Path, key: bytes) -> tuple[int, int]:
         except sqlcipher.OperationalError:
             raise
         except sqlcipher.DatabaseError as error:
+            # A later schema page may be damaged even after the key opened page one.
+            if getattr(error, "sqlite_errorcode", None) != sqlcipher.SQLITE_NOTADB:
+                raise RuntimeError("the backup does not read back") from error
             raise WrongKey(f"{path} cannot be read with this key") from error
         if (
             check.execute("PRAGMA cipher_integrity_check").fetchall()
