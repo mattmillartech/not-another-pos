@@ -191,7 +191,7 @@ def test_a_part_goes_on_an_invoice_and_it_is_paid_in_cash_later(shop: Shop) -> N
     app.go("invoices")
     app.invoicesShow(False)
     app.invoiceLook(1)
-    shop.tap((820, 648))  # This was not paid
+    ScreenHarness.tap(shop, "Undo")  # Undo the recorded payment on its own row.
     app.invoiceReason("Wrong invoice")
     QTest.qWait(30)
     app.invoiceConfirm()
