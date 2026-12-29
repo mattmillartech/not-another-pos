@@ -4,8 +4,8 @@ import QtQuick
 Item {
     id: screen
     required property var app
-    property var v: screen.app.view
-    property var g: v.giftCards || ({})
+    property var st: screen.app.status
+    property var g: screen.app.giftCards.view || ({})
     property var sel: g.selected || ({})
     property var adj: g.adjust || ({})
     readonly property string backTarget: topBar.backText
@@ -68,7 +68,7 @@ Item {
                 size: 16
                 selected: !!(screen.g.query)
                 text: screen.g.query ? "Search: " + screen.g.query : "Search by card code or clerk"
-                onTapped: screen.app.giftCardSearch()
+                onTapped: screen.app.giftCards.giftCardSearch()
             }
             Btn {
                 visible: !!(screen.g.query)
@@ -76,7 +76,7 @@ Item {
                 height: 48
                 size: 16
                 text: "Reset"
-                onTapped: screen.app.giftCardClearSearch()
+                onTapped: screen.app.giftCards.giftCardClearSearch()
             }
         }
 
@@ -101,7 +101,7 @@ Item {
                     width: 420
                     height: 66  // seven of these and their gaps end above the pager
                     selected: !!cardRow.modelData.on
-                    onTapped: screen.app.giftCardSelect(cardRow.modelData.code)
+                    onTapped: screen.app.giftCards.giftCardSelect(cardRow.modelData.code)
                     Label {
                         x: 14
                         y: 10
@@ -141,7 +141,7 @@ Item {
             visible: (screen.g.pages || 1) > 1
             page: screen.g.page || 0
             pages: screen.g.pages || 1
-            onTurned: function(delta) { screen.app.giftCardTurn(delta) }
+            onTurned: function(delta) { screen.app.giftCards.giftCardTurn(delta) }
         }
     }
 
@@ -200,7 +200,7 @@ Item {
                 size: 16
                 visible: !screen.adj.open
                 text: "Adjust balance"
-                onTapped: screen.app.giftCardStartAdjust()
+                onTapped: screen.app.giftCards.giftCardStartAdjust()
             }
         }
 
@@ -271,7 +271,7 @@ Item {
                 visible: (screen.sel.entryPages || 1) > 1
                 page: screen.sel.entryPage || 0
                 pages: screen.sel.entryPages || 1
-                onTurned: function(delta) { screen.app.giftCardHistoryTurn(delta) }
+                onTurned: function(delta) { screen.app.giftCards.giftCardHistoryTurn(delta) }
             }
 
             Label {
@@ -279,8 +279,8 @@ Item {
                 width: 572
                 wrapMode: Text.WordWrap
                 font.bold: true
-                color: screen.v.messageGood ? Theme.primary : Theme.danger
-                text: screen.v.message || ""
+                color: screen.st.messageGood ? Theme.primary : Theme.danger
+                text: screen.st.message || ""
             }
         }
 
@@ -300,13 +300,13 @@ Item {
                     width: 112; height: 48; size: 16
                     selected: screen.adj.sign === -1
                     text: "Deduct (\u2212)"
-                    onTapped: screen.app.giftCardAdjustSign(-1)
+                    onTapped: screen.app.giftCards.giftCardAdjustSign(-1)
                 }
                 Btn {
                     width: 112; height: 48; size: 16
                     selected: screen.adj.sign === 1
                     text: "Add (+)"
-                    onTapped: screen.app.giftCardAdjustSign(1)
+                    onTapped: screen.app.giftCards.giftCardAdjustSign(1)
                 }
             }
 
@@ -329,7 +329,7 @@ Item {
                 size: 16
                 selected: !!(screen.adj.reason)
                 text: screen.adj.reason ? screen.adj.reason : "Type reason (required)"
-                onTapped: screen.app.giftCardAdjustReason()
+                onTapped: screen.app.giftCards.giftCardAdjustReason()
             }
 
             Label {
@@ -339,7 +339,7 @@ Item {
                 font.pixelSize: Theme.fontSm
                 font.bold: true
                 color: Theme.danger
-                text: screen.adj.problem || screen.v.message || ""
+                text: screen.adj.problem || screen.st.message || ""
             }
 
             Keypad { app: screen.app; x: 244; y: 36 }
@@ -347,7 +347,7 @@ Item {
             Row {
                 y: 500
                 spacing: 8
-                Btn { width: 140; height: 64; text: "Cancel"; onTapped: screen.app.giftCardCancelAdjust() }
+                Btn { width: 140; height: 64; text: "Cancel"; onTapped: screen.app.giftCards.giftCardCancelAdjust() }
                 Btn {
                     width: 424
                     height: 64
@@ -356,7 +356,7 @@ Item {
                     enabled: !!screen.adj.ready
                     reason: screen.adj.problem ? "Check amount" : "Enter amount and reason"
                     text: "Save adjustment"
-                    onTapped: screen.app.giftCardAdjustSave()
+                    onTapped: screen.app.giftCards.giftCardAdjustSave()
                 }
             }
         }

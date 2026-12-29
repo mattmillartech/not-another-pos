@@ -21,7 +21,7 @@ from napos.ui.controller import Controller, demo_till
 from napos.ui.paying import PayingController
 from napos.ui.pictures import PICTURE_PROVIDER, PictureProvider, decode_picture
 from napos.ui.staff import StaffController
-from napos.ui.state import ControllerHost, Naming
+from napos.ui.state import Naming
 from napos.ui.window import make_view
 from napos.ui.workers import DaemonPool
 
@@ -308,10 +308,10 @@ class FakeShellHost:
 def test_wave1_subcontrollers_are_composed_qobjects_without_controller_host(tmp_path: Path) -> None:
     QGuiApplication.instance() or QGuiApplication([])
 
-    # Verify none of the Wave 1 sub-controllers inherit ControllerHost or are base classes of Controller.
+    # Verify none of the Wave 1 sub-controllers are base classes of Controller.
+    assert Controller.__bases__ == (QObject,)
     for cls in (BackupController, StaffController, PayingController):
         assert issubclass(cls, QObject)
-        assert not issubclass(cls, ControllerHost)
         assert not issubclass(Controller, cls)
 
     # 1. StaffController works standalone with ShellHost.

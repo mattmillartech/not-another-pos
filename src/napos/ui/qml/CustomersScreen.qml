@@ -4,8 +4,7 @@ import QtQuick
 Item {
     id: screen
     required property var app
-    property var v: screen.app.view
-    property var c: v.customers || ({})
+    property var c: screen.app.customers.view || ({})
     property var one: c.one || ({})
     property bool picked: !!(one.id)
 
@@ -32,7 +31,7 @@ Item {
             size: Theme.fontMd
             selected: !!(screen.c.query)
             text: screen.c.query ? screen.c.query : "Search"
-            onTapped: screen.app.customersSearch()
+            onTapped: screen.app.customers.customersSearch()
         }
         Btn {
             objectName: "customersActiveOnlyBtn"
@@ -41,7 +40,7 @@ Item {
             size: Theme.fontMd
             selected: !!(screen.c.activeOnly)
             text: screen.c.activeOnly ? "Active only" : "All customers"
-            onTapped: screen.app.customersToggleActiveOnly()
+            onTapped: screen.app.customers.customersToggleActiveOnly()
         }
         Btn {
             objectName: "customersClearBtn"
@@ -50,7 +49,7 @@ Item {
             size: Theme.fontMd
             enabled: !!(screen.c.filtered)
             text: "Clear"
-            onTapped: screen.app.customersClearFilters()
+            onTapped: screen.app.customers.customersClearFilters()
         }
     }
 
@@ -65,7 +64,7 @@ Item {
                 width: 496
                 height: 68
                 selected: !!modelData.on
-                onTapped: screen.app.customerPick(modelData.id)
+                onTapped: screen.app.customers.customerPick(modelData.id)
                 Label {
                     x: 16
                     anchors.verticalCenter: parent.verticalCenter
@@ -110,7 +109,7 @@ Item {
         barHeight: 56
         page: screen.c.page || 0
         pages: screen.c.pages || 1
-        onTurned: function(delta) { screen.app.customersTurn(delta) }
+        onTurned: function(delta) { screen.app.customers.customersTurn(delta) }
     }
 
     // ----- Right pane: empty state or selected customer profile and purchase history -----
@@ -176,7 +175,7 @@ Item {
             height: 52
             size: Theme.fontMd
             text: "Rename"
-            onTapped: screen.app.customerRename()
+            onTapped: screen.app.customers.customerRename()
         }
 
         Row {
@@ -189,7 +188,7 @@ Item {
                 height: 52
                 size: Theme.fontMd
                 text: screen.one.phone ? "Phone: " + screen.one.phone : "Add phone"
-                onTapped: screen.app.customerEditPhone()
+                onTapped: screen.app.customers.customerEditPhone()
             }
             Btn {
                 objectName: "customerEmailBtn"
@@ -197,7 +196,7 @@ Item {
                 height: 52
                 size: Theme.fontMd
                 text: screen.one.email ? "Email: " + screen.one.email : "Add email"
-                onTapped: screen.app.customerEditEmail()
+                onTapped: screen.app.customers.customerEditEmail()
             }
         }
 
@@ -211,7 +210,7 @@ Item {
                 height: 52
                 size: Theme.fontMd
                 text: screen.one.note ? "Note: " + screen.one.note : "Add note"
-                onTapped: screen.app.customerEditNote()
+                onTapped: screen.app.customers.customerEditNote()
             }
             Rectangle {
                 objectName: "customerStatusPill"
@@ -293,7 +292,7 @@ Item {
                         height: 48
                         size: Theme.fontMd
                         text: "Open"
-                        onTapped: screen.app.customerOpenSale(modelData.saleId)
+                        onTapped: screen.app.customers.customerOpenSale(modelData.saleId)
                     }
                 }
             }
@@ -320,7 +319,7 @@ Item {
             nextText: "Older"
             page: screen.one.historyPage || 0
             pages: screen.one.historyPages || 1
-            onTurned: function(delta) { screen.app.customerHistoryTurn(delta) }
+            onTurned: function(delta) { screen.app.customers.customerHistoryTurn(delta) }
         }
     }
 
@@ -348,7 +347,7 @@ Item {
             height: 56
             selected: true
             text: "New customer"
-            onTapped: screen.app.customerNew()
+            onTapped: screen.app.customers.customerNew()
         }
         Btn {
             objectName: "customerToggleActiveBtn"
@@ -356,7 +355,7 @@ Item {
             height: 56
             visible: screen.picked
             text: screen.one.active ? "Deactivate" : "Reactivate"
-            onTapped: screen.app.customerToggleActive()
+            onTapped: screen.app.customers.customerToggleActive()
         }
     }
 }

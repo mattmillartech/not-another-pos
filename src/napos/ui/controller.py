@@ -94,15 +94,15 @@ from ..services.till import Resumed, SaveFailed, Till, open_demo
 from .agent_review import AgentReview
 from .backing_up import BackupController
 from .correcting import CorrectionController
-from .customers import ManagingCustomers
+from .customers import CustomerController
 from .devices import TEST_SLIP, after, devices_view, scale_line, scan_summary
-from .gift_cards import GiftCards
+from .gift_cards import GiftCardController
 from .importing import CatalogImportDesk, FolderPicker, write_catalog_file, write_errors_file, write_template_file
 from .invoicing import InvoiceController
 from .methods import MethodsController
 from .paying import PayingController
-from .paying_out import PayingOut, demo_payees
-from .picking import UNGROUPED, Choosing, Picking
+from .paying_out import PayoutController, demo_payees
+from .picking import UNGROUPED, PickerController, Picking
 from .pictures import (
     PICTURES_PER_PAGE,
     decode_picture,
@@ -119,8 +119,10 @@ from .workers import DaemonPool
 
 if TYPE_CHECKING:
     from ..services.corrections import CorrectionDesk
+    from ..services.customers import CustomerDesk, CustomerService
     from ..services.invoices import InvoiceDesk, InvoiceService
     from ..services.methods import MethodDesk
+    from ..services.payouts import PayoutDesk, PayoutService
     from ..services.reports import ReportDesk
 
 PAGE = 16  # product tiles on one page
@@ -421,13 +423,7 @@ class _PayingBridge:
         self._controller._finish_or_stay(change)
 
 
-class Controller(
-    GiftCards,
-    PayingOut,
-    ManagingCustomers,
-    Choosing,
-    QObject,
-):
+class Controller(QObject):
     changed = Signal()
     weighingChanged = Signal()  # apart from `changed`, so a moving scale does not redraw the cart
     navigationChanged = Signal()
@@ -548,7 +544,16 @@ class Controller(
         self._reversal_page = 0
         self._shell = _ShellBridge(self)
         self._paying_ctrl = PayingController(self._shell, _PayingBridge(self), parent=self)
-        self._init_gift_cards()
+        self._gift_cards_ctrl = GiftCardController(
+            self._shell,
+            sale=lambda: self.sale,
+            get_entry=lambda: self._entry,
+            set_entry=self._set_entry,
+            typed_cents=self._typed_cents,
+            active_parked=lambda: self._active,
+            checkout_id=lambda: self._checkout,
+            parent=self,
+        )
         self._saved: dict[str, Any] = {}
         self._past_reprint: dict[str, Any] = {}
         self._refund_print: dict[str, Any] = {}
@@ -560,7 +565,25 @@ class Controller(
         self._admin_category = ""
         self._admin_low_stock = False
         self._admin_group = ""  # a group to show, or UNGROUPED
-        self._choosing: Picking | None = None
+        self._picker_ctrl = PickerController(
+            self._shell,
+            products=lambda: self.products,
+            get_admin=lambda: self._admin,
+            get_admin_category=lambda: self._admin_category,
+            set_admin_category=self._set_admin_category,
+            get_admin_group=lambda: self._admin_group,
+            set_admin_group=self._set_admin_group,
+            reset_admin_page=self._reset_admin_page,
+            get_known_categories=lambda: self._known_categories,
+            set_known_categories=self._set_known_categories,
+            supplier_names=self._supplier_names,
+            save=self._save,
+            change_product=self._change_product,
+            new_category=self.newCategory,
+            edit_supplier=lambda new: self.editSupplier(new=new),
+            get_message=lambda: self._message,
+            parent=self,
+        )
         self._picture_for = ""
         self._picture_busy = False
         self._picture_choices: list[tuple[str, bytes]] = []
@@ -572,7 +595,23 @@ class Controller(
         self._importer = CatalogImportDesk()
         self._admin_export_picker: FolderPicker | None = None
         self._admin_export_kind = ""
-        self._start_paying_out(self.till.cash_step)
+        self._payouts_ctrl = PayoutController(
+            self._shell,
+            self.till.cash_step,
+            get_entry=lambda: self._entry,
+            set_entry=self._set_entry,
+            get_clerk_payouts=lambda: self._clerk_payouts,
+            day=self._day,
+            ask_payout=self._ask_payout,
+            bump_drawer_activity=self._note_drawer_activity,
+            dispatch_drawer=self._dispatch_drawer,
+            emit_drawer_fallback=self._emit_drawer_fallback,
+            get_message=lambda: self._message,
+            get_import_default_folder=lambda: self._importer.default_folder,
+            get_import_folder=lambda: self._importer.folder,
+            browse_import_folder=self._importer.browse,
+            parent=self,
+        )
         self._invoices_ctrl = InvoiceController(
             self._shell,
             cash_step=self.till.cash_step,
@@ -587,7 +626,13 @@ class Controller(
             current_message=lambda: self._message,
             parent=self,
         )
-        self._start_customers()
+        self._customers_ctrl = CustomerController(
+            self._shell,
+            sale=lambda: self.sale,
+            close_sell_panels=self._close_sell_panels,
+            open_sale_from_customers=self._open_sale_from_customers,
+            parent=self,
+        )
         self._corrections_ctrl = CorrectionController(
             self._shell,
             refund_desk=lambda: self._desk,
@@ -639,6 +684,10 @@ class Controller(
         self.changed.connect(self._methods_ctrl.changed)
         self.changed.connect(self._invoices_ctrl.changed)
         self.changed.connect(self._reports_ctrl.changed)
+        self.changed.connect(self._customers_ctrl.changed)
+        self.changed.connect(self._payouts_ctrl.changed)
+        self.changed.connect(self._picker_ctrl.changed)
+        self.changed.connect(self._gift_cards_ctrl.changed)
         self.changed.connect(self._on_external_changed)
         self._bg = _BgBridge(self)
         self._bg.done.connect(self._on_bg_done)
@@ -746,11 +795,31 @@ class Controller(
     def reports(self) -> ReportController:
         return self._reports_ctrl
 
+    @Property(QObject, constant=True)
+    def customers(self) -> CustomerController:
+        return self._customers_ctrl
+
+    @Property(QObject, constant=True)
+    def payouts(self) -> PayoutController:
+        return self._payouts_ctrl
+
+    @Property(QObject, constant=True)
+    def picker(self) -> PickerController:
+        return self._picker_ctrl
+
+    @Property(QObject, constant=True)
+    def giftCards(self) -> GiftCardController:
+        return self._gift_cards_ctrl
+
     _DELEGATED_SUBCONTROLLERS: tuple[str, ...] = (
         "_corrections_ctrl",
         "_methods_ctrl",
         "_invoices_ctrl",
         "_reports_ctrl",
+        "_customers_ctrl",
+        "_payouts_ctrl",
+        "_picker_ctrl",
+        "_gift_cards_ctrl",
     )
 
     if not TYPE_CHECKING:
@@ -771,6 +840,98 @@ class Controller(
 
     def _note_drawer_activity(self) -> None:
         self._drawer_activity += 1
+
+    def _set_admin_category(self, value: str) -> None:
+        self._admin_category = value
+
+    def _set_admin_group(self, value: str) -> None:
+        self._admin_group = value
+
+    def _reset_admin_page(self) -> None:
+        self._admin_page = 0
+
+    def _set_known_categories(self, value: list[str]) -> None:
+        self._known_categories = value
+
+    @property
+    def _customer_service(self) -> CustomerService:
+        return self._customers_ctrl.service
+
+    @property
+    def _customer_desk(self) -> CustomerDesk:
+        return self._customers_ctrl.desk
+
+    @property
+    def _sell_customer_open(self) -> bool:
+        return self._customers_ctrl.sell_open
+
+    @_sell_customer_open.setter
+    def _sell_customer_open(self, value: bool) -> None:
+        self._customers_ctrl.sell_open = value
+
+    def _reset_sell_customer(self) -> None:
+        self._customers_ctrl.reset_sell_customer()
+
+    @property
+    def _payout_service(self) -> PayoutService:
+        return self._payouts_ctrl._payout_service
+
+    @property
+    def _payouts(self) -> PayoutDesk:
+        return self._payouts_ctrl._payouts
+
+    @property
+    def _payout_saving_to(self) -> FolderPicker | None:
+        return self._payouts_ctrl._payout_saving_to
+
+    @_payout_saving_to.setter
+    def _payout_saving_to(self, value: FolderPicker | None) -> None:
+        self._payouts_ctrl._payout_saving_to = value
+
+    @property
+    def _payout_busy(self) -> bool:
+        return self._payouts_ctrl.busy
+
+    def _record_payout(self, verified: tuple[Attempt, str]) -> tuple[Attempt, str]:
+        return self._payouts_ctrl.record_payout(verified)
+
+    @property
+    def _choosing(self) -> Picking | None:
+        return self._picker_ctrl._choosing
+
+    @_choosing.setter
+    def _choosing(self, value: Picking | None) -> None:
+        self._picker_ctrl._choosing = value
+
+    def _members(self, group: str) -> list[Product]:
+        return self._picker_ctrl.members(group)
+
+    @property
+    def _gc_sell_open(self) -> bool:
+        return self._gift_cards_ctrl.sell_open
+
+    @_gc_sell_open.setter
+    def _gc_sell_open(self, value: bool) -> None:
+        self._gift_cards_ctrl.sell_open = value
+
+    @property
+    def _gc_sell_code(self) -> str:
+        return self._gift_cards_ctrl.sell_code
+
+    @_gc_sell_code.setter
+    def _gc_sell_code(self, value: str) -> None:
+        self._gift_cards_ctrl.sell_code = value
+
+    @property
+    def _gc_adjust_open(self) -> bool:
+        return self._gift_cards_ctrl.adjust_open
+
+    @_gc_adjust_open.setter
+    def _gc_adjust_open(self, value: bool) -> None:
+        self._gift_cards_ctrl.adjust_open = value
+
+    def _gc_guess(self, code: str) -> str:
+        return self._gift_cards_ctrl.guess(code)
 
     @property
     def _corrections(self) -> CorrectionDesk:
@@ -978,7 +1139,7 @@ class Controller(
         """Refresh services and any unpaid sale after cash rounding changes; leave paid checkouts untouched."""
         step = self.till.shop_profile.cash_step
         self._desk = self._new_desk()
-        self._start_paying_out(step)
+        self._payouts_ctrl.start(step)
         self._invoices_ctrl.start(step)
         if not self.sale.frozen and not self._restored:
             self.sale.cash_step = step
@@ -2301,12 +2462,12 @@ class Controller(
             "pages": pages,
             "tiles": [self._tile(entry, visible_groups) for entry in shown[page * PAGE : (page + 1) * PAGE]],
             "sizes": self._sizes_view(),
-            "sellCustomer": self._sell_customer_view(),
+            "sellCustomer": self._customers_ctrl.sell_customer_view(),
             "discount": self._discount_view(),
             "weigh": self._entry_view(),
             "custom": self._custom_view(),
             "taxExemptPanel": self._tax_exempt_view(),
-            "giftCardSell": self._gc_sell_view(),
+            "giftCardSell": self._gift_cards_ctrl.sell_view(),
             "notice": self._notice_view(),
             "ask": self.products[self._ask[0]].display_name if self._ask else "",
             "entry": "" if self._discounting == "code" else self._entry,
@@ -2354,7 +2515,7 @@ class Controller(
             "drawerPasscode": self.till.drawer_passcode,
             "people": [{"name": p.name, "set": bool(p.passcode), "admin": p.admin} for p in self.till.people.values()],
             "adminNotice": self._admin_notice,
-            "giftCards": self._gift_cards_view(),
+            "giftCards": self._gift_cards_ctrl.build_view(),
             "customPasscode": self.till.custom_passcode,
             "cashStep": self.till.cash_step,
             "staffLimit": _percent(self.till.staff_discount_limit),
@@ -2393,10 +2554,10 @@ class Controller(
             else {},
             "close": self._close_view() if self._screen == "close" else {},
             "closeDone": self._close_done_view() if self._screen == "close_done" else {},
-            "payouts": self._payouts_view() if self._screen == "payouts" else {},
+            "payouts": self._payouts_ctrl.payouts_view() if self._screen == "payouts" else {},
             "reports": self._reports_ctrl.build_view() if self._screen == "reports" else {},
             "invoices": self._invoices_ctrl.build_view() if self._screen == "invoices" else {},
-            "customers": self._customers_view() if self._screen == "customers" and self._elevated else {},
+            "customers": self._customers_ctrl.build_view() if self._screen == "customers" and self._elevated else {},
             "methods": self._methods_ctrl.build_view() if self._screen == "methods" else {},
             "staff": self._staff_ctrl.build_view() if self._screen == "staff" else {},
             "shopSettings": self._shop_view() if self._screen == "shop" else {},
@@ -3202,8 +3363,8 @@ class Controller(
             "groupName": p.group_name,
             "sizeLabel": p.size_label,
             "supplier": p.supplier,
-            "picker": self._picker_view(),
-            "groupEdit": self._group_view(),
+            "picker": self._picker_ctrl.picker_view(),
+            "groupEdit": self._picker_ctrl.group_view(),
             "receiving": self._receiving,
             "correcting": self._correcting,
             "correctionReason": self._correction_reason,
@@ -3719,12 +3880,12 @@ class Controller(
         if screen == "refund" and self._screen != "refund":
             self._desk = self._new_desk()
         if screen == "payouts" and self._screen != "payouts":
-            self._new_payouts()
+            self._payouts_ctrl.reset()
             self._payouts.clerk_only = self._clerk_payouts
         if screen == "invoices" and self._screen != "invoices":
             self._invoices_ctrl.reset()
         if screen == "customers" and self._screen != "customers":
-            self._new_customers()
+            self._customers_ctrl.reset()
         if screen == "methods" and self._screen != "methods":
             self._methods_ctrl.reset()
         if screen != "staff":

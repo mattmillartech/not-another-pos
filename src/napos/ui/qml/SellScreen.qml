@@ -76,7 +76,7 @@ Item {
                 text: v.customerName ? v.customerName : "Customer"
                 enabled: !v.frozen
                 reason: "Payment taken"
-                onTapped: componentRoot.app.openSellCustomer()
+                onTapped: componentRoot.app.customers.openSellCustomer()
             }
             Btn {
                 width: 176
@@ -430,7 +430,7 @@ Item {
                 height: 52
                 size: 16
                 text: "New customer"
-                onTapped: componentRoot.app.sellCustomerStartNew()
+                onTapped: componentRoot.app.customers.sellCustomerStartNew()
             }
             Btn {
                 objectName: "sellCustomerBackBtn"
@@ -440,7 +440,7 @@ Item {
                 height: 52
                 size: 16
                 text: "Back"
-                onTapped: componentRoot.app.closeSellCustomer()
+                onTapped: componentRoot.app.customers.closeSellCustomer()
             }
             Row {
                 y: 60
@@ -452,7 +452,7 @@ Item {
                     size: 16
                     selected: !!(sellCustomerPanel.sc.query)
                     text: sellCustomerPanel.sc.query ? sellCustomerPanel.sc.query : "Search customers"
-                    onTapped: componentRoot.app.sellCustomerSearch()
+                    onTapped: componentRoot.app.customers.sellCustomerSearch()
                 }
                 Btn {
                     width: 140
@@ -460,7 +460,7 @@ Item {
                     size: 16
                     enabled: !!(sellCustomerPanel.sc.query)
                     text: "Clear search"
-                    onTapped: componentRoot.app.sellCustomerClearSearch()
+                    onTapped: componentRoot.app.customers.sellCustomerClearSearch()
                 }
                 Btn {
                     objectName: "sellCustomerClearBtn"
@@ -469,7 +469,7 @@ Item {
                     size: 16
                     enabled: !!(v.customerName)
                     text: "Remove customer"
-                    onTapped: componentRoot.app.sellCustomerClear()
+                    onTapped: componentRoot.app.customers.sellCustomerClear()
                 }
             }
             Column {
@@ -482,7 +482,7 @@ Item {
                         width: 600
                         height: 74
                         selected: !!modelData.on
-                        onTapped: componentRoot.app.sellCustomerPick(modelData.id)
+                        onTapped: componentRoot.app.customers.sellCustomerPick(modelData.id)
                         Label {
                             x: 16
                             anchors.verticalCenter: parent.verticalCenter
@@ -509,7 +509,7 @@ Item {
                 barHeight: 52
                 page: sellCustomerPanel.sc.page || 0
                 pages: sellCustomerPanel.sc.pages || 1
-                onTurned: function(delta) { componentRoot.app.sellCustomerTurn(delta) }
+                onTurned: function(delta) { componentRoot.app.customers.sellCustomerTurn(delta) }
             }
         }
 
@@ -534,7 +534,7 @@ Item {
                     height: 64
                     selected: !!(sellCustomerPanel.sc.newName)
                     text: sellCustomerPanel.sc.newName ? "Name: " + sellCustomerPanel.sc.newName : "Name (required)"
-                    onTapped: componentRoot.app.sellCustomerNewField("name")
+                    onTapped: componentRoot.app.customers.sellCustomerNewField("name")
                 }
                 Btn {
                     objectName: "sellCustomerNewPhoneBtn"
@@ -542,7 +542,7 @@ Item {
                     height: 64
                     selected: !!(sellCustomerPanel.sc.newPhone)
                     text: sellCustomerPanel.sc.newPhone ? "Phone: " + sellCustomerPanel.sc.newPhone : "Phone (optional)"
-                    onTapped: componentRoot.app.sellCustomerNewField("phone")
+                    onTapped: componentRoot.app.customers.sellCustomerNewField("phone")
                 }
                 Btn {
                     objectName: "sellCustomerNewEmailBtn"
@@ -550,7 +550,7 @@ Item {
                     height: 64
                     selected: !!(sellCustomerPanel.sc.newEmail)
                     text: sellCustomerPanel.sc.newEmail ? "Email: " + sellCustomerPanel.sc.newEmail : "Email (optional)"
-                    onTapped: componentRoot.app.sellCustomerNewField("email")
+                    onTapped: componentRoot.app.customers.sellCustomerNewField("email")
                 }
                 Btn {
                     objectName: "sellCustomerNewNoteBtn"
@@ -558,7 +558,7 @@ Item {
                     height: 64
                     selected: !!(sellCustomerPanel.sc.newNote)
                     text: sellCustomerPanel.sc.newNote ? "Note: " + sellCustomerPanel.sc.newNote : "Note (optional)"
-                    onTapped: componentRoot.app.sellCustomerNewField("note")
+                    onTapped: componentRoot.app.customers.sellCustomerNewField("note")
                 }
             }
             Message {
@@ -576,7 +576,7 @@ Item {
                     width: 180
                     height: 64
                     text: "Cancel"
-                    onTapped: componentRoot.app.sellCustomerCancelNew()
+                    onTapped: componentRoot.app.customers.sellCustomerCancelNew()
                 }
                 Btn {
                     objectName: "sellCustomerSaveNewBtn"
@@ -585,7 +585,7 @@ Item {
                     primary: true
                     enabled: !!(sellCustomerPanel.sc.newName)
                     text: "Save & attach"
-                    onTapped: componentRoot.app.sellCustomerSaveNew()
+                    onTapped: componentRoot.app.customers.sellCustomerSaveNew()
                 }
             }
         }
@@ -1181,13 +1181,13 @@ Item {
                 width: 296; height: 52; size: 18
                 selected: gcSellPanel.card.action === "issue"
                 text: "New gift card"
-                onTapped: componentRoot.app.giftCardSellMode("issue")
+                onTapped: componentRoot.app.giftCards.giftCardSellMode("issue")
             }
             Btn {
                 width: 296; height: 52; size: 18
                 selected: gcSellPanel.card.action === "reload"
                 text: "Reload existing card"
-                onTapped: componentRoot.app.giftCardSellMode("reload")
+                onTapped: componentRoot.app.giftCards.giftCardSellMode("reload")
             }
         }
 
@@ -1209,12 +1209,12 @@ Item {
         Btn {
             x: 384; y: 64; width: 104; height: 64; size: 15
             text: "Enter code"
-            onTapped: componentRoot.app.giftCardSellEnterCode()
+            onTapped: componentRoot.app.giftCards.giftCardSellEnterCode()
         }
         Btn {
             x: 496; y: 64; width: 104; height: 64; size: 15
             text: "New code"
-            onTapped: componentRoot.app.giftCardSellNewCode()
+            onTapped: componentRoot.app.giftCards.giftCardSellNewCode()
         }
 
         Column {
@@ -1239,7 +1239,7 @@ Item {
                     Btn {
                         width: 128; height: 56; size: 20
                         text: "$" + (modelData / 100)
-                        onTapped: componentRoot.app.giftCardSellQuick(modelData)
+                        onTapped: componentRoot.app.giftCards.giftCardSellQuick(modelData)
                     }
                 }
             }
@@ -1255,14 +1255,14 @@ Item {
         Row {
             y: 624
             spacing: 8
-            Btn { width: 156; height: 64; text: "Cancel"; onTapped: componentRoot.app.cancelGiftCardSell() }
+            Btn { width: 156; height: 64; text: "Cancel"; onTapped: componentRoot.app.giftCards.cancelGiftCardSell() }
             Btn {
                 objectName: "sellGiftCardAddBtn"
                 width: 436; height: 64; primary: true; size: 22
                 enabled: !!(gcSellPanel.card.ready)
                 reason: gcSellPanel.card.problem ? "Check code or amount" : "Enter an amount"
                 text: gcSellPanel.card.buttonText || "Add gift card"
-                onTapped: componentRoot.app.acceptGiftCardSell()
+                onTapped: componentRoot.app.giftCards.acceptGiftCardSell()
             }
         }
     }

@@ -180,7 +180,7 @@ Item {
                     text: "Gift card"
                     enabled: v.screen === "sell" && !v.frozen && !v.entering
                     reason: v.entering ? "Finish entry first" : v.frozen ? "Payment taken" : "Return to Sell"
-                    onTapped: componentRoot.app.openGiftCardSell()
+                    onTapped: componentRoot.app.giftCards.openGiftCardSell()
                 }
                 Btn { width: extraActions.buttonWidth; height: 48; text: "Tax"; selected: !!v.taxExemptOpen || !!v.taxExempt; enabled: v.screen === "sell" && v.count > 0 && !v.frozen && !v.entering && (!!v.taxSettings.enabled || !!v.taxExempt); reason: v.entering ? "Finish entry first" : v.frozen ? "Payment taken" : v.count === 0 ? "Basket is empty" : v.screen !== "sell" ? "Return to Sell" : "Tax is off"; onTapped: componentRoot.app.openTaxExempt() }
             }

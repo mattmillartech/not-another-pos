@@ -5,15 +5,16 @@ See qml/ChoicePicker.qml. A choice is always a tap on a name already in use, a n
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from PySide6.QtCore import Slot
+from PySide6.QtCore import Property, QObject, Signal, Slot
 
 from ..domain.sale import Product, supplier_problem
 from ..services.catalog import filter_products
 from ..services.names import alphabetical, as_known
-from .state import ControllerHost
+from .state import ShellHost
 
 CHOICES = 21  # one page of the picker: three across and seven down
 UNGROUPED = "\x01"  # the choice that shows the products in no group; no name can be typed like it
@@ -63,39 +64,81 @@ def counted(number: int) -> str:
     return f"{number} product" if number == 1 else f"{number} products"
 
 
-class Choosing(ControllerHost):
-    """The part of the controller behind ChoicePicker.qml."""
+class PickerController(QObject):
+    """Composed QObject sub-controller behind ChoicePicker.qml and GroupEditor.qml."""
+
+    changed = Signal()
+
+    def __init__(
+        self,
+        host: ShellHost,
+        *,
+        products: Callable[[], dict[str, Product]],
+        get_admin: Callable[[], str],
+        get_admin_category: Callable[[], str],
+        set_admin_category: Callable[[str], None],
+        get_admin_group: Callable[[], str],
+        set_admin_group: Callable[[str], None],
+        reset_admin_page: Callable[[], None],
+        get_known_categories: Callable[[], list[str]],
+        set_known_categories: Callable[[list[str]], None],
+        supplier_names: Callable[[], list[str]],
+        save: Callable[[Callable[[], Any]], bool],
+        change_product: Callable[..., bool],
+        new_category: Callable[[], None],
+        edit_supplier: Callable[[bool], None],
+        get_message: Callable[[], str],
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._host = host
+        self._products = products
+        self._get_admin = get_admin
+        self._get_admin_category = get_admin_category
+        self._set_admin_category = set_admin_category
+        self._get_admin_group = get_admin_group
+        self._set_admin_group = set_admin_group
+        self._reset_admin_page = reset_admin_page
+        self._get_known_categories = get_known_categories
+        self._set_known_categories = set_known_categories
+        self._supplier_names = supplier_names
+        self._save = save
+        self._change_product = change_product
+        self._new_category = new_category
+        self._edit_supplier = edit_supplier
+        self._get_message = get_message
+        self._choosing: Picking | None = None
 
     def _in_products(self) -> bool:
-        return self._elevated and self._screen == "admin"
+        return self._host.elevated() and self._host.screen() == "admin"
 
     def _category_names(self) -> list[str]:
         """Those products are in, and those one has moved out of since the till started."""
-        return alphabetical([*(p.category for p in self.products.values()), *self._known_categories])
+        return alphabetical([*(p.category for p in self._products().values()), *self._get_known_categories()])
 
     def _group_names(self) -> list[str]:
-        return alphabetical(p.group_name for p in self.products.values())
+        return alphabetical(p.group_name for p in self._products().values())
 
     def _groups_by_key(self) -> dict[str, list[Product]]:
         groups: dict[str, list[Product]] = {}
-        for product in self.products.values():
+        for product in self._products().values():
             if product.group_name:
                 groups.setdefault(product.group_name.casefold(), []).append(product)
         return groups
 
-    def _members(self, group: str) -> list[Product]:
+    def members(self, group: str) -> list[Product]:
         folded = group.casefold()
-        return [p for p in self.products.values() if folded and p.group_name.casefold() == folded]
+        return [p for p in self._products().values() if folded and p.group_name.casefold() == folded]
 
     def _set_group(self, keys: list[str], group: str) -> bool:
-        return self._save(lambda: self.till.set_group(keys, group))
+        return self._save(lambda: self._host.till.set_group(keys, group))
 
     def _choices(self, picking: Picking) -> list[tuple[str, str, str]]:
         """What can be chosen, as value, words and a note under them."""
         if picking.purpose == "category":
             found = [(name, name, "") for name in self._category_names()]
         elif picking.purpose == "filter_category":
-            found = [(name, name, "") for name in alphabetical(p.category for p in self.products.values())]
+            found = [(name, name, "") for name in alphabetical(p.category for p in self._products().values())]
         elif picking.purpose == "supplier":
             found = [(name, name, "") for name in alphabetical(self._supplier_names())]
         else:
@@ -111,10 +154,10 @@ class Choosing(ControllerHost):
 
     def _chosen(self, picking: Picking) -> str:
         if picking.purpose == "filter_category":
-            return self._admin_category
+            return self._get_admin_category()
         if picking.purpose == "filter_group":
-            return self._admin_group
-        product = self.products.get(picking.key)
+            return self._get_admin_group()
+        product = self._products().get(picking.key)
         if product is None:
             return ""
         values = {"category": product.category, "supplier": product.supplier, "group": product.group_name}
@@ -124,8 +167,8 @@ class Choosing(ControllerHost):
     def openPicker(self, purpose: str) -> None:
         if not self._in_products() or purpose not in TITLES:
             return
-        key = "" if purpose in NO_KEY else self._admin
-        if purpose not in NO_KEY and key not in self.products:
+        key = "" if purpose in NO_KEY else self._get_admin()
+        if purpose not in NO_KEY and key not in self._products():
             return
         self._show_picker(Picking(purpose, key))
 
@@ -135,12 +178,12 @@ class Choosing(ControllerHost):
         at = next((i for i, c in enumerate(self._choices(picking)) if c[0].casefold() == chosen), 0)
         picking.page = at // CHOICES
         self._choosing = picking
-        self._emit()
+        self._host.emit()
 
     @Slot()
     def closePicker(self) -> None:
         self._choosing = None
-        self._emit()
+        self._host.emit()
 
     @Slot(int)
     def turnPicker(self, by: int) -> None:
@@ -150,7 +193,7 @@ class Choosing(ControllerHost):
         last = max((len(self._choices(picking)) - 1) // CHOICES, 0)
         picking.page = max(min(picking.page, last) + by, 0)
         picking.page = min(picking.page, last)
-        self._emit()
+        self._host.emit()
 
     @Slot(str)
     def choose(self, value: str) -> None:
@@ -158,31 +201,33 @@ class Choosing(ControllerHost):
         if picking is None or not self._in_products():
             return
         if picking.purpose == "filter_category":
-            self._admin_category, self._admin_page = value, 0
+            self._set_admin_category(value)
+            self._reset_admin_page()
         elif picking.purpose == "filter_group":
-            self._admin_group, self._admin_page = value, 0
+            self._set_admin_group(value)
+            self._reset_admin_page()
         elif picking.purpose == "groups":
             if value:
                 self._edit_group(picking, value)
             return
-        elif picking.key != self._admin or self.products.get(picking.key) is None:
+        elif picking.key != self._get_admin() or self._products().get(picking.key) is None:
             pass
         elif picking.purpose == "category":
             names = self._category_names()
             if not value or not self._change_product(category=as_known(value, names)):
                 return
-            self._known_categories = names
+            self._set_known_categories(names)
         elif picking.purpose == "group":
             if not self._set_group([picking.key], value and as_known(value, self._group_names())):
                 return
         else:
             if problem := supplier_problem(value):
-                self._emit(problem)
+                self._host.emit(problem)
                 return
             if not self._change_product(supplier=value):
                 return
         self._choosing = None
-        self._emit()
+        self._host.emit()
 
     @Slot()
     def newChoice(self) -> None:
@@ -190,11 +235,11 @@ class Choosing(ControllerHost):
         if picking is None or not self._in_products():
             return
         if picking.purpose == "category":
-            self.newCategory()
+            self._new_category()
         elif picking.purpose == "supplier":
-            self.editSupplier(new=True)
+            self._edit_supplier(True)
         elif picking.purpose in ("group", "groups"):
-            self._open_naming(
+            self._host.open_naming(
                 "group_new",
                 title="New group",
                 hint="The products in a group share one tile on Sell.",
@@ -210,7 +255,7 @@ class Choosing(ControllerHost):
             self._edit_group(picking, name)
             return ""
         if not self._set_group([picking.key], name):
-            return str(self._message)
+            return str(self._get_message())
         self._choosing = None
         return ""
 
@@ -221,29 +266,31 @@ class Choosing(ControllerHost):
     # ----- one group's members -----
 
     def _edit_group(self, picking: Picking, name: str) -> None:
-        members = {p.key for p in self._members(name)}
-        in_order = sorted(self.products.values(), key=lambda p: (p.key not in members, p.display_name.casefold()))
+        members = {p.key for p in self.members(name)}
+        in_order = sorted(self._products().values(), key=lambda p: (p.key not in members, p.display_name.casefold()))
         picking.editing = GroupEdit(name, [p.key for p in in_order])
-        self._emit()
+        self._host.emit()
 
     def _editing(self) -> GroupEdit | None:
         return self._choosing.editing if self._choosing is not None and self._in_products() else None
 
     def _listed(self, edit: GroupEdit) -> list[Product]:
-        ordered = [p for key in edit.order if (p := self.products.get(key)) is not None]
+        products = self._products()
+        ordered = [p for key in edit.order if (p := products.get(key)) is not None]
         found = {p.key for p in filter_products(ordered, edit.query, include_hidden=True)}
         return [p for p in ordered if p.key in found]
 
     @Slot(str)
     def toggleMember(self, key: str) -> None:
         edit = self._editing()
-        if edit is None or edit.removing or key not in self.products:
+        products = self._products()
+        if edit is None or edit.removing or key not in products:
             return
-        member = self.products[key].group_name.casefold() == edit.name.casefold()
+        member = products[key].group_name.casefold() == edit.name.casefold()
         if self._set_group([key], "" if member else edit.name):
-            if self._admin_group.casefold() == edit.name.casefold() and not self._members(edit.name):
-                self._admin_group = ""  # no group of that name is left to show
-            self._emit()
+            if self._get_admin_group().casefold() == edit.name.casefold() and not self.members(edit.name):
+                self._set_admin_group("")  # no group of that name is left to show
+            self._host.emit()
 
     @Slot(int)
     def turnMembers(self, by: int) -> None:
@@ -252,7 +299,7 @@ class Choosing(ControllerHost):
             return
         last = max((len(self._listed(edit)) - 1) // CHOICES, 0)
         edit.page = max(min(edit.page + by, last), 0)
-        self._emit()
+        self._host.emit()
 
     @Slot()
     def searchMembers(self) -> None:
@@ -261,14 +308,14 @@ class Choosing(ControllerHost):
             return
         if edit.query:
             edit.query, edit.page = "", 0
-            self._emit()
+            self._host.emit()
             return
 
         def search(text: str) -> str:
             edit.query, edit.page = text, 0
             return ""
 
-        self._open_naming(
+        self._host.open_naming(
             "pick_search",
             title="Search products",
             hint="Name, code, category, supplier or group.",
@@ -288,21 +335,21 @@ class Choosing(ControllerHost):
             others = [other for other in self._group_names() if other.casefold() != old]
             if (taken := as_known(name, others)) in others:
                 return f"There is already a group called {taken}."
-            if not self._set_group([p.key for p in self._members(edit.name)], name):
-                return str(self._message)
-            if self._admin_group.casefold() == old:
-                self._admin_group = name
+            if not self._set_group([p.key for p in self.members(edit.name)], name):
+                return str(self._get_message())
+            if self._get_admin_group().casefold() == old:
+                self._set_admin_group(name)
             edit.name = name
             return ""
 
-        self._open_naming("group_rename", edit.name, title=f"Rename {edit.name}", done=rename)
+        self._host.open_naming("group_rename", edit.name, title=f"Rename {edit.name}", done=rename)
 
     @Slot(bool)
     def askRemoveGroup(self, asking: bool) -> None:
         edit = self._editing()
         if edit is not None:
             edit.removing = asking
-            self._emit()
+            self._host.emit()
 
     @Slot()
     def removeGroup(self) -> None:
@@ -310,19 +357,19 @@ class Choosing(ControllerHost):
         edit, picking = self._editing(), self._choosing
         if edit is None or picking is None or not edit.removing:
             return
-        if self._set_group([p.key for p in self._members(edit.name)], ""):
-            if self._admin_group.casefold() == edit.name.casefold():
-                self._admin_group = ""
+        if self._set_group([p.key for p in self.members(edit.name)], ""):
+            if self._get_admin_group().casefold() == edit.name.casefold():
+                self._set_admin_group("")
             picking.editing = None
-            self._emit()
+            self._host.emit()
 
     @Slot()
     def closeGroup(self) -> None:
         if self._choosing is not None:
             self._choosing.editing = None
-            self._emit()
+            self._host.emit()
 
-    def _group_view(self) -> dict[str, Any]:
+    def group_view(self) -> dict[str, Any]:
         edit = self._choosing.editing if self._choosing is not None else None
         if edit is None:
             return {"open": False}
@@ -330,7 +377,7 @@ class Choosing(ControllerHost):
         pages = max((len(found) - 1) // CHOICES + 1, 1)
         page = min(edit.page, pages - 1)
         folded = edit.name.casefold()
-        members = len(self._members(edit.name))
+        members = len(self.members(edit.name))
         shown = []
         for p in found[page * CHOICES : (page + 1) * CHOICES]:
             inside = p.group_name.casefold() == folded
@@ -349,6 +396,10 @@ class Choosing(ControllerHost):
             "removing": edit.removing,
         }
 
+    @Property(dict, notify=changed)
+    def groupView(self) -> dict[str, Any]:
+        return self.group_view()
+
     @Slot()
     def searchPicker(self) -> None:
         picking = self._choosing
@@ -356,16 +407,16 @@ class Choosing(ControllerHost):
             return
         if picking.query:
             picking.query, picking.page = "", 0
-            self._emit()
+            self._host.emit()
             return
 
         def search(text: str) -> str:
             picking.query, picking.page = text, 0
             return ""
 
-        self._open_naming("pick_search", title="Search this list", done=search)
+        self._host.open_naming("pick_search", title="Search this list", done=search)
 
-    def _picker_view(self) -> dict[str, Any]:
+    def picker_view(self) -> dict[str, Any]:
         picking = self._choosing
         if picking is None:
             return {"open": False}
@@ -373,7 +424,7 @@ class Choosing(ControllerHost):
         pages = max((len(found) - 1) // CHOICES + 1, 1)
         page = min(picking.page, pages - 1)
         chosen = self._chosen(picking).casefold()
-        product = self.products.get(picking.key)
+        product = self._products().get(picking.key)
         none_label, new_label = BESIDE[picking.purpose]
         return {
             "open": True,
@@ -391,3 +442,7 @@ class Choosing(ControllerHost):
             "newLabel": new_label,
             "canManage": picking.purpose == "group",
         }
+
+    @Property(dict, notify=changed)
+    def view(self) -> dict[str, Any]:
+        return self.picker_view()

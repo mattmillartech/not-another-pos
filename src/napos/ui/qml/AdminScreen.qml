@@ -57,7 +57,7 @@ Item {
                 size: 14
                 selected: a.categoryFilter !== ""
                 text: a.categoryFilter || "All categories"
-                onTapped: componentRoot.app.openPicker("filter_category")
+                onTapped: componentRoot.app.picker.openPicker("filter_category")
             }
             Btn {
                 width: 94
@@ -65,7 +65,7 @@ Item {
                 size: 14
                 selected: a.groupFilter !== ""
                 text: a.groupFilter || "All groups"
-                onTapped: componentRoot.app.openPicker("filter_group")
+                onTapped: componentRoot.app.picker.openPicker("filter_group")
             }
             Btn {
                 objectName: "lowStockFilterBtn"
@@ -157,7 +157,7 @@ Item {
             Btn { width: 91; height: 64; size: 16; text: "Import CSV"; onTapped: componentRoot.app.go("import") }
             Btn { width: 91; height: 64; size: 16; text: "Export template"; onTapped: componentRoot.app.exportTemplate() }
             Btn { width: 91; height: 64; size: 16; text: "Export CSV"; onTapped: componentRoot.app.exportCatalog() }
-            Btn { width: 91; height: 64; size: 16; text: "Groups"; onTapped: componentRoot.app.openPicker("groups") }
+            Btn { width: 91; height: 64; size: 16; text: "Groups"; onTapped: componentRoot.app.picker.openPicker("groups") }
         }
         Pager {
             objectName: "adminPager"
@@ -229,7 +229,7 @@ Item {
                         }
                         Row {
                             spacing: 8
-                            Btn { width: a.weighed ? 226 : 148; height: 48; size: 16; text: "Category: " + a.category; onTapped: componentRoot.app.openPicker("category") }
+                            Btn { width: a.weighed ? 226 : 148; height: 48; size: 16; text: "Category: " + a.category; onTapped: componentRoot.app.picker.openPicker("category") }
                             Btn { width: a.weighed ? 226 : 148; height: 48; size: a.weighed ? 18 : 16; selected: a.weighed; text: a.weighed ? "Sold by weight: yes" : "Sold by weight: no"; onTapped: componentRoot.app.toggleWeighed() }
                             Btn { objectName: "sellingBtn"; visible: !a.weighed; width: 148; height: 48; size: 16; selected: a.hasPack || a.decimals; text: a.sellingText || ""; onTapped: componentRoot.app.editSelling() }
                         }
@@ -267,13 +267,13 @@ Item {
                         }
                         Row {
                             spacing: 8
-                            Btn { width: a.weighed ? 148 : 226; height: 48; size: 16; text: "Group: " + (a.groupName || "none"); onTapped: componentRoot.app.openPicker("group") }
+                            Btn { width: a.weighed ? 148 : 226; height: 48; size: 16; text: "Group: " + (a.groupName || "none"); onTapped: componentRoot.app.picker.openPicker("group") }
                             Btn { width: a.weighed ? 148 : 226; height: 48; size: 16; text: "Option: " + (a.sizeLabel || "none"); onTapped: componentRoot.app.editSize() }
                             Btn { width: 148; height: 48; size: 16; visible: !!a.weighed; text: "Default tare: " + (a.tareText || "none"); onTapped: componentRoot.app.editTare() }
                         }
                         Row {
                             spacing: 8
-                            Btn { width: a.counted ? 340 : 460; height: 48; size: 16; text: "Supplier: " + (a.supplier || "none"); onTapped: componentRoot.app.openPicker("supplier") }
+                            Btn { width: a.counted ? 340 : 460; height: 48; size: 16; text: "Supplier: " + (a.supplier || "none"); onTapped: componentRoot.app.picker.openPicker("supplier") }
                             Btn { objectName: "stockHistoryBtn"; width: 112; height: 48; size: 15; visible: a.counted; text: "In stock: " + a.stock; onTapped: componentRoot.app.openStockHistory() }
                         }
                         // "Keep picture" stands where "Remove picture" was, so a double tap keeps it.
