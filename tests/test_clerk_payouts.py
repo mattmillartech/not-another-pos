@@ -7,13 +7,13 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtTest import QTest
-from ui_helpers import admin, enter
+from ui_helpers import admin, enter, visible_labels
 
 from napos import demo
 from napos.domain.payouts import OTHER, Order, Payee, PayeeKind
 from napos.services.access import Attempt
 from napos.services.payouts import PayoutService
-from napos.services.till import open_trial
+from napos.services.till import SaveFailed, open_trial
 from napos.ui.controller import Controller
 from napos.ui.window import make_view
 
@@ -121,6 +121,75 @@ def test_a_clerk_pays_out_from_the_sale_screen(app, qt_messages: list[str]) -> N
     controller.go("sell")
     assert not controller.view["clerkPayouts"]
     view.close()
+    assert not [message for message in qt_messages if ".qml" in message]
+
+
+def test_payout_panel_shows_save_errors_and_good_messages_and_editor_shows_current_limit(
+    app, qt_messages: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller = Controller()
+    view = make_view(controller)
+    view.show()
+    QTest.qWait(50)
+    try:
+        admin(controller, "staff")
+        controller.openClerkPayouts()
+        for which, typed in (("per", "50"), ("day", "200")):
+            controller.editClerkPayoutLimit(which)
+            for digit in typed:
+                controller.key(digit)
+            controller.saveClerkPayoutLimit()
+        controller.staffPick("Sam")
+        for which, typed in (("own_per", "15"), ("own_day", "60")):
+            controller.editClerkPayoutLimit(which)
+            for digit in typed:
+                controller.key(digit)
+            controller.saveClerkPayoutLimit()
+
+        root = view.rootObject()
+        assert root is not None
+
+        # Each payout limit editor displays the currently saved limit without clipping or overflow.
+        for which, expected in (
+            ("per", "Current limit: $50.00"),
+            ("day", "Current limit: $200.00"),
+            ("own_per", "Current limit: $15.00"),
+            ("own_day", "Current limit: $60.00"),
+        ):
+            controller.editClerkPayoutLimit(which)
+            QTest.qWait(50)
+            shown = visible_labels(root)
+            assert any(text == expected and not cut for text, _, cut in shown), (which, shown)
+            for text, rect, cut in shown:
+                assert not cut, (which, text)
+                assert rect.left() >= 0 and rect.right() <= 1024, (which, text, rect)
+                assert rect.top() >= 0 and rect.bottom() <= 768, (which, text, rect)
+            controller.cancelStaffDiscountLimit()
+
+        # SaveFailed from shareClerkLimits stays visible while payoutPanel remains open.
+        def fail_reset(_name: str, _limits: tuple[int, int] | None) -> None:
+            raise SaveFailed("disk full")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(controller.till, "set_own_clerk_limits", fail_reset)
+            controller.shareClerkLimits()
+        QTest.qWait(50)
+        assert controller.view["payoutPanel"] is True
+        assert controller.view["message"] == "Not saved: disk full"
+        assert controller.view["messageGood"] is False
+        assert any(text == "Not saved: disk full" and not cut for text, _, cut in visible_labels(root))
+
+        # Successful shareClerkLimits emits a visible Good confirmation inside payoutPanel.
+        controller.shareClerkLimits()
+        QTest.qWait(50)
+        assert controller.view["payoutPanel"] is True
+        assert controller.view["message"] == "Sam now uses everyone's payout limits."
+        assert controller.view["messageGood"] is True
+        assert any(
+            text == "Sam now uses everyone's payout limits." and not cut for text, _, cut in visible_labels(root)
+        )
+    finally:
+        view.close()
     assert not [message for message in qt_messages if ".qml" in message]
 
 
