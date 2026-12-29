@@ -1080,7 +1080,16 @@ MIGRATIONS = (
     END;
     CREATE INDEX payout_limit_by_name ON payout_limit_owner(name);
     """,
-    # 47: trigger-maintained index of unpaid received stock movements for payout picking.
+    """
+    ALTER TABLE customer ADD COLUMN latest_sale INTEGER NOT NULL DEFAULT 0;
+    UPDATE customer SET latest_sale = coalesce((SELECT max(id) FROM sale WHERE customer_id = customer.id), 0);
+    CREATE INDEX customer_recent ON customer(active, latest_sale DESC, name COLLATE NOCASE);
+    CREATE TRIGGER customer_note_sale AFTER INSERT ON sale WHEN NEW.customer_id IS NOT NULL
+    BEGIN
+        UPDATE customer SET latest_sale = NEW.id WHERE id = NEW.customer_id AND latest_sale < NEW.id;
+    END;
+    """,
+    # 48: trigger-maintained index of unpaid received stock movements for payout picking.
     """
     CREATE TABLE unpaid_stock_receipt (
         movement_id INTEGER PRIMARY KEY REFERENCES stock_movement(id)

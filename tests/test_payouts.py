@@ -716,3 +716,21 @@ def test_payout_desk_caches_unpaid_receipts_and_invalidates_on_state_changes(
     after_reverse = desk.view()
     assert receipt_ids[-1] in {int(row["id"]) for row in after_reverse["stock"]["rows"]}
     assert len(real_unpaid()) == 10
+
+
+def test_unpaid_delivery_snapshot_survives_repaint_and_invalidates_on_writes(
+    till: Till, service: PayoutService
+) -> None:
+    book = service.book
+    spy = _PlanSpy(till.store.db)
+    book.db = spy
+    till.receive_stock("jam", 6000, "back door")
+    first = book.unpaid_receipts()
+    assert len(first) == 1
+    first.clear()
+    assert len(book.unpaid_receipts()) == 1
+    assert len(spy.plans) == 1
+    till.receive_stock("jam", 3000, "second")
+    assert len(book.unpaid_receipts()) == 2
+    assert len(spy.plans) == 2
+    assert len(book.unpaid_receipts(1)) == 1
