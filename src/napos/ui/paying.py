@@ -111,6 +111,12 @@ class PayingController(QObject):
         self._vouchers = 1
         self._billing: Billing | None = None
         self._gc_code = ""
+        self._gc_amount_edited = False
+
+    def note_gift_card_edit(self) -> None:
+        """Record that the clerk explicitly edited or cleared the gift card split amount."""
+        if self._session.pay_mode == "giftcard":
+            self._gc_amount_edited = True
 
     # ----- cards -----
 
@@ -330,6 +336,8 @@ class PayingController(QObject):
             if problem := self._session.gc_guess(code):
                 return problem
             self._gc_code = code
+            if not self._session.entry:
+                self._gc_amount_edited = False
             return ""
 
         self._session.open_naming(
@@ -354,6 +362,8 @@ class PayingController(QObject):
             self._session.emit(problem)
             return
         self._gc_code = code
+        if not self._session.entry:
+            self._gc_amount_edited = False
         self._session.emit()
 
     def _gift_card_offer(self) -> tuple[str, int, int, str]:
@@ -370,8 +380,9 @@ class PayingController(QObject):
         balance = summary.balance
         if balance <= 0:
             return code, 0, 0, f"Gift card {code} has $0.00 remaining."
+        entry = self._session.entry
         typed = self._session.typed_cents()
-        applying = typed if typed is not None and typed > 0 else min(balance, sale.due)
+        applying = (typed if typed is not None else 0) if entry or self._gc_amount_edited else min(balance, sale.due)
         try:
             check_redemption(balance, applying, sale.due)
         except ValueError as error:
@@ -385,14 +396,29 @@ class PayingController(QObject):
         found = bool(code) and (balance > 0 or problem.endswith("$0.00 remaining."))
         ready = found and applying > 0 and not problem
         remaining = max(balance - applying, 0) if found else 0
+        entry = self._session.entry
+        typed_cents = self._session.typed_cents()
+        typed_text = (
+            money(typed_cents) if typed_cents is not None else ("$0.00" if (entry or self._gc_amount_edited) else "")
+        )
+        if ready:
+            reason = ""
+        elif not found:
+            reason = "Enter a gift card code"
+        elif balance <= 0:
+            reason = "Card has no balance"
+        else:
+            reason = "Check amount"
         return {
             "code": code,
             "found": found,
+            "typed": typed_text,
             "balance": money(balance),
             "applying": money(applying),
             "remaining": money(remaining),
             "ready": ready,
-            "action": f"Redeem {money(applying)} from gift card" if ready else "Enter a gift card code",
+            "action": f"Redeem {money(applying)} from gift card" if ready else "Redeem gift card",
+            "reason": reason,
             "problem": problem,
         }
 

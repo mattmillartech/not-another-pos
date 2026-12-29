@@ -184,7 +184,37 @@ Item {
         }
 
         Rectangle {
+            objectName: "payGiftCardTypedBox"
             y: 76
+            width: 264
+            height: 68
+            radius: Theme.radiusMd
+            color: Theme.surface
+            border.color: Theme.borderSubtle
+            Label {
+                x: 14
+                y: 10
+                font.pixelSize: Theme.fontXs
+                font.bold: true
+                color: Theme.textMuted
+                text: "TYPED AMOUNT"
+            }
+            Label {
+                objectName: "payGiftCardTypedLabel"
+                x: 14
+                y: 28
+                width: 236
+                font.pixelSize: Theme.fontHeading
+                fontSizeMode: Text.HorizontalFit
+                minimumPixelSize: 18
+                font.bold: true
+                color: screen.card.typed ? Theme.textPrimary : Theme.textSubtle
+                text: screen.card.typed || (screen.card.found ? screen.card.applying : "$0.00")
+            }
+        }
+
+        Rectangle {
+            y: 156
             width: 264
             height: 152
             radius: Theme.radiusMd
@@ -210,7 +240,7 @@ Item {
         }
 
         Label {
-            y: 240
+            y: 320
             width: 264
             wrapMode: Text.WordWrap
             font.pixelSize: Theme.fontSm
@@ -237,8 +267,8 @@ Item {
             primary: true
             size: 20
             enabled: !!screen.card.ready
-            reason: screen.card.problem ? "Check card or amount" : "Enter a gift card code"
-            text: screen.card.action || "Enter a gift card code"
+            reason: screen.card.reason || "Enter a gift card code"
+            text: screen.card.action || "Redeem gift card"
             onTapped: screen.app.paying.redeemGiftCard()
         }
     }

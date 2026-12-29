@@ -4188,6 +4188,8 @@ class Controller(
         prefilled, self._threshold_prefilled = self._editing_threshold and self._threshold_prefilled, False
         if pressed == "back":
             self._entry = self._entry[:-1]
+            if self._screen == "pay" and self._pay == "giftcard" and self._drawer_action is None:
+                self._paying_ctrl.note_gift_card_edit()
         else:
             if prefilled:
                 self._entry = ""
@@ -4222,6 +4224,8 @@ class Controller(
                 return
             if len(candidate) <= 8:
                 self._entry = candidate
+                if self._screen == "pay" and self._pay == "giftcard" and self._drawer_action is None:
+                    self._paying_ctrl.note_gift_card_edit()
         self._emit()
 
     @Slot()

@@ -215,7 +215,7 @@ Item {
                 font.pixelSize: Theme.fontBody
                 font.bold: true
                 color: Theme.textMuted
-                text: "Ledger history (append-only)"
+                text: "Activity history"
             }
 
             Column {

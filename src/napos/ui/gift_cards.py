@@ -119,9 +119,8 @@ class GiftCards(ControllerHost):
 
     @Slot()
     def giftCardSellNewCode(self) -> None:
-        if not self._gc_sell_open:
+        if not self._gc_sell_open or self._gc_sell_action != "issue":
             return
-        self._gc_sell_action = "issue"
         self._gc_sell_code = self.till.generate_gift_card_code("GC")
         self._emit()
 
@@ -207,8 +206,11 @@ class GiftCards(ControllerHost):
         adjust_typed = self._typed_cents() if self._gc_adjust_open else None
         adjust_delta = (adjust_typed or 0) * self._gc_adjust_sign
         adjust_problem = ""
-        if self._gc_adjust_open and summary is not None and adjust_typed and summary.balance + adjust_delta < 0:
-            adjust_problem = "Balance cannot go below $0.00."
+        if self._gc_adjust_open and summary is not None and adjust_typed:
+            if abs(adjust_delta) > MAX_LOAD:
+                adjust_problem = f"Adjustment amount cannot exceed {money(MAX_LOAD)}."
+            elif summary.balance + adjust_delta < 0:
+                adjust_problem = "Balance cannot go below $0.00."
         adjust_ready = (
             self._gc_adjust_open
             and summary is not None

@@ -1192,26 +1192,29 @@ Item {
         }
 
         Rectangle {
+            objectName: "sellGiftCardCodeBox"
             y: 64
-            width: 376
+            width: gcSellPanel.card.action === "reload" ? 488 : 376
             height: 64
             radius: Theme.radiusMd
             color: Theme.surface
             border.color: Theme.borderSubtle
             Label { x: 14; y: 8; font.pixelSize: Theme.fontXs; font.bold: true; color: Theme.textMuted; text: "GIFT CARD CODE" }
             Label {
-                x: 14; y: 28; width: 348; elide: Text.ElideRight
+                x: 14; y: 28; width: parent.width - 28; elide: Text.ElideRight
                 font.pixelSize: Theme.fontHeading; font.bold: true
                 color: gcSellPanel.card.code ? Theme.textPrimary : Theme.textSubtle
                 text: gcSellPanel.card.code || "Scan or enter card code"
             }
         }
         Btn {
-            x: 384; y: 64; width: 104; height: 64; size: 15
+            x: gcSellPanel.card.action === "reload" ? 496 : 384; y: 64; width: 104; height: 64; size: 15
             text: "Enter code"
             onTapped: componentRoot.app.giftCardSellEnterCode()
         }
         Btn {
+            objectName: "sellGiftCardNewCodeBtn"
+            visible: gcSellPanel.card.action !== "reload"
             x: 496; y: 64; width: 104; height: 64; size: 15
             text: "New code"
             onTapped: componentRoot.app.giftCardSellNewCode()
