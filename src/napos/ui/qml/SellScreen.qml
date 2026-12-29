@@ -1037,56 +1037,25 @@ Item {
         Label { width: 600; font.pixelSize: Theme.fontH2; font.bold: true; text: "Tax exemption" }
         Label { y: 36; width: 600; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: taxExemptPanel.te.subtitle || "Remove sales tax for this sale without changing till settings." }
         Label { y: 74; font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.textMuted; text: "REASON" }
-        Grid {
+        Flow {
             y: 98
-            columns: 2
-            spacing: 8
-            Btn {
-                width: 296
-                height: 58
-                size: Theme.fontMd
-                text: (taxExemptPanel.te.reasons || [])[0] || "Charity / non-profit"
-                rightText: taxExemptPanel.te.reason === text ? "Selected" : ""
-                selected: taxExemptPanel.te.reason === text
-                onTapped: componentRoot.app.selectTaxExemptReason(text)
-            }
-            Btn {
-                width: 296
-                height: 58
-                size: Theme.fontMd
-                text: (taxExemptPanel.te.reasons || [])[1] || "School / government"
-                rightText: taxExemptPanel.te.reason === text ? "Selected" : ""
-                selected: taxExemptPanel.te.reason === text
-                onTapped: componentRoot.app.selectTaxExemptReason(text)
-            }
-            Btn {
-                width: 296
-                height: 58
-                size: Theme.fontMd
-                text: (taxExemptPanel.te.reasons || [])[2] || "Reseller"
-                rightText: taxExemptPanel.te.reason === text ? "Selected" : ""
-                selected: taxExemptPanel.te.reason === text
-                onTapped: componentRoot.app.selectTaxExemptReason(text)
-            }
-            Btn {
-                width: 296
-                height: 58
-                size: Theme.fontMd
-                text: (taxExemptPanel.te.reasons || [])[3] || "Agricultural"
-                rightText: taxExemptPanel.te.reason === text ? "Selected" : ""
-                selected: taxExemptPanel.te.reason === text
-                onTapped: componentRoot.app.selectTaxExemptReason(text)
-            }
-        }
-        Btn {
-            y: 230
             width: 600
-            height: 58
-            size: Theme.fontMd
-            text: (taxExemptPanel.te.reasons || [])[4] || "Other"
-            rightText: taxExemptPanel.te.reason === text ? "Selected" : ""
-            selected: taxExemptPanel.te.reason === text
-            onTapped: componentRoot.app.selectTaxExemptReason(text)
+            spacing: 8
+            Repeater {
+                id: taxExemptReasonRepeater
+                model: taxExemptPanel.te.reasons || []
+                Btn {
+                    required property string modelData
+                    required property int index
+                    width: (taxExemptReasonRepeater.count % 2 === 1 && index === taxExemptReasonRepeater.count - 1) ? 600 : 296
+                    height: 58
+                    size: Theme.fontMd
+                    text: modelData
+                    rightText: taxExemptPanel.te.reason === modelData ? "Selected" : ""
+                    selected: taxExemptPanel.te.reason === modelData
+                    onTapped: componentRoot.app.selectTaxExemptReason(modelData)
+                }
+            }
         }
         Label { y: 306; font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.textMuted; text: "CERTIFICATE / ID (optional)" }
         Row {
